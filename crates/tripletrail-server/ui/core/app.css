@@ -862,6 +862,18 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .ex-path-to { margin-top: 6px; }
 .ex-path-to input { flex: 1; min-width: 0; height: 28px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
 .ex-edge.ex-path { stroke: var(--focus); stroke-width: 2.5; opacity: 1; }
+.ex-near { margin-top: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.ex-near h3 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.ex-near p { margin: 0; }
+.ex-near-field { display: flex; flex-direction: column; gap: 2px; }
+.ex-near-field[hidden] { display: none; }
+.ex-near-field input, .ex-near-field select, .ex-near-field textarea { min-width: 0; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; font: inherit; }
+.ex-near-field textarea { font-family: var(--mono, monospace); resize: vertical; }
+.ex-near-row { display: flex; gap: 8px; }
+.ex-near-row > * { flex: 1; }
+.ex-near-status.error { color: var(--danger, #c0392b); }
+.ex-near-results { margin: 0; padding-left: 20px; }
+.ex-near-results li { margin: 2px 0; }
 .ex-arrow { fill: var(--muted); }
 .ex-edge-label { font-size: 9px; fill: var(--muted); text-anchor: middle; pointer-events: none; }
 .ex-node { cursor: pointer; }
@@ -1033,6 +1045,10 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .shapes-change-kind { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; background: var(--brand-soft); color: var(--brand); }
 .shapes-change-kind.added { background: color-mix(in srgb, var(--ok, #12b76a) 15%, var(--surface)); color: color-mix(in srgb, var(--ok, #12b76a) 70%, var(--text)); }
 .shapes-change-kind.removed { background: color-mix(in srgb, var(--danger) 12%, var(--surface)); color: var(--danger); }
+.shapes-history { margin-bottom: 12px; }
+.shapes-history-table td { vertical-align: top; }
+.shapes-history-note { color: var(--muted); font-style: italic; margin-top: 2px; }
+.shapes-history-turtle pre { max-width: 48ch; white-space: pre-wrap; word-break: break-all; }
 .shapes-preview-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
 .shapes-preview-card { display: flex; flex-direction: column; gap: 4px; text-align: left; font: inherit; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: inherit; cursor: pointer; }
 .shapes-preview-card:hover:not(:disabled) { border-color: var(--brand); }

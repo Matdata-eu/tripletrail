@@ -3624,6 +3624,8 @@ fn route(
                         && may_write_as(state, request, context).is_ok();
                     return rest::search::classes(state, &entry, &view, writable);
                 }
+                // The properties that Meaning searches (#1354).
+                "vectors" => return rest::search::vectors(state, &entry, &params, &view),
                 // Retrieval for GraphRAG (#219): the resources nearest a vector.
                 "similar" => return similar::similar(&entry, &params, timeout, &view),
                 "sparql" => return rest::search::query_text(state, &entry, &params, &view),
@@ -4213,7 +4215,14 @@ fn dereference(
         })
     };
     let shapes = || shapes::projected(state, &entry, tripletrail::shapes::Reader::Describe, &view);
-    linked_data::answer(
+    // With the tools app, a browser that asks for the resource's own IRI gets the app's
+    // describe page in place (#43): the address keeps the IRI. The bare page stays for
+    // `?format=html`, the `.html` document and `--see-other`'s 303 to it.
+    let in_place = state.options.tools
+        && doc == linked_data::Doc::Html
+        && suffix.is_none()
+        && params.0.is_empty();
+    let reply = linked_data::answer(
         request,
         &linked_data::Answer {
             engine: &engine,
@@ -4236,7 +4245,20 @@ fn dereference(
                 )
             }),
         },
-    )
+    )?;
+    // Only a resource that is there: an unknown one keeps its 404.
+    if in_place && reply.status == 200 {
+        let mut page = ui::tools_describe_in_place(state, request, &entry.name, &iri);
+        // The links to the resource's other formats stay.
+        page.headers.extend(
+            reply
+                .headers
+                .into_iter()
+                .filter(|(name, _)| *name == "Link"),
+        );
+        return Ok(page);
+    }
+    Ok(reply)
 }
 
 /// The SPARQL Service Description of the endpoint at `path`, for a `GET` without a query or

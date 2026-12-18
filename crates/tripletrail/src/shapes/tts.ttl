@@ -340,6 +340,69 @@ tts:OrderedPeriodConstraintComponent a sh:ConstraintComponent ;
     rdfs:label "Ordered period constraint component"@en ;
     rdfs:comment "The sh:sourceConstraintComponent of the results of tts:orderedPeriod."@en .
 
+# Shapes history (#1347): each write of a dataset's shapes is a prov:Activity in the graph
+# urn:tripletrail:shapes:history, with a tts:ShapeChange for each shape and field it changed.
+
+tts:changeKind a rdf:Property ;
+    rdfs:label "change kind"@en ;
+    rdfs:comment "What kind of write a shapes history activity was: files, file, customise, edit, rollback, git or pack."@en ;
+    rdfs:range xsd:string .
+
+tts:sequence a rdf:Property ;
+    rdfs:label "sequence"@en ;
+    rdfs:comment "The number of a shapes history activity, counting the dataset's shape writes from 1."@en ;
+    rdfs:range xsd:integer .
+
+tts:restored a rdf:Property ;
+    rdfs:label "restored"@en ;
+    rdfs:comment "The version of the shape set a rollback brought back."@en .
+
+tts:truncated a rdf:Property ;
+    rdfs:label "truncated"@en ;
+    rdfs:comment "True on a shapes history activity that changed more than its 10,000 recorded changes."@en ;
+    rdfs:range xsd:boolean .
+
+tts:ShapeChange a rdfs:Class ;
+    rdfs:label "Shape change"@en ;
+    rdfs:comment "A change of one shape, or of one field of it, by a shapes history activity (prov:wasGeneratedBy)."@en .
+
+tts:shape a rdf:Property ;
+    rdfs:label "shape"@en ;
+    rdfs:comment "The shape a change is of, when it has an IRI."@en ;
+    rdfs:domain tts:ShapeChange .
+
+tts:of a rdf:Property ;
+    rdfs:label "of"@en ;
+    rdfs:comment "For a change of a property shape without an IRI: its node shape."@en ;
+    rdfs:domain tts:ShapeChange .
+
+tts:path a rdf:Property ;
+    rdfs:label "path"@en ;
+    rdfs:comment "For a change of a property shape without an IRI: its sh:path, in SPARQL's syntax."@en ;
+    rdfs:domain tts:ShapeChange ;
+    rdfs:range xsd:string .
+
+tts:change a rdf:Property ;
+    rdfs:label "change"@en ;
+    rdfs:comment "added, removed or changed: the shape (without tts:field) or the field's value."@en ;
+    rdfs:domain tts:ShapeChange ;
+    rdfs:range xsd:string .
+
+tts:field a rdf:Property ;
+    rdfs:label "field"@en ;
+    rdfs:comment "The predicate of the shape whose value changed."@en ;
+    rdfs:domain tts:ShapeChange .
+
+tts:oldValue a rdf:Property ;
+    rdfs:label "old value"@en ;
+    rdfs:comment "The value before the change (a list or a nested node as its Turtle); for a shape removed, its Turtle."@en ;
+    rdfs:domain tts:ShapeChange .
+
+tts:newValue a rdf:Property ;
+    rdfs:label "new value"@en ;
+    rdfs:comment "The value after the change (a list or a nested node as its Turtle); for a shape added, its Turtle."@en ;
+    rdfs:domain tts:ShapeChange .
+
 # Describe pages
 
 tts:Group-Attributes a sh:PropertyGroup ;

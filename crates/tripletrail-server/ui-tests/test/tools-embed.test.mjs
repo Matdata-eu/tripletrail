@@ -115,6 +115,35 @@ test("a site that --frame-ancestors names shows an embedded view, which stays em
   assert.equal(await app.locator(".topbar").isVisible(), false);
 });
 
+test("a page of the app followed from the description stays in the view, not the framing site", async (t) => {
+  const iri = EX + "BXS";
+  const page = await framed(t, HOST, base + "/~/ds/describe?embed=1&iri=" + encodeURIComponent(iri));
+  const app = page.frameLocator("#tt");
+  const described = app.frameLocator("#describe-frame");
+  await described.locator("h1").first().waitFor();
+  // A link of the description to a page of the app (as a resource's own IRI is, #43).
+  await described.locator("body").evaluate((b) => {
+    const a = document.createElement("a");
+    a.id = "to-map";
+    a.href = "/~/ds/map";
+    a.textContent = "On the map";
+    b.prepend(a);
+  });
+  await described.locator("#to-map").click();
+  let url = null;
+  for (let i = 0; i < 100 && !url; i++) {
+    const f = page.frames().find((f) => /\/~\/ds\/map/.test(f.url()));
+    if (f) url = new URL(f.url()); else await page.waitForTimeout(50);
+  }
+  assert.ok(url, "the view went to the map");
+  assert.equal(url.searchParams.get("embed"), "1", url.href);
+  // The framing site is still there, around the view.
+  assert.ok(page.url().startsWith(HOST + "/"), page.url());
+  await page.locator("h1", { hasText: "Our network" }).waitFor();
+  await app.locator("#page-map").waitFor();
+  assert.equal(await app.locator(".topbar").isVisible(), false);
+});
+
 test("a site that --frame-ancestors does not name cannot frame the app", async (t) => {
   const page = await framed(t, OTHER, base + "/~/ds/search?embed=1");
   await page.waitForTimeout(500);

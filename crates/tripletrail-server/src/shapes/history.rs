@@ -20,7 +20,7 @@ use tripletrail::oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use tripletrail::oxigraph::model::vocab::{rdf, rdfs, xsd};
 use tripletrail::oxigraph::model::{
     BlankNode, Graph, Literal, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
-    Triple,
+    Triple, TripleRef,
 };
 use tripletrail::shapes;
 
@@ -204,8 +204,17 @@ fn write(
         if let NamedOrBlankNode::NamedNode(shape) = &c.key.shape {
             add(tts("shape"), shape.clone().into());
         }
-        if let Some((of, path)) = &c.key.of {
-            add(tts("of"), of.clone().into());
+        // A property shape with an IRI is said to be of its node shape too, so that the node
+        // shape's history lists it (#1349).
+        let owned = match (&c.key.of, &c.key.shape) {
+            (Some(of), _) => Some(of.clone()),
+            (None, NamedOrBlankNode::NamedNode(shape)) => {
+                owner(after, shape).or_else(|| owner(before, shape))
+            }
+            _ => None,
+        };
+        if let Some((of, path)) = owned {
+            add(tts("of"), of.into());
             add(tts("path"), Literal::new_simple_literal(path).into());
         }
         add(tts("change"), Literal::new_simple_literal(c.change).into());
@@ -238,6 +247,52 @@ fn write(
         let _ = d.sync_all();
     }
     Ok(())
+}
+
+/// The node shape a property shape with an IRI belongs to, and its path as a SPARQL path:
+/// the node shape that names it with `sh:property` in `g`, else the one its generated IRI
+/// names (`urn:tripletrail:shape:<class>:<property>`: a refined copy is not linked in the own
+/// layer). None for a node shape.
+fn owner(g: &Graph, shape: &NamedNode) -> Option<(NamedNode, String)> {
+    let path = || match g.object_for_subject_predicate(shape, &sh("path")) {
+        Some(TermRef::NamedNode(n)) => Some(format!("<{}>", n.as_str())),
+        Some(other) => Some(path_text(g, other)),
+        None => None,
+    };
+    let linked = g
+        .subjects_for_predicate_object(&sh("property"), shape)
+        .find_map(|s| match s {
+            NamedOrBlankNodeRef::NamedNode(n) => Some(n.into_owned()),
+            NamedOrBlankNodeRef::BlankNode(_) => None,
+        });
+    if let Some(node) = linked {
+        return Some((node, path().unwrap_or_default()));
+    }
+    const GENERATED: &str = "urn:tripletrail:shape:";
+    let (class, property) = shape.as_str().strip_prefix(GENERATED)?.split_once(':')?;
+    let property = percent_decode(property)?;
+    Some((
+        NamedNode::new(format!("{GENERATED}{class}")).ok()?,
+        path().unwrap_or_else(|| format!("<{property}>")),
+    ))
+}
+
+/// Undoes the generated shapes' percent-encoding.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = text.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The numbers of the history's files, in order.
@@ -346,6 +401,187 @@ fn graph(folder: &Path) -> Graph {
     };
     refresh(folder, &mut read);
     read.graph
+}
+
+/// Changes listed in one answer at most.
+pub(crate) const MAX_LIMIT: usize = 500;
+
+/// `GET …/shapes/history` (#1348): the writes, newest first, at most `limit` of them before
+/// `before` (a sequence number), only those that changed `shape` (or one of its property
+/// shapes) when given. `more` says whether older ones are left.
+pub(crate) fn listed(
+    folder: &Path,
+    shape: Option<&str>,
+    limit: usize,
+    before: Option<u64>,
+) -> serde_json::Value {
+    use serde_json::json;
+    // From the records read so far (one graph per folder), not every file again on each
+    // request: the Shapes page asks this for each shape it shows (#1349).
+    let seqs = sequence(&folder.join(FOLDER));
+    with_graph(folder, |g| {
+        let mut changes = Vec::new();
+        let mut more = false;
+        for seq in seqs.into_iter().rev() {
+            if before.is_some_and(|b| seq >= b) {
+                continue;
+            }
+            let Some(entry) = entry(g, seq, shape) else {
+                continue;
+            };
+            if changes.len() == limit {
+                more = true;
+                break;
+            }
+            changes.push(entry);
+        }
+        json!({ "changes": changes, "more": more })
+    })
+}
+
+/// A term as JSON: an IRI or a literal's value.
+fn value_of(t: TermRef<'_>) -> serde_json::Value {
+    match t {
+        TermRef::NamedNode(n) => n.as_str().into(),
+        TermRef::Literal(l) => l.value().into(),
+        other => other.to_string().into(),
+    }
+}
+
+/// One write's record as JSON, or none when `shape` is given and it did not change it.
+fn entry(g: &Graph, seq: u64, shape: Option<&str>) -> Option<serde_json::Value> {
+    use serde_json::{Map, Value, json};
+    let activity = NamedNode::new_unchecked(format!("urn:tripletrail:shapes:change:{seq}"));
+    let one = |p: &NamedNode| g.object_for_subject_predicate(&activity, p);
+    let number = |t: Option<TermRef<'_>>, prefix: &str| {
+        t.and_then(|t| match t {
+            TermRef::NamedNode(n) => n.as_str().strip_prefix(prefix)?.parse::<u64>().ok(),
+            _ => None,
+        })
+    };
+    const VERSION: &str = "urn:tripletrail:shapes:version:";
+    const PACK: &str = "urn:tripletrail:shapes:pack:";
+    // The shapes changed, by shape (or node shape and path), in the file's order of keys.
+    let mut shapes: BTreeMap<(String, String, String), Map<String, Value>> = BTreeMap::new();
+    // A record that could not be read has no activity: it is left out.
+    one(&tts("changeKind"))?;
+    let change_type = tts("ShapeChange");
+    let made_by = prov("wasGeneratedBy");
+    // From the activity to its changes: the graph holds every record's, and going through all
+    // of them for each record listed would grow with the square of the history.
+    for node in g
+        .subjects_for_predicate_object(&made_by, &activity)
+        .filter(|n| g.contains(TripleRef::new(*n, rdf::TYPE, change_type.as_ref())))
+    {
+        let get = |p: &str| g.object_for_subject_predicate(node, &tts(p));
+        let text = |p: &str| {
+            get(p)
+                .map(value_of)
+                .and_then(|v| v.as_str().map(str::to_owned))
+        };
+        let key = (
+            text("shape").unwrap_or_default(),
+            text("of").unwrap_or_default(),
+            text("path").unwrap_or_default(),
+        );
+        let change = text("change").unwrap_or_default();
+        let item = shapes.entry(key.clone()).or_insert_with(|| {
+            let mut m = Map::new();
+            for (name, v) in [("shape", &key.0), ("of", &key.1), ("path", &key.2)] {
+                if !v.is_empty() {
+                    m.insert(name.to_owned(), v.clone().into());
+                }
+            }
+            m.insert("change".to_owned(), "changed".into());
+            m
+        });
+        match get("field") {
+            Some(field) => {
+                let mut f = Map::new();
+                f.insert("field".to_owned(), value_of(field));
+                f.insert("change".to_owned(), change.into());
+                if let Some(old) = get("oldValue") {
+                    f.insert("old".to_owned(), value_of(old));
+                }
+                if let Some(new) = get("newValue") {
+                    f.insert("new".to_owned(), value_of(new));
+                }
+                if let Some(fields) = item
+                    .entry("fields")
+                    .or_insert_with(|| Value::Array(Vec::new()))
+                    .as_array_mut()
+                {
+                    fields.push(Value::Object(f));
+                }
+            }
+            None => {
+                item.insert("change".to_owned(), change.into());
+                if let Some(t) = get("oldValue").or_else(|| get("newValue")) {
+                    item.insert("turtle".to_owned(), value_of(t));
+                }
+            }
+        }
+    }
+    if let Some(shape) = shape
+        && !shapes.keys().any(|(s, of, _)| s == shape || of == shape)
+    {
+        return None;
+    }
+    let mut shapes: Vec<Value> = shapes
+        .into_values()
+        .map(|mut m| {
+            if let Some(Value::Array(fields)) = m.get_mut("fields") {
+                fields.sort_by_key(|f| f["field"].as_str().unwrap_or_default().to_owned());
+            }
+            Value::Object(m)
+        })
+        .collect();
+    // Node shapes before their property shapes, each in IRI order.
+    shapes.sort_by_key(|s| {
+        (
+            s["shape"]
+                .as_str()
+                .or(s["of"].as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            s.get("of").is_some(),
+            s["path"].as_str().unwrap_or_default().to_owned(),
+        )
+    });
+    if let Some(shape) = shape {
+        shapes.retain(|s| s["shape"] == shape || s["of"] == shape);
+    }
+    let mut out = json!({
+        "seq": seq,
+        "at": one(&prov("endedAtTime")).map(value_of),
+        "by": one(&prov("wasAssociatedWith")).map(value_of),
+        "kind": one(&tts("changeKind")).map(value_of),
+        "note": one(&rdfs::COMMENT.into_owned()).map(value_of),
+        "shapes": shapes,
+    });
+    let generated = one(&prov("generated"));
+    if let Some(v) = number(generated, VERSION) {
+        out["version"] = v.into();
+        out["from"] = number(one(&prov("used")), VERSION).into();
+    }
+    if let Some(TermRef::NamedNode(n)) = generated
+        && let Some(label) = n.as_str().strip_prefix(PACK)
+    {
+        out["pack"] = label.into();
+    }
+    if let Some(TermRef::NamedNode(n)) = one(&prov("invalidated"))
+        && let Some(label) = n.as_str().strip_prefix(PACK)
+    {
+        out["pack"] = label.into();
+        out["removed"] = true.into();
+    }
+    if let Some(v) = number(one(&tts("restored")), VERSION) {
+        out["restored"] = v.into();
+    }
+    if one(&tts("truncated")).is_some() {
+        out["truncated"] = true.into();
+    }
+    Some(out)
 }
 
 /// What a shape is known by.
@@ -747,6 +983,45 @@ mod tests {
             "{r:#?}"
         );
         assert_eq!(r.len(), 3, "{r:#?}");
+    }
+
+    #[test]
+    fn a_property_shape_with_an_iri_is_listed_under_its_node_shape() {
+        let dir = tripletrail_testdir::tempdir("shapes-history-owner");
+        let folder = dir.join("shapes");
+        // A refined copy of a generated property shape is not linked to its node shape in the
+        // own layer: its IRI names it. One linked with sh:property is found by the link.
+        let node = "urn:tripletrail:shape:https%3A%2F%2Fx%23Section";
+        let prop = format!("{node}:https%3A%2F%2Fx%23maxSpeed");
+        let after = g(&format!(
+            "{P}<{prop}> sh:name \"Max speed\" .
+            ex:S sh:property ex:S-gauge . ex:S-gauge sh:path ex:gauge ; sh:minCount 1 ."
+        ));
+        record(
+            &folder,
+            Change::new("edit", None),
+            &Graph::new(),
+            &after,
+            Made::Version {
+                made: 1,
+                from: None,
+            },
+        );
+        let answer = listed(&folder, Some(node), 10, None);
+        let shapes = &answer["changes"][0]["shapes"];
+        assert_eq!(shapes[0]["shape"], prop.as_str(), "{answer:#}");
+        assert_eq!(shapes[0]["of"], node, "{answer:#}");
+        assert_eq!(shapes[0]["path"], "<https://x#maxSpeed>", "{answer:#}");
+        let answer = listed(&folder, Some("http://e/S"), 10, None);
+        let gauge = answer["changes"][0]["shapes"]
+            .as_array()
+            .and_then(|a| a.iter().find(|s| s["shape"] == "http://e/S-gauge"))
+            .cloned();
+        assert_eq!(
+            gauge.as_ref().map(|s| s["path"].clone()),
+            Some("<http://e/gauge>".into()),
+            "{answer:#}"
+        );
     }
 
     #[test]
