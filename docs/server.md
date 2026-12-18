@@ -4419,7 +4419,9 @@ reader's shapes, and a limited caller sees only what it can read.
   first, then by title. Per class: `id` (the REST API's dataset id),
   `title` (the node shape's name, the one the Shapes page shows, #1284: its `rdfs:label`, else
   `sh:name`, else `skos:prefLabel`, a label without a language first, then English; else its
-  `tts:key`), `class` (IRI), `count` of instances, `geometry`, and `properties`, each with `key`,
+  `tts:key`), `class` (IRI), `count` of instances with an IRI (#1382: blank nodes are not
+  records; `blankNodes`: true when the class has members but all are blank nodes), `geometry`,
+  and `properties`, each with `key`,
   `title`, `path` (SPARQL), `single`, and `kind`: `text`, `number`, `boolean`, `date`,
   `reference` (with the `target` class's id), `iri`, `object` or `geometry`, and `required`
   (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
@@ -4452,7 +4454,8 @@ reader's shapes, and a limited caller sees only what it can read.
   `{"class": "Section", "where": [{"key": "maxSpeed", "op": "gt", "value": 120}], "show": ["lengthKm"]}`.
   At most 20 conditions, all of which must hold, and 20 extra columns. A condition can be
   a group `{"any": [condition, …]}` (1 to 10 conditions, not nested) of which at least one
-  must hold. The operators:
+  must hold. It finds the class's members with an IRI (#1382), as its count and facets do.
+  The operators:
   - `exists`, `missing`: the property has a value, or none;
   - `eq`, `ne`, `lt`, `le`, `gt`, `ge` with a number, and `between` with `"10..20"` (both
     ends included);

@@ -202,8 +202,12 @@ pub(crate) fn classes(
                 "geometry": s.geometry.is_some(),
                 "properties": properties,
             });
-            if let Some(n) = count {
+            if let Some((n, blank)) = count {
                 c["count"] = (*n).into();
+                // Members, but no records to list: they are all blank nodes (#1382).
+                if *blank {
+                    c["blankNodes"] = true.into();
+                }
             }
             if let Some(a) = api {
                 c["writable"] = true.into();
@@ -290,14 +294,15 @@ const SH: &str = "http://www.w3.org/ns/shacl#";
 /// A fill of the counts for one data version: each class's count once it is made.
 #[derive(Default)]
 struct Counting {
-    by_class: std::sync::Mutex<HashMap<NamedNode, u64>>,
+    /// Each class's records, and whether its members are all blank nodes (#1382).
+    by_class: std::sync::Mutex<HashMap<NamedNode, (u64, bool)>>,
     done: AtomicBool,
     /// Set when a newer data version starts its own fill: this one stops.
     stale: AtomicBool,
 }
 
 impl Counting {
-    fn get(&self, class: &NamedNode) -> Option<u64> {
+    fn get(&self, class: &NamedNode) -> Option<(u64, bool)> {
         self.by_class
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -342,9 +347,12 @@ fn counts(
     view: &View,
     sets: &[ApiSet],
     wait: Duration,
-) -> Vec<Option<u64>> {
+) -> Vec<Option<(u64, bool)>> {
     let Some(version) = crate::ogc::data_version(state, entry) else {
-        return sets.iter().map(|s| s.instances).collect();
+        return sets
+            .iter()
+            .map(|s| s.instances.map(|n| (n, false)))
+            .collect();
     };
     let key = (entry.id, view.fingerprint());
     let (counting, previous, started) = {
@@ -379,34 +387,38 @@ fn counts(
         let queries: Vec<(NamedNode, String)> = sets
             .iter()
             .filter(|s| !s.class.as_str().starts_with(SH))
-            .map(|s| {
-                (
-                    s.class.clone(),
-                    format!(
-                        "SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ {} }}",
-                        s.members("?s")
-                    ),
-                )
-            })
+            .map(|s| (s.class.clone(), s.members("?s")))
             .collect();
         std::thread::spawn(move || {
             use tripletrail::oxigraph::model::Term;
-            for (class, query) in queries {
+            for (class, members) in queries {
                 if filling.stale.load(Ordering::Acquire) {
                     return;
                 }
                 let (engine, _deadline) = crate::with_deadline(&engine, Some(COUNT_TIMEOUT));
+                // The records, as the search lists them: the members with an IRI (#1382).
+                let query = format!(
+                    "SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ {members} FILTER(isIRI(?s)) }}"
+                );
                 if let Some(Term::Literal(l)) = crate::ogc::rows_of(&engine, &query, &view)
                     .ok()
                     .and_then(|rows| rows.into_iter().next())
                     .and_then(|r| r.into_iter().next().flatten())
-                    && let Ok(n) = l.value().parse()
+                    && let Ok(n) = l.value().parse::<u64>()
                 {
+                    // None with an IRI: whether the class has members at all, all blank nodes.
+                    let blank = n == 0
+                        && crate::ogc::rows_of(
+                            &engine,
+                            &format!("SELECT ?s WHERE {{ {members} }} LIMIT 1"),
+                            &view,
+                        )
+                        .is_ok_and(|rows| !rows.is_empty());
                     filling
                         .by_class
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(class, n);
+                        .insert(class, (n, blank));
                 }
             }
             filling.done.store(true, Ordering::Release);
@@ -421,7 +433,7 @@ fn counts(
             counting
                 .get(&s.class)
                 .or_else(|| previous.as_ref().and_then(|p| p.get(&s.class)))
-                .or(s.instances)
+                .or(s.instances.map(|n| (n, false)))
         })
         .collect()
 }
@@ -730,7 +742,9 @@ fn pattern<'a>(
         .iter()
         .find(|s| s.slug == m.class || s.class.as_str() == m.class)
         .ok_or_else(|| HttpError(404, format!("No class {} to search", m.class)))?;
-    let mut pattern = vec![set.members("?s")];
+    // Records are resources with an IRI (#1382): a blank node has no address to open, page or
+    // link to, so it is neither listed nor counted.
+    let mut pattern = vec![set.members("?s"), "FILTER(isIRI(?s))".to_owned()];
     if let Some(wkt) = &m.area {
         let geometry = set.geometry.as_ref().ok_or_else(|| {
             HttpError(
