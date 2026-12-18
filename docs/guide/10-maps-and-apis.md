@@ -871,6 +871,37 @@ step,from,edge,to
 6,https://example.org/rail#S09,https://example.org/rail#to,https://example.org/rail#OTN
 ```
 
+When you don't know the other end, select a node and click **Find nearest…**. The form asks
+for a condition: a class, a link the node must have, words (full-text search) or a SPARQL
+pattern over `?target`. It also asks how many nodes to find and how far to look (at most 8
+links). **Find** lists the nearest matches with their distance and draws them with their paths,
+highlighted; click a match to select it. The page uses the path search's `path:nearest`
+([chapter 5](05-routing.md)), which stops as soon as it has them. **Open as SPARQL** opens the
+query on the Query page, and the link keeps the search, so it finds the same list again. From
+Antwerp-Central, the two nearest stations:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX path: <http://w3id.org/tripletrail/path#>
+SELECT ?target ?length WHERE {
+  { SELECT DISTINCT ?target WHERE { ?target a ex:Station } }
+  SERVICE <http://w3id.org/tripletrail/path> {
+    [] path:source ex:ANT ; path:target ?target ; path:nearest 2 ; path:minLength 1 ;
+       path:maxLength 8 ; path:direction "both" ; path:exceptPredicate (rdf:type) ;
+       path:length ?length .
+  }
+} ORDER BY ?length ?target
+```
+
+<!-- test: output -->
+```text
+target,length
+https://example.org/rail#GNT,2
+https://example.org/rail#MEC,2
+```
+
 ## OGC API Features: data for GIS tools
 
 `/ds/ogc` serves the dataset as [OGC API – Features](https://ogcapi.ogc.org/features/), which
