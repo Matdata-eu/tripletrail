@@ -72,6 +72,13 @@ curl -s http://localhost:7878/~/config.json | grep -o '"datasets":\[{"alias":fal
 Its files are at `/~/assets/` under the server's version and their digest, so a browser keeps
 them for a year and fetches new ones after an upgrade.
 
+When the server publishes its IRIs as Linked Data (`--base-iri`, see
+[Linked Data](../server.md#linked-data)), a browser that opens a resource's IRI gets the tools
+app's describe page of it, and the address stays the IRI: links to it, in a mail or another
+dataset, open in the app. A resource you follow in it opens at its own IRI too. Programs still
+get the data in the format they ask for, and `?format=html` (or the `.html` document) is the
+plain describe page.
+
 ## The Map page
 
 <http://localhost:7878/$/ui/map/ds> draws the dataset on OpenStreetMap, a layer per class with

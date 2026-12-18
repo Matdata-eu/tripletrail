@@ -3813,7 +3813,7 @@ admin pages and without the admin token. Its pages are one page that the server 
 | `/~/{ds}/search` | The Search page. |
 | `/~/{ds}/map` | The Map page (`?feature=` selects one). |
 | `/~/{ds}/explore?iri=` | The Explore page. |
-| `/~/{ds}/describe?iri=` | The resource's describe page (`/{ds}/describe?iri=`) under the app's header, with links to open it in Explore, Map and Query; a link followed in it changes the address. |
+| `/~/{ds}/describe?iri=` | The resource's describe page (`/{ds}/describe?iri=`) under the app's header, with links to open it in Explore, Map and Query; a link followed in it changes the address, and a resource's own IRI (below) opens in the whole window. |
 | `/~/{ds}/query` | MatGUI on the dataset; its tabs are kept apart from the admin UI's (`tripletrail-tools`). |
 
 The header names the tools and holds the dataset picker; links between the tools stay in the
@@ -3852,6 +3852,14 @@ page of the app sends:
   from the hosts of `--map-tiles` and `--map-basemap`, and images from the brand's hosts;
   MapLibre's workers from `blob:`; frames of the server only, and framed only by it.
 - `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`.
+
+With `--base-iri`, a resource's IRI opened as HTML (no suffix, no query string) answers with
+the app's page at that address, `200`, on the resource's describe tool (#43): the address stays
+the IRI, the answer keeps `Vary: Accept` and the `Link` headers to the other formats, and its
+policy is the app's. A resource that is not there keeps its `404`, `--see-other` keeps its
+`303` to the `.html` document, and `?format=html`, the `.html` document and
+`/{ds}/describe?iri=` stay the bare describe page (with its own `Content-Security-Policy`,
+framed only by the server), which the app shows in its frame.
 
 Search by meaning needs the dataset's profile, which is under `/$/`: the tools app's Search
 page offers words only, for now.
@@ -3997,7 +4005,8 @@ curl -H 'Accept: text/turtle' https://data.example.org/op/BE123
 
 - **Formats.** A suffix (`.ttl`, `.jsonld`, `.nt`, `.rdf`, `.html`) or `?format=` picks the
   format, else `Accept`; Turtle when nothing is asked for. A browser gets the resource's
-  describe page (see [Describe pages](#describe-pages)); `?format=view` gives that page's view
+  describe page (see [Describe pages](#describe-pages)), in the tools app when it is served
+  (see [The tools app at `/~/`](#the-tools-app-at-)); `?format=view` gives that page's view
   model as JSON.
 - **What is returned.** The concise bounded description over all graphs: the resource's
   triples and those of the blank nodes they reach, the blank nodes named `b0`, `b1`… in the
