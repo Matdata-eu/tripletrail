@@ -3861,8 +3861,9 @@ policy is the app's. A resource that is not there keeps its `404`, `--see-other`
 `/{ds}/describe?iri=` stay the bare describe page (with its own `Content-Security-Policy`,
 framed only by the server), which the app shows in its frame.
 
-Search by meaning needs the dataset's profile, which is under `/$/`: the tools app's Search
-page offers words only, for now.
+The tools app's Search page searches by meaning too: it finds the vector properties in
+`/{ds}/search/vectors` (#1354), not in the profile under `/$/`. Its AI services are the ones
+set up in the admin UI's Workbench in the same browser; an IRI needs none.
 
 **Sign-in (#44).** The tools read anonymously where the auth configuration allows it. The
 app's **Sign in** opens "Sign in with a key", and so does a 401 on a data call, a key the
@@ -4322,8 +4323,8 @@ nearest a vector, with their scores and descriptions in JSON-LD, for retrieval (
 
 The Search page's **Meaning** mode (#1269, the search box's Words · Meaning switch, `"mode":
 "meaning"` in the page's link, not sent to the server) asks it with the box's text or an IRI,
-`k=20`, on Enter. It lists the properties with `tt:vector` values from the dataset's profile,
-and the switch shows only when there are some; the filters do not apply to it. A text is turned into a vector in the browser by the user's AI service (the one set up
+`k=20`, on Enter. It lists the properties with `tt:vector` values from `/{ds}/search/vectors`
+(below), and the switch shows only when there are some; the filters do not apply to it. A text is turned into a vector in the browser by the user's AI service (the one set up
 for the Workbench's AI tab), whose OpenAI-compatible `POST {base URL}/embeddings` gets the text,
 the embedding model and the key; the server gets only the vector. The model is kept per service
 in the browser's `localStorage` (`tripletrail-ui_embedding-models`).
@@ -4358,6 +4359,11 @@ and **SPARQL ▾** (the search's SPARQL with a copy button, and **Open in Query*
 on the Query page). Three endpoints serve it, and programs; they read the same `search`
 reader's shapes, and a limited caller sees only what it can read.
 
+- `GET /{ds}/search/vectors` lists the properties with `tt:vector` values (#1354), the ones
+  Meaning searches: `{"properties": [{"property", "label", "count"}]}`, the most values first.
+  They come from the profile of what the caller may read (1,000 instances of each class), so a
+  property only on untyped resources is not listed, and `count` is that sample's.
+  `timeout=` asks for a shorter time than the dataset's query timeout.
 - `GET /{ds}/search/classes` lists the classes to search, in the order the **Records** and
   **Search** pages open on the first of (#1283): the classes a node shape of the dataset's own
   set or its pack targets (`shaped`: true) and that have instances, then the others, then

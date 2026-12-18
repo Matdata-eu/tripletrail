@@ -550,7 +550,20 @@ Anthropic has no embeddings, so pick another service for this. An IRI needs no A
 the resource's own vector is used.
 
 Meaning asks [`/{dataset}/search/similar`](../vector-search.md#retrieval-for-graphrag), as
-an application would.
+an application would. It finds the properties that hold vectors in the dataset's own search,
+so the tools app at `/~/` searches by meaning too:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/search/vectors
+```
+
+<!-- test: output -->
+```text
+{"properties":[]}
+```
+
+The sample network has no embeddings, so the list is empty and the switch stays hidden.
 
 ## The Records page
 

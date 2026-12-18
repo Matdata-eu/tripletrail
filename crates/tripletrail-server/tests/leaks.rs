@@ -527,6 +527,8 @@ fn paths() -> Vec<String> {
             "/ds/search/similar?property=urn:x:emb&vector=%5B1,0%5D&k=3",
             "/ds/search/similar?property=urn:x:emb&iri=urn:x:rel0&k=2",
             "/ds/search/similar?property=urn:x:emb&iri=urn:x:sec1",
+            // The vector properties Meaning offers (#1354), and how many values they have.
+            "/ds/search/vectors",
             "/ds/describe?iri=urn:x:rel3",
             "/ds/describe?iri=urn:x:p1",
             "/ds/describe?iri=urn:x:Feature",

@@ -837,12 +837,11 @@ const short = (iri) => iri.replace(/^.*[/#](?=[^/#]+$)/, "");
 // The resources whose vector (a `tt:vector` property) is nearest a text or a resource, from
 // /{ds}/search/similar. A text is turned into a vector in this browser by the user's own AI
 // service (the one set up for the Workbench's AI tab), so the key never reaches the server.
-const VECTOR = "http://w3id.org/tripletrail/fn#vector";
 const MODELS_KEY = "tripletrail-ui_embedding-models";
 const savedModels = () => { try { return JSON.parse(localStorage.getItem(MODELS_KEY) || "{}") || {}; } catch (e) { return {}; } };
 const saveModel = (id, model) => { try { localStorage.setItem(MODELS_KEY, JSON.stringify({ ...savedModels(), [id]: model })); } catch (e) { /* asked again next time */ } };
 
-/** The vector properties of the dataset (from its profile), `null` until they are known. */
+/** The vector properties of the dataset (from its search), `null` until they are known. */
 let meaning = null;
 const inMeaning = () => model.mode === "meaning" && !!(meaning && meaning.props.length);
 
@@ -851,16 +850,11 @@ const inMeaning = () => model.mode === "meaning" && !!(meaning && meaning.props.
 async function similar(ds) {
   let props = [];
   try {
-    // The tools app reads no server resource (#1335): no profile there, so no Meaning yet.
-    const url = ui.ctx.dataset(ds, "profile");
-    const profile = url ? await ui.api("GET", url, { params: { sample: 1000 } }) : {};
-    const seen = new Map();
-    for (const c of profile.classes || []) for (const p of c.properties || []) {
-      const n = ((p.datatypes || []).find((d) => d.datatype === VECTOR) || {}).count || 0;
-      if (n) seen.set(p.property, { iri: p.property, label: p.label || short(p.property), count: (seen.get(p.property) || { count: 0 }).count + n });
-    }
-    props = [...seen.values()].sort((a, b) => b.count - a.count);
-  } catch (e) { /* no profile to read: no Meaning */ }
+    // From the dataset's own search (#1354), so the tools app has it too: what the caller
+    // may read, without the server's profile under /$/.
+    const r = await ui.api("GET", "/" + encodeURIComponent(ds) + "/search/vectors");
+    props = (r.properties || []).map((p) => ({ iri: p.property, label: p.label || short(p.property), count: p.count }));
+  } catch (e) { /* nothing to read: no Meaning */ }
   if (!shown || shown.ds !== ds) return;
   const services = AI && props.length ? AI.connections() : [];
   const property = el("select", { id: "sb-meaning-property", "aria-label": "Vector property" }, props.map((p) => el("option", { value: p.iri, title: p.iri }, p.label)));
@@ -889,7 +883,8 @@ async function similar(ds) {
     el("label", {}, "Vectors in ", property),
     el("label", {}, "AI service ", service),
     el("label", {}, "Embedding model ", embModel),
-    services.length ? null : el("a", { class: "small", href: ui.ctx.link("workbench"), "data-route": "" }, "Set up an AI service"));
+    // The AI services are set up in the admin UI's Workbench: a link only where it is served.
+    services.length || !ui.ctx.link("workbench") ? null : el("a", { class: "small", href: ui.ctx.link("workbench"), "data-route": "" }, "Set up an AI service"));
   sw.hidden = false;
   settings.hidden = false;
   mode();
