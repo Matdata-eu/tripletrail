@@ -372,7 +372,7 @@ pub(crate) struct Collection {
 
 /// A facet of a collection (a property shape with `tts:facet`): what a map counts and filters
 /// its features by.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Facet {
     pub(crate) key: String,
     pub(crate) title: String,
@@ -413,7 +413,7 @@ impl Facet {
 }
 
 /// What a map view (`tts:MapView`) sets on one collection it shows.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct ViewPart {
     /// The view's `tts:key`.
     pub(crate) key: String,
@@ -432,7 +432,7 @@ pub(crate) struct ViewPart {
 }
 
 /// A map view's filter on one facet.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum ViewChoice {
     /// The values kept (`sh:in`), as the map's filters take them: an IRI or a literal's text.
     Values(Vec<String>),
@@ -614,7 +614,7 @@ pub(crate) fn unit_symbol(iri: &str) -> String {
 }
 
 /// SPARQL paths to a feature's time (`tts:time` on its property shapes).
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Time {
     instant: Option<String>,
     start: Option<String>,
@@ -628,6 +628,62 @@ impl Time {
 }
 
 impl Collection {
+    /// Whether `other` reads the same features with the same properties, facets and map
+    /// settings: a shapes profile's collection that the dataset's own indexes and caches can
+    /// serve (#1406).
+    pub(crate) fn reads_same(&self, other: &Collection) -> bool {
+        // Every field by name, with no `..`: a field added to `Collection` does not compile
+        // until it is compared here, so the dataset's caches never serve a profile that
+        // reads otherwise.
+        let Collection {
+            id,
+            class,
+            title,
+            description,
+            geometry,
+            properties,
+            filters,
+            facets,
+            schemas,
+            min_zoom,
+            merge_below,
+            draw_order,
+            order,
+            color,
+            instances,
+            time,
+            validity,
+            views,
+            id_base,
+            label_strip,
+            most_specific,
+            excludes,
+        } = self;
+        *id == other.id
+            && *class == other.class
+            && *title == other.title
+            && *description == other.description
+            && *geometry == other.geometry
+            && *properties == other.properties
+            && *filters == other.filters
+            && *facets == other.facets
+            && *schemas == other.schemas
+            && *min_zoom == other.min_zoom
+            && *merge_below == other.merge_below
+            && *draw_order == other.draw_order
+            && *order == other.order
+            && *color == other.color
+            && *instances == other.instances
+            && *time == other.time
+            && *validity == other.validity
+            && *views == other.views
+            && *id_base == other.id_base
+            && label_strip.as_ref().map(regex::Regex::as_str)
+                == other.label_strip.as_ref().map(regex::Regex::as_str)
+            && *most_specific == other.most_specific
+            && *excludes == other.excludes
+    }
+
     /// Whether the shapes say when the features are valid (`tts:time` or `tts:validity`),
     /// which `datetime` filters on.
     pub(crate) fn has_time(&self) -> bool {
@@ -1040,6 +1096,9 @@ impl Extents {
 
 /// The OGC API's caches of one dataset (#584), held by its [`crate::map_state::MapState`]
 /// and dropped with it: what were process-wide statics keyed by dataset.
+/// The profiles' IRIs and the grants' fingerprint of a profile's collections (#1367).
+type ProfileKey = (Vec<String>, Option<u64>);
+
 #[derive(Default)]
 pub(crate) struct OgcCaches {
     /// The extents per set of grants (by their fingerprint, #203), with the data version
@@ -1049,6 +1108,14 @@ pub(crate) struct OgcCaches {
     visible: Mutex<HashMap<(Reader, u64), (DataVersion, Collections)>>,
     /// The collections per reader, with the data version they were made for.
     collections: Mutex<HashMap<Reader, (DataVersion, Collections)>>,
+    /// The map's collections of a shapes profile (#1367), by the profiles' IRIs and the
+    /// grants' fingerprint, with the data version they were made for: apart from the
+    /// dataset's own, so that no profile's collections answer for another's.
+    profiled: Mutex<HashMap<ProfileKey, (DataVersion, Collections)>>,
+    /// The dataset's own collections narrowed to those of a profile that read the same
+    /// (#1406), or `None` when one reads otherwise, by profiles and grants, for the data version
+    /// the own collections were made for.
+    shared: Mutex<HashMap<ProfileKey, (DataVersion, Option<Collections>)>>,
     /// The readers whose collections are being made again in the background.
     rebuilding: Mutex<HashSet<Reader>>,
     /// The number of features of each collection unfiltered, by collection and grants'
@@ -1282,6 +1349,19 @@ fn bbox_of(
         });
     }
     Some(bbox)
+}
+
+/// The classes the OGC API serves as collections (that `view` sees), with their collection's
+/// id: the layers of the Map page, which the Search page's Map view draws (#1378).
+pub(crate) fn served(
+    state: &State,
+    entry: &Entry,
+    view: &View,
+) -> Result<Vec<(NamedNode, String)>, HttpError> {
+    Ok(collections(state, entry, view)?
+        .iter()
+        .map(|c| (c.class.clone(), c.id.clone()))
+        .collect())
 }
 
 /// The collections the `ogc-features` reader reads (that `view` sees, when given).
@@ -1615,9 +1695,128 @@ fn make_collections(
     reader: Reader,
     view: &View,
 ) -> Result<Vec<Collection>, HttpError> {
-    let shapes = crate::shapes::projected(state, entry, reader, view)?;
+    make_collections_in(state, entry, reader, view, &[])
+}
+
+/// The map's collections of the shapes of `profiles` that `view` may read (#1367), kept per
+/// profiles and grants for the data version they were made for. Nothing made from them is
+/// kept (the tiles route treats them as a preview's).
+pub(crate) fn profile_collections(
+    state: &State,
+    entry: &Entry,
+    profiles: &[NamedNode],
+    view: &View,
+) -> Result<Collections, HttpError> {
+    let key = (
+        profiles
+            .iter()
+            .map(|p| p.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        view.fingerprint(),
+    );
+    let version = data_version(state, entry);
+    if let Some(version) = version
+        && let Some((made_for, kept)) = lock(&entry.map.ogc.profiled).get(&key)
+        && *made_for == version
+    {
+        return Ok(Arc::clone(kept));
+    }
+    let made = make_collections_in(state, entry, Reader::Map, view, profiles)?;
+    let made: Collections = Arc::new(if view.fingerprint().is_some() {
+        readable(entry, view, made)
+    } else {
+        made
+    });
+    view.check()?;
+    if let Some(version) = version {
+        let mut cache = lock(&entry.map.ogc.profiled);
+        if cache.len() >= VISIBLE_KEPT {
+            cache.clear();
+        }
+        cache.insert(key, (version, Arc::clone(&made)));
+    }
+    Ok(made)
+}
+
+/// The collections `view` sees of the dataset's own, narrowed to those of `profiles`, with the
+/// data version they were made for, when each of the profile's collections reads the same as
+/// the dataset's own with its id (#1406): the dataset's indexes and kept tiles then serve the
+/// profile. `None` when one reads otherwise. Kept per profiles and grants.
+pub(crate) fn shared_profile(
+    state: &State,
+    entry: &Entry,
+    profiles: &[NamedNode],
+    view: &View,
+) -> Result<Option<(Collections, Option<DataVersion>)>, HttpError> {
+    let (own, made_for) = collections_for(state, entry, Reader::Map)?;
+    let key = (
+        profiles
+            .iter()
+            .map(|p| p.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        view.fingerprint(),
+    );
+    if let Some(version) = made_for
+        && let Some((kept_for, kept)) = lock(&entry.map.ogc.shared).get(&key)
+        && *kept_for == version
+    {
+        return Ok(kept.clone().map(|c| (c, made_for)));
+    }
+    let narrowed = match shared_profile_ids(state, entry, profiles)? {
+        Some(ids) => {
+            let seen = visible(state, entry, Reader::Map, &own, made_for, view)?;
+            let narrowed: Collections = Arc::new(
+                seen.iter()
+                    .filter(|c| ids.contains(&c.id))
+                    .cloned()
+                    .collect(),
+            );
+            Some(narrowed)
+        }
+        None => None,
+    };
+    if let Some(version) = made_for {
+        let mut cache = lock(&entry.map.ogc.shared);
+        if cache.len() >= VISIBLE_KEPT {
+            cache.clear();
+        }
+        cache.insert(key, (version, narrowed.clone()));
+    }
+    Ok(narrowed.map(|c| (c, made_for)))
+}
+
+/// The ids of the map's collections of `profiles` when each reads the same as the dataset's
+/// own collection with its id (#1406): the dataset's own collections, indexes and caches then
+/// serve the profile, narrowed to these. `None` when one differs (its node shape lends or takes
+/// something the profile leaves out), and the profile's collections are read on their own.
+fn shared_profile_ids(
+    state: &State,
+    entry: &Entry,
+    profiles: &[NamedNode],
+) -> Result<Option<HashSet<String>>, HttpError> {
+    let own = collections_for(state, entry, Reader::Map)?.0;
+    let profiled = profile_collections(state, entry, profiles, &View::default())?;
+    let mut ids = HashSet::new();
+    for c in profiled.iter() {
+        if !own.iter().any(|o| o.reads_same(c)) {
+            return Ok(None);
+        }
+        ids.insert(c.id.clone());
+    }
+    Ok(Some(ids))
+}
+
+/// The collections `reader` reads of the shapes of `profiles` (none: every shape).
+fn make_collections_in(
+    state: &State,
+    entry: &Entry,
+    reader: Reader,
+    view: &View,
+    profiles: &[NamedNode],
+) -> Result<Vec<Collection>, HttpError> {
+    let shapes = crate::shapes::projected_in(state, entry, reader, view, profiles)?;
     let mut collections = collections_of(&shapes)?;
-    if reader == Reader::Map && view.fingerprint().is_none() {
+    if reader == Reader::Map && view.fingerprint().is_none() && profiles.is_empty() {
         index_text_facets(state, entry);
     }
     // The later geometry ways, for the instances the earlier ones leave without (#259).

@@ -665,7 +665,7 @@ function results() {
   const box = document.getElementById("sb-results");
   if (!box || !found) return;
   const { r, rows, c, sent } = found;
-  const views = c.geometry && c.collection ? [...VIEWS, ["map", "Map"]] : VIEWS;
+  const views = c.geometry && c.map ? [...VIEWS, ["map", "Map"]] : VIEWS;
   const view = views.some(([v]) => v === model.view) ? model.view : "table";
   if (mapNow) { mapNow.map.remove(); mapNow = null; }
   const tools = el("div", { class: "sb-toolbar" },
@@ -674,7 +674,7 @@ function results() {
         onclick: () => { model.view = v === "table" ? undefined : v; writeModel(); results(); box.querySelector(".sb-view[aria-checked=true]")?.focus(); } }, title))),
     columnsMenu(c),
     el("span", { class: "grow" }),
-    c.geometry && c.collection ? mapPageLink(c) : null,
+    c.geometry && c.map ? mapPageLink(c) : null,
     el("button", { class: "btn small", type: "button", id: "sb-save", "aria-expanded": "false", "aria-controls": "sb-save-form",
       onclick: (e) => toggleSaveForm(e.currentTarget) }, "Save search"),
     el("button", { class: "btn small", type: "button", onclick: copyLink }, "Copy link"),
@@ -747,7 +747,7 @@ const mapFacts = new Map();
 function facts(ds, collection) {
   const key = ds + "\u0000" + collection;
   if (!mapFacts.has(key)) {
-    const get = (path) => fetch(base() + "/" + encodeURIComponent(ds) + path).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const get = (path) => ui.fetch(base() + "/" + encodeURIComponent(ds) + path).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     mapFacts.set(key, Promise.all([get("/tiles/facets/" + encodeURIComponent(collection)), get("/ogc/collections")])
       .then(([f, o]) => ({ facets: (f && f.facets) || [], others: ((o && o.collections) || []).map((x) => x.id) })));
   }
@@ -759,15 +759,13 @@ function facts(ds, collection) {
 function mapPageLink(c) {
   const ds = shown.ds;
   const sent = sentModel();
-  const a = el("a", { class: "btn small", id: "sb-map-page", href: ui.ctx.link("map", ds), "data-route": true }, "Open on the Map page");
-  const note = el("span", { class: "muted small sb-map-left" });
-  facts(ds, c.collection).then(({ facets, others }) => {
-    const { query, left } = SearchMap.mapQuery(sent, c.collection, facets, others);
+  const note = el("span", { class: "muted small sb-map-left", id: "sb-map-left" });
+  // The note is the link's description, read out with it (#1380).
+  const a = el("a", { class: "btn small", id: "sb-map-page", href: ui.ctx.link("map", ds), "data-route": true, "aria-describedby": "sb-map-left" }, "Open on the Map page");
+  facts(ds, c.map).then(({ facets, others }) => {
+    const { query, left } = SearchMap.mapQuery(sent, c.map, facets, others);
     a.href = ui.ctx.link("map", ds, query);
-    if (left.length) {
-      note.textContent = "Without " + left.join(", ");
-      a.title = "The Map page's filters cannot say " + left.join(", ") + ", so it shows more";
-    }
+    note.textContent = SearchMap.leftNote(left);
   });
   return el("span", { class: "sb-map-to" }, note, a);
 }
@@ -781,7 +779,7 @@ function mapView(rows, c) {
   const status = el("p", { class: "muted small sb-map-status", "aria-live": "polite" }, "Drawing the results…");
   const lit = (i) => { for (const li of list.children) li.classList.toggle("sb-lit", Number(li.dataset.i) === i); };
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--brand").trim();
-  SearchMap.show(canvas, { base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.collection, rows, accent, hover: lit,
+  SearchMap.show(canvas, { get: ui.fetch, base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.map, rows, accent, hover: lit,
     open: (i) => { location.href = rows[i].describe; } }).then((m) => {
     if (!canvas.isConnected) { m && m.map.remove(); return; }
     if (!m) { status.textContent = "The map cannot be drawn in this browser."; return; }
@@ -837,12 +835,11 @@ const short = (iri) => iri.replace(/^.*[/#](?=[^/#]+$)/, "");
 // The resources whose vector (a `tt:vector` property) is nearest a text or a resource, from
 // /{ds}/search/similar. A text is turned into a vector in this browser by the user's own AI
 // service (the one set up for the Workbench's AI tab), so the key never reaches the server.
-const VECTOR = "http://w3id.org/tripletrail/fn#vector";
 const MODELS_KEY = "tripletrail-ui_embedding-models";
 const savedModels = () => { try { return JSON.parse(localStorage.getItem(MODELS_KEY) || "{}") || {}; } catch (e) { return {}; } };
 const saveModel = (id, model) => { try { localStorage.setItem(MODELS_KEY, JSON.stringify({ ...savedModels(), [id]: model })); } catch (e) { /* asked again next time */ } };
 
-/** The vector properties of the dataset (from its profile), `null` until they are known. */
+/** The vector properties of the dataset (from its search), `null` until they are known. */
 let meaning = null;
 const inMeaning = () => model.mode === "meaning" && !!(meaning && meaning.props.length);
 
@@ -851,16 +848,11 @@ const inMeaning = () => model.mode === "meaning" && !!(meaning && meaning.props.
 async function similar(ds) {
   let props = [];
   try {
-    // The tools app reads no server resource (#1335): no profile there, so no Meaning yet.
-    const url = ui.ctx.dataset(ds, "profile");
-    const profile = url ? await ui.api("GET", url, { params: { sample: 1000 } }) : {};
-    const seen = new Map();
-    for (const c of profile.classes || []) for (const p of c.properties || []) {
-      const n = ((p.datatypes || []).find((d) => d.datatype === VECTOR) || {}).count || 0;
-      if (n) seen.set(p.property, { iri: p.property, label: p.label || short(p.property), count: (seen.get(p.property) || { count: 0 }).count + n });
-    }
-    props = [...seen.values()].sort((a, b) => b.count - a.count);
-  } catch (e) { /* no profile to read: no Meaning */ }
+    // From the dataset's own search (#1354), so the tools app has it too: what the caller
+    // may read, without the server's profile under /$/.
+    const r = await ui.api("GET", "/" + encodeURIComponent(ds) + "/search/vectors");
+    props = (r.properties || []).map((p) => ({ iri: p.property, label: p.label || short(p.property), count: p.count }));
+  } catch (e) { /* nothing to read: no Meaning */ }
   if (!shown || shown.ds !== ds) return;
   const services = AI && props.length ? AI.connections() : [];
   const property = el("select", { id: "sb-meaning-property", "aria-label": "Vector property" }, props.map((p) => el("option", { value: p.iri, title: p.iri }, p.label)));
@@ -889,7 +881,8 @@ async function similar(ds) {
     el("label", {}, "Vectors in ", property),
     el("label", {}, "AI service ", service),
     el("label", {}, "Embedding model ", embModel),
-    services.length ? null : el("a", { class: "small", href: ui.ctx.link("workbench"), "data-route": "" }, "Set up an AI service"));
+    // The AI services are set up in the admin UI's Workbench: a link only where it is served.
+    services.length || !ui.ctx.link("workbench") ? null : el("a", { class: "small", href: ui.ctx.link("workbench"), "data-route": "" }, "Set up an AI service"));
   sw.hidden = false;
   settings.hidden = false;
   mode();

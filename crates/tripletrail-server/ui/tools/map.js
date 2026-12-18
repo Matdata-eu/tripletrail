@@ -58,6 +58,7 @@ let shown = null; // the dataset on the map
 let tools = null; // the map's tools (map-tools.js): the area drawn, measuring
 let when = ""; // the time shown (`datetime`, map-share.js), or "" for every time
 let preview = null; // the id of proposed shapes it is drawn with (/{ds}/tiles/preview/{id}), or null
+let profiles = []; // the shapes profiles it is drawn with (`profile=`, #1367), or none: every shape
 let labelStrip = null; // what the shapes take out of labels (tts:labelStrip), or null
 let overview = null; // what the layers hold in view (map-overview.js, #1214)
 let ogcShown = null; // the collections in view, for the OGC API panel (map-ogc.js)
@@ -94,8 +95,13 @@ function stopVersion() {
   document.removeEventListener("visibilitychange", versionCheck.check);
   versionCheck = null;
 }
-/** A path under the dataset's tiles, or under the preview's. */
-const tilesPath = (rest) => (preview ? "tiles/preview/" + preview + "/" : "tiles/") + rest;
+/** `path` with the page's shapes profiles (`profile=`, #1367). */
+const withProfiles = (path) => profiles.length
+  ? path + (path.includes("?") ? "&" : "?") + profiles.map((p) => "profile=" + encodeURIComponent(p)).join("&")
+  : path;
+
+/** A path under the dataset's tiles, or under the preview's, with the page's profiles. */
+const tilesPath = (rest) => withProfiles((preview ? "tiles/preview/" + preview + "/" : "tiles/") + rest);
 const page = () => document.getElementById("page-map");
 const el = (...a) => ui.el(...a);
 /** An icon of ICONS, hidden from screen readers (its button has a label). */
@@ -137,7 +143,7 @@ const sameOrigin = (url) => {
   } catch (e) { return false; }
 };
 async function getJson(url) {
-  const r = await fetch(url, { headers: { Accept: "application/json", ...headers() } });
+  const r = await ui.fetch(url, { headers: { Accept: "application/json", ...headers() } });
   // The map's style, facets and search say the tile version on the way (#869).
   if (r.ok && map && !preview) takeVersion(r.headers.get("TripleTrail-Tile-Version"));
   if (!r.ok) {
@@ -152,7 +158,7 @@ async function getJson(url) {
 const service = (ds, path) => "/" + encodeURIComponent(ds) + "/" + path;
 /** A query's answer from the dataset, as SPARQL JSON, with the caller's headers. */
 async function sparqlJson(ds, query) {
-  const r = await fetch(service(ds, "sparql"), { method: "POST", body: new URLSearchParams({ query }),
+  const r = await ui.fetch(service(ds, "sparql"), { method: "POST", body: new URLSearchParams({ query }),
     headers: { Accept: "application/sparql-results+json", ...headers() } });
   if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
   return r.json();
@@ -170,7 +176,7 @@ const layered = new Map();
 let datasetNames = [];
 function hasLayers(ds) {
   if (!layered.has(ds)) {
-    layered.set(ds, fetch(service(ds, "tiles/style.json"), { headers: { Accept: "application/json", ...headers() } })
+    layered.set(ds, ui.fetch(service(ds, "tiles/style.json"), { headers: { Accept: "application/json", ...headers() } })
       .then((r) => (r.ok ? r.json() : null))
       .then((style) => !!(style && style.metadata && (style.metadata["tripletrail:collections"] || []).length))
       .catch(() => false));
@@ -208,10 +214,14 @@ async function render(shared, args) {
   // Proposed shapes to draw with instead of the dataset's own (#146), from the Workbench.
   const wanted = new URLSearchParams(location.search).get("preview");
   const previewId = wanted && /^[0-9a-f]{32}$/.test(wanted) ? wanted : null;
-  if (name === shown && previewId === preview && map && root.querySelector(".map-canvas")) return;
+  // The shapes profiles to draw with (#1367): the server refuses one it does not know.
+  const wantedProfiles = new URLSearchParams(location.search).getAll("profile").filter(Boolean);
+  if (name === shown && previewId === preview && wantedProfiles.join(" ") === profiles.join(" ")
+    && map && root.querySelector(".map-canvas")) return;
   leave();
   shown = name;
   preview = previewId;
+  profiles = wantedProfiles;
   const select = el("select", { id: "map-ds", onchange: (e) => ui.go("map/" + encodeURIComponent(e.target.value)) },
     datasets.map((d) => el("option", { value: d, selected: d === name }, d)));
   const status = el("span", { class: "muted small", id: "map-status" });
@@ -297,9 +307,11 @@ async function render(shared, args) {
     zoom: startOf(name) ? startOf(name).zoom : 1,
     // The caller's headers (a key, #44) only to this server: the origin compared whole, as a
     // host that only begins with this one's text is another.
-    // MapLibre's workers fetch past base.js: the request goes where the page's would (#47).
+    // MapLibre's workers fetch past base.js: the request goes where the page's would (#47),
+    // with the dataset's shapes profile (#1401).
     transformRequest: (asked) => {
-      const url = window.ttUrl?.(asked) ?? asked;
+      const p = ui.profiled(asked);
+      const url = window.ttUrl?.(p) ?? p;
       return sameOrigin(url) ? { url, headers: headers() } : { url };
     },
   });
@@ -396,7 +408,11 @@ async function render(shared, args) {
 /** The base maps a viewer can pick: the server's (`tripletrail:basemaps`), the first also in
  *  grey so coloured features stand out, and none (the page's own background). */
 function basemapChoices(style) {
-  const listed = ((style.metadata && style.metadata["tripletrail:basemaps"]) || []).filter((b) => b && b.key && b.tiles);
+  // The tools app's own base maps (`--tools-config`, #45), else the server's.
+  // Their credit is text, which MapLibre would read as HTML.
+  const text = (t) => String(t || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const own = ui && Array.isArray(ui.basemaps) ? ui.basemaps.map((b) => ({ ...b, attribution: text(b.attribution) })) : null;
+  const listed = (own || (style.metadata && style.metadata["tripletrail:basemaps"]) || []).filter((b) => b && b.key && b.tiles);
   const out = [];
   listed.forEach((b, i) => {
     out.push(b);
@@ -667,6 +683,7 @@ function writeState({ hidden, chosen, colors, area, view, basemap, defaultBasema
   if (view) q.set("view", view);
   if (basemap && basemap !== defaultBasemap) q.set("basemap", basemap);
   if (preview) q.set("preview", preview);
+  for (const p of profiles) q.append("profile", p);
   const open = new URLSearchParams(location.search).get("feature");
   if (open) q.set("feature", open);
   const search = q.toString();
@@ -1098,8 +1115,9 @@ const startViews = () => {
   try { return JSON.parse(document.documentElement.dataset.mapViews || "{}") || {}; } catch (e) { return {}; }
 };
 function startOf(ds) {
-  const VIEWS = startViews();
-  const view = (Object.prototype.hasOwnProperty.call(VIEWS, ds) && VIEWS[ds]) || document.documentElement.dataset.mapView || "";
+  // The tools app's come from its config, of the datasets the caller may read (#45).
+  const views = ui && ui.mapViews ? ui.mapViews : startViews();
+  const view = (Object.prototype.hasOwnProperty.call(views, ds) && views[ds]) || document.documentElement.dataset.mapView || "";
   const [zoom, lat, lon] = String(view).split("/").map(Number);
   return [zoom, lat, lon].every(Number.isFinite) ? { zoom, center: [lon, lat] } : null;
 }
@@ -1183,7 +1201,7 @@ async function featureIris(ds, hits) {
   for (const [layer, ids] of numbered) {
     const query = [...ids].slice(0, 1000).map((n) => "id=" + n).join("&");
     try {
-      const found = await getJson(service(ds, "tiles/iris/" + encodeURIComponent(layer) + "?" + query));
+      const found = await getJson(service(ds, withProfiles("tiles/iris/" + encodeURIComponent(layer) + "?" + query)));
       for (const n of ids) for (const iri of found[n] || []) out.push([iri, layer]);
     } catch (e) { /* those features stay out of the list */ }
   }
@@ -1233,7 +1251,7 @@ function setFeature(iri) {
   if (url.href !== location.href) history.replaceState(history.state, "", url.pathname + url.search + url.hash);
 }
 
-const describeUrl = (ds, iri) => service(ds, "describe?iri=" + encodeURIComponent(iri));
+const describeUrl = (ds, iri) => service(ds, withProfiles("describe?iri=" + encodeURIComponent(iri)));
 
 /** The detail panel: the feature's describe page beside the map, fetched with the caller's
  *  headers (so it works on datasets that need a key), its links to other resources opening
@@ -1258,7 +1276,7 @@ async function detail(ds, iri, title, collection) {
       el("strong", { class: "map-name", title: iri }, title),
       ui.copyButton(iri),
       el("a", { class: "btn small", href: describeUrl(ds, iri), target: "_blank", rel: "noopener" }, "Open page"),
-      el("a", { class: "btn small", href: ui.ctx.link("explore", ds, "iri=" + encodeURIComponent(iri)), "data-route": true,
+      el("a", { class: "btn small", href: ui.ctx.link("explore", ds, new URLSearchParams([["iri", iri], ...profiles.map((p) => ["profile", p])]).toString()), "data-route": true,
         title: "Walk the graph from this feature" }, "Explore"),
       tools ? el("button", { type: "button", class: "btn small", title: "Filter the map by this feature's geometry (the Tools panel sets how)",
         onclick: (e) => tools.useFeature(iri, e.target.closest(".map-detail-head").querySelector("strong").textContent) }, "Filter by it") : null,
@@ -1272,7 +1290,7 @@ async function detail(ds, iri, title, collection) {
   }
   let html;
   try {
-    const r = await fetch(describeUrl(ds, iri) + "&format=html", { headers: { Accept: "text/html", ...headers() } });
+    const r = await ui.fetch(describeUrl(ds, iri) + "&format=html", { headers: { Accept: "text/html", ...headers() } });
     html = await r.text();
     if (!r.ok) throw new Error(html.trim() || r.statusText);
   } catch (e) {
@@ -1399,7 +1417,7 @@ async function labels(ds, iris) {
   if (!safe.length) return [];
   const query = "SELECT ?s ?label WHERE { VALUES ?s { " + safe.map((i) => "<" + i + ">").join(" ") +
     " } VALUES ?p { " + LABELS.map((p) => "<" + p + ">").join(" ") + " } ?s ?p ?label FILTER(isLiteral(?label)) }";
-  const r = await fetch(service(ds, "sparql"), {
+  const r = await ui.fetch(service(ds, "sparql"), {
     method: "POST",
     headers: { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json", ...headers() },
     body: query,

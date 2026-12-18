@@ -61,12 +61,12 @@ is asked for as the caller. The datasets it lists come from its public config:
 
 <!-- test: run -->
 ```sh
-curl -s http://localhost:7878/~/config.json | grep -o '"datasets":\[{"alias":false,"mode":"[a-z-]*","name":"ds"}\]'
+curl -s http://localhost:7878/~/config.json | grep -o '"datasets":\[{"alias":false,"alone":false,"mode":"[a-z-]*","name":"ds"'
 ```
 
 <!-- test: output -->
 ```text
-"datasets":[{"alias":false,"mode":"read-write","name":"ds"}]
+"datasets":[{"alias":false,"alone":false,"mode":"read-write","name":"ds"
 ```
 
 Its files are at `/~/assets/` under the server's version and their digest, so a browser keeps
@@ -78,9 +78,17 @@ nothing anonymously (an `--auth-config` with `"anonymous": false`, see
 app asks for it by itself when there is nothing to read without one, when the server refuses a
 request for want of one, and again when a key stops working, and you stay on the page you were on. The key is kept in that browser tab
 only, until you click **Sign out** or close the tab, and sent only to this server: a query
-that MatGUI sends to another endpoint goes without it. While you are signed in, MatGUI keeps no
+that MatGUI sends to another endpoint goes without it. Signed in, a describe page's map, its
+other RDF formats and its **Download** work with the key too. While you are signed in, MatGUI keeps no
 tabs or query history. The tools app has no admin token and no "view as": those are the admin
 UI's.
+
+When the server publishes its IRIs as Linked Data (`--base-iri`, see
+[Linked Data](../server.md#linked-data)), a browser that opens a resource's IRI gets the tools
+app's describe page of it, and the address stays the IRI: links to it, in a mail or another
+dataset, open in the app. A resource you follow in it opens at its own IRI too. Programs still
+get the data in the format they ask for, and `?format=html` (or the `.html` document) is the
+plain describe page.
 
 The tools app is built for WCAG 2.1 AA and checked against it in the light and the dark
 theme: names and labels, contrast, visible focus and the page's language. Every control works by
@@ -89,6 +97,117 @@ Explore graph have text beside them for a screen reader and the keyboard. On the
 **Features in view** under the layers lists what is drawn in view, and each one opens
 beside the map. On the Explore page, **The graph as a list** under the graph lists the nodes
 shown, with their links in and out, and each one opens as a click on it would.
+
+### Configuring the tools app
+
+A file given with `--tools-config` names the app and chooses what it offers: its title, logo,
+accent colour, a footer line and links, which datasets it lists (in that order) with which
+tools, the one it opens on, and the base maps of its map. Every value is text or an `http(s)`
+URL, never HTML:
+
+<!-- test: file tools.yaml -->
+```yaml
+title: Belgian rail network
+footer: Sample data of the TripleTrail guide
+links:
+  - label: About
+    url: https://docs.tripletrail.eu/guide/
+datasets:
+  - name: ds
+    tools: [search, map, explore, describe, query]
+default: ds
+```
+
+<!-- test: serve -->
+```sh
+tripletrail serve --load network.ttl --ui admin,tools --tools-config tools.yaml
+```
+
+A tool that a dataset does not list is gone from the header and the links, and its page answers
+as one that does not exist; a dataset that is not listed is not in the app at all. That is
+presentation, not access control: the dataset's own endpoints answer as before. The app reads
+the result from its config:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/~/config.json | grep -o '"title":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"title":"Belgian rail network"
+```
+
+#### An app of its own for a dataset
+
+A dataset marked `alone: true` gets an app of its own, at its own address, for a team or a
+project that should see only that dataset. Its pages show the dataset's name where the picker
+was, and their header, the logo and the links lead only to its own tools. The shared app at `/~/`
+leaves it out of its picker and never opens on it, so it is reached only by its own link:
+
+<!-- test: file own-apps.yaml -->
+```yaml
+datasets:
+  - name: ds
+    alone: true
+  - name: sandbox
+```
+
+<!-- test: serve -->
+```sh
+tripletrail serve --dataset ds --dataset sandbox --load network.ttl --ui tools --tools-config own-apps.yaml
+```
+
+The app's own address is `http://localhost:7878/~/ds/search`, and its config marks it:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/~/config.json | grep -o '"alone":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"alone":true
+"alone":false
+```
+
+This too is presentation, not access control: anyone who knows the address opens the app, and
+the dataset's endpoints answer as before. To keep a dataset from some readers, give them keys
+or policies that leave it out.
+
+#### A shapes profile for the app
+
+When the dataset's shapes are grouped into profiles (use cases, such as one for the public and
+one for operations), the tools app can read with one of them: `profile` at the top of the file
+is the app's, and a dataset's own `profile` wins over it. Every request the tools make to the
+dataset's readers then carries `profile=`, so Search, the Map, Describe and Explore show only the node
+shapes in that profile and those in none:
+
+<!-- test: file profile-app.yaml -->
+```yaml
+profile: https://example.org/rail#Public
+datasets:
+  - ds
+```
+
+<!-- test: serve -->
+```sh
+tripletrail serve --load network.ttl --ui tools --tools-config profile-app.yaml
+```
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/~/config.json | grep -o '"profile":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"profile":"https://example.org/rail#Public"
+```
+
+The profile must be one the dataset's shapes declare (`a tts:Profile`) or name
+(`tts:inProfile`): the tools show the server's error for one they don't. Like the rest of the
+file, it changes what the app shows, not what anyone may read.
 
 ### A tool on another site
 
@@ -459,11 +578,14 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
   the properties with one value per result sort; the arrow shows which.
 - **Cards** show each result's name, its class and the shown properties, for a few results with
   long values.
-- **Map**, for a class with geometry, lists the results beside a map of them: pointing at one
+- **Map**, for a class the Map page has a layer of, lists the results beside a map of them
+  (also a class drawn with a linked feature's geometry, such as masts drawn with the section
+  they stand on; the link itself, `onSection`, is a facet and a column like any other): pointing at one
   in the list lights it up on the map, and the other way round, and a click on the map opens its
   describe page. **Open on the Map page** opens the class's layer alone there with the filters
   that page can say (ticked values, number ranges, words in a text, the map area); what it
-  cannot say, such as the name search, is named beside the link. In the table, **Open in** has
+  cannot say, such as the name search, is named beside the link: "The Map page can't filter by
+  this, so it shows more: the name search "S0"". In the table, **Open in** has
   a **Map** link that opens each result on the Map page.
 - The results come 50 at a time, "1–50 of 120", and **Show 50 more** adds the next ones below.
   The search pages up to its millionth result; narrow it to see past that.
@@ -619,7 +741,20 @@ Anthropic has no embeddings, so pick another service for this. An IRI needs no A
 the resource's own vector is used.
 
 Meaning asks [`/{dataset}/search/similar`](../vector-search.md#retrieval-for-graphrag), as
-an application would.
+an application would. It finds the properties that hold vectors in the dataset's own search,
+so the tools app at `/~/` searches by meaning too:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/search/vectors
+```
+
+<!-- test: output -->
+```text
+{"properties":[]}
+```
+
+The sample network has no embeddings, so the list is empty and the switch stays hidden.
 
 ## The Records page
 
@@ -629,8 +764,10 @@ lists its tables. On the left is a narrow rail of the classes with how many reco
 window the dataset is the one picked in the top bar's search box, and on a narrower one the
 rail has its own picker. It opens on the same class as the Search page: one with a shape of
 your own and records, else the largest, never a class of the ontology itself such as
-`owl:Class`. Pick a class, and the rest of the page shows its records in a grid, a column per
-property:
+`owl:Class`. A record is a resource with an IRI: a blank node has no address to open, so it is
+neither listed nor counted, and a class whose members are all blank nodes (an
+`owl:AllDisjointClasses` axiom, say) shows *0 records* and says so. Pick a class, and the rest
+of the page shows its records in a grid, a column per property:
 
 Above the grid are the class's name and count, **Edit cells**, the **⋯** menu and **+ New**
 (for a class that can be written). Under them is the filter bar:
@@ -665,8 +802,9 @@ The link keeps the search and the filters (`q=` and an `f=` per chip, such as
   instead of scrolling** in the **⋯** menu pages through the records 50 at a time, with a box at
   the foot for 25, 100 or 500; the browser keeps both choices. The server does the sorting, the
   filtering and the paging, so a class of a million records stays quick.
-- Right-click a column's header for **Fit columns to the page** and **Fit to content**, as in
-  the **⋯** menu.
+- Each column starts as wide as its values, with empty space after the last one, so a record
+  opened beside the grid leaves them in view. Right-click a column's header for **Fit columns
+  to the page** and **Fit to content**, as in the **⋯** menu.
 - A resource in a cell links to its describe page; a plain click on it opens the row's record, as a
   click on the row does. Ctrl+click it (⌘+click on a Mac) to describe it in the record drawer,
   and Ctrl+Shift+click to open the drawer at the resources that link to it, as the
@@ -1049,6 +1187,37 @@ step,from,edge,to
 4,https://example.org/rail#S01,https://example.org/rail#from,https://example.org/rail#BXS
 5,https://example.org/rail#BXS,https://example.org/rail#from,https://example.org/rail#S09
 6,https://example.org/rail#S09,https://example.org/rail#to,https://example.org/rail#OTN
+```
+
+When you don't know the other end, select a node and click **Find nearest…**. The form asks
+for a condition: a class, a link the node must have, words (full-text search) or a SPARQL
+pattern over `?target`. It also asks how many nodes to find and how far to look (at most 8
+links). **Find** lists the nearest matches with their distance and draws them with their paths,
+highlighted; click a match to select it. The page uses the path search's `path:nearest`
+([chapter 5](05-routing.md)), which stops as soon as it has them. **Open as SPARQL** opens the
+query on the Query page, and the link keeps the search, so it finds the same list again. From
+Antwerp-Central, the two nearest stations:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX path: <http://w3id.org/tripletrail/path#>
+SELECT ?target ?length WHERE {
+  { SELECT DISTINCT ?target WHERE { ?target a ex:Station } }
+  SERVICE <http://w3id.org/tripletrail/path> {
+    [] path:source ex:ANT ; path:target ?target ; path:nearest 2 ; path:minLength 1 ;
+       path:maxLength 8 ; path:direction "both" ; path:exceptPredicate (rdf:type) ;
+       path:length ?length .
+  }
+} ORDER BY ?length ?target
+```
+
+<!-- test: output -->
+```text
+target,length
+https://example.org/rail#GNT,2
+https://example.org/rail#MEC,2
 ```
 
 ## OGC API Features: data for GIS tools
@@ -2447,7 +2616,15 @@ to open the shape at that setting on Browse. Under the list, **Map**, **Describe
 **Search** and **REST API** open those pages in a new tab drawn with the draft. Beside it are
 **Validation** and **Make it live**: **Save**, **Propose as a pull request…** (TripleTrail
 Enterprise, when the shapes come from git), **Export Turtle** and **Discard the draft**. A save
-the server refuses opens Browse at the field it is about, with the reason next to it.
+the server refuses opens Browse at the field it is about, with the reason next to it. A **Note**
+typed above **Save** goes with the change into the [shapes history](#see-what-changed-in-the-shapes).
+
+Under the previews, **Saved changes** lists what was saved before, newest first, twenty at a time
+(**Show older changes** for more): when, who, what (*Edited on this page, version 4*, a file
+saved, a rollback, a pull from git, a pack installed), the note, and each field that changed
+with its old value struck through and the new one. A shape added or removed whole shows its
+Turtle. Pick a shape there to open its **History** tab on Browse (`?tab=history`), which lists
+the saved changes to that shape and its property shapes only.
 
 **Diagram**, the fourth page (`?mode=diagram`), draws every node shape of the dataset as a box,
 like a UML class diagram: its name, its layer, its attributes (`maxSpeed : integer [1]`) and the
@@ -2575,7 +2752,8 @@ stations in English:
 <!-- test: file edit.json -->
 ```json
 {"changes": [{"shape": "https://example.org/pack/rail#Station", "setting": "name",
-              "value": "Railway station", "lang": "en"}]}
+              "value": "Railway station", "lang": "en"}],
+ "note": "The name riders know"}
 ```
 
 <!-- test: run -->
@@ -2626,6 +2804,25 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/outline' | grep -o '"profile
 ```text
 {"changed":["Station.ttl","profiles.ttl"],"version":2}
 "profiles":[{"iri":"urn:tripletrail:profile:maintenance","label":"Maintenance","shapes":1}]
+```
+
+The Search endpoints, the describe pages and the map's tiles take the same `profile=` (their
+links to other describe pages keep it), and so do the Map and Explore pages in their links:
+`/$/ui/map/ds?profile=urn:tripletrail:profile:maintenance` draws only that profile's layers and
+those in none. Here both classes stay, since the sections are in no profile and so in
+every one; a profile the shapes do not know is refused:
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:7878/ds/search/classes?profile=urn:tripletrail:profile:maintenance'
+curl -s 'http://localhost:7878/ds/search/classes?profile=urn:tripletrail:profile:planning'
+echo
+```
+
+<!-- test: output -->
+```text
+200
+Unknown profile <urn:tripletrail:profile:planning>
 ```
 
 The same request changes what validation checks: a change names a SHACL Core `constraint` in
@@ -2899,6 +3096,37 @@ Release 4.0, installed by `--pack` as the server started, removed the station sh
 the platform one: two changes. Each change is a `tts:ShapeChange` with `tts:change` (`added`,
 `removed` or `changed`), `tts:shape` (or, for a property shape without an IRI, `tts:of` its node
 shape and `tts:path`), and, for a field, `tts:field` with `tts:oldValue` and `tts:newValue`.
+
+The same records come as JSON from `…/shapes/history`, newest first: `shape=` keeps those that
+changed one shape (or its property shapes), `limit=` (50 unless given, at most 500) and
+`before=` page through them. The last change of the rail-pack's platform shape:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/$/datasets/ds/shapes/history?limit=1&shape=https%3A%2F%2Fexample.org%2Fpack%2Frail%23Platform' \
+  | grep -o '"kind":"[a-z]*"\|"pack":"[^"]*"\|"change":"[a-z]*"'
+```
+
+<!-- test: output -->
+```text
+"kind":"pack"
+"pack":"rail-pack@v4.0"
+"change":"added"
+```
+
+The note given with the first edit of the station shape in [The Shapes page](#the-shapes-page)
+stays with that edit:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/$/datasets/ds/shapes/history?shape=https%3A%2F%2Fexample.org%2Fpack%2Frail%23Station' \
+  | grep -o '"kind":"[a-z]*","note":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"kind":"edit","note":"The name riders know"
+```
 
 ### Draw a line between two features
 

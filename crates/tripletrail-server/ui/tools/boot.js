@@ -15,7 +15,7 @@
   let endpoint = null;
   /** The server: config.json's `endpoint` without its trailing slash ("" is this site). */
   const server = () => endpoint ?? "";
-  const bundle = { version: VERSION, toolsApi: TOOLS_API, endpoint: null };
+  const bundle = { version: VERSION, api: TOOLS_API, endpoint: null };
   window.TT_BUNDLE = bundle;
   const ready = fetch(BASE + "/config.json", { cache: "no-cache" })
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error("config.json: " + r.status))))

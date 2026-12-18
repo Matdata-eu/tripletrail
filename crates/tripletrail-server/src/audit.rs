@@ -30,6 +30,7 @@ pub(crate) fn record(
     elapsed: Duration,
     context: &Context,
     client: Option<IpAddr>,
+    app: Option<&str>,
     bytes: Option<u64>,
 ) {
     let safe = matches!(method, "GET" | "HEAD" | "OPTIONS");
@@ -93,6 +94,12 @@ pub(crate) fn record(
     }
     if let Some(ip) = client {
         line.insert("client".into(), ip.to_string().into());
+    }
+    // The client program, as `X-TripleTrail-Client` names it (`tools` from the tools app,
+    // `ui`, `workbench`, `python`): a hint from the caller, not proof, kept short.
+    if let Some(name) = app.map(str::trim).filter(|n| !n.is_empty()) {
+        let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+        line.insert("app".into(), name.into());
     }
     if let Some(n) = bytes {
         line.insert("bytes".into(), n.into());

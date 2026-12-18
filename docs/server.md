@@ -718,6 +718,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/datasets/{name}/shapes/outline`, `POST …/shapes/edit` | the shapes editor's view of the layers and its changes to reader settings: see [The shapes editor](#the-shapes-editor) |
 | `GET /$/datasets/{name}/shapes/diagram` | every node shape as a class diagram, as JSON or Mermaid: see [The shapes editor](#the-shapes-editor) |
 | `GET`/`POST /$/datasets/{name}/shapes/sparql` | a SPARQL query over the shapes: see [Querying the shapes](#querying-the-shapes) |
+| `GET /$/datasets/{name}/shapes/history` | the record of the shapes' changes, newest first: see [The shapes history](#the-shapes-history) |
 | `POST /$/datasets` | `name` (or Fuseki's `dbName`) and one of: `location` + `mode` (attach a directory), `type=mem` or `type=disk` (new empty dataset; `disk` goes to `<location>/<name>`), `alias-of` (an alias), plus `from=<backup file>` to restore into a new dataset; `unionDefaultGraph=true`; `entailment=rdfs` or `entailment=owl-rl` (with `entailmentGraph=`, default `urn:tripletrail:inferred`) keeps the RDFS or OWL 2 RL entailment up to date with every write, like `--rdfs` and `--owl-rl` |
 | `DELETE /$/datasets/{name}` | detach once its running requests finish; `delete-files=true` also removes its directory (only a dataset directory); refused while an alias points at it unless `force=true` |
 | `POST /$/datasets/{alias}/swap?to=` | point an alias elsewhere; `release=true` detaches the old target when idle |
@@ -856,6 +857,30 @@ itself is not lent (`import-atlas --hidden-from` hides the facets as well as the
 the map's track facets do not reach the describe pages of sidings). `profile=` (IRIs, repeated or comma-separated) keeps only the node
 shapes `tts:inProfile` one of them, and those in no profile, which are in all.
 
+<a id="profiles-on-the-readers"></a>The readers take `profile=` too (#1367): `/{ds}/search/…`,
+the describe pages (`/{ds}/describe` and the Linked Data pages) and the map's `/{ds}/tiles/…`
+(`style.json`, tiles, `facets`, `features`, `search`, `iris`) lay out what they show
+with the shapes of the profiles asked for, and the links they make (to describe pages, from
+search results and from a describe page to other resources) keep `profile=`, as they keep
+`preview=`. A profile the shapes neither declare (`a tts:Profile`) nor name (`tts:inProfile`)
+is `400 Unknown profile <iri>` (with `preview=`, a profile the preview's files declare is known
+too), and so is a profile that is not an IRI. A profile chooses
+shapes only: it never hides data that SPARQL gives the same caller, and never shows what the
+caller may not read. What the server keeps from the shapes (a search's classes and their
+properties, and its class counts) is kept per profile. The map's collections of a profile that read
+the same as the dataset's own (the same features, properties, facets and map settings: a node
+shape that the profile leaves out changes none of them) are served by the dataset's own
+indexes and kept tiles, narrowed to the profile's (#1406), as fast as the dataset's own map.
+When one reads otherwise (in a set with `tts:mostSpecificOnly`, a class's collection leaves
+out the instances of a subclass's collection only while that one is shown), the
+profile's collections are kept apart from the dataset's own and, like a preview's, nothing
+drawn from them is kept: its tiles are drawn with queries (on 250,000 features, a z8 tile took
+441 ms against 2 ms, and a layer's facets 30 to 51 ms against under 4 ms). `style.json`'s tile
+URL carries `profile=`. A preview's tiles (`/{ds}/tiles/preview/{id}/…`) take no `profile=`: they draw all of the
+preview's shapes. The **Search** and **Records** pages do not take `profile=` from their link yet. The **Map** and
+**Explore** pages take `profile=` in their link and pass it on to these and to the describe
+pages they link to.
+
 #### Validity
 
 A node shape of a pack or of the dataset's own set says where the validity of its classes'
@@ -931,8 +956,11 @@ A write is a `prov:Activity` (`urn:tripletrail:shapes:change:N`) with:
   (`urn:tripletrail:shapes:pack:NAME@VERSION`); a removed pack is `prov:invalidated`.
 
 Each changed shape is a `tts:ShapeChange` that `prov:wasGeneratedBy` the activity, with
-`tts:change`, and either `tts:shape` (a shape with an IRI) or `tts:of` and `tts:path` (a
-property shape without one: its node shape, and its `sh:path` in SPARQL's syntax). A shape
+`tts:change`, `tts:shape` for a shape with an IRI, and `tts:of` and `tts:path` for a property
+shape (its node shape, and its `sh:path` in SPARQL's syntax). A property shape without an IRI
+has only these two; one with an IRI has them when its node shape names it with `sh:property`,
+or when its IRI is a generated one (`urn:tripletrail:shape:CLASS:PROPERTY`, as a refined copy
+of a generated property shape has). A shape
 `added` or `removed` carries its Turtle in `tts:newValue` or `tts:oldValue`. A changed field
 names the predicate in `tts:field`: a field with one value before and after is `changed` from
 `tts:oldValue` to `tts:newValue` (either may be missing), one with more values has each value
@@ -941,6 +969,21 @@ set is compared with the version before it, a pack with the one it replaces; the
 shapes follow the data and are not recorded. One write keeps at most 10,000 changes, and is
 marked `tts:truncated true` past that. A write that changes nothing is recorded with no
 changes. The history starts with the first write after an upgrade from a release without it.
+
+`GET /$/datasets/{name}/shapes/history` answers the same records as JSON, newest first, for
+those who may read `…/shapes/files`: `{"changes": [...], "more": true|false}`. Each change has
+`seq`, `at`, `by` and `note` (null when not known), `kind`, `version` and `from` (the own set's
+version made, and the one before), or `pack` (`NAME@VERSION`, with `removed: true` for a
+removal), `restored` for a rollback, `truncated` past 10,000 changes, and `shapes`: one entry
+per shape, with `shape` (its IRI) or `of` and `path` (a property shape without an IRI), and
+`change`. A shape `added` or `removed` has its `turtle`; a `changed` one lists its `fields`,
+each with `field` (the predicate), `change` (`changed`, `added` or `removed`), and `old` and
+`new` (an IRI or a literal's value) where there is one. `shape=` keeps the changes of one shape
+and its property shapes, `limit=` (50, at most 500) caps the answer, and `before=` a `seq` gives
+the changes before it: pass the last `seq` of a page to get the next one. The answer is read from
+the records parsed once per shapes folder, so asking it per shape stays cheap. The Shapes page
+shows it on a shape's **History** tab and, for the whole set, as **Saved changes** on Changes,
+where **Save** also sends a `note`.
 
 #### A dataset's own shapes
 
@@ -2464,7 +2507,18 @@ A token or key sent in `Authorization` wins over the cookie.
 
 These answer without credentials. Signing in needs a licence that covers `sso` (`403`
 otherwise), and so does using a session. In the web UI, the key button shows who is signed
-in, with **Sign out**, or the buttons to sign in.
+in, with **Sign out**, or the buttons to sign in. A sign-in that names no `return` (or one that
+is not a path on this server) comes back to the web UI the server has: `/$/ui/`, or with
+`--ui tools` the tools app at `/~/` (the server's root sends the browser on to it).
+
+The tools app at `/~/` signs in the same way: a browser that opens one of its pages without
+credentials (and without `anonymous`) is sent to sign in and comes back to that page. Its
+`/~/config.json` names the sign-ins (`signIn`: `name`, `login`), where to sign out (`signOut`)
+and whether the browser is signed in with a session (`session`); the app's **Sign in** offers
+them beside a key, goes through the provider at once when there is one and no key is in use,
+and **Sign out** ends the session. When a session ends while a page is open, the next data
+call that answers 401 sends the browser through the sign-in again, back to the same page. One
+public origin serves both: the session cookie is the server's (`SameSite=Lax`, path `/`).
 
 #### Setting up Keycloak
 
@@ -3043,7 +3097,8 @@ version.
   401, 403 and 429, `failed`), `agent`, `groups` and `auth` (`apiKey`, `password`,
   `trustedHeaders`, `oidc`, `session`, `anonymous`; no `auth` and a null agent when the
   caller was not identified), `client` (the address, behind a trusted proxy the forwarded
-  one), `bytes` (the request body), `textHash` (of an update's text, as in the request
+  one), `app` (the client program as its `X-TripleTrail-Client` header names it, such as
+  `tools` from the tools app: a hint, not proof; left out without one), `bytes` (the request body), `textHash` (of an update's text, as in the request
   log: the text itself is not kept), `ms`, and `hash`. A write that changed quads has
   `graphs`, what it did to each graph (`{"graph": IRI or null for the default graph,
   "added": N, "removed": N}`, net: a quad removed and inserted again is neither; at most 100,
@@ -3554,7 +3609,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   (`/{ds}/search/results`, see [The search builder](#the-search-builder)). On a window wider
   than 1,400 px the top bar's dataset picker picks the dataset; on a narrower one the rail has
   its own. Above the grid: the class and its count, **Edit cells**, a **⋯** menu (Download
-  CSV through `f=csv`, Import CSV, Open as SPARQL, Fit columns to the page, Fit to content, the
+  CSV through `f=csv`, Import CSV, Open as SPARQL, Fit columns to the page, Fit to content (how the columns start, #1379), the
   columns shown and *Pages instead of scrolling*) and **+ New**; under it a search box (the model's `q`) and filters as chips
   (#1261), each a `where` condition (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`, `true`,
   `false`, `on`, `contains`). The link keeps them as `q=` and one `f=key op value` per chip; a
@@ -3603,7 +3658,15 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   the shortest path between them: TripleTrail's [path search](routing.md#path-search), at most 8
   links followed either way, over every link between IRIs but `rdf:type` and the hidden
   predicates, searched on the indexes from both ends (#819). The path is drawn highlighted and kept in the link as `paths=from|to` (at most 10
-  reopened); *Clear paths* removes the paths.
+  reopened); *Clear paths* removes the paths. *Find nearest…* (#1346) finds the nodes nearest to
+  the selected one that meet a condition (a class, a link they have, words for full-text search,
+  or a pattern over `?target`): at most 50, at most 8 links away, over every link but
+  `rdf:type` and the hidden predicates, only some links, or all but some. It runs the path
+  search's [`path:nearest`](routing.md#path-search) with the condition as a sub-select of
+  `?target` alone, before the `SERVICE`; the words option is offered when the dataset's store
+  has full-text search. The matches are listed with their distance and drawn with their paths,
+  highlighted. *Open as SPARQL* opens the query on the Query page. The link keeps the search
+  (`nearest=` and its fields as JSON) and runs it again; *Clear paths* removes it.
   *Map* opens a map beside the graph (`map=1` in the link), over the dataset's base map (that of
   its map style, without its own layers). It shows the shown nodes that have a geometry
   (`geo:asWKT`, or `geo:hasGeometry/geo:asWKT`, the first of each, as `geof:asGeoJSON`) in
@@ -3798,7 +3861,7 @@ admin pages and without the admin token. Its pages are one page that the server 
 | `/~/{ds}/search` | The Search page. |
 | `/~/{ds}/map` | The Map page (`?feature=` selects one). |
 | `/~/{ds}/explore?iri=` | The Explore page. |
-| `/~/{ds}/describe?iri=` | The resource's describe page (`/{ds}/describe?iri=`) under the app's header, with links to open it in Explore, Map and Query; a link followed in it changes the address. |
+| `/~/{ds}/describe?iri=` | The resource's describe page (`/{ds}/describe?iri=`) under the app's header, with links to open it in Explore, Map and Query; a link followed in it changes the address, and a resource's own IRI (below) opens in the whole window. |
 | `/~/{ds}/query` | MatGUI on the dataset; its tabs are kept apart from the admin UI's (`tripletrail-tools`). |
 
 The header names the tools and holds the dataset picker; links between the tools stay in the
@@ -3822,7 +3885,7 @@ The app asks for nothing under `/$/` but the sign-in (`/$/sso/`, #1335):
 | `/~/assets/{version}-{digest}/…` | The app's files of this build: `core/` and `tools/` (ES modules), `app.css`, `icon.svg`, the describe pages' `describe.js` and `describe-map.js`, and `vendor/` (MapLibre, MatGUI). `{digest}` is the start of the files' SHA-256, so a build that changed them has new paths, also under the same version; `/~/config.json` names the path (`assets`). Another build's path answers 404. | `public, max-age=31536000, immutable` |
 | `/~/base.js` | The base path's script (`--base-path`), which the app's page loads first. | `no-cache` |
 | `/~/brand/{favicon,logo,logo-dark,custom.css}` | The brand's files, as under `/$/ui/brand/`. | `no-cache` |
-| `/~/config.json` | The datasets the caller may read (`name`, `alias`, `target`, `mode`), the version, the files' path (`assets`) and whether the admin UI is served (`admin`). | `private, no-cache` |
+| `/~/config.json` | The datasets the app lists that the caller may read (`name`, `alias`, `target`, `mode`, `tools`, `alone`, `profile`), the one it opens on (`default`), the site's `title`, `footer` and `links` (`site`), the map's `basemaps` when `--tools-config` names them, the version, the config's own version (`api`, 1), the files' path (`assets`) and whether the admin UI is served (`admin`). With browser sign-in (Enterprise), also `signIn`, `signOut` and `session` (see [signing in with a browser](#signing-in-with-a-browser)). | `private, no-cache` |
 | The pages | As above, with an `ETag`: a request with `If-None-Match` gets 304. | `no-cache` |
 
 With the tools app on, the describe pages load their scripts and the brand's files from these
@@ -3839,8 +3902,17 @@ page of the app sends:
   origins of `--frame-ancestors`.
 - `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`.
 
-Search by meaning needs the dataset's profile, which is under `/$/`: the tools app's Search
-page offers words only, for now.
+With `--base-iri`, a resource's IRI opened as HTML (no suffix, no query string) answers with
+the app's page at that address, `200`, on the resource's describe tool (#43): the address stays
+the IRI, the answer keeps `Vary: Accept` and the `Link` headers to the other formats, and its
+policy is the app's. A resource that is not there keeps its `404`, `--see-other` keeps its
+`303` to the `.html` document, and `?format=html`, the `.html` document and
+`/{ds}/describe?iri=` stay the bare describe page (with its own `Content-Security-Policy`,
+framed only by the server), which the app shows in its frame.
+
+The tools app's Search page searches by meaning too: it finds the vector properties in
+`/{ds}/search/vectors` (#1354), not in the profile under `/$/`. Its AI services are the ones
+set up in the admin UI's Workbench in the same browser; an IRI needs none.
 
 **Sign-in (#44).** The tools read anonymously where the auth configuration allows it. The
 app's **Sign in** opens "Sign in with a key", and so does a 401 on a data call, a key the
@@ -3852,7 +3924,9 @@ ones), `/~/config.json` answers 429 to a request with a key, and the dialog says
 to an endpoint of another origin. Signed in, the page loads again at the same address (a page
 load carries no key, so the app checks the dataset against its own list), MatGUI keeps no tabs
 or history, and the describe tool asks for the description with the key and shows it from that
-answer. **Sign out** forgets the key. Every request of the app carries
+answer. The page in its frame asks with the key too, through the app and only for this server
+(#1360): the RDF tab's other formats, its **Download** (fetched with the key and saved from
+that answer) and a base map of this server's own. **Sign out** forgets the key. Every request of the app carries
 `X-TripleTrail-Client: tools`, a hint for logs and not proof of anything. The app has no admin
 token prompt and no "view as". Single sign-on for the tools app is in the enterprise edition.
 
@@ -3868,15 +3942,15 @@ the dark theme's text on filled buttons, the light editor's brackets and types).
 
 **Static bundle (#47).** `tripletrail tools-bundle DIR [--endpoint URL] [--base-path PATH]`
 writes the tools app as files: `index.html` and `404.html` (the same page, for a static host's
-deep links), `boot.js`, `config.json` (`endpoint`, `version`, `toolsApi`) and the files under
+deep links), `boot.js`, `config.json` (`endpoint`, `version`, `api`) and the files under
 `assets/{version}-{digest}/`, MatGUI unpacked. The release attaches them as
 `tripletrail-tools-<version>.tar.gz` (no endpoint, at the root of a site). `boot.js` takes the
 place of `base.js`: the app's pages (`/~/…`) are the bundle's paths under `--base-path`, and
 `/~/config.json` and every data path go to `endpoint` (empty: the bundle's own site), by
 `fetch`, `XMLHttpRequest`, `EventSource`, MapLibre's requests and the links and frames the
 scripts add. A key signed in with goes to that server's origin. The server's `/~/config.json`
-says `toolsApi` (now 1), raised when a change would break an older bundle; a bundle whose
-`toolsApi` differs, or whose server does not answer (the endpoint, `--ui tools`, `--cors`), says
+says `api` (now 1), raised when a change would break an older bundle; a bundle whose
+`api` differs, or whose server does not answer (the endpoint, `--ui tools`, `--cors`), says
 so at the top of the page. The describe tool shows the server's page in its frame (allow the
 site with `--frame-ancestors`); links followed in it stay in the frame, and the address does
 not follow them. The CORS preflight allows `X-TripleTrail-Client`, the app's request header.
@@ -3889,6 +3963,45 @@ the other sites that may show the tools app and the describe pages in a frame: t
 its header, footer and banner, keeps `embed=1` on every address it goes to (another page, such
 as an admin page, opens in a new tab), reads anonymously (no key is read, sent or asked for, and
 MatGUI keeps no tabs) and shows a request refused for want of a key as a message.
+
+#### Configuring the tools app
+
+`--tools-config FILE` (`TRIPLETRAIL_TOOLS_CONFIG`, or `tools-config:` in the configuration
+file) is a YAML file of what the tools app shows (#45). Every key is optional:
+
+| Key | What |
+|---|---|
+| `title` | The app's name in its header and title, over `--site-name`: one line, at most 80 characters. |
+| `logo` | The header's logo, an `http(s)` URL, over `--site-logo` (and `--site-logo-dark`); `/~/brand/logo` redirects to it, and its origin is in the pages' `img-src`. |
+| `accent` | The accent colour, `#rrggbb`, over `--site-color`, with the same contrast check. |
+| `footer` | A line of text at the start of the footer, at most 200 characters. |
+| `links` | The footer's links, `{label, url}` with an `http(s)` URL, in place of `--site-link`. |
+| `datasets` | The datasets the app lists, in order: a name, or `{name, tools}` with some of `search`, `map`, `explore`, `describe` and `query` (all of them when `tools` is left out), `alone: true` for a dataset with an app of its own, and `profile` (below). Without `datasets`, every dataset with every tool. |
+| `default` | The dataset the app opens on, over `--default-dataset`: one of `datasets`. |
+| `profile` | The shapes profile the tools read every dataset with, an absolute IRI (#1401). A dataset's own `profile` wins over it. |
+| `basemaps` | The map's base maps, `{title, tiles, attribution, maxzoom}` (an XYZ `http(s)` template with `{z}`, `{x}` and `{y}`; `attribution` is text; `maxzoom` 0 to 24, 19 by default), in place of `--map-tiles` and `--map-basemap`; their origins are in the pages' `img-src` and `connect-src`. |
+
+The server does not start when the file has an unknown key or a value that is not as above:
+values are text or checked URLs, never HTML. A dataset the app does not list, or a tool it
+leaves out, answers `/~/{ds}/…` with the same "not found" page as a dataset that does not
+exist, and is not in `/~/config.json`; `/~/{ds}` opens the dataset's first tool. This is
+presentation, not access control: the dataset's own endpoints (`/{ds}/…`) answer as before. The
+admin UI and the describe pages keep the server's branding.
+
+A dataset with `alone: true` (#1376) has an app of its own at `/~/{ds}/…`: its pages show the
+dataset's name in place of the dataset picker, and their header, logo and "not found" page lead
+only to that dataset's tools. The shared app leaves it out: `/~/config.json` lists it with
+`"alone": true`, the app's pickers and start page do not offer it, and `default` cannot name it
+(nor does the shared app open on a `--default-dataset` that is one). It is reached only by its own link. This
+is presentation, not access control either: anyone with the address opens it.
+
+With a `profile` (#1401), every request the tools make to the dataset's readers
+(`/{ds}/search/…`, `/{ds}/describe`, `/{ds}/tiles/…` and `/{ds}/ogc/…`, from Search, the Map,
+Describe and Explore) carries `profile=` with it, so they read only the node shapes in that
+profile and those in none. Its other services, such as SPARQL, are asked without it. The server checks only
+that it is an absolute IRI as it starts; whether the dataset's shapes declare it is checked on
+each request, and an unknown one is the readers' 400, which the tools show as an error. A
+profile changes what the tools show, never what a caller may read.
 
 ### Importing files
 
@@ -4034,12 +4147,15 @@ curl -H 'Accept: text/turtle' https://data.example.org/op/BE123
 
 - **Formats.** A suffix (`.ttl`, `.jsonld`, `.nt`, `.rdf`, `.html`) or `?format=` picks the
   format, else `Accept`; Turtle when nothing is asked for. A browser gets the resource's
-  describe page (see [Describe pages](#describe-pages)); `?format=view` gives that page's view
+  describe page (see [Describe pages](#describe-pages)), in the tools app when it is served
+  (see [The tools app at `/~/`](#the-tools-app-at-)); `?format=view` gives that page's view
   model as JSON.
 - **What is returned.** The concise bounded description over all graphs: the resource's
   triples and those of the blank nodes they reach, the blank nodes named `b0`, `b1`… in the
   order they come; Turtle declares prefixes for the namespaces it uses (well-known ones such
-  as `rdfs:` and `geo:`, others used twice or more after their last path segment). For an IRI without a `#`, the resources
+  as `rdfs:` and `geo:`, others used twice or more after their last path segment), and an IRI
+  whose local name would need a `\` escape (a `/` or `%` in it) is written in full rather than
+  as `era:habd\/a` (#1397). For an IRI without a `#`, the resources
   `IRI#...` come with it, so a hash-namespace vocabulary is one document. A description stops
   at 100,000 triples (with an `X-Truncated` header).
 - **Caching.** `Vary: Accept`, `Link` headers to the other formats, and an `ETag` that
@@ -4052,7 +4168,8 @@ curl -H 'Accept: text/turtle' https://data.example.org/op/BE123
 - **Any IRI.** `/{ds}/describe?iri=<iri>` describes any resource, also outside the base
   IRIs, with the same formats. With `preview=<id>`, a preview's shapes (`POST
   /{ds}/tiles/preview`) lay out the page in place of the dataset's own, and its links to other
-  resources keep the preview; an unknown or expired id is `404`.
+  resources keep the preview; an unknown or expired id is `404`. With `profile=<iri>`, the
+  page uses the shapes of that [profile](#profiles-on-the-readers) and its links keep it.
 
 A dataset name or a service path (`/kg`, `/sparql`, `/$/...`) answers as before, so keep
 those out of your IRIs' first path segment. Datasets are also found by their VoID description
@@ -4336,8 +4453,8 @@ nearest a vector, with their scores and descriptions in JSON-LD, for retrieval (
 
 The Search page's **Meaning** mode (#1269, the search box's Words · Meaning switch, `"mode":
 "meaning"` in the page's link, not sent to the server) asks it with the box's text or an IRI,
-`k=20`, on Enter. It lists the properties with `tt:vector` values from the dataset's profile,
-and the switch shows only when there are some; the filters do not apply to it. A text is turned into a vector in the browser by the user's AI service (the one set up
+`k=20`, on Enter. It lists the properties with `tt:vector` values from `/{ds}/search/vectors`
+(below), and the switch shows only when there are some; the filters do not apply to it. A text is turned into a vector in the browser by the user's AI service (the one set up
 for the Workbench's AI tab), whose OpenAI-compatible `POST {base URL}/embeddings` gets the text,
 the embedding model and the key; the server gets only the vector. The model is kept per service
 in the browser's `localStorage` (`tripletrail-ui_embedding-models`).
@@ -4358,8 +4475,8 @@ until it is opened. Other conditions ("Section where line contains 2") are edite
 **Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
 the link (`?m=`, the JSON below), so links made before keep working. The results (#1267) show
-as a **Table**, as **Cards** or, for a class with `geometry`, on a **Map** (#1288: each row's
-geometry from the OGC API's item of the class's `collection`; **Open on the Map page** turns
+as a **Table**, as **Cards** or, for a class with `geometry` and a `map` layer, on a **Map**
+(#1288: each row's geometry from the OGC API's item of the class's `map` collection; **Open on the Map page** turns
 `is`, `true`/`false`, number ranges and `contains` into the Map page's link filters and `area`
 into a polygon, and names the rest) (the link's `view`, which the page keeps and does not send);
 **Columns (n)** sets `show`, a click on a header of the name or of a `single` property sets
@@ -4372,6 +4489,14 @@ and **SPARQL ▾** (the search's SPARQL with a copy button, and **Open in Query*
 on the Query page). Three endpoints serve it, and programs; they read the same `search`
 reader's shapes, and a limited caller sees only what it can read.
 
+- `GET /{ds}/search/vectors` lists the properties with `tt:vector` values (#1354), the ones
+  Meaning searches: `{"properties": [{"property", "label", "count"}]}`, the most values first.
+  They come from the profile of what the caller may read (1,000 instances of each class), so a
+  property only on untyped resources is not listed, and `count` is that sample's.
+  `timeout=` asks for a shorter time than the dataset's query timeout.
+- Every `/{ds}/search/…` endpoint takes `profile=` (IRIs, repeated or comma-separated, #1367):
+  the classes and properties come from the shapes of those [profiles](#profiles-on-the-readers),
+  and the `describe` links keep it.
 - `GET /{ds}/search/classes` lists the classes to search, in the order the **Records** and
   **Search** pages open on the first of (#1283): the classes a node shape of the dataset's own
   set or its pack targets (`shaped`: true) and that have instances, then the others, then
@@ -4379,14 +4504,20 @@ reader's shapes, and a limited caller sees only what it can read.
   first, then by title. Per class: `id` (the REST API's dataset id),
   `title` (the node shape's name, the one the Shapes page shows, #1284: its `rdfs:label`, else
   `sh:name`, else `skos:prefLabel`, a label without a language first, then English; else its
-  `tts:key`), `class` (IRI), `count` of instances, `geometry`, and `properties`, each with `key`,
+  `tts:key`), `class` (IRI), `count` of instances with an IRI (#1382: blank nodes are not
+  records; `blankNodes`: true when the class has members but all are blank nodes), `geometry`,
+  and `properties`, each with `key`,
   `title`, `path` (SPARQL), `single`, and `kind`: `text`, `number`, `boolean`, `date`,
-  `reference` (with the `target` class's id), `iri`, `object` or `geometry`, and `required`
+  `reference` (with the `target` class's id), `iri`, `object` or `geometry` (the first step of
+  the way the map draws the class's geometry, unless it links to another class: a mast's
+  `onSection`, whose section the mast is drawn with, stays a `reference`, #1378), and `required`
   (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
   its pack's, which a write is checked against and flagged by; a generated shape's
   `sh:minCount` asks nothing of a write, so it makes no key required), and `unit` when the
   property shape gives one (#1262: `rd:unit` as written, else `qudt:hasUnit` as a symbol such
-  as `km/h`). When the caller may write the dataset (#82), a class also has
+  as `km/h`). `map` (#1378) is the OGC API collection of the class, the Map page's layer of
+  it, for every caller; the Search page draws the results on a map from it. When the caller
+  may write the dataset (#82), a class also has
   `writable` and `rest`, the REST API's dataset its records are written to, and each property
   `writable` (its path is one predicate or the inverse of one there); `iriTemplate` is the
   class's `tts:iriTemplate`. `collection` (#1156) is the OGC API collection of the same class
@@ -4412,7 +4543,8 @@ reader's shapes, and a limited caller sees only what it can read.
   `{"class": "Section", "where": [{"key": "maxSpeed", "op": "gt", "value": 120}], "show": ["lengthKm"]}`.
   At most 20 conditions, all of which must hold, and 20 extra columns. A condition can be
   a group `{"any": [condition, …]}` (1 to 10 conditions, not nested) of which at least one
-  must hold. The operators:
+  must hold. It finds the class's members with an IRI (#1382), as its count and facets do.
+  The operators:
   - `exists`, `missing`: the property has a value, or none;
   - `eq`, `ne`, `lt`, `le`, `gt`, `ge` with a number, and `between` with `"10..20"` (both
     ends included);

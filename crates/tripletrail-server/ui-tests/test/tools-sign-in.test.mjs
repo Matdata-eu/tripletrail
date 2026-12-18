@@ -181,3 +181,26 @@ test("a refused key asks again where the page is, and describe reads with the ke
   await page.locator(".ex-node", { hasText: "BXS" }).first().waitFor();
   assert.equal(page.url(), url);
 });
+
+test("signed in, the describe page's map draws and its formats and download carry the key (#1360)", async (t) => {
+  const { page, requests } = await open(t);
+  await signIn(page);
+  await page.goto(base + "/~/ds/describe?iri=" + encodeURIComponent(EX + "BXS"));
+  const frame = page.frameLocator("#describe-frame");
+  await frame.getByText("Brussels-South").first().waitFor();
+  // The map draws the resource.
+  await frame.locator("#mg-live-map canvas").waitFor();
+  // Another format is asked for with the key, and shows.
+  await frame.getByRole("tab", { name: "RDF" }).click();
+  await frame.locator('.seg-btn[data-format="nt"]').click();
+  await frame.locator("#mg-rdf", { hasText: "<" + EX + "BXS>" }).first().waitFor();
+  // The download is asked for with the key too, and saved as a file.
+  const [download] = await Promise.all([page.waitForEvent("download"), frame.locator("#mg-rdf-download").click()]);
+  const { readFileSync } = await import("node:fs");
+  const saved = readFileSync(await download.path(), "utf8");
+  assert.match(saved, /Brussels-South/);
+  assert.match(download.suggestedFilename(), /\.nt$/);
+  const formats = requests.filter((r) => /\/describe\?/.test(r.url()) && /format=nt|\.nt\b/.test(r.url()));
+  assert.ok(formats.length, "the format was asked for");
+  for (const r of formats) assert.equal((await r.allHeaders())["authorization"], "Bearer " + KEY, r.url());
+});

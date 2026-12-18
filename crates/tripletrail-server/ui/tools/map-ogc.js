@@ -101,7 +101,7 @@ async function open({ ui, ds, shown }) {
   await Promise.all(rows.map(async (r) => {
     let allow = "";
     try {
-      const res = await fetch("/" + enc(ds) + "/ogc/collections/" + enc(r.c.id) + "/items", { method: "OPTIONS", headers: headers() });
+      const res = await ui.fetch("/" + enc(ds) + "/ogc/collections/" + enc(r.c.id) + "/items", { method: "OPTIONS", headers: headers() });
       allow = res.headers.get("Allow") || "";
     } catch (e) { /* unknown: said as read-only */ }
     r.edit.textContent = writable(allow) ? "(you may edit it)" : "(read-only for you)";

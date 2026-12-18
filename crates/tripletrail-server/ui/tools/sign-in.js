@@ -1,5 +1,7 @@
 // Sign-in for the tools app (#44). The tools read anonymously where the server allows it;
-// otherwise, or to read more, "Sign in with a key" asks for an API key. The key is kept for
+// otherwise, or to read more, "Sign in with a key" asks for an API key. With browser sign-in
+// (single sign-on, enterprise#15), the browser signs in with the provider instead and holds a
+// session cookie. The key is kept for
 // this tab only (sessionStorage), never beside the admin UI's token, and sent only with this
 // server's own requests, as `Authorization: Bearer`. The tools have no admin token prompt and
 // no "view as". Every request says `X-TripleTrail-Client: tools`: a hint for the logs, not proof.
@@ -38,6 +40,32 @@ function ours(url) {
   } catch (e) { return false; }
 }
 
+/** The address of a browser sign-in (single sign-on, enterprise#15) that comes back to `back`. */
+function loginUrl(login, back) {
+  const url = login + (login.includes("?") ? "&" : "?") + "return=" + encodeURIComponent(back);
+  return window.ttUrl?.(url) ?? url;
+}
+const AWAY = "tripletrail-tools-sso-away";
+/**
+ * Goes through the browser sign-in and back to `back`, unless it was tried from here a moment
+ * ago (a sign-in that does not let this browser read would go round forever): then false, and
+ * the caller asks instead.
+ */
+function away(back, login) {
+  if (off) return false;
+  let last = null;
+  try { last = JSON.parse(sessionStorage.getItem(AWAY) || "null"); } catch (e) { /* storage off */ }
+  if (last && last.back === back && Date.now() - last.at < 60000) return false;
+  try { sessionStorage.setItem(AWAY, JSON.stringify({ back, at: Date.now() })); } catch (e) { /* storage off */ }
+  location.assign(loginUrl(login, back));
+  return true;
+}
+/** Ends this browser's single sign-on session, then loads the page again. */
+async function endSession(logout) {
+  try { await fetch(logout, { method: "POST" }); } catch (e) { /* signed out or not, the page loads again */ }
+  location.reload();
+}
+
 let open = null;
 /**
  * Opens the "Sign in with a key" dialog (once: a second ask while it is open only updates its
@@ -45,7 +73,7 @@ let open = null;
  * it is refused. Signed in, the page loads again at the same address, so every tool asks again
  * with the key.
  */
-function dialog({ el, check, message }) {
+function dialog({ el, check, message, sso = [] }) {
   if (off) return null;
   if (open) {
     if (message) open.querySelector(".sign-in-why").textContent = message;
@@ -79,6 +107,9 @@ function dialog({ el, check, message }) {
       el("button", { class: "icon-btn close", type: "button", "aria-label": "Close", onclick: () => d.close() }, "✕")),
     el("div", { class: "dlg-body" },
       el("p", { class: "sign-in-why" }, message || "Sign in to read what your key may read."),
+      // The server's browser sign-ins (single sign-on, enterprise#15): back here afterwards.
+      ...(sso.length ? [el("div", { class: "toolbar sign-in-sso" }, ...sso.map((c) => el("a", { class: "btn primary", href: c.href }, "Sign in with " + c.name))),
+        el("p", { class: "muted small" }, "Or sign in with an API key:")] : []),
       el("label", { class: "field", for: "sign-in-key" }, "API key", input),
       el("p", { class: "muted small" }, "The key is kept in this tab only, until you sign out or close it, and sent only to this server."),
       status,
@@ -96,4 +127,4 @@ function signOut() {
   location.reload();
 }
 
-export { key, headers, ours, dialog, signOut, disable, KEY };
+export { key, headers, ours, dialog, signOut, disable, loginUrl, away, endSession, KEY };

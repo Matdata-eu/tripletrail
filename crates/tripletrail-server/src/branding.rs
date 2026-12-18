@@ -54,6 +54,8 @@ pub struct Branding {
     pub(crate) banner: Option<Banner>,
     /// `--site-link`: (label, URL) for the pages' footer.
     pub(crate) links: Vec<(String, String)>,
+    /// A line of text at the start of the footer: the tools app's `footer` (#45).
+    pub(crate) footer: Option<String>,
     pub(crate) support_url: Option<String>,
     pub(crate) contact_email: Option<String>,
     /// `--docs-url`: where the web UI's documentation links point, without a final `/`
@@ -333,14 +335,17 @@ impl Branding {
     /// The footer of `--site-link`s, for the web UI and the server's other HTML pages. Empty
     /// without them.
     pub(crate) fn footer_html(&self) -> String {
-        if self.links.is_empty() {
+        if self.links.is_empty() && self.footer.is_none() {
             return String::new();
         }
-        let links: Vec<String> = self
-            .links
-            .iter()
-            .map(|(label, url)| format!("<a href=\"{}\">{}</a>", escape(url), escape(label)))
-            .collect();
+        let links: Vec<String> =
+            self.footer
+                .iter()
+                .map(|text| format!("<span>{}</span>", escape(text)))
+                .chain(self.links.iter().map(|(label, url)| {
+                    format!("<a href=\"{}\">{}</a>", escape(url), escape(label))
+                }))
+                .collect();
         format!("<footer class=\"site-footer\">{}</footer>", links.join(" "))
     }
 
@@ -524,7 +529,7 @@ fn parse_map_view(value: &str) -> Result<String, String> {
 }
 
 /// One line of plain text, at most `max` characters.
-fn one_line(option: &str, text: &str, max: usize) -> Result<String, String> {
+pub(crate) fn one_line(option: &str, text: &str, max: usize) -> Result<String, String> {
     if text.is_empty() {
         return Err(format!("{option} takes some text"));
     }
@@ -557,7 +562,7 @@ fn docs_url(value: &str) -> Result<String, String> {
 }
 
 /// An `http(s)` URL that can go in an HTML attribute as it is.
-fn checked_url(option: &str, value: &str) -> Result<String, String> {
+pub(crate) fn checked_url(option: &str, value: &str) -> Result<String, String> {
     let value = value.trim();
     let lower = value.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://"))
@@ -627,7 +632,7 @@ fn image(option: &str, value: &str) -> Result<Image, String> {
 
 type Rgb = [f64; 3];
 
-fn parse_color(value: &str) -> Result<Color, String> {
+pub(crate) fn parse_color(value: &str) -> Result<Color, String> {
     let v = value.trim();
     let hex = v.strip_prefix('#').unwrap_or(v);
     let rgb = (hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))

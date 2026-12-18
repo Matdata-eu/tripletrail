@@ -97,6 +97,16 @@ function edgeShape(a, b, curved) {
 
 let ui = null;
 let state = null;
+/** The shapes profiles the page reads with (`profile=`, #1367), from its link. */
+let profiles = [];
+/** The query of the Explore page that starts at `iri`, with the page's profiles. */
+const startAt = (iri) => withProfiles({ iri }).toString();
+/** `params` with the page's profiles. */
+function withProfiles(params) {
+  const q = new URLSearchParams(params || {});
+  for (const p of profiles) q.append("profile", p);
+  return q;
+}
 const page = () => document.getElementById("page-explore");
 
 // ---------- SPARQL ----------
@@ -104,9 +114,9 @@ const page = () => document.getElementById("page-explore");
 const headers = () => ui.viewAs.headers();
 /** An IRI as SPARQL, or null when it cannot be written as one. */
 const iriRef = (iri) => (/[\s<>"{}|^`\\]/.test(iri) ? null : "<" + iri + ">");
-async function select(query, ds = state.ds) {
-  const r = await fetch("/" + encodeURIComponent(ds) + "/sparql", {
-    method: "POST",
+async function select(query, ds = state.ds, signal) {
+  const r = await ui.fetch("/" + encodeURIComponent(ds) + "/sparql", {
+    method: "POST", signal,
     headers: { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json", ...headers() },
     body: query,
   });
@@ -116,7 +126,7 @@ async function select(query, ds = state.ds) {
 }
 /** A GET of the dataset's search API as JSON, as the caller. */
 async function search(ds, what, params) {
-  const r = await fetch("/" + encodeURIComponent(ds) + "/search/" + what + "?" + new URLSearchParams(params || {}), { headers: headers() });
+  const r = await ui.fetch("/" + encodeURIComponent(ds) + "/search/" + what + "?" + withProfiles(params), { headers: headers() });
   const text = await r.text();
   if (!r.ok) throw new ui.ApiError(r.status, text.trim() || r.statusText);
   return JSON.parse(text);
@@ -138,6 +148,9 @@ function fresh(ds, start) {
     nodes: new Map(), // id -> node
     paths: [], // [from IRI, to IRI] of the paths shown, in order
     pathEdges: new Set(), // keys of the edges on a shown path
+    nearest: null, // the last "Find nearest…" search (#1346): { spec, ends }
+    nearestEdges: new Set(), // keys of the edges on the paths to its ends
+    nearestFrom: null, // the node whose "Find nearest…" form is open
     pathFrom: null, // the node a path is to start from, once "Path from here" is picked
     look: viewOptions(), // how the graph is drawn (#1219)
     edges: new Map(), // "from|pred|to" -> edge
@@ -391,7 +404,7 @@ function prune() {
   for (const [key, e] of state.edges) {
     const owner = (n, dir) => n.iri && state.open.has(n.iri) && state.groups.has(n.iri + "|" + dir + "|" + e.pred) &&
       state.groups.get(n.iri + "|" + dir + "|" + e.pred).shown > 0;
-    if (!owner(e.from, "out") && !owner(e.to, "in") && !state.pathEdges.has(key)) state.edges.delete(key);
+    if (!owner(e.from, "out") && !owner(e.to, "in") && !onPath(key)) state.edges.delete(key);
   }
   // What the start reaches over the remaining edges.
   const reach = new Set([startId]);
@@ -445,31 +458,270 @@ async function addPath(a, b, quiet) {
     "[] path:source " + x + " ; path:target " + y + " ; path:exceptPredicate (" + except + ") ; path:direction \"both\" ; path:maxLength " + MAX_PATH +
     " ; path:step ?step ; path:from ?from ; path:edge ?edge ; path:to ?to } } ORDER BY ?step");
   if (!rows.length) return false;
-  // The search walks links either way: which way each one goes in the data.
-  const steps = rows.map((r) => [r.from.value, r.edge.value, r.to.value]);
-  if (steps.some((st) => st.some((iri) => !iriRef(iri)))) return false;
-  const both = steps.flatMap(([f, p, t]) => ["(" + iriRef(f) + " " + iriRef(p) + " " + iriRef(t) + ")", "(" + iriRef(t) + " " + iriRef(p) + " " + iriRef(f) + ")"]);
-  const found = await select("SELECT ?s ?p ?o WHERE { VALUES (?s ?p ?o) { " + both.join(" ") + " } ?s ?p ?o }");
-  const there = new Set(found.map((r) => r.s.value + "|" + r.p.value + "|" + r.o.value));
-  let prev = state.nodes.get(a) || addNode({ type: "uri", value: a });
-  for (const [f, p, t] of steps) {
-    const next = addNode({ type: "uri", value: t }, prev);
-    const [s, o] = there.has(f + "|" + p + "|" + t) ? [prev, next] : [next, prev];
-    addEdge(s, p, o);
-    state.pathEdges.add(s.id + "|" + p + "|" + o.id);
-    prev = next;
-  }
+  if (!(await drawPaths(a, [rows.map((r) => [r.from.value, r.edge.value, r.to.value])]))) return false;
   if (!state.paths.some(([f, t]) => f === a && t === b)) state.paths.push([a, b]);
   if (!quiet) { await describeNodes(); restart(); save(); }
   return true;
 }
+/**
+ * Draws `paths` from the IRI `a`, each a list of [from, predicate, to] steps as the path
+ * search walks them, highlighted. The search walks links either way: one query asks which
+ * way each goes in the data. A path through a blank node is left out (no IRI to ask by).
+ * Answers whether any was drawn.
+ */
+async function drawPaths(a, paths, signal, keys = state.pathEdges) {
+  paths = paths.filter((steps) => steps.length && steps.every((st) => st.every((iri) => iriRef(iri))));
+  if (!paths.length) return false;
+  const both = new Set(paths.flat().flatMap(([f, p, t]) => ["(" + iriRef(f) + " " + iriRef(p) + " " + iriRef(t) + ")", "(" + iriRef(t) + " " + iriRef(p) + " " + iriRef(f) + ")"]));
+  const found = await select("SELECT ?s ?p ?o WHERE { VALUES (?s ?p ?o) { " + [...both].join(" ") + " } ?s ?p ?o }", state.ds, signal);
+  const there = new Set(found.map((r) => r.s.value + "|" + r.p.value + "|" + r.o.value));
+  for (const steps of paths) {
+    let prev = state.nodes.get(a) || addNode({ type: "uri", value: a });
+    for (const [f, p, t] of steps) {
+      const next = addNode({ type: "uri", value: t }, prev);
+      const [s, o] = there.has(f + "|" + p + "|" + t) ? [prev, next] : [next, prev];
+      addEdge(s, p, o);
+      keys.add(s.id + "|" + p + "|" + o.id);
+      prev = next;
+    }
+  }
+  return true;
+}
+/** Whether the edge `key` is on a path shown: one asked for, or one to a nearest end. */
+const onPath = (key) => state.pathEdges.has(key) || state.nearestEdges.has(key);
 function clearPaths() {
   state.paths = [];
   state.pathEdges.clear();
+  state.nearest = null;
+  state.nearestEdges.clear();
+  state.nearestBox = null;
   prune();
   restart(); save();
   const n = state.nodes.get(state.selected);
   select_(n || null);
+}
+// ---------- the nearest ends that meet a condition (#1346) ----------
+/** The most matches the form asks for. */
+const MAX_NEAREST = 50;
+/** The kinds of condition, as the form names them. */
+const CONDITIONS = { class: "Of the class", has: "That have the link", text: "Whose text matches", pattern: "That match a pattern" };
+/** The form's fields when it first opens. */
+const NEAREST_DEFAULT = { kind: "class", value: "", k: 5, max: MAX_PATH, follow: "all", preds: "" };
+/** The IRIs written in `text`, bare or in `<>`, separated by spaces or commas. */
+function iriList(text) {
+  return String(text || "").split(/[\s,]+/).filter(Boolean).map((w) => {
+    const iri = w.replace(/^<(.*)>$/, "$1");
+    if (!isIri(iri) || !iriRef(iri)) throw new Error(w + " is not a full IRI.");
+    return iri;
+  });
+}
+/** A whole number from `low` to `high`, or an error that says so. */
+function whole(v, low, high, what) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < low || n > high) throw new Error(what + " takes a whole number from " + low + " to " + high + ".");
+  return n;
+}
+/**
+ * The query of the `spec.k` ends nearest to `spec.from` that meet the condition, with their
+ * paths: TripleTrail's path search with `path:nearest` (#1345). The condition is a sub-select
+ * of ?target alone, so a pattern can never bind the source or the path variables; it comes
+ * before the SERVICE, where full-text search is allowed and gives the target its values. Links are
+ * followed either way; rdf:type and the hidden links are left out unless only some are followed.
+ */
+function nearestQuery(spec) {
+  const from = iriRef(spec.from);
+  if (!from) throw new Error("This node has no IRI to start from.");
+  const k = whole(spec.k, 1, MAX_NEAREST, "How many");
+  const max = whole(spec.max, 1, MAX_PATH, "At most … links away");
+  const value = String(spec.value || "").trim();
+  let condition;
+  if (spec.kind === "class" || spec.kind === "has") {
+    const iris = iriList(value);
+    if (iris.length !== 1) throw new Error(spec.kind === "class" ? "Pick a class." : "Give the link's IRI.");
+    condition = spec.kind === "class" ? "?target a " + iriRef(iris[0]) + " ." : "?target " + iriRef(iris[0]) + " [] .";
+  } else if (spec.kind === "text") {
+    if (!value) throw new Error("Give the words to search for.");
+    condition = "?target tt:search " + JSON.stringify(value) + " .";
+  } else if (spec.kind === "pattern") {
+    if (!/\?target\b/.test(value)) throw new Error("The pattern must use ?target, the end to find.");
+    condition = value.split("\n").join("\n      ");
+  } else {
+    throw new Error("Pick a condition.");
+  }
+  const preds = spec.follow === "all" ? [] : iriList(spec.preds);
+  if (spec.follow === "only" && !preds.length) throw new Error("Give the links to follow.");
+  const left = [RDF_TYPE, ...state.hiddenPredicates, ...preds].filter((p, i, all) => iriRef(p) && all.indexOf(p) === i);
+  const links = spec.follow === "only" ? "path:predicate (" + preds.map(iriRef).join(" ") + ")" : "path:exceptPredicate (" + left.map(iriRef).join(" ") + ")";
+  return "# The " + k + " nearest " + (k === 1 ? "end" : "ends") + " from " + spec.from + " that meet a condition, as the Explore page asks for them\n" +
+    "PREFIX path: <http://w3id.org/tripletrail/path#>\n" +
+    (spec.kind === "text" ? "PREFIX tt: <http://w3id.org/tripletrail/fn#>\n" : "") +
+    "PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\n" +
+    "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n" +
+    "SELECT ?target ?length ?step ?from ?edge ?to WHERE {\n" +
+    "  {\n    SELECT DISTINCT ?target WHERE {\n      " + condition + "\n    }\n  }\n" +
+    "  SERVICE <http://w3id.org/tripletrail/path> {\n" +
+    "    [] path:source " + from + " ;\n" +
+    "       path:target ?target ;\n" +
+    "       path:nearest " + k + " ;\n" +
+    "       path:minLength 1 ;\n" +
+    "       path:maxLength " + max + " ;\n" +
+    "       path:direction \"both\" ;\n" +
+    "       " + links + " ;\n" +
+    "       path:length ?length ;\n" +
+    "       path:step ?step ; path:from ?from ; path:edge ?edge ; path:to ?to .\n" +
+    "  }\n" +
+    "}\nORDER BY ?length ?target ?step\n";
+}
+/**
+ * Finds the ends `spec` asks for and draws them with their paths, highlighted. Answers them,
+ * nearest first: `{ id, iri, length, drawn }`, `drawn` false for a path through a blank node.
+ */
+async function findNearest(spec, signal, quiet) {
+  const rows = await select(nearestQuery(spec), state.ds, signal);
+  const ends = new Map();
+  for (const r of rows) {
+    if (!r.target) continue;
+    const id = nodeId(r.target);
+    let e = ends.get(id);
+    if (!e) ends.set(id, e = { id, iri: r.target.type === "uri" ? r.target.value : null, length: Number(r.length ? r.length.value : 0), steps: new Map(), drawn: true });
+    if (r.step && r.from && r.edge && r.to) {
+      if (r.from.type !== "uri" || r.to.type !== "uri") e.drawn = false;
+      e.steps.set(Number(r.step.value), [r.from.value, r.edge.value, r.to.value]);
+    }
+  }
+  const list = [...ends.values()].sort((a, b) => a.length - b.length);
+  for (const e of list) if (!e.iri) e.drawn = false;
+  const paths = list.filter((e) => e.drawn).map((e) => [...e.steps].sort((a, b) => a[0] - b[0]).map(([, st]) => st));
+  state.nearestEdges = new Set();
+  if (paths.length) await drawPaths(spec.from, paths, signal, state.nearestEdges);
+  state.nearest = { spec: { ...spec }, ends: list.map(({ id, iri, length, drawn }) => ({ id, iri, length, drawn })) };
+  if (!quiet) { await describeNodes(); restart(); save(); }
+  return state.nearest.ends;
+}
+/** Whether the dataset's store answers full-text search (TripleTrail's store does, Oxigraph's not); yes when unsure. */
+const textSearch = new Map();
+function hasTextSearch(ds) {
+  if (!textSearch.has(ds)) {
+    // The tools app has no admin dataset page (the context gives none): then unsure, so yes.
+    const info = ui.ctx.dataset(ds);
+    textSearch.set(ds, !info ? Promise.resolve(true) : fetch(info, { headers: headers() })
+      .then((r) => (r.ok ? r.json() : null)).then((d) => !d || !d.store || d.store === "tripletrail").catch(() => true));
+  }
+  return textSearch.get(ds);
+}
+/** The run of the form, while one runs: its AbortController. */
+let nearestRun = null;
+/**
+ * The "Find nearest…" form of node `n`, kept while it is open so that its fields, status and
+ * results stay as the panel redraws. Enter finds, Esc closes.
+ */
+function nearestForm(n) {
+  if (state.nearestBox && state.nearestBox.dataset.node === n.id) return state.nearestBox;
+  const { el } = ui;
+  const spec = state.nearest && state.nearest.spec.from === n.iri ? state.nearest.spec : { ...NEAREST_DEFAULT, from: n.iri };
+  const field = (label, input, hint) => (label && input.setAttribute("aria-label", label), el("label", { class: "ex-near-field small" }, el("span", {}, label), input, hint ? el("span", { class: "muted small" }, hint) : null));
+  const kind = el("select", { name: "kind" }, ...Object.entries(CONDITIONS).map(([v, l]) => el("option", { value: v, selected: spec.kind === v }, l)));
+  const cls = el("select", { name: "class" }, el("option", { value: "" }, "Loading classes…"));
+  const value = el("input", { name: "value", autocomplete: "off", spellcheck: "false", value: spec.kind === "has" || spec.kind === "text" ? spec.value : "" });
+  const pattern = el("textarea", { name: "pattern", rows: "3", spellcheck: "false", placeholder: "?target <https://example.org/rail#operatedBy> ?operator ." });
+  if (spec.kind === "pattern") pattern.value = spec.value;
+  const k = el("input", { name: "k", type: "number", min: "1", max: String(MAX_NEAREST), value: String(spec.k), required: true });
+  const max = el("input", { name: "max", type: "number", min: "1", max: String(MAX_PATH), value: String(spec.max), required: true });
+  const follow = el("select", { name: "follow" }, el("option", { value: "all", selected: spec.follow === "all" }, "Every link"),
+    el("option", { value: "only", selected: spec.follow === "only" }, "Only these links"), el("option", { value: "except", selected: spec.follow === "except" }, "Every link but these"));
+  const preds = el("input", { name: "preds", autocomplete: "off", spellcheck: "false", value: spec.preds || "", placeholder: "IRIs, separated by spaces" });
+  const status = el("p", { class: "ex-near-status small", role: "status", "aria-live": "polite" });
+  const results = el("ol", { class: "ex-near-results" });
+  const find = el("button", { class: "btn small primary", type: "submit" }, "Find");
+  const cancel = el("button", { class: "btn small", type: "button", hidden: true, onclick: () => nearestRun && nearestRun.abort() }, "Cancel");
+  const asSparql = el("button", { class: "btn small", type: "button", onclick: () => {
+    let q;
+    try { q = nearestQuery(read()); } catch (e) { say(e.message, "error"); return; }
+    try { sessionStorage.setItem("tripletrail-open-query", q); } catch (e) { /* the query page opens empty */ }
+    ui.go("query/" + encodeURIComponent(state.ds));
+  } }, "Open as SPARQL");
+  const close = () => {
+    if (nearestRun) nearestRun.abort();
+    state.nearestFrom = null; state.nearestBox = null;
+    select_(state.nodes.get(state.selected) || null).then(() => page().querySelector(".ex-near-open")?.focus());
+  };
+  const valueField = field("", value);
+  const classField = field("Class", cls);
+  const patternField = field("Pattern over ?target", pattern, "Write full IRIs; rdf: and rdfs: are known.");
+  const predsField = field("Links to follow or leave out", preds);
+  const shown = () => {
+    classField.hidden = kind.value !== "class";
+    valueField.hidden = kind.value !== "has" && kind.value !== "text";
+    valueField.firstChild.textContent = kind.value === "has" ? "Link (IRI)" : "Words";
+    value.setAttribute("aria-label", valueField.firstChild.textContent);
+    value.placeholder = kind.value === "has" ? "https://example.org/rail#operatedBy" : "brussel*";
+    patternField.hidden = kind.value !== "pattern";
+    predsField.hidden = follow.value === "all";
+  };
+  kind.addEventListener("change", shown);
+  follow.addEventListener("change", shown);
+  const read = () => ({ from: n.iri, kind: kind.value, value: kind.value === "class" ? cls.value : kind.value === "pattern" ? pattern.value : value.value,
+    k: Number(k.value), max: Number(max.value), follow: follow.value, preds: follow.value === "all" ? "" : preds.value });
+  function say(text, kind) { status.textContent = text; status.className = "ex-near-status small" + (kind ? " " + kind : ""); }
+  const list = (ends) => results.replaceChildren(...ends.map((e) => {
+    const node = state.nodes.get(e.id);
+    const name = node ? node.label : e.iri ? shortName(e.iri) : "a blank node";
+    const away = e.length + (e.length === 1 ? " link" : " links") + " away";
+    return el("li", {}, node && e.drawn
+      ? el("button", { class: "link-btn", type: "button", title: e.iri || "", onclick: () => select_(node) }, name)
+      : el("span", { title: e.iri || "" }, name),
+    el("span", { class: "muted small" }, " · " + away + (e.drawn ? "" : ", through a blank node: not drawn")));
+  }));
+  const form = el("form", { class: "ex-near card", "aria-label": "Find the nearest nodes from " + n.label, onsubmit: async (ev) => {
+    ev.preventDefault();
+    if (nearestRun) return;
+    let spec;
+    try { spec = read(); nearestQuery(spec); } catch (e) { say(e.message, "error"); return; }
+    const run = nearestRun = new AbortController();
+    find.disabled = true; cancel.hidden = false; results.replaceChildren();
+    say("Searching…");
+    try {
+      // A new search replaces the last one's matches.
+      if (state.nearest) { state.nearest = null; state.nearestEdges.clear(); prune(); }
+      const ends = await findNearest(spec, run.signal);
+      say(ends.length ? "Found " + ends.length + (ends.length === 1 ? " match" : " matches") + ", nearest first."
+        : "None found within " + spec.max + (Number(spec.max) === 1 ? " link." : " links."));
+      list(ends);
+    } catch (e) {
+      if (run.signal.aborted) say("Cancelled.");
+      else say(e.message || String(e), "error");
+    } finally {
+      if (nearestRun === run) nearestRun = null;
+      find.disabled = false; cancel.hidden = true;
+    }
+  } },
+    el("h3", {}, "Find nearest from " + n.label),
+    el("p", { class: "muted small" }, "The nodes nearest to " + n.label + " that meet a condition, over links followed either way."),
+    field("Condition", kind), classField, valueField, patternField,
+    el("div", { class: "ex-near-row" }, field("How many", k), field("At most … links away", max)),
+    field("Follow", follow), predsField,
+    el("div", { class: "toolbar" }, find, cancel, asSparql, el("button", { class: "btn small", type: "button", onclick: close }, "Close")),
+    status, results);
+  form.dataset.node = n.id;
+  form.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); close(); } });
+  pattern.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); form.requestSubmit(); } });
+  classesOf(state.ds).then((all) => {
+    cls.replaceChildren(el("option", { value: "" }, "Pick a class"), ...all.map((c) => el("option", { value: c.class, title: c.class, selected: spec.kind === "class" && spec.value === c.class },
+      c.title + (c.count != null ? " (" + Number(c.count).toLocaleString() + ")" : ""))));
+  }).catch(() => cls.replaceChildren(el("option", { value: "" }, "No classes listed: use a pattern")));
+  hasTextSearch(state.ds).then((yes) => {
+    if (yes) return;
+    kind.querySelector("option[value=text]")?.remove();
+    if (kind.value === "text") kind.value = "class";
+    shown();
+  });
+  if (state.nearest && state.nearest.spec.from === n.iri) {
+    list(state.nearest.ends);
+    say(state.nearest.ends.length ? state.nearest.ends.length + (state.nearest.ends.length === 1 ? " match" : " matches") + ", nearest first." : "None found.");
+  }
+  shown();
+  state.nearestBox = form;
+  return form;
 }
 const colourOf = (n) => {
   const c = n.classes[0];
@@ -678,7 +930,7 @@ function draw() {
   layer.classList.toggle("ex-no-labels", !look.nodeLabels);
   for (const e of edges) {
     const sh = edgeShape(e.from, e.to, look.edges === "curved");
-    const line = svgEl("path", { d: sh.d, class: "ex-edge" + (state.pathEdges.has(e.key) ? " ex-path" : ""), "marker-end": "url(#ex-arrow)" });
+    const line = svgEl("path", { d: sh.d, class: "ex-edge" + (onPath(e.key) ? " ex-path" : ""), "marker-end": "url(#ex-arrow)" });
     const title = svgEl("title");
     title.textContent = predName(e.pred) + " (" + e.pred + ")";
     line.append(title);
@@ -775,6 +1027,9 @@ function save() {
   if (state.hiddenClasses.size) q.set("hideClasses", [...state.hiddenClasses].join(" "));
   if (state.showMap) q.set("map", "1");
   if (state.paths.length) q.set("paths", state.paths.map(([a, b]) => a + "|" + b).join(" "));
+  // The condition and k, so the link finds the same list again (#1346).
+  if (state.nearest) q.set("nearest", JSON.stringify(state.nearest.spec));
+  for (const p of profiles) q.append("profile", p);
   const url = ui.ctx.link("explore", state.ds, q);
   if (url !== location.pathname + location.search) history.replaceState(null, "", url);
 }
@@ -806,8 +1061,15 @@ async function restore(q) {
     const i = p.indexOf("|");
     if (i > 0) await addPath(p.slice(0, i), p.slice(i + 1), true);
   }
+  if (q.get("nearest")) {
+    try {
+      const spec = { ...NEAREST_DEFAULT, ...JSON.parse(q.get("nearest")) };
+      await findNearest(spec, undefined, true);
+      if (state.nodes.has(spec.from)) state.nearestFrom = spec.from;
+    } catch (e) { ui.toast("The link's nearest search did not run: " + (e.message || e), "bad"); }
+  }
   await describeNodes();
-  select_(start);
+  select_(state.nearestFrom ? state.nodes.get(state.nearestFrom) : start);
   restart(true);
   save();
 }
@@ -833,8 +1095,8 @@ async function select_(n) {
       : n.list ? el("p", { class: "muted small" }, "A list of " + n.list.length.toLocaleString() + (n.list.length === 1 ? " member" : " members") + ", in order:")
       : el("p", { class: "muted small" }, "A blank node: it can be shown, not expanded."),
     n.list ? el("ol", { class: "ex-list" }, n.list.map((t) => el("li", {}, t.type === "uri"
-      ? el("a", { href: ui.ctx.link("explore", state.ds, "iri=" + encodeURIComponent(t.value)), title: t.value,
-        onclick: (e) => { e.preventDefault(); ui.go("explore/" + encodeURIComponent(state.ds) + "?iri=" + encodeURIComponent(t.value)); } }, shortName(t.value))
+      ? el("a", { href: ui.ctx.link("explore", state.ds, startAt(t.value)), title: t.value,
+        onclick: (e) => { e.preventDefault(); ui.go("explore/" + encodeURIComponent(state.ds) + "?" + startAt(t.value)); } }, shortName(t.value))
       : t.type === "bnode" ? el("span", { class: "muted" }, "a blank node")
       : el("span", {}, t.value, t["xml:lang"] ? el("span", { class: "muted small" }, " @" + t["xml:lang"]) : null)))) : null,
     n.classes.length ? el("p", { class: "small" }, "Type: ", ...n.classes.flatMap((c, i) => [i ? ", " : "", el("span", { title: c }, shortName(c))])) : null,
@@ -850,8 +1112,8 @@ async function select_(n) {
         : el("button", { class: "btn small", onclick: () => expand(n).then(() => select_(n)).catch(ui.fail) }, "Expand")) : null,
       el("button", { class: "btn small", onclick: () => { n.pinned = !n.pinned; n.fresh = !n.pinned; select_(n); restart(); } }, n.pinned ? "Unpin" : "Pin"),
       n.id !== state.start ? el("button", { class: "btn small", onclick: () => { state.hidden.add(n.id); select_(null); restart(); save(); } }, "Hide") : null,
-      n.iri ? el("a", { class: "btn small", href: "/" + encodeURIComponent(state.ds) + "/describe?iri=" + encodeURIComponent(n.iri), target: "_blank", rel: "noopener" }, "Open page") : null,
-      n.iri && n.id !== state.start ? el("button", { class: "btn small", onclick: () => ui.go("explore/" + encodeURIComponent(state.ds) + "?iri=" + encodeURIComponent(n.iri)) }, "Start here") : null,
+      n.iri ? el("a", { class: "btn small", href: "/" + encodeURIComponent(state.ds) + "/describe?" + withProfiles({ iri: n.iri }), target: "_blank", rel: "noopener" }, "Open page") : null,
+      n.iri && n.id !== state.start ? el("button", { class: "btn small", onclick: () => ui.go("explore/" + encodeURIComponent(state.ds) + "?" + startAt(n.iri)) }, "Start here") : null,
       n.iri ? el("button", { class: "btn small", title: "Then select another node to find the shortest path between them", onclick: () => { state.pathFrom = n.id; select_(n); } },
         state.pathFrom === n.id ? "Path from here: select another node" : "Path from here") : null,
       n.iri && state.pathFrom && state.pathFrom !== n.id && state.nodes.has(state.pathFrom) ? el("button", { class: "btn small primary", onclick: async () => {
@@ -861,7 +1123,9 @@ async function select_(n) {
           else ui.toast("No path of at most " + MAX_PATH + " links between " + from.label + " and " + n.label + " (rdf:type, hidden links and blank nodes left out).");
         } catch (e) { ui.fail(e); }
       } }, "Shortest path from " + state.nodes.get(state.pathFrom).label) : null,
-      state.paths.length ? el("button", { class: "btn small", onclick: clearPaths }, "Clear paths") : null),
+      n.iri ? el("button", { class: "btn small ex-near-open", "aria-expanded": String(state.nearestFrom === n.id), title: "The nodes nearest to this one that meet a condition: a class, a link, words or a pattern",
+        onclick: () => { state.nearestFrom = state.nearestFrom === n.id ? null : n.id; select_(n).then(() => page().querySelector(".ex-near select")?.focus()); } }, "Find nearest…") : null,
+      state.paths.length || state.nearest ? el("button", { class: "btn small", onclick: clearPaths }, "Clear paths") : null),
     n.iri && state.pathFrom === n.id ? el("form", { class: "toolbar ex-path-to", onsubmit: async (ev) => {
       ev.preventDefault();
       const to = ev.target.elements.to.value.trim();
@@ -871,6 +1135,8 @@ async function select_(n) {
         else ui.toast("No path of at most " + MAX_PATH + " links from " + n.label + " to " + to + " (rdf:type, hidden links and blank nodes left out).");
       } catch (e) { ui.fail(e); }
     } }, el("input", { name: "to", class: "small", placeholder: "or to the IRI…", "aria-label": "Path to the IRI" }), el("button", { class: "btn small", type: "submit" }, "Find")) : null,
+    // The form stays open as its matches are selected, until it is closed.
+    state.nearestFrom && state.nodes.has(state.nearestFrom) ? nearestForm(state.nodes.get(state.nearestFrom)) : null,
   ];
   const show = (...parts) => panel.replaceChildren(...parts.flat().filter((x) => x != null));
   show(head, el("p", { class: "muted small" }, "Loading values…"));
@@ -1130,7 +1396,9 @@ function pickBox(dataset, pick) {
 function startForm(ds) {
   const { el } = ui;
   const picker = el("select", { "aria-label": "Dataset", onchange: () => ui.go("explore/" + encodeURIComponent(picker.value)) });
-  const go = (iri) => ui.go("explore/" + encodeURIComponent(picker.value) + "?iri=" + encodeURIComponent(iri));
+  // The profiles stay with the dataset they were asked for.
+  const go = (iri) => ui.go("explore/" + encodeURIComponent(picker.value) + "?"
+    + (picker.value === ds ? startAt(iri) : new URLSearchParams({ iri })));
   const box = pickBox(() => picker.value, go);
   const form = el("form", { class: "toolbar ex-start", role: "search", onsubmit: (ev) => {
     ev.preventDefault();
@@ -1293,6 +1561,12 @@ function render(shared, args) {
   const ds = args[0] ? decodeURIComponent(args[0]) : null;
   const q = new URLSearchParams(location.search);
   const start = q.get("iri");
+  const asked = q.getAll("profile").filter(Boolean);
+  if (asked.join(" ") !== profiles.join(" ")) {
+    profiles = asked;
+    classLists.clear(); // the classes are those of the profiles' shapes
+    state = null;
+  }
   if (!ds || !start) {
     state = null;
     classLists.clear(); // the counts as they are now
@@ -1377,7 +1651,7 @@ async function startMap(box) {
   // The dataset's map style for its base map only: the graph's nodes are the features here.
   let style;
   try {
-    const r = await fetch("/" + encodeURIComponent(state.ds) + "/tiles/style.json", { headers: headers() });
+    const r = await ui.fetch("/" + encodeURIComponent(state.ds) + "/tiles/style.json?" + withProfiles(), { headers: headers() });
     style = r.ok ? await r.json() : null;
   } catch (e) { style = null; }
   const bg = getComputedStyle(document.body).backgroundColor || "#fff";

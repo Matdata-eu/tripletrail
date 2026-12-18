@@ -60,20 +60,34 @@ if (EMBED) {
     history[name] = (state, title, url) => write(state, title, url == null ? url : embedded(url));
   }
 }
-/** Asks for a key (#44): when a request was refused for want of one, or the key was refused. */
+/** Asks for a key (#44): when a request was refused for want of one, or the key was refused.
+ *  With browser sign-in (single sign-on, enterprise#15), the dialog offers it too, and when it
+ *  is the only way in and no key is in use, the browser goes through it at once. */
 function signIn(message) {
-  SignIn.dialog({ el, message, check: async (k) => {
+  // An embedded view signs in nowhere (#1362), single sign-on included.
+  if (EMBED) return;
+  if (!SignIn.key() && sso.length === 1 && !session && SignIn.away(here(), sso[0].login)) return;
+  SignIn.dialog({ el, message, sso: sso.map((c) => ({ name: c.name, href: SignIn.loginUrl(c.login, here()) })), check: async (k) => {
     // The app's config says whether the key named someone: one that does not gets an empty list.
     const config = await Kit.client({ headers: () => ({ ...SignIn.headers(), Authorization: "Bearer " + k }) })("GET", ctx.datasets);
     if (!config.signedIn) throw new Kit.ApiError(401, "Unknown API key");
   } });
 }
-/** A 401 on a data call asks for a key again, and the page stays where it is. */
+/** A 401 on a data call asks for a key again, and the page stays where it is; signed in with
+ *  single sign-on, the session has ended: the browser signs in again and comes back here. */
 function unauthorized() {
   // An embedded view reads anonymously and asks for no key.
   if (EMBED) { toast("This needs a key, so it cannot be shown here.", "bad"); return; }
+  if (session && !SignIn.key() && sso.length && SignIn.away(here(), sso[0].login)) return;
   signIn(SignIn.key() ? "This server refused your key: it may have expired. Sign in again." : "This needs a key: sign in to read it.");
 }
+/** The page's address, to come back to after signing in. */
+const here = () => location.pathname + location.search + location.hash;
+// The server's browser sign-ins, from the config (enterprise#15), and whether this browser
+// is signed in with one.
+let sso = [];
+let session = false;
+let signOutUrl = "";
 const api = Kit.client({ headers: SignIn.headers, unauthorized });
 const fail = (e) => (e && e.status === 401 ? unauthorized() : toast(e.message || String(e), "bad"));
 /** `p` (the page's own path by default) without the base path. */
@@ -123,15 +137,53 @@ async function listDatasets() {
     }
     throw e;
   }
-  if (BUNDLE && config.toolsApi !== BUNDLE.toolsApi) {
-    bundleNote(`These tools (${BUNDLE.version}, tools API ${BUNDLE.toolsApi}) do not match the server at ${BUNDLE.endpoint} ` +
-      `(${config.version || "unknown version"}, tools API ${config.toolsApi ?? "none"}): some of them may not work. Use the tools of the server's release.`);
+  if (BUNDLE && config.api !== BUNDLE.api) {
+    bundleNote(`These tools (${BUNDLE.version}, tools API ${BUNDLE.api}) do not match the server at ${BUNDLE.endpoint} ` +
+      `(${config.version || "unknown version"}, tools API ${config.api ?? "none"}): some of them may not work. Use the tools of the server's release.`);
   }
   signedIn = !!config.signedIn;
+  sso = Array.isArray(config.signIn) ? config.signIn : [];
+  session = !!config.session && !!config.signOut;
+  signOutUrl = config.signOut || "";
+  signInButton();
   datasets = (config.datasets || []).filter((d) => !d.name.startsWith("$"));
+  // The map's base maps, when the tools configuration names them (#45).
+  shared.basemaps = Array.isArray(config.basemaps) ? config.basemaps : null;
+  shared.mapViews = config.mapViews || {};
+  DEFAULT_DATASET = config.default || "";
   return datasets;
 }
-const DEFAULT_DATASET = root.dataset.defaultDataset || "";
+// ---------- apps of their own (#1376) ----------
+/** The dataset whose own app this page is (`alone: true` in --tools-config), or null. */
+let home = null;
+const isAlone = (ds) => !!(datasets || []).find((x) => x.name === ds && x.alone);
+/** The datasets a page offers: on a dataset's own app that one only, else the shared app's,
+ *  which leave out the apps of their own (reached only by their own link). */
+const inScope = (list) => list.filter((d) => (home ? d.name === home : !d.alone));
+/** The app's config for the tools, with only the datasets in scope: their own pickers offer
+ *  no other dataset. */
+async function scopedApi(method, url, opts) {
+  const r = await api(method, profiled(url), opts);
+  return method === "GET" && url === ctx.datasets && r && Array.isArray(r.datasets)
+    ? { ...r, datasets: inScope(r.datasets) } : r;
+}
+/** The shapes profile the app reads dataset `ds` with (`profile` in --tools-config, #1401). */
+const profileOf = (ds) => (datasets || []).find((x) => x.name === ds)?.profile || null;
+const profiled = (url) => Kit.profiled(url, profileOf, ctx.base);
+/** Where the brand and "Back to the tools" lead: a dataset's own app stays on it. */
+function homeLinks() {
+  const first = home && TOOLS.find((t) => has(home, t));
+  const href = first ? ctx.link(first, home) : UI;
+  for (const a of $$("a.brand, #page-missing a[data-route]")) a.href = href;
+}
+/** Whether dataset `ds` has `tool` in the app (`--tools-config`, #45): every tool unless the
+ *  configuration names its tools. */
+function has(ds, tool) {
+  const d = (datasets || []).find((x) => x.name === ds);
+  return !!d && (!Array.isArray(d.tools) || d.tools.includes(tool));
+}
+// The dataset to open on, from the config: only one the caller may read (#45).
+let DEFAULT_DATASET = "";
 /** The dataset a page opens on when its link names none: the last one opened, else the
  *  server's --default-dataset, else the first. */
 function preferred(names) {
@@ -145,18 +197,25 @@ $("#docs-link").href = docs("guide/");
 if (root.dataset.admin) {
   $("#tools-admin").hidden = false;
 }
-// Signed in with a key, or not.
-{
+// Signed in with a key or with single sign-on, or not.
+function signInButton() {
   const b = $("#tools-sign-in");
   b.hidden = EMBED;
   if (SignIn.key()) {
     b.textContent = "Sign out";
     b.title = "Forget the key and read anonymously";
-    b.addEventListener("click", SignIn.signOut);
+    b.onclick = SignIn.signOut;
+  } else if (session) {
+    b.textContent = "Sign out";
+    b.title = "End this browser's sign-in";
+    b.onclick = () => SignIn.endSession(window.ttUrl?.(signOutUrl) ?? signOutUrl);
   } else {
-    b.addEventListener("click", () => signIn());
+    b.textContent = "Sign in";
+    b.title = sso.length ? "Sign in with your organisation's account, or with an API key" : "Read with an API key";
+    b.onclick = () => signIn();
   }
 }
+signInButton();
 
 // ---------- navigation ----------
 /** Where a tool asks to go, as the admin UI's `page/ds?query`: a tool of the app here,
@@ -188,7 +247,9 @@ window.addEventListener("popstate", () => route());
 
 const shared = {
   // The tools' own headers: the client hint and the key; no admin token, no "view as".
-  ctx, listDatasets, requestHeaders: (url) => (url != null && SignIn.ours(url) ? SignIn.headers() : {}), applyTheme, preferred, docs, api, el, toast, fail, go,
+  ctx, listDatasets: async () => inScope(await listDatasets()), requestHeaders: (url) => (url != null && SignIn.ours(url) ? SignIn.headers() : {}), applyTheme, preferred, docs, api: scopedApi, el, toast, fail, go,
+  // Every request of a tool to a dataset carries the dataset's profile (#1401).
+  fetch: Kit.fetcher(profileOf, ctx.base), profiled,
   copyText: Kit.copyText, copyButton: Kit.copyButton, withCopy: Kit.withCopy, store,
   // No admin token and no "view as" in the tools app.
   viewAs: { get: () => null, headers: SignIn.headers }, TOKEN_KEY: null,
@@ -197,14 +258,20 @@ const shared = {
 
 // ---------- the header: the tools of the dataset shown, and the dataset picker ----------
 function header(ds, tool) {
-  const names = (datasets || []).map((d) => d.name);
+  const names = inScope(datasets || []).map((d) => d.name);
   const box = $("#tools-ds-box");
-  box.hidden = !names.length;
+  // A dataset's own app (#1376): its name as plain text, no picker.
+  box.hidden = !names.length || !!home;
+  const own = $("#tools-ds-name");
+  own.hidden = !home;
+  own.textContent = home || "";
+  homeLinks();
   const select = $("#tools-ds");
   const shown = ds || preferred(names);
   select.replaceChildren(...names.map((n) => el("option", { value: n, selected: n === shown }, n)));
   for (const a of $$("#tools-tabs a")) {
     const t = a.dataset.tool;
+    a.hidden = !!shown && !has(shown, t);
     a.href = shown ? ctx.link(t, shown) : UI;
     if (t === tool) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     if (shown) a.removeAttribute("aria-disabled"); else a.setAttribute("aria-disabled", "true");
@@ -213,7 +280,10 @@ function header(ds, tool) {
 $("#tools-ds").addEventListener("change", (e) => {
   const tool = document.body.dataset.page;
   store.set(DS_KEY, e.target.value);
-  if (TOOLS.includes(tool)) go(tool + "/" + enc(e.target.value));
+  const next = e.target.value;
+  // The same tool on the other dataset, or its first.
+  const tool2 = has(next, tool) ? tool : TOOLS.find((t) => has(next, t));
+  if (TOOLS.includes(tool) && tool2) go(tool2 + "/" + enc(next));
   else header(e.target.value, null);
 });
 
@@ -231,18 +301,20 @@ async function find(ds, q) {
     const results = r.results || [];
     status.textContent = results.length ? `${results.length} found in ${ds}` : `Nothing found in ${ds}`;
     list.replaceChildren(...results.map((x) => el("li", {},
-      el("a", { href: ctx.link("describe", ds, "iri=" + enc(x.iri)), "data-route": "", title: x.iri }, x.label || x.iri),
+      has(ds, "describe")
+        ? el("a", { href: ctx.link("describe", ds, "iri=" + enc(x.iri)), "data-route": "", title: x.iri }, x.label || x.iri)
+        : el("span", { title: x.iri }, x.label || x.iri),
       el("span", { class: "muted small" }, " ", x.classTitle || x.class || ""),
       el("span", { class: "tools-cross small" },
-        el("a", { href: ctx.link("explore", ds, "iri=" + enc(x.iri)), "data-route": "" }, "Explore"),
-        el("a", { href: ctx.link("map", ds, "feature=" + enc(x.iri)), "data-route": "" }, "Map")))));
+        has(ds, "explore") ? el("a", { href: ctx.link("explore", ds, "iri=" + enc(x.iri)), "data-route": "" }, "Explore") : null,
+        has(ds, "map") ? el("a", { href: ctx.link("map", ds, "feature=" + enc(x.iri)), "data-route": "" }, "Map") : null))));
   } catch (e) {
     if (n !== asked) return;
     status.textContent = "The search failed: " + e.message;
   }
 }
 function startPage() {
-  const names = datasets.map((d) => d.name);
+  const names = inScope(datasets).map((d) => d.name);
   $("#start-empty").hidden = names.length > 0;
   $("#start-form").hidden = !names.length;
   const select = $("#start-ds");
@@ -268,21 +340,20 @@ function crossLinks(ds, iri) {
   if (!iri) { nav.replaceChildren(); return; }
   nav.replaceChildren(
     el("span", { class: "muted small" }, "Open in"),
-    el("a", { class: "btn small", href: ctx.link("explore", ds, "iri=" + enc(iri)), "data-route": "" }, "Explore"),
-    el("a", { class: "btn small", href: ctx.link("map", ds, "feature=" + enc(iri)), "data-route": "" }, "Map"),
+    has(ds, "explore") ? el("a", { class: "btn small", href: ctx.link("explore", ds, "iri=" + enc(iri)), "data-route": "" }, "Explore") : null,
+    has(ds, "map") ? el("a", { class: "btn small", href: ctx.link("map", ds, "feature=" + enc(iri)), "data-route": "" }, "Map") : null,
     // A DESCRIBE query only of an IRI that can stand between < and > as it is.
-    /^[a-z][a-z0-9+.-]*:[^\s<>"{}|^`\\]*$/i.test(iri) ? el("button", { class: "btn small", type: "button", onclick: () => {
+    has(ds, "query") && /^[a-z][a-z0-9+.-]*:[^\s<>"{}|^`\\]*$/i.test(iri) ? el("button", { class: "btn small", type: "button", onclick: () => {
       try { sessionStorage.setItem("tripletrail-open-query", `DESCRIBE <${iri}>`); } catch (e) { /* storage off */ }
       go("query/" + enc(ds));
     } }, "Query") : null);
 }
-function describe(ds) {
-  const iri = new URLSearchParams(location.search).get("iri") || "";
+function describe(ds, iri = new URLSearchParams(location.search).get("iri") || "") {
   $("#describe-iri").value = iri;
   crossLinks(ds, iri);
   const frame = $("#describe-frame");
   frame.hidden = !iri;
-  const src = "/" + enc(ds) + "/describe?iri=" + enc(iri);
+  const src = profiled("/" + enc(ds) + "/describe?iri=" + enc(iri));
   if (!iri) frame.removeAttribute("src");
   else if (frame.dataset.src !== src) {
     frame.dataset.src = src;
@@ -295,19 +366,19 @@ function describe(ds) {
  * Signed in with a key, the description is asked for with it (a frame's own request cannot
  * carry it) and shown from that answer; its links to other descriptions open in the tool (#44).
  */
-let framed = 0;
+let frameRun = 0;
 async function signedFrame(frame, url) {
-  const n = ++framed;
+  const n = ++frameRun;
   frame.removeAttribute("src");
   try {
     const r = await fetch(url, { headers: { Accept: "text/html", ...SignIn.headers() } });
-    if (n !== framed) return;
+    if (n !== frameRun) return;
     if (r.status === 401) { unauthorized(); return; }
     const html = await r.text();
     const base = `<base href="${new URL(window.ttUrl?.(url) ?? url, location.href).href.replace(/"/g, "&quot;")}">`;
     frame.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (h) => h + base) : base + html;
   } catch (e) {
-    if (n === framed) fail(e);
+    if (n === frameRun) fail(e);
   }
 }
 $("#describe-form").addEventListener("submit", (e) => {
@@ -332,13 +403,19 @@ $("#describe-frame").addEventListener("load", (e) => {
       if (SignIn.key() && shownDataset && iri && path(to.pathname) === "/" + enc(shownDataset) + "/describe" && !c.defaultPrevented) {
         c.preventDefault();
         go("describe/" + enc(shownDataset) + "?iri=" + enc(iri));
+        return;
+      }
+      // A resource's own IRI (#43) or a page of the app opens in the whole window: embedded
+      // (#47), the app's own window, never the site that frames it, and it stays embedded.
+      if (!/\/describe$/.test(path(to.pathname)) && !a.target) {
+        if (EMBED) { a.href = new URL(embedded(to.href), to).href; a.target = "_parent"; } else a.target = "_top";
       }
     });
   } catch (err) { /* not this site's page */ }
   if (!loc || !shownDataset) return;
   if (path(loc.pathname) !== "/" + enc(shownDataset) + "/describe") return;
   const iri = new URLSearchParams(loc.search).get("iri");
-  if (!iri || iri === new URLSearchParams(location.search).get("iri")) return;
+  if (!iri || iri === shownIri()) return;
   e.target.dataset.src = path(loc.pathname) + loc.search;
   history.replaceState(null, "", ctx.link("describe", shownDataset, "iri=" + enc(iri)));
   $("#describe-iri").value = iri;
@@ -347,12 +424,23 @@ $("#describe-frame").addEventListener("load", (e) => {
 
 // ---------- routing ----------
 let shownDataset = null;
+// A resource's own IRI, opened in a browser, answers with this page (#43): the describe tool
+// of that resource, while the address stays the IRI.
+const IN_PLACE = root.dataset.describeIri
+  ? { ds: root.dataset.describeDataset, iri: root.dataset.describeIri, at: location.pathname + location.search }
+  : null;
+const inPlace = () => IN_PLACE && location.pathname + location.search === IN_PLACE.at ? IN_PLACE : null;
+/** The resource the describe tool shows now. */
+const shownIri = () => inPlace()?.iri ?? new URLSearchParams(location.search).get("iri");
 function show(page) {
   document.body.dataset.page = page;
   for (const s of $$(".page")) s.hidden = s.id !== "page-" + page;
 }
 async function route() {
-  const [ds, tool] = path().slice(UI.length).split("/").filter(Boolean).map(decodeURIComponent);
+  const here = inPlace();
+  const [ds, tool] = here
+    ? [here.ds, "describe"]
+    : path().slice(UI.length).split("/").filter(Boolean).map(decodeURIComponent);
   if (datasets == null) {
     try { await listDatasets(); } catch (e) { datasets = []; fail(e); }
     // The config answers without credentials (#1335), so it never asks for a key itself (#44):
@@ -360,20 +448,24 @@ async function route() {
     if (SignIn.key() && !signedIn) unauthorized();
     else if (!SignIn.key() && !datasets.length && !EMBED) signIn("There is nothing here to read without a key: sign in to read more.");
   }
+  home = ds && isAlone(ds) ? ds : null;
   const site = root.dataset.siteName || "TripleTrail";
   // The server answered "not found or not for you": the page says no more than that.
   // A page load carries no key (#44): signed in with one, the app's own list of what it may
   // read decides, and a dataset alone opens its search, as the server would have sent it.
   const withKey = !!SignIn.key();
-  if (withKey && ds && !tool && datasets.some((d) => d.name === ds)) { go("search/" + enc(ds), true); return; }
+  if (withKey && ds && !tool && datasets.some((d) => d.name === ds)) {
+    const first = TOOLS.find((t) => has(ds, t));
+    if (first) { go(first + "/" + enc(ds), true); return; }
+  }
   const missing = (root.hasAttribute("data-missing") && !(withKey && ds && TOOLS.includes(tool))) ||
-    (ds && !(TOOLS.includes(tool) && datasets.some((d) => d.name === ds)));
+    (ds && !(TOOLS.includes(tool) && has(ds, tool)));
   root.removeAttribute("data-missing");
   if (tool !== "map") MapTool.leave();
   if (tool !== "explore") Explore.leave();
   if (missing) {
     shownDataset = null;
-    header(null, null);
+    header(home, null);
     show("missing");
     document.title = "Not found · " + site;
     return;
@@ -387,7 +479,8 @@ async function route() {
     return;
   }
   shownDataset = ds;
-  store.set(DS_KEY, ds);
+  // The dataset last opened, for the shared app: a dataset's own app names it in its link.
+  if (!home) store.set(DS_KEY, ds);
   header(ds, tool);
   show(tool);
   document.title = `${TITLES[tool]} · ${ds} · ${site}`;
@@ -396,10 +489,19 @@ async function route() {
   else if (tool === "map") MapTool.render(shared, args);
   else if (tool === "search") Search.render(shared, args);
   else if (tool === "explore") Explore.render(shared, args);
-  else describe(ds);
+  else describe(ds, here ? here.iri : undefined);
 }
 
-applyTheme();
-route();
+// A resource's IRI that still opens in a description's frame opens in the whole window.
+let framed = false;
+if (IN_PLACE && window.top !== window) {
+  try {
+    if (window.top.location.origin === location.origin) { framed = true; window.top.location.replace(location.href); }
+  } catch (e) { /* framed by another site: stay */ }
+}
+if (!framed) {
+  applyTheme();
+  route();
+}
 
 export { route };

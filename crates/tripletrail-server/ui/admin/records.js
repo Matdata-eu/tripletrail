@@ -379,9 +379,14 @@ window.TripleTrailRecords = (function () {
     // Scrolling: a light footer says which records are loaded (#1263).
     const loaded = el("span", { class: "records-loaded", id: "records-loaded" });
     const table = new window.Tabulator(holder, {
-      layout: "fitDataStretch",
+      // Each column as wide as its content, filler after the last (#1379): a stretched last
+      // column put its right-aligned numbers under the record drawer.
+      layout: "fitData",
       height: "100%",
-      placeholder: "No records",
+      // A class whose members are all blank nodes (#1382): none has an IRI to list or open.
+      placeholder: c.blankNodes
+        ? "No records: this class's members are blank nodes, which have no IRI to list. Describe shows them on the resources they belong to."
+        : "No records",
       index: "iri",
       ...(pages
         ? { pagination: true, paginationMode: "remote", paginationSize: size, paginationSizeSelector: SIZES }

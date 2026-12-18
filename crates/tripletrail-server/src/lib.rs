@@ -116,6 +116,7 @@ mod threads;
 mod tiles;
 #[cfg(feature = "tls")]
 mod tls;
+pub mod tools_config;
 mod ui;
 mod validators;
 mod void;
@@ -308,6 +309,8 @@ pub struct Options {
     pub map_attribution: Option<String>,
     /// More base maps the Map page offers besides `map_tiles` (`--map-basemap`).
     pub map_basemaps: Vec<Basemap>,
+    /// The tools app's title, footer, datasets, tools and base maps (`--tools-config`, #45).
+    pub tools_config: tools_config::ToolsConfig,
     /// The name, favicon, logo and colour of the pages (`--site-*`, #262).
     pub branding: branding::Branding,
     /// The Query page's example queries and default query text (`--examples`,
@@ -428,6 +431,14 @@ impl Options {
 }
 
 impl Options {
+    /// The branding of the tools app: `--tools-config`'s over the server's (#45).
+    pub(crate) fn tools_brand(&self) -> &branding::Branding {
+        self.tools_config
+            .branding
+            .as_ref()
+            .unwrap_or(&self.branding)
+    }
+
     /// The `--text-properties` of the dataset `name`: its own and those given for `*`.
     pub fn text_properties_of(&self, name: &str) -> Vec<tripletrail::oxigraph::model::NamedNode> {
         let mut out: Vec<tripletrail::oxigraph::model::NamedNode> = Vec::new();
@@ -483,6 +494,7 @@ impl Default for Options {
             map_tiles: None,
             map_attribution: None,
             map_basemaps: Vec::new(),
+            tools_config: tools_config::ToolsConfig::default(),
             branding: branding::Branding::default(),
             examples: examples::Examples::default(),
             log_requests: false,
@@ -2601,6 +2613,7 @@ fn send_reply(
             elapsed,
             &context,
             client,
+            request_header(&request, "X-TripleTrail-Client"),
             bytes_in,
         );
     }
@@ -3022,11 +3035,13 @@ fn route(
         };
         let caller = match auth.identify(&header, remote) {
             Ok(caller) => caller,
-            // A browser opening the web UI without credentials signs in (#198).
+            // A browser opening the web UI or the tools app without credentials signs in
+            // (#198, enterprise#15), and comes back to the page it opened.
             #[cfg(feature = "enterprise")]
             Err(HttpError(401, _))
                 if matches!(method, Method::Get)
-                    && matches!(segments.as_slice(), [] | ["$", "ui", ..])
+                    && (matches!(segments.as_slice(), [] | ["$", "ui", ..])
+                        || (state.options.tools && matches!(segments.as_slice(), ["~", ..])))
                     && request_header(request, "Accept")
                         .is_some_and(|a| a.contains("text/html"))
                     && auth.browser_sign_in().is_some() =>
@@ -3305,16 +3320,23 @@ fn route(
             let files = preview
                 .map(|id| tiles::preview_files(&entry, id))
                 .transpose()?;
+            // With `profile=`, the shapes of those profiles (#1367), kept in the links too.
+            let _profile = shapes::ProfileScope::of(state, &entry, &params)?;
+            let profiles = shapes::asked_profiles(tripletrail::shapes::Reader::Describe);
             let describe_url = |iri: &str| {
                 let mut query = form_urlencoded::Serializer::new(String::new());
                 query.append_pair("iri", iri);
                 if let Some(id) = preview {
                     query.append_pair("preview", id);
                 }
+                for p in &profiles {
+                    query.append_pair("profile", p.as_str());
+                }
                 format!("{path}?{}", query.finish())
             };
             let href = |iri: &str| match preview {
                 Some(_) => describe_url(iri),
+                None if !profiles.is_empty() => describe_url(iri),
                 None => local_href(state, iri).unwrap_or_else(|| describe_url(iri)),
             };
             let shapes = || match &files {
@@ -3613,6 +3635,8 @@ fn route(
             let entry = Arc::clone(&entry);
             // With `preview=`, the shapes of a preview in place of the dataset's own.
             let _preview = rest::PreviewScope::of(&entry, &params)?;
+            // With `profile=`, the shapes of those profiles (#1367).
+            let _profile = shapes::ProfileScope::of(state, &entry, &params)?;
             let timeout = context
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
@@ -3626,6 +3650,8 @@ fn route(
                         && may_write_as(state, request, context).is_ok();
                     return rest::search::classes(state, &entry, &view, writable);
                 }
+                // The properties that Meaning searches (#1354).
+                "vectors" => return rest::search::vectors(state, &entry, &params, &view),
                 // Retrieval for GraphRAG (#219): the resources nearest a vector.
                 "similar" => return similar::similar(&entry, &params, timeout, &view),
                 "sparql" => return rest::search::query_text(state, &entry, &params, &view),
@@ -4206,16 +4232,31 @@ fn dereference(
     let node = NamedNode::new(iri.as_str())
         .map_err(|e| HttpError::bad_request(format!("Invalid IRI {iri}: {e}")))?;
     let describe_path = format!("/{}/describe", entry.name);
-    let href = |other: &str| {
-        local_href(state, other).unwrap_or_else(|| {
-            let query: String = form_urlencoded::Serializer::new(String::new())
-                .append_pair("iri", other)
-                .finish();
-            format!("{describe_path}?{query}")
-        })
+    // With `profile=`, the shapes of those profiles (#1367), kept in the links: through the
+    // describe page, as a resource's own address takes no parameters on to the next one.
+    let _profile = shapes::ProfileScope::of(state, &entry, params)?;
+    let profiles = shapes::asked_profiles(tripletrail::shapes::Reader::Describe);
+    let describe_url = |other: &str| {
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        query.append_pair("iri", other);
+        for p in &profiles {
+            query.append_pair("profile", p.as_str());
+        }
+        format!("{describe_path}?{}", query.finish())
+    };
+    let href = |other: &str| match profiles.is_empty() {
+        true => local_href(state, other).unwrap_or_else(|| describe_url(other)),
+        false => describe_url(other),
     };
     let shapes = || shapes::projected(state, &entry, tripletrail::shapes::Reader::Describe, &view);
-    linked_data::answer(
+    // With the tools app, a browser that asks for the resource's own IRI gets the app's
+    // describe page in place (#43): the address keeps the IRI. The bare page stays for
+    // `?format=html`, the `.html` document and `--see-other`'s 303 to it.
+    let in_place = state.options.tools
+        && doc == linked_data::Doc::Html
+        && suffix.is_none()
+        && params.0.is_empty();
+    let reply = linked_data::answer(
         request,
         &linked_data::Answer {
             engine: &engine,
@@ -4238,7 +4279,20 @@ fn dereference(
                 )
             }),
         },
-    )
+    )?;
+    // Only a resource that is there: an unknown one keeps its 404.
+    if in_place && reply.status == 200 {
+        let mut page = ui::tools_describe_in_place(state, request, &entry.name, &iri);
+        // The links to the resource's other formats stay.
+        page.headers.extend(
+            reply
+                .headers
+                .into_iter()
+                .filter(|(name, _)| *name == "Link"),
+        );
+        return Ok(page);
+    }
+    Ok(reply)
 }
 
 /// The SPARQL Service Description of the endpoint at `path`, for a `GET` without a query or

@@ -100,7 +100,7 @@ pub(crate) fn labels(
             "label": label,
             "class": set.slug,
             "classTitle": set.title,
-            "describe": format!("{origin}/{ds}/describe?iri={}", encode(iri.as_str())),
+            "describe": describe_link(origin, ds, iri.as_str()),
             "record": format!("{origin}/{ds}/api/v1/{}/{}", set.slug, encode(iri.as_str())),
         }));
     }
@@ -123,7 +123,8 @@ pub(crate) fn labels(
 /// With `writable` (the caller may write the dataset), per class the REST API's dataset its
 /// records are written to (`rest`), the OGC API collection its geometry is written to
 /// (`collection`, #1156), and per property whether it is `writable` there (#82);
-/// `required` and the class's `iriTemplate` come from the shapes.
+/// `required` and the class's `iriTemplate` come from the shapes. `map` is the OGC API's
+/// collection of the class, which the Map page draws as a layer (#1378), for every caller.
 pub(crate) fn classes(
     state: &State,
     entry: &Entry,
@@ -145,6 +146,12 @@ pub(crate) fn classes(
         Vec::new()
     };
     let shaped = crate::shapes::shaped_classes(state, entry).unwrap_or_default();
+    // The Map page's layers (#1378): the Search page draws a class on a map when it has one.
+    let served = if sets.iter().any(|s| s.geometry.is_some()) {
+        crate::ogc::served(state, entry, view).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let out: Vec<_> = sets
         .iter()
         .zip(&counts)
@@ -159,11 +166,14 @@ pub(crate) fn classes(
                 .iter()
                 .map(|f| {
                     let (mut kind, target) = kind(&sets, f);
-                    // The geometry way's first step: what the map draws.
-                    if s.geometry
-                        .as_ref()
-                        .and_then(|g| g.path())
-                        .is_some_and(|g| g.starts_with(&f.path))
+                    // The geometry way's first step: what the map draws. A link to another
+                    // class on the way (a mast's section, whose geometry the mast is drawn
+                    // with) stays a reference: a column, a filter and a facet (#1378).
+                    if target.is_none()
+                        && s.geometry
+                            .as_ref()
+                            .and_then(|g| g.path())
+                            .is_some_and(|g| g.starts_with(&f.path))
                     {
                         kind = "geometry";
                     }
@@ -202,8 +212,15 @@ pub(crate) fn classes(
                 "geometry": s.geometry.is_some(),
                 "properties": properties,
             });
-            if let Some(n) = count {
+            if let Some((n, blank)) = count {
                 c["count"] = (*n).into();
+                // Members, but no records to list: they are all blank nodes (#1382).
+                if *blank {
+                    c["blankNodes"] = true.into();
+                }
+            }
+            if let Some((_, id)) = served.iter().find(|(class, _)| *class == s.class) {
+                c["map"] = id.as_str().into();
             }
             if let Some(a) = api {
                 c["writable"] = true.into();
@@ -290,14 +307,15 @@ const SH: &str = "http://www.w3.org/ns/shacl#";
 /// A fill of the counts for one data version: each class's count once it is made.
 #[derive(Default)]
 struct Counting {
-    by_class: std::sync::Mutex<HashMap<NamedNode, u64>>,
+    /// Each class's records, and whether its members are all blank nodes (#1382).
+    by_class: std::sync::Mutex<HashMap<NamedNode, (u64, bool)>>,
     done: AtomicBool,
     /// Set when a newer data version starts its own fill: this one stops.
     stale: AtomicBool,
 }
 
 impl Counting {
-    fn get(&self, class: &NamedNode) -> Option<u64> {
+    fn get(&self, class: &NamedNode) -> Option<(u64, bool)> {
         self.by_class
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -308,15 +326,16 @@ impl Counting {
 
 /// The fill for the data version, and the last finished fill of an older one.
 type CountCache = HashMap<
-    (u64, Option<u64>),
+    (u64, Option<u64>, Vec<String>),
     (
         crate::ogc::DataVersion,
         Arc<Counting>,
         Option<Arc<Counting>>,
     ),
 >;
-/// The records of each class per (dataset, grants' fingerprint), with the data version they
-/// were counted for.
+/// The records of each class per (dataset, grants' fingerprint, shapes profiles), with the
+/// data version they were counted for: a fill counts the classes of the request that started
+/// it, which a profile chooses (#1367).
 static COUNTS: std::sync::Mutex<Option<CountCache>> = std::sync::Mutex::new(None);
 /// Sets of grants whose counts are kept, over all datasets.
 const COUNTS_KEPT: usize = 64;
@@ -342,11 +361,18 @@ fn counts(
     view: &View,
     sets: &[ApiSet],
     wait: Duration,
-) -> Vec<Option<u64>> {
+) -> Vec<Option<(u64, bool)>> {
     let Some(version) = crate::ogc::data_version(state, entry) else {
-        return sets.iter().map(|s| s.instances).collect();
+        return sets
+            .iter()
+            .map(|s| s.instances.map(|n| (n, false)))
+            .collect();
     };
-    let key = (entry.id, view.fingerprint());
+    let profiles = crate::shapes::asked_profiles(Reader::Search)
+        .into_iter()
+        .map(NamedNode::into_string)
+        .collect();
+    let key = (entry.id, view.fingerprint(), profiles);
     let (counting, previous, started) = {
         let mut cache = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
         let cache = cache.get_or_insert_with(HashMap::new);
@@ -379,34 +405,38 @@ fn counts(
         let queries: Vec<(NamedNode, String)> = sets
             .iter()
             .filter(|s| !s.class.as_str().starts_with(SH))
-            .map(|s| {
-                (
-                    s.class.clone(),
-                    format!(
-                        "SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ {} }}",
-                        s.members("?s")
-                    ),
-                )
-            })
+            .map(|s| (s.class.clone(), s.members("?s")))
             .collect();
         std::thread::spawn(move || {
             use tripletrail::oxigraph::model::Term;
-            for (class, query) in queries {
+            for (class, members) in queries {
                 if filling.stale.load(Ordering::Acquire) {
                     return;
                 }
                 let (engine, _deadline) = crate::with_deadline(&engine, Some(COUNT_TIMEOUT));
+                // The records, as the search lists them: the members with an IRI (#1382).
+                let query = format!(
+                    "SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ {members} FILTER(isIRI(?s)) }}"
+                );
                 if let Some(Term::Literal(l)) = crate::ogc::rows_of(&engine, &query, &view)
                     .ok()
                     .and_then(|rows| rows.into_iter().next())
                     .and_then(|r| r.into_iter().next().flatten())
-                    && let Ok(n) = l.value().parse()
+                    && let Ok(n) = l.value().parse::<u64>()
                 {
+                    // None with an IRI: whether the class has members at all, all blank nodes.
+                    let blank = n == 0
+                        && crate::ogc::rows_of(
+                            &engine,
+                            &format!("SELECT ?s WHERE {{ {members} }} LIMIT 1"),
+                            &view,
+                        )
+                        .is_ok_and(|rows| !rows.is_empty());
                     filling
                         .by_class
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(class, n);
+                        .insert(class, (n, blank));
                 }
             }
             filling.done.store(true, Ordering::Release);
@@ -421,7 +451,7 @@ fn counts(
             counting
                 .get(&s.class)
                 .or_else(|| previous.as_ref().and_then(|p| p.get(&s.class)))
-                .or(s.instances)
+                .or(s.instances.map(|n| (n, false)))
         })
         .collect()
 }
@@ -459,6 +489,18 @@ fn kind(sets: &[ApiSet], f: &Field) -> (&'static str, Option<String>) {
         (_, Some("uri")) => ("iri", None),
         _ => ("text", None),
     }
+}
+
+/// The describe page of `iri`, with the request's profiles (#1367), so that it shows the
+/// resource with the shapes the search used.
+fn describe_link(origin: &str, ds: &str, iri: &str) -> String {
+    let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    let mut link = format!("{origin}/{ds}/describe?iri={}", encode(iri));
+    for p in crate::shapes::asked_profiles(Reader::Search) {
+        link.push_str("&profile=");
+        link.push_str(&encode(p.as_str()));
+    }
+    link
 }
 
 /// Rows a search answers at most (one more is read to know there are more).
@@ -730,7 +772,9 @@ fn pattern<'a>(
         .iter()
         .find(|s| s.slug == m.class || s.class.as_str() == m.class)
         .ok_or_else(|| HttpError(404, format!("No class {} to search", m.class)))?;
-    let mut pattern = vec![set.members("?s")];
+    // Records are resources with an IRI (#1382): a blank node has no address to open, page or
+    // link to, so it is neither listed nor counted.
+    let mut pattern = vec![set.members("?s"), "FILTER(isIRI(?s))".to_owned()];
     if let Some(wkt) = &m.area {
         let geometry = set.geometry.as_ref().ok_or_else(|| {
             HttpError(
@@ -1011,7 +1055,8 @@ pub(crate) fn values(
         .as_ref()
         .and_then(|g| g.path())
         .is_some_and(|g| g.starts_with(&field.path));
-    if geometry || kind == "object" {
+    // A link to another class on the geometry way lists its values like any reference (#1378).
+    if (geometry && kind != "reference") || kind == "object" {
         return Err(HttpError(422, format!("{key} has no values to list")));
     }
     pattern.push(format!("?s {} ?v .", field.path));
@@ -1245,7 +1290,6 @@ pub(crate) fn results(
         Some(Term::Literal(l)) => l.value().parse::<u64>().unwrap_or(0),
         _ => 0,
     };
-    let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let shown: Vec<(&NamedNode, &Vec<Option<Term>>)> = found
         .iter()
         .take(limit)
@@ -1348,7 +1392,7 @@ pub(crate) fn results(
         Some(Term::NamedNode(n)) => {
             let mut v = json!({
                 "iri": n.as_str(),
-                "describe": format!("{origin}/{ds}/describe?iri={}", encode(n.as_str())),
+                "describe": describe_link(origin, ds, n.as_str()),
             });
             if let Some(l) = label {
                 v["label"] = l.as_str().into();
@@ -1414,7 +1458,7 @@ pub(crate) fn results(
             let mut row = json!({
                 "iri": s.as_str(),
                 "label": label,
-                "describe": format!("{origin}/{ds}/describe?iri={}", encode(s.as_str())),
+                "describe": describe_link(origin, ds, s.as_str()),
                 "values": values,
             });
             if !left_out.is_empty() {
@@ -1510,4 +1554,66 @@ fn csv_reply(class: &str, columns: &[serde_json::Value], rows: &[serde_json::Val
         ),
     ));
     reply
+}
+
+/// The datatype of the vectors that `/{ds}/search/similar` searches (#219).
+const VECTOR: &str = "http://w3id.org/tripletrail/fn#vector";
+
+/// `GET /{ds}/search/vectors` (#1354): the properties with vector values, each with a label and
+/// how many such values a sample of each class holds, most first. What the Search page's
+/// Meaning mode offers, from the dataset's own search: so the tools app, which asks for nothing
+/// under `/$/`, has it too. From the profile of what the caller may read (`view`), with the
+/// sample the admin UI asked for (1,000 per class).
+pub(crate) fn vectors(
+    state: &State,
+    entry: &Entry,
+    params: &crate::Params,
+    view: &View,
+) -> Result<Reply, HttpError> {
+    let mut asked = crate::Params(vec![("sample".to_owned(), "1000".to_owned())]);
+    if let Some(t) = params.get("timeout") {
+        asked.0.push(("timeout".to_owned(), t.to_owned()));
+    }
+    let profile = crate::profile::compute(state, entry, &asked, view)?;
+    let mut found: Vec<(String, Option<String>, u64)> = Vec::new();
+    for class in &profile.classes {
+        for p in &class.properties {
+            let n: u64 = p
+                .datatypes
+                .iter()
+                .filter(|(d, _)| d.as_str() == VECTOR)
+                .map(|(_, n)| *n)
+                .sum();
+            if n == 0 {
+                continue;
+            }
+            match found
+                .iter_mut()
+                .find(|(iri, ..)| iri == p.property.as_str())
+            {
+                Some(f) => {
+                    f.2 += n;
+                    if f.1.is_none() {
+                        f.1.clone_from(&p.label);
+                    }
+                }
+                None => found.push((p.property.as_str().to_owned(), p.label.clone(), n)),
+            }
+        }
+    }
+    found.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    let properties: Vec<serde_json::Value> = found
+        .into_iter()
+        .map(|(iri, label, count)| {
+            let mut v = serde_json::json!({ "property": iri, "count": count });
+            if let Some(label) = label {
+                v["label"] = serde_json::json!(label);
+            }
+            v
+        })
+        .collect();
+    Ok(crate::json_reply(
+        200,
+        &serde_json::json!({ "properties": properties }),
+    ))
 }

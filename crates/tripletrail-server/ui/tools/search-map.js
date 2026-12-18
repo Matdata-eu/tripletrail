@@ -72,12 +72,20 @@ function loadLibrary(vendor) {
   document.head.append(css);
   return import(vendor + "maplibre-gl.mjs").then((m) => (lib = m.Map ? m : m.default));
 }
+/** What the note beside Open on the Map page says about the conditions the Map page cannot
+ *  filter by (#1380): that it shows more, then those conditions; "" when there are none. Never
+ *  "Without …", which reads as a filter that leaves them out. */
+function leftNote(left) {
+  if (!left || !left.length) return "";
+  return `The Map page can't filter by ${left.length === 1 ? "this" : "these"}, so it shows more: ${left.join("; ")}`;
+}
+
 /** Geometries already fetched, by dataset, collection and IRI. */
 const geometries = new Map();
 const styles = new Map();
 
 /** Each row's geometry from the OGC API, six at a time; a row without one gets null. */
-async function geometriesOf(base, ds, collection, rows) {
+async function geometriesOf(get, base, ds, collection, rows) {
   const out = new Array(rows.length).fill(null);
   let next = 0;
   const one = async () => {
@@ -86,7 +94,7 @@ async function geometriesOf(base, ds, collection, rows) {
       const key = ds + "\u0000" + collection + "\u0000" + rows[i].iri;
       if (!geometries.has(key)) {
         const url = base + "/" + encodeURIComponent(ds) + "/ogc/collections/" + encodeURIComponent(collection) + "/items/" + featureId(rows[i].iri);
-        geometries.set(key, fetch(url, { headers: { Accept: "application/geo+json" } })
+        geometries.set(key, get(url, { headers: { Accept: "application/geo+json" } })
           .then((r) => (r.ok ? r.json() : null)).then((f) => (f && f.geometry) || null).catch(() => null));
       }
       out[i] = await geometries.get(key);
@@ -99,11 +107,11 @@ async function geometriesOf(base, ds, collection, rows) {
 /** Draws `rows` of `collection` on a map in `element`. `hover(i)` is told the row under the
  *  pointer (or -1), `open(i)` a click on one. Gives `{highlight(i), missing}`, or null when
  *  MapLibre cannot run. */
-async function show(element, { base, vendor, ds, collection, rows, hover, open, accent }) {
+async function show(element, { get = fetch, base, vendor, ds, collection, rows, hover, open, accent }) {
   const [maplibre, geoms, style] = await Promise.all([
     loadLibrary(vendor).catch(() => null),
-    geometriesOf(base, ds, collection, rows),
-    styles.get(ds) || styles.set(ds, fetch(base + "/" + encodeURIComponent(ds) + "/tiles/style.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}))).get(ds),
+    geometriesOf(get, base, ds, collection, rows),
+    styles.get(ds) || styles.set(ds, get(base + "/" + encodeURIComponent(ds) + "/tiles/style.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}))).get(ds),
   ]);
   if (!maplibre || !maplibre.Map || !element.isConnected) return null;
   const features = [];
@@ -161,4 +169,4 @@ async function show(element, { base, vendor, ds, collection, rows, hover, open, 
   return { map, highlight: (i) => { wanted = i; if (ready) highlight(i); }, missing: geoms.filter((g) => !g).length, drawn: features.length };
 }
 
-export { mapQuery, featureId, show };
+export { mapQuery, leftNote, featureId, show };

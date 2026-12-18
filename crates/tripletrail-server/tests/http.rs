@@ -2176,3 +2176,41 @@ fn sso_without_browser_sign_in_lists_no_choices() {
     );
     assert_eq!(status(ureq::post(&format!("{base}/$/sso")).call()), 404);
 }
+
+/// The vector properties the Search page's Meaning offers (#1354), from the dataset's own
+/// search: each with its label and how many values a sample holds, most first.
+#[test]
+fn search_vectors_lists_the_vector_properties_most_first() {
+    let data = r#"@prefix ex: <http://example.com/> .
+@prefix tt: <http://w3id.org/tripletrail/fn#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:text rdfs:label "Text embedding" .
+ex:a a ex:Asset ; ex:text "[1, 0]"^^tt:vector ; ex:image "[0, 1]"^^tt:vector .
+ex:b a ex:Asset ; ex:text "[0.5, 0.5]"^^tt:vector .
+ex:c a ex:Signal ; ex:text "[0, 1]"^^tt:vector ; rdfs:label "c" .
+"#;
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            tripletrail::oxigraph::io::RdfFormat::Turtle,
+            data.as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("ds".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let url = format!("http://{}/ds/search/vectors", server.address());
+    server.spawn();
+    let answer: serde_json::Value =
+        serde_json::from_str(&ureq::get(&url).call().unwrap().into_string().unwrap()).unwrap();
+    assert_eq!(
+        answer,
+        serde_json::json!({"properties": [
+            {"property": "http://example.com/text", "label": "Text embedding", "count": 3},
+            {"property": "http://example.com/image", "count": 1},
+        ]})
+    );
+}
