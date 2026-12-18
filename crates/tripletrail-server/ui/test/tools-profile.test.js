@@ -18,9 +18,22 @@ test("a request to a dataset with a profile carries it, and keeps its form", () 
     "https://data.example.org/kg/tiles/style.json?profile=" + encodeURIComponent(P));
 });
 
+test("under a base path, the dataset follows the base (#588)", () => {
+  const at = (url) => Kit.profiled(url, profileOf, "/tt");
+  assert.strictEqual(at("https://data.example.org/tt/kg/tiles/1/2/3.pbf"),
+    "https://data.example.org/tt/kg/tiles/1/2/3.pbf?profile=" + encodeURIComponent(P));
+  // A path the page's fetch puts the base in front of later.
+  assert.strictEqual(at("/kg/search/classes"), "/kg/search/classes?profile=" + encodeURIComponent(P));
+  // The base itself is no dataset.
+  assert.strictEqual(Kit.profiled("https://data.example.org/kg/search/x", (ds) => (ds === "kg" ? null : P), "/kg"),
+    "https://data.example.org/kg/search/x");
+});
+
 test("other requests are left as they are", () => {
-  // Another dataset, the app's own files, the admin API, another site, a profile already named.
-  for (const url of ["/other/search/classes", "/~/config.json", "/$/ping", "https://tiles.example/kg/1/2/3.png",
+  // Another dataset, a service that is no reader, the app's own files, the admin API, another
+  // site, a profile already named.
+  for (const url of ["/other/search/classes", "/kg/sparql", "/kg/query?query=x", "/kg/update", "/kg/data",
+    "/~/config.json", "/$/ping", "https://tiles.example/kg/1/2/3.png",
     "/kg/search/classes?profile=https%3A%2F%2Fexample.org%2Fother", null]) {
     assert.strictEqual(profiled(url), url);
   }
@@ -32,8 +45,10 @@ test("the fetcher sends what profiled gives", async () => {
   const real = globalThis.fetch;
   globalThis.fetch = async (url, opts) => { asked.push([url, opts]); return { ok: true }; };
   try {
+    await Kit.fetcher(profileOf)("/kg/search/classes", { method: "GET" });
     await Kit.fetcher(profileOf)("/kg/sparql", { method: "POST" });
-    assert.deepStrictEqual(asked, [["/kg/sparql?profile=" + encodeURIComponent(P), { method: "POST" }]]);
+    assert.deepStrictEqual(asked, [["/kg/search/classes?profile=" + encodeURIComponent(P), { method: "GET" }],
+      ["/kg/sparql", { method: "POST" }]]);
   } finally {
     globalThis.fetch = real;
   }

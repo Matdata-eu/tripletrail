@@ -122,23 +122,30 @@ const client = ({ headers: extra = () => ({}), unauthorized = () => {} } = {}) =
 };
 
 // ---------- a dataset's shapes profile (#1401) ----------
-/** `url` with `profile=` when it asks this page's server for something of a dataset that
- *  `profileOf(name)` gives a shapes profile, and does not name one itself; else `url` as it is.
- *  Paths under `/~/` and `/$/` belong to no dataset. */
-function profiled(url, profileOf) {
+/** The readers that take a shapes profile (#1367): Search, Describe and the Map's tiles and
+ *  OGC API. Other services of a dataset (`sparql`, `query`, `update`, `data`...) get none. */
+const PROFILED = new Set(["search", "describe", "tiles", "ogc"]);
+/** `url` with `profile=` when it asks one of this page's server's readers (`PROFILED`) about a
+ *  dataset that `profileOf(name)` gives a shapes profile, and does not name one itself; else
+ *  `url` as it is. `base` is the path of `serve --base-path` (#588), which an absolute URL has
+ *  in front of the dataset. Paths under `/~/` and `/$/` belong to no dataset. */
+function profiled(url, profileOf, base = "") {
   if (!profileOf || url == null) return url;
   let u;
   try { u = new URL(String(url), location.href); } catch (e) { return url; }
   if (u.origin !== location.origin || u.searchParams.has("profile")) return url;
+  let path = u.pathname;
+  if (base && path.startsWith(base + "/")) path = path.slice(base.length);
+  const [, first = "", service = ""] = path.split("/");
   let ds = "";
-  try { ds = decodeURIComponent(u.pathname.split("/")[1] || ""); } catch (e) { return url; }
-  const profile = ds && ds !== "~" && ds !== "$" ? profileOf(ds) : null;
+  try { ds = decodeURIComponent(first); } catch (e) { return url; }
+  const profile = ds && ds !== "~" && ds !== "$" && PROFILED.has(service) ? profileOf(ds) : null;
   if (!profile) return url;
   u.searchParams.set("profile", profile);
   // A path stays a path: the page's own requests keep their form.
   return String(url).startsWith("/") ? u.pathname + u.search + u.hash : u.href;
 }
 /** `fetch` for the tools: every request to a dataset carries its profile (#1401). */
-const fetcher = (profileOf) => (url, opts) => fetch(profiled(url, profileOf), opts);
+const fetcher = (profileOf, base = "") => (url, opts) => fetch(profiled(url, profileOf, base), opts);
 
 export { store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };

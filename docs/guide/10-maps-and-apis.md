@@ -172,7 +172,7 @@ or policies that leave it out.
 When the dataset's shapes are grouped into profiles (use cases, such as one for the public and
 one for operations), the tools app can read with one of them: `profile` at the top of the file
 is the app's, and a dataset's own `profile` wins over it. Every request the tools make to the
-dataset then carries `profile=`, so Search, the Map, Describe and Explore show only the node
+dataset's readers then carries `profile=`, so Search, the Map, Describe and Explore show only the node
 shapes in that profile and those in none:
 
 <!-- test: file profile-app.yaml -->

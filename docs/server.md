@@ -3946,9 +3946,10 @@ only to that dataset's tools. The shared app leaves it out: `/~/config.json` lis
 (nor does the shared app open on a `--default-dataset` that is one). It is reached only by its own link. This
 is presentation, not access control either: anyone with the address opens it.
 
-With a `profile` (#1401), every request the tools make to the dataset (`/{ds}/…`: Search,
-the Map's style and tiles, Describe, Explore's queries) carries `profile=` with it, so the
-readers read only the node shapes in that profile and those in none. The server checks only
+With a `profile` (#1401), every request the tools make to the dataset's readers
+(`/{ds}/search/…`, `/{ds}/describe`, `/{ds}/tiles/…` and `/{ds}/ogc/…`, from Search, the Map,
+Describe and Explore) carries `profile=` with it, so they read only the node shapes in that
+profile and those in none. Its other services, such as SPARQL, are asked without it. The server checks only
 that it is an absolute IRI as it starts; whether the dataset's shapes declare it is checked on
 each request, and an unknown one is the readers' 400, which the tools show as an error. A
 profile changes what the tools show, never what a caller may read.

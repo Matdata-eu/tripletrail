@@ -150,7 +150,7 @@ async function scopedApi(method, url, opts) {
 }
 /** The shapes profile the app reads dataset `ds` with (`profile` in --tools-config, #1401). */
 const profileOf = (ds) => (datasets || []).find((x) => x.name === ds)?.profile || null;
-const profiled = (url) => Kit.profiled(url, profileOf);
+const profiled = (url) => Kit.profiled(url, profileOf, ctx.base);
 /** Where the brand and "Back to the tools" lead: a dataset's own app stays on it. */
 function homeLinks() {
   const first = home && TOOLS.find((t) => has(home, t));
@@ -230,7 +230,7 @@ const shared = {
   // The tools' own headers: the client hint and the key; no admin token, no "view as".
   ctx, listDatasets: async () => inScope(await listDatasets()), requestHeaders: (url) => (url != null && SignIn.ours(url) ? SignIn.headers() : {}), applyTheme, preferred, docs, api: scopedApi, el, toast, fail, go,
   // Every request of a tool to a dataset carries the dataset's profile (#1401).
-  fetch: Kit.fetcher(profileOf), profiled,
+  fetch: Kit.fetcher(profileOf, ctx.base), profiled,
   copyText: Kit.copyText, copyButton: Kit.copyButton, withCopy: Kit.withCopy, store,
   // No admin token and no "view as" in the tools app.
   viewAs: { get: () => null, headers: SignIn.headers }, TOKEN_KEY: null,

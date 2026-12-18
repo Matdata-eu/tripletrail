@@ -115,8 +115,10 @@ test("every request of the tools to a dataset with a profile carries it (#1401)"
   for (const want of ["/rail/search/classes", "/rail/tiles/style.json", "/rail/describe", "/rail/sparql"]) {
     assert.ok(paths.includes(want), `${want} was not asked: ${[...new Set(paths)].join(", ")}`);
   }
+  // The readers get the profile; the other services (SPARQL) none.
   for (const u of asked) {
-    if (u.pathname.startsWith("/rail/")) assert.equal(u.searchParams.get("profile"), PROFILE, u.pathname + u.search);
+    const reader = /^\/rail\/(search|describe|tiles|ogc)(\/|$)/.test(u.pathname);
+    assert.equal(u.searchParams.get("profile"), reader ? PROFILE : null, u.pathname + u.search);
   }
 });
 
