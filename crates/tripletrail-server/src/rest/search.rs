@@ -1511,3 +1511,65 @@ fn csv_reply(class: &str, columns: &[serde_json::Value], rows: &[serde_json::Val
     ));
     reply
 }
+
+/// The datatype of the vectors that `/{ds}/search/similar` searches (#219).
+const VECTOR: &str = "http://w3id.org/tripletrail/fn#vector";
+
+/// `GET /{ds}/search/vectors` (#1354): the properties with vector values, each with a label and
+/// how many such values a sample of each class holds, most first. What the Search page's
+/// Meaning mode offers, from the dataset's own search: so the tools app, which asks for nothing
+/// under `/$/`, has it too. From the profile of what the caller may read (`view`), with the
+/// sample the admin UI asked for (1,000 per class).
+pub(crate) fn vectors(
+    state: &State,
+    entry: &Entry,
+    params: &crate::Params,
+    view: &View,
+) -> Result<Reply, HttpError> {
+    let mut asked = crate::Params(vec![("sample".to_owned(), "1000".to_owned())]);
+    if let Some(t) = params.get("timeout") {
+        asked.0.push(("timeout".to_owned(), t.to_owned()));
+    }
+    let profile = crate::profile::compute(state, entry, &asked, view)?;
+    let mut found: Vec<(String, Option<String>, u64)> = Vec::new();
+    for class in &profile.classes {
+        for p in &class.properties {
+            let n: u64 = p
+                .datatypes
+                .iter()
+                .filter(|(d, _)| d.as_str() == VECTOR)
+                .map(|(_, n)| *n)
+                .sum();
+            if n == 0 {
+                continue;
+            }
+            match found
+                .iter_mut()
+                .find(|(iri, ..)| iri == p.property.as_str())
+            {
+                Some(f) => {
+                    f.2 += n;
+                    if f.1.is_none() {
+                        f.1.clone_from(&p.label);
+                    }
+                }
+                None => found.push((p.property.as_str().to_owned(), p.label.clone(), n)),
+            }
+        }
+    }
+    found.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    let properties: Vec<serde_json::Value> = found
+        .into_iter()
+        .map(|(iri, label, count)| {
+            let mut v = serde_json::json!({ "property": iri, "count": count });
+            if let Some(label) = label {
+                v["label"] = serde_json::json!(label);
+            }
+            v
+        })
+        .collect();
+    Ok(crate::json_reply(
+        200,
+        &serde_json::json!({ "properties": properties }),
+    ))
+}

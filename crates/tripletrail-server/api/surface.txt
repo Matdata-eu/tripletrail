@@ -1109,6 +1109,7 @@ route /{}/search/results
 route /{}/search/similar
 route /{}/search/sparql
 route /{}/search/values
+route /{}/search/vectors
 route /{}/shacl
 route /{}/sparql
 route /{}/tiles/**

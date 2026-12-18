@@ -269,8 +269,7 @@ function crossLinks(ds, iri) {
       go("query/" + enc(ds));
     } }, "Query") : null);
 }
-function describe(ds) {
-  const iri = new URLSearchParams(location.search).get("iri") || "";
+function describe(ds, iri = new URLSearchParams(location.search).get("iri") || "") {
   $("#describe-iri").value = iri;
   crossLinks(ds, iri);
   const frame = $("#describe-frame");
@@ -288,19 +287,19 @@ function describe(ds) {
  * Signed in with a key, the description is asked for with it (a frame's own request cannot
  * carry it) and shown from that answer; its links to other descriptions open in the tool (#44).
  */
-let framed = 0;
+let frameRun = 0;
 async function signedFrame(frame, url) {
-  const n = ++framed;
+  const n = ++frameRun;
   frame.removeAttribute("src");
   try {
     const r = await fetch(url, { headers: { Accept: "text/html", ...SignIn.headers() } });
-    if (n !== framed) return;
+    if (n !== frameRun) return;
     if (r.status === 401) { unauthorized(); return; }
     const html = await r.text();
     const base = `<base href="${new URL(url, location.href).href.replace(/"/g, "&quot;")}">`;
     frame.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (h) => h + base) : base + html;
   } catch (e) {
-    if (n === framed) fail(e);
+    if (n === frameRun) fail(e);
   }
 }
 $("#describe-form").addEventListener("submit", (e) => {
@@ -324,13 +323,16 @@ $("#describe-frame").addEventListener("load", (e) => {
       if (SignIn.key() && shownDataset && iri && path(to.pathname) === "/" + enc(shownDataset) + "/describe" && !c.defaultPrevented) {
         c.preventDefault();
         go("describe/" + enc(shownDataset) + "?iri=" + enc(iri));
+        return;
       }
+      // A resource's own IRI (#43) or a page of the app opens in the whole window.
+      if (!/\/describe$/.test(path(to.pathname)) && !a.target) a.target = "_top";
     });
   } catch (err) { /* not this site's page */ }
   if (!loc || !shownDataset) return;
   if (path(loc.pathname) !== "/" + enc(shownDataset) + "/describe") return;
   const iri = new URLSearchParams(loc.search).get("iri");
-  if (!iri || iri === new URLSearchParams(location.search).get("iri")) return;
+  if (!iri || iri === shownIri()) return;
   e.target.dataset.src = path(loc.pathname) + loc.search;
   history.replaceState(null, "", ctx.link("describe", shownDataset, "iri=" + enc(iri)));
   $("#describe-iri").value = iri;
@@ -339,12 +341,23 @@ $("#describe-frame").addEventListener("load", (e) => {
 
 // ---------- routing ----------
 let shownDataset = null;
+// A resource's own IRI, opened in a browser, answers with this page (#43): the describe tool
+// of that resource, while the address stays the IRI.
+const IN_PLACE = root.dataset.describeIri
+  ? { ds: root.dataset.describeDataset, iri: root.dataset.describeIri, at: location.pathname + location.search }
+  : null;
+const inPlace = () => IN_PLACE && location.pathname + location.search === IN_PLACE.at ? IN_PLACE : null;
+/** The resource the describe tool shows now. */
+const shownIri = () => inPlace()?.iri ?? new URLSearchParams(location.search).get("iri");
 function show(page) {
   document.body.dataset.page = page;
   for (const s of $$(".page")) s.hidden = s.id !== "page-" + page;
 }
 async function route() {
-  const [ds, tool] = path().slice(UI.length).split("/").filter(Boolean).map(decodeURIComponent);
+  const here = inPlace();
+  const [ds, tool] = here
+    ? [here.ds, "describe"]
+    : path().slice(UI.length).split("/").filter(Boolean).map(decodeURIComponent);
   if (datasets == null) {
     try { await listDatasets(); } catch (e) { datasets = []; fail(e); }
     // The config answers without credentials (#1335), so it never asks for a key itself (#44):
@@ -391,10 +404,19 @@ async function route() {
   else if (tool === "map") MapTool.render(shared, args);
   else if (tool === "search") Search.render(shared, args);
   else if (tool === "explore") Explore.render(shared, args);
-  else describe(ds);
+  else describe(ds, here ? here.iri : undefined);
 }
 
-applyTheme();
-route();
+// A resource's IRI that still opens in a description's frame opens in the whole window.
+let framed = false;
+if (IN_PLACE && window.top !== window) {
+  try {
+    if (window.top.location.origin === location.origin) { framed = true; window.top.location.replace(location.href); }
+  } catch (e) { /* framed by another site: stay */ }
+}
+if (!framed) {
+  applyTheme();
+  route();
+}
 
 export { route };
