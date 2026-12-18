@@ -13,12 +13,16 @@ const EX: &str = "http://example.com/";
 
 fn start(dir: &Path) -> String {
     let engine = Engine::new_tripletrail();
+    // A third station in a named graph, which the search (on the default graph) does not
+    // count, and the shapes' `tts:instances` (of every graph) does.
     engine
         .load(
-            RdfFormat::Turtle,
+            RdfFormat::TriG,
             br#"@prefix ex: <http://example.com/> .
                 ex:s1 a ex:Station ; ex:name "One" ; ex:operator ex:o1 .
-                ex:o1 a ex:Operator ; ex:name "Op" ."#
+                ex:s9 a ex:Station ; ex:name "Nine" .
+                ex:o1 a ex:Operator ; ex:name "Op" .
+                GRAPH <urn:other> { ex:s5 a ex:Station ; ex:name "Five" . }"#
                 .as_slice(),
         )
         .unwrap();
@@ -41,7 +45,7 @@ fn start(dir: &Path) -> String {
         ex:Public a tts:Profile .
         ex:Ops a tts:Profile .
         ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ; tts:color "#336699" ;
-            tts:inProfile ex:Public .
+            sh:property [ sh:path ex:name ; sh:name "Station name" ] ; tts:inProfile ex:Public .
         ex:OperatorShape a sh:NodeShape ; sh:targetClass ex:Operator ; tts:color "#996633" ;
             tts:inProfile ex:Ops ."##;
     let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/profiles.ttl"))
@@ -63,22 +67,33 @@ fn enc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
-/// The classes `/search/classes` lists, with `profile=` when given.
-fn classes(base: &str, profile: Option<&str>) -> Vec<String> {
+/// The classes `/search/classes` lists, with `profile=` when given, and their counts.
+fn counted(base: &str, profile: Option<&str>) -> Vec<(String, u64)> {
     let query = profile.map_or(String::new(), |p| {
         format!("?profile={}", enc(&format!("{EX}{p}")))
     });
     let (code, body) = get(&format!("{base}/kg/search/classes{query}"));
     assert_eq!(code, 200, "{body}");
     let answer: Value = serde_json::from_str(&body).unwrap();
-    let mut ids: Vec<String> = answer["classes"]
+    let mut ids: Vec<(String, u64)> = answer["classes"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|c| c["id"].as_str().unwrap().to_owned())
+        .map(|c| {
+            let id = c["id"].as_str().unwrap().to_owned();
+            (id, c["count"].as_u64().unwrap_or(0))
+        })
         .collect();
     ids.sort();
     ids
+}
+
+/// The classes `/search/classes` lists, with `profile=` when given.
+fn classes(base: &str, profile: Option<&str>) -> Vec<String> {
+    counted(base, profile)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
 }
 
 #[test]
@@ -117,6 +132,24 @@ fn search_reads_the_shapes_of_the_profile_and_keeps_each_apart() {
 }
 
 #[test]
+fn the_counts_are_kept_per_profile() {
+    let dir = tripletrail_testdir::tempdir("shapes-profile-counts");
+    let base = start(&dir);
+    // The first counts of this data are of the operators' profile: the stations are counted
+    // in their own fill, the default graph's two, not the shapes' three of every graph.
+    assert_eq!(
+        counted(&base, Some("Ops")),
+        vec![("operator".to_owned(), 1)]
+    );
+    let all = vec![("operator".to_owned(), 1), ("station".to_owned(), 2)];
+    assert_eq!(counted(&base, None), all);
+    assert_eq!(
+        counted(&base, Some("Public")),
+        vec![("station".to_owned(), 2)]
+    );
+}
+
+#[test]
 fn an_unknown_profile_is_refused() {
     let dir = tripletrail_testdir::tempdir("shapes-profile-unknown");
     let base = start(&dir);
@@ -134,6 +167,25 @@ fn an_unknown_profile_is_refused() {
     }
     let (code, _) = get(&format!("{base}/kg/search/classes?profile=not%20an%20iri"));
     assert_eq!(code, 400);
+    // A preview's files may declare a profile of their own.
+    let preview: Value = serde_json::from_str(
+        &ureq::post(&format!("{base}/kg/tiles/preview"))
+            .set("Content-Type", "text/turtle")
+            .send_string(
+                "@prefix tts: <http://w3id.org/tripletrail/shapes#> . \
+                 <http://example.com/Draft> a tts:Profile .",
+            )
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    let (code, body) = get(&format!(
+        "{base}/kg/search/classes?preview={}&profile={}",
+        preview["id"].as_str().unwrap(),
+        enc(&format!("{EX}Draft"))
+    ));
+    assert_eq!(code, 200, "{body}");
 }
 
 #[test]
@@ -154,6 +206,15 @@ fn a_describe_page_keeps_the_profile_and_shows_the_same_data() {
         )) || html.contains(&format!("iri={}&profile={public}", enc(&format!("{EX}o1")))),
         "{html}"
     );
+    // The page is laid out with the profile's shapes: the name of the station shape, which is
+    // in the public profile, not in the operations one.
+    let (code, ops) = get(&format!(
+        "{base}/kg/describe?iri={station}&profile={}&format=html",
+        enc(&format!("{EX}Ops"))
+    ));
+    assert_eq!(code, 200, "{ops}");
+    assert!(html.contains("Station name"), "{html}");
+    assert!(!ops.contains("Station name"), "{ops}");
     // The data is the same with a profile as without: the profile only shapes the page.
     let turtle = |query: &str| {
         let (code, body) = get(&format!(

@@ -326,15 +326,16 @@ impl Counting {
 
 /// The fill for the data version, and the last finished fill of an older one.
 type CountCache = HashMap<
-    (u64, Option<u64>),
+    (u64, Option<u64>, Vec<String>),
     (
         crate::ogc::DataVersion,
         Arc<Counting>,
         Option<Arc<Counting>>,
     ),
 >;
-/// The records of each class per (dataset, grants' fingerprint), with the data version they
-/// were counted for.
+/// The records of each class per (dataset, grants' fingerprint, shapes profiles), with the
+/// data version they were counted for: a fill counts the classes of the request that started
+/// it, which a profile chooses (#1367).
 static COUNTS: std::sync::Mutex<Option<CountCache>> = std::sync::Mutex::new(None);
 /// Sets of grants whose counts are kept, over all datasets.
 const COUNTS_KEPT: usize = 64;
@@ -367,7 +368,11 @@ fn counts(
             .map(|s| s.instances.map(|n| (n, false)))
             .collect();
     };
-    let key = (entry.id, view.fingerprint());
+    let profiles = crate::shapes::asked_profiles(Reader::Search)
+        .into_iter()
+        .map(NamedNode::into_string)
+        .collect();
+    let key = (entry.id, view.fingerprint(), profiles);
     let (counting, previous, started) = {
         let mut cache = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
         let cache = cache.get_or_insert_with(HashMap::new);
