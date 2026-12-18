@@ -1149,6 +1149,19 @@ pub(crate) fn route(
         ),
         _ => (rest, None, base.to_owned()),
     };
+    // A shapes profile (#1367): the collections of its shapes, kept apart from the
+    // dataset's own, and like a preview's, nothing made from them is kept.
+    let profiles = match previewed {
+        Some(_) => Vec::new(),
+        None => crate::shapes::asked(state, entry, params)?,
+    };
+    let previewed = match previewed {
+        Some(p) => Some(p),
+        None if profiles.is_empty() => None,
+        None => Some(crate::ogc::profile_collections(
+            state, entry, &profiles, view,
+        )?),
+    };
     let base = base.as_str();
     // The collections this caller sees, and the data version they were made for (None for a
     // preview, whose tiles are not kept).
@@ -1174,6 +1187,21 @@ pub(crate) fn route(
         // kept.
         let token = tile_version(state, entry).filter(|_| previewed.is_none());
         let mut style = style(&entry.name, &collections, base, basemap, token.as_deref());
+        // The tiles of a profile are drawn with its shapes.
+        if !profiles.is_empty() {
+            let query: String = profiles
+                .iter()
+                .map(|p| {
+                    format!(
+                        "profile={}",
+                        form_urlencoded::byte_serialize(p.as_str().as_bytes()).collect::<String>()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("&");
+            style["sources"]["tripletrail"]["tiles"] =
+                serde_json::json!([format!("{base}/all/{{z}}/{{x}}/{{y}}.mvt?{query}")]);
+        }
         style["metadata"]["tripletrail:basemaps"] = basemaps(
             state.options.map_tiles.as_deref(),
             state.options.map_attribution.as_deref(),

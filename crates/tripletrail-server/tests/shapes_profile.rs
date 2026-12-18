@@ -11,6 +11,19 @@ use tripletrail_server::{Options, Server};
 
 const EX: &str = "http://example.com/";
 
+/// Stations for the public, operators for operations.
+const SHAPES: &str = r##"@prefix sh: <http://www.w3.org/ns/shacl#> .
+    @prefix tts: <http://w3id.org/tripletrail/shapes#> .
+    @prefix ex: <http://example.com/> .
+    @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+    ex:Public a tts:Profile .
+    ex:Ops a tts:Profile .
+    ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ; tts:color "#336699" ;
+        tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;
+        sh:property [ sh:path ex:name ; sh:name "Station name" ] ; tts:inProfile ex:Public .
+    ex:OperatorShape a sh:NodeShape ; sh:targetClass ex:Operator ; tts:color "#996633" ;
+        tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ; tts:inProfile ex:Ops ."##;
+
 fn start(dir: &Path) -> String {
     let engine = Engine::new_tripletrail();
     // A third station in a named graph, which the search (on the default graph) does not
@@ -39,18 +52,10 @@ fn start(dir: &Path) -> String {
     let base = format!("http://{}", server.address());
     server.spawn();
     // Stations for the public, operators for operations.
-    let shapes = r##"@prefix sh: <http://www.w3.org/ns/shacl#> .
-        @prefix tts: <http://w3id.org/tripletrail/shapes#> .
-        @prefix ex: <http://example.com/> .
-        ex:Public a tts:Profile .
-        ex:Ops a tts:Profile .
-        ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ; tts:color "#336699" ;
-            sh:property [ sh:path ex:name ; sh:name "Station name" ] ; tts:inProfile ex:Public .
-        ex:OperatorShape a sh:NodeShape ; sh:targetClass ex:Operator ; tts:color "#996633" ;
-            tts:inProfile ex:Ops ."##;
+
     let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/profiles.ttl"))
         .set("Content-Type", "text/turtle")
-        .send_string(shapes);
+        .send_string(SHAPES);
     assert!(r.is_ok(), "{r:?}");
     base
 }
@@ -343,4 +348,95 @@ fn a_profile_never_shows_more_or_less_than_the_caller_may_read() {
         found(&format!("&profile={}", enc(&format!("{EX}Public")))),
         read
     );
+}
+
+#[test]
+fn the_map_draws_the_collections_of_the_profile() {
+    let dir = tripletrail_testdir::tempdir("shapes-profile-map");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            br#"@prefix ex: <http://example.com/> .
+                @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+                ex:s1 a ex:Station ; ex:name "One" ; geo:hasGeometry ex:g1 .
+                ex:g1 geo:asWKT "POINT(4.35 50.85)"^^geo:wktLiteral .
+                ex:o1 a ex:Operator ; ex:name "Op" ; geo:hasGeometry ex:g2 .
+                ex:g2 geo:asWKT "POINT(4.40 50.80)"^^geo:wktLiteral ."#
+                .as_slice(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/profiles.ttl"))
+        .set("Content-Type", "text/turtle")
+        .send_string(SHAPES);
+    assert!(r.is_ok(), "{r:?}");
+    let profile = |p: &str| enc(&format!("{EX}{p}"));
+    let style = |query: &str| {
+        let (code, body) = get(&format!("{base}/kg/tiles/style.json{query}"));
+        assert_eq!(code, 200, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let layers = |style: &Value| {
+        let mut ids: Vec<String> = style["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|l| l["source-layer"].as_str().map(str::to_owned))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    let public = style(&format!("?profile={}", profile("Public")));
+    let ops = style(&format!("?profile={}", profile("Ops")));
+    assert_eq!(layers(&public), vec!["Station"]);
+    assert_eq!(layers(&ops), vec!["Operator"]);
+    assert_eq!(layers(&style("")), vec!["Operator", "Station"]);
+    // The tiles of a profile's style are drawn with its shapes.
+    let tiles = public["sources"]["tripletrail"]["tiles"][0]
+        .as_str()
+        .unwrap();
+    assert!(
+        tiles.ends_with(&format!("?profile={}", profile("Public"))),
+        "{tiles}"
+    );
+    // The same tile under two profiles: two answers, neither kept for the other.
+    let tile = |query: &str| {
+        let r = ureq::get(&format!("{base}/kg/tiles/all/0/0/0.mvt{query}"))
+            .call()
+            .unwrap();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut r.into_reader(), &mut bytes).unwrap();
+        bytes
+    };
+    let whole = tile("");
+    let of_public = tile(&format!("?profile={}", profile("Public")));
+    let of_ops = tile(&format!("?profile={}", profile("Ops")));
+    assert_ne!(of_public, of_ops);
+    assert_ne!(of_public, whole);
+    assert_eq!(tile(&format!("?profile={}", profile("Public"))), of_public);
+    assert_eq!(tile(""), whole);
+    // A collection outside the profile is not there; an unknown profile is refused.
+    let (code, _) = get(&format!(
+        "{base}/kg/tiles/facets/Operator?profile={}",
+        profile("Public")
+    ));
+    assert_eq!(code, 404);
+    let (code, body) = get(&format!(
+        "{base}/kg/tiles/style.json?profile={}",
+        profile("Typo")
+    ));
+    assert_eq!(code, 400, "{body}");
 }
