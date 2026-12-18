@@ -127,14 +127,16 @@ test("page size, the search box and reference filters, fitting the columns (#121
     const cols = [...document.querySelectorAll("#records-table .tabulator-headers .tabulator-col")];
     return { sum: cols.reduce((n, c) => n + c.getBoundingClientRect().width, 0), room: document.querySelector("#records-table").clientWidth };
   });
-  // The grid starts filling the page. Fit to content, from the ⋯ menu with the keys (#1261):
-  // the last column, stretched until now, shrinks to its values.
+  // The grid starts with its columns as wide as their values, filler after the last (#1379).
+  const start = await widths();
+  assert.ok(start.sum < start.room - 50, JSON.stringify(start));
+  // Fit to content, from the ⋯ menu with the keys (#1261), keeps them so.
   const before = await width("to");
   await page.locator(".records-more summary").focus();
   await page.keyboard.press("Enter");
   await page.locator("#records-fit-content").focus();
   await page.keyboard.press("Enter");
-  assert.ok((await width("to")) < before, "to is narrower");
+  assert.ok(Math.abs((await width("to")) - before) < 30, "to is as wide as its values");
   assert.equal(await page.locator(".records-more").getAttribute("open"), null);
   const content = await widths();
   assert.ok(content.sum < content.room - 50, JSON.stringify(content));
