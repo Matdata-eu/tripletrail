@@ -123,7 +123,8 @@ pub(crate) fn labels(
 /// With `writable` (the caller may write the dataset), per class the REST API's dataset its
 /// records are written to (`rest`), the OGC API collection its geometry is written to
 /// (`collection`, #1156), and per property whether it is `writable` there (#82);
-/// `required` and the class's `iriTemplate` come from the shapes.
+/// `required` and the class's `iriTemplate` come from the shapes. `map` is the OGC API's
+/// collection of the class, which the Map page draws as a layer (#1378), for every caller.
 pub(crate) fn classes(
     state: &State,
     entry: &Entry,
@@ -145,6 +146,12 @@ pub(crate) fn classes(
         Vec::new()
     };
     let shaped = crate::shapes::shaped_classes(state, entry).unwrap_or_default();
+    // The Map page's layers (#1378): the Search page draws a class on a map when it has one.
+    let served = if sets.iter().any(|s| s.geometry.is_some()) {
+        crate::ogc::served(state, entry, view).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let out: Vec<_> = sets
         .iter()
         .zip(&counts)
@@ -159,11 +166,14 @@ pub(crate) fn classes(
                 .iter()
                 .map(|f| {
                     let (mut kind, target) = kind(&sets, f);
-                    // The geometry way's first step: what the map draws.
-                    if s.geometry
-                        .as_ref()
-                        .and_then(|g| g.path())
-                        .is_some_and(|g| g.starts_with(&f.path))
+                    // The geometry way's first step: what the map draws. A link to another
+                    // class on the way (a mast's section, whose geometry the mast is drawn
+                    // with) stays a reference: a column, a filter and a facet (#1378).
+                    if target.is_none()
+                        && s.geometry
+                            .as_ref()
+                            .and_then(|g| g.path())
+                            .is_some_and(|g| g.starts_with(&f.path))
                     {
                         kind = "geometry";
                     }
@@ -204,6 +214,9 @@ pub(crate) fn classes(
             });
             if let Some(n) = count {
                 c["count"] = (*n).into();
+            }
+            if let Some((_, id)) = served.iter().find(|(class, _)| *class == s.class) {
+                c["map"] = id.as_str().into();
             }
             if let Some(a) = api {
                 c["writable"] = true.into();
@@ -1011,7 +1024,8 @@ pub(crate) fn values(
         .as_ref()
         .and_then(|g| g.path())
         .is_some_and(|g| g.starts_with(&field.path));
-    if geometry || kind == "object" {
+    // A link to another class on the geometry way lists its values like any reference (#1378).
+    if (geometry && kind != "reference") || kind == "object" {
         return Err(HttpError(422, format!("{key} has no values to list")));
     }
     pattern.push(format!("?s {} ?v .", field.path));

@@ -235,6 +235,125 @@ fn the_builder_lists_classes_and_their_properties() {
     assert_eq!(station["count"], 10);
 }
 
+// A class whose geometry comes through a link (#1378): each mast stands on a section, and is
+// drawn with the section's geometry. The link stays a reference (a column, a filter and a
+// facet), and the class names its Map page layer so that Search can draw it.
+#[test]
+fn a_link_that_leads_to_the_geometry_is_a_reference_and_the_class_has_a_map() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            include_bytes!("../../../docs/guide/data/network.ttl").as_slice(),
+        )
+        .unwrap();
+    let mut masts = String::from(
+        "@prefix ex: <https://example.org/rail#> . \
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+    );
+    for (i, section) in ["S02", "S02", "S05"].iter().enumerate() {
+        masts.push_str(&format!(
+            "ex:M{i} a ex:Mast ; rdfs:label \"Mast {i}\" ; ex:heightM {i} ; ex:onSection ex:{section} .\n"
+        ));
+    }
+    engine.load(RdfFormat::Turtle, masts.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let answer: Value = ureq::get(&format!("{base}/net/search/classes"))
+        .call()
+        .unwrap()
+        .into_string()
+        .map(|t| serde_json::from_str(&t).unwrap())
+        .unwrap();
+    let classes = answer["classes"].as_array().unwrap();
+    let mast = classes.iter().find(|c| c["id"] == "Mast").unwrap();
+    assert_eq!(mast["geometry"], true, "{mast}");
+    let on = mast["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "onSection")
+        .unwrap();
+    assert_eq!(on["kind"], "reference", "{on}");
+    assert_eq!(on["target"], "Section", "{on}");
+    // The Map page's layer of the class, also for a caller that may not write.
+    let layers: Value = ureq::get(&format!("{base}/net/ogc/collections"))
+        .call()
+        .unwrap()
+        .into_string()
+        .map(|t| serde_json::from_str(&t).unwrap())
+        .unwrap();
+    let ids: Vec<&str> = layers["collections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    let map = mast["map"].as_str().expect("the class names its layer");
+    assert!(ids.contains(&map), "{map} in {ids:?}");
+    let section = classes.iter().find(|c| c["id"] == "Section").unwrap();
+    assert!(section["map"].is_string(), "{section}");
+    // The link filters like any reference.
+    let (code, found, body) = {
+        let model = json!({"class": "Mast", "where": [
+            {"key": "onSection", "op": "is", "value": "https://example.org/rail#S02"}]});
+        match ureq::get(&format!("{base}/net/search/results"))
+            .query("m", &model.to_string())
+            .call()
+        {
+            Ok(r) => {
+                let body = r.into_string().unwrap();
+                (200, serde_json::from_str::<Value>(&body).unwrap(), body)
+            }
+            Err(ureq::Error::Status(code, r)) => (code, Value::Null, r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(ids_of(&found), vec!["M0", "M1"], "{body}");
+    // Its values are listed with their counts, for the facet.
+    let values: Value = ureq::get(&format!("{base}/net/search/values"))
+        .query("m", &json!({"class": "Mast"}).to_string())
+        .query("key", "onSection")
+        .call()
+        .unwrap()
+        .into_string()
+        .map(|t| serde_json::from_str(&t).unwrap())
+        .unwrap();
+    let counts: Vec<(String, u64)> = values["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            (
+                v["value"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit('#')
+                    .next()
+                    .unwrap()
+                    .to_owned(),
+                v["count"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        vec![("S02".to_owned(), 2), ("S05".to_owned(), 1)],
+        "{values}"
+    );
+}
+
+fn ids_of(answer: &Value) -> Vec<String> {
+    ids(answer)
+}
+
 #[test]
 fn builder_searches_give_the_expected_resources() {
     let base = network();
