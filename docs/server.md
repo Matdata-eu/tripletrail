@@ -3875,7 +3875,9 @@ ones), `/~/config.json` answers 429 to a request with a key, and the dialog says
 to an endpoint of another origin. Signed in, the page loads again at the same address (a page
 load carries no key, so the app checks the dataset against its own list), MatGUI keeps no tabs
 or history, and the describe tool asks for the description with the key and shows it from that
-answer. **Sign out** forgets the key. Every request of the app carries
+answer. The page in its frame asks with the key too, through the app and only for this server
+(#1360): the RDF tab's other formats, its **Download** (fetched with the key and saved from
+that answer) and a base map of this server's own. **Sign out** forgets the key. Every request of the app carries
 `X-TripleTrail-Client: tools`, a hint for logs and not proof of anything. The app has no admin
 token prompt and no "view as". Single sign-on for the tools app is in the enterprise edition.
 

@@ -78,7 +78,8 @@ nothing anonymously (an `--auth-config` with `"anonymous": false`, see
 app asks for it by itself when there is nothing to read without one, when the server refuses a
 request for want of one, and again when a key stops working, and you stay on the page you were on. The key is kept in that browser tab
 only, until you click **Sign out** or close the tab, and sent only to this server: a query
-that MatGUI sends to another endpoint goes without it. While you are signed in, MatGUI keeps no
+that MatGUI sends to another endpoint goes without it. Signed in, a describe page's map, its
+other RDF formats and its **Download** work with the key too. While you are signed in, MatGUI keeps no
 tabs or query history. The tools app has no admin token and no "view as": those are the admin
 UI's.
 

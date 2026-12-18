@@ -5,6 +5,24 @@
 
 const KEY = "tripletrail.describe.rdfFormat";
 
+/**
+ * In the tools app's frame, the headers its sign-in sends with this server's requests: the key
+ * the app signed in with, kept for the tab (#1360). Nothing outside the tools app's frame, and
+ * nothing for another server. A function of a request's URL, once the sign-in module is in.
+ */
+async function toolsHeaders() {
+  const none = () => ({});
+  try {
+    const app = window.parent;
+    if (app === window || !app.document.getElementById("tools-sign-in")) return none;
+    const signIn = await import(new URL("tools/sign-in.js", import.meta.url).href);
+    const origin = app.location.origin;
+    return (url) => (new URL(url, document.baseURI).origin === origin ? signIn.headers() : {});
+  } catch {
+    return none; // a frame of another site
+  }
+}
+
 /** Writes `text` to the clipboard; in a frame without clipboard access, through a selection. */
 async function copyText(text) {
   try {
@@ -160,6 +178,10 @@ const formats = [...document.querySelectorAll(".seg-btn[data-format]")];
 const download = document.getElementById("mg-rdf-download");
 const note = document.getElementById("mg-rdf-note");
 if (code && formats.length) {
+  const headersFor = toolsHeaders();
+  // For a click, which must choose at once whether to go on as a link.
+  let headersNow = () => ({});
+  headersFor.then((f) => { headersNow = f; });
   const texts = new Map();
   // Long texts stay plain: highlighting them would hold up the page.
   const show = (text, format) => {
@@ -178,7 +200,7 @@ if (code && formats.length) {
     if (download) download.href = button.href;
     try { localStorage.setItem(KEY, format); } catch { /* private mode */ }
     if (!texts.has(format)) {
-      texts.set(format, fetch(button.href, { credentials: "same-origin" }).then(async (r) => {
+      texts.set(format, headersFor.then((h) => fetch(button.href, { credentials: "same-origin", headers: h(button.href) })).then(async (r) => {
         const text = await r.text();
         if (!r.ok) throw new Error(text.trim() || r.statusText);
         // JSON-LD comes on one line: indented, it reads.
@@ -204,6 +226,33 @@ if (code && formats.length) {
       code.dataset.want = f.dataset.format;
       if (note && !code.dataset.format && !texts.size) note.hidden = false;
       choose(f);
+    });
+  }
+  // Signed in to the tools app, a download asks with the key, which a link cannot send.
+  if (download) {
+    download.addEventListener("click", async (e) => {
+      const headers = headersNow(download.href);
+      if (!headers.Authorization || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+      e.preventDefault();
+      const url = new URL(download.href, document.baseURI);
+      const format = url.searchParams.get("format") || code.dataset.want || code.dataset.format || "ttl";
+      const last = decodeURIComponent(url.pathname.split("/").pop() || "") || "description";
+      const name = /\.[a-z]+$/i.test(last) ? last : last + "." + format;
+      try {
+        const r = await fetch(url, { credentials: "same-origin", headers });
+        if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+        const blob = URL.createObjectURL(await r.blob());
+        const a = Object.assign(document.createElement("a"), { href: blob, download: name, hidden: true });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blob), 60_000);
+      } catch (err) {
+        if (note) {
+          note.textContent = "Could not download: " + (err.message || err) + ".";
+          note.hidden = false;
+        }
+      }
     });
   }
   let saved = null;
