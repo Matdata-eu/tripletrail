@@ -1284,6 +1284,19 @@ fn bbox_of(
     Some(bbox)
 }
 
+/// The classes the OGC API serves as collections (that `view` sees), with their collection's
+/// id: the layers of the Map page, which the Search page's Map view draws (#1378).
+pub(crate) fn served(
+    state: &State,
+    entry: &Entry,
+    view: &View,
+) -> Result<Vec<(NamedNode, String)>, HttpError> {
+    Ok(collections(state, entry, view)?
+        .iter()
+        .map(|c| (c.class.clone(), c.id.clone()))
+        .collect())
+}
+
 /// The collections the `ogc-features` reader reads (that `view` sees, when given).
 fn collections(
     state: &State,

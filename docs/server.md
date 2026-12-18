@@ -4393,8 +4393,8 @@ until it is opened. Other conditions ("Section where line contains 2") are edite
 **Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
 the link (`?m=`, the JSON below), so links made before keep working. The results (#1267) show
-as a **Table**, as **Cards** or, for a class with `geometry`, on a **Map** (#1288: each row's
-geometry from the OGC API's item of the class's `collection`; **Open on the Map page** turns
+as a **Table**, as **Cards** or, for a class with `geometry` and a `map` layer, on a **Map**
+(#1288: each row's geometry from the OGC API's item of the class's `map` collection; **Open on the Map page** turns
 `is`, `true`/`false`, number ranges and `contains` into the Map page's link filters and `area`
 into a polygon, and names the rest) (the link's `view`, which the page keeps and does not send);
 **Columns (n)** sets `show`, a click on a header of the name or of a `single` property sets
@@ -4421,12 +4421,16 @@ reader's shapes, and a limited caller sees only what it can read.
   `sh:name`, else `skos:prefLabel`, a label without a language first, then English; else its
   `tts:key`), `class` (IRI), `count` of instances, `geometry`, and `properties`, each with `key`,
   `title`, `path` (SPARQL), `single`, and `kind`: `text`, `number`, `boolean`, `date`,
-  `reference` (with the `target` class's id), `iri`, `object` or `geometry`, and `required`
+  `reference` (with the `target` class's id), `iri`, `object` or `geometry` (the first step of
+  the way the map draws the class's geometry, unless it links to another class: a mast's
+  `onSection`, whose section the mast is drawn with, stays a `reference`, #1378), and `required`
   (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
   its pack's, which a write is checked against and flagged by; a generated shape's
   `sh:minCount` asks nothing of a write, so it makes no key required), and `unit` when the
   property shape gives one (#1262: `rd:unit` as written, else `qudt:hasUnit` as a symbol such
-  as `km/h`). When the caller may write the dataset (#82), a class also has
+  as `km/h`). `map` (#1378) is the OGC API collection of the class, the Map page's layer of
+  it, for every caller; the Search page draws the results on a map from it. When the caller
+  may write the dataset (#82), a class also has
   `writable` and `rest`, the REST API's dataset its records are written to, and each property
   `writable` (its path is one predicate or the inverse of one there); `iriTemplate` is the
   class's `tts:iriTemplate`. `collection` (#1156) is the OGC API collection of the same class
