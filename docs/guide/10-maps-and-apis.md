@@ -313,7 +313,9 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
   the properties with one value per result sort; the arrow shows which.
 - **Cards** show each result's name, its class and the shown properties, for a few results with
   long values.
-- **Map**, for a class with geometry, lists the results beside a map of them: pointing at one
+- **Map**, for a class the Map page has a layer of, lists the results beside a map of them
+  (also a class drawn with a linked feature's geometry, such as masts drawn with the section
+  they stand on; the link itself, `onSection`, is a facet and a column like any other): pointing at one
   in the list lights it up on the map, and the other way round, and a click on the map opens its
   describe page. **Open on the Map page** opens the class's layer alone there with the filters
   that page can say (ticked values, number ranges, words in a text, the map area); what it
@@ -520,8 +522,9 @@ The link keeps the search and the filters (`q=` and an `f=` per chip, such as
   instead of scrolling** in the **⋯** menu pages through the records 50 at a time, with a box at
   the foot for 25, 100 or 500; the browser keeps both choices. The server does the sorting, the
   filtering and the paging, so a class of a million records stays quick.
-- Right-click a column's header for **Fit columns to the page** and **Fit to content**, as in
-  the **⋯** menu.
+- Each column starts as wide as its values, with empty space after the last one, so a record
+  opened beside the grid leaves them in view. Right-click a column's header for **Fit columns
+  to the page** and **Fit to content**, as in the **⋯** menu.
 - A resource in a cell links to its describe page; a plain click on it opens the row's record, as a
   click on the row does. Ctrl+click it (⌘+click on a Mac) to describe it in the record drawer,
   and Ctrl+Shift+click to open the drawer at the resources that link to it, as the
