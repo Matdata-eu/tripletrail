@@ -3572,6 +3572,8 @@ fn route(
                         && may_write_as(state, request, context).is_ok();
                     return rest::search::classes(state, &entry, &view, writable);
                 }
+                // The properties that Meaning searches (#1354).
+                "vectors" => return rest::search::vectors(state, &entry, &params, &view),
                 // Retrieval for GraphRAG (#219): the resources nearest a vector.
                 "similar" => return similar::similar(&entry, &params, timeout, &view),
                 "sparql" => return rest::search::query_text(state, &entry, &params, &view),
