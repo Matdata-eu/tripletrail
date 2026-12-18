@@ -3890,7 +3890,9 @@ curl -H 'Accept: text/turtle' https://data.example.org/op/BE123
 - **What is returned.** The concise bounded description over all graphs: the resource's
   triples and those of the blank nodes they reach, the blank nodes named `b0`, `b1`… in the
   order they come; Turtle declares prefixes for the namespaces it uses (well-known ones such
-  as `rdfs:` and `geo:`, others used twice or more after their last path segment). For an IRI without a `#`, the resources
+  as `rdfs:` and `geo:`, others used twice or more after their last path segment), and an IRI
+  whose local name would need a `\` escape (a `/` or `%` in it) is written in full rather than
+  as `era:habd\/a` (#1397). For an IRI without a `#`, the resources
   `IRI#...` come with it, so a hash-namespace vocabulary is one document. A description stops
   at 100,000 triples (with an `X-Truncated` header).
 - **Caching.** `Vary: Accept`, `Link` headers to the other formats, and an `ETag` that

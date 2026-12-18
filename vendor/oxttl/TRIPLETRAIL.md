@@ -15,9 +15,15 @@ PR 2019) before an oxttl release has it (0.2.6 does not).
    were cloned, dropped or printed. The tests are upstream's (`nested_triple_term_limit` in
    `src/ntriples.rs`, `src/turtle.rs`, `src/trig.rs`).
 
+2. **No escaped local names in the Turtle and TriG serializers** (`src/trig.rs`, `TurtleTerm`,
+   #1397): a local name that would need a `\` escape (`/`, `%`, `#`, a final `.`...) is written
+   as the full IRI, not as `era:habd\/a`. The test is `test_write_longest_prefix_without_escapes`
+   in `src/trig.rs`; upstream's `test_write` expects `<http://example.com/p/o.>` where upstream
+   writes `exl:o\.`.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
-To move to a newer oxttl: if its release has the nesting limit, drop this copy and the patch
-(and the `oxttl` line in `.github/dependabot.yml`); otherwise copy it over `src/`, apply the
-`tripletrail:` changes again, and run `cargo test --features rdf-12` here and the W3C Turtle
-suites (`tripletrail-testsuite --suite rdf12-turtle --suite rdf12-n-triples`).
+To move to a newer oxttl: copy it over `src/` and apply the `tripletrail:` changes again (if
+the release has the nesting limit, change 1 can go), and run `cargo test --features rdf-12`
+here and the W3C Turtle suites (`tripletrail-testsuite --suite rdf12-turtle --suite
+rdf12-n-triples`).
