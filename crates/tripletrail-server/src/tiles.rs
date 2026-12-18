@@ -1149,13 +1149,33 @@ pub(crate) fn route(
         ),
         _ => (rest, None, base.to_owned()),
     };
+    // A shapes profile (#1367): the collections of its shapes, kept apart from the
+    // dataset's own, and like a preview's, nothing made from them is kept.
+    let profiles = match previewed {
+        Some(_) => Vec::new(),
+        None => crate::shapes::asked(state, entry, params)?,
+    };
+    // When each of the profile's collections reads the same as the dataset's own, those serve
+    // it, with their indexes and kept tiles (#1406); else the profile's are read on their own.
+    let shared = match (&previewed, profiles.is_empty()) {
+        (None, false) => crate::ogc::shared_profile(state, entry, &profiles, view)?,
+        _ => None,
+    };
+    let previewed = match previewed {
+        Some(p) => Some(p),
+        None if profiles.is_empty() || shared.is_some() => None,
+        None => Some(crate::ogc::profile_collections(
+            state, entry, &profiles, view,
+        )?),
+    };
     let base = base.as_str();
     // The collections this caller sees, and the data version they were made for (None for a
     // preview, whose tiles are not kept).
     let shown = || -> Result<(Arc<Vec<Collection>>, Option<crate::ogc::DataVersion>), HttpError> {
-        match &previewed {
-            Some(c) => Ok((Arc::clone(c), None)),
-            None => {
+        match (&previewed, &shared) {
+            (Some(c), _) => Ok((Arc::clone(c), None)),
+            (None, Some((c, made_for))) => Ok((Arc::clone(c), *made_for)),
+            (None, None) => {
                 let (collections, made_for) = collections_for(state, entry, Reader::Map)?;
                 let collections = visible(state, entry, Reader::Map, &collections, made_for, view)?;
                 Ok((collections, made_for))
@@ -1174,6 +1194,25 @@ pub(crate) fn route(
         // kept.
         let token = tile_version(state, entry).filter(|_| previewed.is_none());
         let mut style = style(&entry.name, &collections, base, basemap, token.as_deref());
+        // The tiles of a profile are drawn with its shapes.
+        if !profiles.is_empty() {
+            let query: String = profiles
+                .iter()
+                .map(|p| {
+                    format!(
+                        "profile={}",
+                        form_urlencoded::byte_serialize(p.as_str().as_bytes()).collect::<String>()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("&");
+            let query = match &token {
+                Some(v) => format!("{TILE_VERSION_KEY}={v}&{query}"),
+                None => query,
+            };
+            style["sources"]["tripletrail"]["tiles"] =
+                serde_json::json!([format!("{base}/all/{{z}}/{{x}}/{{y}}.mvt?{query}")]);
+        }
         style["metadata"]["tripletrail:basemaps"] = basemaps(
             state.options.map_tiles.as_deref(),
             state.options.map_attribution.as_deref(),

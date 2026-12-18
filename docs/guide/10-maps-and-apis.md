@@ -61,12 +61,12 @@ is asked for as the caller. The datasets it lists come from its public config:
 
 <!-- test: run -->
 ```sh
-curl -s http://localhost:7878/~/config.json | grep -o '"datasets":\[{"alias":false,"mode":"[a-z-]*","name":"ds"'
+curl -s http://localhost:7878/~/config.json | grep -o '"datasets":\[{"alias":false,"alone":false,"mode":"[a-z-]*","name":"ds"'
 ```
 
 <!-- test: output -->
 ```text
-"datasets":[{"alias":false,"mode":"read-write","name":"ds"
+"datasets":[{"alias":false,"alone":false,"mode":"read-write","name":"ds"
 ```
 
 Its files are at `/~/assets/` under the server's version and their digest, so a browser keeps
@@ -129,6 +129,77 @@ curl -s http://localhost:7878/~/config.json | grep -o '"title":"[^"]*"'
 ```text
 "title":"Belgian rail network"
 ```
+
+#### An app of its own for a dataset
+
+A dataset marked `alone: true` gets an app of its own, at its own address, for a team or a
+project that should see only that dataset. Its pages show the dataset's name where the picker
+was, and their header, the logo and the links lead only to its own tools. The shared app at `/~/`
+leaves it out of its picker and never opens on it, so it is reached only by its own link:
+
+<!-- test: file own-apps.yaml -->
+```yaml
+datasets:
+  - name: ds
+    alone: true
+  - name: sandbox
+```
+
+<!-- test: serve -->
+```sh
+tripletrail serve --dataset ds --dataset sandbox --load network.ttl --ui tools --tools-config own-apps.yaml
+```
+
+The app's own address is `http://localhost:7878/~/ds/search`, and its config marks it:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/~/config.json | grep -o '"alone":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"alone":true
+"alone":false
+```
+
+This too is presentation, not access control: anyone who knows the address opens the app, and
+the dataset's endpoints answer as before. To keep a dataset from some readers, give them keys
+or policies that leave it out.
+
+#### A shapes profile for the app
+
+When the dataset's shapes are grouped into profiles (use cases, such as one for the public and
+one for operations), the tools app can read with one of them: `profile` at the top of the file
+is the app's, and a dataset's own `profile` wins over it. Every request the tools make to the
+dataset's readers then carries `profile=`, so Search, the Map, Describe and Explore show only the node
+shapes in that profile and those in none:
+
+<!-- test: file profile-app.yaml -->
+```yaml
+profile: https://example.org/rail#Public
+datasets:
+  - ds
+```
+
+<!-- test: serve -->
+```sh
+tripletrail serve --load network.ttl --ui tools --tools-config profile-app.yaml
+```
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/~/config.json | grep -o '"profile":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"profile":"https://example.org/rail#Public"
+```
+
+The profile must be one the dataset's shapes declare (`a tts:Profile`) or name
+(`tts:inProfile`): the tools show the server's error for one they don't. Like the rest of the
+file, it changes what the app shows, not what anyone may read.
 
 ### A tool on another site
 
@@ -499,11 +570,14 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
   the properties with one value per result sort; the arrow shows which.
 - **Cards** show each result's name, its class and the shown properties, for a few results with
   long values.
-- **Map**, for a class with geometry, lists the results beside a map of them: pointing at one
+- **Map**, for a class the Map page has a layer of, lists the results beside a map of them
+  (also a class drawn with a linked feature's geometry, such as masts drawn with the section
+  they stand on; the link itself, `onSection`, is a facet and a column like any other): pointing at one
   in the list lights it up on the map, and the other way round, and a click on the map opens its
   describe page. **Open on the Map page** opens the class's layer alone there with the filters
   that page can say (ticked values, number ranges, words in a text, the map area); what it
-  cannot say, such as the name search, is named beside the link. In the table, **Open in** has
+  cannot say, such as the name search, is named beside the link: "The Map page can't filter by
+  this, so it shows more: the name search "S0"". In the table, **Open in** has
   a **Map** link that opens each result on the Map page.
 - The results come 50 at a time, "1–50 of 120", and **Show 50 more** adds the next ones below.
   The search pages up to its millionth result; narrow it to see past that.
@@ -682,8 +756,10 @@ lists its tables. On the left is a narrow rail of the classes with how many reco
 window the dataset is the one picked in the top bar's search box, and on a narrower one the
 rail has its own picker. It opens on the same class as the Search page: one with a shape of
 your own and records, else the largest, never a class of the ontology itself such as
-`owl:Class`. Pick a class, and the rest of the page shows its records in a grid, a column per
-property:
+`owl:Class`. A record is a resource with an IRI: a blank node has no address to open, so it is
+neither listed nor counted, and a class whose members are all blank nodes (an
+`owl:AllDisjointClasses` axiom, say) shows *0 records* and says so. Pick a class, and the rest
+of the page shows its records in a grid, a column per property:
 
 Above the grid are the class's name and count, **Edit cells**, the **⋯** menu and **+ New**
 (for a class that can be written). Under them is the filter bar:
@@ -718,8 +794,9 @@ The link keeps the search and the filters (`q=` and an `f=` per chip, such as
   instead of scrolling** in the **⋯** menu pages through the records 50 at a time, with a box at
   the foot for 25, 100 or 500; the browser keeps both choices. The server does the sorting, the
   filtering and the paging, so a class of a million records stays quick.
-- Right-click a column's header for **Fit columns to the page** and **Fit to content**, as in
-  the **⋯** menu.
+- Each column starts as wide as its values, with empty space after the last one, so a record
+  opened beside the grid leaves them in view. Right-click a column's header for **Fit columns
+  to the page** and **Fit to content**, as in the **⋯** menu.
 - A resource in a cell links to its describe page; a plain click on it opens the row's record, as a
   click on the row does. Ctrl+click it (⌘+click on a Mac) to describe it in the record drawer,
   and Ctrl+Shift+click to open the drawer at the resources that link to it, as the
@@ -1028,6 +1105,40 @@ run to run:
 <https://example.org/rail#S02> <https://example.org/rail#from> <https://example.org/rail#BXC> .
 <https://example.org/rail#S01> <https://example.org/rail#to> <https://example.org/rail#BXC> .
 <https://example.org/rail#BXC> <http://www.opengis.net/ont/geosparql#hasGeometry> _:
+```
+
+**To query** opens the links shown as a question to ask of the whole dataset, in a new tab
+of the Query page (the tab you had stays as it was). Each node becomes a variable named after
+its label, and each link a triple pattern with its predicate. Select a node and tick **Keep this
+IRI in To query** to write that node as itself instead, or **Add its class in To query** to add
+`?x a <Class>`. The button is off until a link is shown. For Brussels-Central with S01 and S02 opened, the geometries
+hidden with **Filter**, and Brussels-Central kept, the new tab holds:
+
+<!-- test: file pattern.rq -->
+```sparql
+# The links shown on the Explore page of ds, from https://example.org/rail#BXC, as a pattern:
+# each node a variable, unless kept as its IRI.
+SELECT DISTINCT ?S02 ?S01 ?Brussels_South ?Brussels_North WHERE {
+  ?S02 <https://example.org/rail#from> <https://example.org/rail#BXC> .
+  ?S01 <https://example.org/rail#to> <https://example.org/rail#BXC> .
+  ?S01 <https://example.org/rail#from> ?Brussels_South .
+  ?S02 <https://example.org/rail#to> ?Brussels_North .
+}
+LIMIT 100
+```
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/sparql -H 'Accept: text/csv' \
+  -H 'Content-Type: application/sparql-query' --data-binary @pattern.rq
+```
+
+Its answers are every pair of sections that meets at Brussels-Central the same way, the pair
+drawn among them:
+
+<!-- test: output contains -->
+```text
+https://example.org/rail#S02,https://example.org/rail#S01,https://example.org/rail#BXS,https://example.org/rail#BXN
 ```
 
 **SVG** saves the picture.
@@ -2685,6 +2796,25 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/outline' | grep -o '"profile
 ```text
 {"changed":["Station.ttl","profiles.ttl"],"version":2}
 "profiles":[{"iri":"urn:tripletrail:profile:maintenance","label":"Maintenance","shapes":1}]
+```
+
+The Search endpoints, the describe pages and the map's tiles take the same `profile=` (their
+links to other describe pages keep it), and so do the Map and Explore pages in their links:
+`/$/ui/map/ds?profile=urn:tripletrail:profile:maintenance` draws only that profile's layers and
+those in none. Here both classes stay, since the sections are in no profile and so in
+every one; a profile the shapes do not know is refused:
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:7878/ds/search/classes?profile=urn:tripletrail:profile:maintenance'
+curl -s 'http://localhost:7878/ds/search/classes?profile=urn:tripletrail:profile:planning'
+echo
+```
+
+<!-- test: output -->
+```text
+200
+Unknown profile <urn:tripletrail:profile:planning>
 ```
 
 The same request changes what validation checks: a change names a SHACL Core `constraint` in

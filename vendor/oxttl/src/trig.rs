@@ -1215,12 +1215,18 @@ impl fmt::Display for TurtleTerm<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.term {
             TermRef::NamedNode(v) => {
+                // tripletrail: a local name that would need a `\` escape (`/`, `%`, `#`...)
+                // is written as the full IRI instead, so `<http://data.europa.eu/949/habd/a>`
+                // is not `era:habd\/a` (#1397). The prefixes are sorted longest first, so the
+                // most specific one that fits is still used.
                 for (prefix_name, prefix_iri) in self.prefixes {
                     if let Some(local_name) = v.as_str().strip_prefix(prefix_iri) {
                         if local_name.is_empty() {
                             return write!(f, "{prefix_name}:");
                         } else if let Some(escaped_local_name) = escape_local_name(local_name) {
-                            return write!(f, "{prefix_name}:{escaped_local_name}");
+                            if escaped_local_name.len() == local_name.len() {
+                                return write!(f, "{prefix_name}:{escaped_local_name}");
+                            }
                         }
                     }
                 }
@@ -1491,7 +1497,36 @@ mod tests {
         ))?;
         assert_eq!(
             String::from_utf8(serializer.finish()?).map_err(io::Error::other)?,
-            "@prefix exl: <http://example.com/p/> .\n@prefix ex: <http://example.com/> .\nex:g {\n\tex:s ex:p exl:o\\. , <http://example.com/o{o}> , ex: , \"foo\" ;\n\t\tex:p2 \"foo\"@en .\n\t_:b ex:p2 _:b2 .\n}\n_:b ex:p2 true .\nex:g2 {\n\t_:b <http://example.org/p2> false .\n}\n"
+            "@prefix exl: <http://example.com/p/> .\n@prefix ex: <http://example.com/> .\nex:g {\n\tex:s ex:p <http://example.com/p/o.> , <http://example.com/o{o}> , ex: , \"foo\" ;\n\t\tex:p2 \"foo\"@en .\n\t_:b ex:p2 _:b2 .\n}\n_:b ex:p2 true .\nex:g2 {\n\t_:b <http://example.org/p2> false .\n}\n"
+        );
+        Ok(())
+    }
+
+    /// tripletrail: a local name that needs escapes is written as the full IRI, and the most
+    /// specific prefix that fits is used (#1397).
+    #[test]
+    fn test_write_longest_prefix_without_escapes() -> io::Result<()> {
+        let mut serializer = TriGSerializer::new()
+            .with_prefix("era", "http://data.europa.eu/949/")
+            .map_err(io::Error::other)?
+            .with_prefix("track", "http://data.europa.eu/949/track/")
+            .map_err(io::Error::other)?
+            .for_writer(Vec::new());
+        for o in [
+            "http://data.europa.eu/949/track/T_1",
+            "http://data.europa.eu/949/habd/T_1_None",
+            "http://data.europa.eu/949/temporalFeature/2026-05-29%257C2099-12-31",
+        ] {
+            serializer.serialize_quad(QuadRef::new(
+                NamedNodeRef::new_unchecked("http://data.europa.eu/949/track/T_1"),
+                NamedNodeRef::new_unchecked("http://data.europa.eu/949/p"),
+                NamedNodeRef::new_unchecked(o),
+                GraphNameRef::DefaultGraph,
+            ))?;
+        }
+        assert_eq!(
+            String::from_utf8(serializer.finish()?).map_err(io::Error::other)?,
+            "@prefix track: <http://data.europa.eu/949/track/> .\n@prefix era: <http://data.europa.eu/949/> .\ntrack:T_1 era:p track:T_1 , <http://data.europa.eu/949/habd/T_1_None> , <http://data.europa.eu/949/temporalFeature/2026-05-29%257C2099-12-31> .\n"
         );
         Ok(())
     }

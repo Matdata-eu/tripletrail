@@ -143,8 +143,10 @@ impl Field {
 }
 
 type Sets = Arc<Vec<ApiSet>>;
-type SetCache = HashMap<(u64, Option<u64>, &'static str), (crate::ogc::DataVersion, Sets)>;
-/// The datasets per (dataset, grants' fingerprint), with the data version they were made for.
+type SetCache =
+    HashMap<(u64, Option<u64>, &'static str, Vec<String>), (crate::ogc::DataVersion, Sets)>;
+/// The datasets per (dataset, grants' fingerprint, reader, profiles asked, #1367), with the
+/// data version they were made for.
 static SETS: Mutex<Option<SetCache>> = Mutex::new(None);
 /// Sets of grants whose datasets are kept, over all datasets.
 const SETS_KEPT: usize = 64;
@@ -609,7 +611,11 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
         return Ok(Arc::new(sets));
     }
     let version = crate::ogc::data_version(state, entry);
-    let key = (entry.id, view.fingerprint(), reader.name());
+    let profiles = crate::shapes::asked_profiles(reader)
+        .into_iter()
+        .map(NamedNode::into_string)
+        .collect();
+    let key = (entry.id, view.fingerprint(), reader.name(), profiles);
     if let Some(version) = version
         && let Some((made_for, sets)) = SETS
             .lock()

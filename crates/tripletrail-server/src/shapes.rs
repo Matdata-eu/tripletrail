@@ -184,6 +184,122 @@ fn profiles(params: &Params) -> Result<Vec<NamedNode>, HttpError> {
         .collect()
 }
 
+thread_local! {
+    /// The profiles (#1367) that this thread's request asks the readers to read the shapes of,
+    /// set for the request by [`ProfileScope`]: sorted, without repeats.
+    static PROFILES: std::cell::RefCell<Vec<NamedNode>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The readers that read the shapes of the request's profiles (#1367): those of the pages that
+/// show data (Search and Explore, describe pages). Validation, the writes and the map are not
+/// among them: a profile changes what is shown, never what is checked or who may read.
+fn by_profile(reader: Reader) -> bool {
+    matches!(reader, Reader::Search | Reader::Describe)
+}
+
+/// `profile=` on a reader's request (#1367): its readers read the shapes of those profiles
+/// (the node shapes in one of them, and those in none) until the scope is dropped.
+pub(crate) struct ProfileScope(());
+
+impl ProfileScope {
+    /// The scope of `params`' `profile=` for `entry`, if it has one. A profile that the
+    /// dataset's shapes neither declare (`a tts:Profile`) nor put a shape in is a 400, so that
+    /// a typo does not quietly show only the shapes in no profile; with `preview=`, those the
+    /// preview's files declare are known too.
+    pub(crate) fn of(
+        state: &State,
+        entry: &Entry,
+        params: &Params,
+    ) -> Result<Option<Self>, HttpError> {
+        let asked = asked(state, entry, params)?;
+        if asked.is_empty() {
+            return Ok(None);
+        }
+        PROFILES.with(|p| *p.borrow_mut() = asked);
+        Ok(Some(Self(())))
+    }
+}
+
+/// The profiles `params` ask for (`profile=`, IRIs, repeated or comma-separated), sorted and
+/// once each. A profile that the dataset's shapes neither declare (`a tts:Profile`) nor put a
+/// shape in is a 400, so that a typo does not quietly show only the shapes in no profile;
+/// with `preview=`, those the preview's files declare are known too.
+pub(crate) fn asked(
+    state: &State,
+    entry: &Entry,
+    params: &Params,
+) -> Result<Vec<NamedNode>, HttpError> {
+    let mut asked = profiles(params)?;
+    if asked.is_empty() {
+        return Ok(asked);
+    }
+    asked.sort();
+    asked.dedup();
+    let mut known = match folder(state, entry) {
+        Ok(folder) => layered_in(&folder)?
+            .map(|all| known_profiles(&all))
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    // A preview's files may declare profiles of their own.
+    if let Some(id) = params.get("preview") {
+        let files = crate::tiles::preview_files(entry, id)?;
+        known.extend(known_profiles(&own_set(0, &files, None)?));
+    }
+    if let Some(unknown) = asked.iter().find(|p| !known.contains(p)) {
+        return Err(HttpError::bad_request(format!(
+            "Unknown profile <{}>",
+            unknown.as_str()
+        )));
+    }
+    Ok(asked)
+}
+
+impl Drop for ProfileScope {
+    fn drop(&mut self) {
+        PROFILES.with(|p| p.borrow_mut().clear());
+    }
+}
+
+/// The profiles `reader` reads the shapes of for this thread's request, sorted (empty: every
+/// shape): for the keys of what is made from those shapes and kept.
+pub(crate) fn asked_profiles(reader: Reader) -> Vec<NamedNode> {
+    if !by_profile(reader) {
+        return Vec::new();
+    }
+    PROFILES.with(|p| p.borrow().clone())
+}
+
+/// The profiles a shapes graph declares or puts a node shape in.
+fn known_profiles(all: &Graph) -> Vec<NamedNode> {
+    let tts = |l: &str| NamedNode::new_unchecked(format!("{}{l}", shapes::TTS));
+    all.subjects_for_predicate_object(rdf::TYPE, &tts("Profile"))
+        .filter_map(|s| match s {
+            tripletrail::oxigraph::model::NamedOrBlankNodeRef::NamedNode(n) => Some(n.into_owned()),
+            _ => None,
+        })
+        .chain(
+            all.triples_for_predicate(&tts("inProfile"))
+                .filter_map(|t| match t.object {
+                    TermRef::NamedNode(n) => Some(n.into_owned()),
+                    _ => None,
+                }),
+        )
+        .collect()
+}
+
+/// The parameters a reader projects the shapes with: `reader`, and the request's profiles
+/// when the reader reads by profile.
+fn reader_params(reader: Reader) -> Params {
+    let mut params = vec![("reader".to_owned(), reader.name().to_owned())];
+    params.extend(
+        asked_profiles(reader)
+            .into_iter()
+            .map(|p| ("profile".to_owned(), p.into_string())),
+    );
+    Params(params)
+}
+
 /// Where the dataset's shape set is kept: in its store directory, or for an in-memory
 /// dataset under the server's `--location`.
 fn folder(state: &State, entry: &Entry) -> Result<PathBuf, HttpError> {
@@ -889,7 +1005,8 @@ struct Active {
     generation: Option<u64>,
 }
 
-/// The shapes `reader` reads of `entry`, with every profile: for the readers in other modules.
+/// The shapes `reader` reads of `entry`, for the readers in other modules: with every profile,
+/// or for Search and Describe those of the request's `profile=` ([`ProfileScope`]).
 /// With a `view`, the generated layer comes from those graphs only (#203), so a caller who may
 /// read only them learns of no class or property that is only in other graphs.
 pub(crate) fn projected(
@@ -898,8 +1015,25 @@ pub(crate) fn projected(
     reader: Reader,
     view: &View,
 ) -> Result<Graph, HttpError> {
-    let params = Params(vec![("reader".to_owned(), reader.name().to_owned())]);
-    Ok(active(state, entry, &params, view, None)?.graph)
+    Ok(active(state, entry, &reader_params(reader), view, None)?.graph)
+}
+
+/// The shapes `reader` reads of `profiles` (none: every shape), whatever the request asked:
+/// for the map, whose collections are kept per profile apart from its own (#1367).
+pub(crate) fn projected_in(
+    state: &State,
+    entry: &Entry,
+    reader: Reader,
+    view: &View,
+    profiles: &[NamedNode],
+) -> Result<Graph, HttpError> {
+    let mut params = vec![("reader".to_owned(), reader.name().to_owned())];
+    params.extend(
+        profiles
+            .iter()
+            .map(|p| ("profile".to_owned(), p.as_str().to_owned())),
+    );
+    Ok(active(state, entry, &Params(params), view, None)?.graph)
 }
 
 /// The shapes `reader` reads of the layers the dataset was given, its pack and its own set,
@@ -1031,8 +1165,7 @@ pub(crate) fn projected_with(
     view: &View,
     files: &[SetFile],
 ) -> Result<Graph, HttpError> {
-    let params = Params(vec![("reader".to_owned(), reader.name().to_owned())]);
-    Ok(active(state, entry, &params, view, Some(files))?.graph)
+    Ok(active(state, entry, &reader_params(reader), view, Some(files))?.graph)
 }
 
 /// The shapes as `params` ask for them; `preview` stands in for the dataset's own set.

@@ -553,7 +553,8 @@ as a web application with the redirect URI above (your server's address and
 `/$/sso/callback`). Someone who opens `/$/ui/` is sent to the provider to sign in, comes back
 signed in, and the key button at the top shows who they are, with **Sign out**. The browser
 keeps only a session cookie that scripts cannot read, and changes made with it must come from
-the server's own pages. `/$/sso` says which sign-ins there are:
+the server's own pages. The tools app at `/~/` signs in the same way, and comes back to the
+page that was opened. `/$/sso` says which sign-ins there are:
 
 <!-- test: enterprise run -->
 ```sh

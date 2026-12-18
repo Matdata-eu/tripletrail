@@ -111,6 +111,21 @@ browser holds an `HttpOnly` cookie). See
 Signatures are checked with the keys the provider publishes (JWKS), fetched by the server
 itself: the provider must be reachable from it.
 
+### The tools app
+
+The end-user tools at `/~/` (search, map, explore, describe, query) sign in with the same
+provider. A browser that opens one of their pages without credentials goes to the provider and
+comes back to that page; their **Sign in** offers the provider beside an API key, and **Sign
+out** ends the session. A session that ends while a page is open signs in again at the next
+data call, back to the same page. With `--ui tools` (no admin UI), a sign-in that names no page
+comes back to `/~/`. The admin UI and the tools share one public origin and one session cookie
+(`SameSite=Lax`). See [signing in with a browser](server.md#signing-in-with-a-browser).
+
+The tools send `X-TripleTrail-Client: tools` with their requests, and the audit log names it
+on each line as `app`. Their changes are logged like any other; their queries and other reads
+only with `--audit-reads`. The header is a hint from the browser, not proof: the agent on the
+line is who signed in.
+
 ## Audit log
 
 `tripletrail serve --audit-log FILE` keeps a record of who changed what (#207): a JSON line for

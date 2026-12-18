@@ -60,20 +60,34 @@ if (EMBED) {
     history[name] = (state, title, url) => write(state, title, url == null ? url : embedded(url));
   }
 }
-/** Asks for a key (#44): when a request was refused for want of one, or the key was refused. */
+/** Asks for a key (#44): when a request was refused for want of one, or the key was refused.
+ *  With browser sign-in (single sign-on, enterprise#15), the dialog offers it too, and when it
+ *  is the only way in and no key is in use, the browser goes through it at once. */
 function signIn(message) {
-  SignIn.dialog({ el, message, check: async (k) => {
+  // An embedded view signs in nowhere (#1362), single sign-on included.
+  if (EMBED) return;
+  if (!SignIn.key() && sso.length === 1 && !session && SignIn.away(here(), sso[0].login)) return;
+  SignIn.dialog({ el, message, sso: sso.map((c) => ({ name: c.name, href: SignIn.loginUrl(c.login, here()) })), check: async (k) => {
     // The app's config says whether the key named someone: one that does not gets an empty list.
     const config = await Kit.client({ headers: () => ({ ...SignIn.headers(), Authorization: "Bearer " + k }) })("GET", ctx.datasets);
     if (!config.signedIn) throw new Kit.ApiError(401, "Unknown API key");
   } });
 }
-/** A 401 on a data call asks for a key again, and the page stays where it is. */
+/** A 401 on a data call asks for a key again, and the page stays where it is; signed in with
+ *  single sign-on, the session has ended: the browser signs in again and comes back here. */
 function unauthorized() {
   // An embedded view reads anonymously and asks for no key.
   if (EMBED) { toast("This needs a key, so it cannot be shown here.", "bad"); return; }
+  if (session && !SignIn.key() && sso.length && SignIn.away(here(), sso[0].login)) return;
   signIn(SignIn.key() ? "This server refused your key: it may have expired. Sign in again." : "This needs a key: sign in to read it.");
 }
+/** The page's address, to come back to after signing in. */
+const here = () => location.pathname + location.search + location.hash;
+// The server's browser sign-ins, from the config (enterprise#15), and whether this browser
+// is signed in with one.
+let sso = [];
+let session = false;
+let signOutUrl = "";
 const api = Kit.client({ headers: SignIn.headers, unauthorized });
 const fail = (e) => (e && e.status === 401 ? unauthorized() : toast(e.message || String(e), "bad"));
 /** `p` (the page's own path by default) without the base path. */
@@ -128,12 +142,39 @@ async function listDatasets() {
       `(${config.version || "unknown version"}, tools API ${config.api ?? "none"}): some of them may not work. Use the tools of the server's release.`);
   }
   signedIn = !!config.signedIn;
+  sso = Array.isArray(config.signIn) ? config.signIn : [];
+  session = !!config.session && !!config.signOut;
+  signOutUrl = config.signOut || "";
+  signInButton();
   datasets = (config.datasets || []).filter((d) => !d.name.startsWith("$"));
   // The map's base maps, when the tools configuration names them (#45).
   shared.basemaps = Array.isArray(config.basemaps) ? config.basemaps : null;
   shared.mapViews = config.mapViews || {};
   DEFAULT_DATASET = config.default || "";
   return datasets;
+}
+// ---------- apps of their own (#1376) ----------
+/** The dataset whose own app this page is (`alone: true` in --tools-config), or null. */
+let home = null;
+const isAlone = (ds) => !!(datasets || []).find((x) => x.name === ds && x.alone);
+/** The datasets a page offers: on a dataset's own app that one only, else the shared app's,
+ *  which leave out the apps of their own (reached only by their own link). */
+const inScope = (list) => list.filter((d) => (home ? d.name === home : !d.alone));
+/** The app's config for the tools, with only the datasets in scope: their own pickers offer
+ *  no other dataset. */
+async function scopedApi(method, url, opts) {
+  const r = await api(method, profiled(url), opts);
+  return method === "GET" && url === ctx.datasets && r && Array.isArray(r.datasets)
+    ? { ...r, datasets: inScope(r.datasets) } : r;
+}
+/** The shapes profile the app reads dataset `ds` with (`profile` in --tools-config, #1401). */
+const profileOf = (ds) => (datasets || []).find((x) => x.name === ds)?.profile || null;
+const profiled = (url) => Kit.profiled(url, profileOf, ctx.base);
+/** Where the brand and "Back to the tools" lead: a dataset's own app stays on it. */
+function homeLinks() {
+  const first = home && TOOLS.find((t) => has(home, t));
+  const href = first ? ctx.link(first, home) : UI;
+  for (const a of $$("a.brand, #page-missing a[data-route]")) a.href = href;
 }
 /** Whether dataset `ds` has `tool` in the app (`--tools-config`, #45): every tool unless the
  *  configuration names its tools. */
@@ -156,18 +197,25 @@ $("#docs-link").href = docs("guide/");
 if (root.dataset.admin) {
   $("#tools-admin").hidden = false;
 }
-// Signed in with a key, or not.
-{
+// Signed in with a key or with single sign-on, or not.
+function signInButton() {
   const b = $("#tools-sign-in");
   b.hidden = EMBED;
   if (SignIn.key()) {
     b.textContent = "Sign out";
     b.title = "Forget the key and read anonymously";
-    b.addEventListener("click", SignIn.signOut);
+    b.onclick = SignIn.signOut;
+  } else if (session) {
+    b.textContent = "Sign out";
+    b.title = "End this browser's sign-in";
+    b.onclick = () => SignIn.endSession(window.ttUrl?.(signOutUrl) ?? signOutUrl);
   } else {
-    b.addEventListener("click", () => signIn());
+    b.textContent = "Sign in";
+    b.title = sso.length ? "Sign in with your organisation's account, or with an API key" : "Read with an API key";
+    b.onclick = () => signIn();
   }
 }
+signInButton();
 
 // ---------- navigation ----------
 /** Where a tool asks to go, as the admin UI's `page/ds?query`: a tool of the app here,
@@ -199,7 +247,9 @@ window.addEventListener("popstate", () => route());
 
 const shared = {
   // The tools' own headers: the client hint and the key; no admin token, no "view as".
-  ctx, listDatasets, requestHeaders: (url) => (url != null && SignIn.ours(url) ? SignIn.headers() : {}), applyTheme, preferred, docs, api, el, toast, fail, go,
+  ctx, listDatasets: async () => inScope(await listDatasets()), requestHeaders: (url) => (url != null && SignIn.ours(url) ? SignIn.headers() : {}), applyTheme, preferred, docs, api: scopedApi, el, toast, fail, go,
+  // Every request of a tool to a dataset carries the dataset's profile (#1401).
+  fetch: Kit.fetcher(profileOf, ctx.base), profiled,
   copyText: Kit.copyText, copyButton: Kit.copyButton, withCopy: Kit.withCopy, store,
   // No admin token and no "view as" in the tools app.
   viewAs: { get: () => null, headers: SignIn.headers }, TOKEN_KEY: null,
@@ -208,9 +258,14 @@ const shared = {
 
 // ---------- the header: the tools of the dataset shown, and the dataset picker ----------
 function header(ds, tool) {
-  const names = (datasets || []).map((d) => d.name);
+  const names = inScope(datasets || []).map((d) => d.name);
   const box = $("#tools-ds-box");
-  box.hidden = !names.length;
+  // A dataset's own app (#1376): its name as plain text, no picker.
+  box.hidden = !names.length || !!home;
+  const own = $("#tools-ds-name");
+  own.hidden = !home;
+  own.textContent = home || "";
+  homeLinks();
   const select = $("#tools-ds");
   const shown = ds || preferred(names);
   select.replaceChildren(...names.map((n) => el("option", { value: n, selected: n === shown }, n)));
@@ -259,7 +314,7 @@ async function find(ds, q) {
   }
 }
 function startPage() {
-  const names = datasets.map((d) => d.name);
+  const names = inScope(datasets).map((d) => d.name);
   $("#start-empty").hidden = names.length > 0;
   $("#start-form").hidden = !names.length;
   const select = $("#start-ds");
@@ -298,7 +353,7 @@ function describe(ds, iri = new URLSearchParams(location.search).get("iri") || "
   crossLinks(ds, iri);
   const frame = $("#describe-frame");
   frame.hidden = !iri;
-  const src = "/" + enc(ds) + "/describe?iri=" + enc(iri);
+  const src = profiled("/" + enc(ds) + "/describe?iri=" + enc(iri));
   if (!iri) frame.removeAttribute("src");
   else if (frame.dataset.src !== src) {
     frame.dataset.src = src;
@@ -393,6 +448,7 @@ async function route() {
     if (SignIn.key() && !signedIn) unauthorized();
     else if (!SignIn.key() && !datasets.length && !EMBED) signIn("There is nothing here to read without a key: sign in to read more.");
   }
+  home = ds && isAlone(ds) ? ds : null;
   const site = root.dataset.siteName || "TripleTrail";
   // The server answered "not found or not for you": the page says no more than that.
   // A page load carries no key (#44): signed in with one, the app's own list of what it may
@@ -409,7 +465,7 @@ async function route() {
   if (tool !== "explore") Explore.leave();
   if (missing) {
     shownDataset = null;
-    header(null, null);
+    header(home, null);
     show("missing");
     document.title = "Not found · " + site;
     return;
@@ -423,7 +479,8 @@ async function route() {
     return;
   }
   shownDataset = ds;
-  store.set(DS_KEY, ds);
+  // The dataset last opened, for the shared app: a dataset's own app names it in its link.
+  if (!home) store.set(DS_KEY, ds);
   header(ds, tool);
   show(tool);
   document.title = `${TITLES[tool]} · ${ds} · ${site}`;

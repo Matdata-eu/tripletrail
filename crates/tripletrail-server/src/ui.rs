@@ -664,6 +664,8 @@ pub(crate) fn tools(
                         "alias": false,
                         "mode": entry.mode.as_str(),
                         "tools": shown.tools_of(name),
+                        "alone": shown.alone(name),
+                        "profile": shown.profile_of(name),
                     }));
                 }
             }
@@ -676,6 +678,8 @@ pub(crate) fn tools(
                         "target": alias.target,
                         "mode": target.map(|e| e.mode.as_str()),
                         "tools": shown.tools_of(name),
+                        "alone": shown.alone(name),
+                        "profile": shown.profile_of(name),
                     }));
                 }
             }
@@ -688,6 +692,8 @@ pub(crate) fn tools(
                 .default
                 .as_deref()
                 .or(brand.defaults.dataset.as_deref())
+                // The shared app never opens on an app of its own (#1376).
+                .filter(|d| !shown.alone(d))
                 .filter(|d| datasets.iter().any(|x| x["name"] == *d));
             let mut config = serde_json::json!({
                 "api": crate::tools_config::API_VERSION,
@@ -717,6 +723,25 @@ pub(crate) fn tools(
             });
             if let Some(basemaps) = shown.basemaps_json() {
                 config["basemaps"] = basemaps;
+            }
+            // Browser sign-in with single sign-on (enterprise#15): the app's sign-in goes
+            // through it, and a session signs out at `/$/sso/logout`.
+            #[cfg(feature = "enterprise")]
+            if let Some(sign_in) = state.auth.as_ref().and_then(|a| a.browser_sign_in()) {
+                config["signIn"] = sign_in
+                    .choices()
+                    .iter()
+                    .map(|c| {
+                        serde_json::json!({
+                            "name": c.name,
+                            "login": format!("/$/sso/login?issuer={}", c.index),
+                        })
+                    })
+                    .collect();
+                config["signOut"] = "/$/sso/logout".into();
+                config["session"] = (identified
+                    && caller.is_some_and(|c| c.method == crate::auth::Method::Session))
+                .into();
             }
             let mut reply = crate::json_reply(200, &config);
             // What the caller may read: never kept for another.

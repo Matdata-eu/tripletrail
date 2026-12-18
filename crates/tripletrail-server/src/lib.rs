@@ -2613,6 +2613,7 @@ fn send_reply(
             elapsed,
             &context,
             client,
+            request_header(&request, "X-TripleTrail-Client"),
             bytes_in,
         );
     }
@@ -3034,11 +3035,13 @@ fn route(
         };
         let caller = match auth.identify(&header, remote) {
             Ok(caller) => caller,
-            // A browser opening the web UI without credentials signs in (#198).
+            // A browser opening the web UI or the tools app without credentials signs in
+            // (#198, enterprise#15), and comes back to the page it opened.
             #[cfg(feature = "enterprise")]
             Err(HttpError(401, _))
                 if matches!(method, Method::Get)
-                    && matches!(segments.as_slice(), [] | ["$", "ui", ..])
+                    && (matches!(segments.as_slice(), [] | ["$", "ui", ..])
+                        || (state.options.tools && matches!(segments.as_slice(), ["~", ..])))
                     && request_header(request, "Accept")
                         .is_some_and(|a| a.contains("text/html"))
                     && auth.browser_sign_in().is_some() =>
@@ -3317,16 +3320,23 @@ fn route(
             let files = preview
                 .map(|id| tiles::preview_files(&entry, id))
                 .transpose()?;
+            // With `profile=`, the shapes of those profiles (#1367), kept in the links too.
+            let _profile = shapes::ProfileScope::of(state, &entry, &params)?;
+            let profiles = shapes::asked_profiles(tripletrail::shapes::Reader::Describe);
             let describe_url = |iri: &str| {
                 let mut query = form_urlencoded::Serializer::new(String::new());
                 query.append_pair("iri", iri);
                 if let Some(id) = preview {
                     query.append_pair("preview", id);
                 }
+                for p in &profiles {
+                    query.append_pair("profile", p.as_str());
+                }
                 format!("{path}?{}", query.finish())
             };
             let href = |iri: &str| match preview {
                 Some(_) => describe_url(iri),
+                None if !profiles.is_empty() => describe_url(iri),
                 None => local_href(state, iri).unwrap_or_else(|| describe_url(iri)),
             };
             let shapes = || match &files {
@@ -3625,6 +3635,8 @@ fn route(
             let entry = Arc::clone(&entry);
             // With `preview=`, the shapes of a preview in place of the dataset's own.
             let _preview = rest::PreviewScope::of(&entry, &params)?;
+            // With `profile=`, the shapes of those profiles (#1367).
+            let _profile = shapes::ProfileScope::of(state, &entry, &params)?;
             let timeout = context
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
@@ -4220,13 +4232,21 @@ fn dereference(
     let node = NamedNode::new(iri.as_str())
         .map_err(|e| HttpError::bad_request(format!("Invalid IRI {iri}: {e}")))?;
     let describe_path = format!("/{}/describe", entry.name);
-    let href = |other: &str| {
-        local_href(state, other).unwrap_or_else(|| {
-            let query: String = form_urlencoded::Serializer::new(String::new())
-                .append_pair("iri", other)
-                .finish();
-            format!("{describe_path}?{query}")
-        })
+    // With `profile=`, the shapes of those profiles (#1367), kept in the links: through the
+    // describe page, as a resource's own address takes no parameters on to the next one.
+    let _profile = shapes::ProfileScope::of(state, &entry, params)?;
+    let profiles = shapes::asked_profiles(tripletrail::shapes::Reader::Describe);
+    let describe_url = |other: &str| {
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        query.append_pair("iri", other);
+        for p in &profiles {
+            query.append_pair("profile", p.as_str());
+        }
+        format!("{describe_path}?{}", query.finish())
+    };
+    let href = |other: &str| match profiles.is_empty() {
+        true => local_href(state, other).unwrap_or_else(|| describe_url(other)),
+        false => describe_url(other),
     };
     let shapes = || shapes::projected(state, &entry, tripletrail::shapes::Reader::Describe, &view);
     // With the tools app, a browser that asks for the resource's own IRI gets the app's

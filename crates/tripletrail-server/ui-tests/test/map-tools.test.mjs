@@ -66,8 +66,8 @@ after(async () => {
  * first-visit tour, and reaching only the test's server (the map's base tiles are refused, so
  * the tests need no network). Errors thrown on the page fail the test.
  */
-async function open(t) {
-  const context = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+async function open(t, device = { viewport: { width: 1500, height: 1000 } }) {
+  const context = await browser.newContext(device);
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
   await context.route("**/*", (route) =>
     route.request().url().startsWith(base) ? route.continue() : route.abort());
@@ -82,8 +82,8 @@ async function open(t) {
 }
 
 /** The map page with its layers listed and its first tiles drawn. */
-async function openMap(t, query = "") {
-  const page = await open(t);
+async function openMap(t, query = "", device) {
+  const page = await open(t, device);
   const tile = page.waitForResponse((r) => /\/ds\/tiles\/[^/]+\/\d+\/\d+\/\d+\.mvt/.test(r.url()) && r.status() === 200);
   await page.goto(base + "/$/ui/map/ds" + query);
   await page.locator("#map-layers").getByText("Station").first().waitFor();
@@ -137,4 +137,66 @@ test("Map Tools: Measure draws a line and gives its length and each leg's bearin
   assert.match(text, /\d+° [NESW]/, "a bearing");
   // Measuring filters nothing: the link has no area.
   assert.doesNotMatch(page.url(), /[?&]area=/);
+});
+
+const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
+
+/** Whether the map itself, not a panel over it, is at `x, y`. */
+const onMap = (page, x, y) => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id === "map-canvas" ||
+  document.elementFromPoint(x, y)?.classList.contains("maplibregl-canvas"), [x, y]);
+
+test("Map Tools on a phone: the panel folds while a rectangle is drawn over the map (#1381)", async (t) => {
+  const page = await openMap(t, "", PHONE);
+  await page.locator("#map-canvas").scrollIntoViewIfNeeded();
+  await tools(page).tap();
+  const panel = page.locator("#map-tools");
+  await panel.getByRole("button", { name: "Rectangle" }).tap();
+  // Folded to a strip: the hint, Stop and Show tools; the map is free to draw on.
+  await panel.getByRole("button", { name: "Show tools" }).waitFor();
+  assert.ok(await panel.evaluate((p) => p.classList.contains("folded")));
+  const strip = await panel.boundingBox();
+  const map = await page.locator("#map-canvas").boundingBox();
+  assert.ok(strip.height < map.height / 3, `the strip is ${strip.height} px of a ${map.height} px map`);
+  // Corners as far apart as the desktop test's, on the map and not on the strip.
+  const a = [map.x + map.width * 0.15, map.y + map.height * 0.2];
+  const b = [map.x + map.width * 0.6, map.y + map.height * 0.85];
+  for (const [x, y] of [a, b]) assert.ok(await onMap(page, x, y), `the map is under ${x}, ${y}`);
+  await page.touchscreen.tap(...a);
+  await page.waitForTimeout(300);
+  await page.touchscreen.tap(...b);
+  await panel.getByText(/An area of [\d.,]+ km²/).waitFor();
+  assert.match(decodeURIComponent(page.url()), /[?&]area=POLYGON\(\(/);
+  assert.equal(await panel.evaluate((p) => p.classList.contains("folded")), false, "the whole panel is back");
+
+  // Show tools unfolds the panel while the tool is still on; Stop ends it.
+  await panel.getByRole("button", { name: "Polygon" }).tap();
+  await panel.getByRole("button", { name: "Show tools" }).tap();
+  await panel.getByRole("button", { name: "Polygon", pressed: true }).waitFor();
+  await panel.getByRole("button", { name: "Polygon" }).tap();
+  await panel.getByRole("button", { name: "Polygon", pressed: false }).waitFor();
+});
+
+test("Map Tools on a phone: Base map opens above the Tools panel (#1381)", async (t) => {
+  const page = await openMap(t, "", PHONE);
+  await page.locator("#map-canvas").scrollIntoViewIfNeeded();
+  await tools(page).tap();
+  await page.locator("#map-tools").getByRole("button", { name: "Rectangle" }).waitFor();
+  await page.getByRole("button", { name: "Base map" }).tap();
+  const menu = page.getByRole("menu", { name: "Base map" });
+  await menu.waitFor();
+  const item = menu.getByRole("menuitemradio").first();
+  const box = await item.boundingBox();
+  const hit = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest(".map-basemaps"),
+    [box.x + box.width / 2, box.y + box.height / 2]);
+  assert.ok(hit, "the menu, not the panel, is on top");
+});
+
+test("Map Tools on a wide screen: the panel stays whole while a tool is on", async (t) => {
+  const page = await openMap(t);
+  await tools(page).click();
+  const panel = page.locator("#map-tools");
+  await panel.getByRole("button", { name: "Rectangle" }).click();
+  await panel.getByRole("button", { name: "Rectangle", pressed: true }).waitFor();
+  assert.equal(await panel.evaluate((p) => p.classList.contains("folded")), false);
+  await page.keyboard.press("Escape");
 });

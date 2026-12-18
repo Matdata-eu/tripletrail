@@ -146,6 +146,52 @@ test("a record opens in a drawer over the grid, which keeps its column widths", 
   assert.ok(await page.evaluate(() => document.activeElement.closest(".tabulator-row") != null), "focus is back on the row");
 });
 
+test("a class of blank nodes lists no records and says why (#1382)", async (t) => {
+  await serve();
+  const r = await fetch(base + "/ds/update", { method: "POST", headers: { "Content-Type": "application/sparql-update" },
+    body: `PREFIX ex: <${EX}> PREFIX owl: <http://www.w3.org/2002/07/owl#>
+      INSERT DATA { [] a owl:AllDisjointClasses ; owl:members ( ex:Station ex:Section ) . }` });
+  assert.ok(r.ok, await r.text());
+  // The class list counts records, as the grid does: none, and it says they are blank nodes.
+  const { classes } = await (await fetch(base + "/ds/search/classes")).json();
+  const adc = classes.find((c) => c.class === "http://www.w3.org/2002/07/owl#AllDisjointClasses");
+  assert.equal(adc.count, 0, JSON.stringify(adc));
+  assert.equal(adc.blankNodes, true);
+  assert.equal(classes.find((c) => c.id === "Section").blankNodes, undefined);
+  const { context, page, errors } = await open("/$/ui/records/ds?class=" + adc.id);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.locator("#records-count", { hasText: "0 records" }).waitFor();
+  await page.locator("#records-table .tabulator-placeholder", { hasText: "blank nodes" }).waitFor();
+  assert.equal(await rows(page).count(), 0);
+});
+
+test("with few columns, the last one's values stay left of an open record (#1379)", async (t) => {
+  await serve();
+  const masts = Array.from({ length: 3 }, (_, i) => `ex:M${i + 1} a ex:Mast ; rdfs:label "Mast ${i + 1}" ;
+    ex:heightM ${8 + i} ; ex:lengthKm ${10.5 + i} .`).join("\n");
+  const r = await fetch(base + "/ds/update", { method: "POST", headers: { "Content-Type": "application/sparql-update" },
+    body: `PREFIX ex: <${EX}> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { ${masts} }` });
+  assert.ok(r.ok, await r.text());
+  for (const width of [1440, 1024]) {
+    const { context, page, errors } = await open("/$/ui/records/ds?class=Mast", { width, height: 900 });
+    t.after(async () => {
+      await context.close();
+      assert.deepEqual(errors, [], "errors on the page");
+    });
+    await rows(page).first().waitFor();
+    await rows(page).first().locator("a").first().click();
+    await title(page).filter({ hasText: "Mast" }).waitFor();
+    const box = await drawer(page).boundingBox();
+    const cell = rows(page).first().locator('.tabulator-cell[tabulator-field="lengthKm"]');
+    assert.equal((await cell.innerText()).trim(), "10.5");
+    const value = await cell.boundingBox();
+    assert.ok(value.x + value.width <= box.x, `at ${width} px the lengthKm value ends at ${value.x + value.width}, the drawer starts at ${box.x}`);
+  }
+});
+
 test("previous and next follow the grid's filter and sort, across its pages", async (t) => {
   // 30 more sections, so that the filtered grid has two pages of 25 (with Pages on, #1263).
   await serve();

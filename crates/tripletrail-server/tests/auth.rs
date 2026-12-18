@@ -3218,10 +3218,13 @@ fn browsers_sign_in_with_the_identity_provider() {
             }}]}}}}}}"#
         ),
     );
-    let serve = |license: bool| {
+    // `tools_only`: the tools app without the admin UI (`--ui tools`, enterprise#15).
+    let serve_with = |license: bool, tools_only: bool| {
         let mut options = Options {
             threads: 2,
             auth_config: Some(path.to_path_buf()),
+            ui: !tools_only,
+            tools: tools_only,
             ..Options::default()
         };
         if license {
@@ -3247,6 +3250,7 @@ fn browsers_sign_in_with_the_identity_provider() {
         server.spawn();
         base
     };
+    let serve = |license: bool| serve_with(license, false);
     let base = serve(true);
     let agent = ureq::AgentBuilder::new().redirects(0).build();
     // Any answer, with its status and headers.
@@ -3438,7 +3442,8 @@ fn browsers_sign_in_with_the_identity_provider() {
         nonce: fourth["nonce"].clone(),
     };
     let r = callback(&fourth, "c0de");
-    assert_eq!(r.header("Location"), Some("/$/ui/"));
+    // To the server's root instead, which sends the browser on to the web UI it has.
+    assert_eq!(r.header("Location"), Some("/"));
     // Browsers drop tabs and line breaks from a URL and read \\ as /: none get through.
     for evil in [
         "/\t/evil.example/x",
@@ -3454,7 +3459,7 @@ fn browsers_sign_in_with_the_identity_provider() {
         };
         assert_eq!(
             callback(&p, "c0de").header("Location"),
-            Some("/$/ui/"),
+            Some("/"),
             "{evil:?}"
         );
     }
@@ -3487,6 +3492,79 @@ fn browsers_sign_in_with_the_identity_provider() {
         call(with(agent.get(&format!("{base}/kg/query?query=ASK%7B%7D")))).status(),
         401
     );
+
+    // The tools app (enterprise#15), here without the admin UI: a browser opening one of its
+    // pages signs in and comes back to it; its config names the sign-ins; a sign-in that
+    // names no page comes back to the app; signed in, the config says so.
+    let tools = serve_with(true, true);
+    let r = call(
+        agent
+            .get(&format!("{tools}/~/kg/search?q=x"))
+            .set("Accept", "text/html"),
+    );
+    assert_eq!(r.status(), 302);
+    assert_eq!(
+        r.header("Location"),
+        Some("/$/sso/login?return=%2F%7E%2Fkg%2Fsearch%3Fq%3Dx")
+    );
+    // Its files and its config answer without credentials, as before.
+    let config = |cookie: Option<&str>| -> serde_json::Value {
+        let r = agent.get(&format!("{tools}/~/config.json"));
+        let r = match cookie {
+            Some(c) => r.set("Cookie", c),
+            None => r,
+        };
+        let r = call(r);
+        assert_eq!(r.status(), 200);
+        serde_json::from_str(&r.into_string().unwrap()).unwrap()
+    };
+    let anonymous = config(None);
+    assert_eq!(anonymous["signIn"][0]["name"], "Example Rail");
+    assert_eq!(anonymous["signIn"][0]["login"], "/$/sso/login?issuer=0");
+    assert_eq!(anonymous["signOut"], "/$/sso/logout");
+    assert_eq!(anonymous["session"], false);
+    assert_eq!(anonymous["datasets"], serde_json::json!([]));
+    let r = call(agent.get(&format!("{tools}/$/sso/login")));
+    let p = params(r.header("Location").unwrap());
+    let flow = r
+        .header("Set-Cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    *expect.lock().unwrap() = Expect {
+        code: "c0de".into(),
+        challenge: p["code_challenge"].clone(),
+        nonce: p["nonce"].clone(),
+    };
+    let r = call(
+        agent
+            .get(&format!("{tools}/$/sso/callback"))
+            .query("code", "c0de")
+            .query("state", &p["state"])
+            .set("Cookie", &flow),
+    );
+    assert_eq!(r.status(), 302);
+    assert_eq!(r.header("Location"), Some("/~/"));
+    let session = r
+        .header("Set-Cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let signed_in = config(Some(&session));
+    assert_eq!(signed_in["session"], true);
+    assert_eq!(signed_in["signedIn"], true);
+    assert_eq!(signed_in["datasets"][0]["name"], "kg");
+    let r = call(
+        agent
+            .get(&format!("{tools}/~/kg/search"))
+            .set("Accept", "text/html")
+            .set("Cookie", &session),
+    );
+    assert_eq!(r.status(), 200);
 
     // Without a licence that covers sso nobody signs in.
     let unlicensed = serve(false);
@@ -3768,20 +3846,32 @@ fn changes_are_written_to_the_audit_log() {
         status(with(update(&base), "update-token"), Some(INSERT)).0,
         200
     );
+    // The tools app's requests say so (enterprise#15), and the line names the client.
+    assert_eq!(
+        status(
+            with(query(&base, "kg"), "update-token").set("X-TripleTrail-Client", "tools"),
+            None
+        )
+        .0,
+        200
+    );
     let got = lines();
-    assert_eq!(got.len(), 14);
-    assert_eq!(got[13]["seq"], 14);
+    assert_eq!(got.len(), 15);
+    assert_eq!(got[14]["seq"], 15);
     let read = &got[12];
     assert_eq!(read["event"], "query", "{read}");
     assert_eq!(read["path"], "/kg/query");
     assert_eq!(read["agent"], "urn:tripletrail:admin");
     assert!(read["textHash"].is_string());
     assert!(!read.to_string().contains("ASK"));
+    assert!(read.get("app").is_none(), "{read}");
+    assert_eq!(got[14]["event"], "query");
+    assert_eq!(got[14]["app"], "tools");
 
     let report = tripletrail_enterprise::audit::verify(&log).unwrap();
     assert_eq!(report.problems, vec![]);
     assert_eq!(report.starts, 2);
-    assert_eq!(report.last_hash, got[13]["hash"].as_str().unwrap());
+    assert_eq!(report.last_hash, got[14]["hash"].as_str().unwrap());
 }
 
 /// The row rule builder's API (enterprise#8): the classes and properties of the data, a
