@@ -52,6 +52,8 @@ const FORMS_JS: &str = include_str!("../ui/core/forms.js");
 const ROW_RULES_JS: &str = include_str!("../ui/admin/row-rules.js");
 const BASE_JS: &str = include_str!("../ui/core/base.js");
 const CONTEXT_JS: &str = include_str!("../ui/core/context.js");
+const KIT_JS: &str = include_str!("../ui/core/kit.js");
+const QUERY_JS: &str = include_str!("../ui/tools/query.js");
 /// Release notes for the What's new dialog, newest first.
 pub(crate) const WHATS_NEW: &str = include_str!("../ui/whats-new.json");
 const ICON: &str = include_str!("../ui/icon.svg");
@@ -514,6 +516,8 @@ pub(crate) fn serve(
         ["records-import.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_IMPORT_JS)),
         ["forms.js"] => Ok(page("text/javascript; charset=utf-8", FORMS_JS)),
         ["context.js"] => Ok(page("text/javascript; charset=utf-8", CONTEXT_JS)),
+        ["kit.js"] => Ok(page("text/javascript; charset=utf-8", KIT_JS)),
+        ["query.js"] => Ok(page("text/javascript; charset=utf-8", QUERY_JS)),
         ["row-rules.js"] => Ok(page("text/javascript; charset=utf-8", ROW_RULES_JS)),
         ["describe-map.js"] => Ok(page("text/javascript; charset=utf-8", DESCRIBE_MAP_JS)),
         ["describe.js"] => Ok(page("text/javascript; charset=utf-8", DESCRIBE_JS)),
@@ -629,6 +633,8 @@ mod tests {
             ("row-rules.js", super::ROW_RULES_JS),
             ("base.js", super::BASE_JS),
             ("context.js", super::CONTEXT_JS),
+            ("kit.js", super::KIT_JS),
+            ("query.js", super::QUERY_JS),
             ("whats-new.json", super::WHATS_NEW),
         ] {
             for marker in ["<<<<<<< ", "=======\n", ">>>>>>> "] {

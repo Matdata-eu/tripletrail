@@ -435,10 +435,12 @@ The web UI (`crates/tripletrail-server/ui/`, embedded in the binary and served a
 plain JavaScript in three folders (#41, tracker #39):
 
 - `core/`: what every page shares: `base.js` (the base path, #588), `context.js` (the
-  context the tools take their paths from), the style sheet, the form module and the map's
-  time, scale bar and citation.
-- `tools/`: the pages that read data: Search and its builder, Map, Explore, describe pages,
-  the AI assistant, and the GraphQL and API docs pages.
+  context the tools take their paths from), `kit.js` (storage, number and time formats,
+  elements, toasts, copy buttons and the API client), the style sheet, the form module and the
+  map's time, scale bar and citation.
+- `tools/`: the pages that read data: Query (MatGUI, which keeps its tabs under the context's
+  `queryStore`, so the admin UI and the tools app keep theirs apart), Search and its builder,
+  Map, Explore, describe pages, the AI assistant, and the GraphQL and API docs pages.
 - `admin/`: the pages that manage the server, and the shell (`index.html`, `app.js`): Datasets,
   Shapes, Records, Import, Workbench, Access, Tasks, Server, the tour and "view as".
 

@@ -63,10 +63,15 @@ test("the context gives the admin UI's paths by default", () => {
   assert.strictEqual(c.link("explore", "kg", "iri=x"), "/$/ui/explore/kg?iri=x");
   assert.strictEqual(c.link("workbench", null, "configure=kg"), "/$/ui/workbench?configure=kg");
   assert.strictEqual(c.link("workbench"), "/$/ui/workbench");
+  assert.strictEqual(c.workspace("ab 1", "sparql"), "/$/workspaces/ab%201/sparql");
+  assert.strictEqual(c.matgui, "/$/ui/vendor/matgui/");
+  assert.strictEqual(c.queryStore, "tripletrail-ui");
 });
 
 test("a context under another path: the tools app, behind a base path", () => {
-  const c = Context.create({ base: "/tt", ui: "/~/", server: "/$/" });
+  const c = Context.create({ base: "/tt", ui: "/~/", server: "/$/", queryStore: "tripletrail-tools" });
+  // MatGUI keeps the tools app's query tabs apart from the admin UI's.
+  assert.strictEqual(c.queryStore, "tripletrail-tools");
   // Module imports and style sheets skip base.js, so the vendor path carries the base path.
   assert.strictEqual(c.vendor("maplibre/"), "/tt/~/vendor/maplibre/");
   // Links and fetches get the base path from base.js.

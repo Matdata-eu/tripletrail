@@ -8,11 +8,10 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
-  // ---------- storage (may be unavailable: private windows, blocked site data) ----------
-  const store = {
-    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
-    set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { /* ignore */ } },
-  };
+  // What every page shares (#41): storage, formatting, elements, toasts, copy buttons and the
+  // API client, from core/kit.js.
+  const Kit = window.TripleTrailKit;
+  const { store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError } = Kit;
   const TOKEN_KEY = "tripletrail-admin-token";
   // "View as" (#205): an admin runs the query page as another caller, for this tab only.
   const VIEW_AS_KEY = "tripletrail-view-as";
@@ -46,48 +45,7 @@
       Object.assign(document.createElement("button"), { type: "button", className: "btn small", textContent: "Stop viewing as", onclick: () => viewAs.set(null) }));
   }
   const THEME_KEY = "tripletrail-theme";
-  const SEEDED_KEY = "tripletrail-query-seeded"; // the Query page's first visit is over
 
-  // ---------- formatting ----------
-  const nf = new Intl.NumberFormat();
-  const fmtNum = (n) => (n == null ? "–" : nf.format(n));
-  function fmtBytes(n) {
-    if (n == null) return "–";
-    const u = ["B", "KB", "MB", "GB", "TB"];
-    let i = 0;
-    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-    return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + " " + u[i];
-  }
-  function fmtTime(s) {
-    if (!s) return "–";
-    const d = new Date(s);
-    return isNaN(d) ? s : d.toLocaleString();
-  }
-  /** A time (ms since 1970) as "5 min ago", "3 h ago", "2 days ago"; a date once older. */
-  function fmtAgo(ms) {
-    const sec = Math.max(0, Math.round((Date.now() - ms) / 1000));
-    if (sec < 60) return "just now";
-    if (sec < 3600) return Math.round(sec / 60) + " min ago";
-    if (sec < 86400) return Math.round(sec / 3600) + " h ago";
-    if (sec < 30 * 86400) return Math.round(sec / 86400) + " days ago";
-    return new Date(ms).toLocaleDateString();
-  }
-  function fmtDuration(sec) {
-    if (sec == null) return "–";
-    const d = Math.floor(sec / 86400), h = Math.floor(sec / 3600) % 24, m = Math.floor(sec / 60) % 60;
-    return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m ${sec % 60}s` : `${sec}s`;
-  }
-  function el(tag, attrs = {}, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs)) {
-      if (v == null || v === false) continue;
-      if (k === "class") e.className = v;
-      else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-      else e.setAttribute(k, v === true ? "" : v);
-    }
-    for (const c of children.flat()) if (c != null) e.append(c.nodeType ? c : String(c));
-    return e;
-  }
   /** Figure tiles: `[label, value, extra, hint]`, the hint a one-line explanation under it. */
   function stats(target, items) {
     target.replaceChildren(...items.map(([label, value, extra, hint]) =>
@@ -97,82 +55,20 @@
   function kv(target, items) {
     target.replaceChildren(...items.filter(([, v]) => v != null && v !== "").flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
   }
-  function toast(message, kind = "") {
-    const t = el("div", { class: "toast " + kind, role: kind === "bad" ? "alert" : "status" }, message);
-    $("#toasts").append(t);
-    setTimeout(() => t.remove(), kind === "bad" ? 8000 : 4000);
-  }
-
-  // ---------- copy and share ----------
-  /** Puts `text` on the clipboard, and says so: `what` names it ("IRI", "Link"). Pages served
-   *  over plain HTTP (not localhost) have no Clipboard API: a hidden text area does it there. */
-  async function copyText(text, what = "Text") {
-    let done = false;
-    try {
-      if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); done = true; }
-    } catch (e) { /* the fallback below */ }
-    if (!done) {
-      const area = el("textarea", { readonly: true, "aria-hidden": "true", style: "position:fixed;top:0;left:0;opacity:0;pointer-events:none" });
-      area.value = text;
-      document.body.append(area);
-      area.select();
-      try { done = document.execCommand("copy"); } catch (e) { done = false; }
-      area.remove();
-    }
-    if (done) toast(what + " copied");
-    else prompt("Copy the " + what.toLowerCase() + ":", text);
-    return done;
-  }
-  const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-  const DONE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5 10 17l9-10"/></svg>';
-  /** A small button that copies `text` (an IRI, by default) to the clipboard. */
-  function copyButton(text, what = "IRI") {
-    const b = el("button", { type: "button", class: "copy-btn", title: "Copy the " + what.toLowerCase() + ": " + text, "aria-label": "Copy the " + what.toLowerCase() });
-    b.innerHTML = COPY_ICON;
-    b.addEventListener("click", async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (await copyText(text, what)) {
-        b.innerHTML = DONE_ICON;
-        b.classList.add("done");
-        setTimeout(() => { b.innerHTML = COPY_ICON; b.classList.remove("done"); }, 1500);
-      }
-    });
-    return b;
-  }
-  /** `text` (an IRI, an endpoint) followed by its copy button. */
-  const withCopy = (text, what) => el("span", { class: "with-copy" }, el("span", { class: "mono" }, text), copyButton(text, what));
-
   // ---------- API ----------
-  class ApiError extends Error {
-    constructor(status, message) { super(message); this.status = status; }
-  }
-  async function api(method, path, { params, form, body, type, signal } = {}) {
-    const url = new URL(path, location.origin);
-    if (params) for (const [k, v] of Object.entries(params)) if (v != null && v !== "") url.searchParams.set(k, v);
-    // The UI's own requests: a workspace's history leaves them out.
-    const headers = { "X-TripleTrail-Client": "ui" };
-    const token = store.get(TOKEN_KEY);
-    if (token) headers.Authorization = "Bearer " + token;
-    let payload = body;
-    if (form) { payload = new URLSearchParams(form); headers["Content-Type"] = "application/x-www-form-urlencoded"; }
-    if (type) headers["Content-Type"] = type;
-    const r = await fetch(url, { method, headers, body: payload, signal });
-    const text = await r.text();
-    if (!r.ok) {
-      if (r.status === 401) openToken("That needs the admin token.");
-      throw new ApiError(r.status, text.trim() || r.statusText);
-    }
-    try { return JSON.parse(text); } catch (e) { return text; }
-  }
+  // The kit's client with the admin token; a 401 asks for the token.
+  const api = Kit.client({
+    headers: () => { const token = store.get(TOKEN_KEY); return token ? { Authorization: "Bearer " + token } : {}; },
+    unauthorized: () => openToken("That needs the admin token."),
+  });
   const fail = (e) => toast(e.message || String(e), "bad");
 
   // ---------- theme: auto, light or dark, shared with MatGUI's data-theme ----------
   const media = matchMedia("(prefers-color-scheme: dark)");
   // The first visit's theme (--ui-theme); the viewer's own choice is kept over it.
   const THEME_DEFAULT = document.documentElement.dataset.uiTheme || "auto";
-  let yasgui = null;
   function applyTheme() {
+    const yasgui = window.TripleTrailQuery && window.TripleTrailQuery.matgui();
     const pref = store.get(THEME_KEY) || THEME_DEFAULT;
     const theme = pref === "auto" ? (media.matches ? "dark" : "light") : pref;
     document.documentElement.setAttribute("data-theme", theme);
@@ -817,151 +713,10 @@
     }
   });
 
-  // ---------- query (MatGUI) ----------
-  let matguiLoading = null;
-  function loadMatgui() {
-    if (window.Yasgui) return Promise.resolve();
-    if (!matguiLoading) {
-      matguiLoading = new Promise((resolve, reject) => {
-        const s = el("script", { src: MATGUI + "yasgui.min.js" });
-        s.onload = resolve;
-        s.onerror = () => reject(new Error("MatGUI could not be loaded from " + MATGUI));
-        document.head.append(s);
-      });
-    }
-    return matguiLoading;
-  }
-
-  // A SPARQL update's answer is the server's HTML page (as Fuseki's, for other clients): no
-  // result view draws it, so MatGUI would show its "Could not render results with the Table
-  // plugin" banner over the raw HTML. This view draws that answer as one line instead (#995).
-  // An update that fails is an error answer, which MatGUI's own error view keeps.
-  function registerUpdateResult() {
-    const Yasr = window.Yasgui && window.Yasgui.Yasr;
-    if (!Yasr || Yasr.plugins.updateResult) return;
-    class UpdateResult {
-      constructor(yasr) { this.yasr = yasr; this.priority = 15; this.hideFromSelection = true; }
-      canHandleResults() {
-        const r = this.yasr.results;
-        if (!r || r.hasError()) return false;
-        if (!/text\/html/.test(r.getContentType() || "")) return false;
-        return /Update succeeded/.test(r.getOriginalResponseAsString() || "");
-      }
-      draw() {
-        this.yasr.resultsEl.append(el("p", { class: "update-result", role: "status" }, "Update succeeded."));
-      }
-      getIcon() { return el("span"); }
-    }
-    Yasr.registerPlugin("updateResult", UpdateResult);
-  }
-
-  // A Workbench workspace is queried as "workspace:<id>" (from the Workbench's Open in MatGUI).
-  const WS = "workspace:";
-  const serviceOf = (name, service) => name.startsWith(WS)
-    ? "/$/workspaces/" + encodeURIComponent(name.slice(WS.length)) + "/" + service
-    : "/" + encodeURIComponent(name) + "/" + service;
-  const endpointOf = (name) => location.origin + serviceOf(name, "sparql");
-  let workspaceOpen = null; // the workspace last opened in the Query page
-  async function renderQuery(name) {
-    try { await loadDatasets(); } catch (e) { fail(e); }
-    const sel = $("#query-ds");
-    if (name && name.startsWith(WS)) workspaceOpen = name;
-    const known = (n) => byName(n) || (n && n === workspaceOpen);
-    if (!name || !known(name)) name = (known(sel.value) && sel.value) || preferred(datasets.map((d) => d.name));
-    sel.replaceChildren(...datasets.map((d) => el("option", { value: d.name, selected: d.name === name }, d.alias ? `${d.name} → ${d.target}` : d.name)),
-      workspaceOpen ? el("option", { value: workspaceOpen, selected: workspaceOpen === name }, "Workbench workspace " + workspaceOpen.slice(WS.length, WS.length + 8)) : null);
-    const ds = byName(name);
-    $("#query-mode").textContent = ds ? (ds.alias ? "alias, " : "") + (ds.mode || "") : name && name.startsWith(WS) ? "workspace, read-only" : "";
-    $("#query-mode").className = "chip" + ((ds && ds.mode === "read-only") || (name && name.startsWith(WS)) ? " ro" : "");
-    if (!ds && !(name && name.startsWith(WS))) { $("#yasgui").replaceChildren(el("p", { class: "muted loading" }, "No dataset to query yet.")); return; }
-    try { await loadMatgui(); } catch (e) { $("#yasgui").replaceChildren(el("p", { class: "error loading" }, e.message)); return; }
-    if (!yasgui) {
-      $("#yasgui").replaceChildren();
-      registerUpdateResult();
-      yasgui = new window.Yasgui($("#yasgui"), {
-        requestConfig: { endpoint: endpointOf(name), method: "POST", headers: () => viewAs.headers() },
-        copyEndpointOnNewTab: true,
-        persistenceId: "tripletrail-ui",
-        // One introduction to the web UI (#899): the server's tour covers this page, so
-        // MatGUI's own does not open over Run on a first visit. Its help menu still has it.
-        quickStartOnFirstVisit: false,
-        endpointCatalogueOptions: { getData: () => datasets.map((d) => ({ endpoint: endpointOf(d.name) })) },
-      });
-      applyTheme();
-      yasgui.on("tabSelect", () => setTimeout(syncSelectFromTab));
-      // A shared link's query is in a tab now: the link loses it, so a reload adds no other.
-      if (new URLSearchParams(location.search).has("query")) history.replaceState(null, "", location.pathname + location.hash);
-    }
-    // A query another page opened here (the Search page's "Open in Query"), in a new tab.
-    let pending = null;
-    try { pending = sessionStorage.getItem("tripletrail-open-query"); sessionStorage.removeItem("tripletrail-open-query"); } catch (e) { /* none */ }
-    if (pending) {
-      yasgui.addTab(true);
-      const t = yasgui.getTab();
-      if (t) t.setQuery(pending);
-    }
-    const tab = yasgui.getTab();
-    if (tab && tab.getEndpoint() !== endpointOf(name)) tab.setEndpoint(endpointOf(name));
-    showExamples(name);
-  }
-
-  // ---------- the dataset's example queries and default query text (--examples, --default-query) ----------
-  const examplesOf = new Map(); // dataset → its answer, once
-  let matguiDefault = null; // MatGUI's own text of a new tab
-  async function fetchExamples(name) {
-    if (name.startsWith(WS)) return { examples: [], defaultQuery: null };
-    if (!examplesOf.has(name)) {
-      examplesOf.set(name, (async () => {
-        const headers = { "X-TripleTrail-Client": "ui", ...viewAs.headers() };
-        try {
-          const r = await fetch(serviceOf(name, "examples"), { headers });
-          if (r.ok) return await r.json();
-        } catch (e) { /* none */ }
-        return { examples: [], defaultQuery: null };
-      })());
-    }
-    return examplesOf.get(name);
-  }
-  function openExample(name, example) {
-    yasgui.addTab(true, { name: example.title });
-    const t = yasgui.getTab();
-    if (!t) return;
-    t.setEndpoint(endpointOf(name));
-    t.setQuery(example.query);
-  }
-  async function showExamples(name) {
-    const { examples = [], defaultQuery = null } = await fetchExamples(name);
-    if ($("#query-ds").value !== name && !(name.startsWith(WS) && name === workspaceOpen)) return;
-    // A new tab starts with the dataset's default query text, or MatGUI's.
-    if (matguiDefault === null) matguiDefault = yasgui.config.yasqe.value ?? "";
-    yasgui.config.yasqe.value = defaultQuery ?? matguiDefault;
-    const sel = $("#query-examples");
-    sel.replaceChildren(el("option", { value: "" }, "Examples…"),
-      ...examples.map((e, i) => el("option", { value: String(i) }, e.title)));
-    sel.hidden = examples.length === 0;
-    sel.onchange = () => {
-      const e = examples[Number(sel.value)];
-      sel.value = "";
-      if (e) openExample(name, e);
-    };
-    // A viewer's first visit: the default query in the first tab, and the examples as tabs.
-    // Only once something was seeded, so a dataset given examples later still seeds them.
-    if (store.get(SEEDED_KEY) || (defaultQuery == null && !examples.length)) return;
-    store.set(SEEDED_KEY, "1");
-    const first = yasgui.getTab();
-    if (defaultQuery != null && first && first.getQuery() === matguiDefault) first.setQuery(defaultQuery);
-    for (const e of examples.slice(0, 5)) openExample(name, e);
-    if (first && examples.length) yasgui.selectTabId(first.getId());
-  }
-  function syncSelectFromTab() {
-    const tab = yasgui && yasgui.getTab();
-    if (!tab) return;
-    const m = tab.getEndpoint().match(/\/([^/]+)\/sparql$/);
-    if (m && byName(decodeURIComponent(m[1])) && $("#query-ds").value !== decodeURIComponent(m[1])) {
-      history.replaceState(null, "", UI + "query/" + m[1] + location.hash);
-      renderQuery(decodeURIComponent(m[1]));
-    }
-  }
+  // ---------- query: the Query page is a tool (tools/query.js, #41) ----------
+  const Query = window.TripleTrailQuery;
+  /** The datasets the Query page lists: the admin's list, which also refreshes the token state. */
+  const listDatasets = async () => { await loadDatasets(); return datasets; };
   $("#query-ds").addEventListener("change", (e) => go("query/" + encodeURIComponent(e.target.value)));
 
   // Explain: the plan TripleTrail ran, with row counts and timings per step, in a dialog (the
@@ -1165,7 +920,7 @@
     const site = document.documentElement.dataset.siteName || "TripleTrail";
     document.title = tab ? `${tab.textContent.trim()} · ${site}` : site;
     if (page === "datasets") { if (!name) dsFromLink(); renderDatasets(); if (name) openDataset(name); }
-    else if (page === "query") renderQuery(name);
+    else if (page === "query") Query.render(shared, name);
     else if (page === "map") {
       if (window.TripleTrailMap) window.TripleTrailMap.render(shared, name ? [encodeURIComponent(name)] : []);
       else $("#page-map").replaceChildren(el("p", { class: "error loading" }, "The map could not be loaded."));
@@ -1212,9 +967,10 @@
   function shareLink() {
     const url = new URL(location.href);
     if (page === "query") {
+      const yasgui = Query.matgui();
       const tab = yasgui && yasgui.getTab();
-      const name = $("#query-ds").value;
-      if (name && !name.startsWith(WS)) url.pathname = UI + "query/" + encodeURIComponent(name);
+      const name = Query.current();
+      if (name && !name.startsWith(Query.WS)) url.pathname = UI + "query/" + encodeURIComponent(name);
       url.search = "";
       if (tab) {
         if (tab.getQuery()) url.searchParams.set("query", tab.getQuery());
@@ -1239,8 +995,8 @@
   for (const a of document.querySelectorAll("a[data-docs]")) a.href = docs(a.dataset.docs);
   const preferred = (names) => (defaultDataset() && names.includes(defaultDataset()) ? defaultDataset() : names[0]);
   // Where the tools find the server's resources, the vendor files and the other pages (#41).
-  const ctx = window.TripleTrailContext.create({ base: window.TT_BASE || "" });
-  const shared = { ctx, preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
+  const ctx = window.TripleTrailContext.create({ base: window.TT_BASE || "", matgui: MATGUI, queryStore: "tripletrail-ui" });
+  const shared = { ctx, listDatasets, requestHeaders: () => viewAs.headers(), applyTheme, preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
   window.addEventListener("popstate", route);
   // Tabs that do not fit the top bar go into a More menu at the end of the row (#549), last tab
   // first, so none runs under the search box. On narrow screens (the CSS puts the tabs on a row of
