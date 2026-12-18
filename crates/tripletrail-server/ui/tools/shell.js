@@ -134,6 +134,26 @@ async function listDatasets() {
   DEFAULT_DATASET = config.default || "";
   return datasets;
 }
+// ---------- apps of their own (#1376) ----------
+/** The dataset whose own app this page is (`alone: true` in --tools-config), or null. */
+let home = null;
+const isAlone = (ds) => !!(datasets || []).find((x) => x.name === ds && x.alone);
+/** The datasets a page offers: on a dataset's own app that one only, else the shared app's,
+ *  which leave out the apps of their own (reached only by their own link). */
+const inScope = (list) => list.filter((d) => (home ? d.name === home : !d.alone));
+/** The app's config for the tools, with only the datasets in scope: their own pickers offer
+ *  no other dataset. */
+async function scopedApi(method, url, opts) {
+  const r = await api(method, url, opts);
+  return method === "GET" && url === ctx.datasets && r && Array.isArray(r.datasets)
+    ? { ...r, datasets: inScope(r.datasets) } : r;
+}
+/** Where the brand and "Back to the tools" lead: a dataset's own app stays on it. */
+function homeLinks() {
+  const first = home && TOOLS.find((t) => has(home, t));
+  const href = first ? ctx.link(first, home) : UI;
+  for (const a of $$("a.brand, #page-missing a[data-route]")) a.href = href;
+}
 /** Whether dataset `ds` has `tool` in the app (`--tools-config`, #45): every tool unless the
  *  configuration names its tools. */
 function has(ds, tool) {
@@ -205,7 +225,7 @@ window.addEventListener("popstate", () => route());
 
 const shared = {
   // The tools' own headers: the client hint and the key; no admin token, no "view as".
-  ctx, listDatasets, requestHeaders: (url) => (url != null && SignIn.ours(url) ? SignIn.headers() : {}), applyTheme, preferred, docs, api, el, toast, fail, go,
+  ctx, listDatasets: async () => inScope(await listDatasets()), requestHeaders: (url) => (url != null && SignIn.ours(url) ? SignIn.headers() : {}), applyTheme, preferred, docs, api: scopedApi, el, toast, fail, go,
   copyText: Kit.copyText, copyButton: Kit.copyButton, withCopy: Kit.withCopy, store,
   // No admin token and no "view as" in the tools app.
   viewAs: { get: () => null, headers: SignIn.headers }, TOKEN_KEY: null,
@@ -214,9 +234,14 @@ const shared = {
 
 // ---------- the header: the tools of the dataset shown, and the dataset picker ----------
 function header(ds, tool) {
-  const names = (datasets || []).map((d) => d.name);
+  const names = inScope(datasets || []).map((d) => d.name);
   const box = $("#tools-ds-box");
-  box.hidden = !names.length;
+  // A dataset's own app (#1376): its name as plain text, no picker.
+  box.hidden = !names.length || !!home;
+  const own = $("#tools-ds-name");
+  own.hidden = !home;
+  own.textContent = home || "";
+  homeLinks();
   const select = $("#tools-ds");
   const shown = ds || preferred(names);
   select.replaceChildren(...names.map((n) => el("option", { value: n, selected: n === shown }, n)));
@@ -265,7 +290,7 @@ async function find(ds, q) {
   }
 }
 function startPage() {
-  const names = datasets.map((d) => d.name);
+  const names = inScope(datasets).map((d) => d.name);
   $("#start-empty").hidden = names.length > 0;
   $("#start-form").hidden = !names.length;
   const select = $("#start-ds");
@@ -398,6 +423,7 @@ async function route() {
     if (SignIn.key() && !signedIn) unauthorized();
     else if (!SignIn.key() && !datasets.length && !EMBED) signIn("There is nothing here to read without a key: sign in to read more.");
   }
+  home = ds && isAlone(ds) ? ds : null;
   const site = root.dataset.siteName || "TripleTrail";
   // The server answered "not found or not for you": the page says no more than that.
   // A page load carries no key (#44): signed in with one, the app's own list of what it may
@@ -414,7 +440,7 @@ async function route() {
   if (tool !== "explore") Explore.leave();
   if (missing) {
     shownDataset = null;
-    header(null, null);
+    header(home, null);
     show("missing");
     document.title = "Not found · " + site;
     return;
@@ -428,7 +454,8 @@ async function route() {
     return;
   }
   shownDataset = ds;
-  store.set(DS_KEY, ds);
+  // The dataset last opened, for the shared app: a dataset's own app names it in its link.
+  if (!home) store.set(DS_KEY, ds);
   header(ds, tool);
   show(tool);
   document.title = `${TITLES[tool]} · ${ds} · ${site}`;
