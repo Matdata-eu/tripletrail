@@ -908,6 +908,33 @@ pub(crate) fn tools_brand_paths(html: &str) -> String {
 /// which names nothing that was asked. Its `ETag` changes with the page (the version, the
 /// server's options), so a browser asks again cheaply.
 fn tools_page(state: &State, request: &Request, status: u16, missing: bool) -> Reply {
+    tools_page_with(
+        state,
+        request,
+        status,
+        if missing { " data-missing" } else { "" },
+    )
+}
+
+/// The tools app's describe page for a resource, served at the resource's own IRI (#43):
+/// the shell opens its describe tool for `iri` in `dataset` and leaves the address alone.
+pub(crate) fn tools_describe_in_place(
+    state: &State,
+    request: &Request,
+    dataset: &str,
+    iri: &str,
+) -> Reply {
+    let attrs = format!(
+        " data-describe-dataset=\"{}\" data-describe-iri=\"{}\"",
+        html_attribute(dataset),
+        html_attribute(iri)
+    );
+    let mut reply = tools_page_with(state, request, 200, &attrs);
+    reply.headers.push(("Vary", "Accept".to_owned()));
+    reply
+}
+
+fn tools_page_with(state: &State, request: &Request, status: u16, attrs: &str) -> Reply {
     let brand = state.options.tools_brand();
     let assets = tools_assets();
     let matgui = state
@@ -926,7 +953,6 @@ fn tools_page(state: &State, request: &Request, status: u16, missing: bool) -> R
         Some(name) => format!("<b>{}</b>", html_attribute(name)),
         None => "<b>TripleTrail</b>".to_owned(),
     };
-    let missing = if missing { " data-missing" } else { "" };
     let html = TOOLS_HTML
         .replace("{{MATGUI}}", &html_attribute(&matgui))
         .replace("{{FAVICON}}", brand.favicon_href())
@@ -951,7 +977,7 @@ fn tools_page(state: &State, request: &Request, status: u16, missing: bool) -> R
         )
         .replace("{{ADMIN}}", if state.options.ui { "/$/ui/" } else { "" })
         .replace("{{ASSETS}}", &assets)
-        .replace("{{MISSING}}", missing)
+        .replace("{{MISSING}}", attrs)
         .replace("{{SITE_NAME}}", &html_attribute(brand.name()));
     let html = tools_brand_paths(&html);
     let digest = crate::auth::to_hex(&crate::auth::sha256(html.as_bytes()));
