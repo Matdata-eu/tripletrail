@@ -103,5 +103,49 @@
   /** How many shapes the rows touch, for the summary's first line. */
   const shapesTouched = (rows) => new Set(rows.filter((r) => r.shape).map((r) => r.shape)).size;
 
-  return { words, saved, summarize, shapesTouched };
+  // ---------- the saved changes (#1349): GET …/shapes/history ----------
+  const KIND = { added: "Added", removed: "Removed", changed: "Changed" };
+  /** A property shape's path as written in the history (a SPARQL path) in short words. */
+  const pathWords = (path) => String(path || "").replace(/<([^>]*)>/g, (_, iri) => tail(iri));
+
+  /**
+   * One saved change's shapes as rows: `{ kind, shape, path, item, what, before, after }`, a
+   * row per field changed, or one for a shape added or removed. `title(iri)` is a shape's name
+   * and `label(iri)` a field's (a setting's or constraint's predicate).
+   */
+  function historyRows(entry, { title = tail, label = tail } = {}) {
+    const rows = [];
+    for (const s of (entry && entry.shapes) || []) {
+      const shape = s.of || s.shape || null;
+      const item = s.of ? title(s.of) + " › " + pathWords(s.path || s.shape) : title(s.shape);
+      const what = s.of ? "Property shape" : "Node shape";
+      if (!s.fields || !s.fields.length) {
+        // A shape added or removed whole: its Turtle, as saved then.
+        rows.push({ kind: KIND[s.change] || "Changed", shape, path: s.path || null, item, what,
+          before: s.change === "removed" ? "set" : "none", after: s.change === "removed" ? "none" : "set", turtle: s.turtle || null });
+        continue;
+      }
+      for (const f of s.fields) {
+        rows.push({ kind: KIND[f.change] || "Changed", shape, path: s.path || null, item, what: label(f.field),
+          before: words(f.old), after: words(f.new) });
+      }
+    }
+    return rows;
+  }
+
+  /** What a saved change was, in words: "Edited on this page", "Rolled back to version 3"… */
+  function historyWhat(e) {
+    switch (e.kind) {
+      case "edit": return "Edited on this page";
+      case "files": return "Files replaced";
+      case "file": return "File saved";
+      case "customise": return "Customised";
+      case "rollback": return e.restored != null ? "Rolled back to version " + e.restored : "Rolled back";
+      case "git": return "Pulled from git";
+      case "pack": return e.pack ? "Pack " + e.pack + (e.removed ? " removed" : " installed") : "Pack";
+      default: return e.kind || "Saved";
+    }
+  }
+
+  return { words, saved, summarize, shapesTouched, historyRows, historyWhat };
 });

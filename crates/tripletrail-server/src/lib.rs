@@ -116,6 +116,7 @@ mod threads;
 mod tiles;
 #[cfg(feature = "tls")]
 mod tls;
+pub mod tools_config;
 mod ui;
 mod validators;
 mod void;
@@ -308,6 +309,8 @@ pub struct Options {
     pub map_attribution: Option<String>,
     /// More base maps the Map page offers besides `map_tiles` (`--map-basemap`).
     pub map_basemaps: Vec<Basemap>,
+    /// The tools app's title, footer, datasets, tools and base maps (`--tools-config`, #45).
+    pub tools_config: tools_config::ToolsConfig,
     /// The name, favicon, logo and colour of the pages (`--site-*`, #262).
     pub branding: branding::Branding,
     /// The Query page's example queries and default query text (`--examples`,
@@ -428,6 +431,14 @@ impl Options {
 }
 
 impl Options {
+    /// The branding of the tools app: `--tools-config`'s over the server's (#45).
+    pub(crate) fn tools_brand(&self) -> &branding::Branding {
+        self.tools_config
+            .branding
+            .as_ref()
+            .unwrap_or(&self.branding)
+    }
+
     /// The `--text-properties` of the dataset `name`: its own and those given for `*`.
     pub fn text_properties_of(&self, name: &str) -> Vec<tripletrail::oxigraph::model::NamedNode> {
         let mut out: Vec<tripletrail::oxigraph::model::NamedNode> = Vec::new();
@@ -483,6 +494,7 @@ impl Default for Options {
             map_tiles: None,
             map_attribution: None,
             map_basemaps: Vec::new(),
+            tools_config: tools_config::ToolsConfig::default(),
             branding: branding::Branding::default(),
             examples: examples::Examples::default(),
             log_requests: false,
@@ -3626,6 +3638,8 @@ fn route(
                         && may_write_as(state, request, context).is_ok();
                     return rest::search::classes(state, &entry, &view, writable);
                 }
+                // The properties that Meaning searches (#1354).
+                "vectors" => return rest::search::vectors(state, &entry, &params, &view),
                 // Retrieval for GraphRAG (#219): the resources nearest a vector.
                 "similar" => return similar::similar(&entry, &params, timeout, &view),
                 "sparql" => return rest::search::query_text(state, &entry, &params, &view),
@@ -4215,7 +4229,14 @@ fn dereference(
         })
     };
     let shapes = || shapes::projected(state, &entry, tripletrail::shapes::Reader::Describe, &view);
-    linked_data::answer(
+    // With the tools app, a browser that asks for the resource's own IRI gets the app's
+    // describe page in place (#43): the address keeps the IRI. The bare page stays for
+    // `?format=html`, the `.html` document and `--see-other`'s 303 to it.
+    let in_place = state.options.tools
+        && doc == linked_data::Doc::Html
+        && suffix.is_none()
+        && params.0.is_empty();
+    let reply = linked_data::answer(
         request,
         &linked_data::Answer {
             engine: &engine,
@@ -4238,7 +4259,20 @@ fn dereference(
                 )
             }),
         },
-    )
+    )?;
+    // Only a resource that is there: an unknown one keeps its 404.
+    if in_place && reply.status == 200 {
+        let mut page = ui::tools_describe_in_place(state, request, &entry.name, &iri);
+        // The links to the resource's other formats stay.
+        page.headers.extend(
+            reply
+                .headers
+                .into_iter()
+                .filter(|(name, _)| *name == "Link"),
+        );
+        return Ok(page);
+    }
+    Ok(reply)
 }
 
 /// The SPARQL Service Description of the endpoint at `path`, for a `GET` without a query or

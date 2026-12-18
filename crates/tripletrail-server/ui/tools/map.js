@@ -388,7 +388,11 @@ async function render(shared, args) {
 /** The base maps a viewer can pick: the server's (`tripletrail:basemaps`), the first also in
  *  grey so coloured features stand out, and none (the page's own background). */
 function basemapChoices(style) {
-  const listed = ((style.metadata && style.metadata["tripletrail:basemaps"]) || []).filter((b) => b && b.key && b.tiles);
+  // The tools app's own base maps (`--tools-config`, #45), else the server's.
+  // Their credit is text, which MapLibre would read as HTML.
+  const text = (t) => String(t || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const own = ui && Array.isArray(ui.basemaps) ? ui.basemaps.map((b) => ({ ...b, attribution: text(b.attribution) })) : null;
+  const listed = (own || (style.metadata && style.metadata["tripletrail:basemaps"]) || []).filter((b) => b && b.key && b.tiles);
   const out = [];
   listed.forEach((b, i) => {
     out.push(b);
@@ -1090,8 +1094,9 @@ const startViews = () => {
   try { return JSON.parse(document.documentElement.dataset.mapViews || "{}") || {}; } catch (e) { return {}; }
 };
 function startOf(ds) {
-  const VIEWS = startViews();
-  const view = (Object.prototype.hasOwnProperty.call(VIEWS, ds) && VIEWS[ds]) || document.documentElement.dataset.mapView || "";
+  // The tools app's come from its config, of the datasets the caller may read (#45).
+  const views = ui && ui.mapViews ? ui.mapViews : startViews();
+  const view = (Object.prototype.hasOwnProperty.call(views, ds) && views[ds]) || document.documentElement.dataset.mapView || "";
   const [zoom, lat, lon] = String(view).split("/").map(Number);
   return [zoom, lat, lon].every(Number.isFinite) ? { zoom, center: [lon, lat] } : null;
 }
