@@ -2618,6 +2618,16 @@ pub(crate) fn escape(s: &str) -> String {
     out
 }
 
+/// Where the page's scripts are: the tools app's versioned files when it is served (#1335),
+/// else the admin UI's.
+fn ui_scripts(links: &PageLinks) -> String {
+    if links.tools {
+        crate::ui::tools_assets()
+    } else {
+        "/$/ui/".to_owned()
+    }
+}
+
 /// How the page links to things: a resource's own page, and the documents of this one.
 pub(crate) struct PageLinks<'a> {
     pub(crate) href: &'a dyn Fn(&str) -> String,
@@ -5898,11 +5908,12 @@ fn map(out: &mut String, own: &[Geometry], context: &[Geometry], links: &PageLin
                 )
             })
             .unwrap_or_default();
+        let scripts = ui_scripts(links);
         let _ = write!(
             out,
             "<div class=\"live-map\" id=\"mg-live-map\"{basemap} hidden></div>\
              <script type=\"application/json\" id=\"mg-map-data\">{data}</script>\
-             <script type=\"module\" src=\"/$/ui/describe-map.js\"></script>"
+             <script type=\"module\" src=\"{scripts}describe-map.js\"></script>"
         );
     }
     if geographic {
@@ -6305,9 +6316,18 @@ pub(crate) fn html(view: &View, links: &PageLinks<'_>) -> String {
     out.push_str("</main>");
     out.push_str(&links.brand.footer_html());
     if links.live_map {
-        out.push_str("<script type=\"module\" src=\"/$/ui/describe.js\"></script>");
+        let _ = write!(
+            out,
+            "<script type=\"module\" src=\"{}describe.js\"></script>",
+            ui_scripts(links)
+        );
     }
     out.push_str("</body></html>\n");
+    if links.tools {
+        // With the tools app, which shows this page in a frame, the brand's files come from
+        // its paths too (#1335): nothing under `/$/`.
+        out = crate::ui::tools_brand_paths(&out);
+    }
     out
 }
 

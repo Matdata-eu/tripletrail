@@ -851,7 +851,9 @@ const inMeaning = () => model.mode === "meaning" && !!(meaning && meaning.props.
 async function similar(ds) {
   let props = [];
   try {
-    const profile = await ui.api("GET", ui.ctx.dataset(ds, "profile"), { params: { sample: 1000 } });
+    // The tools app reads no server resource (#1335): no profile there, so no Meaning yet.
+    const url = ui.ctx.dataset(ds, "profile");
+    const profile = url ? await ui.api("GET", url, { params: { sample: 1000 } }) : {};
     const seen = new Map();
     for (const c of profile.classes || []) for (const p of c.properties || []) {
       const n = ((p.datatypes || []).find((d) => d.datatype === VECTOR) || {}).count || 0;
