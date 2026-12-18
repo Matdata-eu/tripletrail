@@ -215,6 +215,13 @@ impl Chapter {
     }
 
     fn run(&mut self, block: &Block, should_fail: bool) {
+        if let Some(cut) = cuts_its_pipe_short(&block.text) {
+            panic!(
+                "{}: `| {cut}` stops reading early, so the command before it can fail under \
+                 pipefail (#1408); read all of it (`grep … > /dev/null`, `sed -n 1p`)",
+                self.here(block)
+            );
+        }
         let mut child = self
             .command(&block.text)
             .stdout(Stdio::piped())
@@ -456,6 +463,52 @@ fn the_guides_examples_work() {
         only.is_some() || !ran.is_empty(),
         "no chapter of the guide has tests"
     );
+}
+
+/// The first command of `script` after a `|` that exits before it has read all of its input
+/// (`grep -q`, `grep -m`, `head`): the command writing into the pipe then gets SIGPIPE, or curl
+/// exit 23, and `set -o pipefail` fails the line when the timing is unlucky (#1408).
+fn cuts_its_pipe_short(script: &str) -> Option<String> {
+    let joined = script.replace("\\\n", " ");
+    for part in joined.split('|').skip(1) {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        match words.as_slice() {
+            ["head", ..] => return Some("head".into()),
+            ["grep", rest @ ..]
+                if rest.iter().take_while(|w| w.starts_with('-')).any(|w| {
+                    !w.starts_with("--") && (w.contains('q') || w.contains('m'))
+                        || *w == "--quiet"
+                        || w.starts_with("--max-count")
+                }) =>
+            {
+                return Some(format!("grep {}", rest[0]));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[test]
+fn a_pipe_is_read_to_its_end() {
+    for bad in [
+        "curl -s x | grep -q y && echo z\n",
+        "curl -s x \\\n  | head -2\n",
+        "curl -s x | grep -o a | head -n 1\n",
+        "until curl -s x | grep -qF y; do sleep 1; done\n",
+        "curl -s x | grep -m1 y\n",
+    ] {
+        assert!(cuts_its_pipe_short(bad).is_some(), "{bad}");
+    }
+    for good in [
+        "curl -s x | grep y > /dev/null && echo z\n",
+        "curl -s x | grep -o a | sed -n 1p\n",
+        "curl -s x | grep -c y\n",
+        "echo a || echo b\n",
+        "grep -q y file\n",
+    ] {
+        assert_eq!(cuts_its_pipe_short(good), None, "{good}");
+    }
 }
 
 #[test]
