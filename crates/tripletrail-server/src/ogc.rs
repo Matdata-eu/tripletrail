@@ -1040,6 +1040,9 @@ impl Extents {
 
 /// The OGC API's caches of one dataset (#584), held by its [`crate::map_state::MapState`]
 /// and dropped with it: what were process-wide statics keyed by dataset.
+/// The profiles' IRIs and the grants' fingerprint of a profile's collections (#1367).
+type ProfileKey = (Vec<String>, Option<u64>);
+
 #[derive(Default)]
 pub(crate) struct OgcCaches {
     /// The extents per set of grants (by their fingerprint, #203), with the data version
@@ -1052,7 +1055,7 @@ pub(crate) struct OgcCaches {
     /// The map's collections of a shapes profile (#1367), by the profiles' IRIs and the
     /// grants' fingerprint, with the data version they were made for: apart from the
     /// dataset's own, so that no profile's collections answer for another's.
-    profiled: Mutex<HashMap<(Vec<String>, Option<u64>), (DataVersion, Collections)>>,
+    profiled: Mutex<HashMap<ProfileKey, (DataVersion, Collections)>>,
     /// The readers whose collections are being made again in the background.
     rebuilding: Mutex<HashSet<Reader>>,
     /// The number of features of each collection unfiltered, by collection and grants'

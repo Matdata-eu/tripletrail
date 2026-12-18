@@ -2692,8 +2692,10 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/outline' | grep -o '"profile
 "profiles":[{"iri":"urn:tripletrail:profile:maintenance","label":"Maintenance","shapes":1}]
 ```
 
-The Search endpoints and the describe pages take the same `profile=` (their links to other
-describe pages keep it). Here both classes stay, since the sections are in no profile and so in
+The Search endpoints, the describe pages and the map's tiles take the same `profile=` (their
+links to other describe pages keep it), and so do the Map and Explore pages in their links:
+`/$/ui/map/ds?profile=urn:tripletrail:profile:maintenance` draws only that profile's layers and
+those in none. Here both classes stay, since the sections are in no profile and so in
 every one; a profile the shapes do not know is refused:
 
 <!-- test: run -->

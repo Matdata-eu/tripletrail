@@ -97,6 +97,14 @@ function edgeShape(a, b, curved) {
 
 let ui = null;
 let state = null;
+/** The shapes profiles the page reads with (`profile=`, #1367), from its link. */
+let profiles = [];
+/** `params` with the page's profiles. */
+function withProfiles(params) {
+  const q = new URLSearchParams(params || {});
+  for (const p of profiles) q.append("profile", p);
+  return q;
+}
 const page = () => document.getElementById("page-explore");
 
 // ---------- SPARQL ----------
@@ -116,7 +124,7 @@ async function select(query, ds = state.ds, signal) {
 }
 /** A GET of the dataset's search API as JSON, as the caller. */
 async function search(ds, what, params) {
-  const r = await fetch("/" + encodeURIComponent(ds) + "/search/" + what + "?" + new URLSearchParams(params || {}), { headers: headers() });
+  const r = await fetch("/" + encodeURIComponent(ds) + "/search/" + what + "?" + withProfiles(params), { headers: headers() });
   const text = await r.text();
   if (!r.ok) throw new ui.ApiError(r.status, text.trim() || r.statusText);
   return JSON.parse(text);
@@ -990,6 +998,7 @@ function save() {
   if (state.paths.length) q.set("paths", state.paths.map(([a, b]) => a + "|" + b).join(" "));
   // The condition and k, so the link finds the same list again (#1346).
   if (state.nearest) q.set("nearest", JSON.stringify(state.nearest.spec));
+  for (const p of profiles) q.append("profile", p);
   const url = ui.ctx.link("explore", state.ds, q);
   if (url !== location.pathname + location.search) history.replaceState(null, "", url);
 }
@@ -1072,7 +1081,7 @@ async function select_(n) {
         : el("button", { class: "btn small", onclick: () => expand(n).then(() => select_(n)).catch(ui.fail) }, "Expand")) : null,
       el("button", { class: "btn small", onclick: () => { n.pinned = !n.pinned; n.fresh = !n.pinned; select_(n); restart(); } }, n.pinned ? "Unpin" : "Pin"),
       n.id !== state.start ? el("button", { class: "btn small", onclick: () => { state.hidden.add(n.id); select_(null); restart(); save(); } }, "Hide") : null,
-      n.iri ? el("a", { class: "btn small", href: "/" + encodeURIComponent(state.ds) + "/describe?iri=" + encodeURIComponent(n.iri), target: "_blank", rel: "noopener" }, "Open page") : null,
+      n.iri ? el("a", { class: "btn small", href: "/" + encodeURIComponent(state.ds) + "/describe?" + withProfiles({ iri: n.iri }), target: "_blank", rel: "noopener" }, "Open page") : null,
       n.iri && n.id !== state.start ? el("button", { class: "btn small", onclick: () => ui.go("explore/" + encodeURIComponent(state.ds) + "?iri=" + encodeURIComponent(n.iri)) }, "Start here") : null,
       n.iri ? el("button", { class: "btn small", title: "Then select another node to find the shortest path between them", onclick: () => { state.pathFrom = n.id; select_(n); } },
         state.pathFrom === n.id ? "Path from here: select another node" : "Path from here") : null,
@@ -1519,6 +1528,12 @@ function render(shared, args) {
   const ds = args[0] ? decodeURIComponent(args[0]) : null;
   const q = new URLSearchParams(location.search);
   const start = q.get("iri");
+  const asked = q.getAll("profile").filter(Boolean);
+  if (asked.join(" ") !== profiles.join(" ")) {
+    profiles = asked;
+    classLists.clear(); // the classes are those of the profiles' shapes
+    state = null;
+  }
   if (!ds || !start) {
     state = null;
     classLists.clear(); // the counts as they are now
@@ -1598,7 +1613,7 @@ async function startMap(box) {
   // The dataset's map style for its base map only: the graph's nodes are the features here.
   let style;
   try {
-    const r = await fetch("/" + encodeURIComponent(state.ds) + "/tiles/style.json", { headers: headers() });
+    const r = await fetch("/" + encodeURIComponent(state.ds) + "/tiles/style.json?" + withProfiles(), { headers: headers() });
     style = r.ok ? await r.json() : null;
   } catch (e) { style = null; }
   const bg = getComputedStyle(document.body).backgroundColor || "#fff";
