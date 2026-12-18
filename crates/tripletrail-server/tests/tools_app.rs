@@ -410,3 +410,88 @@ fn under_a_base_path_the_app_loads_its_own_base_script() {
     let (_, _, script) = get(&base, "/~/base.js");
     assert!(script.contains(r#"const BASE = "/tt";"#), "{script}");
 }
+
+/// A resource's IRI under `--base-iri`, asked for by a browser, as if through a proxy for
+/// `https://data.example.org`.
+fn resource(base: &str, path: &str, accept: &str) -> (u16, Vec<(String, String)>, String) {
+    let (status, headers, body) = head(
+        base,
+        path,
+        &[
+            ("Accept", accept),
+            ("X-Forwarded-Host", "data.example.org"),
+            ("X-Forwarded-Proto", "https"),
+        ],
+    );
+    (status, headers, String::from_utf8(body).unwrap())
+}
+
+fn linked(tools: bool, see_other: bool) -> String {
+    start(
+        false,
+        tools,
+        Options {
+            base_iris: vec![("https://data.example.org/".to_owned(), "kg".to_owned())],
+            see_other,
+            ..Options::default()
+        },
+    )
+}
+
+#[test]
+fn a_resource_opened_in_a_browser_shows_the_tools_describe_page_in_place() {
+    let base = linked(true, false);
+    let (status, headers, page) = resource(&base, "/op/X", "text/html");
+    assert_eq!(status, 200);
+    assert!(page.contains("tools/shell.js"), "{page}");
+    assert!(
+        page.contains(
+            r#"data-describe-dataset="kg" data-describe-iri="https://data.example.org/op/X""#
+        ),
+        "{page}"
+    );
+    assert!(header(&headers, "location").is_none());
+    assert_eq!(header(&headers, "vary"), Some("Accept"));
+    // The other formats are still linked, and the page has the app's policy.
+    assert!(header(&headers, "link").is_some_and(|l| l.contains("text/turtle")));
+    assert!(
+        header(&headers, "content-security-policy")
+            .is_some_and(|c| c.contains("frame-ancestors 'self'"))
+    );
+    // Data stays data.
+    let (status, _, turtle) = resource(&base, "/op/X", "text/turtle");
+    assert_eq!(status, 200);
+    assert!(turtle.contains("Halle"), "{turtle}");
+    // The bare page stays for `?format=html` and the `.html` document.
+    for path in ["/op/X?format=html", "/op/X.html"] {
+        let (status, headers, page) = resource(&base, path, "text/html");
+        assert_eq!(status, 200, "{path}");
+        assert!(
+            header(&headers, "content-security-policy")
+                .is_some_and(|c| c.contains("frame-ancestors 'self'")),
+            "{path}"
+        );
+        assert!(page.contains("Halle"), "{path}");
+        assert!(!page.contains("tools/shell.js"), "{path}");
+    }
+    // A resource that is not there keeps its 404.
+    let (status, _, page) = resource(&base, "/op/nothing", "text/html");
+    assert_eq!(status, 404);
+    assert!(!page.contains("data-describe-iri"), "{page}");
+}
+
+#[test]
+fn see_other_and_the_tools_turned_off_answer_as_before() {
+    let base = linked(true, true);
+    let (status, headers, _) = resource(&base, "/op/X", "text/html");
+    assert_eq!(status, 303);
+    assert_eq!(
+        header(&headers, "location"),
+        Some("https://data.example.org/op/X.html")
+    );
+    let base = linked(false, false);
+    let (status, _, page) = resource(&base, "/op/X", "text/html");
+    assert_eq!(status, 200);
+    assert!(page.contains("Halle"), "{page}");
+    assert!(!page.contains("tools/shell.js"), "{page}");
+}
