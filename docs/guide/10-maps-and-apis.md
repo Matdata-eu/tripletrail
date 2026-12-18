@@ -12,6 +12,50 @@ Start the server with the sample network:
 tripletrail serve --load network.ttl
 ```
 
+## The tools app: the tools without the admin pages
+
+The web UI at `/$/ui/` is for the people who run the server: datasets, shapes, imports, access,
+backups. The people who only read the data need the tools: search, the map, Explore, the
+describe pages and queries. The tools app serves those at `/~/`, without the admin pages.
+`--ui` chooses which the server offers: `admin` (the default), `tools`, `admin,tools` or `none`.
+
+<!-- test: serve -->
+```sh
+tripletrail serve --load network.ttl --ui admin,tools
+```
+
+<http://localhost:7878/~/> opens on a dataset picker and a search box, with the cursor in the
+box. Type `Brussels` and press Enter: the stations whose names match are listed, each with
+links to its describe page, Explore and the map. Each tool of a dataset has its own address,
+and the header links them all:
+
+| Address | Tool |
+|---|---|
+| `/~/ds/search` | The Search page |
+| `/~/ds/map` | The Map page |
+| `/~/ds/explore?iri=…` | Explore, from a resource |
+| `/~/ds/describe?iri=…` | The resource's describe page, with links to open it in Explore, the map or a query |
+| `/~/ds/query` | A query editor on the dataset, with its own tabs |
+
+A dataset that does not exist and one you may not read show the same page, "Not found, or not
+for you":
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:7878/~/ds/map
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:7878/~/nope/map
+```
+
+<!-- test: output -->
+```text
+200
+404
+```
+
+With `--ui tools`, `/` opens the tools app and the admin UI is not served at all: a good choice
+for a public server. The describe pages' **Open in map** and **Explore** buttons open the tools
+app whenever it is served.
+
 ## The Map page
 
 <http://localhost:7878/$/ui/map/ds> draws the dataset on OpenStreetMap, a layer per class with
@@ -208,8 +252,8 @@ Every resource has a page at `/ds/describe?iri=…`. Open
 - **RDF** shows the description as Turtle, or JSON-LD, N-Triples or RDF/XML at a click, to read,
   copy or download.
 
-The tab is in the address (`&tab=graph`), so a link opens the same view. Without the web UI
-(`--no-ui`), or without script, the page shows the same sections one under the other.
+The tab is in the address (`&tab=graph`), so a link opens the same view. Without a web UI
+(`--ui none`), or without script, the page shows the same sections one under the other.
 
 The page lists its tabs for a program too:
 

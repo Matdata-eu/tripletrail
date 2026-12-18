@@ -6,11 +6,24 @@
 // puts it in front of what leaves through fetch, history and the elements' links).
 // An ES module, which node loads too for the unit tests.
 const enc = encodeURIComponent;
+/** The pages of the tools app (#1334), at `/~/{ds}/{tool}`. */
+const TOOLS = ["search", "map", "explore", "describe", "query"];
+
 /** A context: `base` the base path, `ui` the path of the pages, `server` of the server's own
  *  resources (`datasets`), `matgui` where MatGUI's files are, and `queryStore` the name
- *  MatGUI keeps the Query page's tabs under (the admin UI's and the tools app's apart). */
-function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vendor/matgui/", queryStore = "tripletrail-ui" } = {}) {
+ *  MatGUI keeps the Query page's tabs under (the admin UI's and the tools app's apart).
+ *  `app` is "admin" (pages at `{ui}{page}/{ds}`) or "tools" (the tools app, #1334: a tool at
+ *  `{ui}{ds}/{tool}`, its start page at `{ui}`, and the admin pages at `admin`, when the
+ *  server has the admin UI; else they have no link). `assets` is where the UI's files are
+ *  (the vendor folder), the pages' path unless told otherwise. */
+function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vendor/matgui/", queryStore = "tripletrail-ui", app = "admin", admin = "", assets = ui } = {}) {
   const query = (q) => (q ? "?" + q : "");
+  const named = (ds) => ds != null && ds !== "";
+  const adminLink = (page, ds, q) => ui + page + (named(ds) ? "/" + enc(ds) : "") + query(q);
+  const toolsLink = (page, ds, q) => {
+    if (TOOLS.includes(page)) return named(ds) ? ui + enc(ds) + "/" + page + query(q) : ui;
+    return admin ? admin + page + (named(ds) ? "/" + enc(ds) : "") + query(q) : null;
+  };
   return Object.freeze({
     base,
     matgui,
@@ -21,12 +34,14 @@ function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vend
     dataset: (ds, rest = "") => server + "datasets/" + enc(ds) + (rest ? "/" + rest : ""),
     /** A service of a Workbench workspace (`sparql`, `examples`). */
     workspace: (id, service) => server + "workspaces/" + enc(id) + "/" + service,
-    /** A file the UI serves from its vendor folder (`maplibre/`), with the base path. */
-    vendor: (path = "") => base + ui + "vendor/" + path,
+    /** A file the UI serves from its vendor folder (`maplibre/`), with the base path.
+     *  `assets` is where the UI's files are, the pages' path unless told otherwise. */
+    vendor: (path = "") => base + assets + "vendor/" + path,
     /** A page of the UI: a tool (`query`, `search`, `map`, `explore`) or another page
-     *  (`datasets`, `workbench`), of dataset `ds` when given, with the query string `q`. */
-    link: (page, ds, q) => ui + page + (ds != null && ds !== "" ? "/" + enc(ds) : "") + query(q),
+     *  (`datasets`, `workbench`), of dataset `ds` when given, with the query string `q`.
+     *  In the tools app, null for an admin page when the server has no admin UI. */
+    link: app === "tools" ? toolsLink : adminLink,
   });
 }
 
-export { create };
+export { create, TOOLS };

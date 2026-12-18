@@ -288,8 +288,11 @@ pub struct Options {
     /// `--time-offset` (#300): the offset, in minutes, the temporal functions read values
     /// without a timezone at, by dataset name (`*` for every dataset); UTC without one.
     pub time_offsets: Vec<(String, i64)>,
-    /// Serve the web UI at `/$/ui/` (and redirect `/` to it).
+    /// Serve the admin web UI at `/$/ui/` (and redirect `/` to it).
     pub ui: bool,
+    /// Serve the tools app at `/~/` (#1334): search, map, explore, describe and query, for
+    /// readers. Without the admin UI, `/` redirects to it.
+    pub tools: bool,
     /// Serve a Model Context Protocol endpoint at `/{ds}/mcp` (#153), for AI agents.
     pub mcp: bool,
     /// Load MatGUI from this URL prefix (e.g. a CDN) instead of the copy built into the
@@ -469,6 +472,7 @@ impl Default for Options {
             text_properties: Vec::new(),
             time_offsets: Vec::new(),
             ui: true,
+            tools: false,
             mcp: false,
             matgui_url: None,
             map_tiles: None,
@@ -2000,7 +2004,7 @@ fn request_dataset(url: &str) -> Option<(&str, bool)> {
     let path = url.split(['?', '#']).next().unwrap_or("");
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let first = segments.first().copied().unwrap_or("");
-    if first.is_empty() || first == "$" {
+    if first.is_empty() || first == "$" || first == "~" {
         return None;
     }
     Some((
@@ -3058,6 +3062,12 @@ fn route(
                 drop(registry);
                 return admin::route(state, request, rest, &mut params, context);
             }
+            // The tools app (#1334), before the datasets and the Linked Data lookup: a
+            // `--base-iri` that covers `/~/` loses these paths (the server warns at start).
+            ["~", rest @ ..] if state.options.tools => {
+                drop(registry);
+                return ui::tools(state, request, rest, &method, context.caller.as_ref());
+            }
             [".well-known", "void"] => {
                 // A dataset of which the caller reads only some graphs is described from
                 // those (#203).
@@ -3109,12 +3119,14 @@ fn route(
                 let body = service_description::serialize(&triples, format)?;
                 return Ok(Reply::bytes(200, format.media_type(), body));
             }
-            [] if state.options.ui
+            [] if (state.options.ui || state.options.tools)
                 && params.0.is_empty()
                 && matches!(method, Method::Get | Method::Head) =>
             {
                 let mut reply = Reply::empty(302);
-                reply.headers.push(("Location", "/$/ui/".to_owned()));
+                reply
+                    .headers
+                    .push(("Location", ui::home(&state.options).to_owned()));
                 return Ok(reply);
             }
             _ => {
@@ -3255,7 +3267,8 @@ fn route(
                     readable: context.readable.as_ref(),
                     rows: rows.as_ref(),
                     shapes: &shapes,
-                    ui: state.options.ui,
+                    ui: state.options.ui || state.options.tools,
+                    tools: state.options.tools,
                     brand: &state.options.branding,
                     dataset: &entry.name,
                     basemap: state.options.map_tiles.as_deref().map(|t| {
@@ -4146,7 +4159,8 @@ fn dereference(
             readable: readable.as_ref(),
             rows: rows.as_ref(),
             shapes: &shapes,
-            ui: state.options.ui,
+            ui: state.options.ui || state.options.tools,
+            tools: state.options.tools,
             brand: &state.options.branding,
             dataset: &entry.name,
             basemap: state.options.map_tiles.as_deref().map(|t| {
@@ -4177,9 +4191,11 @@ fn describe_service(
         .iter()
         .take_while(|t| RdfFormat::from_media_type(t).is_none())
         .any(|t| t == "text/html" || t == "application/xhtml+xml");
-    if html_first && state.options.ui {
+    if html_first && (state.options.ui || state.options.tools) {
         let mut reply = Reply::empty(302);
-        reply.headers.push(("Location", "/$/ui/".to_owned()));
+        reply
+            .headers
+            .push(("Location", ui::home(&state.options).to_owned()));
         return Ok(reply);
     }
     // Any RDF format: the description has only default-graph triples.

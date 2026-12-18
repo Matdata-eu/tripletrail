@@ -485,19 +485,25 @@ pub(super) fn header(out: &mut String, view: &View, links: &PageLinks<'_>, title
         escape(&links.page),
     );
     if let Some(ds) = links.dataset.filter(|_| links.live_map) {
+        // The tools app's pages when it is served (#1334), else the admin UI's; in the whole
+        // window, also when the tools app shows this page in a frame.
+        let ds = escape(&query_value(ds));
+        let (map, explore) = if links.tools {
+            (format!("/~/{ds}/map"), format!("/~/{ds}/explore"))
+        } else {
+            (format!("/$/ui/map/{ds}"), format!("/$/ui/explore/{ds}"))
+        };
         if let Some((lat, lon, zoom)) = map_position(view) {
             let _ = write!(
                 out,
-                "<a class=\"btn\" href=\"/$/ui/map/{}?feature={}#{zoom}/{lat:.5}/{lon:.5}\" \
+                "<a class=\"btn\" href=\"{map}?feature={}#{zoom}/{lat:.5}/{lon:.5}\" target=\"_top\" \
                  title=\"Open the dataset's map here, with this resource selected\">Open in map</a>",
-                escape(&query_value(ds)),
                 escape(&query_value(iri)),
             );
         }
         let _ = write!(
             out,
-            "<a class=\"btn\" href=\"/$/ui/explore/{}?iri={}\" title=\"Walk the graph from this resource\">Explore</a>",
-            escape(&query_value(ds)),
+            "<a class=\"btn\" href=\"{explore}?iri={}\" target=\"_top\" title=\"Walk the graph from this resource\">Explore</a>",
             escape(&query_value(iri)),
         );
     }

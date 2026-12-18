@@ -1074,6 +1074,11 @@ const EXEMPT: &[(&str, &str)] = &[
         "/$/ui/**",
         "the web UI's own files, the same for every caller",
     ),
+    (
+        "/~/**",
+        "the tools app's page, the same for every caller; a dataset the caller may not read \
+         answers as an unknown one (tests/tools_app.rs)",
+    ),
     ("/protocol", "the RDF4J protocol version, a constant"),
 ];
 

@@ -94,6 +94,21 @@ test("a context under another path: the tools app, behind a base path", () => {
   assert.strictEqual(c.datasets, "/$/datasets");
 });
 
+test("the tools app's context (#1334): a tool at /~/{ds}/{tool}, admin pages only with the admin UI", () => {
+  const c = Context.create({ app: "tools", ui: "/~/", assets: "/$/ui/", admin: "/$/ui/", queryStore: "tripletrail-tools" });
+  assert.strictEqual(c.link("search", "kg"), "/~/kg/search");
+  assert.strictEqual(c.link("explore", "a/b", "iri=x"), "/~/a%2Fb/explore?iri=x");
+  assert.strictEqual(c.link("describe", "kg", "iri=x"), "/~/kg/describe?iri=x");
+  assert.strictEqual(c.link("map"), "/~/");
+  assert.strictEqual(c.link("workbench", null, "configure=kg"), "/$/ui/workbench?configure=kg");
+  assert.strictEqual(c.link("datasets", "kg"), "/$/ui/datasets/kg");
+  // The vendor files stay with the UI's files until they move under /~/ (#1335).
+  assert.strictEqual(c.vendor("maplibre/"), "/$/ui/vendor/maplibre/");
+  const toolsOnly = Context.create({ app: "tools", ui: "/~/", admin: "" });
+  assert.strictEqual(toolsOnly.link("workbench"), null);
+  assert.deepStrictEqual(Context.TOOLS, ["search", "map", "explore", "describe", "query"]);
+});
+
 test("the text table has every key the tools ask for, and no other", () => {
   const { EN, t } = require("../core/text.js");
   const asked = new Set();

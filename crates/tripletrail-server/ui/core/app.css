@@ -1508,3 +1508,23 @@ path.ex-edge { fill: none; }
 .sdg-port { fill: var(--brand); stroke: #fff; stroke-width: 2; cursor: crosshair; opacity: 0.55; }
 .sdg-box:hover .sdg-port, .sdg-box:focus .sdg-port, .sdg-box.picked .sdg-port { opacity: 1; }
 .sdg-connecting { stroke: var(--brand); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
+
+/* The tools app at /~/ (#1334) */
+.skip-link { position: absolute; left: -9999px; top: 0; z-index: 100; padding: 6px 10px; background: var(--bg, #fff); color: var(--text); }
+.skip-link:focus { left: 8px; top: 8px; }
+.tools-ds { display: flex; align-items: center; gap: 6px; font-size: 12px; color: inherit; }
+.tools-ds select { font-size: 13px; max-width: 200px; }
+.tools-app .tabs a[aria-disabled=true] { opacity: 0.5; pointer-events: none; }
+.tools-start { max-width: 860px; margin: 0 auto; }
+.tools-start h1, .tools-missing h1 { font-size: 22px; font-weight: 600; margin: 12px 0; }
+.tools-find { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.tools-find .grow { flex: 1 1 260px; }
+.tools-find .btn { margin-bottom: 1px; }
+.tools-results { list-style: none; padding: 0; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.tools-results li { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.tools-cross { display: inline-flex; align-items: center; gap: 8px; }
+.tools-results .tools-cross { margin-left: auto; }
+.page-describe { display: flex; flex-direction: column; gap: 8px; }
+.describe-frame { width: 100%; height: calc(100dvh - var(--top-h) - var(--banner-h, 0px) - var(--footer-h, 0px) - 150px); min-height: 420px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg, #fff); }
+.tools-missing { max-width: 640px; margin: 40px auto; }
+.tools-app #tools-admin { color: inherit; background: transparent; border-color: rgba(255, 255, 255, 0.35); }

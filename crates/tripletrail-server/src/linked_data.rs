@@ -281,6 +281,8 @@ pub(crate) struct Answer<'a> {
     pub(crate) shapes: &'a dyn Fn() -> Result<tripletrail::oxigraph::model::Graph, HttpError>,
     /// Whether the web UI is served: the HTML page's map then loads MapLibre from it.
     pub(crate) ui: bool,
+    /// Whether the tools app is served (#1334): the page's Map and Explore links open it.
+    pub(crate) tools: bool,
     /// The raster tiles under that map and their attribution (`--map-tiles`), if any.
     pub(crate) basemap: Option<(&'a str, &'a str)>,
     /// The server's name, favicon and footer links (#262), for the HTML page.
@@ -419,6 +421,7 @@ fn page(
                     .map(|(s, d)| (*s, answer.links.url(*d)))
                     .collect(),
                 live_map: answer.ui,
+                tools: answer.tools,
                 basemap: answer.basemap,
                 dataset: Some(answer.dataset),
                 page: answer.links.page(),

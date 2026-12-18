@@ -1438,8 +1438,19 @@ struct ServeQueryArgs {
 /// `serve` options: the web UI and the site around it.
 #[derive(clap::Args)]
 struct ServeUiArgs {
-    /// Do not serve the web UI at /$/ui/.
-    #[arg(long, env = "TRIPLETRAIL_NO_UI")]
+    /// Which web UIs to serve: admin (the admin UI at /$/ui/), tools (the tools app at /~/:
+    /// search, map, explore, describe and query, for readers), both (admin,tools) or none.
+    /// With tools only, / opens the tools app.
+    #[arg(
+        long = "ui",
+        env = "TRIPLETRAIL_UI",
+        value_name = "admin,tools|tools|admin|none",
+        default_value = "admin",
+        value_parser = parse_ui
+    )]
+    web_ui: WebUi,
+    /// Serve no web UI: the same as --ui none.
+    #[arg(long, env = "TRIPLETRAIL_NO_UI", conflicts_with = "web_ui")]
     no_ui: bool,
     /// Serve a Model Context Protocol endpoint at /{dataset}/mcp, for AI agents: read-only
     /// tools (SPARQL, describe, search, shapes) under the same access rules and limits as
@@ -2014,6 +2025,45 @@ fn parse_keep(value: &str) -> std::result::Result<usize, String> {
         Ok(n) => Ok(n),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Whether IRIs under `prefix` (a `--base-iri`) can have the path `/~/…` of the tools app
+/// (#1334): the prefix's path is `/` or `/~`, or lies below `/~/`.
+fn covers_tools(prefix: &str) -> bool {
+    let rest = prefix.split_once("://").map_or(prefix, |(_, r)| r);
+    let path = rest.find('/').map_or("/", |i| &rest[i..]);
+    "/~/".starts_with(path) || path.starts_with("/~/")
+}
+
+/// `--ui`: which web UIs the server offers (#1334).
+#[derive(Clone, Copy, Debug)]
+struct WebUi {
+    admin: bool,
+    tools: bool,
+}
+
+/// `admin`, `tools`, both comma-separated (in any order) or `none`.
+fn parse_ui(text: &str) -> std::result::Result<WebUi, String> {
+    let mut ui = WebUi {
+        admin: false,
+        tools: false,
+    };
+    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+    if parts == ["none"] {
+        return Ok(ui);
+    }
+    for part in parts {
+        match part {
+            "admin" => ui.admin = true,
+            "tools" => ui.tools = true,
+            other => {
+                return Err(format!(
+                    "unknown web UI {other:?}: admin, tools, admin,tools or none"
+                ));
+            }
+        }
+    }
+    Ok(ui)
 }
 
 fn parse_seconds(value: &str) -> std::result::Result<Duration, String> {
@@ -2879,6 +2929,7 @@ fn serve(args: ServeArgs) -> Result<()> {
             },
         ui:
             ServeUiArgs {
+                web_ui,
                 no_ui,
                 mcp,
                 matgui_url,
@@ -3410,6 +3461,12 @@ fn serve(args: ServeArgs) -> Result<()> {
     for b in &base_iris {
         let (dataset, prefix) = split_pair(b, "--base-iri")?;
         base_iri_pairs.push((prefix.to_owned(), dataset.to_owned()));
+        if web_ui.tools && !no_ui && covers_tools(prefix) {
+            eprintln!(
+                "warning: --base-iri {prefix}: the tools app answers /~/ on this server, so \
+                 IRIs under /~/ are not looked up in {dataset}"
+            );
+        }
     }
     let indexed = IndexedPredicates {
         only: (!index_predicates.is_empty()).then(|| index_predicates.into_iter().collect()),
@@ -3446,7 +3503,8 @@ fn serve(args: ServeArgs) -> Result<()> {
             indexed: indexed.clone(),
             text_properties: text_by_dataset.clone(),
             time_offsets: offsets,
-            ui: !no_ui,
+            ui: web_ui.admin && !no_ui,
+            tools: web_ui.tools && !no_ui,
             mcp,
             matgui_url,
             map_attribution: map_attribution
@@ -5621,6 +5679,53 @@ mod tests {
     fn the_command_line_is_well_formed() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    /// `--ui` (#1334): which web UIs, as (admin, tools); `--no-ui` is `--ui none`.
+    fn web_ui(args: &[&str]) -> Result<(bool, bool), clap::Error> {
+        let mut argv = vec!["tripletrail", "serve"];
+        argv.extend_from_slice(args);
+        match Cli::try_parse_from(argv)?.command {
+            Command::Serve(args) => {
+                let off = args.ui.no_ui;
+                Ok((args.ui.web_ui.admin && !off, args.ui.web_ui.tools && !off))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn ui_chooses_the_web_uis() {
+        // SAFETY: no other test reads or writes these variables.
+        unsafe {
+            std::env::remove_var("TRIPLETRAIL_UI");
+            std::env::remove_var("TRIPLETRAIL_NO_UI");
+        }
+        assert_eq!(
+            web_ui(&[]).unwrap(),
+            (true, false),
+            "the admin UI by default"
+        );
+        assert_eq!(web_ui(&["--ui", "admin"]).unwrap(), (true, false));
+        assert_eq!(web_ui(&["--ui", "tools"]).unwrap(), (false, true));
+        assert_eq!(web_ui(&["--ui", "admin,tools"]).unwrap(), (true, true));
+        assert_eq!(web_ui(&["--ui", "tools,admin"]).unwrap(), (true, true));
+        assert_eq!(web_ui(&["--ui", "none"]).unwrap(), (false, false));
+        assert_eq!(web_ui(&["--no-ui"]).unwrap(), (false, false));
+        assert!(web_ui(&["--ui", "everything"]).is_err());
+        assert!(web_ui(&["--ui", "none,tools"]).is_err());
+        assert!(web_ui(&["--ui", "tools", "--no-ui"]).is_err());
+    }
+
+    #[test]
+    fn a_base_iri_covers_the_tools_app_at_the_root_or_under_it() {
+        use super::covers_tools;
+        assert!(covers_tools("https://data.example.org/"));
+        assert!(covers_tools("https://data.example.org"));
+        assert!(covers_tools("https://data.example.org/~"));
+        assert!(covers_tools("https://data.example.org/~/x/"));
+        assert!(!covers_tools("https://data.example.org/op/"));
+        assert!(!covers_tools("https://data.example.org/~x/"));
     }
 
     fn lookup_joins(args: &[&str]) -> Result<bool, clap::Error> {

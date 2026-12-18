@@ -1,0 +1,283 @@
+// The tools app at /~/ (#1334): a start page (a dataset and a search box), and the tools
+// (search, map, explore, describe, query) of a dataset at /~/{ds}/{tool}, with a header that
+// names them. It gives the tools what the admin UI gives them (`ui`), with a context of its
+// own: links between the tools stay under /~/, MatGUI keeps the tools' query tabs apart, and
+// the admin pages are linked only when the server has the admin UI. Requests carry no admin
+// token: the app shows what the caller may read. An ES module, which the page loads.
+import * as Context from "../core/context.js";
+import * as Kit from "../core/kit.js";
+import * as Query from "./query.js";
+import * as MapTool from "./map.js";
+import * as Search from "./builder.js";
+import * as Explore from "./explore.js";
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const { el, toast, store } = Kit;
+const root = document.documentElement;
+const enc = encodeURIComponent;
+const TOOLS = Context.TOOLS;
+const TITLES = { search: "Search", map: "Map", explore: "Explore", describe: "Describe", query: "Query" };
+const UI = "/~/";
+const DS_KEY = "tripletrail-tools-dataset"; // the dataset last opened
+const THEME_KEY = "tripletrail-theme";
+
+const ctx = Context.create({
+  base: window.TT_BASE || "",
+  app: "tools",
+  ui: UI,
+  admin: root.dataset.admin || "",
+  assets: root.dataset.assets || undefined,
+  matgui: root.dataset.matgui || undefined,
+  queryStore: "tripletrail-tools",
+});
+const api = Kit.client();
+const fail = (e) => toast(e.message || String(e), "bad");
+/** `p` (the page's own path by default) without the base path. */
+const path = (p = location.pathname) => (window.ttPath?.(p) ?? p);
+
+// ---------- theme: auto, light or dark, shared with the admin UI and MatGUI ----------
+const media = matchMedia("(prefers-color-scheme: dark)");
+const THEME_DEFAULT = root.dataset.uiTheme || "auto";
+function applyTheme() {
+  const yasgui = Query.matgui();
+  const pref = store.get(THEME_KEY) || THEME_DEFAULT;
+  const theme = pref === "auto" ? (media.matches ? "dark" : "light") : pref;
+  root.setAttribute("data-theme", theme);
+  if (yasgui && yasgui.themeManager && yasgui.themeManager.getTheme() !== theme) {
+    if (pref === "auto") yasgui.themeManager.followSystem(); else yasgui.themeManager.setTheme(theme);
+  }
+  const b = $("#theme-btn");
+  b.title = "Theme: " + pref;
+  b.setAttribute("aria-label", "Theme: " + pref + " (click to change)");
+}
+$("#theme-btn").addEventListener("click", () => {
+  const order = ["auto", "light", "dark"];
+  const next = order[(order.indexOf(store.get(THEME_KEY) || THEME_DEFAULT) + 1) % 3];
+  store.set(THEME_KEY, next === THEME_DEFAULT ? null : next);
+  applyTheme();
+  toast("Theme: " + next);
+});
+media.addEventListener("change", applyTheme);
+
+// ---------- the datasets the caller may read ----------
+let datasets = null;
+async function listDatasets() {
+  const list = (await api("GET", ctx.datasets)).datasets || [];
+  datasets = list.filter((d) => !d.name.startsWith("$"));
+  return datasets;
+}
+const DEFAULT_DATASET = root.dataset.defaultDataset || "";
+/** The dataset a page opens on when its link names none: the last one opened, else the
+ *  server's --default-dataset, else the first. */
+function preferred(names) {
+  const last = store.get(DS_KEY);
+  if (last && names.includes(last)) return last;
+  return DEFAULT_DATASET && names.includes(DEFAULT_DATASET) ? DEFAULT_DATASET : names[0];
+}
+const DOCS = (root.dataset.docsUrl || "https://docs.tripletrail.eu").replace(/\/+$/, "");
+const docs = (p) => DOCS + "/" + String(p || "").replace(/^\/+/, "");
+$("#docs-link").href = docs("guide/");
+if (root.dataset.admin) {
+  $("#tools-admin").hidden = false;
+}
+
+// ---------- navigation ----------
+/** Where a tool asks to go, as the admin UI's `page/ds?query`: a tool of the app here,
+ *  another page (the admin UI's) by a full load. */
+function go(where, replace) {
+  const [p, q] = String(where).split("?");
+  const [page, ds] = p.split("/").filter(Boolean);
+  const url = ctx.link(page, ds ? decodeURIComponent(ds) : null, q);
+  if (!url) return;
+  if (!TOOLS.includes(page) && url !== UI) { location.assign(url); return; }
+  if (url !== path() + location.search) history[replace ? "replaceState" : "pushState"](null, "", url);
+  route();
+}
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-route]");
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
+  const href = path(new URL(a.href, location.href).pathname);
+  if (!href.startsWith(UI)) return;
+  e.preventDefault();
+  const url = new URL(a.href, location.href);
+  history.pushState(null, "", href + url.search);
+  route();
+});
+window.addEventListener("popstate", () => route());
+
+const shared = {
+  ctx, listDatasets, requestHeaders: () => ({}), applyTheme, preferred, docs, api, el, toast, fail, go,
+  copyText: Kit.copyText, copyButton: Kit.copyButton, withCopy: Kit.withCopy, store,
+  // No admin token and no "view as" in the tools app.
+  viewAs: { get: () => null, headers: () => ({}) }, TOKEN_KEY: "tripletrail-tools-token",
+  ApiError: Kit.ApiError, fmtNum: Kit.fmtNum, fmtBytes: Kit.fmtBytes, fmtTime: Kit.fmtTime,
+};
+
+// ---------- the header: the tools of the dataset shown, and the dataset picker ----------
+function header(ds, tool) {
+  const names = (datasets || []).map((d) => d.name);
+  const box = $("#tools-ds-box");
+  box.hidden = !names.length;
+  const select = $("#tools-ds");
+  const shown = ds || preferred(names);
+  select.replaceChildren(...names.map((n) => el("option", { value: n, selected: n === shown }, n)));
+  for (const a of $$("#tools-tabs a")) {
+    const t = a.dataset.tool;
+    a.href = shown ? ctx.link(t, shown) : UI;
+    if (t === tool) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    if (shown) a.removeAttribute("aria-disabled"); else a.setAttribute("aria-disabled", "true");
+  }
+}
+$("#tools-ds").addEventListener("change", (e) => {
+  const tool = document.body.dataset.page;
+  store.set(DS_KEY, e.target.value);
+  if (TOOLS.includes(tool)) go(tool + "/" + enc(e.target.value));
+  else header(e.target.value, null);
+});
+
+// ---------- the start page ----------
+let asked = 0;
+async function find(ds, q) {
+  const n = ++asked;
+  const list = $("#start-results"), status = $("#start-status");
+  list.replaceChildren();
+  if (!q.trim()) { status.textContent = ""; return; }
+  status.textContent = "Searching…";
+  try {
+    const r = await api("GET", "/" + enc(ds) + "/search/labels", { params: { q } });
+    if (n !== asked) return;
+    const results = r.results || [];
+    status.textContent = results.length ? `${results.length} found in ${ds}` : `Nothing found in ${ds}`;
+    list.replaceChildren(...results.map((x) => el("li", {},
+      el("a", { href: ctx.link("describe", ds, "iri=" + enc(x.iri)), "data-route": "", title: x.iri }, x.label || x.iri),
+      el("span", { class: "muted small" }, " ", x.classTitle || x.class || ""),
+      el("span", { class: "tools-cross small" },
+        el("a", { href: ctx.link("explore", ds, "iri=" + enc(x.iri)), "data-route": "" }, "Explore"),
+        el("a", { href: ctx.link("map", ds, "feature=" + enc(x.iri)), "data-route": "" }, "Map")))));
+  } catch (e) {
+    if (n !== asked) return;
+    status.textContent = "The search failed: " + e.message;
+  }
+}
+function startPage() {
+  const names = datasets.map((d) => d.name);
+  $("#start-empty").hidden = names.length > 0;
+  $("#start-form").hidden = !names.length;
+  const select = $("#start-ds");
+  const shown = preferred(names);
+  select.replaceChildren(...names.map((n) => el("option", { value: n, selected: n === shown }, n)));
+  if (names.length) $("#start-q").focus();
+}
+$("#start-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  store.set(DS_KEY, $("#start-ds").value);
+  find($("#start-ds").value, $("#start-q").value);
+});
+$("#start-ds").addEventListener("change", (e) => {
+  store.set(DS_KEY, e.target.value);
+  header(e.target.value, null);
+  if ($("#start-q").value.trim()) find(e.target.value, $("#start-q").value);
+});
+
+// ---------- the describe tool: the server's describe page of the resource ----------
+function crossLinks(ds, iri) {
+  const nav = $("#describe-cross");
+  nav.hidden = !iri;
+  if (!iri) { nav.replaceChildren(); return; }
+  nav.replaceChildren(
+    el("span", { class: "muted small" }, "Open in"),
+    el("a", { class: "btn small", href: ctx.link("explore", ds, "iri=" + enc(iri)), "data-route": "" }, "Explore"),
+    el("a", { class: "btn small", href: ctx.link("map", ds, "feature=" + enc(iri)), "data-route": "" }, "Map"),
+    // A DESCRIBE query only of an IRI that can stand between < and > as it is.
+    /^[a-z][a-z0-9+.-]*:[^\s<>"{}|^`\\]*$/i.test(iri) ? el("button", { class: "btn small", type: "button", onclick: () => {
+      try { sessionStorage.setItem("tripletrail-open-query", `DESCRIBE <${iri}>`); } catch (e) { /* storage off */ }
+      go("query/" + enc(ds));
+    } }, "Query") : null);
+}
+function describe(ds) {
+  const iri = new URLSearchParams(location.search).get("iri") || "";
+  $("#describe-iri").value = iri;
+  crossLinks(ds, iri);
+  const frame = $("#describe-frame");
+  frame.hidden = !iri;
+  const src = "/" + enc(ds) + "/describe?iri=" + enc(iri);
+  if (!iri) frame.removeAttribute("src");
+  else if (frame.dataset.src !== src) { frame.dataset.src = src; frame.src = window.ttUrl?.(src) ?? src; }
+  if (!iri) $("#describe-iri").focus();
+}
+$("#describe-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const ds = shownDataset;
+  go("describe/" + enc(ds) + "?iri=" + enc($("#describe-iri").value.trim()));
+});
+// A link followed in the description opens another resource: the address and the links follow.
+$("#describe-frame").addEventListener("load", (e) => {
+  let loc;
+  try { loc = e.target.contentWindow.location; } catch (err) { return; }
+  // A link to another site opens in a new tab, not in the frame.
+  try {
+    e.target.contentDocument.addEventListener("click", (c) => {
+      const a = c.target.closest && c.target.closest("a[href]");
+      if (a && new URL(a.href, loc.href).origin !== location.origin) { a.target = "_blank"; a.rel = "noopener"; }
+    });
+  } catch (err) { /* not this site's page */ }
+  if (!loc || !shownDataset) return;
+  if (path(loc.pathname) !== "/" + enc(shownDataset) + "/describe") return;
+  const iri = new URLSearchParams(loc.search).get("iri");
+  if (!iri || iri === new URLSearchParams(location.search).get("iri")) return;
+  e.target.dataset.src = path(loc.pathname) + loc.search;
+  history.replaceState(null, "", ctx.link("describe", shownDataset, "iri=" + enc(iri)));
+  $("#describe-iri").value = iri;
+  crossLinks(shownDataset, iri);
+});
+
+// ---------- routing ----------
+let shownDataset = null;
+function show(page) {
+  document.body.dataset.page = page;
+  for (const s of $$(".page")) s.hidden = s.id !== "page-" + page;
+}
+async function route() {
+  const [ds, tool] = path().slice(UI.length).split("/").filter(Boolean).map(decodeURIComponent);
+  if (datasets == null) {
+    try { await listDatasets(); } catch (e) { datasets = []; fail(e); }
+  }
+  const site = root.dataset.siteName || "TripleTrail";
+  // The server answered "not found or not for you": the page says no more than that.
+  const missing = root.hasAttribute("data-missing") || (ds && !(TOOLS.includes(tool) && datasets.some((d) => d.name === ds)));
+  root.removeAttribute("data-missing");
+  if (tool !== "map") MapTool.leave();
+  if (tool !== "explore") Explore.leave();
+  if (missing) {
+    shownDataset = null;
+    header(null, null);
+    show("missing");
+    document.title = "Not found · " + site;
+    return;
+  }
+  if (!ds) {
+    shownDataset = null;
+    header(null, null);
+    show("start");
+    document.title = site;
+    startPage();
+    return;
+  }
+  shownDataset = ds;
+  store.set(DS_KEY, ds);
+  header(ds, tool);
+  show(tool);
+  document.title = `${TITLES[tool]} · ${ds} · ${site}`;
+  const args = [enc(ds)];
+  if (tool === "query") Query.render(shared, ds);
+  else if (tool === "map") MapTool.render(shared, args);
+  else if (tool === "search") Search.render(shared, args);
+  else if (tool === "explore") Explore.render(shared, args);
+  else describe(ds);
+}
+
+applyTheme();
+route();
+
+export { route };
