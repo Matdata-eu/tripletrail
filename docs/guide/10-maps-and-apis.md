@@ -61,12 +61,12 @@ is asked for as the caller. The datasets it lists come from its public config:
 
 <!-- test: run -->
 ```sh
-curl -s http://localhost:7878/~/config.json | grep -o '"datasets":\[{"alias":false,"mode":"[a-z-]*","name":"ds"'
+curl -s http://localhost:7878/~/config.json | grep -o '"datasets":\[{"alias":false,"alone":false,"mode":"[a-z-]*","name":"ds"'
 ```
 
 <!-- test: output -->
 ```text
-"datasets":[{"alias":false,"mode":"read-write","name":"ds"
+"datasets":[{"alias":false,"alone":false,"mode":"read-write","name":"ds"
 ```
 
 Its files are at `/~/assets/` under the server's version and their digest, so a browser keeps
@@ -129,6 +129,43 @@ curl -s http://localhost:7878/~/config.json | grep -o '"title":"[^"]*"'
 ```text
 "title":"Belgian rail network"
 ```
+
+#### An app of its own for a dataset
+
+A dataset marked `alone: true` gets an app of its own, at its own address, for a team or a
+project that should see only that dataset. Its pages show the dataset's name where the picker
+was, and their header, the logo and the links lead only to its own tools. The shared app at `/~/`
+leaves it out of its picker and never opens on it, so it is reached only by its own link:
+
+<!-- test: file own-apps.yaml -->
+```yaml
+datasets:
+  - name: ds
+    alone: true
+  - name: sandbox
+```
+
+<!-- test: serve -->
+```sh
+tripletrail serve --dataset ds --dataset sandbox --load network.ttl --ui tools --tools-config own-apps.yaml
+```
+
+The app's own address is `http://localhost:7878/~/ds/search`, and its config marks it:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/~/config.json | grep -o '"alone":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"alone":true
+"alone":false
+```
+
+This too is presentation, not access control: anyone who knows the address opens the app, and
+the dataset's endpoints answer as before. To keep a dataset from some readers, give them keys
+or policies that leave it out.
 
 ### A tool on another site
 

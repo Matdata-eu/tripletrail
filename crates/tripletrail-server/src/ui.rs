@@ -663,6 +663,7 @@ pub(crate) fn tools(
                         "alias": false,
                         "mode": entry.mode.as_str(),
                         "tools": shown.tools_of(name),
+                        "alone": shown.alone(name),
                     }));
                 }
             }
@@ -675,6 +676,7 @@ pub(crate) fn tools(
                         "target": alias.target,
                         "mode": target.map(|e| e.mode.as_str()),
                         "tools": shown.tools_of(name),
+                        "alone": shown.alone(name),
                     }));
                 }
             }
@@ -687,6 +689,8 @@ pub(crate) fn tools(
                 .default
                 .as_deref()
                 .or(brand.defaults.dataset.as_deref())
+                // The shared app never opens on an app of its own (#1376).
+                .filter(|d| !shown.alone(d))
                 .filter(|d| datasets.iter().any(|x| x["name"] == *d));
             let mut config = serde_json::json!({
                 "api": crate::tools_config::API_VERSION,
