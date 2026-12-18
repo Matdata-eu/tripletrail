@@ -99,6 +99,8 @@ let ui = null;
 let state = null;
 /** The shapes profiles the page reads with (`profile=`, #1367), from its link. */
 let profiles = [];
+/** The query of the Explore page that starts at `iri`, with the page's profiles. */
+const startAt = (iri) => withProfiles({ iri }).toString();
 /** `params` with the page's profiles. */
 function withProfiles(params) {
   const q = new URLSearchParams(params || {});
@@ -1064,8 +1066,8 @@ async function select_(n) {
       : n.list ? el("p", { class: "muted small" }, "A list of " + n.list.length.toLocaleString() + (n.list.length === 1 ? " member" : " members") + ", in order:")
       : el("p", { class: "muted small" }, "A blank node: it can be shown, not expanded."),
     n.list ? el("ol", { class: "ex-list" }, n.list.map((t) => el("li", {}, t.type === "uri"
-      ? el("a", { href: ui.ctx.link("explore", state.ds, "iri=" + encodeURIComponent(t.value)), title: t.value,
-        onclick: (e) => { e.preventDefault(); ui.go("explore/" + encodeURIComponent(state.ds) + "?iri=" + encodeURIComponent(t.value)); } }, shortName(t.value))
+      ? el("a", { href: ui.ctx.link("explore", state.ds, startAt(t.value)), title: t.value,
+        onclick: (e) => { e.preventDefault(); ui.go("explore/" + encodeURIComponent(state.ds) + "?" + startAt(t.value)); } }, shortName(t.value))
       : t.type === "bnode" ? el("span", { class: "muted" }, "a blank node")
       : el("span", {}, t.value, t["xml:lang"] ? el("span", { class: "muted small" }, " @" + t["xml:lang"]) : null)))) : null,
     n.classes.length ? el("p", { class: "small" }, "Type: ", ...n.classes.flatMap((c, i) => [i ? ", " : "", el("span", { title: c }, shortName(c))])) : null,
@@ -1082,7 +1084,7 @@ async function select_(n) {
       el("button", { class: "btn small", onclick: () => { n.pinned = !n.pinned; n.fresh = !n.pinned; select_(n); restart(); } }, n.pinned ? "Unpin" : "Pin"),
       n.id !== state.start ? el("button", { class: "btn small", onclick: () => { state.hidden.add(n.id); select_(null); restart(); save(); } }, "Hide") : null,
       n.iri ? el("a", { class: "btn small", href: "/" + encodeURIComponent(state.ds) + "/describe?" + withProfiles({ iri: n.iri }), target: "_blank", rel: "noopener" }, "Open page") : null,
-      n.iri && n.id !== state.start ? el("button", { class: "btn small", onclick: () => ui.go("explore/" + encodeURIComponent(state.ds) + "?iri=" + encodeURIComponent(n.iri)) }, "Start here") : null,
+      n.iri && n.id !== state.start ? el("button", { class: "btn small", onclick: () => ui.go("explore/" + encodeURIComponent(state.ds) + "?" + startAt(n.iri)) }, "Start here") : null,
       n.iri ? el("button", { class: "btn small", title: "Then select another node to find the shortest path between them", onclick: () => { state.pathFrom = n.id; select_(n); } },
         state.pathFrom === n.id ? "Path from here: select another node" : "Path from here") : null,
       n.iri && state.pathFrom && state.pathFrom !== n.id && state.nodes.has(state.pathFrom) ? el("button", { class: "btn small primary", onclick: async () => {
@@ -1365,7 +1367,9 @@ function pickBox(dataset, pick) {
 function startForm(ds) {
   const { el } = ui;
   const picker = el("select", { "aria-label": "Dataset", onchange: () => ui.go("explore/" + encodeURIComponent(picker.value)) });
-  const go = (iri) => ui.go("explore/" + encodeURIComponent(picker.value) + "?iri=" + encodeURIComponent(iri));
+  // The profiles stay with the dataset they were asked for.
+  const go = (iri) => ui.go("explore/" + encodeURIComponent(picker.value) + "?"
+    + (picker.value === ds ? startAt(iri) : new URLSearchParams({ iri })));
   const box = pickBox(() => picker.value, go);
   const form = el("form", { class: "toolbar ex-start", role: "search", onsubmit: (ev) => {
     ev.preventDefault();

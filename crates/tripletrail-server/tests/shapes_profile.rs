@@ -191,6 +191,13 @@ fn an_unknown_profile_is_refused() {
         enc(&format!("{EX}Draft"))
     ));
     assert_eq!(code, 200, "{body}");
+    // A profile neither the preview's files nor the dataset's shapes know is still refused.
+    let (code, body) = get(&format!(
+        "{base}/kg/search/classes?preview={}&profile={}",
+        preview["id"].as_str().unwrap(),
+        enc(&format!("{EX}Typo"))
+    ));
+    assert_eq!(code, 400, "{body}");
 }
 
 #[test]

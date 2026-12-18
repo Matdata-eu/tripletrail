@@ -110,4 +110,12 @@ test("Explore asks for the classes of the profile in its link", async (t) => {
   const asked = page.waitForRequest((r) => r.url().includes("/ds/search/") && r.url().includes("profile=" + works));
   await page.goto(base + "/$/ui/explore/ds?iri=" + encodeURIComponent(EX + "BXS") + "&profile=" + works);
   await asked;
+  // Starting again from another node keeps the profile.
+  await page.locator(".ex-node").nth(1).waitFor();
+  await page.locator(".ex-node").nth(1).click();
+  await page.getByRole("button", { name: "Start here" }).click();
+  await page.waitForURL((u) => u.searchParams.get("iri") !== EX + "BXS");
+  assert.deepEqual(new URL(page.url()).searchParams.getAll("profile"), [EX + "Works"], page.url());
+  const links = await page.locator("a[href*='/explore/']").evaluateAll((as) => as.map((a) => a.href));
+  for (const href of links) assert.ok(new URL(href).searchParams.getAll("profile").includes(EX + "Works"), href);
 });

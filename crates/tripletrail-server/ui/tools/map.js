@@ -1216,7 +1216,7 @@ async function detail(ds, iri, title, collection) {
       el("strong", { class: "map-name", title: iri }, title),
       ui.copyButton(iri),
       el("a", { class: "btn small", href: describeUrl(ds, iri), target: "_blank", rel: "noopener" }, "Open page"),
-      el("a", { class: "btn small", href: ui.ctx.link("explore", ds, "iri=" + encodeURIComponent(iri)), "data-route": true,
+      el("a", { class: "btn small", href: ui.ctx.link("explore", ds, withProfiles("iri=" + encodeURIComponent(iri))), "data-route": true,
         title: "Walk the graph from this feature" }, "Explore"),
       tools ? el("button", { type: "button", class: "btn small", title: "Filter the map by this feature's geometry (the Tools panel sets how)",
         onclick: (e) => tools.useFeature(iri, e.target.closest(".map-detail-head").querySelector("strong").textContent) }, "Filter by it") : null,
