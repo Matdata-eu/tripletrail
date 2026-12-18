@@ -20,7 +20,7 @@ use tripletrail::oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use tripletrail::oxigraph::model::vocab::{rdf, rdfs, xsd};
 use tripletrail::oxigraph::model::{
     BlankNode, Graph, Literal, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
-    Triple,
+    Triple, TripleRef,
 };
 use tripletrail::shapes;
 
@@ -204,8 +204,17 @@ fn write(
         if let NamedOrBlankNode::NamedNode(shape) = &c.key.shape {
             add(tts("shape"), shape.clone().into());
         }
-        if let Some((of, path)) = &c.key.of {
-            add(tts("of"), of.clone().into());
+        // A property shape with an IRI is said to be of its node shape too, so that the node
+        // shape's history lists it (#1349).
+        let owned = match (&c.key.of, &c.key.shape) {
+            (Some(of), _) => Some(of.clone()),
+            (None, NamedOrBlankNode::NamedNode(shape)) => {
+                owner(after, shape).or_else(|| owner(before, shape))
+            }
+            _ => None,
+        };
+        if let Some((of, path)) = owned {
+            add(tts("of"), of.into());
             add(tts("path"), Literal::new_simple_literal(path).into());
         }
         add(tts("change"), Literal::new_simple_literal(c.change).into());
@@ -238,6 +247,52 @@ fn write(
         let _ = d.sync_all();
     }
     Ok(())
+}
+
+/// The node shape a property shape with an IRI belongs to, and its path as a SPARQL path:
+/// the node shape that names it with `sh:property` in `g`, else the one its generated IRI
+/// names (`urn:tripletrail:shape:<class>:<property>`: a refined copy is not linked in the own
+/// layer). None for a node shape.
+fn owner(g: &Graph, shape: &NamedNode) -> Option<(NamedNode, String)> {
+    let path = || match g.object_for_subject_predicate(shape, &sh("path")) {
+        Some(TermRef::NamedNode(n)) => Some(format!("<{}>", n.as_str())),
+        Some(other) => Some(path_text(g, other)),
+        None => None,
+    };
+    let linked = g
+        .subjects_for_predicate_object(&sh("property"), shape)
+        .find_map(|s| match s {
+            NamedOrBlankNodeRef::NamedNode(n) => Some(n.into_owned()),
+            NamedOrBlankNodeRef::BlankNode(_) => None,
+        });
+    if let Some(node) = linked {
+        return Some((node, path().unwrap_or_default()));
+    }
+    const GENERATED: &str = "urn:tripletrail:shape:";
+    let (class, property) = shape.as_str().strip_prefix(GENERATED)?.split_once(':')?;
+    let property = percent_decode(property)?;
+    Some((
+        NamedNode::new(format!("{GENERATED}{class}")).ok()?,
+        path().unwrap_or_else(|| format!("<{property}>")),
+    ))
+}
+
+/// Undoes the generated shapes' percent-encoding.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = text.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The numbers of the history's files, in order.
@@ -361,33 +416,27 @@ pub(crate) fn listed(
     before: Option<u64>,
 ) -> serde_json::Value {
     use serde_json::json;
-    let dir = folder.join(FOLDER);
-    let mut changes = Vec::new();
-    let mut more = false;
-    for seq in sequence(&dir).into_iter().rev() {
-        if before.is_some_and(|b| seq >= b) {
-            continue;
+    // From the records read so far (one graph per folder), not every file again on each
+    // request: the Shapes page asks this for each shape it shows (#1349).
+    let seqs = sequence(&folder.join(FOLDER));
+    with_graph(folder, |g| {
+        let mut changes = Vec::new();
+        let mut more = false;
+        for seq in seqs.into_iter().rev() {
+            if before.is_some_and(|b| seq >= b) {
+                continue;
+            }
+            let Some(entry) = entry(g, seq, shape) else {
+                continue;
+            };
+            if changes.len() == limit {
+                more = true;
+                break;
+            }
+            changes.push(entry);
         }
-        let Ok(text) = fs::read(dir.join(format!("{seq}.ttl"))) else {
-            continue;
-        };
-        let mut g = Graph::new();
-        for t in RdfParser::from_format(RdfFormat::Turtle)
-            .for_slice(&text)
-            .flatten()
-        {
-            g.insert(&Triple::from(t));
-        }
-        let Some(entry) = entry(&g, seq, shape) else {
-            continue;
-        };
-        if changes.len() == limit {
-            more = true;
-            break;
-        }
-        changes.push(entry);
-    }
-    json!({ "changes": changes, "more": more })
+        json!({ "changes": changes, "more": more })
+    })
 }
 
 /// A term as JSON: an IRI or a literal's value.
@@ -414,8 +463,16 @@ fn entry(g: &Graph, seq: u64, shape: Option<&str>) -> Option<serde_json::Value> 
     const PACK: &str = "urn:tripletrail:shapes:pack:";
     // The shapes changed, by shape (or node shape and path), in the file's order of keys.
     let mut shapes: BTreeMap<(String, String, String), Map<String, Value>> = BTreeMap::new();
+    // A record that could not be read has no activity: it is left out.
+    one(&tts("changeKind"))?;
     let change_type = tts("ShapeChange");
-    for node in g.subjects_for_predicate_object(rdf::TYPE, &change_type) {
+    let made_by = prov("wasGeneratedBy");
+    // From the activity to its changes: the graph holds every record's, and going through all
+    // of them for each record listed would grow with the square of the history.
+    for node in g
+        .subjects_for_predicate_object(&made_by, &activity)
+        .filter(|n| g.contains(TripleRef::new(*n, rdf::TYPE, change_type.as_ref())))
+    {
         let get = |p: &str| g.object_for_subject_predicate(node, &tts(p));
         let text = |p: &str| {
             get(p)
@@ -926,6 +983,45 @@ mod tests {
             "{r:#?}"
         );
         assert_eq!(r.len(), 3, "{r:#?}");
+    }
+
+    #[test]
+    fn a_property_shape_with_an_iri_is_listed_under_its_node_shape() {
+        let dir = tripletrail_testdir::tempdir("shapes-history-owner");
+        let folder = dir.join("shapes");
+        // A refined copy of a generated property shape is not linked to its node shape in the
+        // own layer: its IRI names it. One linked with sh:property is found by the link.
+        let node = "urn:tripletrail:shape:https%3A%2F%2Fx%23Section";
+        let prop = format!("{node}:https%3A%2F%2Fx%23maxSpeed");
+        let after = g(&format!(
+            "{P}<{prop}> sh:name \"Max speed\" .
+            ex:S sh:property ex:S-gauge . ex:S-gauge sh:path ex:gauge ; sh:minCount 1 ."
+        ));
+        record(
+            &folder,
+            Change::new("edit", None),
+            &Graph::new(),
+            &after,
+            Made::Version {
+                made: 1,
+                from: None,
+            },
+        );
+        let answer = listed(&folder, Some(node), 10, None);
+        let shapes = &answer["changes"][0]["shapes"];
+        assert_eq!(shapes[0]["shape"], prop.as_str(), "{answer:#}");
+        assert_eq!(shapes[0]["of"], node, "{answer:#}");
+        assert_eq!(shapes[0]["path"], "<https://x#maxSpeed>", "{answer:#}");
+        let answer = listed(&folder, Some("http://e/S"), 10, None);
+        let gauge = answer["changes"][0]["shapes"]
+            .as_array()
+            .and_then(|a| a.iter().find(|s| s["shape"] == "http://e/S-gauge"))
+            .cloned();
+        assert_eq!(
+            gauge.as_ref().map(|s| s["path"].clone()),
+            Some("<http://e/gauge>".into()),
+            "{answer:#}"
+        );
     }
 
     #[test]

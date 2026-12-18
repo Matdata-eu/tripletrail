@@ -831,40 +831,6 @@ run to run:
 <https://example.org/rail#BXC> <http://www.opengis.net/ont/geosparql#hasGeometry> _:
 ```
 
-**To query** opens the links shown as a question to ask of the whole dataset, in a new tab
-of the Query page (the tab you had stays as it was). Each node becomes a variable named after
-its label, and each link a triple pattern with its predicate. Select a node and tick **Keep this
-IRI in To query** to write that node as itself instead, or **Add its class in To query** to add
-`?x a <Class>`. The button is off until a link is shown. For Brussels-Central with S01 and S02 opened, the geometries
-hidden with **Filter**, and Brussels-Central kept, the new tab holds:
-
-<!-- test: file pattern.rq -->
-```sparql
-# The links shown on the Explore page of ds, from https://example.org/rail#BXC, as a pattern:
-# each node a variable, unless kept as its IRI.
-SELECT DISTINCT ?S02 ?S01 ?Brussels_South ?Brussels_North WHERE {
-  ?S02 <https://example.org/rail#from> <https://example.org/rail#BXC> .
-  ?S01 <https://example.org/rail#to> <https://example.org/rail#BXC> .
-  ?S01 <https://example.org/rail#from> ?Brussels_South .
-  ?S02 <https://example.org/rail#to> ?Brussels_North .
-}
-LIMIT 100
-```
-
-<!-- test: run -->
-```sh
-curl -s http://localhost:7878/ds/sparql -H 'Accept: text/csv' \
-  -H 'Content-Type: application/sparql-query' --data-binary @pattern.rq
-```
-
-Its answers are every pair of sections that meets at Brussels-Central the same way, the pair
-drawn among them:
-
-<!-- test: output contains -->
-```text
-https://example.org/rail#S02,https://example.org/rail#S01,https://example.org/rail#BXS,https://example.org/rail#BXN
-```
-
 **SVG** saves the picture.
 
 **Map** shows a map beside the graph. Every node with a GeoSPARQL geometry is drawn on it:
@@ -903,6 +869,37 @@ step,from,edge,to
 4,https://example.org/rail#S01,https://example.org/rail#from,https://example.org/rail#BXS
 5,https://example.org/rail#BXS,https://example.org/rail#from,https://example.org/rail#S09
 6,https://example.org/rail#S09,https://example.org/rail#to,https://example.org/rail#OTN
+```
+
+When you don't know the other end, select a node and click **Find nearest…**. The form asks
+for a condition: a class, a link the node must have, words (full-text search) or a SPARQL
+pattern over `?target`. It also asks how many nodes to find and how far to look (at most 8
+links). **Find** lists the nearest matches with their distance and draws them with their paths,
+highlighted; click a match to select it. The page uses the path search's `path:nearest`
+([chapter 5](05-routing.md)), which stops as soon as it has them. **Open as SPARQL** opens the
+query on the Query page, and the link keeps the search, so it finds the same list again. From
+Antwerp-Central, the two nearest stations:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX path: <http://w3id.org/tripletrail/path#>
+SELECT ?target ?length WHERE {
+  { SELECT DISTINCT ?target WHERE { ?target a ex:Station } }
+  SERVICE <http://w3id.org/tripletrail/path> {
+    [] path:source ex:ANT ; path:target ?target ; path:nearest 2 ; path:minLength 1 ;
+       path:maxLength 8 ; path:direction "both" ; path:exceptPredicate (rdf:type) ;
+       path:length ?length .
+  }
+} ORDER BY ?length ?target
+```
+
+<!-- test: output -->
+```text
+target,length
+https://example.org/rail#GNT,2
+https://example.org/rail#MEC,2
 ```
 
 ## OGC API Features: data for GIS tools
@@ -2301,7 +2298,15 @@ to open the shape at that setting on Browse. Under the list, **Map**, **Describe
 **Search** and **REST API** open those pages in a new tab drawn with the draft. Beside it are
 **Validation** and **Make it live**: **Save**, **Propose as a pull request…** (TripleTrail
 Enterprise, when the shapes come from git), **Export Turtle** and **Discard the draft**. A save
-the server refuses opens Browse at the field it is about, with the reason next to it.
+the server refuses opens Browse at the field it is about, with the reason next to it. A **Note**
+typed above **Save** goes with the change into the [shapes history](#see-what-changed-in-the-shapes).
+
+Under the previews, **Saved changes** lists what was saved before, newest first, twenty at a time
+(**Show older changes** for more): when, who, what (*Edited on this page, version 4*, a file
+saved, a rollback, a pull from git, a pack installed), the note, and each field that changed
+with its old value struck through and the new one. A shape added or removed whole shows its
+Turtle. Pick a shape there to open its **History** tab on Browse (`?tab=history`), which lists
+the saved changes to that shape and its property shapes only.
 
 **Diagram**, the fourth page (`?mode=diagram`), draws every node shape of the dataset as a box,
 like a UML class diagram: its name, its layer, its attributes (`maxSpeed : integer [1]`) and the
@@ -2429,7 +2434,8 @@ stations in English:
 <!-- test: file edit.json -->
 ```json
 {"changes": [{"shape": "https://example.org/pack/rail#Station", "setting": "name",
-              "value": "Railway station", "lang": "en"}]}
+              "value": "Railway station", "lang": "en"}],
+ "note": "The name riders know"}
 ```
 
 <!-- test: run -->
@@ -2769,6 +2775,20 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/history?limit=1&shape=https%
 "kind":"pack"
 "pack":"rail-pack@v4.0"
 "change":"added"
+```
+
+The note given with the first edit of the station shape in [The Shapes page](#the-shapes-page)
+stays with that edit:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/$/datasets/ds/shapes/history?shape=https%3A%2F%2Fexample.org%2Fpack%2Frail%23Station' \
+  | grep -o '"kind":"[a-z]*","note":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"kind":"edit","note":"The name riders know"
 ```
 
 ### Draw a line between two features

@@ -19,13 +19,6 @@ tripletrail serve --location /data/tripletrail --admin-token "$TOKEN"
 Open <http://localhost:7878/> for the web UI. Without `--dataset` or `--attach` the server
 serves one dataset named `ds`.
 
-A dataset or alias name is up to 200 letters, digits, `_`, `-` and `.`, and does not start
-with `.`, so that it is one path segment that no reserved path (`/$/`, `/~/`) takes. The same
-check applies whichever way the name comes (#1333): the admin API answers 400, and `serve`
-(`--dataset`, `--attach`, `--alias`, `--pack` or the configuration file) and `load --dataset`
-stop with a message naming the option, and the file when the name came from it:
-`Error: --alias (from tripletrail.yaml or the environment): invalid dataset name "~": …`.
-
 The image is published for linux/amd64 and linux/arm64. Each one carries an SBOM and a
 provenance attestation, and is signed with cosign, keyless, by the workflow that built it
 (images published before signing began are not). This checks one and reads its SBOM:
@@ -932,8 +925,11 @@ A write is a `prov:Activity` (`urn:tripletrail:shapes:change:N`) with:
   (`urn:tripletrail:shapes:pack:NAME@VERSION`); a removed pack is `prov:invalidated`.
 
 Each changed shape is a `tts:ShapeChange` that `prov:wasGeneratedBy` the activity, with
-`tts:change`, and either `tts:shape` (a shape with an IRI) or `tts:of` and `tts:path` (a
-property shape without one: its node shape, and its `sh:path` in SPARQL's syntax). A shape
+`tts:change`, `tts:shape` for a shape with an IRI, and `tts:of` and `tts:path` for a property
+shape (its node shape, and its `sh:path` in SPARQL's syntax). A property shape without an IRI
+has only these two; one with an IRI has them when its node shape names it with `sh:property`,
+or when its IRI is a generated one (`urn:tripletrail:shape:CLASS:PROPERTY`, as a refined copy
+of a generated property shape has). A shape
 `added` or `removed` carries its Turtle in `tts:newValue` or `tts:oldValue`. A changed field
 names the predicate in `tts:field`: a field with one value before and after is `changed` from
 `tts:oldValue` to `tts:newValue` (either may be missing), one with more values has each value
@@ -953,7 +949,10 @@ per shape, with `shape` (its IRI) or `of` and `path` (a property shape without a
 each with `field` (the predicate), `change` (`changed`, `added` or `removed`), and `old` and
 `new` (an IRI or a literal's value) where there is one. `shape=` keeps the changes of one shape
 and its property shapes, `limit=` (50, at most 500) caps the answer, and `before=` a `seq` gives
-the changes before it: pass the last `seq` of a page to get the next one.
+the changes before it: pass the last `seq` of a page to get the next one. The answer is read from
+the records parsed once per shapes folder, so asking it per shape stays cheap. The Shapes page
+shows it on a shape's **History** tab and, for the whole set, as **Saved changes** on Changes,
+where **Save** also sends a `note`.
 
 #### A dataset's own shapes
 
@@ -3604,19 +3603,22 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   *Start here*. *Filter* hides predicates and classes. At most 1,500 nodes are drawn. A blank
   node is named by its label, or else by the link to it with its class or its geometry's WKT
   type (`hasGeometry · Point`). *SVG* saves the picture, and *CONSTRUCT* the query that gives
-  the links shown (`explore.rq`), a blank node's links as a pattern of their own (`?b1`).
-  *To query* (#1110) opens the links shown as a `SELECT DISTINCT … LIMIT 100` in a new tab of
-  the Query page: each node a variable named after its label (ASCII letters, digits and `_`,
-  `_2` and on for a name taken), each link a triple pattern; a node's panel can keep its IRI
-  instead (*Keep this IRI in To query*) or add its classes as `rdf:type` patterns (*Add its
-  class in To query*). It is off while no link is shown. The link holds the start (`iri`), the opened nodes (`open`), the opened
+  the links shown (`explore.rq`), a blank node's links as a pattern of their own (`?b1`). The link holds the start (`iri`), the opened nodes (`open`), the opened
   groups (`groups`, `node|in or out|predicate|pages`) and what is hidden (`hide`,
   `hidePredicates`, `hideClasses`), so it can be shared. The Map page's detail panel and the
   Search page's results link to it. *Path from here*, then another node or an IRI (*Find*), adds
   the shortest path between them: TripleTrail's [path search](routing.md#path-search), at most 8
   links followed either way, over every link between IRIs but `rdf:type` and the hidden
   predicates, searched on the indexes from both ends (#819). The path is drawn highlighted and kept in the link as `paths=from|to` (at most 10
-  reopened); *Clear paths* removes the paths.
+  reopened); *Clear paths* removes the paths. *Find nearest…* (#1346) finds the nodes nearest to
+  the selected one that meet a condition (a class, a link they have, words for full-text search,
+  or a pattern over `?target`): at most 50, at most 8 links away, over every link but
+  `rdf:type` and the hidden predicates, only some links, or all but some. It runs the path
+  search's [`path:nearest`](routing.md#path-search) with the condition as a sub-select of
+  `?target` alone, before the `SERVICE`; the words option is offered when the dataset's store
+  has full-text search. The matches are listed with their distance and drawn with their paths,
+  highlighted. *Open as SPARQL* opens the query on the Query page. The link keeps the search
+  (`nearest=` and its fields as JSON) and runs it again; *Clear paths* removes it.
   *Map* opens a map beside the graph (`map=1` in the link), over the dataset's base map (that of
   its map style, without its own layers). It shows the shown nodes that have a geometry
   (`geo:asWKT`, or `geo:hasGeometry/geo:asWKT`, the first of each, as `geof:asGeoJSON`) in
@@ -3915,12 +3917,9 @@ REST API and GraphQL pages add its origin to their `img-src`.
 empty). The banner is `{"text", "level", "link"}`, each link `{"label", "url"}`, and the
 defaults `{"dataset", "home", "theme", "mapView", "mapViews"}` (`home` is `datasets` and
 `theme` `auto` when unset; `mapViews` holds the per-dataset start views by name). It and `/$/ui/brand/…` need no credentials, also
-with [authentication](#authentication) on: they hold no data. With authentication, the
-defaults name only datasets the caller may list: `dataset` is null and `mapViews` leaves out
-the datasets the request's credentials (if any) may not read, and the answer is
-`Cache-Control: private, no-cache`. The web UI's page does the same for the browser that
-loads it, and the web UI then asks for the defaults again with its token, so a token's datasets
-count. The About dialog keeps naming
+with [authentication](#authentication) on: they hold no data, but they do name the default
+dataset and the datasets that have their own map view, so a caller without access to those
+datasets can read their names. The About dialog keeps naming
 TripleTrail, its version and the licences of what it ships, whatever the name.
 
 ## Linked Data
