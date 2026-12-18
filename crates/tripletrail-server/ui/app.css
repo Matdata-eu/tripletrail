@@ -1196,6 +1196,13 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .map-tools-dist { width: 90px; }
 .map-tools-legs { margin: 4px 0; padding-left: 20px; }
 .map-tools-hint { padding: 6px 8px; border-radius: 6px; background: var(--brand-soft); color: var(--text); }
+/* A phone (#1381): the panel folds to a strip while a tool draws, and the Base map menu, once
+   open, sits above the panel (each map control is a layer of its own, in page order). */
+@media (max-width: 768px) {
+  .map-tools { max-width: calc(100vw - 90px); }
+  .map-tools.folded { width: 220px; }
+  .maplibregl-ctrl:has(.map-basemaps:not([hidden])) { position: relative; z-index: 1; }
+}
 /* The map's time, export and citation (#37). */
 .map-time-row { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
 .map-time-row input[type=range] { width: 100%; }
