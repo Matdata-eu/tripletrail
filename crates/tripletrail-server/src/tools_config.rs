@@ -28,6 +28,10 @@
 //! A dataset with `alone: true` (#1376) is an app of its own at `/~/{ds}/`: no dataset picker,
 //! no link to another dataset, and the shared app does not list it.
 //!
+//! `profile: <IRI>` (#1401), at the top level or on a dataset (which wins), is the shapes profile
+//! the tools read that dataset with: every request they make to `/{ds}/…` carries `profile=`.
+//! Whether the dataset's shapes know it is checked per request (an unknown one answers 400).
+//!
 //! Every value is text, or a checked `http(s)` URL: never HTML.
 
 use crate::Basemap;
@@ -48,6 +52,8 @@ pub struct ToolsDataset {
     pub tools: Vec<&'static str>,
     /// An app of its own (#1376): no picker, and the shared app leaves it out of its lists.
     pub alone: bool,
+    /// The shapes profile the tools read it with (#1401), over the app's.
+    pub profile: Option<String>,
 }
 
 /// The tools app's configuration; the default shows every dataset with every tool and the
@@ -63,6 +69,8 @@ pub struct ToolsConfig {
     pub(crate) default: Option<String>,
     /// The base maps of the map, in place of `--map-tiles` and `--map-basemap`.
     pub(crate) basemaps: Option<Vec<Basemap>>,
+    /// The shapes profile the tools read every dataset with (#1401), unless the dataset names one.
+    pub(crate) profile: Option<String>,
 }
 
 const KEYS: [&str; 9] = [
@@ -81,14 +89,11 @@ impl ToolsConfig {
         };
         for key in map.keys() {
             match key.as_str() {
-                Some("profile") => {
-                    return Err("--tools-config: profile is not supported yet; leave it out".into());
-                }
                 Some(k) if KEYS.contains(&k) => {}
                 _ => {
                     return Err(format!(
                         "--tools-config: unknown key {key:?}; the keys are title, logo, accent, \
-                         footer, links, datasets, default and basemaps"
+                         footer, links, datasets, default, basemaps and profile"
                     ));
                 }
             }
@@ -146,11 +151,15 @@ impl ToolsConfig {
             ));
         }
         let basemaps = get("basemaps").map(basemaps_of).transpose()?;
+        let profile = get("profile")
+            .map(|v| profile_of("profile", v))
+            .transpose()?;
         Ok(ToolsConfig {
             branding: branded.then_some(brand),
             datasets,
             default,
             basemaps,
+            profile,
         })
     }
 
@@ -178,6 +187,15 @@ impl ToolsConfig {
         self.datasets
             .as_ref()
             .is_some_and(|list| list.iter().any(|d| d.name == name && d.alone))
+    }
+
+    /// The shapes profile the tools read dataset `name` with (#1401): its own, else the app's.
+    pub(crate) fn profile_of(&self, name: &str) -> Option<&str> {
+        self.datasets
+            .as_ref()
+            .and_then(|list| list.iter().find(|d| d.name == name))
+            .and_then(|d| d.profile.as_deref())
+            .or(self.profile.as_deref())
     }
 
     /// Where dataset `name` is in the file's list (for the app's order), last when not named.
@@ -209,6 +227,14 @@ impl ToolsConfig {
     }
 }
 
+/// A shapes profile: one absolute IRI (#1401).
+fn profile_of(what: &str, v: &Yaml) -> Result<String, String> {
+    let iri = v.as_str().map(str::trim).unwrap_or_default();
+    tripletrail::oxigraph::model::NamedNode::new(iri)
+        .map(|n| n.into_string())
+        .map_err(|_| format!("--tools-config: {what} is an absolute IRI, not {v:?}"))
+}
+
 fn links_of(v: &Yaml) -> Result<Vec<(String, String)>, String> {
     let Yaml::Array(list) = v else {
         return Err("--tools-config: links is a list of {label, url}".into());
@@ -230,18 +256,19 @@ fn links_of(v: &Yaml) -> Result<Vec<(String, String)>, String> {
 fn datasets_of(v: &Yaml) -> Result<Vec<ToolsDataset>, String> {
     let Yaml::Array(list) = v else {
         return Err(
-            "--tools-config: datasets is a list of names, or of {name, tools, alone}".into(),
+            "--tools-config: datasets is a list of names, or of {name, tools, alone, profile}"
+                .into(),
         );
     };
     let mut out: Vec<ToolsDataset> = Vec::new();
     for d in list {
-        let (name, tools, alone) = match d {
-            Yaml::String(name) => (name.trim().to_owned(), TOOLS.to_vec(), false),
+        let (name, tools, alone, profile) = match d {
+            Yaml::String(name) => (name.trim().to_owned(), TOOLS.to_vec(), false, None),
             Yaml::Hash(m) => {
                 for k in m.keys() {
-                    if !matches!(k.as_str(), Some("name" | "tools" | "alone")) {
+                    if !matches!(k.as_str(), Some("name" | "tools" | "alone" | "profile")) {
                         return Err(format!(
-                            "--tools-config: a dataset has name, tools and alone, not {k:?}"
+                            "--tools-config: a dataset has name, tools, alone and profile, not {k:?}"
                         ));
                     }
                 }
@@ -279,9 +306,17 @@ fn datasets_of(v: &Yaml) -> Result<Vec<ToolsDataset>, String> {
                         return Err(format!("--tools-config: {name}: alone is true or false"));
                     }
                 };
-                (name, tools, alone)
+                let profile = match &d["profile"] {
+                    Yaml::BadValue | Yaml::Null => None,
+                    v => Some(profile_of(&format!("{name}: profile"), v)?),
+                };
+                (name, tools, alone, profile)
             }
-            _ => return Err("--tools-config: a dataset is a name, or {name, tools, alone}".into()),
+            _ => {
+                return Err(
+                    "--tools-config: a dataset is a name, or {name, tools, alone, profile}".into(),
+                );
+            }
         };
         if name.is_empty() {
             return Err("--tools-config: each dataset needs a name".into());
@@ -294,7 +329,12 @@ fn datasets_of(v: &Yaml) -> Result<Vec<ToolsDataset>, String> {
         if out.iter().any(|x| x.name == name) {
             return Err(format!("--tools-config: {name} is listed twice"));
         }
-        out.push(ToolsDataset { name, tools, alone });
+        out.push(ToolsDataset {
+            name,
+            tools,
+            alone,
+            profile,
+        });
     }
     Ok(out)
 }
@@ -388,11 +428,36 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_for_the_app_and_per_dataset() {
+        let c = ToolsConfig::parse(
+            "profile: https://example.org/p/app\ndatasets:\n  - name: kg\n    profile: https://example.org/p/kg\n  - rinf\n",
+            &Branding::default(),
+        )
+        .unwrap();
+        // The dataset's own wins over the app's.
+        assert_eq!(c.profile_of("kg"), Some("https://example.org/p/kg"));
+        assert_eq!(c.profile_of("rinf"), Some("https://example.org/p/app"));
+        let per_dataset = ToolsConfig::parse(
+            "datasets:\n  - name: kg\n    profile: https://example.org/p/kg\n  - rinf\n",
+            &Branding::default(),
+        )
+        .unwrap();
+        assert_eq!(per_dataset.profile_of("rinf"), None);
+        // Without datasets, the app's profile for every dataset.
+        let app =
+            ToolsConfig::parse("profile: https://example.org/p/app", &Branding::default()).unwrap();
+        assert_eq!(app.profile_of("any"), Some("https://example.org/p/app"));
+        assert_eq!(ToolsConfig::default().profile_of("any"), None);
+    }
+
+    #[test]
     fn refuses_html_unknown_keys_and_wrong_values() {
         let base = Branding::default();
         for bad in [
             "colour: red",
             "profile: rail",
+            "profile: [https://example.org/p]",
+            "datasets: [{name: kg, profile: 'not an iri'}]",
             "logo: javascript:alert(1)",
             "logo: 'https://x.example/\"><script>'",
             "accent: '#ffff00'",

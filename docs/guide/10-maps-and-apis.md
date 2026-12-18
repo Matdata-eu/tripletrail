@@ -167,6 +167,40 @@ This too is presentation, not access control: anyone who knows the address opens
 the dataset's endpoints answer as before. To keep a dataset from some readers, give them keys
 or policies that leave it out.
 
+#### A shapes profile for the app
+
+When the dataset's shapes are grouped into profiles (use cases, such as one for the public and
+one for operations), the tools app can read with one of them: `profile` at the top of the file
+is the app's, and a dataset's own `profile` wins over it. Every request the tools make to the
+dataset then carries `profile=`, so Search, the Map, Describe and Explore show only the node
+shapes in that profile and those in none:
+
+<!-- test: file profile-app.yaml -->
+```yaml
+profile: https://example.org/rail#Public
+datasets:
+  - ds
+```
+
+<!-- test: serve -->
+```sh
+tripletrail serve --load network.ttl --ui tools --tools-config profile-app.yaml
+```
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/~/config.json | grep -o '"profile":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"profile":"https://example.org/rail#Public"
+```
+
+The profile must be one the dataset's shapes declare (`a tts:Profile`) or name
+(`tts:inProfile`): the tools show the server's error for one they don't. Like the rest of the
+file, it changes what the app shows, not what anyone may read.
+
 ### A tool on another site
 
 Another site of yours, an intranet or a portal, can show a tool in a frame. Name its origin

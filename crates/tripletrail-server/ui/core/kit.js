@@ -121,4 +121,24 @@ const client = ({ headers: extra = () => ({}), unauthorized = () => {} } = {}) =
   try { return JSON.parse(text); } catch (e) { return text; }
 };
 
-export { store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client };
+// ---------- a dataset's shapes profile (#1401) ----------
+/** `url` with `profile=` when it asks this page's server for something of a dataset that
+ *  `profileOf(name)` gives a shapes profile, and does not name one itself; else `url` as it is.
+ *  Paths under `/~/` and `/$/` belong to no dataset. */
+function profiled(url, profileOf) {
+  if (!profileOf || url == null) return url;
+  let u;
+  try { u = new URL(String(url), location.href); } catch (e) { return url; }
+  if (u.origin !== location.origin || u.searchParams.has("profile")) return url;
+  let ds = "";
+  try { ds = decodeURIComponent(u.pathname.split("/")[1] || ""); } catch (e) { return url; }
+  const profile = ds && ds !== "~" && ds !== "$" ? profileOf(ds) : null;
+  if (!profile) return url;
+  u.searchParams.set("profile", profile);
+  // A path stays a path: the page's own requests keep their form.
+  return String(url).startsWith("/") ? u.pathname + u.search + u.hash : u.href;
+}
+/** `fetch` for the tools: every request to a dataset carries its profile (#1401). */
+const fetcher = (profileOf) => (url, opts) => fetch(profiled(url, profileOf), opts);
+
+export { store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };

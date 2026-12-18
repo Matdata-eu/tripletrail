@@ -130,7 +130,7 @@ function loadLibrary() {
 const headers = () => ui.viewAs.headers();
 const sameOrigin = (url) => { try { return new URL(url, location.href).origin === location.origin; } catch (e) { return false; } };
 async function getJson(url) {
-  const r = await fetch(url, { headers: { Accept: "application/json", ...headers() } });
+  const r = await ui.fetch(url, { headers: { Accept: "application/json", ...headers() } });
   // The map's style, facets and search say the tile version on the way (#869).
   if (r.ok && map && !preview) takeVersion(r.headers.get("TripleTrail-Tile-Version"));
   if (!r.ok) {
@@ -145,7 +145,7 @@ async function getJson(url) {
 const service = (ds, path) => "/" + encodeURIComponent(ds) + "/" + path;
 /** A query's answer from the dataset, as SPARQL JSON, with the caller's headers. */
 async function sparqlJson(ds, query) {
-  const r = await fetch(service(ds, "sparql"), { method: "POST", body: new URLSearchParams({ query }),
+  const r = await ui.fetch(service(ds, "sparql"), { method: "POST", body: new URLSearchParams({ query }),
     headers: { Accept: "application/sparql-results+json", ...headers() } });
   if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
   return r.json();
@@ -163,7 +163,7 @@ const layered = new Map();
 let datasetNames = [];
 function hasLayers(ds) {
   if (!layered.has(ds)) {
-    layered.set(ds, fetch(service(ds, "tiles/style.json"), { headers: { Accept: "application/json", ...headers() } })
+    layered.set(ds, ui.fetch(service(ds, "tiles/style.json"), { headers: { Accept: "application/json", ...headers() } })
       .then((r) => (r.ok ? r.json() : null))
       .then((style) => !!(style && style.metadata && (style.metadata["tripletrail:collections"] || []).length))
       .catch(() => false));
@@ -284,7 +284,7 @@ async function render(shared, args) {
     zoom: startOf(name) ? startOf(name).zoom : 1,
     // The caller's headers (a key, #44) only to this server: the origin compared whole, as a
     // host that only begins with this one's text is another.
-    transformRequest: (url) => (sameOrigin(url) ? { url, headers: headers() } : { url }),
+    transformRequest: (url) => (sameOrigin(url) ? { url: ui.profiled(url), headers: headers() } : { url }),
   });
   loaded = false;
   map.once("load", () => { loaded = true; });
@@ -1219,7 +1219,7 @@ async function detail(ds, iri, title, collection) {
   }
   let html;
   try {
-    const r = await fetch(describeUrl(ds, iri) + "&format=html", { headers: { Accept: "text/html", ...headers() } });
+    const r = await ui.fetch(describeUrl(ds, iri) + "&format=html", { headers: { Accept: "text/html", ...headers() } });
     html = await r.text();
     if (!r.ok) throw new Error(html.trim() || r.statusText);
   } catch (e) {
@@ -1346,7 +1346,7 @@ async function labels(ds, iris) {
   if (!safe.length) return [];
   const query = "SELECT ?s ?label WHERE { VALUES ?s { " + safe.map((i) => "<" + i + ">").join(" ") +
     " } VALUES ?p { " + LABELS.map((p) => "<" + p + ">").join(" ") + " } ?s ?p ?label FILTER(isLiteral(?label)) }";
-  const r = await fetch(service(ds, "sparql"), {
+  const r = await ui.fetch(service(ds, "sparql"), {
     method: "POST",
     headers: { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json", ...headers() },
     body: query,

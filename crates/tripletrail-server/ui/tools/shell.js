@@ -144,10 +144,13 @@ const inScope = (list) => list.filter((d) => (home ? d.name === home : !d.alone)
 /** The app's config for the tools, with only the datasets in scope: their own pickers offer
  *  no other dataset. */
 async function scopedApi(method, url, opts) {
-  const r = await api(method, url, opts);
+  const r = await api(method, profiled(url), opts);
   return method === "GET" && url === ctx.datasets && r && Array.isArray(r.datasets)
     ? { ...r, datasets: inScope(r.datasets) } : r;
 }
+/** The shapes profile the app reads dataset `ds` with (`profile` in --tools-config, #1401). */
+const profileOf = (ds) => (datasets || []).find((x) => x.name === ds)?.profile || null;
+const profiled = (url) => Kit.profiled(url, profileOf);
 /** Where the brand and "Back to the tools" lead: a dataset's own app stays on it. */
 function homeLinks() {
   const first = home && TOOLS.find((t) => has(home, t));
@@ -226,6 +229,8 @@ window.addEventListener("popstate", () => route());
 const shared = {
   // The tools' own headers: the client hint and the key; no admin token, no "view as".
   ctx, listDatasets: async () => inScope(await listDatasets()), requestHeaders: (url) => (url != null && SignIn.ours(url) ? SignIn.headers() : {}), applyTheme, preferred, docs, api: scopedApi, el, toast, fail, go,
+  // Every request of a tool to a dataset carries the dataset's profile (#1401).
+  fetch: Kit.fetcher(profileOf), profiled,
   copyText: Kit.copyText, copyButton: Kit.copyButton, withCopy: Kit.withCopy, store,
   // No admin token and no "view as" in the tools app.
   viewAs: { get: () => null, headers: SignIn.headers }, TOKEN_KEY: null,
@@ -329,7 +334,7 @@ function describe(ds, iri = new URLSearchParams(location.search).get("iri") || "
   crossLinks(ds, iri);
   const frame = $("#describe-frame");
   frame.hidden = !iri;
-  const src = "/" + enc(ds) + "/describe?iri=" + enc(iri);
+  const src = profiled("/" + enc(ds) + "/describe?iri=" + enc(iri));
   if (!iri) frame.removeAttribute("src");
   else if (frame.dataset.src !== src) {
     frame.dataset.src = src;
