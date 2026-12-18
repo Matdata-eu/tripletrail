@@ -5,6 +5,24 @@ const element = document.getElementById("mg-live-map");
 const source = document.getElementById("mg-map-data");
 const vendor = new URL("vendor/maplibre/", import.meta.url);
 let map = null;
+
+/**
+ * In the tools app's frame, the headers its sign-in sends with this server's requests: the key
+ * the app signed in with, kept for the tab (#1360). Nothing outside the tools app's frame, and
+ * nothing for another server. A function of a request's URL, once the sign-in module is in.
+ */
+async function toolsHeaders() {
+  const none = () => ({});
+  try {
+    const app = window.parent;
+    if (app === window || !app.document.getElementById("tools-sign-in")) return none;
+    const signIn = await import(new URL("tools/sign-in.js", import.meta.url).href);
+    const origin = app.location.origin;
+    return (url) => (new URL(url, document.baseURI).origin === origin ? signIn.headers() : {});
+  } catch {
+    return none; // a frame of another site
+  }
+}
 /** Whether the map's style is in place, so that layers can be added to it and removed. */
 let ready = false;
 
@@ -85,12 +103,18 @@ async function show() {
       ...(b.tiles ? [baseLayer(b)] : []),
     ],
   };
+  const headersFor = await toolsHeaders();
   map = new lib.Map({
     container: element,
     style,
     bounds: data.bbox,
     fitBoundsOptions: { padding: 40, maxZoom: 17 },
     cooperativeGestures: true,
+    // A base map of this server's own (--map-tiles) asks with the tools app's key.
+    transformRequest: (url) => {
+      const headers = headersFor(url);
+      return headers.Authorization ? { url, headers, credentials: "same-origin" } : { url };
+    },
   });
   map.once("style.load", () => { ready = true; });
   map.addControl(new lib.NavigationControl(), "top-right");
