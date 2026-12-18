@@ -3885,7 +3885,7 @@ The app asks for nothing under `/$/` but the sign-in (`/$/sso/`, #1335):
 | `/~/assets/{version}-{digest}/…` | The app's files of this build: `core/` and `tools/` (ES modules), `app.css`, `icon.svg`, the describe pages' `describe.js` and `describe-map.js`, and `vendor/` (MapLibre, MatGUI). `{digest}` is the start of the files' SHA-256, so a build that changed them has new paths, also under the same version; `/~/config.json` names the path (`assets`). Another build's path answers 404. | `public, max-age=31536000, immutable` |
 | `/~/base.js` | The base path's script (`--base-path`), which the app's page loads first. | `no-cache` |
 | `/~/brand/{favicon,logo,logo-dark,custom.css}` | The brand's files, as under `/$/ui/brand/`. | `no-cache` |
-| `/~/config.json` | The datasets the app lists that the caller may read (`name`, `alias`, `target`, `mode`, `tools`, `alone`), the one it opens on (`default`), the site's `title`, `footer` and `links` (`site`), the map's `basemaps` when `--tools-config` names them, the version, the config's own version (`api`, 1), the files' path (`assets`) and whether the admin UI is served (`admin`). With browser sign-in (Enterprise), also `signIn`, `signOut` and `session` (see [signing in with a browser](#signing-in-with-a-browser)). | `private, no-cache` |
+| `/~/config.json` | The datasets the app lists that the caller may read (`name`, `alias`, `target`, `mode`, `tools`, `alone`, `profile`), the one it opens on (`default`), the site's `title`, `footer` and `links` (`site`), the map's `basemaps` when `--tools-config` names them, the version, the config's own version (`api`, 1), the files' path (`assets`) and whether the admin UI is served (`admin`). With browser sign-in (Enterprise), also `signIn`, `signOut` and `session` (see [signing in with a browser](#signing-in-with-a-browser)). | `private, no-cache` |
 | The pages | As above, with an `ETag`: a request with `If-None-Match` gets 304. | `no-cache` |
 
 With the tools app on, the describe pages load their scripts and the brand's files from these
@@ -3951,8 +3951,9 @@ file) is a YAML file of what the tools app shows (#45). Every key is optional:
 | `accent` | The accent colour, `#rrggbb`, over `--site-color`, with the same contrast check. |
 | `footer` | A line of text at the start of the footer, at most 200 characters. |
 | `links` | The footer's links, `{label, url}` with an `http(s)` URL, in place of `--site-link`. |
-| `datasets` | The datasets the app lists, in order: a name, or `{name, tools}` with some of `search`, `map`, `explore`, `describe` and `query` (all of them when `tools` is left out), and `alone: true` for a dataset with an app of its own (below). Without `datasets`, every dataset with every tool. |
+| `datasets` | The datasets the app lists, in order: a name, or `{name, tools}` with some of `search`, `map`, `explore`, `describe` and `query` (all of them when `tools` is left out), `alone: true` for a dataset with an app of its own, and `profile` (below). Without `datasets`, every dataset with every tool. |
 | `default` | The dataset the app opens on, over `--default-dataset`: one of `datasets`. |
+| `profile` | The shapes profile the tools read every dataset with, an absolute IRI (#1401). A dataset's own `profile` wins over it. |
 | `basemaps` | The map's base maps, `{title, tiles, attribution, maxzoom}` (an XYZ `http(s)` template with `{z}`, `{x}` and `{y}`; `attribution` is text; `maxzoom` 0 to 24, 19 by default), in place of `--map-tiles` and `--map-basemap`; their origins are in the pages' `img-src` and `connect-src`. |
 
 The server does not start when the file has an unknown key or a value that is not as above:
@@ -3960,8 +3961,7 @@ values are text or checked URLs, never HTML. A dataset the app does not list, or
 leaves out, answers `/~/{ds}/…` with the same "not found" page as a dataset that does not
 exist, and is not in `/~/config.json`; `/~/{ds}` opens the dataset's first tool. This is
 presentation, not access control: the dataset's own endpoints (`/{ds}/…`) answer as before. The
-admin UI and the describe pages keep the server's branding. A use-case profile for the shapes
-the tools read is not supported yet.
+admin UI and the describe pages keep the server's branding.
 
 A dataset with `alone: true` (#1376) has an app of its own at `/~/{ds}/…`: its pages show the
 dataset's name in place of the dataset picker, and their header, logo and "not found" page lead
@@ -3969,6 +3969,14 @@ only to that dataset's tools. The shared app leaves it out: `/~/config.json` lis
 `"alone": true`, the app's pickers and start page do not offer it, and `default` cannot name it
 (nor does the shared app open on a `--default-dataset` that is one). It is reached only by its own link. This
 is presentation, not access control either: anyone with the address opens it.
+
+With a `profile` (#1401), every request the tools make to the dataset's readers
+(`/{ds}/search/…`, `/{ds}/describe`, `/{ds}/tiles/…` and `/{ds}/ogc/…`, from Search, the Map,
+Describe and Explore) carries `profile=` with it, so they read only the node shapes in that
+profile and those in none. Its other services, such as SPARQL, are asked without it. The server checks only
+that it is an absolute IRI as it starts; whether the dataset's shapes declare it is checked on
+each request, and an unknown one is the readers' 400, which the tools show as an error. A
+profile changes what the tools show, never what a caller may read.
 
 ### Importing files
 

@@ -747,7 +747,7 @@ const mapFacts = new Map();
 function facts(ds, collection) {
   const key = ds + "\u0000" + collection;
   if (!mapFacts.has(key)) {
-    const get = (path) => fetch(base() + "/" + encodeURIComponent(ds) + path).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const get = (path) => ui.fetch(base() + "/" + encodeURIComponent(ds) + path).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     mapFacts.set(key, Promise.all([get("/tiles/facets/" + encodeURIComponent(collection)), get("/ogc/collections")])
       .then(([f, o]) => ({ facets: (f && f.facets) || [], others: ((o && o.collections) || []).map((x) => x.id) })));
   }
@@ -779,7 +779,7 @@ function mapView(rows, c) {
   const status = el("p", { class: "muted small sb-map-status", "aria-live": "polite" }, "Drawing the results…");
   const lit = (i) => { for (const li of list.children) li.classList.toggle("sb-lit", Number(li.dataset.i) === i); };
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--brand").trim();
-  SearchMap.show(canvas, { base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.map, rows, accent, hover: lit,
+  SearchMap.show(canvas, { get: ui.fetch, base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.map, rows, accent, hover: lit,
     open: (i) => { location.href = rows[i].describe; } }).then((m) => {
     if (!canvas.isConnected) { m && m.map.remove(); return; }
     if (!m) { status.textContent = "The map cannot be drawn in this browser."; return; }

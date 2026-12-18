@@ -664,6 +664,7 @@ pub(crate) fn tools(
                         "mode": entry.mode.as_str(),
                         "tools": shown.tools_of(name),
                         "alone": shown.alone(name),
+                        "profile": shown.profile_of(name),
                     }));
                 }
             }
@@ -677,6 +678,7 @@ pub(crate) fn tools(
                         "mode": target.map(|e| e.mode.as_str()),
                         "tools": shown.tools_of(name),
                         "alone": shown.alone(name),
+                        "profile": shown.profile_of(name),
                     }));
                 }
             }

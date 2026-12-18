@@ -85,7 +85,7 @@ const geometries = new Map();
 const styles = new Map();
 
 /** Each row's geometry from the OGC API, six at a time; a row without one gets null. */
-async function geometriesOf(base, ds, collection, rows) {
+async function geometriesOf(get, base, ds, collection, rows) {
   const out = new Array(rows.length).fill(null);
   let next = 0;
   const one = async () => {
@@ -94,7 +94,7 @@ async function geometriesOf(base, ds, collection, rows) {
       const key = ds + "\u0000" + collection + "\u0000" + rows[i].iri;
       if (!geometries.has(key)) {
         const url = base + "/" + encodeURIComponent(ds) + "/ogc/collections/" + encodeURIComponent(collection) + "/items/" + featureId(rows[i].iri);
-        geometries.set(key, fetch(url, { headers: { Accept: "application/geo+json" } })
+        geometries.set(key, get(url, { headers: { Accept: "application/geo+json" } })
           .then((r) => (r.ok ? r.json() : null)).then((f) => (f && f.geometry) || null).catch(() => null));
       }
       out[i] = await geometries.get(key);
@@ -107,11 +107,11 @@ async function geometriesOf(base, ds, collection, rows) {
 /** Draws `rows` of `collection` on a map in `element`. `hover(i)` is told the row under the
  *  pointer (or -1), `open(i)` a click on one. Gives `{highlight(i), missing}`, or null when
  *  MapLibre cannot run. */
-async function show(element, { base, vendor, ds, collection, rows, hover, open, accent }) {
+async function show(element, { get = fetch, base, vendor, ds, collection, rows, hover, open, accent }) {
   const [maplibre, geoms, style] = await Promise.all([
     loadLibrary(vendor).catch(() => null),
-    geometriesOf(base, ds, collection, rows),
-    styles.get(ds) || styles.set(ds, fetch(base + "/" + encodeURIComponent(ds) + "/tiles/style.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}))).get(ds),
+    geometriesOf(get, base, ds, collection, rows),
+    styles.get(ds) || styles.set(ds, get(base + "/" + encodeURIComponent(ds) + "/tiles/style.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}))).get(ds),
   ]);
   if (!maplibre || !maplibre.Map || !element.isConnected) return null;
   const features = [];

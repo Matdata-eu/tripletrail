@@ -115,7 +115,7 @@ const headers = () => ui.viewAs.headers();
 /** An IRI as SPARQL, or null when it cannot be written as one. */
 const iriRef = (iri) => (/[\s<>"{}|^`\\]/.test(iri) ? null : "<" + iri + ">");
 async function select(query, ds = state.ds, signal) {
-  const r = await fetch("/" + encodeURIComponent(ds) + "/sparql", {
+  const r = await ui.fetch("/" + encodeURIComponent(ds) + "/sparql", {
     method: "POST", signal,
     headers: { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json", ...headers() },
     body: query,
@@ -126,7 +126,7 @@ async function select(query, ds = state.ds, signal) {
 }
 /** A GET of the dataset's search API as JSON, as the caller. */
 async function search(ds, what, params) {
-  const r = await fetch("/" + encodeURIComponent(ds) + "/search/" + what + "?" + withProfiles(params), { headers: headers() });
+  const r = await ui.fetch("/" + encodeURIComponent(ds) + "/search/" + what + "?" + withProfiles(params), { headers: headers() });
   const text = await r.text();
   if (!r.ok) throw new ui.ApiError(r.status, text.trim() || r.statusText);
   return JSON.parse(text);
@@ -1617,7 +1617,7 @@ async function startMap(box) {
   // The dataset's map style for its base map only: the graph's nodes are the features here.
   let style;
   try {
-    const r = await fetch("/" + encodeURIComponent(state.ds) + "/tiles/style.json?" + withProfiles(), { headers: headers() });
+    const r = await ui.fetch("/" + encodeURIComponent(state.ds) + "/tiles/style.json?" + withProfiles(), { headers: headers() });
     style = r.ok ? await r.json() : null;
   } catch (e) { style = null; }
   const bg = getComputedStyle(document.body).backgroundColor || "#fff";

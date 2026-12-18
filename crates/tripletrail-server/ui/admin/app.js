@@ -996,7 +996,8 @@
   const preferred = (names) => (defaultDataset() && names.includes(defaultDataset()) ? defaultDataset() : names[0]);
   // Where the tools find the server's resources, the vendor files and the other pages (#41).
   const ctx = window.TripleTrailContext.create({ base: window.TT_BASE || "", matgui: MATGUI, queryStore: "tripletrail-ui" });
-  const shared = { ctx, listDatasets, requestHeaders: () => viewAs.headers(), applyTheme, preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
+  // The admin reads with no shapes profile: its fetch is the browser's (#1401).
+  const shared = { ctx, listDatasets, fetch: (url, opts) => fetch(url, opts), profiled: (url) => url, requestHeaders: () => viewAs.headers(), applyTheme, preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
   window.addEventListener("popstate", route);
   // Tabs that do not fit the top bar go into a More menu at the end of the row (#549), last tab
   // first, so none runs under the search box. On narrow screens (the CSS puts the tabs on a row of
