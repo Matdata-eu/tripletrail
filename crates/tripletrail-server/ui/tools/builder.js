@@ -665,7 +665,7 @@ function results() {
   const box = document.getElementById("sb-results");
   if (!box || !found) return;
   const { r, rows, c, sent } = found;
-  const views = c.geometry && c.collection ? [...VIEWS, ["map", "Map"]] : VIEWS;
+  const views = c.geometry && c.map ? [...VIEWS, ["map", "Map"]] : VIEWS;
   const view = views.some(([v]) => v === model.view) ? model.view : "table";
   if (mapNow) { mapNow.map.remove(); mapNow = null; }
   const tools = el("div", { class: "sb-toolbar" },
@@ -674,7 +674,7 @@ function results() {
         onclick: () => { model.view = v === "table" ? undefined : v; writeModel(); results(); box.querySelector(".sb-view[aria-checked=true]")?.focus(); } }, title))),
     columnsMenu(c),
     el("span", { class: "grow" }),
-    c.geometry && c.collection ? mapPageLink(c) : null,
+    c.geometry && c.map ? mapPageLink(c) : null,
     el("button", { class: "btn small", type: "button", id: "sb-save", "aria-expanded": "false", "aria-controls": "sb-save-form",
       onclick: (e) => toggleSaveForm(e.currentTarget) }, "Save search"),
     el("button", { class: "btn small", type: "button", onclick: copyLink }, "Copy link"),
@@ -762,8 +762,8 @@ function mapPageLink(c) {
   const note = el("span", { class: "muted small sb-map-left", id: "sb-map-left" });
   // The note is the link's description, read out with it (#1380).
   const a = el("a", { class: "btn small", id: "sb-map-page", href: ui.ctx.link("map", ds), "data-route": true, "aria-describedby": "sb-map-left" }, "Open on the Map page");
-  facts(ds, c.collection).then(({ facets, others }) => {
-    const { query, left } = SearchMap.mapQuery(sent, c.collection, facets, others);
+  facts(ds, c.map).then(({ facets, others }) => {
+    const { query, left } = SearchMap.mapQuery(sent, c.map, facets, others);
     a.href = ui.ctx.link("map", ds, query);
     note.textContent = SearchMap.leftNote(left);
   });
@@ -779,7 +779,7 @@ function mapView(rows, c) {
   const status = el("p", { class: "muted small sb-map-status", "aria-live": "polite" }, "Drawing the results…");
   const lit = (i) => { for (const li of list.children) li.classList.toggle("sb-lit", Number(li.dataset.i) === i); };
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--brand").trim();
-  SearchMap.show(canvas, { base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.collection, rows, accent, hover: lit,
+  SearchMap.show(canvas, { base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.map, rows, accent, hover: lit,
     open: (i) => { location.href = rows[i].describe; } }).then((m) => {
     if (!canvas.isConnected) { m && m.map.remove(); return; }
     if (!m) { status.textContent = "The map cannot be drawn in this browser."; return; }

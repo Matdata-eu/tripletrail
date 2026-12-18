@@ -19,6 +19,13 @@ tripletrail serve --location /data/tripletrail --admin-token "$TOKEN"
 Open <http://localhost:7878/> for the web UI. Without `--dataset` or `--attach` the server
 serves one dataset named `ds`.
 
+A dataset or alias name is up to 200 letters, digits, `_`, `-` and `.`, and does not start
+with `.`, so that it is one path segment that no reserved path (`/$/`, `/~/`) takes. The same
+check applies whichever way the name comes (#1333): the admin API answers 400, and `serve`
+(`--dataset`, `--attach`, `--alias`, `--pack` or the configuration file) and `load --dataset`
+stop with a message naming the option, and the file when the name came from it:
+`Error: --alias (from tripletrail.yaml or the environment): invalid dataset name "~": …`.
+
 The image is published for linux/amd64 and linux/arm64. Each one carries an SBOM and a
 provenance attestation, and is signed with cosign, keyless, by the workflow that built it
 (images published before signing began are not). This checks one and reads its SBOM:
@@ -3578,7 +3585,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   (`/{ds}/search/results`, see [The search builder](#the-search-builder)). On a window wider
   than 1,400 px the top bar's dataset picker picks the dataset; on a narrower one the rail has
   its own. Above the grid: the class and its count, **Edit cells**, a **⋯** menu (Download
-  CSV through `f=csv`, Import CSV, Open as SPARQL, Fit columns to the page, Fit to content, the
+  CSV through `f=csv`, Import CSV, Open as SPARQL, Fit columns to the page, Fit to content (how the columns start, #1379), the
   columns shown and *Pages instead of scrolling*) and **+ New**; under it a search box (the model's `q`) and filters as chips
   (#1261), each a `where` condition (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`, `true`,
   `false`, `on`, `contains`). The link keeps them as `q=` and one `f=key op value` per chip; a
@@ -3615,7 +3622,12 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   *Start here*. *Filter* hides predicates and classes. At most 1,500 nodes are drawn. A blank
   node is named by its label, or else by the link to it with its class or its geometry's WKT
   type (`hasGeometry · Point`). *SVG* saves the picture, and *CONSTRUCT* the query that gives
-  the links shown (`explore.rq`), a blank node's links as a pattern of their own (`?b1`). The link holds the start (`iri`), the opened nodes (`open`), the opened
+  the links shown (`explore.rq`), a blank node's links as a pattern of their own (`?b1`).
+  *To query* (#1110) opens the links shown as a `SELECT DISTINCT … LIMIT 100` in a new tab of
+  the Query page: each node a variable named after its label (ASCII letters, digits and `_`,
+  `_2` and on for a name taken), each link a triple pattern; a node's panel can keep its IRI
+  instead (*Keep this IRI in To query*) or add its classes as `rdf:type` patterns (*Add its
+  class in To query*). It is off while no link is shown. The link holds the start (`iri`), the opened nodes (`open`), the opened
   groups (`groups`, `node|in or out|predicate|pages`) and what is hidden (`hide`,
   `hidePredicates`, `hideClasses`), so it can be shared. The Map page's detail panel and the
   Search page's results link to it. *Path from here*, then another node or an IRI (*Find*), adds
@@ -4050,9 +4062,12 @@ REST API and GraphQL pages add its origin to their `img-src`.
 empty). The banner is `{"text", "level", "link"}`, each link `{"label", "url"}`, and the
 defaults `{"dataset", "home", "theme", "mapView", "mapViews"}` (`home` is `datasets` and
 `theme` `auto` when unset; `mapViews` holds the per-dataset start views by name). It and `/$/ui/brand/…` need no credentials, also
-with [authentication](#authentication) on: they hold no data, but they do name the default
-dataset and the datasets that have their own map view, so a caller without access to those
-datasets can read their names. The About dialog keeps naming
+with [authentication](#authentication) on: they hold no data. With authentication, the
+defaults name only datasets the caller may list: `dataset` is null and `mapViews` leaves out
+the datasets the request's credentials (if any) may not read, and the answer is
+`Cache-Control: private, no-cache`. The web UI's page does the same for the browser that
+loads it, and the web UI then asks for the defaults again with its token, so a token's datasets
+count. The About dialog keeps naming
 TripleTrail, its version and the licences of what it ships, whatever the name.
 
 ## Linked Data
@@ -4393,8 +4408,8 @@ until it is opened. Other conditions ("Section where line contains 2") are edite
 **Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
 the link (`?m=`, the JSON below), so links made before keep working. The results (#1267) show
-as a **Table**, as **Cards** or, for a class with `geometry`, on a **Map** (#1288: each row's
-geometry from the OGC API's item of the class's `collection`; **Open on the Map page** turns
+as a **Table**, as **Cards** or, for a class with `geometry` and a `map` layer, on a **Map**
+(#1288: each row's geometry from the OGC API's item of the class's `map` collection; **Open on the Map page** turns
 `is`, `true`/`false`, number ranges and `contains` into the Map page's link filters and `area`
 into a polygon, and names the rest) (the link's `view`, which the page keeps and does not send);
 **Columns (n)** sets `show`, a click on a header of the name or of a `single` property sets
@@ -4421,12 +4436,16 @@ reader's shapes, and a limited caller sees only what it can read.
   `sh:name`, else `skos:prefLabel`, a label without a language first, then English; else its
   `tts:key`), `class` (IRI), `count` of instances, `geometry`, and `properties`, each with `key`,
   `title`, `path` (SPARQL), `single`, and `kind`: `text`, `number`, `boolean`, `date`,
-  `reference` (with the `target` class's id), `iri`, `object` or `geometry`, and `required`
+  `reference` (with the `target` class's id), `iri`, `object` or `geometry` (the first step of
+  the way the map draws the class's geometry, unless it links to another class: a mast's
+  `onSection`, whose section the mast is drawn with, stays a `reference`, #1378), and `required`
   (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
   its pack's, which a write is checked against and flagged by; a generated shape's
   `sh:minCount` asks nothing of a write, so it makes no key required), and `unit` when the
   property shape gives one (#1262: `rd:unit` as written, else `qudt:hasUnit` as a symbol such
-  as `km/h`). When the caller may write the dataset (#82), a class also has
+  as `km/h`). `map` (#1378) is the OGC API collection of the class, the Map page's layer of
+  it, for every caller; the Search page draws the results on a map from it. When the caller
+  may write the dataset (#82), a class also has
   `writable` and `rest`, the REST API's dataset its records are written to, and each property
   `writable` (its path is one predicate or the inverse of one there); `iriTemplate` is the
   class's `tts:iriTemplate`. `collection` (#1156) is the OGC API collection of the same class
