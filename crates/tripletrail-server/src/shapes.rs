@@ -204,8 +204,8 @@ pub(crate) struct ProfileScope(());
 impl ProfileScope {
     /// The scope of `params`' `profile=` for `entry`, if it has one. A profile that the
     /// dataset's shapes neither declare (`a tts:Profile`) nor put a shape in is a 400, so that
-    /// a typo does not quietly show only the shapes in no profile; with `preview=`, whose
-    /// files may declare their own, it is not checked.
+    /// a typo does not quietly show only the shapes in no profile; with `preview=`, those the
+    /// preview's files declare are known too.
     pub(crate) fn of(
         state: &State,
         entry: &Entry,
@@ -217,17 +217,17 @@ impl ProfileScope {
         }
         asked.sort();
         asked.dedup();
-        // A preview's files may declare profiles of their own, which the dataset's do not.
-        if params.get("preview").is_some() {
-            PROFILES.with(|p| *p.borrow_mut() = asked);
-            return Ok(Some(Self(())));
-        }
-        let known = match folder(state, entry) {
+        let mut known = match folder(state, entry) {
             Ok(folder) => layered_in(&folder)?
                 .map(|all| known_profiles(&all))
                 .unwrap_or_default(),
             Err(_) => Vec::new(),
         };
+        // A preview's files may declare profiles of their own.
+        if let Some(id) = params.get("preview") {
+            let files = crate::tiles::preview_files(entry, id)?;
+            known.extend(known_profiles(&own_set(0, &files, None)?));
+        }
         if let Some(unknown) = asked.iter().find(|p| !known.contains(p)) {
             return Err(HttpError::bad_request(format!(
                 "Unknown profile <{}>",
