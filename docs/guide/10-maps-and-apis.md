@@ -96,7 +96,7 @@ The map's style lists the base maps the menu offers, and the page adds the grey 
 
 <!-- test: run -->
 ```sh
-curl -s http://localhost:7878/ds/tiles/style.json | grep -o '"title":"[^"]*"' | head -2
+curl -s http://localhost:7878/ds/tiles/style.json | grep -o '"title":"[^"]*"' | sed -n 1,2p
 ```
 
 <!-- test: output -->
@@ -109,7 +109,7 @@ Each comes with the last zoom of its tiles:
 
 <!-- test: run -->
 ```sh
-curl -s http://localhost:7878/ds/tiles/style.json | grep -o '"maxzoom":1[0-9],"tiles"' | head -2
+curl -s http://localhost:7878/ds/tiles/style.json | grep -o '"maxzoom":1[0-9],"tiles"' | sed -n 1,2p
 ```
 
 <!-- test: output -->
@@ -1018,7 +1018,7 @@ filters:
 
 <!-- test: run -->
 ```sh
-curl -s 'http://localhost:7878/ds/ogc/api' | grep -o '"name":"properties"' | head -1
+curl -s 'http://localhost:7878/ds/ogc/api' | grep -o '"name":"properties"' | sed -n 1p
 ```
 
 <!-- test: output -->
@@ -2061,7 +2061,7 @@ curl -s -X PUT 'http://localhost:7878/$/datasets/ds/shapes/pack' --data-binary @
 echo after:
 curl -s 'http://localhost:7878/ds/tiles/style.json' | grep -o '"tripletrail:collections":.*' | grep -o '"id":"[^"]*"'
 echo OGC API:
-curl -s 'http://localhost:7878/ds/ogc/collections' | grep -o '"id":"Section"' | head -1
+curl -s 'http://localhost:7878/ds/ogc/collections' | grep -o '"id":"Section"' | sed -n 1p
 ```
 
 <!-- test: output -->
@@ -2863,7 +2863,7 @@ property hidden from the forms stays on the map:
 <!-- test: run -->
 ```sh
 for reader in map forms; do
-  curl -s "http://localhost:7878/\$/datasets/ds/shapes?reader=$reader" | grep -q speedClass \
+  curl -s "http://localhost:7878/\$/datasets/ds/shapes?reader=$reader" | grep speedClass > /dev/null \
     && echo "$reader: speed class" || echo "$reader: no speed class"
 done
 ```
@@ -3013,7 +3013,7 @@ rail:TrackShape a sh:NodeShape ;
 curl -s -X POST 'http://localhost:7878/ds/data' -H 'Content-Type: text/turtle' --data-binary @tracks.ttl -o /dev/null
 curl -s -X PUT 'http://localhost:7878/$/datasets/ds/shapes/files/Track.ttl' --data-binary @Track.ttl -o /dev/null
 curl -s 'http://localhost:7878/ds/tiles/facets/Section' | grep -o '"key":"etcs"[^]]*]'
-curl -s 'http://localhost:7878/ds/tiles/facets/Section?etcs=2' | grep -o '"features":[0-9]*' | head -1
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?etcs=2' | grep -o '"features":[0-9]*' | sed -n 1p
 ```
 
 <!-- test: output -->
