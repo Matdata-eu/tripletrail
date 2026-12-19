@@ -458,7 +458,8 @@ Every resource has a page at `/ds/describe?iri=…`. Open
   IRI**, **Share** (copies a link to the page and the tab you are on), **Open in map** (the
   dataset's map at the resource, with it selected; only for a resource with a geometry),
   **Explore** (walk the graph from it, see [The Explore page](#the-explore-page)) and
-  **Export** (the description as Turtle, JSON-LD, N-Triples or RDF/XML).
+  **Export** (the description as Turtle, JSON-LD, N-Triples or RDF/XML, saved under the
+  resource's name, such as `BXS.ttl`; signed in to the tools app, asked for with your key).
 - **Overview** has the map of its geometries and its properties, grouped as the dataset's
   shapes say ([Make it yours: shapes](#make-it-yours-shapes)). Shapes can add tabs of their own.
   An `rdf:List` value, such as a shape's `sh:in ( "a" "b" "c" )`, shows as its members in
