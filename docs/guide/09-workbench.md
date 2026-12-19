@@ -174,7 +174,8 @@ Pick the dataset to configure and ask. The assistant:
 3. Checks each file before it shows it to you.
 
 Each file comes with a diff and **Apply to shapes/…**, which writes it into the workspace. You
-can then validate it here and **Promote shapes…** as usual. From the Map or Search page of a dataset, **Configure with AI**
+can then validate it here and **Promote shapes…** as usual. From the admin UI's Map or Search
+page of a dataset, **Configure with AI** (the tools app at `/~/`, for readers, does not offer it)
 opens a new workspace with a copy of the dataset's own shapes and the AI tab ready on that
 dataset, so promoting keeps the shapes you did not ask to change. The assistant never changes a
 dataset. It sees values of the data only when **may query the data** is ticked; then it can run
