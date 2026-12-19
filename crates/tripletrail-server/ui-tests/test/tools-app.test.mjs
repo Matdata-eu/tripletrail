@@ -191,6 +191,17 @@ test("the describe page on its own keeps its Open in map and Explore (#1418)", a
   assert.equal(await page.locator("[data-open-in]").count(), 2);
 });
 
+test("the describe card's Export menu saves each format under the resource's name (#1360)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/~/ds/describe?iri=" + encodeURIComponent("https://example.org/rail#BXS"));
+  const frame = page.frameLocator("#describe-frame");
+  await frame.getByText("Brussels-South").first().waitFor();
+  await frame.locator("details.menu summary", { hasText: "Export" }).click();
+  const [download] = await Promise.all([page.waitForEvent("download"),
+    frame.locator(".menu-items a", { hasText: "Turtle" }).click()]);
+  assert.equal(download.suggestedFilename(), "BXS.ttl");
+});
+
 test("the tools' Map offers no Configure with AI, a dead button without the admin UI (#1417)", async (t) => {
   const page = await open(t);
   await page.goto(base + "/~/ds/map");

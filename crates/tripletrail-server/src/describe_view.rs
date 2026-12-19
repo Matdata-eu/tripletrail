@@ -259,6 +259,15 @@ fn local_name(iri: &str) -> &str {
     }
 }
 
+/// The end of an IRI after its last `#` or `/` (the whole IRI when that is empty): the name
+/// the web UI gives a resource without a label (#1262, #1420).
+fn short_name(iri: &str) -> &str {
+    match iri.rfind(['#', '/']).map(|i| &iri[i + 1..]) {
+        Some(name) if !name.is_empty() => name,
+        _ => iri,
+    }
+}
+
 fn namespace(iri: &str) -> &str {
     let cut = iri.rfind(['#', '/', ':']).map_or(0, |i| i + 1);
     &iri[..cut]
@@ -2650,8 +2659,13 @@ pub(crate) struct PageLinks<'a> {
     pub(crate) brand: &'a crate::branding::Branding,
 }
 
+/// A link to the resource: its label, else the end of its IRI as the web UI names it (#1420),
+/// with the whole IRI as its title.
 fn html_link(out: &mut String, links: &PageLinks<'_>, l: &Link) {
-    let text = l.label.as_deref().unwrap_or_else(|| l.iri.as_str());
+    let text = l
+        .label
+        .as_deref()
+        .unwrap_or_else(|| short_name(l.iri.as_str()));
     let _ = write!(
         out,
         "<a href=\"{}\" title=\"{}\">{}</a>",

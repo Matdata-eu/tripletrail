@@ -458,12 +458,15 @@ Every resource has a page at `/ds/describe?iri=…`. Open
   IRI**, **Share** (copies a link to the page and the tab you are on), **Open in map** (the
   dataset's map at the resource, with it selected; only for a resource with a geometry),
   **Explore** (walk the graph from it, see [The Explore page](#the-explore-page)) and
-  **Export** (the description as Turtle, JSON-LD, N-Triples or RDF/XML).
+  **Export** (the description as Turtle, JSON-LD, N-Triples or RDF/XML, saved under the
+  resource's name, such as `BXS.ttl`; signed in to the tools app, asked for with your key).
 - **Overview** has the map of its geometries and its properties, grouped as the dataset's
   shapes say ([Make it yours: shapes](#make-it-yours-shapes)). Shapes can add tabs of their own.
   An `rdf:List` value, such as a shape's `sh:in ( "a" "b" "c" )`, shows as its members in
   order, with links to those that are resources; `()` shows as an empty list.
 - **All properties** lists every triple of the resource, **Incoming links** every link to it.
+  A linked resource shows its label, else the last part of its IRI (`S01`): hover it for the
+  whole IRI.
 - **Graph** draws its neighbourhood: what links to it on the left, its classes, links and
   values on the right. Click a node to open its page.
 - **Data model** draws its classes and their superclasses as UML class boxes, from the
@@ -894,7 +897,9 @@ When you may write the dataset (on a server with tokens, see
 [Access control](12-access-control.md)), the grid has **+ New** and a record has **Edit**. Both open the record as a form of
 the keys you can write: a box per value, drawn by its editor (a checkbox for a boolean, a date
 picker for a date, a number box for a number), a row per language for text with a language,
-and **+ Add** for a key that takes several values. A reference to another record is found by
+and **+ Add** for a key that takes several values. The form is headed by the record's name
+(*Edit Brussels-Central*). A reference shows the record it holds by name, `S05` for a section
+without a label, with its IRI when you hover the box. A reference to another record is found by
 its name: type a few letters and pick it from the list. A name typed in full is taken when you
 leave the box, if exactly one record has it (whatever its case); when several do, pick one. A key the dataset's own shapes require
 (`sh:minCount`) is marked with `*`. The generated shapes require nothing: that every record has

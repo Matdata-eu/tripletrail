@@ -952,7 +952,7 @@ window.TripleTrailRecords = (function () {
     // The form fills the drawer, widened for a geometry's map; Esc no longer closes it.
     box.classList.add("records-editing", "records-drawer-wide");
     box.removeAttribute("aria-labelledby");
-    box.setAttribute("aria-label", iri ? "Edit " + (label || iri) : "New record");
+    box.setAttribute("aria-label", iri ? "Edit " + (label || iri.replace(/^.*[#/]/, "") || iri) : "New record");
     const cls = state.cls;
     const refresh = () => { if (state.table && state.cls === cls) state.table.setData(); };
     // Opened from a finding (#1157): the form at that key, and an offer to check again after.

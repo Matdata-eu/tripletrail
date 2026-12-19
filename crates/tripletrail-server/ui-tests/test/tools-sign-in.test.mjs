@@ -204,3 +204,22 @@ test("signed in, the describe page's map draws and its formats and download carr
   assert.ok(formats.length, "the format was asked for");
   for (const r of formats) assert.equal((await r.allHeaders())["authorization"], "Bearer " + KEY, r.url());
 });
+
+test("signed in, the describe card's Export menu downloads each format with the key (#1360)", async (t) => {
+  const { page, requests } = await open(t);
+  await signIn(page);
+  await page.goto(base + "/~/ds/describe?iri=" + encodeURIComponent(EX + "BXS"));
+  const frame = page.frameLocator("#describe-frame");
+  await frame.getByText("Brussels-South").first().waitFor();
+  const { readFileSync } = await import("node:fs");
+  for (const [label, ext] of [["Turtle", "ttl"], ["JSON-LD", "jsonld"], ["N-Triples", "nt"], ["RDF/XML", "rdf"]]) {
+    await frame.locator("details.menu summary", { hasText: "Export" }).click();
+    const [download] = await Promise.all([page.waitForEvent("download"),
+      frame.locator(".menu-items a", { hasText: label }).click()]);
+    assert.equal(download.suggestedFilename(), "BXS." + ext);
+    assert.match(readFileSync(await download.path(), "utf8"), /Brussels-South/, label);
+    const asked = requests.filter((r) => /\/describe\?/.test(r.url()) && r.url().includes("format=" + ext));
+    assert.ok(asked.length, `${label} was asked for`);
+    for (const r of asked) assert.equal((await r.allHeaders())["authorization"], "Bearer " + KEY, r.url());
+  }
+});

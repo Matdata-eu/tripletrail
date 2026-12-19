@@ -172,3 +172,53 @@ fn a_bad_dataset_name_stops_serve_and_load() {
     );
     assert!(!dir.join("out").exists() && !dir.join("db").exists());
 }
+
+#[test]
+fn a_bad_tools_config_profile_is_named_as_written() {
+    let dir = tripletrail_testdir::tempdir("cli-errors-tools-profile");
+    // A bad profile, at the top level and on a dataset, and an unknown key (#1421): the value
+    // as written, never Rust's form of it.
+    for (file, value) in [
+        (
+            "profile: not an iri\n",
+            "profile must be an absolute IRI, not \"not an iri\"",
+        ),
+        (
+            "datasets:\n  - name: a\n    profile: 42\n",
+            "a: profile must be an absolute IRI, not 42",
+        ),
+        (
+            "profile: [a, b]\n",
+            "profile must be an absolute IRI, not a list",
+        ),
+        ("colour: red\n", "unknown key \"colour\";"),
+        (
+            "datasets:\n  - name: a\n    color: red\n",
+            "a dataset has name, tools, alone and profile, not \"color\"",
+        ),
+    ] {
+        std::fs::write(dir.join("bad.yaml"), file).unwrap();
+        let stderr = tripletrail(
+            &dir,
+            &[
+                "serve",
+                "--location",
+                "db",
+                "--dataset",
+                "a",
+                "--ui",
+                "tools",
+                "--tools-config",
+                "bad.yaml",
+            ],
+        );
+        assert!(
+            stderr.contains(&format!("--tools-config: {value}")),
+            "{stderr}"
+        );
+        assert!(
+            !stderr.contains("String(") && !stderr.contains("Integer("),
+            "{stderr}"
+        );
+    }
+}
