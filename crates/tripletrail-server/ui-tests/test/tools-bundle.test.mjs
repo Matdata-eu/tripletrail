@@ -117,7 +117,17 @@ test("the bundle's start page reads the server's datasets and finds a resource",
   await hit.click();
   // The address stays on the bundle's site, without /~/; the description comes from the server.
   await page.waitForURL(site + "/ds/describe?iri=" + encodeURIComponent(EX + "BXS"));
-  await page.frameLocator("#describe-frame").getByText("Brussels-South").first().waitFor();
+  const frame = page.frameLocator("#describe-frame");
+  await frame.getByText("Brussels-South").first().waitFor();
+  // The frame is of the server's origin, not the bundle's: the tool's own Open-in row stands
+  // for the page's Open in map and Explore all the same (#1418), also after a link in the frame.
+  await frame.locator("details.menu summary", { hasText: "Export" }).waitFor();
+  assert.equal(await frame.locator("[data-open-in]").count(), 0);
+  await frame.getByText("Incoming links").first().click();
+  await frame.locator(`a[href*="${encodeURIComponent(EX + "S01")}"]:visible`).first().click();
+  await frame.getByText("S01").first().waitFor();
+  await frame.locator("details.menu summary", { hasText: "Export" }).waitFor();
+  assert.equal(await frame.locator("[data-open-in]").count(), 0);
   assert.ok(asked.includes(base + "/~/config.json"), "the datasets come from the server");
   assert.ok(!asked.some((u) => u.startsWith(site + "/~")), "nothing asked of the bundle under /~/");
   assert.equal(await page.locator(".tools-bundle-note").count(), 0);

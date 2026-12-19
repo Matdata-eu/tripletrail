@@ -25,11 +25,11 @@ async function toolsHeaders() {
 
 // In the tools app's describe tool, the tool's own "Open in" row (which knows the tools the
 // dataset has, and Query) is the one: the card's Open in map and Explore would say it twice (#1418).
-try {
-  if (window.parent !== window && window.parent.document.getElementById("describe-cross")) {
-    for (const a of document.querySelectorAll("[data-open-in]")) a.remove();
-  }
-} catch { /* a frame of another site */ }
+// The tool's frame is named, a name the page reads also from another origin than the app's (a
+// static bundle, #47) and keeps as it follows links in the frame.
+if (window.name === "tools-describe") {
+  for (const a of document.querySelectorAll("[data-open-in]")) a.remove();
+}
 
 /** Writes `text` to the clipboard; in a frame without clipboard access, through a selection. */
 async function copyText(text) {
