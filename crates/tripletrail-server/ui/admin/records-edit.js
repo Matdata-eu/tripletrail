@@ -65,6 +65,8 @@
 
   /** Two body values alike (order of a list kept: it is what the user sees). */
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  /** The end of an IRI, after its last `#` or `/`: how a record without a label is named (#1262). */
+  const shortName = (iri) => String(iri).replace(/^.*[#/]/, "") || String(iri);
 
   /** The keys whose values changed between `before` and `after` (both bodies by key). */
   function changes(before, after) {
@@ -172,6 +174,11 @@
     const items = geoKey ? "/" + enc(ctx.ds) + "/ogc/collections/" + enc(ctx.cls.collection) + "/items/" : null;
     box.replaceChildren(el("p", { class: "muted small" }, ctx.iri ? "Reading the record to edit…" : "A new record…"));
 
+    // The names of the record and of the records it refers to, as the drawer and the grid name
+    // them (#1420): the label, else the end of the IRI. Read beside the record.
+    const named = ctx.iri
+      ? ui.api("GET", "/" + enc(ctx.ds) + "/describe", { params: { iri: ctx.iri, format: "view", reader: "forms" } }).catch(() => null)
+      : Promise.resolve(null);
     let etag = null;
     let record = {};
     if (ctx.iri) {
@@ -190,6 +197,14 @@
         geo.etag = r.etag;
       }
     }
+    const view = await named;
+    const names = new Map();
+    for (const g of (view && view.groups) || []) {
+      for (const row of g.rows || []) for (const v of row.values || []) if (v.type === "uri" && v.label) names.set(v.value, v.label);
+    }
+    const nameOf = (iri) => names.get(iri) || shortName(iri);
+    const title = ctx.iri ? ctx.label || (view && view.label) || shortName(ctx.iri) : null;
+    if (ctx.iri) box.setAttribute("aria-label", "Edit " + title);
     const geoChanged = () => !!geo && geo.now !== undefined && !Geometry.same(geo.now, geo.original);
     // The values being edited, by key: a list per key (rows for text with a language).
     const values = {};
@@ -292,10 +307,13 @@
 
     /** A reference: the label shown, a box that finds records of the target class by label. */
     function picker(f, value, set, id) {
-      const shown = value && typeof value === "object" ? value.label || value.id : value || "";
+      // A record referred to by its name, with its IRI as the box's title (#1420); an IRI as is.
+      const iriOf = value && typeof value === "object" ? value.id : value || "";
+      const shown = value && typeof value === "object" ? value.label || nameOf(value.id)
+        : value && f.kind === "reference" ? nameOf(value) : value || "";
       const listId = id + "-list";
       const options = el("datalist", { id: listId });
-      const input = el("input", { type: "text", id, list: listId, "aria-label": f.label, value: shown, size: 30,
+      const input = el("input", { type: "text", id, list: listId, "aria-label": f.label, value: shown, size: 30, title: iriOf || null,
         placeholder: f.target ? "Find by name" : "IRI" });
       let found = [];
       let asking = null;
@@ -306,7 +324,7 @@
         if (hit || iri) unpicked.delete(id);
         else unpicked.set(id, f.key);
         show();
-        if (hit) set({ id: hit.iri, label: hit.label });
+        if (hit) { set({ id: hit.iri, label: hit.label }); input.title = hit.iri; }
         else if (iri) set(text);
         else if (unpicked.size) status.textContent = "Pick the records marked below.";
         return !!(hit || iri);
@@ -386,7 +404,7 @@
     }
 
     const head = el("div", { class: "records-record-head" },
-      el("div", {}, el("h2", {}, ctx.iri ? "Edit " + (ctx.label || ctx.iri) : "New " + (ctx.cls.title || ctx.cls.id)),
+      el("div", {}, el("h2", {}, ctx.iri ? "Edit " + title : "New " + (ctx.cls.title || ctx.cls.id)),
         ctx.iri ? el("p", { class: "muted small mono" }, ctx.iri) : null));
     if (!ctx.iri && !ctx.cls.iriTemplate) {
       iriBox = el("input", { type: "url", id: "records-edit-iri", size: 40, oninput: later, placeholder: "urn:uuid:… when left empty", "aria-label": "The new record's IRI" });
@@ -509,7 +527,7 @@
       const dry = await call("DELETE", api + "/" + enc(ctx.iri) + "?dry=true", undefined, etag ? { "If-Match": etag } : {});
       if (dry.status !== 200) { status.textContent = "Cannot be deleted: " + (dry.text || dry.status); return; }
       const links = (dry.json && dry.json.referencedBy) || 0;
-      const answer = await ui.confirmDialog("Delete " + (ctx.label || ctx.iri),
+      const answer = await ui.confirmDialog("Delete " + title,
         // Counted under the caller's view: links they cannot read are not in it.
         links ? `${links} link${links === 1 ? "" : "s"} you can see from other resources to this record will be left pointing at nothing.`
           : "No link you can see from another resource points to this record.");
