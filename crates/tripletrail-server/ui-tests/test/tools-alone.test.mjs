@@ -113,6 +113,10 @@ for (const ds of ["rail", "roads"]) {
     await page.locator("a.brand").focus();
     await page.keyboard.press("Tab");
     assert.equal(await page.evaluate(() => document.activeElement.closest("#tools-tabs") !== null), true);
+    // The Map has no picker of its own either (#1418).
+    await page.goto(`${base}/~/${ds}/map`);
+    await page.locator("#map-ogc-btn").waitFor();
+    assert.equal(await page.locator("#map-ds").count(), 0);
     // Another tool of the same dataset keeps it so.
     await page.goto(`${base}/~/${ds}/query`);
     await page.locator("#tools-ds-name").waitFor();

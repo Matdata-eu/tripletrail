@@ -518,3 +518,10 @@ test("Access: the access-control-off message sits inside its card like other emp
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${width} px: no horizontal overflow`);
   }
 });
+
+test("Map: the admin Map keeps its own dataset picker (#1418)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/map/ds");
+  await page.locator("#map-ogc-btn").waitFor();
+  assert.equal(await page.locator("#map-ds").count(), 1);
+});

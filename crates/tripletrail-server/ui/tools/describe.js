@@ -23,6 +23,14 @@ async function toolsHeaders() {
   }
 }
 
+// In the tools app's describe tool, the tool's own "Open in" row (which knows the tools the
+// dataset has, and Query) is the one: the card's Open in map and Explore would say it twice (#1418).
+try {
+  if (window.parent !== window && window.parent.document.getElementById("describe-cross")) {
+    for (const a of document.querySelectorAll("[data-open-in]")) a.remove();
+  }
+} catch { /* a frame of another site */ }
+
 /** Writes `text` to the clipboard; in a frame without clipboard access, through a selection. */
 async function copyText(text) {
   try {

@@ -233,7 +233,8 @@ async function render(shared, args) {
     "aria-controls": "map-found", autocomplete: "off" });
   root.replaceChildren(
     el("div", { class: "query-bar" },
-      el("label", {}, "Dataset ", select),
+      // In the tools app the header's picker is the dataset's (#1418).
+      ui.ctx.app === "tools" ? null : el("label", {}, "Dataset ", select),
       el("span", { class: "map-find-wrap" }, find, found),
       status,
       el("span", { class: "grow" }),

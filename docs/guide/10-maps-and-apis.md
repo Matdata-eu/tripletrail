@@ -32,9 +32,9 @@ and the header links them all:
 | Address | Tool |
 |---|---|
 | `/~/ds/search` | The Search page |
-| `/~/ds/map` | The Map page |
+| `/~/ds/map` | The Map page, on the header's dataset (it has no picker of its own) |
 | `/~/ds/explore?iri=…` | Explore, from a resource |
-| `/~/ds/describe?iri=…` | The resource's describe page, with links to open it in Explore, the map or a query |
+| `/~/ds/describe?iri=…` | The resource's describe page, with one row of links to open it in Explore, the map or a query (the page's own **Open in map** and **Explore** step aside for it) |
 | `/~/ds/query` | A query editor on the dataset, with its own tabs |
 
 A dataset that does not exist and one you may not read show the same page, "Not found, or not
