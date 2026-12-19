@@ -3628,7 +3628,9 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   form from `/{ds}/describe?format=view&reader=forms`), **Linked from** (that view's `incoming`)
   and **Triples** (`SELECT ?property ?value WHERE { <iri> ?property ?value }` through
   `/{ds}/query`, at most 1,000). Esc or × closes it, and on 760 px and less it covers the page.
-  `field=` with `iri=` opens the record's edit form at that key (#1157).
+  `field=` with `iri=` opens the record's edit form at that key (#1157). The form is headed
+  *Edit* and the record's name (its label, else the end of its IRI), with the IRI under it, and
+  a reference box shows the record it holds by that name, its IRI as the box's title (#1420).
 - **Explore** (`/$/ui/explore/{ds}?iri=…`): the graph around a resource, drawn as nodes and
   links. Without `iri=` (`/$/ui/explore/{ds}`) it starts from a search box with type-ahead
   (`/{ds}/search/labels`, results grouped by class; a full IRI is offered as itself) and a chip
@@ -4412,6 +4414,9 @@ the dataset's DASH shapes when it has them (#140).
   servers ask, never the resource's IRI. Without the web UI or script, the drawing stays.
 - **Incoming links.** Every link to the resource, per property, with up to 20 of the resources
   they come from (the first 10,000 links are read), on the page's Incoming links tab.
+- **Names.** A link to a resource, there and in every row, shows its label, else the end of its
+  IRI after the last `#` or `/` (`S01`), as the web UI names it, with the whole IRI as its title
+  (#1420).
 - **JSON.** `?format=view` gives the view model (label, classes, groups of rows, and in
   `incoming` the links to the resource that no row shows), for a page that draws it itself.
   `reader=forms` reads the shapes for the forms reader (`tts:Reader-Forms`), as the web UI's
