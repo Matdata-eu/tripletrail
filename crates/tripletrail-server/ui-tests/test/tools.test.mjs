@@ -525,3 +525,17 @@ test("Map: the admin Map keeps its own dataset picker (#1418)", async (t) => {
   await page.locator("#map-ogc-btn").waitFor();
   assert.equal(await page.locator("#map-ds").count(), 1);
 });
+
+test("Map: with both UIs, the tools' Map has no Configure with AI and asks nothing under /$/; the admin Map keeps it (#1417)", async (t) => {
+  const page = await open(t);
+  const admin = [];
+  page.on("request", (r) => { if (r.url().startsWith(base + "/$/")) admin.push(r.method() + " " + new URL(r.url()).pathname); });
+  await page.goto(base + "/~/ds/map");
+  await page.locator("#map-ogc-btn").waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.equal(await page.getByText("Configure with AI").count(), 0);
+  assert.deepEqual(admin, [], "the tools' Map asked under /$/");
+  await page.goto(base + "/$/ui/map/ds");
+  await page.locator("#map-ogc-btn").waitFor();
+  assert.equal(await page.getByText("Configure with AI").count(), 1);
+});

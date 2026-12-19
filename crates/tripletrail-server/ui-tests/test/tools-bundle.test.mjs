@@ -142,6 +142,8 @@ test("a deep link opens the tool (404.html), and the query editor asks the serve
   await page.waitForURL(site + "/ds/map");
   await page.locator("#map-layers").getByText("Station").waitFor();
   await page.waitForFunction(() => document.querySelector("#map-canvas canvas"));
+  // No admin action for the bundle's readers (#1417).
+  assert.equal(await page.getByText("Configure with AI").count(), 0);
   await page.click("#tools-tabs >> text=Query");
   await page.waitForURL(site + "/ds/query");
   await page.locator("#yasgui .CodeMirror").first().waitFor();
