@@ -177,11 +177,56 @@ const code = document.getElementById("mg-rdf");
 const formats = [...document.querySelectorAll(".seg-btn[data-format]")];
 const download = document.getElementById("mg-rdf-download");
 const note = document.getElementById("mg-rdf-note");
+const headersFor = toolsHeaders();
+// For a click, which must choose at once whether to go on as a link.
+let headersNow = () => ({});
+headersFor.then((f) => { headersNow = f; });
+
+/** The file a download of `url` is saved as: the resource's local name (else the page's) and
+ *  the format as its extension, never a bare `describe` (#1360). */
+function fileName(url, fallback = "ttl") {
+  const format = url.searchParams.get("format") || fallback;
+  const iri = url.searchParams.get("iri") || "";
+  const local = iri.split(/[#/]/).filter(Boolean).pop() || decodeURIComponent(url.pathname.split("/").pop() || "");
+  const base = (local.replace(/[^\w.-]+/g, "_").replace(/^[._]+/, "") || "description").slice(0, 80);
+  return /\.[a-z]+$/i.test(base) && !url.searchParams.get("format") ? base : base + "." + format;
+}
+
+/** A download link that, signed in to the tools app, asks with the key, which a link cannot
+ *  send (#1360): the RDF tab's Download and the card's Export menu. `format()` names the format
+ *  when the link does not. */
+function keyedDownload(a, format = () => "ttl") {
+  const named = () => fileName(new URL(a.href, document.baseURI), format());
+  a.setAttribute("download", named());
+  a.addEventListener("click", async (e) => {
+    const headers = headersNow(a.href);
+    a.setAttribute("download", named());
+    if (!headers.Authorization || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    const url = new URL(a.href, document.baseURI);
+    try {
+      const r = await fetch(url, { credentials: "same-origin", headers });
+      if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+      const blob = URL.createObjectURL(await r.blob());
+      const save = Object.assign(document.createElement("a"), { href: blob, download: named(), hidden: true });
+      document.body.append(save);
+      save.click();
+      save.remove();
+      setTimeout(() => URL.revokeObjectURL(blob), 60_000);
+    } catch (err) {
+      if (note) {
+        note.textContent = "Could not download: " + (err.message || err) + ".";
+        note.hidden = false;
+      }
+    }
+    // The Export menu closes once its item is chosen.
+    a.closest("details")?.removeAttribute("open");
+  });
+}
+for (const a of document.querySelectorAll(".menu-items a[download]")) keyedDownload(a);
+if (download) keyedDownload(download, () => code?.dataset.want || code?.dataset.format || "ttl");
+
 if (code && formats.length) {
-  const headersFor = toolsHeaders();
-  // For a click, which must choose at once whether to go on as a link.
-  let headersNow = () => ({});
-  headersFor.then((f) => { headersNow = f; });
   const texts = new Map();
   // Long texts stay plain: highlighting them would hold up the page.
   const show = (text, format) => {
@@ -226,33 +271,6 @@ if (code && formats.length) {
       code.dataset.want = f.dataset.format;
       if (note && !code.dataset.format && !texts.size) note.hidden = false;
       choose(f);
-    });
-  }
-  // Signed in to the tools app, a download asks with the key, which a link cannot send.
-  if (download) {
-    download.addEventListener("click", async (e) => {
-      const headers = headersNow(download.href);
-      if (!headers.Authorization || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
-      e.preventDefault();
-      const url = new URL(download.href, document.baseURI);
-      const format = url.searchParams.get("format") || code.dataset.want || code.dataset.format || "ttl";
-      const last = decodeURIComponent(url.pathname.split("/").pop() || "") || "description";
-      const name = /\.[a-z]+$/i.test(last) ? last : last + "." + format;
-      try {
-        const r = await fetch(url, { credentials: "same-origin", headers });
-        if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
-        const blob = URL.createObjectURL(await r.blob());
-        const a = Object.assign(document.createElement("a"), { href: blob, download: name, hidden: true });
-        document.body.append(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(blob), 60_000);
-      } catch (err) {
-        if (note) {
-          note.textContent = "Could not download: " + (err.message || err) + ".";
-          note.hidden = false;
-        }
-      }
     });
   }
   let saved = null;
