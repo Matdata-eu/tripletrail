@@ -162,6 +162,35 @@ test("an unknown dataset, and an unknown tool, show the not-found page", async (
   await page.locator("#start-q").waitFor();
 });
 
+for (const width of [1440, 390]) {
+  test(`each control once at ${width} px: the header's dataset picker on the Map, one Open-in set on Describe (#1418)`, async (t) => {
+    const page = await open(t);
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(base + "/~/ds/map");
+    await page.locator("#map-ogc-btn").waitFor();
+    // The header's picker, and no second one in the Map's own bar.
+    assert.equal(await page.locator("#tools-ds").count(), 1);
+    assert.equal(await page.locator("#map-ds").count(), 0);
+    assert.equal(await page.locator("#page-map select", { has: page.locator("option[value=ds]") }).count(), 0);
+    // Describe: the tool's own row (Explore, Map, Query), not the card's buttons too.
+    await page.goto(base + "/~/ds/describe?iri=" + encodeURIComponent(EX + "BXS"));
+    const frame = page.frameLocator("#describe-frame");
+    await frame.getByText("Brussels-South").first().waitFor();
+    const cross = (await page.locator("#describe-cross a, #describe-cross button").allInnerTexts()).map((x) => x.trim());
+    assert.deepEqual(cross, ["Explore", "Map", "Query"]);
+    await frame.locator("details.menu summary", { hasText: "Export" }).waitFor();
+    assert.equal(await frame.locator("[data-open-in]").count(), 0);
+    assert.equal(await frame.locator("a.btn", { hasText: /^(Open in map|Explore)$/ }).count(), 0);
+  });
+}
+
+test("the describe page on its own keeps its Open in map and Explore (#1418)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/ds/describe?iri=" + encodeURIComponent(EX + "BXS"));
+  await page.getByText("Brussels-South").first().waitFor();
+  assert.equal(await page.locator("[data-open-in]").count(), 2);
+});
+
 test("the describe card's Export menu saves each format under the resource's name (#1360)", async (t) => {
   const page = await open(t);
   await page.goto(base + "/~/ds/describe?iri=" + encodeURIComponent("https://example.org/rail#BXS"));

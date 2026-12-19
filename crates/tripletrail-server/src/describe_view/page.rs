@@ -496,14 +496,14 @@ pub(super) fn header(out: &mut String, view: &View, links: &PageLinks<'_>, title
         if let Some((lat, lon, zoom)) = map_position(view) {
             let _ = write!(
                 out,
-                "<a class=\"btn\" href=\"{map}?feature={}#{zoom}/{lat:.5}/{lon:.5}\" target=\"_top\" \
+                "<a class=\"btn\" data-open-in href=\"{map}?feature={}#{zoom}/{lat:.5}/{lon:.5}\" target=\"_top\" \
                  title=\"Open the dataset's map here, with this resource selected\">Open in map</a>",
                 escape(&query_value(iri)),
             );
         }
         let _ = write!(
             out,
-            "<a class=\"btn\" href=\"{explore}?iri={}\" target=\"_top\" title=\"Walk the graph from this resource\">Explore</a>",
+            "<a class=\"btn\" data-open-in href=\"{explore}?iri={}\" target=\"_top\" title=\"Walk the graph from this resource\">Explore</a>",
             escape(&query_value(iri)),
         );
     }

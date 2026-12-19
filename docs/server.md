@@ -3958,7 +3958,11 @@ place of `base.js`: the app's pages (`/~/…`) are the bundle's paths under `--b
 scripts add. A key signed in with goes to that server's origin. The server's `/~/config.json`
 says `api` (now 1), raised when a change would break an older bundle; a bundle whose
 `api` differs, or whose server does not answer (the endpoint, `--ui tools`, `--cors`), says
-so at the top of the page. The describe tool shows the server's page in its frame (allow the
+so at the top of the page. In the app, the Map page has no dataset picker of its own (the
+header's is the one), and the describe tool's **Open in** row (Explore, Map, Query) stands for
+the describe page's own **Open in map** and **Explore**, which it leaves out in its frame (named `tools-describe`, which the page reads
+also from the server's origin under a bundle, #1418).
+The describe tool shows the server's page in its frame (allow the
 site with `--frame-ancestors`); links followed in it stay in the frame, and the address does
 not follow them. The CORS preflight allows `X-TripleTrail-Client`, the app's request header.
 

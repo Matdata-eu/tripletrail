@@ -519,6 +519,13 @@ test("Access: the access-control-off message sits inside its card like other emp
   }
 });
 
+test("Map: the admin Map keeps its own dataset picker (#1418)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/map/ds");
+  await page.locator("#map-ogc-btn").waitFor();
+  assert.equal(await page.locator("#map-ds").count(), 1);
+});
+
 test("Map: with both UIs, the tools' Map has no Configure with AI and asks nothing under /$/; the admin Map keeps it (#1417)", async (t) => {
   const page = await open(t);
   const admin = [];
