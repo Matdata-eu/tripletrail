@@ -516,3 +516,113 @@ fn a_profile_whose_collection_reads_otherwise_is_read_on_its_own() {
         "{public}"
     );
 }
+
+#[test]
+fn a_shape_only_put_in_a_profile_keeps_its_generated_geometry_and_properties() {
+    let dir = tripletrail_testdir::tempdir("shapes-profile-bare");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            br#"@prefix ex: <http://example.com/> .
+                @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+                ex:s1 a ex:Station ; ex:code "S1" ; geo:hasGeometry ex:g1 .
+                ex:g1 geo:asWKT "POINT(4.35 50.85)"^^geo:wktLiteral .
+                ex:x1 a ex:Section ; ex:code "X1" ; geo:hasGeometry ex:g2 .
+                ex:g2 geo:asWKT "LINESTRING(4.35 50.85, 4.40 50.80)"^^geo:wktLiteral ."#
+                .as_slice(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    // Only a name and a profile: the docs' way to put a class in a profile (#1419).
+    let shapes = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix tts: <http://w3id.org/tripletrail/shapes#> .
+        @prefix ex: <http://example.com/> .
+        ex:Public a tts:Profile .
+        ex:Works a tts:Profile .
+        ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ; sh:name "Station" ;
+            tts:inProfile ex:Public ."#;
+    let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/p.ttl"))
+        .set("Content-Type", "text/turtle")
+        .send_string(shapes);
+    assert!(r.is_ok(), "{r:?}");
+    let collections = |query: &str| {
+        let (code, body) = get(&format!("{base}/kg/tiles/style.json{query}"));
+        assert_eq!(code, 200, "{body}");
+        let style: Value = serde_json::from_str(&body).unwrap();
+        let mut ids: Vec<String> = style["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|l| l["source-layer"].as_str().map(str::to_owned))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    let profile = |p: &str| format!("?profile={}", enc(&format!("{EX}{p}")));
+    assert_eq!(collections(""), vec!["Section", "Station"]);
+    assert_eq!(collections(&profile("Public")), vec!["Section", "Station"]);
+    // Another profile leaves the station out: the profile chooses where it shows.
+    assert_eq!(collections(&profile("Works")), vec!["Section"]);
+    // The station keeps its generated geometry and properties for the readers.
+    let (code, body) = get(&format!("{base}/$/datasets/kg/shapes?reader=map"));
+    assert_eq!(code, 200, "{body}");
+    let mut graph = tripletrail::oxigraph::model::Graph::new();
+    for t in tripletrail::oxigraph::io::RdfParser::from_format(RdfFormat::Turtle)
+        .for_reader(body.as_bytes())
+    {
+        let q = t.unwrap();
+        graph.insert(&tripletrail::oxigraph::model::Triple::new(
+            q.subject,
+            q.predicate,
+            q.object,
+        ));
+    }
+    let named = |iri: &str| tripletrail::oxigraph::model::NamedNode::new(iri).unwrap();
+    let station_shapes: Vec<_> = graph
+        .subjects_for_predicate_object(
+            &named("http://www.w3.org/ns/shacl#targetClass"),
+            &named(&format!("{EX}Station")),
+        )
+        .map(|s| s.into_owned())
+        .collect();
+    let has = |p: &str| {
+        station_shapes
+            .iter()
+            .any(|s| graph.object_for_subject_predicate(s, &named(p)).is_some())
+    };
+    assert!(
+        has("http://w3id.org/tripletrail/shapes#geometry"),
+        "the station's shape has no geometry: {body}"
+    );
+    assert!(
+        has("http://www.w3.org/ns/shacl#property"),
+        "the station's shape has no property shapes: {body}"
+    );
+    let (code, body) = get(&format!("{base}/kg/search/classes{}", profile("Public")));
+    assert_eq!(code, 200, "{body}");
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    let station = answer["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "Station")
+        .unwrap_or_else(|| panic!("{body}"));
+    assert!(
+        station["geometry"].as_bool().unwrap_or(false) || !station["geometry"].is_null(),
+        "{station}"
+    );
+    assert!(station.to_string().contains("code"), "{station}");
+}

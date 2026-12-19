@@ -390,10 +390,22 @@ struct Meeting {
 fn meetings(lower: &Graph, upper: &Graph) -> Vec<Meeting> {
     let (target, only) = (sh("targetClass"), tts("onlyFor"));
     let refines = tts("refines");
+    let in_profile = tts("inProfile");
+    // A shape whose only `tts:` annotation puts it in profiles (#1419) chooses where its class
+    // shows and nothing else: it refines the lower shape, which keeps its geometry and
+    // properties, rather than replacing it.
+    let profile_only = |node: NamedOrBlankNodeRef<'_>| {
+        let mut annotations = upper
+            .triples_for_subject(node)
+            .filter(|t| t.predicate.as_str().starts_with(TTS))
+            .peekable();
+        annotations.peek().is_some() && annotations.all(|t| t.predicate == in_profile.as_ref())
+    };
     let is_refining = |node: NamedOrBlankNodeRef<'_>| {
-        upper
-            .object_for_subject_predicate(node, &refines)
-            .is_some_and(|v| matches!(v, TermRef::Literal(l) if l.value() == "true"))
+        profile_only(node)
+            || upper
+                .object_for_subject_predicate(node, &refines)
+                .is_some_and(|v| matches!(v, TermRef::Literal(l) if l.value() == "true"))
     };
     // The classes `upper` has a shape for, and those shapes. A refining shape (`tts:refines`)
     // replaces none: it changes the lower shape of its IRI, or else those of its classes.

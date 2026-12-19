@@ -140,8 +140,9 @@ test("Search under the app's profile shows fewer classes than without it (#1401)
   const all = await ids("");
   const inProfile = await ids("?profile=" + encodeURIComponent(PROFILE));
   // The dataset's search without a profile has both classes; the profile leaves Section out.
-  assert.ok(all.includes("station") && all.includes("section"), all.join(", "));
-  assert.ok(inProfile.includes("station") && !inProfile.includes("section"), inProfile.join(", "));
+  // A shape that only puts its class in a profile keeps the class's id (#1419).
+  assert.ok(all.includes("Station") && all.includes("Section"), all.join(", "));
+  assert.ok(inProfile.includes("Station") && !inProfile.includes("Section"), inProfile.join(", "));
   const { page } = await open(t);
   await page.goto(`${base}/~/rail/search`);
   await page.locator("#sb-tabs [role=tab]").first().waitFor();

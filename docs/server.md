@@ -855,7 +855,10 @@ property shapes: an abstract `ex:AssetShape` `tts:hiddenFrom tts:Reader-Map` giv
 layer, and the signal layer still has its owner facet. A property shape hidden from the reader
 itself is not lent (`import-atlas --hidden-from` hides the facets as well as the node shape, so
 the map's track facets do not reach the describe pages of sidings). `profile=` (IRIs, repeated or comma-separated) keeps only the node
-shapes `tts:inProfile` one of them, and those in no profile, which are in all.
+shapes `tts:inProfile` one of them, and those in no profile, which are in all. A node shape
+with only `tts:inProfile` (and SHACL) puts its class's shape in the profile and keeps its
+generated geometry, properties and ids (`Station`, as without it) (#1419); one written for the readers, with its own
+`tts:geometry` or facets, replaces the generated shape as any other does.
 
 <a id="profiles-on-the-readers"></a>The readers take `profile=` too (#1367): `/{ds}/search/…`,
 the describe pages (`/{ds}/describe` and the Linked Data pages) and the map's `/{ds}/tiles/…`
@@ -992,7 +995,9 @@ it reads and diffs well. Its node shapes go on top of the generated ones, replac
 the same IRI with their property shapes (a generated shape's IRI is `urn:tripletrail:shape:` and
 the percent-encoded class IRI), and those whose class one of its node shapes written for the
 readers targets (one with an `tts:` annotation, such as `tts:geometry`, and without
-`tts:onlyFor`), whatever its IRI; a plain SHACL constraint shape adds to the generated one.
+`tts:onlyFor`), whatever its IRI; a plain SHACL constraint shape adds to the generated one. A
+shape whose only `tts:` annotation is `tts:inProfile` refines the generated one as `tts:refines
+true` does (#1419): its class keeps its geometry and properties, and shows in its profiles.
 Such a plain shape (only SHACL, RDF and RDFS on it and its property shapes, so not written for
 a reader) is no class of its own for the readers when its classes have another node shape: its
 property shapes and node-level constraints join each of those, so the REST and GraphQL APIs,

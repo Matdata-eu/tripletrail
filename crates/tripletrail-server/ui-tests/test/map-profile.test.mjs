@@ -25,14 +25,11 @@ const EX = "https://example.org/rail#";
 
 const SHAPES = `@prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix tts: <http://w3id.org/tripletrail/shapes#> .
-@prefix geo: <http://www.opengis.net/ont/geosparql#> .
 @prefix ex: <https://example.org/rail#> .
 ex:Riders a tts:Profile .
 ex:Works a tts:Profile .
-ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ; tts:inProfile ex:Riders ;
-  tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] .
-ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ; tts:inProfile ex:Works ;
-  tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] .
+ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ; tts:inProfile ex:Riders .
+ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ; tts:inProfile ex:Works .
 `;
 
 let server;
