@@ -579,9 +579,37 @@ fn a_shape_only_put_in_a_profile_keeps_its_generated_geometry_and_properties() {
     // The station keeps its generated geometry and properties for the readers.
     let (code, body) = get(&format!("{base}/$/datasets/kg/shapes?reader=map"));
     assert_eq!(code, 200, "{body}");
+    let mut graph = tripletrail::oxigraph::model::Graph::new();
+    for t in tripletrail::oxigraph::io::RdfParser::from_format(RdfFormat::Turtle)
+        .for_reader(body.as_bytes())
+    {
+        let q = t.unwrap();
+        graph.insert(&tripletrail::oxigraph::model::Triple::new(
+            q.subject,
+            q.predicate,
+            q.object,
+        ));
+    }
+    let named = |iri: &str| tripletrail::oxigraph::model::NamedNode::new(iri).unwrap();
+    let station_shapes: Vec<_> = graph
+        .subjects_for_predicate_object(
+            &named("http://www.w3.org/ns/shacl#targetClass"),
+            &named(&format!("{EX}Station")),
+        )
+        .map(|s| s.into_owned())
+        .collect();
+    let has = |p: &str| {
+        station_shapes
+            .iter()
+            .any(|s| graph.object_for_subject_predicate(s, &named(p)).is_some())
+    };
     assert!(
-        body.contains("tts:geometry") || body.contains("shapes#geometry"),
-        "{body}"
+        has("http://w3id.org/tripletrail/shapes#geometry"),
+        "the station's shape has no geometry: {body}"
+    );
+    assert!(
+        has("http://www.w3.org/ns/shacl#property"),
+        "the station's shape has no property shapes: {body}"
     );
     let (code, body) = get(&format!("{base}/kg/search/classes{}", profile("Public")));
     assert_eq!(code, 200, "{body}");
@@ -590,7 +618,7 @@ fn a_shape_only_put_in_a_profile_keeps_its_generated_geometry_and_properties() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["id"] == "Station" || c["id"] == "station")
+        .find(|c| c["id"] == "Station")
         .unwrap_or_else(|| panic!("{body}"));
     assert!(
         station["geometry"].as_bool().unwrap_or(false) || !station["geometry"].is_null(),

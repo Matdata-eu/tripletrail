@@ -857,7 +857,7 @@ itself is not lent (`import-atlas --hidden-from` hides the facets as well as the
 the map's track facets do not reach the describe pages of sidings). `profile=` (IRIs, repeated or comma-separated) keeps only the node
 shapes `tts:inProfile` one of them, and those in no profile, which are in all. A node shape
 with only `tts:inProfile` (and SHACL) puts its class's shape in the profile and keeps its
-generated geometry and properties (#1419); one written for the readers, with its own
+generated geometry, properties and ids (`Station`, as without it) (#1419); one written for the readers, with its own
 `tts:geometry` or facets, replaces the generated shape as any other does.
 
 <a id="profiles-on-the-readers"></a>The readers take `profile=` too (#1367): `/{ds}/search/…`,
