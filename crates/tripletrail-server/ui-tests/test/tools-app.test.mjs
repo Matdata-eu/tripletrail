@@ -172,3 +172,13 @@ test("the describe card's Export menu saves each format under the resource's nam
     frame.locator(".menu-items a", { hasText: "Turtle" }).click()]);
   assert.equal(download.suggestedFilename(), "BXS.ttl");
 });
+
+test("the tools' Map offers no Configure with AI, a dead button without the admin UI (#1417)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/~/ds/map");
+  await page.locator("#map-ogc-btn").waitFor();
+  assert.equal(await page.getByText("Configure with AI").count(), 0);
+  // No link of the page leads under /$/ (the open() helper fails on any request there too).
+  const admin = await page.$$eval("a[href]", (as) => as.map((a) => new URL(a.href).pathname).filter((p) => p.startsWith("/$/")));
+  assert.deepEqual(admin, []);
+});
