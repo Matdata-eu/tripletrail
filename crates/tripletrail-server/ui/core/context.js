@@ -34,6 +34,8 @@ function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vend
     return admin ? admin + page + (named(ds) ? "/" + enc(ds) : "") + query(q) : null;
   };
   return Object.freeze({
+    /** "admin" or "tools": the app the page belongs to. */
+    app,
     base,
     matgui,
     queryStore,

@@ -242,7 +242,9 @@ async function render(shared, args) {
       // What the OGC API is and how to use it in a GIS (map-ogc.js, #1215).
       el("button", { type: "button", class: "btn", id: "map-ogc-btn", title: "Use this map's layers in QGIS and other GIS tools (OGC API – Features)",
         onclick: () => MapOgc.open({ ui, ds: name, shown: () => (ogcShown ? ogcShown() : []) }) }, "OGC API"),
-      el("a", { class: "btn", href: ui.ctx.link("workbench", null, "configure=" + encodeURIComponent(name)), "data-route": "", title: "Change what the map shows by asking an AI model, with your own key, in a new workspace" }, "Configure with AI")),
+      // The admin Workbench's AI assistant: not for the tools app's readers (#1417).
+      ui.ctx.app === "tools" ? null
+        : el("a", { class: "btn", href: ui.ctx.link("workbench", null, "configure=" + encodeURIComponent(name)), "data-route": "", title: "Change what the map shows by asking an AI model, with your own key, in a new workspace" }, "Configure with AI")),
     el("div", { class: "map-wrap" }, el("aside", { class: "map-side card" }, views, el("h3", {}, "Layers"), layers,
       // The map as text (#46): the features drawn in view, for a screen reader and the
       // keyboard; one opens beside the map as a click on it does.
