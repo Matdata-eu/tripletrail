@@ -93,8 +93,9 @@ impl ToolsConfig {
                 Some(k) if KEYS.contains(&k) => {}
                 _ => {
                     return Err(format!(
-                        "--tools-config: unknown key {key:?}; the keys are title, logo, accent, \
-                         footer, links, datasets, default, basemaps and profile"
+                        "--tools-config: unknown key {}; the keys are title, logo, accent, \
+                         footer, links, datasets, default, basemaps and profile",
+                        yaml_text(key)
                     ));
                 }
             }
@@ -233,7 +234,27 @@ fn profile_of(what: &str, v: &Yaml) -> Result<String, String> {
     let iri = v.as_str().map(str::trim).unwrap_or_default();
     tripletrail::oxigraph::model::NamedNode::new(iri)
         .map(|n| n.into_string())
-        .map_err(|_| format!("--tools-config: {what} is an absolute IRI, not {v:?}"))
+        .map_err(|_| {
+            format!(
+                "--tools-config: {what} must be an absolute IRI, not {}",
+                yaml_text(v)
+            )
+        })
+}
+
+/// `v` as an error message shows it: a string quoted, another scalar as written, and what a
+/// list or a map is (#1421).
+fn yaml_text(v: &Yaml) -> String {
+    match v {
+        Yaml::String(s) => format!("{s:?}"),
+        Yaml::Integer(n) => n.to_string(),
+        Yaml::Real(r) => r.clone(),
+        Yaml::Boolean(b) => b.to_string(),
+        Yaml::Null | Yaml::BadValue => "nothing".to_owned(),
+        Yaml::Array(_) => "a list".to_owned(),
+        Yaml::Hash(_) => "a map".to_owned(),
+        Yaml::Alias(_) => "an alias".to_owned(),
+    }
 }
 
 fn links_of(v: &Yaml) -> Result<Vec<(String, String)>, String> {
@@ -269,7 +290,8 @@ fn datasets_of(v: &Yaml) -> Result<Vec<ToolsDataset>, String> {
                 for k in m.keys() {
                     if !matches!(k.as_str(), Some("name" | "tools" | "alone" | "profile")) {
                         return Err(format!(
-                            "--tools-config: a dataset has name, tools, alone and profile, not {k:?}"
+                            "--tools-config: a dataset has name, tools, alone and profile, not {}",
+                            yaml_text(k)
                         ));
                     }
                 }
