@@ -1,5 +1,49 @@
 [
   {
+    "version": "0.6.0",
+    "date": "2026-12-20",
+    "new": [
+      "The tools app at /~/: search, the map, Explore, describe pages and queries for the people who read the data, without the admin pages.",
+      "Configure the tools app per server and per dataset: title, logo, links, which tools, a shapes profile, or an app of its own.",
+      "Show a tool on another site in a frame, or serve the tools as static files from a web server of your own.",
+      "The Shapes page shows who changed what in the shapes, and when, with the old and new values.",
+      "Find nearest on the Explore page and path:nearest in the path search find the nearest nodes that meet a condition.",
+      "Explore's To query button turns the links shown into a query."
+    ],
+    "improved": [
+      "The tools app meets WCAG 2.1 AA in both themes.",
+      "A record is named by its label everywhere: Records forms, reference boxes and describe links.",
+      "The map under a shapes profile uses the dataset's own indexes and kept tiles where it can."
+    ],
+    "fixed": [
+      "The describe card's Export menu downloads again when signed in to the tools app.",
+      "The OGC and REST APIs' OpenAPI definitions list the writes and their answers.",
+      "Sign out in the tools app stays signed out."
+    ]
+  },
+  {
+    "version": "0.5.0",
+    "date": "2026-12-18",
+    "new": [
+      "The Shapes page edits every SHACL Core constraint, keeps a draft with undo, shows what each reader makes of a shape, and has a table and an editable diagram of all shapes.",
+      "Preview validation: see the results your unsaved shape changes would add or remove before you save.",
+      "The Records page edits cells, sets or replaces values across a filter, imports CSV and edits geometries on a map, in one transaction.",
+      "The Search page has a facet per property, table and card views, saved searches, CSV download and a map.",
+      "QGIS edits a dataset as a layer through OGC API Features Part 4; the Map page shows the addresses.",
+      "The Map page has an Overview of what the view holds and a context menu."
+    ],
+    "improved": [
+      "SHACL 1.2 Core: 163 of 173 W3C tests pass.",
+      "Validity periods are declared once in the shapes and queried with tt:validAt and tt:validDuring.",
+      "Route compatibility says why an edge is left out, and why-empty says why a query has no results.",
+      "Distance joins with BIND use the spatial index, and idle connections take a fourteenth of the memory."
+    ],
+    "fixed": [
+      "COUNT and XSD casts answer as Jena and Oxigraph do.",
+      "Turtle writes the full IRI where a prefixed name would need escapes."
+    ]
+  },
+  {
     "version": "0.4.0",
     "date": "2026-12-06",
     "new": [
