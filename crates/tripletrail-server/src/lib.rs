@@ -1928,13 +1928,7 @@ fn ogc_write(
     let view = View::of(context);
     if method == Method::Options {
         context.operation = Some(Operation::Read);
-        let may_write = !read_only
-            && context.row_rules.is_none()
-            && context
-                .writable
-                .as_ref()
-                .is_none_or(|w| w.default_graph || !w.named.is_empty())
-            && may_write_as(state, request, context).is_ok();
+        let may_write = ogc_may_write(state, request, context, read_only);
         let allow = ogc::allow(state, entry, &segments[2..], &view, may_write)?;
         let mut reply = Reply::empty(204);
         reply.content_type = None;
@@ -1984,6 +1978,18 @@ fn ogc_write(
             content_crs: request_header(request, "Content-Crs"),
         },
     )
+}
+
+/// Whether the caller may use the OGC API's Part 4 writes (#1087): the `OPTIONS` that lists
+/// them and the OpenAPI definition that describes them (#1429) ask alike.
+fn ogc_may_write(state: &State, request: &Request, context: &Context, read_only: bool) -> bool {
+    !read_only
+        && context.row_rules.is_none()
+        && context
+            .writable
+            .as_ref()
+            .is_none_or(|w| w.default_graph || !w.named.is_empty())
+        && may_write_as(state, request, context).is_ok()
 }
 
 /// Whether `url` is under a dataset's OGC API (`/{ds}/ogc`) or REST API (`/{ds}/api`), whose
@@ -3785,6 +3791,9 @@ fn route(
                 fg_first,
                 &view,
                 &lang,
+                // Only the OpenAPI definition asks (#1429).
+                segments.get(2..) == Some(&["api"][..])
+                    && ogc_may_write(state, request, context, read_only),
             ))
             .map(|reply| gzipped(request, reply));
         }

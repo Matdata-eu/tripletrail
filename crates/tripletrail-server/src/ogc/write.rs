@@ -54,15 +54,46 @@ pub(crate) fn allow(
         _ => return Ok("GET, HEAD, OPTIONS".to_owned()),
     };
     let collection = find(state, entry, id, view)?;
-    let writable = may_write
-        && crate::rest::write_keys(state, entry, view, &collection.class)?.is_some()
-        && writable_way(&collection).is_some();
-    Ok(match (writable, item) {
-        (false, _) => "GET, HEAD, OPTIONS",
-        (true, false) => "GET, HEAD, OPTIONS, POST",
-        (true, true) => "GET, HEAD, OPTIONS, PUT, PATCH, DELETE",
+    let writable = may_write && writable(state, entry, view, &collection)?;
+    Ok(methods(writable, item).join(", "))
+}
+
+/// The query parameters a write takes, with each one's JSON type and what it does: what
+/// [`write`] accepts and the OpenAPI definition lists (#1429).
+pub(crate) const PARAMS: [(&str, &str, &str); 2] = [
+    (
+        "dry",
+        "boolean",
+        "true: every check of the write, and nothing written; the answer says what would be",
+    ),
+    (
+        "timeout",
+        "number",
+        "Seconds: a shorter timeout than the server's (never a longer one)",
+    ),
+];
+
+/// The methods of a collection's items (`item` false) or of one feature: the reads, and the
+/// writes when the caller's writes reach the collection. The `Allow` of `OPTIONS` and the
+/// operations of the OpenAPI definition (#1429).
+pub(crate) fn methods(writable: bool, item: bool) -> &'static [&'static str] {
+    match (writable, item) {
+        (false, _) => &["GET", "HEAD", "OPTIONS"],
+        (true, false) => &["GET", "HEAD", "OPTIONS", "POST"],
+        (true, true) => &["GET", "HEAD", "OPTIONS", "PUT", "PATCH", "DELETE"],
     }
-    .to_owned())
+}
+
+/// Whether a writer's features of `collection` may be written: its class is in the REST API,
+/// through which they are, and its geometry is read through one or two predicates.
+pub(crate) fn writable(
+    state: &State,
+    entry: &Entry,
+    view: &View,
+    collection: &Collection,
+) -> Result<bool, HttpError> {
+    Ok(writable_way(collection).is_some()
+        && crate::rest::write_keys(state, entry, view, &collection.class)?.is_some())
 }
 
 /// The collections whose geometry a write may change (#1156): each one's class and id.
@@ -199,9 +230,11 @@ pub(crate) fn write(
         _ => return Err(HttpError(405, "Only features can be written".to_owned())),
     };
     for (name, _) in &params.0 {
-        if !matches!(name.as_str(), "dry" | "timeout") {
+        if !PARAMS.iter().any(|(p, _, _)| p == name) {
+            let taken: Vec<&str> = PARAMS.iter().map(|(p, _, _)| *p).collect();
             return Err(HttpError::bad_request(format!(
-                "Unknown parameter {name}: this resource takes dry, timeout"
+                "Unknown parameter {name}: this resource takes {}",
+                taken.join(", ")
             )));
         }
     }
@@ -215,10 +248,12 @@ pub(crate) fn write(
             ),
         ));
     };
+    // The feature as GET names it in its 404 (#1429): decoded.
+    let fid = fid.map(|fid| super::percent_decode(&fid).unwrap_or(fid));
     let iri = match &fid {
         Some(fid) => Some(
-            super::percent_decode(fid)
-                .and_then(|s| collection.feature_iri(&s))
+            collection
+                .feature_iri(fid)
                 .ok_or_else(|| HttpError(404, format!("No feature {fid}")))?,
         ),
         None => None,
@@ -245,14 +280,10 @@ pub(crate) fn write(
         Some(iri) => current(entry, &collection, iri, timeout, view)?,
         None => None,
     };
-    if iri.is_some() && now.is_none() {
+    if let (Some(iri), None) = (&iri, &now) {
         return Err(HttpError(
             404,
-            format!(
-                "No feature {} in {}",
-                fid.unwrap_or_default(),
-                collection.id
-            ),
+            format!("No feature {} in {}", iri.as_str(), collection.id),
         ));
     }
     let now_properties = now

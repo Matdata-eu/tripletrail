@@ -220,21 +220,28 @@ fn api(doc: &Value) -> String {
         "<p>{}</p><table><thead><tr><th>Path</th><th>Operation</th><th>Parameters</th></tr></thead><tbody>",
         escape(&text(&doc["info"]["description"]))
     );
+    // Every operation: the reads, and the writes of a writer (#1429).
     for (path, item) in doc["paths"].as_object().into_iter().flatten() {
-        let get = &item["get"];
-        let names: Vec<String> = get["parameters"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|p| text(&p["name"]))
-            .collect();
-        let _ = write!(
-            out,
-            "<tr><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
-            escape(path),
-            escape(&text(&get["summary"])),
-            escape(&names.join(", ")),
-        );
+        for (method, op) in item.as_object().into_iter().flatten() {
+            let names: Vec<String> = op["parameters"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| text(&p["name"]))
+                .collect();
+            let _ = write!(
+                out,
+                "<tr><td><code>{}{}</code></td><td>{}</td><td>{}</td></tr>",
+                if method == "get" {
+                    String::new()
+                } else {
+                    format!("{} ", method.to_ascii_uppercase())
+                },
+                escape(path),
+                escape(&text(&op["summary"])),
+                escape(&names.join(", ")),
+            );
+        }
     }
     out.push_str("</tbody></table>");
     out

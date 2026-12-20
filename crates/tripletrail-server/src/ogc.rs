@@ -728,6 +728,7 @@ pub(crate) fn route(
     fg_first: bool,
     view: &View,
     lang: &str,
+    may_write: bool,
 ) -> Result<Reply, HttpError> {
     let as_html = match params.get("f") {
         Some(f) => f == "html",
@@ -737,7 +738,9 @@ pub(crate) fn route(
         Some(f) => f == "jsonfg",
         None => fg_first && !html_first,
     };
-    let mut reply = answer(state, entry, rest, params, base, timeout, fg, view, lang)?;
+    let mut reply = answer(
+        state, entry, rest, params, base, timeout, fg, view, lang, may_write,
+    )?;
     if as_html {
         reply = html::page(rest, params, base, reply, &state.options.branding)?;
     }
@@ -747,7 +750,8 @@ pub(crate) fn route(
 
 /// The JSON document of `GET /{ds}/ogc/{rest}`. `view`: the graphs the caller may read,
 /// when not all (#203); everything is then read from those graphs only. `fg`: features in
-/// JSON-FG rather than GeoJSON.
+/// JSON-FG rather than GeoJSON. `may_write`: whether the caller may write the dataset, which
+/// adds the writes to the OpenAPI definition.
 #[allow(clippy::too_many_arguments)]
 fn answer(
     state: &State,
@@ -759,6 +763,7 @@ fn answer(
     fg: bool,
     view: &View,
     lang: &str,
+    may_write: bool,
 ) -> Result<Reply, HttpError> {
     let format = params.get("f");
     let json_only = |allowed: &[&str]| -> Result<(), HttpError> {
@@ -797,7 +802,20 @@ fn answer(
             only_params(&["f"])?;
             json_only(&["json"])?;
             let collections = collections(state, entry, view)?;
-            Ok(json(OPENAPI, &openapi(entry, base, &collections)))
+            // The Part 4 writes of the collections the caller may write (#1429), as `OPTIONS`
+            // lists them.
+            let mut writable = Vec::new();
+            if may_write {
+                for c in collections.iter() {
+                    if write::writable(state, entry, view, c)? {
+                        writable.push(c.id.clone());
+                    }
+                }
+            }
+            Ok(json(
+                OPENAPI,
+                &openapi(entry, base, &collections, &writable),
+            ))
         }
         ["collections"] => {
             only_params(&["f"])?;
@@ -3812,7 +3830,9 @@ pub(crate) fn percent_decode(s: &str) -> Option<String> {
 }
 
 /// A minimal OpenAPI 3.0 definition of the API, with a path per collection.
-fn openapi(entry: &Entry, base: &str, collections: &[Collection]) -> Value {
+/// The OpenAPI definition of the OGC API (#367, #659): the reads of every collection, and the
+/// Part 4 writes (#1429) of those in `writable`.
+fn openapi(entry: &Entry, base: &str, collections: &[Collection], writable: &[String]) -> Value {
     let param = |name: &str, place: &str, schema: Value, description: &str| {
         let mut p = json!({ "name": name, "in": place, "required": place == "path", "schema": schema, "description": description });
         if place == "query" {
@@ -3832,13 +3852,16 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection]) -> Value {
             "detail": { "type": "string" },
         },
     });
-    let ok = |kind: &str, description: &str| json!({ "200": { "description": description, "content": { kind: {} } } });
+    // An `f` the resource does not answer in: 406 (#1429).
+    let unsupported = json!({ "description": "A format f does not name", "content": { PROBLEM: { "schema": problem.clone() } } });
+    let ok = |kind: &str, description: &str| json!({ "200": { "description": description, "content": { kind: {} } }, "406": unsupported.clone() });
     // Features: GeoJSON, or JSON-FG for `Accept: application/vnd.ogc.fg+json` or `f=jsonfg`.
     // An unknown parameter or a bad value is refused (#367).
     let ok_features = |description: &str| {
         json!({
             "200": { "description": description, "content": { GEOJSON: {}, JSON_FG: {}, "text/html": {} } },
             "400": { "description": "An unknown parameter, or a bad value", "content": { PROBLEM: { "schema": problem.clone() } } },
+            "406": unsupported.clone(),
         })
     };
     // One feature is also not found (#659).
@@ -3989,6 +4012,9 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection]) -> Value {
         paths.insert(format!("/collections/{id}/queryables"), json!({ "get": { "summary": format!("Queryables of {id}"), "operationId": format!("getQueryables_{id}"), "responses": ok(SCHEMA, "The queryables, as a JSON Schema") } }));
         paths.insert(format!("/collections/{id}/items"), json!({ "get": { "summary": format!("Features of {id}"), "operationId": format!("getFeatures_{id}"), "parameters": items_params, "responses": ok_features("A page of features") } }));
         paths.insert(format!("/collections/{id}/items/{{featureId}}"), json!({ "get": { "summary": format!("One feature of {id}"), "operationId": format!("getFeature_{id}"), "parameters": std::iter::once(param("featureId", "path", json!({ "type": "string" }), "The feature's IRI (or, with a base IRI, its local part), percent-encoded")).chain(feature_params(c)).collect::<Vec<_>>(), "responses": ok_feature("The feature") } }));
+        if writable.contains(id) {
+            add_writes(&mut paths, c, &param, &problem);
+        }
     }
     // A tag per collection (and one for the rest), and a description per operation, as
     // Spectral's OpenAPI rules ask.
@@ -4018,13 +4044,174 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection]) -> Value {
         "info": {
             "title": format!("{} (OGC API – Features)", entry.name),
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "OGC API – Features (Parts 1, 2 and 3) over the dataset's classes with a geometry.",
+            "description": if writable.is_empty() {
+                "OGC API – Features (Parts 1, 2 and 3) over the dataset's classes with a geometry."
+            } else {
+                "OGC API – Features (Parts 1, 2, 3 and 4) over the dataset's classes with a geometry: the collections the caller may write also take POST, PUT, PATCH and DELETE."
+            },
             "contact": { "name": entry.name, "url": base },
         },
         "servers": [{ "url": base }],
         "tags": tags,
         "paths": paths,
     })
+}
+
+/// The Part 4 operations of a collection the caller may write (#1087, #1429): `POST` on its
+/// items, `PUT`, `PATCH` and `DELETE` on a feature, with the methods [`write::methods`] lists
+/// and the parameters [`write::PARAMS`] holds, as [`write::write`] answers them.
+fn add_writes(
+    paths: &mut Map<String, Value>,
+    c: &Collection,
+    param: &dyn Fn(&str, &str, Value, &str) -> Value,
+    problem: &Value,
+) {
+    let id = &c.id;
+    let error = |description: &str| json!({ "description": description, "content": { PROBLEM: { "schema": problem } } });
+    let query: Vec<Value> = write::PARAMS
+        .iter()
+        .map(|(name, kind, description)| param(name, "query", json!({ "type": kind }), description))
+        .collect();
+    let feature_id = param(
+        "featureId",
+        "path",
+        json!({ "type": "string" }),
+        "The feature's IRI (or, with a base IRI, its local part), percent-encoded",
+    );
+    let if_match = param(
+        "If-Match",
+        "header",
+        json!({ "type": "string" }),
+        "The ETag the feature was read with: the write is refused (412) when it changed since",
+    );
+    let content_crs = param(
+        "Content-Crs",
+        "header",
+        json!({ "type": "string" }),
+        "The CRS of the body's coordinates, as <IRI> (CRS84 when absent): one the collections are offered in (see crs on /collections)",
+    );
+    let feature = json!({
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+            "type": { "type": "string", "enum": ["Feature"] },
+            "id": { "type": "string", "description": "POST: the new feature's IRI (else one is made)" },
+            "geometry": { "type": "object", "nullable": true },
+            "properties": { "type": "object", "nullable": true, "description": "The collection's properties (see /queryables): a property with the value the feature has is left alone" },
+        },
+    });
+    let body = |kind: &str| json!({ "required": true, "content": { kind: { "schema": feature } } });
+    let headers = json!({
+        "ETag": { "description": "The feature's ETag, for If-Match", "schema": { "type": "string" } },
+        "TripleTrail-Violations": { "description": "How many violations of the dataset's own shapes the feature as written has (a dry run lists them)", "schema": { "type": "integer" } },
+    });
+    let mut created_headers = headers.clone();
+    created_headers["Location"] = json!({ "description": "The new feature's URL", "schema": { "type": "string", "format": "uri" } });
+    let dry_run = json!({ "type": "object", "properties": {
+        "dry": { "type": "boolean" },
+        "id": { "type": "string", "format": "uri" },
+        "created": { "type": "boolean" },
+        "violations": { "type": "array", "items": { "type": "object" } },
+        "referencedBy": { "type": "array", "description": "DELETE: what still links to the feature" },
+    } });
+    let written = |description: &str| json!({ "description": format!("{description}; with dry=true, what would be written (JSON)"), "content": { GEOJSON: { "schema": feature }, JSON: { "schema": dry_run } }, "headers": headers });
+    let unwritable = error(
+        "A property or the geometry cannot be written: unknown, read-only, or not of its datatype",
+    );
+    let mut common = Map::new();
+    common.insert(
+        "400".into(),
+        error("An unknown parameter, or a body that is no GeoJSON feature"),
+    );
+    common.insert(
+        "403".into(),
+        error("The write changes a graph the caller may not write"),
+    );
+    common.insert("404".into(), error("No such collection or feature"));
+    let with = |extra: &[(&str, Value)]| {
+        let mut responses = common.clone();
+        for (status, answer) in extra {
+            responses.insert((*status).to_owned(), answer.clone());
+        }
+        Value::Object(responses)
+    };
+    let mut with_crs = query.clone();
+    with_crs.push(content_crs.clone());
+    let mut on_one = vec![feature_id, if_match];
+    on_one.extend(query);
+    let mut on_one_with_crs = on_one.clone();
+    on_one_with_crs.push(content_crs);
+    let changed = |summary: String, operation: String, kind: &str| {
+        json!({
+            "summary": summary,
+            "operationId": operation,
+            "parameters": on_one_with_crs,
+            "requestBody": body(kind),
+            "responses": with(&[
+                ("200", written("The feature as written")),
+                ("412", error("The feature changed since its ETag was read")),
+                ("413", error("A body larger than the server takes")),
+                ("422", unwritable.clone()),
+            ]),
+        })
+    };
+    let operation = |method: &str| -> Option<Value> {
+        Some(match method {
+            "POST" => json!({
+                "summary": format!("A new feature of {id}"),
+                "operationId": format!("createFeature_{id}"),
+                "parameters": with_crs,
+                "requestBody": body(GEOJSON),
+                "responses": with(&[
+                    ("201", json!({ "description": "The feature as written", "content": { GEOJSON: { "schema": feature } }, "headers": created_headers })),
+                    ("200", json!({ "description": "With dry=true: what would be written", "content": { JSON: { "schema": dry_run } } })),
+                    ("409", error("The id is a feature already")),
+                    ("413", error("A body larger than the server takes")),
+                    ("422", unwritable.clone()),
+                ]),
+            }),
+            "PUT" => changed(
+                format!(
+                    "Replace a feature of {id}: a property the body leaves out loses its values"
+                ),
+                format!("replaceFeature_{id}"),
+                GEOJSON,
+            ),
+            "PATCH" => changed(
+                format!(
+                    "Change a feature of {id}: only the properties the body names (null removes one)"
+                ),
+                format!("updateFeature_{id}"),
+                "application/merge-patch+json",
+            ),
+            "DELETE" => json!({
+                "summary": format!("Delete a feature of {id}"),
+                "operationId": format!("deleteFeature_{id}"),
+                "parameters": on_one,
+                "responses": with(&[
+                    ("204", json!({ "description": "Deleted" })),
+                    ("200", json!({ "description": "With dry=true: what would be deleted, and what links to it", "content": { JSON: { "schema": dry_run } } })),
+                    ("412", error("The feature changed since its ETag was read")),
+                ]),
+            }),
+            // The reads, described above.
+            _ => return None,
+        })
+    };
+    // The writes `OPTIONS` allows a writer on the items and on a feature.
+    for (path, item) in [
+        (format!("/collections/{id}/items"), false),
+        (format!("/collections/{id}/items/{{featureId}}"), true),
+    ] {
+        let Some(ops) = paths.get_mut(&path).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        for method in write::methods(true, item) {
+            if let Some(op) = operation(method) {
+                ops.insert(method.to_ascii_lowercase(), op);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

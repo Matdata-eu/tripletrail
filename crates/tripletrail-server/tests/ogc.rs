@@ -5416,20 +5416,111 @@ fn errors_are_problem_details_and_every_status_is_documented() {
             continue;
         };
         for id in ["http%3A%2F%2Fexample.com%2Fs1", "nope"] {
-            let url = format!("{ogc}{}", path.replace("{featureId}", id));
-            assert!(
-                !url.contains('{'),
-                "{path}: a parameter the walk does not fill"
-            );
-            let (status, _, body) = raw(&url);
-            assert!(
-                responses.contains_key(&status.to_string()),
-                "GET {path} answers {status}, which it does not list: {body}"
-            );
-            walked += 1;
+            // A format the resource has not answers 406 (#1429).
+            for query in ["", "?f=xml"] {
+                let url = format!("{ogc}{}{query}", path.replace("{featureId}", id));
+                assert!(
+                    !url.contains('{'),
+                    "{path}: a parameter the walk does not fill"
+                );
+                let (status, _, body) = raw(&url);
+                assert!(
+                    responses.contains_key(&status.to_string()),
+                    "GET {path}{query} answers {status}, which it does not list: {body}"
+                );
+                walked += 1;
+            }
         }
     }
-    assert!(walked > 4, "{walked}");
+    assert!(walked > 8, "{walked}");
+
+    // The Part 4 writes (#1429): each path has the methods `OPTIONS` allows, each write the
+    // parameters its 400 says it takes, and a dry run of each answers a status it lists.
+    let station = &openapi["paths"]["/collections/Station/items"];
+    assert!(station["post"].is_object(), "{station}");
+    let new = json!({ "type": "Feature", "geometry": { "type": "Point", "coordinates": [4.4, 50.8] }, "properties": {} });
+    let mut writes = 0;
+    for (path, item) in openapi["paths"].as_object().unwrap() {
+        let Some(ops) = item.as_object() else {
+            continue;
+        };
+        for id in [
+            "http%3A%2F%2Fexample.com%2Fs1",
+            "nope",
+            "http%3A%2F%2Fexample.com%2Fnope",
+        ] {
+            let url = format!("{ogc}{}", path.replace("{featureId}", id));
+            let (_, allow, _) = send("OPTIONS", &url, &[], None, &["Allow"]);
+            let mut listed: Vec<String> = ops.keys().map(|m| m.to_ascii_uppercase()).collect();
+            listed.extend(["HEAD".to_owned(), "OPTIONS".to_owned()]);
+            listed.sort();
+            let mut allowed: Vec<String> = allow[0]
+                .as_deref()
+                .unwrap_or("GET, HEAD, OPTIONS")
+                .split(", ")
+                .map(str::to_owned)
+                .collect();
+            allowed.sort();
+            assert_eq!(listed, allowed, "{path}");
+            for (method, op) in ops {
+                if method == "get" {
+                    continue;
+                }
+                let method = method.to_ascii_uppercase();
+                let body = (method != "DELETE").then_some(&new);
+                let responses = op["responses"].as_object().unwrap();
+                let (status, _, answer) = send(&method, &format!("{url}?dry=true"), &[], body, &[]);
+                assert!(
+                    responses.contains_key(&status.to_string()),
+                    "{method} {path} ({id}) answers {status}, which it does not list: {answer}"
+                );
+                let (status, _, refused) =
+                    send(&method, &format!("{url}?colour=red"), &[], body, &[]);
+                assert_eq!(status, 400, "{refused}");
+                assert!(responses.contains_key("400"), "{method} {path}");
+                let problem: Value = serde_json::from_str(&refused).unwrap();
+                let mut taken: Vec<&str> = problem["detail"]
+                    .as_str()
+                    .unwrap()
+                    .split("takes ")
+                    .nth(1)
+                    .unwrap()
+                    .trim()
+                    .split(", ")
+                    .collect();
+                taken.sort_unstable();
+                let mut documented: Vec<&str> = op["parameters"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|p| p["in"] == "query")
+                    .map(|p| p["name"].as_str().unwrap())
+                    .collect();
+                documented.sort_unstable();
+                assert_eq!(taken, documented, "{method} {path}");
+                writes += 1;
+            }
+        }
+    }
+    // POST on the items, PUT, PATCH and DELETE on a feature.
+    assert!(writes >= 12, "{writes}");
+
+    // A write's 404 names the feature as GET's does: decoded (#1429).
+    let nope = format!("{ogc}/collections/Station/items/http%3A%2F%2Fexample.com%2Fnope");
+    let detail = |status: u16, body: &str| {
+        let problem: Value = serde_json::from_str(body).unwrap_or_else(|_| panic!("{body}"));
+        assert_eq!(problem["status"], status, "{body}");
+        problem["detail"].as_str().unwrap().to_owned()
+    };
+    let (_, _, read) = raw(&nope);
+    let read = detail(404, &read);
+    assert_eq!(read, "No feature http://example.com/nope in Station");
+    for method in ["DELETE", "PATCH", "PUT"] {
+        let body = (method != "DELETE").then_some(&new);
+        let (status, _, answer) = send(method, &nope, &[], body, &[]);
+        assert_eq!(status, 404, "{method}: {answer}");
+        assert_eq!(detail(404, &answer), read, "{method}");
+    }
 }
 
 /// The ids of a collection's items, following `next` links from `url`.
@@ -5785,6 +5876,32 @@ fn part_4_needs_the_right_to_write() {
     let new = json!({ "type": "Feature", "geometry": null, "properties": { "name": "P2" } });
     assert_eq!(send("POST", &items, &[], Some(&new), &[]).0, 401);
     assert_eq!(send("POST", &items, &auth, Some(&new), &[]).0, 201);
+    // The OpenAPI definition describes the writes to the writer only, as `OPTIONS` does (#1429).
+    let api = format!("{base}/kg/ogc/api");
+    let (_, _, read) = send("GET", &api, &[], None, &[]);
+    let read: Value = serde_json::from_str(&read).unwrap();
+    let paths = read["paths"].as_object().unwrap();
+    assert!(
+        paths
+            .values()
+            .all(|item| item.as_object().unwrap().keys().all(|m| m == "get")),
+        "{read}"
+    );
+    let (_, _, written) = send("GET", &api, &auth, None, &[]);
+    let written: Value = serde_json::from_str(&written).unwrap();
+    let methods = |path: &str| -> Vec<String> {
+        written["paths"][path]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    };
+    assert_eq!(methods("/collections/Platform/items"), ["get", "post"]);
+    assert_eq!(
+        methods("/collections/Platform/items/{featureId}"),
+        ["delete", "get", "patch", "put"]
+    );
 }
 
 #[test]
