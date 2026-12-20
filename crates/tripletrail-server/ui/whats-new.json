@@ -11,7 +11,7 @@
       "Explore's To query button turns the links shown into a query."
     ],
     "improved": [
-      "The tools app meets WCAG 2.1 AA in both themes.",
+      "The tools app is checked against WCAG 2.1 AA in both themes.",
       "A record is named by its label everywhere: Records forms, reference boxes and describe links.",
       "The map under a shapes profile uses the dataset's own indexes and kept tiles where it can."
     ],

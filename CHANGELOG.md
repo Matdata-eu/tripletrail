@@ -13,7 +13,7 @@ prints them as they will stand here.
 
 ## 0.6.0 - 2026-12-20
 
-The tools app: search, the map, Explore, describe pages and queries for the people who read the data, at `/~/` beside the admin UI, without the admin pages. It is configured per server and per dataset (title, logo, links, which tools, a shapes profile, an app of its own), signs in with an API key or single sign-on (Enterprise), meets WCAG 2.1 AA, can be shown in a frame on another site, and can be served as static files from a web server of your own. Shapes now keep a history of who changed what, the path search and Explore find the nearest nodes that meet a condition, and Explore turns what it shows into a query. Read the upgrade notes first.
+The tools app: search, the map, Explore, describe pages and queries for the people who read the data, at `/~/` beside the admin UI, without the admin pages. It is configured per server and per dataset (title, logo, links, which tools, a shapes profile, an app of its own), signs in with an API key or single sign-on (Enterprise), is checked against WCAG 2.1 AA, can be shown in a frame on another site, and can be served as static files from a web server of your own. Shapes now keep a history of who changed what, the path search and Explore find the nearest nodes that meet a condition, and Explore turns what it shows into a query. Read the upgrade notes first.
 
 ### Upgrading from 0.5.x
 
