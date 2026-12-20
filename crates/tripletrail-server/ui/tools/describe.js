@@ -29,6 +29,18 @@ async function toolsHeaders() {
 // static bundle, #47) and keeps as it follows links in the frame.
 if (window.name === "tools-describe") {
   for (const a of document.querySelectorAll("[data-open-in]")) a.remove();
+  // Shown from the app's answer (srcdoc, #1431), the page cannot follow a link to another
+  // description itself: the app asks for it, with its headers, from the moment the page runs.
+  if (location.href === "about:srcdoc") {
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest && e.target.closest("a[href]");
+      if (!a || a.target || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+      const to = new URL(a.href, document.baseURI);
+      if (to.origin !== window.parent.location.origin || !/\/describe$/.test(to.pathname) || !to.searchParams.get("iri")) return;
+      e.preventDefault();
+      window.parent.postMessage({ describe: to.href }, window.parent.location.origin);
+    });
+  }
 }
 
 /** Writes `text` to the clipboard; in a frame without clipboard access, through a selection. */
@@ -209,7 +221,9 @@ function keyedDownload(a, format = () => "ttl") {
   a.addEventListener("click", async (e) => {
     const headers = headersNow(a.href);
     a.setAttribute("download", named());
-    if (!headers.Authorization || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+    // In the tools app (its headers: the client hint, #1431, and signed in the key) the app's
+    // fetch; a page on its own downloads as a link does.
+    if (!Object.keys(headers).length || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
     const url = new URL(a.href, document.baseURI);
     try {

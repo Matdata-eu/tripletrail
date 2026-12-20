@@ -3938,7 +3938,9 @@ or history, and the describe tool asks for the description with the key and show
 answer. The page in its frame asks with the key too, through the app and only for this server
 (#1360): the RDF tab's other formats, its **Download** (fetched with the key and saved from
 that answer) and a base map of this server's own. **Sign out** forgets the key. Every request of the app carries
-`X-TripleTrail-Client: tools`, a hint for logs and not proof of anything. The app has no admin
+`X-TripleTrail-Client: tools`, a hint for logs and not proof of anything: the describe tool asks
+for the page with it, signed in or not, and shows it from the answer (#1431), except from a
+static bundle on another origin, whose frame asks for the page itself. The app has no admin
 token prompt and no "view as". Single sign-on for the tools app is in the enterprise edition.
 
 **Accessibility (#46).** The tools app is checked against WCAG 2.1 AA in both themes by the

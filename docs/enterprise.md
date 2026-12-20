@@ -129,7 +129,10 @@ comes back to `/~/`. The admin UI and the tools share one public origin and one 
 The tools send `X-TripleTrail-Client: tools` with their requests, and the audit log names it
 on each line as `app`. Their changes are logged like any other; their queries and other reads
 only with `--audit-reads`. The header is a hint from the browser, not proof: the agent on the
-line is who signed in.
+line is who signed in. That includes the describe tool's page, which the app asks for and shows
+in its frame, the Map's collections, facets and tiles, and the downloads (#1431). One request
+cannot carry it: a static bundle of the tools on another origin than the server (#47) lets its
+frame ask for the describe page itself, and that page request has no `app`.
 
 ## Audit log
 

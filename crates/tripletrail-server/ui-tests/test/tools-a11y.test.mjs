@@ -138,7 +138,8 @@ for (const theme of ["light", "dark"]) {
     await page.goto(base + "/~/ds/describe?iri=" + BXS);
     await page.frameLocator("#describe-frame").getByText("Brussels-South").first().waitFor();
     await passes(page, "describe");
-    await passes(page.frames().find((f) => f !== page.mainFrame() && f.url().includes("/describe")), "describe, the frame", { focus: false });
+    // The frame holds the page as srcdoc (about:srcdoc), so it is found by its element (#1431).
+    await passes(await page.locator("#describe-frame").elementHandle().then((h) => h.contentFrame()), "describe, the frame", { focus: false });
     // Query: MatGUI on the dataset.
     await page.goto(base + "/~/ds/query");
     await page.locator("#yasgui .CodeMirror").first().waitFor();

@@ -174,6 +174,7 @@ async function scopedApi(method, url, opts) {
 /** The shapes profile the app reads dataset `ds` with (`profile` in --tools-config, #1401). */
 const profileOf = (ds) => (datasets || []).find((x) => x.name === ds)?.profile || null;
 const profiled = (url) => Kit.profiled(url, profileOf, ctx.base);
+const toolsFetch = Kit.fetcher(profileOf, ctx.base);
 /** Where the brand and "Back to the tools" lead: a dataset's own app stays on it. */
 function homeLinks() {
   const first = home && TOOLS.find((t) => has(home, t));
@@ -282,7 +283,10 @@ const shared = {
   // The tools' own headers: the client hint and the key; no admin token, no "view as".
   ctx, listDatasets: async () => inScope(await listDatasets()), requestHeaders: (url) => (url != null && SignIn.ours(url) ? SignIn.headers() : {}), applyTheme, preferred, docs, api: scopedApi, el, toast, fail, go,
   // Every request of a tool to a dataset carries the dataset's profile (#1401).
-  fetch: Kit.fetcher(profileOf, ctx.base), profiled,
+  // One fetch for the tools' own requests to the server (#1431): the dataset's profile, the
+  // client hint (`X-TripleTrail-Client: tools`, which the audit log names) and, signed in, the key.
+  fetch: (url, opts = {}) => toolsFetch(url, { ...opts, headers: { ...(SignIn.ours(String(url)) ? SignIn.headers() : {}), ...(opts.headers || {}) } }),
+  profiled,
   copyText: Kit.copyText, copyButton: Kit.copyButton, withCopy: Kit.withCopy, store,
   // No admin token and no "view as" in the tools app.
   viewAs: { get: () => null, headers: SignIn.headers }, TOKEN_KEY: null,
@@ -390,14 +394,18 @@ function describe(ds, iri = new URLSearchParams(location.search).get("iri") || "
   if (!iri) frame.removeAttribute("src");
   else if (frame.dataset.src !== src) {
     frame.dataset.src = src;
-    if (SignIn.key()) signedFrame(frame, window.ttUrl?.(src) ?? src);
-    else frame.src = window.ttUrl?.(src) ?? src;
+    // The description is asked for by the app, with its headers (the client hint, #1431, and
+    // signed in the key, #44), and shown from that answer. A frame's own request carries neither,
+    // so a static bundle's server of another origin (#47) is the only one the frame asks itself.
+    const url = window.ttUrl?.(src) ?? src;
+    if (SignIn.key() || new URL(url, location.href).origin === location.origin) signedFrame(frame, url);
+    else frame.src = url;
   }
   if (!iri) $("#describe-iri").focus();
 }
 /**
- * Signed in with a key, the description is asked for with it (a frame's own request cannot
- * carry it) and shown from that answer; its links to other descriptions open in the tool (#44).
+ * The description asked for with the app's headers (a frame's own request cannot carry them)
+ * and shown from that answer; its links to other descriptions open in the tool (#44, #1431).
  */
 let frameRun = 0;
 async function signedFrame(frame, url) {
@@ -419,6 +427,19 @@ $("#describe-form").addEventListener("submit", (e) => {
   const ds = shownDataset;
   go("describe/" + enc(ds) + "?iri=" + enc($("#describe-iri").value.trim()));
 });
+// A link to another description, from a frame shown from the app's answer (describe.js, #1431).
+window.addEventListener("message", (e) => {
+  const frame = $("#describe-frame");
+  if (e.origin !== location.origin || e.source !== frame.contentWindow || !e.data || typeof e.data.describe !== "string") return;
+  const to = new URL(e.data.describe, location.href);
+  const iri = to.searchParams.get("iri");
+  if (shownDataset && iri && path(to.pathname) === "/" + enc(shownDataset) + "/describe") {
+    go("describe/" + enc(shownDataset) + "?iri=" + enc(iri));
+  } else {
+    frame.removeAttribute("srcdoc");
+    frame.src = to.href;
+  }
+});
 // A link followed in the description opens another resource: the address and the links follow.
 $("#describe-frame").addEventListener("load", (e) => {
   let loc;
@@ -431,9 +452,9 @@ $("#describe-frame").addEventListener("load", (e) => {
       if (!a) return;
       const to = new URL(a.href, loc.href);
       if (to.origin !== location.origin) { a.target = "_blank"; a.rel = "noopener"; return; }
-      // Signed in with a key, the frame shows an answer, not a page it can follow links from.
+      // A frame that shows an answer (srcdoc) is not a page it can follow links from.
       const iri = to.searchParams.get("iri");
-      if (SignIn.key() && shownDataset && iri && path(to.pathname) === "/" + enc(shownDataset) + "/describe" && !c.defaultPrevented) {
+      if ($("#describe-frame").hasAttribute("srcdoc") && shownDataset && iri && path(to.pathname) === "/" + enc(shownDataset) + "/describe" && !c.defaultPrevented) {
         c.preventDefault();
         go("describe/" + enc(shownDataset) + "?iri=" + enc(iri));
         return;
