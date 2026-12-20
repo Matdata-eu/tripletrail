@@ -739,6 +739,9 @@ pub(crate) fn tools(
                     })
                     .collect();
                 config["signOut"] = "/$/sso/logout".into();
+                // Without anonymous reading, a page loaded again after Sign out would sign in
+                // again at once: the app shows its signed-out page instead (enterprise#200).
+                config["anonymous"] = state.auth.as_ref().is_some_and(|a| a.anonymous()).into();
                 config["session"] = (identified
                     && caller.is_some_and(|c| c.method == crate::auth::Method::Session))
                 .into();

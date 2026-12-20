@@ -2519,9 +2519,13 @@ is not a path on this server) comes back to the web UI the server has: `/$/ui/`,
 The tools app at `/~/` signs in the same way: a browser that opens one of its pages without
 credentials (and without `anonymous`) is sent to sign in and comes back to that page. Its
 `/~/config.json` names the sign-ins (`signIn`: `name`, `login`), where to sign out (`signOut`)
-and whether the browser is signed in with a session (`session`); the app's **Sign in** offers
-them beside a key, goes through the provider at once when there is one and no key is in use,
-and **Sign out** ends the session. When a session ends while a page is open, the next data
+whether the browser is signed in with a session (`session`), and whether the server reads
+without credentials (`anonymous`). The app's **Sign in** offers them beside a key, goes through
+the provider at once when there is one and no key is in use, and **Sign out** ends the session.
+Without `anonymous`, Sign out then goes to the signed-out page, `/~/?signed-out&return=PATH`,
+rather than load the page again (the provider may still know the browser and would sign it in
+at once): that page answers without sending the browser to sign in, shows no data, and offers
+**Sign in**, back to `PATH`. When a session ends while a page is open, the next data
 call that answers 401 sends the browser through the sign-in again, back to the same page. One
 public origin serves both: the session cookie is the server's (`SameSite=Lax`, path `/`).
 

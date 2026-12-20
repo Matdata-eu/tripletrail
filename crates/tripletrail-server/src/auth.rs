@@ -1143,6 +1143,17 @@ impl Auth {
             .clone()
     }
 
+    /// Whether a caller without credentials may read (the configuration's `anonymous`).
+    #[cfg(feature = "enterprise")]
+    pub(crate) fn anonymous(&self) -> bool {
+        self.reload_if_changed();
+        self.loaded
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .config
+            .anonymous
+    }
+
     /// Whether users sign in with passwords: then a 401 also asks for HTTP Basic.
     pub(crate) fn has_users(&self) -> bool {
         !self

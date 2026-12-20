@@ -554,7 +554,10 @@ as a web application with the redirect URI above (your server's address and
 signed in, and the key button at the top shows who they are, with **Sign out**. The browser
 keeps only a session cookie that scripts cannot read, and changes made with it must come from
 the server's own pages. The tools app at `/~/` signs in the same way, and comes back to the
-page that was opened. `/$/sso` says which sign-ins there are:
+page that was opened. **Sign out** ends the session at TripleTrail, not at the provider: when
+nobody reads anonymously, the tools then show a **You are signed out** page with **Sign in**,
+so the provider does not sign the browser straight back in. On a shared computer, also sign
+out at the provider or close the browser. `/$/sso` says which sign-ins there are:
 
 <!-- test: enterprise run -->
 ```sh
