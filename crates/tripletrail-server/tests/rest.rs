@@ -1459,6 +1459,85 @@ fn errors_are_problem_details_and_every_status_is_documented() {
     assert!(walked > 4, "{walked}");
 }
 
+/// The writes of one record list the parameters they take and the statuses they answer
+/// (#1430): an unknown parameter's 400 names what the operation lists, and a dry run of each
+/// write, of a record that is there and of one that is not, answers a status it lists.
+#[test]
+fn the_writes_list_their_parameters_and_every_status() {
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data().as_bytes()).unwrap();
+    let base = start(engine);
+    let api = format!("{base}/kg/api");
+    let openapi: Value = serde_json::from_str(&raw(&format!("{api}/openapi.json")).2).unwrap();
+    let record = json!({ "label": { "en": "Halle" }, "tracks": 2 });
+    let mut walked = 0;
+    for (path, item) in openapi["paths"].as_object().unwrap() {
+        if !path.starts_with("/v1/") {
+            continue;
+        }
+        for (method, op) in item.as_object().unwrap() {
+            if method == "get" {
+                continue;
+            }
+            let method = method.to_ascii_uppercase();
+            let body = (method != "DELETE").then_some(&record);
+            let responses = op["responses"].as_object().unwrap();
+            let mut documented: Vec<&str> = op["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["in"] == "query")
+                .map(|p| p["name"].as_str().unwrap())
+                .collect();
+            documented.sort_unstable();
+            for id in [
+                "http%3A%2F%2Fexample.com%2Fs1",
+                "http%3A%2F%2Fexample.com%2Fnope",
+            ] {
+                let url = format!("{api}{}", path.replace("{id}", id));
+                let (status, refused) = send(&method, &format!("{url}?colour=red"), body);
+                assert_eq!(status, 400, "{method} {path}: {refused}");
+                assert!(responses.contains_key("400"), "{method} {path}");
+                let mut taken: Vec<&str> = refused["detail"]
+                    .as_str()
+                    .unwrap()
+                    .split("takes ")
+                    .nth(1)
+                    .unwrap_or_else(|| panic!("{refused}"))
+                    .trim()
+                    .split(", ")
+                    .collect();
+                taken.sort_unstable();
+                assert_eq!(taken, documented, "{method} {path}");
+                let (status, answer) = send(&method, &format!("{url}?dry=true&timeout=30"), body);
+                assert!(
+                    responses.contains_key(&status.to_string()),
+                    "{method} {path} ({id}) answers {status}, which it does not list: {answer}"
+                );
+                if status == 200 {
+                    assert_eq!(answer["dry"], true, "{method} {path}: {answer}");
+                }
+                // A dry-run DELETE counts the links it leaves, as its schema says.
+                if method == "DELETE" && status == 200 {
+                    assert!(answer["referencedBy"].is_u64(), "{answer}");
+                    assert_eq!(
+                        responses["200"]["content"]["application/json"]["schema"]["properties"]["referencedBy"]
+                            ["type"],
+                        "integer"
+                    );
+                }
+                walked += 1;
+            }
+        }
+    }
+    // POST on a class, PUT, PATCH and DELETE on a record, for every class.
+    assert!(walked >= 8, "{walked}");
+    let post = &openapi["paths"]["/v1/Station"]["post"]["responses"];
+    for status in ["200", "400", "403"] {
+        assert!(post[status].is_object(), "{status}: {post}");
+    }
+}
+
 /// A page with more values than one answer holds is refused early (#884): after the values
 /// of its first records, when the page would have many more at their rate, not after all of
 /// them are counted; and a page that fits is answered.

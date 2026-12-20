@@ -5522,7 +5522,10 @@ curl http://localhost:7878/kg/api/openapi.json
   has a label, `bbox` when it has a geometry, and a key filter per key), its answers in each
   format `f` names (`application/ld+json`, `application/json`, `application/geo+json` for a
   dataset with a geometry, `text/csv`) and the `406` for a format it does not name; a record
-  the same, with `f` and `timeout` (#1305).
+  the same, with `f` and `timeout` (#1305). A write lists the parameters it takes (`dry` and
+  `timeout`, and `graph` for a `POST`), its `If-Match`, and its answers: the dry run's `200`,
+  `400` for an unknown parameter or a bad body, `403` for a graph the caller may not write or
+  row-level rules, and the write's own (#1430).
 - **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457, the `Problem` schema):
   `type` (`about:blank`), `title`, `status` and `detail`, such as `No class Nope` or
   `No record https://example.org/rail#NOPE in Station` (the id decoded). A refused write's

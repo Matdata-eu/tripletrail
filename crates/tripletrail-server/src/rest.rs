@@ -1820,6 +1820,30 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
         json!({ "type": "string", "examples": ["30", "500ms", "2m"] }),
         "How long the request may take: seconds, or with ms, s or m; never more than the server's timeout",
     );
+    // The query parameters of a write of one record, as it takes them (#1430).
+    let write_params = |method: WriteMethod| -> Vec<Value> {
+        write::params_of(method)
+            .iter()
+            .map(|name| match *name {
+                "graph" => param("graph", "query", json!({ "type": "string", "format": "uri" }), "The named graph to write it to, when the default graph is the union of all graphs"),
+                "dry" => param("dry", "query", json!({ "type": "boolean", "default": false }), "true: every check of the write, and nothing written; the answer (200) says what would be"),
+                "timeout" => param("timeout", "query", json!({ "type": "string", "examples": ["30", "500ms", "2m"] }), "How long each query of the write may take (reading the record, checking it): seconds, or with ms, s or m; never more than the server's timeout"),
+                other => param(other, "query", json!({ "type": "string" }), other),
+            })
+            .collect()
+    };
+    // A dry run's answer (#82): what the write would do.
+    let dry_run = json!({ "description": "With dry=true: what the write would do, and nothing written", "content": { JSON: { "schema": {
+        "type": "object",
+        "properties": {
+            "dry": { "type": "boolean" },
+            "id": { "type": "string", "format": "uri" },
+            "created": { "type": "boolean" },
+            "violations": { "type": "array", "items": { "type": "object" } },
+            "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the record it leaves" },
+        },
+    } } } });
+    let forbidden = json!({ "description": "The write changes a graph the caller may not write, or row-level rules limit what the caller sees of the dataset (RFC 9457)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
     for set in sets {
         // GeoJSON only for a dataset with a geometry (else 400).
         let format = if set.geometry.is_some() {
@@ -1931,9 +1955,29 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
             json!({ "type": "string" }),
             "The ETag the record was read with: the write is refused (412) when it changed since",
         );
+        // The record's id and its ETag, then the write's query parameters (#1430).
+        let on_record = |method: WriteMethod| -> Vec<Value> {
+            let mut list = vec![
+                param(
+                    "id",
+                    "path",
+                    json!({ "type": "string" }),
+                    "The record's IRI, percent-encoded",
+                ),
+                if_match.clone(),
+            ];
+            list.extend(write_params(method));
+            list
+        };
         let record_ref = json!({ "$ref": format!("#/components/schemas/{name}") });
         let body = json!({ "required": true, "content": { JSON: { "schema": record_ref }, JSON_LD: { "schema": record_ref } } });
         let written = json!({ JSON_LD: { "schema": record_ref } });
+        // A PUT or PATCH answers 200 with the record, or with dry=true the dry run's JSON.
+        let with_dry = |written: &Value| {
+            let mut content = written.clone();
+            content[JSON] = dry_run["content"][JSON].clone();
+            content
+        };
         let problem = json!({ "description": "A key cannot be written: unknown, read-only, or a value that is not of its datatype", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
         // A record that breaks its shapes is written all the same, and flagged.
         let flagged = json!({ "TripleTrail-Violations": { "description": "How many violations of the dataset's own shapes the record as written has (a dry run lists them in violations)", "schema": { "type": "integer" } } });
@@ -1953,10 +1997,13 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
                 "post": {
                     "operationId": format!("create-{}", set.slug),
                     "summary": format!("{}: a new record, its IRI in id", set.title),
-                    "parameters": [ param("graph", "query", json!({ "type": "string", "format": "uri" }), "The named graph to write it to, when the default graph is the union of all graphs") ],
+                    "parameters": write_params(WriteMethod::Create),
                     "requestBody": body,
                     "responses": {
+                        "200": dry_run,
                         "201": { "description": "The record as written", "content": written, "headers": flagged },
+                        "400": error,
+                        "403": forbidden,
                         "409": error,
                         "422": problem,
                     },
@@ -1982,11 +2029,13 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
             "put": {
                 "operationId": format!("replace-{}", set.slug),
                 "summary": format!("{}: replace the record's keys (a key left out loses its values), or make the record", set.title),
-                "parameters": [ param("id", "path", json!({ "type": "string" }), "The record's IRI, percent-encoded"), if_match.clone() ],
+                "parameters": on_record(WriteMethod::Replace),
                 "requestBody": body,
                 "responses": {
-                    "200": { "description": "The record as written", "content": written, "headers": flagged },
+                    "200": { "description": "The record as written; with dry=true, what the write would do (JSON)", "content": with_dry(&written), "headers": flagged },
                     "201": { "description": "The record, made", "content": written, "headers": flagged },
+                    "400": error,
+                    "403": forbidden,
                     "412": error,
                     "422": problem,
                 },
@@ -1994,10 +2043,12 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
             "patch": {
                 "operationId": format!("change-{}", set.slug),
                 "summary": format!("{}: change the keys in the body (null removes a key's values)", set.title),
-                "parameters": [ param("id", "path", json!({ "type": "string" }), "The record's IRI, percent-encoded"), if_match.clone() ],
+                "parameters": on_record(WriteMethod::Change),
                 "requestBody": { "required": true, "content": { "application/merge-patch+json": { "schema": { "type": "object" } }, JSON: { "schema": { "type": "object" } } } },
                 "responses": {
-                    "200": { "description": "The record as written", "content": written, "headers": flagged },
+                    "200": { "description": "The record as written; with dry=true, what the write would do (JSON)", "content": with_dry(&written), "headers": flagged },
+                    "400": error,
+                    "403": forbidden,
                     "404": error,
                     "412": error,
                     "422": problem,
@@ -2006,8 +2057,8 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
             "delete": {
                 "operationId": format!("delete-{}", set.slug),
                 "summary": format!("{}: remove the record's type and keys", set.title),
-                "parameters": [ param("id", "path", json!({ "type": "string" }), "The record's IRI, percent-encoded"), if_match.clone() ],
-                "responses": { "204": { "description": "Removed" }, "404": error, "412": error },
+                "parameters": on_record(WriteMethod::Delete),
+                "responses": { "200": dry_run, "204": { "description": "Removed" }, "400": error, "403": forbidden, "404": error, "412": error },
             }}),
         );
     }
