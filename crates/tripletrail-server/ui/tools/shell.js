@@ -63,11 +63,11 @@ if (EMBED) {
 /** Asks for a key (#44): when a request was refused for want of one, or the key was refused.
  *  With browser sign-in (single sign-on, enterprise#15), the dialog offers it too, and when it
  *  is the only way in and no key is in use, the browser goes through it at once. */
-function signIn(message) {
+function signIn(message, { back = here(), ask = false } = {}) {
   // An embedded view signs in nowhere (#1362), single sign-on included.
   if (EMBED) return;
-  if (!SignIn.key() && sso.length === 1 && !session && SignIn.away(here(), sso[0].login)) return;
-  SignIn.dialog({ el, message, sso: sso.map((c) => ({ name: c.name, href: SignIn.loginUrl(c.login, here()) })), check: async (k) => {
+  if (!ask && !SignIn.key() && sso.length === 1 && !session && SignIn.away(back, sso[0].login)) return;
+  SignIn.dialog({ el, message, sso: sso.map((c) => ({ name: c.name, href: SignIn.loginUrl(c.login, back) })), check: async (k) => {
     // The app's config says whether the key named someone: one that does not gets an empty list.
     const config = await Kit.client({ headers: () => ({ ...SignIn.headers(), Authorization: "Bearer " + k }) })("GET", ctx.datasets);
     if (!config.signedIn) throw new Kit.ApiError(401, "Unknown API key");
@@ -88,6 +88,9 @@ const here = () => location.pathname + location.search + location.hash;
 let sso = [];
 let session = false;
 let signOutUrl = "";
+// Whether the server lets a caller without credentials read: without, a page loaded again
+// after Sign out would go through the sign-in at once (enterprise#200).
+let anonymous = true;
 const api = Kit.client({ headers: SignIn.headers, unauthorized });
 const fail = (e) => (e && e.status === 401 ? unauthorized() : toast(e.message || String(e), "bad"));
 /** `p` (the page's own path by default) without the base path. */
@@ -145,6 +148,7 @@ async function listDatasets() {
   sso = Array.isArray(config.signIn) ? config.signIn : [];
   session = !!config.session && !!config.signOut;
   signOutUrl = config.signOut || "";
+  anonymous = config.anonymous !== false;
   signInButton();
   datasets = (config.datasets || []).filter((d) => !d.name.startsWith("$"));
   // The map's base maps, when the tools configuration names them (#45).
@@ -197,6 +201,31 @@ $("#docs-link").href = docs("guide/");
 if (root.dataset.admin) {
   $("#tools-admin").hidden = false;
 }
+// ---------- the signed-out page (enterprise#200) ----------
+// After Sign out on a server that reads nothing without credentials, the app shows this page
+// rather than load the page again: that would go through the sign-in, and a provider that
+// still knows the browser would sign it in again at once. It holds no data and stays until
+// the reader signs in again, which leads back to the page they signed out from.
+const SIGNED_OUT = "signed-out";
+const signedOutUrl = (back) => {
+  const url = UI + "?" + SIGNED_OUT + "&return=" + enc(back);
+  return window.ttUrl?.(url) ?? url;
+};
+const isSignedOut = () => new URLSearchParams(location.search).has(SIGNED_OUT);
+/** The page signed out from: a path of this server, else the app's start. */
+function signedOutReturn() {
+  const back = new URLSearchParams(location.search).get("return") || "";
+  return back.startsWith("/") && !back.startsWith("//") && !back.includes("\\") ? back : UI;
+}
+function signedOutPage() {
+  const back = signedOutReturn();
+  $("#signed-out-actions").replaceChildren(
+    ...sso.map((c) => el("a", { class: "btn primary", href: SignIn.loginUrl(c.login, back) }, "Sign in with " + c.name)),
+    el("button", { class: "btn" + (sso.length ? "" : " primary"), type: "button", onclick: () => signIn("Sign in with an API key to read again.", { back, ask: true }) },
+      sso.length ? "Sign in with a key" : "Sign in"));
+  $("#signed-out-actions a, #signed-out-actions button")?.focus();
+}
+
 // Signed in with a key or with single sign-on, or not.
 function signInButton() {
   const b = $("#tools-sign-in");
@@ -208,7 +237,7 @@ function signInButton() {
   } else if (session) {
     b.textContent = "Sign out";
     b.title = "End this browser's sign-in";
-    b.onclick = () => SignIn.endSession(window.ttUrl?.(signOutUrl) ?? signOutUrl);
+    b.onclick = () => SignIn.endSession(window.ttUrl?.(signOutUrl) ?? signOutUrl, anonymous ? null : signedOutUrl(here()));
   } else {
     b.textContent = "Sign in";
     b.title = sso.length ? "Sign in with your organisation's account, or with an API key" : "Read with an API key";
@@ -441,11 +470,15 @@ async function route() {
   const [ds, tool] = here
     ? [here.ds, "describe"]
     : path().slice(UI.length).split("/").filter(Boolean).map(decodeURIComponent);
+  const signedOut = !ds && isSignedOut();
   if (datasets == null) {
     try { await listDatasets(); } catch (e) { datasets = []; fail(e); }
+    // Signed in again (with a key, or a browser sign-in that came back here): back to the
+    // page signed out from. Else the signed-out page asks for nothing by itself.
+    if (signedOut && (SignIn.key() || session)) { location.replace(signedOutReturn()); return; }
     // The config answers without credentials (#1335), so it never asks for a key itself (#44):
     // a key it did not accept, or nothing to read without one, asks here.
-    if (SignIn.key() && !signedIn) unauthorized();
+    if (signedOut) { /* stays signed out */ } else if (SignIn.key() && !signedIn) unauthorized();
     else if (!SignIn.key() && !datasets.length && !EMBED) signIn("There is nothing here to read without a key: sign in to read more.");
   }
   home = ds && isAlone(ds) ? ds : null;
@@ -468,6 +501,14 @@ async function route() {
     header(home, null);
     show("missing");
     document.title = "Not found · " + site;
+    return;
+  }
+  if (signedOut) {
+    shownDataset = null;
+    header(null, null);
+    show("signed-out");
+    document.title = "Signed out · " + site;
+    signedOutPage();
     return;
   }
   if (!ds) {

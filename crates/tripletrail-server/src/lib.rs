@@ -3042,6 +3042,9 @@ fn route(
                 if matches!(method, Method::Get)
                     && (matches!(segments.as_slice(), [] | ["$", "ui", ..])
                         || (state.options.tools && matches!(segments.as_slice(), ["~", ..])))
+                    // The tools app's page after Sign out (enterprise#200) stays signed out
+                    // until the reader chooses to sign in again.
+                    && !(segments.as_slice() == ["~"] && params.has("signed-out"))
                     && request_header(request, "Accept")
                         .is_some_and(|a| a.contains("text/html"))
                     && auth.browser_sign_in().is_some() =>

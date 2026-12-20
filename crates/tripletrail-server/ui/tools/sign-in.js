@@ -60,10 +60,11 @@ function away(back, login) {
   location.assign(loginUrl(login, back));
   return true;
 }
-/** Ends this browser's single sign-on session, then loads the page again. */
-async function endSession(logout) {
+/** Ends this browser's single sign-on session, then loads the page again, or goes to `then`
+ *  (the signed-out page, when the page would sign in again at once: enterprise#200). */
+async function endSession(logout, then) {
   try { await fetch(logout, { method: "POST" }); } catch (e) { /* signed out or not, the page loads again */ }
-  location.reload();
+  if (then) location.replace(then); else location.reload();
 }
 
 let open = null;
