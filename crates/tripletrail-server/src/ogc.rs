@@ -4112,7 +4112,7 @@ fn add_writes(
         "id": { "type": "string", "format": "uri" },
         "created": { "type": "boolean" },
         "violations": { "type": "array", "items": { "type": "object" } },
-        "referencedBy": { "type": "array", "description": "DELETE: what still links to the feature" },
+        "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the feature it leaves" },
     } });
     let written = |description: &str| json!({ "description": format!("{description}; with dry=true, what would be written (JSON)"), "content": { GEOJSON: { "schema": feature }, JSON: { "schema": dry_run } }, "headers": headers });
     let unwritable = error(

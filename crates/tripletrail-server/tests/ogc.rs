@@ -5440,6 +5440,7 @@ fn errors_are_problem_details_and_every_status_is_documented() {
     assert!(station["post"].is_object(), "{station}");
     let new = json!({ "type": "Feature", "geometry": { "type": "Point", "coordinates": [4.4, 50.8] }, "properties": {} });
     let mut writes = 0;
+    let mut dry_deletes = 0;
     for (path, item) in openapi["paths"].as_object().unwrap() {
         let Some(ops) = item.as_object() else {
             continue;
@@ -5474,6 +5475,17 @@ fn errors_are_problem_details_and_every_status_is_documented() {
                     responses.contains_key(&status.to_string()),
                     "{method} {path} ({id}) answers {status}, which it does not list: {answer}"
                 );
+                // A dry-run DELETE counts the links it leaves, as its schema says.
+                if method == "DELETE" && status == 200 {
+                    let answer: Value = serde_json::from_str(&answer).unwrap();
+                    assert!(answer["referencedBy"].is_u64(), "{answer}");
+                    assert_eq!(
+                        responses["200"]["content"]["application/json"]["schema"]["properties"]["referencedBy"]
+                            ["type"],
+                        "integer"
+                    );
+                    dry_deletes += 1;
+                }
                 let (status, _, refused) =
                     send(&method, &format!("{url}?colour=red"), &[], body, &[]);
                 assert_eq!(status, 400, "{refused}");
@@ -5504,6 +5516,7 @@ fn errors_are_problem_details_and_every_status_is_documented() {
     }
     // POST on the items, PUT, PATCH and DELETE on a feature.
     assert!(writes >= 12, "{writes}");
+    assert!(dry_deletes > 0, "{dry_deletes}");
 
     // A write's 404 names the feature as GET's does: decoded (#1429).
     let nope = format!("{ogc}/collections/Station/items/http%3A%2F%2Fexample.com%2Fnope");
