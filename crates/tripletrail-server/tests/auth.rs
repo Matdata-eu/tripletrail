@@ -2079,7 +2079,25 @@ fn ogc_api_and_tiles_keep_to_row_rules() {
     let hidden = "ex:s1 ex:code \"A\" .
         ex:s2 a ex:Station ; ex:area ex:south ; ex:name \"s2\" ; ex:code \"X\" ; geo:hasGeometry ex:g2 .
         ex:l1 a ex:Line ; ex:area ex:south ; geo:hasGeometry ex:g3 .\n";
-    let serve = |ttl: String, auth: bool| {
+    // The store of only what north sees, where north reads everything and writes nothing, as
+    // under the row rules (a caller under row rules never writes through the OGC API): the
+    // OpenAPI definition then lists the same operations (#1429 lists Part 4 to writers).
+    std::fs::write(
+        dir.join("assets-only.ttl"),
+        format!(
+            "{SG} ex:Contractors a sg:Policy ; sg:group \"contractor\" ; sg:readAllGraphs true ."
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("guard-only.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{}]}}, "datasets": {{"assets": {{"policies": ["assets-only.ttl"]}}}}}}"#,
+            key("north", "contractor"),
+        ),
+    )
+    .unwrap();
+    let serve = |ttl: String, guard: &str| {
         let engine = Engine::new_tripletrail();
         engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
         let server = Server::bind(
@@ -2087,7 +2105,7 @@ fn ogc_api_and_tiles_keep_to_row_rules() {
             [("assets".to_owned(), engine)],
             Options {
                 threads: 2,
-                auth_config: auth.then(|| dir.join("guard.json")),
+                auth_config: Some(dir.join(guard)),
                 ..Options::default()
             },
         )
@@ -2096,8 +2114,8 @@ fn ogc_api_and_tiles_keep_to_row_rules() {
         server.spawn();
         base
     };
-    let full = serve(format!("{prefixes}{visible}{hidden}"), true);
-    let only = serve(format!("{prefixes}{visible}"), false);
+    let full = serve(format!("{prefixes}{visible}{hidden}"), "guard.json");
+    let only = serve(format!("{prefixes}{visible}"), "guard-only.json");
     let get = |base: &str, path: &str, key: &str| -> (u16, Vec<u8>) {
         match ureq::get(&format!("{base}{path}"))
             .set("X-API-Key", key)
