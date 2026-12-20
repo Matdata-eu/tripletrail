@@ -1395,7 +1395,8 @@ function pickBox(dataset, pick) {
 /** The dataset picker and the search box, as on the start page and above the graph. */
 function startForm(ds) {
   const { el } = ui;
-  const picker = el("select", { "aria-label": "Dataset", onchange: () => ui.go("explore/" + encodeURIComponent(picker.value)) });
+  // In the tools app the header's picker is the dataset's (#1428): this one only holds it.
+  const picker = el("select", { "aria-label": "Dataset", hidden: ui.ctx.app === "tools", onchange: () => ui.go("explore/" + encodeURIComponent(picker.value)) });
   // The profiles stay with the dataset they were asked for.
   const go = (iri) => ui.go("explore/" + encodeURIComponent(picker.value) + "?"
     + (picker.value === ds ? startAt(iri) : new URLSearchParams({ iri })));

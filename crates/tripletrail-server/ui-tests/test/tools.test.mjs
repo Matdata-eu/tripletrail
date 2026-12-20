@@ -539,3 +539,10 @@ test("Map: with both UIs, the tools' Map has no Configure with AI and asks nothi
   await page.locator("#map-ogc-btn").waitFor();
   assert.equal(await page.getByText("Configure with AI").count(), 1);
 });
+
+test("Explore: the admin Explore keeps its own dataset picker (#1428)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/explore/ds?iri=" + encodeURIComponent(EX + "BXS"));
+  await page.locator(".ex-node").first().waitFor();
+  assert.equal(await page.locator('#page-explore select[aria-label="Dataset"]:visible').count(), 1);
+});

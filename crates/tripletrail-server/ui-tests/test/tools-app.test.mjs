@@ -211,3 +211,18 @@ test("the tools' Map offers no Configure with AI, a dead button without the admi
   const admin = await page.$$eval("a[href]", (as) => as.map((a) => new URL(a.href).pathname).filter((p) => p.startsWith("/$/")));
   assert.deepEqual(admin, []);
 });
+
+for (const width of [1440, 390]) {
+  test(`one dataset picker, the header's, on every tool page at ${width} px (#1418, #1428)`, async (t) => {
+    const page = await open(t);
+    await page.setViewportSize({ width, height: 900 });
+    const iri = encodeURIComponent(EX + "BXS");
+    for (const [path, ready] of [["search", "#sb-tabs [role=tab]"], ["map", "#map-ogc-btn"], ["explore?iri=" + iri, ".ex-node"],
+      ["describe?iri=" + iri, "#describe-frame"], ["query", "#yasgui .CodeMirror"]]) {
+      await page.goto(base + "/~/ds/" + path);
+      await page.locator(ready).first().waitFor();
+      const pickers = await page.$$eval("select", (ss) => ss.filter((s) => s.offsetParent !== null && [...s.options].some((o) => o.value === "ds")).map((s) => s.id || s.getAttribute("aria-label")));
+      assert.deepEqual(pickers, ["tools-ds"], `${path.split("?")[0]} at ${width} px`);
+    }
+  });
+}
