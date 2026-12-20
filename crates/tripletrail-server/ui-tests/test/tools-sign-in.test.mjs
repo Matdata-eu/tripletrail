@@ -289,7 +289,7 @@ test("without anonymous reading, Sign out of a single sign-on session shows a si
 
 test("the signed-out page signs in with a key too, and goes back only to this server's pages (enterprise#200)", async (t) => {
   const { page } = await open(t);
-  await page.goto(base + "/~/?signed-out&return=" + encodeURIComponent("//elsewhere.example/x"));
+  await page.goto(base + "/~/?signed-out&return=" + encodeURIComponent("/\t/elsewhere.example/x"));
   await page.getByRole("heading", { name: "You are signed out" }).waitFor();
   // No browser sign-in on this server: a key is the way in, and the dialog does not open by itself.
   assert.equal(await dialog(page).count(), 0);

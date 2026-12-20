@@ -215,7 +215,11 @@ const isSignedOut = () => new URLSearchParams(location.search).has(SIGNED_OUT);
 /** The page signed out from: a path of this server, else the app's start. */
 function signedOutReturn() {
   const back = new URLSearchParams(location.search).get("return") || "";
-  return back.startsWith("/") && !back.startsWith("//") && !back.includes("\\") ? back : UI;
+  // Parsed as the browser would follow it (which drops tabs and line breaks, so "/\t/x" is
+  // "//x"): only an address on this page's own origin counts, and only its path is kept.
+  let url;
+  try { url = new URL(back, location.origin); } catch (e) { return UI; }
+  return back.startsWith("/") && url.origin === location.origin ? url.pathname + url.search + url.hash : UI;
 }
 function signedOutPage() {
   const back = signedOutReturn();
