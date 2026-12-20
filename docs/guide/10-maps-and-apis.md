@@ -2073,7 +2073,9 @@ curl -s -X POST 'http://localhost:7878/ds/api/v1/Station?dry=true' \
 "violations":[]
 ```
 
-A dry `DELETE` also says how many links to the record would be left (`referencedBy`).
+A dry `DELETE` also says how many links to the record would be left (`referencedBy`). The
+API's definition (`/ds/api/openapi.json`) lists `dry` and `timeout` on every write, with the
+dry run's 200, so a client generated from it can make dry runs too.
 
 To write many records at once, as a grid of edits or an imported file does, send them to
 `/ds/api/batch` as a list of operations, each the method, dataset, `id` and `record` its own

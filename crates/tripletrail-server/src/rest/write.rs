@@ -109,6 +109,16 @@ pub(crate) fn write(
     )
 }
 
+/// The query parameters a write of one record takes: what [`write`] accepts and the OpenAPI
+/// definition lists (#1430).
+pub(crate) fn params_of(method: Method) -> &'static [&'static str] {
+    if method == Method::Create {
+        &["graph", "timeout", "dry"]
+    } else {
+        &["timeout", "dry"]
+    }
+}
+
 /// [`write`], with the violations of a record written that breaks its shapes in `flagged`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn flagged_write(
@@ -122,11 +132,7 @@ pub(crate) fn flagged_write(
     request: &Request<'_>,
     flagged: &mut Vec<Value>,
 ) -> Result<Reply, HttpError> {
-    let allowed: &[&str] = if request.method == Method::Create {
-        &["graph", "timeout", "dry"]
-    } else {
-        &["timeout", "dry"]
-    };
+    let allowed = params_of(request.method);
     if let Some((name, _)) = params
         .0
         .iter()
