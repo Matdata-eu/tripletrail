@@ -1401,6 +1401,20 @@ curl -s -o /dev/null -D - -X OPTIONS http://localhost:7878/ds/ogc/collections/St
 Allow: GET, HEAD, OPTIONS, POST
 ```
 
+The API's definition says the same to a client that builds its requests from it: for a caller
+who may write, `/ds/ogc/api` also lists `POST` on the items and `PUT`, `PATCH` and `DELETE` on a
+feature, with their bodies, `dry`, `If-Match` and answers:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/ogc/api' | grep -o '"operationId":"createFeature_Station"'
+```
+
+<!-- test: output -->
+```text
+"operationId":"createFeature_Station"
+```
+
 Any client can do the same: `POST` a GeoJSON feature to the items, and `PUT` (the whole
 feature), `PATCH` (only the members you send, `null` removing a property) or `DELETE` a
 feature at its URL. `?dry=true` checks a write and writes nothing:

@@ -4835,12 +4835,18 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
   `timeout`, `f`, and `area`, `rel` and `dist` for the items, #367) and their `400`; the
-  `{id}.{key}` filters of an `area=layer:{id}` are the other collection's and are not listed. Queries run under the dataset's
-  limits and timeout, like any other read.
+  `{id}.{key}` filters of an `area=layer:{id}` are the other collection's and are not listed. For a
+  caller who may write a collection (the writes `OPTIONS` allows them, see Writes below), it
+  also lists that collection's Part 4 operations (#1429): `POST` on the items, `PUT`, `PATCH`
+  and `DELETE` on a feature, with their GeoJSON (or merge patch) bodies, `dry`, `timeout`,
+  `If-Match`, `Content-Crs` and answers; a reader's definition has the reads only. Queries run
+  under the dataset's limits and timeout, like any other read.
 - **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457): `type` (`about:blank`),
   `title` (the status's name), `status` and `detail`, such as `No collection Nope` or
-  `No feature nope`. The definition lists the statuses each GET path gives: `400`, and `404`
-  for one feature.
+  `No feature nope`. The definition lists the statuses each path gives: `400`, `406` for an
+  `f` the resource does not answer in, and `404` for one feature; a write's `404` names the
+  feature as a GET's does, its IRI decoded (`No feature https://example.org/rail#NOPE in
+  Station`, #1429).
 - **HTML.** Every resource is also a page: with `f=html`, or without `f` for a client whose
   `Accept` names HTML before any JSON type (a browser), so `http://localhost:7878/kg/ogc` can
   be browsed. A page is made from the JSON document of the same resource and links back to
