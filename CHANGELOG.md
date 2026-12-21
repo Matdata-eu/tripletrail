@@ -11,6 +11,10 @@ Fixes for 0.6.x, backported from `main`. Until a release, its entries are files 
 [`changelog.d/`](changelog.d/README.md), one per change; `.github/scripts/changelog.py show`
 prints them as they will stand here.
 
+### Fixed
+
+- The class list of the Explore, Search and Records pages (`/{ds}/search/classes`) no longer makes the dataset's shapes and map collections again inside the request after a write (#1466): they are made in the background, at most four at a time per dataset, and a request waits at most a second for them before it answers the list from before the write. On RINF of eight countries the first list after a write took 19-32 s and now takes 1.1-1.4 s.
+
 ## 0.6.0 - 2026-12-21
 
 The tools app: search, the map, Explore, describe pages and queries for the people who read the data, at `/~/` beside the admin UI, without the admin pages. It is configured per server and per dataset (title, logo, links, which tools, a shapes profile, an app of its own), signs in with an API key or single sign-on (Enterprise), is checked against WCAG 2.1 AA, can be shown in a frame on another site, and can be served as static files from a web server of your own. Shapes now keep a history of who changed what, the path search and Explore find the nearest nodes that meet a condition, and Explore turns what it shows into a query. Read the upgrade notes first.

@@ -143,13 +143,29 @@ impl Field {
 }
 
 type Sets = Arc<Vec<ApiSet>>;
-type SetCache =
-    HashMap<(u64, Option<u64>, &'static str, Vec<String>), (crate::ogc::DataVersion, Sets)>;
+type SetCache = HashMap<SetKey, (crate::ogc::DataVersion, Sets)>;
+/// A dataset, a grants' fingerprint, a reader and the profiles asked: what kept datasets are
+/// made for, besides the data version.
+pub(crate) type SetKey = (u64, Option<u64>, &'static str, Vec<String>);
 /// The datasets per (dataset, grants' fingerprint, reader, profiles asked, #1367), with the
 /// data version they were made for.
 static SETS: Mutex<Option<SetCache>> = Mutex::new(None);
+/// The keys of `SETS` being made again on a thread after a write (#1466).
+static REFRESHING: Mutex<Option<HashSet<SetKey>>> = Mutex::new(None);
+
+/// Runs `f` on the keys being made again (#1466).
+fn refreshing<T>(f: impl FnOnce(&mut HashSet<SetKey>) -> T) -> T {
+    f(REFRESHING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashSet::new))
+}
 /// Sets of grants whose datasets are kept, over all datasets.
 const SETS_KEPT: usize = 64;
+/// The refreshes of a dataset's kept datasets that run at once (#1466). Past it a request makes
+/// its own, as before: each refresh reads the dataset's profile on a thread outside the
+/// request pool, and callers with many views or profiles would start one each.
+const REFRESHES: usize = 4;
 
 /// Answers `GET /{ds}/api/{rest}`; `base` is the absolute URL of `/{ds}/api`. `view`: the
 /// graphs and rows the caller may read, when not all (#203); everything is read from those.
@@ -633,12 +649,95 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
     if let Some(version) = version {
         let mut cache = SETS.lock().unwrap_or_else(|e| e.into_inner());
         let cache = cache.get_or_insert_with(HashMap::new);
-        if cache.len() >= SETS_KEPT {
+        // Never over newer ones: a refresh (#1466) may end after a request made those.
+        if cache
+            .get(&key)
+            .is_some_and(|(kept, _)| kept.1 == version.1 && kept.0 > version.0)
+        {
+            return Ok(sets);
+        }
+        if cache.len() >= SETS_KEPT && !cache.contains_key(&key) {
             cache.clear();
         }
         cache.insert(key, (version, Arc::clone(&sets)));
     }
     Ok(sets)
+}
+
+/// The datasets of `reader` that `view` sees, as [`sets_for`] makes them, except after a write
+/// (#1466): while the shapes are the same and only the store generation moved, new ones are
+/// made on a thread, one at a time per key and [`REFRESHES`] per dataset, and the request waits
+/// for them until `until`; past it, the ones kept from before the write answer. For lists that may lag a write by a moment,
+/// such as the Search API's classes: making them again reads the whole dataset's profile
+/// (seconds on a large one), which a request after each write of a dataset that is written to
+/// often would otherwise wait for; a small dataset's are made well before `until`.
+fn sets_kept_or_fresh(
+    state: &Arc<State>,
+    entry: &Arc<Entry>,
+    view: &View,
+    reader: Reader,
+    until: std::time::Instant,
+) -> Result<Sets, HttpError> {
+    let version = crate::ogc::data_version(state, entry);
+    let previewing = PREVIEW.with(|p| p.borrow().is_some());
+    let profiles: Vec<NamedNode> = crate::shapes::asked_profiles(reader);
+    let key: SetKey = (
+        entry.id,
+        view.fingerprint(),
+        reader.name(),
+        profiles.iter().map(|p| p.as_str().to_owned()).collect(),
+    );
+    let kept_for = |newer: bool| {
+        let version = version?;
+        let cache = SETS.lock().unwrap_or_else(|e| e.into_inner());
+        let (made_for, sets) = cache.as_ref()?.get(&key)?;
+        let fits = made_for.1 == version.1
+            && if newer {
+                made_for.0 >= version.0
+            } else {
+                made_for.0 < version.0
+            };
+        fits.then(|| Arc::clone(sets))
+    };
+    let kept = if previewing { None } else { kept_for(false) };
+    let Some(kept) = kept else {
+        return sets_for(state, entry, view, reader);
+    };
+    // `None`: as many of the dataset's refreshes run as may run at once.
+    let started = refreshing(|r| {
+        let running = r.iter().filter(|k| k.0 == entry.id).count();
+        if !r.contains(&key) && running >= REFRESHES {
+            None
+        } else {
+            Some(r.insert(key.clone()))
+        }
+    });
+    let Some(started) = started else {
+        return sets_for(state, entry, view, reader);
+    };
+    if started {
+        let (state, entry, view) = (Arc::clone(state), Arc::clone(entry), view.clone());
+        let mine = key.clone();
+        std::thread::spawn(move || {
+            // Done, failed or panicked, the refresh is over: a key left behind would keep
+            // the next write's refresh from starting.
+            struct Over(SetKey);
+            impl Drop for Over {
+                fn drop(&mut self) {
+                    refreshing(|r| r.remove(&self.0));
+                }
+            }
+            let _over = Over(mine);
+            let _profiles = crate::shapes::ProfileScope::of_checked(profiles);
+            // Kept by `sets_for` for the version it read first: a write meanwhile leaves them
+            // out of date, and the next request starts another refresh.
+            let _ = sets_for(&state, &entry, &view, reader);
+        });
+    }
+    while refreshing(|r| r.contains(&key)) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Ok(kept_for(true).unwrap_or(kept))
 }
 
 /// The classes each dataset of a set with `tts:mostSpecificOnly` leaves out (#448, #534):
@@ -2288,6 +2387,116 @@ fn schema_name(slug: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{camel, kebab, schema_name};
+
+    /// After a write, the Search API's classes are made again on a thread (#1466): a request
+    /// waits a moment for them, and past that answers those kept from before the write; one
+    /// refresh runs at a time, and a later request has the class the write added.
+    #[test]
+    fn the_class_list_after_a_write_is_the_kept_one_until_it_is_made_again() {
+        use std::sync::Arc;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                 ex:a a ex:Station ; rdfs:label \"Aalst\" .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let classes = || -> Vec<String> {
+            let r = ureq::get(&format!("{base}/kg/search/classes"))
+                .call()
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            let body: serde_json::Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+            body["classes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["class"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let station = "http://example.com/Station".to_owned();
+        let depot = "http://example.com/Depot".to_owned();
+        assert_eq!(classes(), std::slice::from_ref(&station));
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let key: super::SetKey = (
+            entry.id,
+            None,
+            tripletrail::shapes::Reader::Search.name(),
+            Vec::new(),
+        );
+        let refreshing = || super::refreshing(|r| r.contains(&key));
+        // As while a refresh runs that takes longer than a request waits: none other starts,
+        // and the kept classes answer.
+        super::refreshing(|r| r.insert(key.clone()));
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string("INSERT DATA { <http://example.com/d> a <http://example.com/Depot> }")
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(
+            classes(),
+            std::slice::from_ref(&station),
+            "the kept classes"
+        );
+        assert_eq!(
+            classes(),
+            std::slice::from_ref(&station),
+            "no refresh of its own"
+        );
+        // Once that refresh is over, the next request starts one, which a dataset this small
+        // finishes while the request waits.
+        super::refreshing(|r| r.remove(&key));
+        let now = classes();
+        assert!(now.contains(&depot) && now.contains(&station), "{now:?}");
+        assert!(!refreshing());
+        // With as many refreshes of other keys of the dataset running as may run at once, a
+        // request makes the classes itself and starts none; another dataset's do not count.
+        let others: Vec<super::SetKey> = (0..super::REFRESHES)
+            .map(|i| (entry.id, Some(i as u64 + 1), "other", Vec::new()))
+            .collect();
+        let elsewhere: super::SetKey = (entry.id.wrapping_add(1), None, "other", Vec::new());
+        super::refreshing(|r| {
+            r.extend(others.iter().cloned());
+            r.insert(elsewhere.clone());
+        });
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string("INSERT DATA { <http://example.com/y> a <http://example.com/Yard> }")
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let now = classes();
+        assert!(
+            now.contains(&"http://example.com/Yard".to_owned()),
+            "{now:?}"
+        );
+        assert!(!refreshing());
+        super::refreshing(|r| {
+            assert!(others.iter().all(|k| r.contains(k)) && r.contains(&elsewhere));
+            for k in others.iter().chain([&elsewhere]) {
+                r.remove(k);
+            }
+        });
+    }
 
     #[test]
     fn names() {
