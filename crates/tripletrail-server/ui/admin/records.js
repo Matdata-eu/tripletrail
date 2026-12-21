@@ -11,7 +11,8 @@
 //   class and its count, Edit cells, a ⋯ menu (Download CSV of the filtered rows, `f=csv`;
 //   Import CSV; Add a column, a property shape on the class's node shape, records-column.js;
 //   Open as SPARQL; fitting, showing and hiding columns) and + New; under that a
-//   search box (`q`) and the filters as chips (`where`), which + Filter adds. The link keeps
+//   search box (`q`) and the filters as chips (`where`), which + Filter adds on any key of the
+//   class (the name, geometry and keys past the columns too) with its kind's operators. The link keeps
 //   the search (`q=`) and the chips (`f=key op value`, one each).
 // - The drawer shows one record: ↑/↓ step through the grid as it is filtered and sorted (over
 //   its pages), the name, class and IRI, Edit, Map and an Open in menu, then three tabs. Details
@@ -228,18 +229,32 @@ window.TripleTrailRecords = (function () {
   }
 
   // ---------- the filters, as chips (#1261) ----------
+  /** The keys + Filter offers (#1486): every key of the class, not only the grid's columns.
+   *  The name (the label, which the first column shows) first, then the keys with values in a
+   *  cell, then geometry and object keys, which only "has a value" and "has no value" take. */
+  function filterKeysOf(c) {
+    const named = (p) => !!c.label && (p.path === c.label || p.path === "<" + c.label + ">");
+    const rank = (p) => (named(p) ? 0 : p.kind === "geometry" || p.kind === "object" ? 2 : 1);
+    return c.properties.map((p, i) => [p, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([p]) => p);
+  }
+  /** Whether a key has a value at all: what every kind takes (#1486). */
+  const PRESENCE = [{ op: "exists", says: "has a value" }, { op: "missing", says: "has no value" }];
   /** The operators a key of `kind` takes: the search's `op`, how a chip writes it, and whether
-   *  it has a value (and what that looks like). */
+   *  it has a value (and what that looks like). The same as the Search app's builder (#1486). */
   function opsOf(kind) {
     if (kind === "number") return [
       { op: "eq", says: "=", hint: "120" }, { op: "ne", says: "≠", hint: "120" }, { op: "gt", says: ">", hint: "120" },
       { op: "ge", says: "≥", hint: "120" }, { op: "lt", says: "<", hint: "120" }, { op: "le", says: "≤", hint: "120" },
-      { op: "between", says: "between", hint: "20..60" }];
-    if (kind === "boolean") return [{ op: "true", says: "is yes" }, { op: "false", says: "is no" }];
-    if (kind === "date") return [{ op: "on", says: "on", hint: "YYYY-MM-DD" }];
+      { op: "between", says: "between", hint: "20..60" }, ...PRESENCE];
+    if (kind === "boolean") return [{ op: "true", says: "is yes" }, { op: "false", says: "is no" }, ...PRESENCE];
+    if (kind === "date") return [{ op: "on", says: "on", hint: "YYYY-MM-DD" }, { op: "before", says: "before", hint: "YYYY-MM-DD" },
+      { op: "after", says: "after", hint: "YYYY-MM-DD" }, ...PRESENCE];
     // A reference or an IRI: its label or its IRI holds the text (#1217).
-    if (kind === "reference" || kind === "iri") return [{ op: "contains", says: "contains", hint: "label or IRI" }];
-    return [{ op: "contains", says: "contains", hint: "text" }];
+    if (kind === "reference" || kind === "iri") return [{ op: "contains", says: "contains", hint: "label or IRI" }, ...PRESENCE];
+    // A geometry or a nested object: only whether there is one.
+    if (kind === "geometry" || kind === "object") return PRESENCE;
+    return [{ op: "contains", says: "contains", hint: "text" }, { op: "is", says: "is", hint: "exact text" },
+      { op: "starts", says: "starts with", hint: "text" }, ...PRESENCE];
   }
   /** A chip from the link's `f` (`key op value`), checked against the class's keys; or null. */
   function chipOf(cls, text) {
@@ -247,21 +262,22 @@ window.TripleTrailRecords = (function () {
     if (!m) return null;
     return chip(cls, m[1], m[2], m[3]);
   }
-  /** A chip `{key, op, value}` when the key is a grid column, the op one of its kind's and the
-   *  value fits it; otherwise null. */
+  /** A chip `{key, op, value}` when the key is one of the class's, the op one of its kind's
+   *  and the value fits it; otherwise null. */
   function chip(cls, key, op, value) {
-    const p = columnsOf(cls).find((x) => x.key === key);
+    const p = cls.properties.find((x) => x.key === key);
     const o = p && opsOf(p.kind).find((x) => x.op === op);
     if (!o) return null;
     if (!o.hint) return { key, op };
     const v = String(value == null ? "" : value).trim();
     if (!v) return null;
     if (p.kind === "number" && !(op === "between" ? /^-?\d+(\.\d+)?\s*\.\.\s*-?\d+(\.\d+)?$/ : /^-?\d+(\.\d+)?$/).test(v)) return null;
+    if (p.kind === "date" && !/^\d{4}(-\d{2}(-\d{2}([T ][\d:.]+(Z|[+-]\d{2}:?\d{2})?)?)?)?$/.test(v)) return null;
     return { key, op, value: op === "between" ? v.replace(/\s+/g, "") : v };
   }
   /** How a chip reads: "maxSpeed ≥ 120", "electrified is yes", "lengthKm between 20–60". */
   function chipText(cls, c) {
-    const p = columnsOf(cls).find((x) => x.key === c.key);
+    const p = cls.properties.find((x) => x.key === c.key);
     const o = opsOf(p ? p.kind : "").find((x) => x.op === c.op) || { says: c.op };
     const name = (p && (p.title || p.key)) || c.key;
     return name + " " + o.says + (c.value == null ? "" : " " + (c.op === "between" ? c.value.replaceAll("..", "–") : c.value));
@@ -352,7 +368,7 @@ window.TripleTrailRecords = (function () {
       oninput: () => { clearTimeout(typing); typing = setTimeout(() => searchFor(search.value), 400); },
       onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); clearTimeout(typing); searchFor(search.value); } } });
     const chips = el("div", { class: "records-chips", id: "records-chips", role: "group", "aria-label": "Filters" });
-    const adder = filterAdder(c, keys, (made) => { state.chips = [...state.chips, made]; refilter(); });
+    const adder = filterAdder(c, filterKeysOf(c), (made) => { state.chips = [...state.chips, made]; refilter(); });
     box.replaceChildren(
       el("div", { class: "records-grid-head" }, el("h2", {}, name), count, el("span", { class: "grow" }), toggle, more,
         c.writable ? el("button", { type: "button", class: "btn small primary", id: "records-new", onclick: () => edit(null) }, "+ New " + name) : null),

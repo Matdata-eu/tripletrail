@@ -113,7 +113,7 @@
         </table>
       </div>
       <p class="empty muted" id="datasets-nomatch" role="status" hidden></p>
-      <p class="empty muted" id="datasets-empty" hidden>No datasets yet. Create one, or attach a dataset directory.</p>
+      <p class="empty muted" id="datasets-empty" hidden>No datasets yet. New dataset starts an empty one or opens a dataset directory.</p>
     </div>
   </section>
 
@@ -262,24 +262,51 @@
   </div>
 </dialog>
 
-<dialog class="dlg" id="new-dialog">
+<dialog class="dlg nd-dlg" id="new-dialog" aria-labelledby="new-title">
   <form method="dialog" id="new-form">
-    <div class="dlg-head"><h2>New dataset</h2><button class="icon-btn close" type="button" data-close aria-label="Close">✕</button></div>
+    <div class="dlg-head"><h2 id="new-title">New dataset</h2><button class="icon-btn close" type="button" data-close aria-label="Close">✕</button></div>
     <div class="dlg-body">
-      <div class="seg" role="radiogroup" id="new-kind">
-        <label><input type="radio" name="kind" value="attach" checked> Attach a directory</label>
-        <label><input type="radio" name="kind" value="disk"> New on disk</label>
-        <label><input type="radio" name="kind" value="mem"> New in memory</label>
-        <label><input type="radio" name="kind" value="alias"> Alias</label>
+      <p class="nd-ask" id="new-ask">What do you want to do?</p>
+      <div class="nd-goals" role="radiogroup" aria-labelledby="new-ask">
+        <label class="nd-tile"><input type="radio" name="goal" value="empty">
+          <span class="nd-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></span>
+          <span class="nd-title">Start empty</span>
+          <span class="nd-text">A new dataset to load or write data into.</span></label>
+        <label class="nd-tile"><input type="radio" name="goal" value="restore" aria-describedby="new-why-restore">
+          <span class="nd-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></span>
+          <span class="nd-title">Restore a backup</span>
+          <span class="nd-text">A new dataset filled from one of the server's backup files.</span>
+          <span class="nd-why" id="new-why-restore" hidden>No backups yet. <a href="#" id="new-to-tasks">Tasks &amp; backups</a> makes one.</span></label>
+        <label class="nd-tile"><input type="radio" name="goal" value="open">
+          <span class="nd-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
+          <span class="nd-title">Open a directory</span>
+          <span class="nd-text">Serve a dataset directory that is already on the server, such as a published release.</span></label>
+        <label class="nd-tile"><input type="radio" name="goal" value="alias" aria-describedby="new-why-alias">
+          <span class="nd-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg></span>
+          <span class="nd-title">Add an alias</span>
+          <span class="nd-text">A second name for a dataset. Point it elsewhere later without changing URLs.</span>
+          <span class="nd-why" id="new-why-alias" hidden>No dataset to point at yet.</span></label>
       </div>
-      <label class="field">Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" placeholder="network_20261107"></label>
-      <label class="field" data-for="attach">Directory <input name="location" placeholder="/data/network_20261107"></label>
-      <label class="field" data-for="attach">Mode <select name="mode"><option value="read-only">Read-only, memory-mapped</option><option value="read-write">Read-write</option></select></label>
-      <label class="field" data-for="alias">Points at <select name="alias-of"></select></label>
-      <label class="field" data-for="disk mem">Restore from backup <select name="from"><option value="">(empty)</option></select></label>
-      <p class="error small" id="new-error"></p>
+      <div class="nd-fields">
+        <div class="field" data-for="restore"><label for="new-from">Backup</label><select id="new-from" name="from" aria-describedby="new-backup-hint"></select><span class="hint" id="new-backup-hint"></span></div>
+        <div class="field" data-for="open"><label for="new-location">Directory on the server</label><input id="new-location" name="location" placeholder="/data/releases/network_2026-12" aria-describedby="new-location-hint"><span class="hint" id="new-location-hint">A dataset directory TripleTrail wrote earlier, for example with <code>tripletrail load</code> or Snapshot.</span></div>
+        <div class="field"><label for="new-name">Name</label><input id="new-name" name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" placeholder="network_2026-12" autocomplete="off" aria-describedby="new-endpoints"><span class="hint" id="new-endpoints"></span></div>
+        <div class="field" data-for="alias"><label for="new-alias-of">Points at</label><select id="new-alias-of" name="alias-of" aria-describedby="new-alias-hint"></select><span class="hint" id="new-alias-hint">Swap it to another dataset later from the alias's pop-up: clients keep the same URL.</span></div>
+        <fieldset class="nd-cards" data-for="empty restore">
+          <legend>Where is it kept?</legend>
+          <label class="nd-card"><input type="radio" name="store" value="disk" aria-describedby="new-why-disk"><span><b>On disk</b><span class="hint" id="new-disk-hint"></span><span class="nd-why" id="new-why-disk" hidden>Start the server with --location to keep datasets on disk.</span></span></label>
+          <label class="nd-card"><input type="radio" name="store" value="mem"><span><b>In memory</b><span class="hint">Gone when the server stops. For tests and scratch work.</span></span></label>
+        </fieldset>
+        <fieldset class="nd-cards" data-for="open">
+          <legend>How is it served?</legend>
+          <label class="nd-card"><input type="radio" name="mode" value="read-only"><span><b>Read-only</b><span class="hint">Opens at once: files are memory-mapped, not loaded. For published releases.</span></span></label>
+          <label class="nd-card"><input type="radio" name="mode" value="read-write"><span><b>Read-write</b><span class="hint">Takes writes, like a dataset made here.</span></span></label>
+        </fieldset>
+      </div>
+      <p class="nd-summary" id="new-summary" aria-live="polite"></p>
+      <p class="error small" id="new-error" role="alert"></p>
     </div>
-    <div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit" id="new-submit">Create</button></div>
+    <div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit" id="new-submit">Create dataset</button></div>
   </form>
 </dialog>
 
