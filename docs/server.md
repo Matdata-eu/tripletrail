@@ -4558,6 +4558,14 @@ reader's shapes, and a limited caller sees only what it can read.
   counts them, and after a write the first request waits up to a second for the new counts. A
   class not counted yet shows its last count, else the profile's `tts:instances`, which counts
   every graph; so does a class whose count fails or runs out of time.
+  The list itself may lag a write by a moment too (#1466): while the shapes are the same, its
+  classes and map collections are made again in the background (one at a time), as the map's
+  collections are (#438), and a request waits up to a second for them; past that it answers
+  those from before the write. Making them reads the whole dataset's profile, seconds on a
+  large one, which a dataset written to every few minutes would otherwise make the first
+  visitor after each write wait for. On a small dataset they are made within that second; on
+  a large one a class a write adds shows on a request after that. A change of the shapes shows
+  at once.
   SHACL's own classes (`sh:NodeShape` and the like) are left out, and the Records page opens
   on the first class with records.
 - `GET /{ds}/search/results?m=…` runs a search, given as JSON:

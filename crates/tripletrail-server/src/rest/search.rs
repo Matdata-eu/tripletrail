@@ -125,17 +125,29 @@ pub(crate) fn labels(
 /// (`collection`, #1156), and per property whether it is `writable` there (#82);
 /// `required` and the class's `iriTemplate` come from the shapes. `map` is the OGC API's
 /// collection of the class, which the Map page draws as a layer (#1378), for every caller.
+///
+/// After a write the list may lag it by a moment (#1466): the classes and the map's
+/// collections are made again on a thread, as the map's are (#438), and the request waits up to
+/// [`SETS_WAIT`] for them before it answers those kept from before the write; the counts are
+/// those of the last finished count until the new ones are made.
 pub(crate) fn classes(
-    state: &State,
-    entry: &Entry,
+    state: &Arc<State>,
+    entry: &Arc<Entry>,
     view: &View,
     writable: bool,
 ) -> Result<Reply, HttpError> {
-    let sets = sets_for(state, entry, view, Reader::Search)?;
+    let until = std::time::Instant::now() + SETS_WAIT;
+    let sets = super::sets_kept_or_fresh(state, entry, view, Reader::Search, until)?;
     let counts = counts(state, entry, view, &sets, COUNT_WAIT);
     // Where a record is written (#82): the REST API's dataset of the same class.
     let rest = if writable {
-        Some(super::sets(state, entry, view)?)
+        Some(super::sets_kept_or_fresh(
+            state,
+            entry,
+            view,
+            Reader::RestApi,
+            until,
+        )?)
     } else {
         None
     };
@@ -148,6 +160,8 @@ pub(crate) fn classes(
     let shaped = crate::shapes::shaped_classes(state, entry).unwrap_or_default();
     // The Map page's layers (#1378): the Search page draws a class on a map when it has one.
     let served = if sets.iter().any(|s| s.geometry.is_some()) {
+        crate::ogc::refresh_collections(state, entry, Reader::OgcFeatures);
+        crate::ogc::wait_for_collections(entry, Reader::OgcFeatures, until);
         crate::ogc::served(state, entry, view).unwrap_or_default()
     } else {
         Vec::new()
@@ -341,6 +355,9 @@ static COUNTS: std::sync::Mutex<Option<CountCache>> = std::sync::Mutex::new(None
 const COUNTS_KEPT: usize = 64;
 /// How long a request waits for counts being made before it answers with what it has.
 const COUNT_WAIT: Duration = Duration::from_secs(1);
+/// How long a request for the classes waits for them to be made again after a write (#1466)
+/// before it answers those from before the write.
+const SETS_WAIT: Duration = Duration::from_secs(1);
 /// The longest one class's count may take; past it the class keeps the profile's number.
 const COUNT_TIMEOUT: Duration = Duration::from_secs(60);
 
