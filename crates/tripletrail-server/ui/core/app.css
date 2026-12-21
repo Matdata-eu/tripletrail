@@ -287,6 +287,33 @@ input[type=checkbox], input[type=radio], input[type=range], progress { accent-co
 .seg input { position: absolute; opacity: 0; pointer-events: none; }
 .seg label:has(input:checked) { background: var(--surface); color: var(--text); box-shadow: var(--shadow); font-weight: 500; }
 .seg label:has(input:focus-visible) { outline: 2px solid var(--focus); }
+/* New dataset (#1480): tiles by what you want to do, then cards for where and how. The radios
+   stay real (arrow keys move within a group) and are hidden under the tile or card they choose. */
+.nd-ask { margin: 4px 0 8px; font-size: 13px; color: var(--text-2); }
+.nd-goals { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.nd-tile, .nd-card { position: relative; display: flex; border: 2px solid var(--border); border-radius: var(--radius); background: var(--surface); cursor: pointer; }
+.nd-tile input, .nd-card input { position: absolute; opacity: 0; pointer-events: none; }
+.nd-tile:has(input:checked), .nd-card:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+.nd-tile:has(input:focus-visible), .nd-card:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.nd-tile.off, .nd-card.off { cursor: default; background: var(--surface-2); }
+.nd-tile.off :is(.nd-title, .nd-text), .nd-card.off b { color: var(--muted); }
+.nd-title { display: flex; align-items: center; font-size: 14px; font-weight: 600; color: var(--text); }
+.nd-icon { width: 26px; height: 26px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: var(--surface-2); color: var(--brand-strong); }
+.nd-tile:has(input:checked) .nd-icon { background: var(--brand-fill); color: var(--yasgui-on-brand, #fff); }
+.nd-tile { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; row-gap: 6px; align-items: center; align-content: start; padding: 12px 14px; min-height: 84px; }
+.nd-tile .nd-text, .nd-tile .nd-why { grid-column: 1 / -1; }
+.nd-text { font-size: 12.5px; line-height: 1.45; color: var(--text-2); }
+.nd-why { font-size: 12px; color: var(--text-2); font-style: italic; }
+.nd-fields { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 4px; }
+.nd-fields .hint { font-size: 12px; color: var(--text-2); }
+.nd-cards { border: 0; padding: 0; margin: 14px 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.nd-cards legend { padding: 0; margin-bottom: 8px; font-size: 13px; font-weight: 500; color: var(--text); }
+.nd-card { padding: 10px 12px; }
+.nd-card > span { display: flex; flex-direction: column; gap: 2px; }
+.nd-card b { font-size: 13px; font-weight: 600; }
+.nd-summary { margin: 16px 0 0; padding: 10px 14px; border-radius: var(--radius); background: var(--brand-soft); color: var(--text); font-size: 13px; }
+.nd-summary:empty { display: none; }
+@media (max-width: 520px) { .nd-goals, .nd-cards { grid-template-columns: 1fr; } }
 progress { width: 100%; height: 6px; accent-color: var(--brand-fill); margin-top: 8px; }
 
 /* key-value lists */

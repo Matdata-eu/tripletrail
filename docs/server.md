@@ -3578,8 +3578,16 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   its statistics, back up, snapshot, detach, **Add data** and, for an alias, swap and roll
   back. **Add data** takes any files (#275): RDF loads through the Graph Store Protocol, with
   progress (an `.xml` file is RDF when it holds `rdf:RDF`); each other file, or one set to
-  *Lift with Facade-X*, opens on the **Import** page with its lift drafted, one after the other. New datasets are created, attached or restored from a
-  backup in one dialog.
+  *Lift with Facade-X*, opens on the **Import** page with its lift drafted, one after the other. **New dataset** (#1480)
+  first asks what you want to do, in four tiles: *Start empty*, *Restore a backup*, *Open a
+  directory* (a dataset directory already on the server, served read-only or read-write; nothing
+  is copied) or *Add an alias*. It then shows only the fields it needs, a sentence that says what
+  will happen (for example "Creates an empty, read-write dataset scratch, on disk in
+  /srv/tt/scratch, kept after a restart.") and a button named after it (Create dataset, Restore,
+  Open, Add alias). What the server cannot offer is greyed out with the reason: *On disk* without
+  `--location`, *Restore a backup* while there are no backups (with a link to Tasks & backups),
+  *Add an alias* while there is no dataset. Picking a backup suggests the name
+  `<dataset>_restored`. The dialog sends the same `POST /$/datasets` parameters as before.
 - **Query**: [MatGUI](https://github.com/Matdata-eu/Matgui) on the chosen dataset, with its
   table, map, chart and graph views, and **Explain**, which shows TripleTrail's plan with row counts,
   timings and the spatial and range decisions. MatGUI's own **Explain** tab of the results asks
@@ -3625,9 +3633,12 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   its own. Above the grid: the class and its count, **Edit cells**, a **⋯** menu (Download
   CSV through `f=csv`, Import CSV, Open as SPARQL, Fit columns to the page, Fit to content (how the columns start, #1379), the
   columns shown and *Pages instead of scrolling*) and **+ New**; under it a search box (the model's `q`) and filters as chips
-  (#1261), each a `where` condition (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`, `true`,
-  `false`, `on`, `contains`). The link keeps them as `q=` and one `f=key op value` per chip; a
-  chip that does not fit its column is dropped. The grid loads `limit=100` blocks (`offset`) as
+  (#1261), each a `where` condition on any key of the class, its label, geometry and object keys
+  and keys past the columns included (#1486): `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`
+  (numbers), `true`, `false` (booleans), `on`, `before`, `after` (dates), `contains`, `is`,
+  `starts` (text; references take `contains`), and `exists`, `missing` (every kind, the only
+  ones for geometry and object keys). The link keeps them as `q=` and one `f=key op value` per
+  chip; a chip that does not fit its key is dropped. The grid loads `limit=100` blocks (`offset`) as
   it scrolls, up to 20,000 records, with a footer of what is loaded (#1263); with *Pages
   instead of scrolling* (kept in `localStorage` as `tripletrail-records-paging`) it pages,
   25 to 500 a page. The grid reads values as text (#1262): the
