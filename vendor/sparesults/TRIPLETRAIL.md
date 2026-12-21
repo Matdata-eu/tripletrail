@@ -40,7 +40,7 @@ remote endpoints in `SERVICE`.
    endpoint that writes plain spaces read as `"a"`. A literal's text is now kept as it is,
    whitespace and all; the whitespace between elements, and at the ends of `<uri>`, `<bnode>`
    and `<boolean>`, is still dropped. Tests: `xml::tests` (run with
-   `cargo test --manifest-path vendor/sparesults/Cargo.toml --lib`). To offer upstream.
+   `cargo test --manifest-path vendor/sparesults/Cargo.toml --lib`).
 
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
