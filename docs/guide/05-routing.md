@@ -90,8 +90,8 @@ tripletrail query --data network.ttl --format csv \
 unknown function pgr:pgr_dijkstr; did you mean pgr:pgr_dijkstra?
 ```
 
-A pgRouting function that TripleTrail does not run, such as `pgr:pgr_alphaShape`, is named as one:
-`pgr:pgr_alphaShape is a pgRouting function TripleTrail does not have`.
+A pgRouting function that TripleTrail does not run, such as `pgr:pgr_cuthillMckeeOrdering`, is
+named as one: `pgr:pgr_cuthillMckeeOrdering is a pgRouting function TripleTrail does not have`.
 
 ## The shortest route
 

@@ -30,8 +30,8 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   nearest column the same way (`pgr:nod ?n`: `did you mean pgr:node?`), and so does a
   misspelt function (#1440): `pgr:function pgr:pgr_dijkstr` gives `pgr: unknown function
   pgr:pgr_dijkstr; did you mean pgr:pgr_dijkstra?`. A pgRouting function TripleTrail does not
-  run (`pgr:pgr_alphaShape`, say) answers 400 saying so: `pgr:pgr_alphaShape is a pgRouting
-  function TripleTrail does not have`.
+  run (`pgr:pgr_cuthillMckeeOrdering`, say) answers 400 saying so:
+  `pgr:pgr_cuthillMckeeOrdering is a pgRouting function TripleTrail does not have`.
 - A negative `cost`/`reverse_cost` means no arc in that direction; `pgr:directed false` makes every
   arc usable both ways. Rows with an unbound id, source, target or cost are skipped, and an
   unbound `reverse_cost` leaves out the reverse arc. A bound `cost` or `reverse_cost` that is not

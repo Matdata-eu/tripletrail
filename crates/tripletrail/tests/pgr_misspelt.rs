@@ -89,9 +89,11 @@ fn a_misspelt_function_is_named_with_the_nearest_one() {
         "{message}"
     );
     // A pgRouting function TripleTrail lacks is named as one, not as misspelt.
-    let message = error_of("pgr:pgr_alphaShape", "pgr:start_vid ex:a");
+    let message = error_of("pgr:pgr_cuthillMckeeOrdering", "pgr:start_vid ex:a");
     assert!(
-        message.contains("pgr:pgr_alphaShape is a pgRouting function TripleTrail does not have"),
+        message.contains(
+            "pgr:pgr_cuthillMckeeOrdering is a pgRouting function TripleTrail does not have"
+        ),
         "{message}"
     );
     assert!(!message.contains("did you mean"), "{message}");

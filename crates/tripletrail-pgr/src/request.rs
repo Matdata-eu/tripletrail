@@ -322,6 +322,8 @@ impl PgrFunction {
         Self::from_local(local).map(|f| (f, false))
     }
 
+    /// A name added here also goes in [`PGROUTING_FUNCTIONS`] or [`OWN_FUNCTIONS`], for the
+    /// "did you mean" of a misspelt function (#1440).
     fn from_local(local: &str) -> Option<Self> {
         Some(match local {
             "dijkstra" => Self::Dijkstra,
@@ -1386,6 +1388,8 @@ const PGROUTING_FUNCTIONS: &[&str] = &[
     "nodeNetwork",
     "pickDeliver",
     "pickDeliverEuclidean",
+    "separateCrossing",
+    "separateTouching",
     "prim",
     "primBFS",
     "primDD",
@@ -1429,22 +1433,17 @@ const OWN_FUNCTIONS: &[&str] = &[
     "route",
     "routeAt",
     "routeHierarchical",
-    "separateCrossing",
-    "separateTouching",
     "shaclRules",
 ];
 
-/// pgRouting functions TripleTrail does not have: named as such, not as misspelt (#1440).
+/// pgRouting functions TripleTrail does not have (pgRouting's function list, experimental and
+/// proposed ones included): named as such, not as misspelt (#1440).
 const PGROUTING_MISSING: &[&str] = &[
-    "alphaShape",
-    "analyzeOneWay",
+    "betweennessCentrality",
     "contractionDeadEnd",
     "contractionHierarchies",
     "contractionLinear",
-    "createVerticesTable",
     "cuthillMckeeOrdering",
-    "minDegreeOrdering",
-    "pointsAsPolygon",
 ];
 
 /// The error for a `pgr:function` TripleTrail does not run (#1440): a pgRouting function it
@@ -1527,8 +1526,8 @@ mod function_names {
             "unknown function pgr:nothing_like_it"
         );
         assert!(
-            unknown_function(&format!("{PGR}pgr_alphaShape")).starts_with(
-                "pgr:pgr_alphaShape is a pgRouting function TripleTrail does not have"
+            unknown_function(&format!("{PGR}pgr_cuthillMckeeOrdering")).starts_with(
+                "pgr:pgr_cuthillMckeeOrdering is a pgRouting function TripleTrail does not have"
             )
         );
     }
