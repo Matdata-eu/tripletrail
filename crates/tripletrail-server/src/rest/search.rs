@@ -306,7 +306,7 @@ const SH: &str = "http://www.w3.org/ns/shacl#";
 
 /// A fill of the counts for one data version: each class's count once it is made.
 #[derive(Default)]
-struct Counting {
+pub(crate) struct Counting {
     /// Each class's records, and whether its members are all blank nodes (#1382).
     by_class: std::sync::Mutex<HashMap<NamedNode, (u64, bool)>>,
     done: AtomicBool,
@@ -324,21 +324,42 @@ impl Counting {
     }
 }
 
-/// The fill for the data version, and the last finished fill of an older one.
-type CountCache = HashMap<
-    (u64, Option<u64>, Vec<String>),
+/// The fill for the data version, and the last finished fill of an older one, per (grants'
+/// fingerprint, shapes profiles) of one dataset; kept on the dataset's entry (#1445).
+pub(crate) type CountCache = HashMap<
+    (Option<u64>, Vec<String>),
     (
         crate::ogc::DataVersion,
         Arc<Counting>,
         Option<Arc<Counting>>,
     ),
 >;
-/// The records of each class per (dataset, grants' fingerprint, shapes profiles), with the
-/// data version they were counted for: a fill counts the classes of the request that started
-/// it, which a profile chooses (#1367).
-static COUNTS: std::sync::Mutex<Option<CountCache>> = std::sync::Mutex::new(None);
-/// Sets of grants whose counts are kept, over all datasets.
+// The records of each class per (grants' fingerprint, shapes profiles), with the data version
+// they were counted for: a fill counts the classes of the request that started it, which a
+// profile chooses (#1367).
+/// Sets of grants whose counts are kept, per dataset.
 const COUNTS_KEPT: usize = 64;
+
+/// Roughly the heap bytes of a dataset's kept counts (`readerCaches`, #1445).
+pub(crate) fn counts_bytes(cache: &CountCache) -> usize {
+    let counting = |c: &Counting| {
+        64 + c
+            .by_class
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .map(|k| k.as_str().len() + 48)
+            .sum::<usize>()
+    };
+    cache
+        .iter()
+        .map(|((_, profiles), (_, now, before))| {
+            64 + profiles.iter().map(String::capacity).sum::<usize>()
+                + counting(now)
+                + before.as_deref().map_or(0, counting)
+        })
+        .sum()
+}
 /// How long a request waits for counts being made before it answers with what it has.
 const COUNT_WAIT: Duration = Duration::from_secs(1);
 /// The longest one class's count may take; past it the class keeps the profile's number.
@@ -372,10 +393,13 @@ fn counts(
         .into_iter()
         .map(NamedNode::into_string)
         .collect();
-    let key = (entry.id, view.fingerprint(), profiles);
+    let key = (view.fingerprint(), profiles);
     let (counting, previous, started) = {
-        let mut cache = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
-        let cache = cache.get_or_insert_with(HashMap::new);
+        let mut cache = entry
+            .readers
+            .counts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         match cache.get(&key) {
             Some((at, counting, previous)) if *at == version => {
                 (Arc::clone(counting), previous.clone(), false)

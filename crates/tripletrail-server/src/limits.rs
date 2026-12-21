@@ -877,16 +877,24 @@ pub(crate) fn check_quota_unless(
     if let (Some(used), Some(quota)) = (usage.memory, limits.max_memory)
         && used >= quota
     {
-        // The map's caches of the dataset (#392) go first (#583): they are made again on
-        // request, where the engine's indexes are what queries run on. Then the engine's
-        // part of the quota is what the caches left.
-        let caches = crate::memory::of(entry).map_or(0, |m| m.map_caches) as u64;
+        // The map's caches of the dataset (#392) go first (#583), then the REST and Search
+        // APIs' and GraphQL's (#1445): they are made again on request, where the engine's
+        // indexes are what queries run on. Then the engine's part of the quota is what the
+        // caches left.
+        let caches = crate::memory::of(entry).map_or(0, |m| m.map_caches + m.reader_caches) as u64;
         let engine = used.saturating_sub(caches);
         let for_caches = quota.saturating_sub(1).saturating_sub(engine);
+        let readers = entry.readers.bytes() as u64;
         let mut dropped = entry
             .map
-            .shrink(usize::try_from(for_caches).unwrap_or(usize::MAX));
-        let caches = entry.map.bytes() as u64;
+            .shrink(usize::try_from(for_caches.saturating_sub(readers)).unwrap_or(usize::MAX));
+        let map = entry.map.bytes() as u64;
+        dropped.extend(
+            entry
+                .readers
+                .shrink(usize::try_from(for_caches.saturating_sub(map)).unwrap_or(usize::MAX)),
+        );
+        let caches = map + entry.readers.bytes() as u64;
         let target =
             usize::try_from(quota.saturating_sub(1).saturating_sub(caches)).unwrap_or(usize::MAX);
         dropped.extend(entry.engine.evict_derived(target));

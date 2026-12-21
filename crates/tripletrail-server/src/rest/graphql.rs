@@ -32,8 +32,8 @@ use async_graphql::{ErrorExtensions, SelectionField, Value as GqlValue};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tripletrail::oxigraph::model::NamedNode;
 use tripletrail::shapes::Reader;
@@ -117,10 +117,20 @@ fn size(v: &Value) -> usize {
     }
 }
 
-/// The schemas made, by dataset and view, with the datasets they were made from.
-type SchemaCache = HashMap<(u64, Option<u64>), (Sets, Schema)>;
-static SCHEMAS: Mutex<Option<SchemaCache>> = Mutex::new(None);
+/// The schemas made of one dataset, by view, with the datasets they were made from; kept on
+/// the dataset's entry (#1445).
+pub(crate) type SchemaCache = HashMap<Option<u64>, (Sets, Schema)>;
 const SCHEMAS_KEPT: usize = 64;
+
+/// Roughly the heap bytes of a dataset's kept schemas (`readerCaches`, #1445): a schema has no
+/// size of its own to ask, so each counts as much again as the datasets it was made from,
+/// whose types, fields and arguments it holds.
+pub(crate) fn schemas_bytes(cache: &SchemaCache) -> usize {
+    cache
+        .values()
+        .map(|(sets, _)| 256 + super::sets_heap(sets))
+        .sum()
+}
 
 /// Reads a GraphQL request: `GET ?query=&variables=&operationName=`, or `POST` with a JSON
 /// body (`application/json`) or the query itself (`application/graphql`).
@@ -240,20 +250,24 @@ pub(crate) fn answer(
 
 /// The schema of `sets`, made once per dataset, view and datasets.
 fn schema(entry: &Entry, view: &View, sets: &Sets) -> Result<Schema, HttpError> {
-    let key = (entry.id, view.fingerprint());
-    if let Some((made_from, schema)) = SCHEMAS
+    let key = view.fingerprint();
+    if let Some((made_from, schema)) = entry
+        .readers
+        .schemas
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|c| c.get(&key))
+        .get(&key)
         && Arc::ptr_eq(made_from, sets)
     {
         return Ok(schema.clone());
     }
     let schema = make_schema(sets)
         .map_err(|e| HttpError(500, format!("The GraphQL schema could not be made: {e}")))?;
-    let mut cache = SCHEMAS.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = cache.get_or_insert_with(HashMap::new);
+    let mut cache = entry
+        .readers
+        .schemas
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if cache.len() >= SCHEMAS_KEPT {
         cache.clear();
     }

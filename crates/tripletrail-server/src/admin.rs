@@ -162,6 +162,8 @@ pub(crate) struct Entry {
     pub(crate) gate: crate::limits::Gate,
     /// What the map, its tiles and the OGC API keep of the dataset (#584), dropped with it.
     pub(crate) map: crate::map_state::MapState,
+    /// What the REST and Search APIs and GraphQL keep of the dataset (#1445), dropped with it.
+    pub(crate) readers: crate::reader_caches::ReaderCaches,
     /// The [`crate::auth::Auth::loads`] whose shared row rules were computed for the dataset
     /// (enterprise #110).
     pub(crate) rules_warmed: std::sync::atomic::AtomicU64,
@@ -176,6 +178,7 @@ impl Entry {
         Self {
             id,
             map: crate::map_state::MapState::default(),
+            readers: crate::reader_caches::ReaderCaches::default(),
             rules_warmed: std::sync::atomic::AtomicU64::new(0),
             compaction: crate::auto_compact::DatasetState::default(),
             name,
