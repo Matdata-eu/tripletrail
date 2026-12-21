@@ -3581,7 +3581,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   *Lift with Facade-X*, opens on the **Import** page with its lift drafted, one after the other. **New dataset** (#1480)
   first asks what you want to do, in four tiles: *Start empty*, *Restore a backup*, *Open a
   directory* (a dataset directory already on the server, served read-only or read-write; nothing
-  is copied) or *Add an alias*. It then shows only the fields that need, a sentence that says what
+  is copied) or *Add an alias*. It then shows only the fields it needs, a sentence that says what
   will happen (for example "Creates an empty, read-write dataset scratch, on disk in
   /srv/tt/scratch, kept after a restart.") and a button named after it (Create dataset, Restore,
   Open, Add alias). What the server cannot offer is greyed out with the reason: *On disk* without

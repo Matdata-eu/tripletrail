@@ -1,5 +1,5 @@
 // The New dataset dialog (#1480): four tiles by what you want to do (Start empty, Restore a
-// backup, Open a directory, Add an alias), then only the fields that needs, a sentence that says
+// backup, Open a directory, Add an alias), then only the fields it needs, a sentence that says
 // what will happen and a button that names it. Options the server cannot offer are greyed out with
 // the reason. Each tile creates the dataset the API makes for the same parameters.
 // `TRIPLETRAIL_BIN` names the `tripletrail` binary (`target/debug/tripletrail` by default).

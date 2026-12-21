@@ -568,7 +568,7 @@
     if (!target) return;
     try {
       await api("POST", `/$/datasets/${encodeURIComponent(ds.name)}/snapshot`, { params: { location: target } });
-      toast("Snapshot written to " + target + ". Attach it read-only from New dataset.", "ok");
+      toast("Snapshot written to " + target + ". Open it read-only from New dataset (Open a directory).", "ok");
     } catch (e) { fail(e); }
   }
   async function detach(ds) {

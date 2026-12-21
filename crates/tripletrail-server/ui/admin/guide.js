@@ -103,7 +103,7 @@
       { art: ART.add, title: "New dataset",
         text: "Start empty, restore a backup, open a dataset directory already on the server, or add an alias. Pick what you want to do; the dialog asks only what that needs and says what will happen." },
       { art: ART.mmap, title: "Read-only releases",
-        text: "Attach a published release read-only: its files are memory-mapped, not loaded, so it opens at once and shares memory with the page cache." },
+        text: "Open a published release read-only from New dataset (Open a directory): its files are memory-mapped, not loaded, so it opens at once and shares memory with the page cache." },
     ] },
     { title: "Query", items: [
       { art: ART.query, title: "MatGUI",
