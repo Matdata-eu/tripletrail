@@ -102,8 +102,9 @@ test("without --docs-url the documentation links open docs.tripletrail.eu, the g
   const page = await context.newPage();
   await page.goto(base + "/$/ui/tasks");
   await page.locator("#tasks-intro").waitFor();
-  // The docs site serves the guide's home at / and its chapters under /guide/: there is no /guide/ page.
-  assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.tripletrail.eu/");
+  // The docs site serves the guide's home at / and its chapters under /guide/: there is no /guide/
+  // page. The Documentation button opens the chapter on the page (#1464).
+  assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.tripletrail.eu/guide/13-production#backups");
   assert.equal(await page.locator("#tasks-intro a").getAttribute("href"), "https://docs.tripletrail.eu/guide/13-production");
   await page.locator("#about-btn").click();
   const about = page.locator("dialog.about-dialog");

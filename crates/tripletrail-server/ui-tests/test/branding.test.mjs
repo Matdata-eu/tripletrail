@@ -133,7 +133,7 @@ test("every documentation link follows --docs-url (#1222)", async (t) => {
 
   await page.goto(base + "/$/ui/tasks");
   await page.locator("#tasks-intro").waitFor();
-  assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.example.org/tt/");
+  assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.example.org/tt/guide/13-production#backups");
   assert.equal(await page.locator("#tasks-intro a").getAttribute("href"), "https://docs.example.org/tt/guide/13-production");
   assert.equal(await page.locator("#backups-intro a").getAttribute("href"), "https://docs.example.org/tt/guide/13-production#backups");
   await page.goto(base + "/$/ui/access");

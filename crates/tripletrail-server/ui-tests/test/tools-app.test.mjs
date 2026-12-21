@@ -117,6 +117,8 @@ test("the start page: focus in the search box, a native dataset picker, a name f
   await frame.getByText("Brussels-South").first().waitFor();
   assert.equal(await page.locator("#tools-tabs a[aria-current=page]").textContent(), "Describe");
   assert.match(await page.title(), /^Describe · ds · /);
+  // The Documentation button opens the guide where it shows this page (#1464).
+  assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.tripletrail.eu/guide/10-maps-and-apis#describe-pages");
 });
 
 test("each tool opens from /~/: describe's cross-links, then the header's tabs", async (t) => {
@@ -132,11 +134,13 @@ test("each tool opens from /~/: describe's cross-links, then the header's tabs",
   await page.waitForURL(base + "/~/ds/map");
   await page.locator("#map-layers").getByText("Station").waitFor();
   assert.ok(await page.locator("#map-canvas canvas").count(), "the map draws on a canvas");
+  assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.tripletrail.eu/guide/10-maps-and-apis#the-map-page");
   // Search.
   await page.click("#tools-tabs >> text=Search");
   await page.waitForURL(base + "/~/ds/search");
   await page.locator("#sb-q").waitFor();
   await page.locator("#sb-results tbody tr").first().waitFor();
+  assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.tripletrail.eu/guide/10-maps-and-apis#the-search-page");
   // Query: MatGUI on the dataset's endpoint, with the tools' own tabs.
   await page.click("#tools-tabs >> text=Query");
   await page.waitForURL(base + "/~/ds/query");
@@ -147,6 +151,7 @@ test("each tool opens from /~/: describe's cross-links, then the header's tabs",
   await page.click(".topbar .brand");
   await page.waitForURL(base + "/~/");
   await page.locator("#start-q").waitFor();
+  assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.tripletrail.eu/guide/10-maps-and-apis#the-tools-app-the-tools-without-the-admin-pages");
 });
 
 test("an unknown dataset, and an unknown tool, show the not-found page", async (t) => {
