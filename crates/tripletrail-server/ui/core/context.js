@@ -51,6 +51,8 @@ function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vend
     return !embed || /(^|&)embed=1(&|$)/.test(s) ? query(s) : "?" + (s ? s + "&" : "") + "embed=1";
   };
   const named = (ds) => ds != null && ds !== "";
+  /** Whether `path` already starts with the base path. */
+  const underBase = (path) => !!base && (path === base || path.startsWith(base + "/"));
   const adminLink = (page, ds, q) => ui + page + (named(ds) ? "/" + enc(ds) : "") + query(q);
   const toolsLink = (page, ds, q) => {
     if (TOOLS.includes(page)) return named(ds) ? ui + enc(ds) + "/" + page + embedded(q) : ui + embedded("");
@@ -69,8 +71,10 @@ function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vend
     /** A service of a Workbench workspace (`sparql`, `examples`). */
     workspace: (id, service) => (server ? server + "workspaces/" + enc(id) + "/" + service : null),
     /** A file the UI serves from its vendor folder (`maplibre/`), with the base path.
-     *  `assets` is where the UI's files are, the pages' path unless told otherwise. */
-    vendor: (path = "") => base + assets + "vendor/" + path,
+     *  `assets` is where the UI's files are, the pages' path unless told otherwise. The tools
+     *  app reads it from its page, where the server already put the base path in front: it
+     *  gets it only once. */
+    vendor: (path = "") => (underBase(assets) ? "" : base) + assets + "vendor/" + path,
     /** A page of the UI: a tool (`query`, `search`, `map`, `explore`) or another page
      *  (`datasets`, `workbench`), of dataset `ds` when given, with the query string `q`.
      *  In the tools app, null for an admin page when the server has no admin UI. */
