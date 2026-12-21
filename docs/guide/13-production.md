@@ -59,7 +59,8 @@ curl -s -X POST -H 'Authorization: Bearer adm1n' 'http://localhost:7878/$/backup
 Run backups from cron or your scheduler with `curl`, and copy `data/backups` off the machine.
 The **Tasks & backups** page of the web UI does the same by hand. It says what each list is for
 and links to this chapter, as the Access pages link to [Access control](12-access-control.md);
-the book button in the top bar opens the whole guide. Those links go to docs.tripletrail.eu: a
+the book button in the top bar opens the guide where it shows the page you are on (the Map page
+opens [The Map page](10-maps-and-apis.md#the-map-page)). Those links go to docs.tripletrail.eu: a
 server whose users cannot reach it, or that serves its own copy of the guide, points them
 elsewhere with `--docs-url` (an http(s) URL, or a path on the server such as `/docs`). See
 [backups](../server.md#backups).
