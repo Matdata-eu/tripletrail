@@ -90,6 +90,13 @@ test("a context under another path: the tools app, behind a base path", () => {
   assert.strictEqual(c.queryStore, "tripletrail-tools");
   // Module imports and style sheets skip base.js, so the vendor path carries the base path.
   assert.strictEqual(c.vendor("maplibre/"), "/tt/~/vendor/maplibre/");
+  // The tools app's page gives its files' path with the base path in front already: the
+  // base path goes in front once (it went twice, /tt/tt/~/assets/…).
+  const page = Context.create({ base: "/tt", app: "tools", ui: "/~/", assets: "/tt/~/assets/0.6.0-ab/" });
+  assert.strictEqual(page.vendor("maplibre/maplibre-gl.mjs"), "/tt/~/assets/0.6.0-ab/vendor/maplibre/maplibre-gl.mjs");
+  // A base path that is only the start of the first segment is not the base path.
+  const other = Context.create({ base: "/tt", ui: "/~/", assets: "/ttx/" });
+  assert.strictEqual(other.vendor("m/"), "/tt/ttx/vendor/m/");
   // Links and fetches get the base path from base.js.
   assert.strictEqual(c.link("search", "kg"), "/~/search/kg");
   assert.strictEqual(c.datasets, "/$/datasets");
