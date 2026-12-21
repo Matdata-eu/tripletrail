@@ -11,6 +11,10 @@ Fixes for 0.6.x, backported from `main`. A backport adds its entry here, not as 
 [`changelog.d/`](changelog.d/README.md): while `Cargo.toml` names a released version,
 `.github/scripts/release-notes.sh --check` refuses entries left there.
 
+## 0.6.1 - 2026-12-21
+
+Three fixes for the tools app and the class list. The store format is unchanged: 0.6.1 opens 0.6.0 datasets as they are.
+
 ### Fixed
 
 - The Documentation button in the top bar opens the guide at the section on the page you are on (the Map page opens "The Map page", the Shapes page "The Shapes page"), in the admin UI and the tools app. In the tools app it opened `guide/`, a page the documentation site does not have (#1464).
