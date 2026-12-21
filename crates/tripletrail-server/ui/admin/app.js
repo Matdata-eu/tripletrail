@@ -919,6 +919,8 @@
     fitTabs();
     const site = document.documentElement.dataset.siteName || "TripleTrail";
     document.title = tab ? `${tab.textContent.trim()} · ${site}` : site;
+    // The Documentation button opens the guide where it shows this page.
+    $("#docs-link").href = docs(window.TripleTrailContext.guidePage(page));
     if (page === "datasets") { if (!name) dsFromLink(); renderDatasets(); if (name) openDataset(name); }
     else if (page === "query") Query.render(shared, name);
     else if (page === "map") {
