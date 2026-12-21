@@ -1,7 +1,7 @@
 [
   {
     "version": "0.6.0",
-    "date": "2026-12-20",
+    "date": "2026-12-21",
     "new": [
       "The tools app at /~/: search, the map, Explore, describe pages and queries for the people who read the data, without the admin pages.",
       "Configure the tools app per server and per dataset: title, logo, links, which tools, a shapes profile, or an app of its own.",
@@ -18,6 +18,7 @@
     "fixed": [
       "The describe card's Export menu downloads again when signed in to the tools app.",
       "The OGC and REST APIs' OpenAPI definitions list the writes and their answers.",
+      "The tools app's Query page draws the Geo tab over a base map.",
       "Sign out in the tools app stays signed out."
     ]
   },

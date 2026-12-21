@@ -11,7 +11,7 @@ Fixes for 0.6.x, backported from `main`. Until a release, its entries are files 
 [`changelog.d/`](changelog.d/README.md), one per change; `.github/scripts/changelog.py show`
 prints them as they will stand here.
 
-## 0.6.0 - 2026-12-20
+## 0.6.0 - 2026-12-21
 
 The tools app: search, the map, Explore, describe pages and queries for the people who read the data, at `/~/` beside the admin UI, without the admin pages. It is configured per server and per dataset (title, logo, links, which tools, a shapes profile, an app of its own), signs in with an API key or single sign-on (Enterprise), is checked against WCAG 2.1 AA, can be shown in a frame on another site, and can be served as static files from a web server of your own. Shapes now keep a history of who changed what, the path search and Explore find the nearest nodes that meet a condition, and Explore turns what it shows into a query. Read the upgrade notes first.
 
@@ -166,6 +166,10 @@ Read this first.
 - Every request the tools app makes to the server says `X-TripleTrail-Client: tools`, so the
   audit log names it as `app`: also the describe page (now asked for by the app and shown from
   its answer), and the Map's collections and facets of a layer (#1431).
+- The tools app's Query page draws the results' **Geo** tab over a base map again (#1439): it
+  offers the Map page's base maps (those of `--tools-config`, else `--map-tiles` and
+  `--map-basemap`) and none, instead of MatGUI's own list, whose tile hosts the app's
+  Content-Security-Policy refused, which left the route on a grey background.
 - **Sign out in the tools app stays signed out** (enterprise#200). On a server that reads nothing
   without credentials, Sign out of a single sign-on session loaded the page again, which went
   through the sign-in, and a provider that still knew the browser signed it straight back in. The
