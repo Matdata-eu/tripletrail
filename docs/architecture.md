@@ -404,7 +404,11 @@ feature again; a request counts without lengths if it is not made in time. They 
 `/$/stats` as `mapCaches`, and a memory quota drops them before the engine's indexes
 (`MapState::shrink`, #583); at most 8 limited views keep facet indexes. They belong to the
 dataset's entry (#584): its `MapState` (`map_state.rs`) is made with the entry and dropped with
-it, so deleting or replacing a dataset frees them with no call per cache. `MapState::bytes()` is
+it, so deleting or replacing a dataset frees them with no call per cache. What the REST API,
+GraphQL and Search keep (the collections the shapes give each view and reader, the GraphQL
+schemas made of them and the Search page's class counts) belongs to the entry the same way, as
+its `ReaderCaches` (`reader_caches.rs`, #1445): counted as `readerCaches` and dropped under a
+memory quota after the map's caches and before the engine's indexes. `MapState::bytes()` is
 `mapCaches`, and `MapState::on_new_version()` drops what is kept of the data before a version
 once its warm-up is over (#511). Before that, the warm-up's incremental index update
 (`facet_index::update`) answers the boxes of the features a write changed, before and after it,

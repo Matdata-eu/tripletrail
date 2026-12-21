@@ -37,7 +37,7 @@ use crate::ogc::{
 use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tripletrail::oxigraph::model::{
     Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
@@ -78,7 +78,7 @@ const RESERVED: &[&str] = &["id", "type", "truncated", "@context"];
 
 /// A dataset of the API: a node shape with a target class.
 #[derive(Clone)]
-struct ApiSet {
+pub(crate) struct ApiSet {
     slug: String,
     /// The node shape.
     node: Term,
@@ -143,13 +143,51 @@ impl Field {
 }
 
 type Sets = Arc<Vec<ApiSet>>;
-type SetCache =
-    HashMap<(u64, Option<u64>, &'static str, Vec<String>), (crate::ogc::DataVersion, Sets)>;
-/// The datasets per (dataset, grants' fingerprint, reader, profiles asked, #1367), with the
-/// data version they were made for.
-static SETS: Mutex<Option<SetCache>> = Mutex::new(None);
-/// Sets of grants whose datasets are kept, over all datasets.
+/// The datasets of one dataset per (grants' fingerprint, reader, profiles asked, #1367), with
+/// the data version they were made for; kept on the dataset's entry (#1445).
+pub(crate) type SetCache =
+    HashMap<(Option<u64>, &'static str, Vec<String>), (crate::ogc::DataVersion, Sets)>;
+/// Sets of grants whose datasets are kept, per dataset.
 const SETS_KEPT: usize = 64;
+
+/// Roughly the heap bytes of a dataset's kept datasets (`readerCaches`, #1445).
+pub(crate) fn sets_bytes(cache: &SetCache) -> usize {
+    cache
+        .iter()
+        .map(|((_, _, profiles), (_, sets))| {
+            64 + profiles.iter().map(String::capacity).sum::<usize>() + sets_heap(sets)
+        })
+        .sum()
+}
+
+/// Roughly the heap bytes of `sets`: each dataset with its keys and their JSON Schemas.
+fn sets_heap(sets: &[ApiSet]) -> usize {
+    sets.iter()
+        .map(|s| {
+            size_of::<ApiSet>()
+                + s.slug.capacity()
+                + s.title.capacity()
+                + s.class.as_str().len()
+                + s.label.as_ref().map_or(0, String::capacity)
+                + s.description.as_ref().map_or(0, String::capacity)
+                + s.excludes
+                    .iter()
+                    .map(|c| c.as_str().len() + 24)
+                    .sum::<usize>()
+                + s.fields.iter().map(field_heap).sum::<usize>()
+        })
+        .sum()
+}
+
+fn field_heap(f: &Field) -> usize {
+    size_of::<Field>()
+        + f.key.capacity()
+        + f.path.capacity()
+        + crate::memory::json_bytes(&f.schema)
+        + f.embed
+            .as_ref()
+            .map_or(0, |e| e.iter().map(field_heap).sum())
+}
 
 /// Answers `GET /{ds}/api/{rest}`; `base` is the absolute URL of `/{ds}/api`. `view`: the
 /// graphs and rows the caller may read, when not all (#203); everything is read from those.
@@ -615,13 +653,14 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
         .into_iter()
         .map(NamedNode::into_string)
         .collect();
-    let key = (entry.id, view.fingerprint(), reader.name(), profiles);
+    let key = (view.fingerprint(), reader.name(), profiles);
     if let Some(version) = version
-        && let Some((made_for, sets)) = SETS
+        && let Some((made_for, sets)) = entry
+            .readers
+            .sets
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|c| c.get(&key))
+            .get(&key)
         && *made_for == version
     {
         return Ok(Arc::clone(sets));
@@ -631,8 +670,7 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
     file_most_specific(state, entry, view, &shapes, &mut sets)?;
     let sets = Arc::new(sets);
     if let Some(version) = version {
-        let mut cache = SETS.lock().unwrap_or_else(|e| e.into_inner());
-        let cache = cache.get_or_insert_with(HashMap::new);
+        let mut cache = entry.readers.sets.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= SETS_KEPT {
             cache.clear();
         }

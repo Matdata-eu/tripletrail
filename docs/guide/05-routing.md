@@ -71,6 +71,28 @@ tripletrail query --data network.ttl --format csv \
 unknown parameter pgr:start_vd; did you mean pgr:start_vid?
 ```
 
+A misspelt function is named the same way, with the function you probably meant:
+
+<!-- test: run fails -->
+```sh
+tripletrail query --data network.ttl --format csv \
+  --query 'PREFIX ex: <https://example.org/rail#>
+           PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+           SELECT ?seq WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
+             [] pgr:function pgr:pgr_dijkstr ; pgr:start_vid ex:OTN ; pgr:end_vid ex:LG ;
+                pgr:seq ?seq .
+             { SELECT ?id ?source ?target ?cost WHERE {
+                 ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost } } } }'
+```
+
+<!-- test: output contains -->
+```text
+unknown function pgr:pgr_dijkstr; did you mean pgr:pgr_dijkstra?
+```
+
+A pgRouting function that TripleTrail does not run, such as `pgr:pgr_cuthillMckeeOrdering`, is
+named as one: `pgr:pgr_cuthillMckeeOrdering is a pgRouting function TripleTrail does not have`.
+
 ## The shortest route
 
 The functions run inside `SERVICE <http://w3id.org/tripletrail/pgr>`. A blank node `[]` holds the
