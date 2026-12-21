@@ -3820,7 +3820,9 @@ fn branded_pages_carry_the_operators_name_logo_and_colour() {
     assert!(page.contains("<img class=\"logo-img\" src=\"/$/ui/brand/logo\""));
     assert!(page.contains("--yasgui-brand:#00634f"));
     assert!(!page.contains("{{"), "a placeholder is left");
-    for p in ["/$/ui/api/kg", "/$/ui/graphql/kg"] {
+    // The GraphQL playground keeps its own page; the API page is the admin UI's (#1489).
+    assert!(text("/$/ui/api/kg").contains("<title>Rail &lt;KG&gt;</title>"));
+    for p in ["/$/ui/graphql/kg"] {
         let page = text(p);
         assert!(page.contains(">Rail &lt;KG&gt;</a>"), "{p}");
         assert!(page.contains("--brand:#00634f"), "{p}");
@@ -3931,7 +3933,8 @@ fn banner_footer_links_and_contact_reach_the_pages() {
     ));
     assert!(page.contains("data-support-url=\"https://example.org/help\""));
     assert!(page.contains("data-contact-email=\"data@example.org\""));
-    let api = get("/$/ui/api/kg");
+    // The GraphQL playground's page of its own allows the brand's image host.
+    let api = get("/$/ui/graphql/kg");
     assert!(
         api.header("Content-Security-Policy")
             .unwrap()
