@@ -239,7 +239,11 @@ table.grid { width: 100%; border-collapse: collapse; }
 
 /* buttons and fields, as MatGUI's */
 .btn { height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--yasgui-button-text, var(--text-2)); cursor: pointer; white-space: nowrap; }
-a.btn { display: inline-flex; align-items: center; text-decoration: none; }
+/* A link or a menu's summary styled as a button: centred like a <button> (Records, #1484). */
+a.btn, summary.btn { display: inline-flex; align-items: center; }
+a.btn { text-decoration: none; }
+summary.btn { list-style: none; }
+summary.btn::-webkit-details-marker { display: none; }
 .btn:hover { background: var(--surface-2); color: var(--text); }
 .btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--yasgui-on-brand, #fff); }
 .btn.primary:hover { background: var(--brand-strong); border-color: var(--brand-strong); }
@@ -249,6 +253,8 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn:focus-visible, .icon-btn:focus-visible, .status-btn:focus-visible, .tabs a:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 input[type=text], input[type=password], input:not([type]), select { height: 32px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 0 8px; min-width: 0; }
+/* A small select or field sits beside .btn.small at its height (#1484). */
+select.small, input.small { height: 26px; padding: 0 6px; }
 input:focus, select:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
 /* Every field outside the top bar as the ones above: the page's surface, not the browser's grey. */
 main :is(input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file], [type=submit], [type=button], [type=reset]), select, textarea),
@@ -1351,7 +1357,8 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .records-open-in > summary::-webkit-details-marker { display: none; }
 .records-open-in-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 6; display: flex; flex-direction: column; gap: 4px; padding: 6px;
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 18px rgb(16 24 40 / 14%); min-width: 150px; }
-.records-open-in-menu .btn { justify-content: flex-start; }
+/* Menu items, links or buttons, read the same: full width, text on the left (Open in and ⋯). */
+.records-open-in-menu .btn, .records-more-menu .btn { display: flex; align-items: center; justify-content: flex-start; width: 100%; text-align: left; }
 .records-tabs { display: flex; gap: 16px; border-bottom: 1px solid var(--border); margin-bottom: 8px; }
 .records-tab { border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; padding: 6px 0; margin-bottom: -1px; border-bottom: 2px solid transparent; cursor: pointer; }
 .records-tab[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--brand); }
@@ -1440,6 +1447,11 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .records-edit-iri input { flex: 1; }
 .records-actions .grow { flex: 1; }
 .records-conflict table { width: 100%; }
+/* Records' "Add a column" (#1487). */
+.records-column .dlg-body { display: flex; flex-direction: column; gap: 10px; min-width: min(480px, 90vw); }
+.records-column-field { display: flex; flex-direction: column; gap: 4px; }
+.records-column-check { display: flex; align-items: center; gap: 6px; }
+.records-column .error:empty { display: none; }
 /* The Records CSV import (#1155). */
 .records-import { width: min(960px, calc(100vw - 32px)); }
 .records-import table { width: 100%; }
@@ -1504,7 +1516,6 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .records-more-menu, .records-add-filter-form { position: absolute; top: calc(100% + 4px); z-index: 20; display: flex; flex-direction: column; gap: 4px; padding: 8px;
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,.12); white-space: nowrap; }
 .records-more-menu { right: 0; min-width: 200px; }
-.records-more-menu .btn { text-align: left; }
 .records-more-menu hr { width: 100%; border: 0; border-top: 1px solid var(--border); margin: 2px 0; }
 .records-more-columns { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 40dvh; overflow: auto; }
 .records-more-columns legend { color: var(--muted); padding: 0; margin-bottom: 2px; }
@@ -1520,6 +1531,7 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .records-add-filter-btn { color: var(--brand); border-color: transparent; background: none; }
 .records-add-filter-form { left: 0; flex-direction: row; align-items: center; }
 .records-add-filter-form input { width: 130px; }
+.records-add-filter-form :is(select, input) { height: 26px; padding: 0 6px; font-size: 12px; }
 .records-add-filter-form input[hidden] { display: none; }
 .records-add-filter-form .error:empty { display: none; }
 .records-table a.records-iri { color: var(--brand); text-decoration: none; }

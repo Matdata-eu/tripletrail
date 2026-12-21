@@ -447,3 +447,99 @@ fn urlencode(s: &str) -> String {
         })
         .collect()
 }
+
+// A column added on the Records page (#1487) is a property shape of the class's node shape,
+// written by the Shapes page's own edit: `search/classes` names the shape, the edit adds the
+// property (to a refining shape of the own set, for a generated shape), and then the Records
+// grid (`search/classes`), the Shapes page (`outline`) and its History all show the same.
+#[test]
+fn a_column_added_from_records_is_a_property_shape_on_the_shapes_page() {
+    let dir = tripletrail_testdir::tempdir("shapes-history-records-column");
+    let base = start(&dir);
+    let classes = |base: &str| -> Vec<Value> {
+        let (status, answer) = call("GET", &format!("{base}/kg/search/classes"), None);
+        assert_eq!(status, 200, "{answer}");
+        answer["classes"].as_array().unwrap().clone()
+    };
+    let class = |all: &[Value], id: &str| all.iter().find(|c| c["id"] == id).unwrap().clone();
+    let before = class(&classes(&base), "Station");
+    let shape = before["shape"]
+        .as_str()
+        .expect("the class names its node shape")
+        .to_owned();
+    assert!(shape.starts_with("urn:tripletrail:shape:"), "{before}");
+    assert_eq!(before["writable"], true, "{before}");
+    let platforms = format!("{EX}platforms");
+    let (status, answer) = call(
+        "POST",
+        &format!("{base}/$/datasets/kg/shapes/edit"),
+        Some(&json!({
+            "properties": [{ "shape": shape, "path": platforms, "name": "Platforms",
+                             "datatype": "http://www.w3.org/2001/XMLSchema#integer" }],
+            "changes": [{ "shape": shape, "path": platforms, "constraint": "maxCount", "value": 1 }],
+        })),
+    );
+    assert_eq!(status, 200, "{answer}");
+    // The grid: the new column, writable, beside those the data gave.
+    let after = class(&classes(&base), "Station");
+    assert_eq!(after["shape"], shape.as_str(), "{after}");
+    let props = after["properties"].as_array().unwrap();
+    let column = props
+        .iter()
+        .find(|p| p["path"] == format!("<{platforms}>"))
+        .unwrap_or_else(|| panic!("a platforms column in {after}"));
+    assert_eq!(column["title"], "Platforms", "{column}");
+    assert_eq!(column["kind"], "number", "{column}");
+    assert_eq!(column["single"], true, "{column}");
+    assert_eq!(column["writable"], true, "{column}");
+    for key in ["code", "name"] {
+        assert!(props.iter().any(|p| p["key"] == key), "{key} in {after}");
+    }
+    // The Shapes page: the same property on the same node shape, which the own set refines.
+    let (status, outline) = call("GET", &format!("{base}/$/datasets/kg/shapes/outline"), None);
+    assert_eq!(status, 200, "{outline}");
+    let row = outline["shapes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["iri"] == shape.as_str())
+        .unwrap()
+        .clone();
+    assert!(
+        row["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["path"] == platforms.as_str()),
+        "{row}"
+    );
+    // One change in the History, an edit.
+    let kinds: Vec<String> = activities(&base).into_iter().map(|a| a.0).collect();
+    assert_eq!(kinds, ["edit"]);
+    // A link to another class is a reference column; a property the shape has is refused.
+    let operator = format!("{EX}operator");
+    let (status, answer) = call(
+        "POST",
+        &format!("{base}/$/datasets/kg/shapes/edit"),
+        Some(
+            &json!({ "properties": [{ "shape": shape, "path": operator, "class": format!("{EX}Operator") }] }),
+        ),
+    );
+    assert_eq!(status, 200, "{answer}");
+    let after = class(&classes(&base), "Station");
+    let link = after["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["path"] == format!("<{operator}>"))
+        .unwrap_or_else(|| panic!("an operator column in {after}"))
+        .clone();
+    assert_eq!(link["kind"], "reference", "{link}");
+    assert_eq!(link["target"], "Operator", "{link}");
+    let (status, _) = call(
+        "POST",
+        &format!("{base}/$/datasets/kg/shapes/edit"),
+        Some(&json!({ "properties": [{ "shape": shape, "path": platforms }] })),
+    );
+    assert_eq!(status, 409);
+}
