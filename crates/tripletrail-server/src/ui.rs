@@ -724,6 +724,14 @@ pub(crate) fn tools(
             if let Some(basemaps) = shown.basemaps_json() {
                 config["basemaps"] = basemaps;
             }
+            // The server's own base maps (`--map-tiles`, `--map-basemap`), as the Map page's
+            // style lists them: the backgrounds the Query page's Geo tab offers when the tools
+            // configuration names none, the ones the app's CSP lets it load (#1439).
+            config["serverBasemaps"] = crate::tiles::basemaps(
+                state.options.map_tiles.as_deref(),
+                state.options.map_attribution.as_deref(),
+                &state.options.map_basemaps,
+            );
             // Browser sign-in with single sign-on (enterprise#15): the app's sign-in goes
             // through it, and a session signs out at `/$/sso/logout`.
             #[cfg(feature = "enterprise")]
