@@ -1,5 +1,7 @@
 # oxrdfxml, patched for TripleTrail
 
+Base: oxrdfxml 0.2.5
+
 This is [oxrdfxml](https://crates.io/crates/oxrdfxml) 0.2.5, Oxigraph's RDF/XML parser and
 serializer (MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`),
 used through `[patch.crates-io]` in the workspace, `python/Cargo.toml` and `fuzz/Cargo.toml`.

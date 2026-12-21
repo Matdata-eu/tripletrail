@@ -1,5 +1,7 @@
 # spargebra, patched for TripleTrail
 
+Base: spargebra 0.4.8
+
 This is [spargebra](https://crates.io/crates/spargebra) 0.4.8, Oxigraph's SPARQL parser
 (MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`), used through
 `[patch.crates-io]` in the workspace, `python/Cargo.toml` and `fuzz/Cargo.toml`, so that

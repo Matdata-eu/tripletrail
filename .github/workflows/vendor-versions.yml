@@ -1,0 +1,83 @@
+name: Vendored crates
+
+# The crates in vendor/ are upstream releases with TripleTrail's changes on top (decision record
+# 0018). Every Monday this compares the `Base:` line of each vendor/*/TRIPLETRAIL.md with the
+# latest release on crates.io (#1444) and opens one issue (type Task, on the board in Inbox), or
+# updates the open one, listing the crates behind. When none is behind it closes that issue. It
+# only reads and files: it never runs on a pull request. Catching a crate up is a pull request
+# (CONTRIBUTING.md, "Vendored crates").
+
+on:
+  schedule:
+    - cron: "40 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TITLE: "chore(vendor): vendored crates behind their latest release"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      # To start the Project workflow for a new issue.
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the vendored crates with crates.io
+        id: check
+        run: |
+          set -uo pipefail
+          # A crate behind exits 1, a missing line or registry 2: keep the status for the next
+          # step instead of ending this one.
+          status=0
+          python3 -I .github/scripts/vendor-versions.py >"$RUNNER_TEMP/table.md" || status=$?
+          echo "status=$status" >>"$GITHUB_OUTPUT"
+          tee -a "$GITHUB_STEP_SUMMARY" <"$RUNNER_TEMP/table.md"
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS: ${{ steps.check.outputs.status }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          n=$(gh api "repos/$REPO/issues?state=open&per_page=100" \
+            --jq "[.[] | select(.title == env.TITLE and (.pull_request | not))][0].number // empty")
+          if [ "$STATUS" = 0 ]; then
+            if [ -n "$n" ]; then
+              gh api "repos/$REPO/issues/$n/comments" -f body="Every vendored crate is on its latest release ([run]($RUN))." >/dev/null
+              gh api -X PATCH "repos/$REPO/issues/$n" -f state=closed -f state_reason=completed >/dev/null
+              echo "closed #$n"
+            fi
+            exit 0
+          fi
+          {
+            echo "The weekly check found a crate in \`vendor/\` behind its latest release on crates.io, or one it could not check ([run]($RUN))."
+            echo
+            cat "$RUNNER_TEMP/table.md"
+            echo
+            echo "**Marks** counts the \`tripletrail\` comments that mark a change to carry over. To catch a crate up, see CONTRIBUTING.md, \"Vendored crates\", and decision record 0018: one pull request per crate family, with the tests its \`TRIPLETRAIL.md\` names."
+          } >"$RUNNER_TEMP/body.md"
+          if [ -n "$n" ]; then
+            gh api -X PATCH "repos/$REPO/issues/$n" -F body=@"$RUNNER_TEMP/body.md" >/dev/null
+            echo "updated #$n"
+          else
+            gh api "repos/$REPO/issues" -f title="$TITLE" -F body=@"$RUNNER_TEMP/body.md" -f type=Task --jq '"opened #\(.number)"' \
+              || gh api "repos/$REPO/issues" -f title="$TITLE" -F body=@"$RUNNER_TEMP/body.md" --jq '"opened #\(.number)"'
+            # An issue opened with this job's token starts no workflow, so the Project workflow,
+            # which puts new issues on the board (Inbox), is started by hand.
+            gh api "repos/$REPO/actions/workflows/project.yml/dispatches" -f ref="$BRANCH"
+          fi

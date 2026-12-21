@@ -1,5 +1,7 @@
 # sparopt, patched for TripleTrail
 
+Base: sparopt 0.3.10
+
 This is [sparopt](https://crates.io/crates/sparopt) 0.3.9 with the fixes of 0.3.10 (#1340, item
 27; `Cargo.toml` keeps 0.3.9, as oxigraph 0.5.13 asks for `=0.3.9`), Oxigraph's SPARQL optimizer
 (MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`), used through `[patch.crates-io]` in the workspace and in

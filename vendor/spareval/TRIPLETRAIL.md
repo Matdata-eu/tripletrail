@@ -1,5 +1,7 @@
 # spareval, patched for TripleTrail
 
+Base: spareval 0.2.10
+
 This is [spareval](https://crates.io/crates/spareval) 0.2.9 with the fixes of 0.2.10 (#1340;
 `Cargo.toml` keeps 0.2.9, as oxigraph 0.5.13 asks for `=0.2.9`), Oxigraph's SPARQL evaluator
 (MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`), used through

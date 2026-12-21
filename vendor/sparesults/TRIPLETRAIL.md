@@ -1,5 +1,7 @@
 # sparesults, patched for TripleTrail
 
+Base: sparesults 0.3.5
+
 This is [sparesults](https://crates.io/crates/sparesults) 0.3.5, Oxigraph's parser and
 serializer of SPARQL query results (MIT OR Apache-2.0, by Tpt; used here under the MIT
 license, see `LICENSE-MIT`), used through `[patch.crates-io]` in the workspace,
