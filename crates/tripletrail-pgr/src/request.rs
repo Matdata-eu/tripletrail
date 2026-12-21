@@ -322,6 +322,8 @@ impl PgrFunction {
         Self::from_local(local).map(|f| (f, false))
     }
 
+    /// A name added here also goes in [`PGROUTING_FUNCTIONS`] or [`OWN_FUNCTIONS`], for the
+    /// "did you mean" of a misspelt function (#1440).
     fn from_local(local: &str) -> Option<Self> {
         Some(match local {
             "dijkstra" => Self::Dijkstra,
@@ -674,9 +676,8 @@ impl Request {
                 TermPattern::Variable(v) => outputs.push((name, v)),
                 TermPattern::NamedNode(n) => match name.as_str() {
                     "function" => {
-                        let (f, points) = PgrFunction::from_iri(n.as_str()).ok_or_else(|| {
-                            PgrError::Request(format!("unsupported function {n}"))
-                        })?;
+                        let (f, points) = PgrFunction::from_iri(n.as_str())
+                            .ok_or_else(|| PgrError::Request(unknown_function(n.as_str())))?;
                         function = Some(f);
                         with_points = points;
                         one_set = n.as_str().ends_with("CostMatrix");
@@ -1322,6 +1323,155 @@ pub(crate) const PARAMETERS: [&str; 52] = [
     "wait",
 ];
 
+/// The pgRouting functions TripleTrail runs, by their local name without `pgr_` (written
+/// `pgr:pgr_dijkstra`), for the "did you mean" of a misspelt function (#1440). The
+/// `withPoints` forms are in [`PgrFunction::from_iri`]; a test checks every name here runs.
+const PGROUTING_FUNCTIONS: &[&str] = &[
+    "aStar",
+    "aStarCost",
+    "aStarCostMatrix",
+    "articulationPoints",
+    "bandwidth",
+    "bdAstar",
+    "bdAstarCost",
+    "bdAstarCostMatrix",
+    "bdDijkstra",
+    "bdDijkstraCost",
+    "bdDijkstraCostMatrix",
+    "bellmanFord",
+    "biconnectedComponents",
+    "binaryBreadthFirstSearch",
+    "bipartite",
+    "boykovKolmogorov",
+    "breadthFirstSearch",
+    "bridges",
+    "chinesePostman",
+    "chinesePostmanCost",
+    "connectedComponents",
+    "contraction",
+    "createTopology",
+    "dagShortestPath",
+    "degree",
+    "depthFirstSearch",
+    "dijkstra",
+    "dijkstraCost",
+    "dijkstraCostMatrix",
+    "dijkstraNear",
+    "dijkstraNearCost",
+    "dijkstraVia",
+    "drivingDistance",
+    "edgeColoring",
+    "edgeDisjointPaths",
+    "edmondsKarp",
+    "edwardMoore",
+    "extractVertices",
+    "findCloseEdges",
+    "floydWarshall",
+    "full_version",
+    "hawickCircuits",
+    "isPlanar",
+    "johnson",
+    "KSP",
+    "kingOrdering",
+    "kruskal",
+    "kruskalBFS",
+    "kruskalDD",
+    "kruskalDFS",
+    "lengauerTarjanDominatorTree",
+    "lineGraph",
+    "lineGraphFull",
+    "makeConnected",
+    "maxCardinalityMatch",
+    "maxFlow",
+    "maxFlowMinCost",
+    "maxFlowMinCost_Cost",
+    "nodeNetwork",
+    "pickDeliver",
+    "pickDeliverEuclidean",
+    "separateCrossing",
+    "separateTouching",
+    "prim",
+    "primBFS",
+    "primDD",
+    "primDFS",
+    "pushRelabel",
+    "sequentialVertexColoring",
+    "sloanOrdering",
+    "stoerWagner",
+    "strongComponents",
+    "topologicalSort",
+    "transitiveClosure",
+    "trsp",
+    "trspVia",
+    "trspVia_withPoints",
+    "trsp_withPoints",
+    "TSP",
+    "TSPeuclidean",
+    "turnRestrictedPath",
+    "version",
+    "vrpOneDepot",
+    "withPoints",
+    "withPointsCost",
+    "withPointsCostMatrix",
+    "withPointsDD",
+    "withPointsKSP",
+    "withPointsVia",
+];
+
+/// TripleTrail's own functions, beyond pgRouting (written `rail:route`).
+const OWN_FUNCTIONS: &[&str] = &[
+    "analyzeGraph",
+    "buildTopology",
+    "checkTopology",
+    "compatibilityReport",
+    "compatibilityShapes",
+    "isochrone",
+    "networkInfo",
+    "paretoRoutes",
+    "reachable",
+    "refine",
+    "route",
+    "routeAt",
+    "routeHierarchical",
+    "shaclRules",
+];
+
+/// pgRouting functions TripleTrail does not have (pgRouting's function list, experimental and
+/// proposed ones included): named as such, not as misspelt (#1440).
+const PGROUTING_MISSING: &[&str] = &[
+    "betweennessCentrality",
+    "contractionDeadEnd",
+    "contractionHierarchies",
+    "contractionLinear",
+    "cuthillMckeeOrdering",
+];
+
+/// The error for a `pgr:function` TripleTrail does not run (#1440): a pgRouting function it
+/// lacks is named as one, any other name as unknown, with the nearest function when one is near.
+fn unknown_function(iri: &str) -> String {
+    let (prefix, local) = match (iri.strip_prefix(PGR), iri.strip_prefix(RAIL)) {
+        (Some(local), _) => ("pgr:", local),
+        (_, Some(local)) => ("rail:", local),
+        _ => return format!("unknown function <{iri}>; routing functions are in pgr: or rail:"),
+    };
+    let (pgr_, bare) = match local.strip_prefix("pgr_") {
+        Some(bare) => ("pgr_", bare),
+        None => ("", local),
+    };
+    if PGROUTING_MISSING.contains(&bare) {
+        return format!(
+            "{prefix}{local} is a pgRouting function TripleTrail does not have; see the routing reference for the ones it runs"
+        );
+    }
+    let names = PGROUTING_FUNCTIONS.iter().chain(OWN_FUNCTIONS).copied();
+    match tripletrail_store::names::nearest(bare, names) {
+        Some(near) => {
+            format!("unknown function {prefix}{local}; did you mean {prefix}{pgr_}{near}?")
+        }
+        None => format!("unknown function {prefix}{local}"),
+    }
+}
+
 /// The error for `pgr:name` with a value it does not take (#467): a name no routing call takes
 /// is named as unknown, with the nearest parameter when one is near; a known one gets
 /// `otherwise` ("unexpected IRI for", …).
@@ -1333,4 +1483,52 @@ fn unknown_or(name: &str, otherwise: &str) -> PgrError {
         Some(near) => format!("unknown parameter pgr:{name}; did you mean pgr:{near}?"),
         None => format!("unknown parameter pgr:{name}"),
     })
+}
+
+#[cfg(test)]
+mod function_names {
+    use super::*;
+
+    #[test]
+    fn every_listed_function_runs_and_no_missing_one_does() {
+        for name in PGROUTING_FUNCTIONS {
+            assert!(
+                PgrFunction::from_iri(&format!("{PGR}pgr_{name}")).is_some(),
+                "pgr_{name}"
+            );
+        }
+        for name in OWN_FUNCTIONS {
+            assert!(
+                PgrFunction::from_iri(&format!("{RAIL}{name}")).is_some(),
+                "{name}"
+            );
+        }
+        for name in PGROUTING_MISSING {
+            assert!(
+                PgrFunction::from_iri(&format!("{PGR}pgr_{name}")).is_none(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_misspelt_function_names_the_nearest_one() {
+        assert_eq!(
+            unknown_function(&format!("{PGR}pgr_dijkstr")),
+            "unknown function pgr:pgr_dijkstr; did you mean pgr:pgr_dijkstra?"
+        );
+        assert_eq!(
+            unknown_function(&format!("{RAIL}rout")),
+            "unknown function rail:rout; did you mean rail:route?"
+        );
+        assert_eq!(
+            unknown_function(&format!("{PGR}nothing_like_it")),
+            "unknown function pgr:nothing_like_it"
+        );
+        assert!(
+            unknown_function(&format!("{PGR}pgr_cuthillMckeeOrdering")).starts_with(
+                "pgr:pgr_cuthillMckeeOrdering is a pgRouting function TripleTrail does not have"
+            )
+        );
+    }
 }
