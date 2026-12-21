@@ -796,6 +796,21 @@ Above the grid are the class's name and count, **Edit cells**, the **⋯** menu 
   [below](#edit-a-record)), **Open as SPARQL** (the grid's query on the Query page), **Fit
   columns to the page**, **Fit to content**, **Pages instead of scrolling** (see below), and
   **Columns shown**, a box per column to hide or show it. Esc closes it.
+- **Add a column…** in the **⋯** menu (for a class that can be written) adds a property to the
+  class. A column *is* a property shape of the class's node shape, so this changes the
+  dataset's shapes, exactly as **Add a property** on the [Shapes page](#the-shapes-page)'s
+  Diagram does. Give the column a name (*Platforms*); the property's IRI is made from it in the
+  class's namespace (`https://example.org/rail#platforms`) until you type one of your own. Pick
+  its values: the Shapes page's kinds (Text, Whole number, Decimal number, Yes or no, Date, Date
+  and time, Web address) or a link to another class, and whether a record has **One value per
+  record** (`sh:maxCount 1`, on at first). **Add column** saves a new version of the dataset's
+  own shapes, and the grid shows the new, empty column, ready for **Edit cells**. For a
+  generated shape the own set gets a shape that refines it and holds only the new property, so
+  the properties the data gives keep coming from the data. The Shapes page then shows the
+  property on the same node shape, and its **History** lists the change, which a rollback
+  undoes. A property the class has already is refused in the form; when the shapes cannot be
+  changed here (they come from git, the dataset is read-only, or you may not change its
+  shapes), the form says why.
 
 The link keeps the search and the filters (`q=` and an `f=` per chip, such as
 `f=maxSpeed+ge+120`), so a filtered grid can be shared or bookmarked.
@@ -960,19 +975,20 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
 The page does it with the REST API's writes [below](#the-rest-api) (with `?dry=true` for the
 checks), and the geometry with the OGC API's (`PATCH` of the record's feature,
 [below](#ogc-api-features-data-for-gis-tools)). Which classes and keys you may write is in
-`/ds/search/classes`: per class `writable`, `rest` (where its records are written) and
-`collection` (where its geometry is written), per key `writable` and `required`:
+`/ds/search/classes`: per class `writable`, `rest` (where its records are written),
+`collection` (where its geometry is written) and `shape` (the node shape that **Add a column…**
+adds to), per key `writable` and `required`:
 
 <!-- test: run -->
 ```sh
-curl -s http://localhost:7878/ds/search/classes | grep -o '"rest":"[^"]*","title":"[^"]*","writable":true'
+curl -s http://localhost:7878/ds/search/classes | grep -o '"rest":"[^"]*","shape":"[^"]*","title":"[^"]*","writable":true'
 curl -s http://localhost:7878/ds/search/classes | grep -o '"collection":"[^"]*"'
 ```
 
 <!-- test: output -->
 ```text
-"rest":"Section","title":"Section","writable":true
-"rest":"Station","title":"Station","writable":true
+"rest":"Section","shape":"urn:tripletrail:shape:https%3A%2F%2Fexample.org%2Frail%23Section","title":"Section","writable":true
+"rest":"Station","shape":"urn:tripletrail:shape:https%3A%2F%2Fexample.org%2Frail%23Station","title":"Station","writable":true
 "collection":"Section"
 "collection":"Station"
 ```

@@ -104,7 +104,7 @@ test("the head: Edit cells, a ⋯ menu with CSV and SPARQL, and + New, all by ke
   await page.keyboard.press("Enter");
   const menu = page.locator(".records-more-menu");
   assert.deepEqual((await menu.locator("button").allInnerTexts()).map((s) => s.trim()),
-    ["Download CSV", "Import CSV…", "Open as SPARQL", "Fit columns to the page", "Fit to content"]);
+    ["Download CSV", "Import CSV…", "Add a column…", "Open as SPARQL", "Fit columns to the page", "Fit to content"]);
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement.id), "records-csv");
   // Esc closes it, back on its button.

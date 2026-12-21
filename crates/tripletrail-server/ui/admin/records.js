@@ -9,7 +9,8 @@
 // - The grid shows a class's records, a column per key, paged, sorted and filtered on the
 //   server (`/search/results` with `offset`, `sort`, `q` and `where`). Above it (#1261): the
 //   class and its count, Edit cells, a ⋯ menu (Download CSV of the filtered rows, `f=csv`;
-//   Import CSV; Open as SPARQL; fitting, showing and hiding columns) and + New; under that a
+//   Import CSV; Add a column, a property shape on the class's node shape, records-column.js;
+//   Open as SPARQL; fitting, showing and hiding columns) and + New; under that a
 //   search box (`q`) and the filters as chips (`where`), which + Filter adds on any key of the
 //   class (the name, geometry and keys past the columns too) with its kind's operators. The link keeps
 //   the search (`q=`) and the chips (`f=key op value`, one each).
@@ -216,6 +217,17 @@ window.TripleTrailRecords = (function () {
     .filter((p) => p.kind !== "geometry" && p.kind !== "object" && !(c.label && (p.path === c.label || p.path === "<" + c.label + ">")))
     .slice(0, MAX_COLUMNS);
 
+  /** Reads the classes again after the shapes changed (#1487), and shows `c`'s grid with them. */
+  async function reclass(c) {
+    let classes;
+    try { classes = (await ui.api("GET", base() + "/search/classes")).classes; } catch (e) { ui.fail(e); return; }
+    if (!state || state.cls !== c) return;
+    state.classes = classes;
+    state.cls = classes.find((x) => x.class === c.class) || c;
+    navigator();
+    grid();
+  }
+
   // ---------- the filters, as chips (#1261) ----------
   /** The keys + Filter offers (#1486): every key of the class, not only the grid's columns.
    *  The name (the label, which the first column shows) first, then the keys with values in a
@@ -315,6 +327,13 @@ window.TripleTrailRecords = (function () {
         csv,
         c.writable && window.TripleTrailRecordImport ? item("records-import", "Import CSV…", "Create or change records from a CSV file (#1155)",
           () => window.TripleTrailRecordImport.open(ui, { ds: state.ds, cls: c, imported: () => { if (state.table && state.cls === c) state.table.setData(); } })) : null,
+        // A column is a property shape of the class's node shape (#1487): added as the Shapes
+        // page adds one, then the classes are read again for the new column.
+        c.writable && c.shape && window.TripleTrailRecordColumn ? item("records-add-column", "Add a column…", "Add a property to the class's node shape, as a new column",
+          () => {
+            if (state.gridEdit && state.gridEdit.hasChanges()) { ui.toast("Save or discard the changes in the grid first.", "bad"); return; }
+            window.TripleTrailRecordColumn.open(ui, { ds: state.ds, cls: c, classes: state.classes, added: () => reclass(c) });
+          }) : null,
         sparql,
         el("hr"),
         item("records-fit-page", "Fit columns to the page", "Each column in proportion, to fill the grid", () => fit("page")),
