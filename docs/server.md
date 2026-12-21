@@ -3623,7 +3623,9 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   (`/{ds}/search/results`, see [The search builder](#the-search-builder)). On a window wider
   than 1,400 px the top bar's dataset picker picks the dataset; on a narrower one the rail has
   its own. Above the grid: the class and its count, **Edit cells**, a **⋯** menu (Download
-  CSV through `f=csv`, Import CSV, Open as SPARQL, Fit columns to the page, Fit to content (how the columns start, #1379), the
+  CSV through `f=csv`, Import CSV, Add a column (#1487: a property shape on the class's `shape`,
+  written with `…/shapes/edit` `properties` and, for one value per record, a `maxCount` 1
+  change, then the classes read again), Open as SPARQL, Fit columns to the page, Fit to content (how the columns start, #1379), the
   columns shown and *Pages instead of scrolling*) and **+ New**; under it a search box (the model's `q`) and filters as chips
   (#1261), each a `where` condition (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`, `true`,
   `false`, `on`, `contains`). The link keeps them as `q=` and one `f=key op value` per chip; a
@@ -4530,7 +4532,9 @@ reader's shapes, and a limited caller sees only what it can read.
   first, then by title. Per class: `id` (the REST API's dataset id),
   `title` (the node shape's name, the one the Shapes page shows, #1284: its `rdfs:label`, else
   `sh:name`, else `skos:prefLabel`, a label without a language first, then English; else its
-  `tts:key`), `class` (IRI), `count` of instances with an IRI (#1382: blank nodes are not
+  `tts:key`), `class` (IRI), `shape` (#1487: the IRI of the node shape its keys come from, the
+  one the Records page's **Add a column…** adds a property shape to through
+  `POST /$/datasets/{ds}/shapes/edit` with `properties`), `count` of instances with an IRI (#1382: blank nodes are not
   records; `blankNodes`: true when the class has members but all are blank nodes), `geometry`,
   and `properties`, each with `key`,
   `title`, `path` (SPARQL), `single`, and `kind`: `text`, `number`, `boolean`, `date`,

@@ -1388,6 +1388,11 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .records-edit-iri input { flex: 1; }
 .records-actions .grow { flex: 1; }
 .records-conflict table { width: 100%; }
+/* Records' "Add a column" (#1487). */
+.records-column .dlg-body { display: flex; flex-direction: column; gap: 10px; min-width: min(480px, 90vw); }
+.records-column-field { display: flex; flex-direction: column; gap: 4px; }
+.records-column-check { display: flex; align-items: center; gap: 6px; }
+.records-column .error:empty { display: none; }
 /* The Records CSV import (#1155). */
 .records-import { width: min(960px, calc(100vw - 32px)); }
 .records-import table { width: 100%; }

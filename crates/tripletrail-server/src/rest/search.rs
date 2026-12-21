@@ -226,6 +226,11 @@ pub(crate) fn classes(
                 "geometry": s.geometry.is_some(),
                 "properties": properties,
             });
+            // The node shape the class's keys come from, which the Records page adds a
+            // column (a property shape) to (#1487).
+            if let Term::NamedNode(n) = &s.node {
+                c["shape"] = n.as_str().into();
+            }
             if let Some((n, blank)) = count {
                 c["count"] = (*n).into();
                 // Members, but no records to list: they are all blank nodes (#1382).
