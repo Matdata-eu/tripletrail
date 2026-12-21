@@ -7,9 +7,176 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
-Changes for 0.6.0. Fixes that also ship in 0.5.x are backported to `release/0.5.x`. Until the
+Changes after 0.6.0. Fixes that also ship in 0.6.x are backported to `release/0.6.x`. Until the
 release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
+
+## 0.6.0 - 2026-12-21
+
+The tools app: search, the map, Explore, describe pages and queries for the people who read the data, at `/~/` beside the admin UI, without the admin pages. It is configured per server and per dataset (title, logo, links, which tools, a shapes profile, an app of its own), signs in with an API key or single sign-on (Enterprise), is checked against WCAG 2.1 AA, can be shown in a frame on another site, and can be served as static files from a web server of your own. Shapes now keep a history of who changed what, the path search and Explore find the nearest nodes that meet a condition, and Explore turns what it shows into a query. Read the upgrade notes first.
+
+### Upgrading from 0.5.x
+
+Read this first.
+
+- **Store format.** Unchanged: 0.6.0 opens 0.5.x datasets as they are, with no upgrade step.
+- **The tools app is on by default.** `serve` serves it at `/~/` beside the admin UI (`--ui admin,tools`, #46). `--ui admin` keeps the admin UI alone, as in 0.5.x; `--ui tools` serves only the tools app, and `/` then opens it. With the tools app on and `--base-iri`, a browser that opens a resource's IRI gets the tools app's describe page (#43); `?format=html`, the `.html` document and `--see-other` answer as before.
+- **Answers that change.** Check your pages, clients and shapes for these:
+  - The form renderer moved from `/$/ui/forms.js` (now 404) to the ES module `/$/ui/core/forms.js` (#41). Pages of your own that load it import the module instead; the admin pages' `window.TripleTrailForms` stays.
+  - A class whose node shape only puts it in a profile (`tts:inProfile` and no other `tts:` annotation) keeps its generated shape and the ids that come with it (#1419): `Station` in the REST API, Search and the map, where 0.5.x gave it `station`. Clients that used the lower-case id use the other.
+  - Links on describe pages to a resource without a label show the end of its IRI (`S01`) instead of the whole IRI, which stays the link's title (#1420).
+- **Shapes history.** From 0.6.0 every write of a dataset's shapes is recorded in the shapes folder's `history/` (#1347). Back it up with the shapes.
+
+### What you can do now
+
+- **Give readers the tools without the admin pages**: the tools app at `/~/` (#1334, #1335) with search, the map, Explore, describe pages and queries, a start page that finds a resource by name, and sign-in with an API key (#44) or single sign-on (Enterprise). See [the tools app](docs/guide/10-maps-and-apis.md#the-tools-app-the-tools-without-the-admin-pages).
+- **Make it your own**: `--tools-config` sets the title, logo, colours, links, datasets and tools (#45), a dataset can have an app of its own (#1376) and the app can read with a shapes profile (#1401, #1367). See [Configuring the tools app](docs/guide/10-maps-and-apis.md#configuring-the-tools-app).
+- **Show a tool on another site** with `--frame-ancestors` and `?embed=1` (#47), or serve the tools from a web server of your own with `tripletrail tools-bundle` (#47). See [A tool on another site](docs/guide/10-maps-and-apis.md#a-tool-on-another-site) and [The tools on a web server of your own](docs/guide/10-maps-and-apis.md#the-tools-on-a-web-server-of-your-own).
+- **See what changed in the shapes**: who saved what and when, with old and new values, on the Shapes page and through `GET /$/datasets/{name}/shapes/history` (#1347-#1349). See [See what changed in the shapes](docs/guide/10-maps-and-apis.md#see-what-changed-in-the-shapes).
+- **Find the nearest**: `path:nearest k` in the path search (#1345) and **Find nearest…** on the Explore page (#1346). See [Hops over any links](docs/guide/05-routing.md#hops-over-any-links).
+- **Turn a view into a query** with Explore's **To query** (#1110), and search by meaning in the tools app (#1354). See [the Explore page](docs/guide/10-maps-and-apis.md#the-explore-page).
+
+### Added
+
+- With the tools app (`--ui tools` or `admin,tools`) and `--base-iri`, a browser that opens a
+  resource's IRI gets the tools app's describe page of it at that address (200), and a
+  resource followed in it opens at its own IRI. `?format=html`, the `.html` document and
+  `--see-other` answer as before (#43).
+- The tools app at `/~/` signs in with an API key (#44). It reads anonymously where the server
+  allows it; **Sign in**, or a request refused for want of credentials, asks for a key, which
+  is kept in the browser tab only and sent only to this server. Without credentials, the app's
+  page and files load (they hold no data), so a browser can sign in on a server that reads
+  nothing anonymously.
+- `--tools-config FILE` configures the tools app at `/~/`: its title, logo, accent colour,
+  footer and links, which datasets it lists with which tools, the one it opens on, and its
+  map's base maps. `/~/config.json` gives them, with each dataset's `tools`, the `site` and an
+  `api` version (#45).
+- `tripletrail tools-bundle DIR --endpoint URL` writes the tools app as static files for a web
+  server of your own, and each release attaches them as `tripletrail-tools-<version>.tar.gz`.
+  The files read from the server that `config.json` names, and say so when that server speaks
+  another version of the tools API (`api` in `/~/config.json`) or does not answer (#47).
+- `serve --frame-ancestors ORIGIN,…` (`TRIPLETRAIL_FRAME_ANCESTORS`) lets other sites show the
+  tools app and the describe pages in a frame, and `?embed=1` shows a tool without the app's
+  header and footer, anonymously, staying embedded as it moves between tools (#47).
+- The Explore page has a **To query** button (#1110). It opens the links shown as a query
+  pattern in a new tab of the Query page: each node is a variable named after its label, unless
+  its panel keeps its IRI, and the panel can also add the node's classes.
+- The tools app at `/~/` (#1334): search, the map, Explore, describe pages and queries for the
+  people who read the data, without the admin pages, with a start page that finds a resource by
+  name. `serve --ui admin|tools|admin,tools|none` chooses the web UIs (`admin,tools` by default, #46);
+  `--no-ui` is `--ui none`. With the tools only, `/` opens the tools app and the admin UI
+  answers 404.
+- The tools app asks for nothing under `/$/` (#1335). Its files are at
+  `/~/assets/{version}-{digest}/`, kept for a year (`immutable`), and its page has an `ETag`. Its
+  datasets come from `/~/config.json`. Its pages, files and config answer without credentials,
+  and every page sends a full `Content-Security-Policy` (`default-src 'self'`, with the base
+  maps' hosts), `nosniff` and `Referrer-Policy: same-origin`. With the tools app on, the
+  describe pages load their scripts from there too.
+- The path search takes `path:nearest k` (#1345). It finds the `k` nearest ends of each source
+  that meet a condition, given as the target's sub-select (a class, a predicate the end has or
+  any pattern; a full-text match in a sub-select before the `SERVICE`), and stops the search
+  once it has them.
+- The Explore page's *Find nearest…* (#1346) finds the nodes nearest to the selected one that
+  meet a condition (a class, a link they have, words or a SPARQL pattern) and draws them with
+  their paths. It runs the path search's `path:nearest`; the link keeps the search, and *Open as
+  SPARQL* shows the query.
+- Every write of a dataset's shapes is recorded as a PROV-O activity: who made it, when, its
+  note, the version it made from which, and each shape and field that changed, with old and new
+  values. The records are kept in the shapes folder's `history/` and `…/shapes/sparql` reads
+  them as the graph `urn:tripletrail:shapes:history` (#1347).
+- `GET /$/datasets/{name}/shapes/history` lists the changes of a dataset's shapes as JSON, newest
+  first: who, when, the note, and each shape and field changed with old and new values;
+  `shape=` filters by shape, `limit=` and `before=` page (#1348).
+- The Shapes page shows the shapes history: a shape's **History** tab lists who saved what on it
+  and its property shapes, and when, with the old and new values, newest first; **Saved changes**
+  on Changes lists them for the whole set, and a **Note** typed there goes with the save (#1349).
+- `GET /{ds}/search/vectors` lists a dataset's properties with `tt:vector` values, as the caller
+  may read them. The Search page's Meaning mode reads it instead of the server's profile, so the
+  tools app at `/~/` searches by meaning too (#1354).
+- `profile=` on the map's `/{ds}/tiles/…` (`style.json`, tiles, facets, features, search) and on
+  the Map and Explore pages (#1367): the map draws the collections of the profiles' shapes, kept
+  apart from the dataset's own, and the pages pass the profile on to their requests and links.
+- `profile=` on the Search endpoints (`/{ds}/search/…`) and the describe and Linked Data pages
+  (#1367): they read the node shapes of the profiles asked for and those in none, their links
+  keep the profile, and an unknown profile is `400 Unknown profile <iri>`. A profile chooses
+  shapes only: the data a caller reads is the same.
+- The tools app can give a dataset an app of its own: `alone: true` for it in `--tools-config`
+  shows the dataset's name instead of the dataset picker, keeps every link on that dataset, and
+  leaves it out of the shared app at `/~/` (#1376).
+- The tools app can read with a shapes profile: `profile: <IRI>` in `--tools-config`, for the app
+  or per dataset, and the tools' requests to that dataset's readers (Search, Describe, the Map) carry
+  `profile=` (#1401).
+- The tools app at `/~/` signs in with single sign-on (Enterprise): a page opened without
+  credentials goes through the provider and comes back to it, **Sign in** offers the provider
+  beside a key, and a session that ends while a page is open signs in again. A sign-in that
+  names no page comes back to the web UI the server has (`/~/` with `--ui tools`). Audit log
+  lines name the client program (`app`, from `X-TripleTrail-Client`, such as `tools`).
+
+### Changed
+
+- The web UI's scripts are split into core, tools and admin modules (#41). The form renderer
+  moved from the classic script `/$/ui/forms.js` (now 404) to the ES module
+  `/$/ui/core/forms.js`: import it (`import * as Forms from "/$/ui/core/forms.js"`), or, on the
+  admin pages, read `window.TripleTrailForms` as before. The other moved scripts were internal.
+- The tools app is checked against WCAG 2.1 AA in both themes (#46: names, labels, contrast,
+  visible focus, language): muted text and the dark theme's filled buttons have
+  enough contrast, a selected Explore node shows its focus, the Explore graph is a group of
+  buttons for screen readers with "The graph as a list" beside it, and the Map has "Features
+  in view", a list of what is drawn that opens each feature. `serve` now serves the tools app
+  at `/~/` beside the admin UI by default (`--ui admin,tools`); `--ui admin` keeps the admin
+  UI alone, and the describe pages' Map and Explore buttons then open the admin UI's.
+- A record is named the same way everywhere (#1420): the Records edit form is headed by the
+  record's label (else the end of its IRI), a reference box shows the record it holds by that
+  name with the IRI as its title, and a describe page's links to a resource without a label
+  show the end of its IRI (`S01`) instead of the whole IRI, which stays the link's title.
+
+### Performance
+
+- The map under a shapes profile (`profile=` on `/{ds}/tiles/…`) is served by the dataset's own
+  indexes and kept tiles when the profile's collections read the same as the dataset's (#1406):
+  on 250,000 features a z8 tile takes 1.7 ms (was 441 ms) and a layer's facets 4.4 ms (was 51 ms).
+
+### Fixed
+
+- The describe card's **Export** menu downloads again when signed in to the tools app: each
+  format is asked for with the key, and every download is saved under the resource's name
+  (`BXS.ttl`) instead of a bare `describe` (#1360).
+- The tools app's Map no longer offers **Configure with AI**: it was a dead button with
+  `--ui tools` and the static bundle, and with both UIs it left for the admin Workbench and made a
+  workspace. The admin UI's Map keeps it (#1417).
+- The tools app shows each control once: its Map page has no second dataset picker under the
+  header's, and its describe tool keeps its own **Open in** row (Explore, Map, Query) without
+  the describe card's **Open in map** and **Explore** too. The admin pages are unchanged (#1418).
+- A node shape whose only `tts:` annotation is `tts:inProfile` refines the class's generated
+  shape instead of replacing it (#1419): putting a class in a profile no longer takes its
+  geometry and properties away, so it stays on the map, in Search's facets and on describe
+  pages. Such a class keeps the ids it has without the shape (`Station` in the REST API, Search
+  and the map), where the replacing shape had given it one of its own (`station`).
+- `--tools-config` errors show a bad value as written (#1421): `profile must be an absolute IRI,
+  not "not an iri"` and `unknown key "colour"`, not Rust's `String("…")` form.
+- The tools app's Explore page no longer shows a second dataset picker under the header's: every
+  tool page has one, the header's. The admin UI's Explore keeps its own (#1428).
+- The OGC API's OpenAPI definition (`/{ds}/ogc/api`) lists the Part 4 writes to a caller who may
+  write (#1429): `POST` on the items, `PUT`, `PATCH` and `DELETE` on a feature, with their bodies,
+  `dry`, `timeout`, `If-Match`, `Content-Crs` and answers, as `OPTIONS` allows them. Every read
+  lists its `406`, and a write's `404` names the feature by its decoded IRI, as a GET's does.
+- The REST API's OpenAPI definition lists what a write of one record takes and answers (#1430):
+  `dry` and `timeout` on `POST`, `PUT`, `PATCH` and `DELETE` (and `graph` on `POST`), the dry
+  run's 200, and 400 and 403, so a client generated from it can make dry runs.
+- Every request the tools app makes to the server says `X-TripleTrail-Client: tools`, so the
+  audit log names it as `app`: also the describe page (now asked for by the app and shown from
+  its answer), and the Map's collections and facets of a layer (#1431).
+- The tools app's Query page draws the results' **Geo** tab over a base map again (#1439): it
+  offers the Map page's base maps (those of `--tools-config`, else `--map-tiles` and
+  `--map-basemap`) and none, instead of MatGUI's own list, whose tile hosts the app's
+  Content-Security-Policy refused, which left the route on a grey background.
+- **Sign out in the tools app stays signed out** (enterprise#200). On a server that reads nothing
+  without credentials, Sign out of a single sign-on session loaded the page again, which went
+  through the sign-in, and a provider that still knew the browser signed it straight back in. The
+  tools now show a **You are signed out** page with **Sign in** (back to the page signed out
+  from); `/~/config.json` says whether the server reads anonymously (`anonymous`), and
+  `/~/?signed-out` answers without sending the browser to sign in. With anonymous reading, Sign
+  out loads the page again, as before.
 
 ## 0.5.0 - 2026-12-18
 
