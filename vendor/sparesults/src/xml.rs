@@ -738,6 +738,9 @@ impl XmlInnerSolutionsParser {
                                     Some(attr.normalized_value(self.xml_version)?.into_owned());
                             }
                         }
+                        // tripletrail: a literal's text is kept whole, so the whitespace between
+                        // the elements before it is not part of it (#1455).
+                        self.text_buffer.clear();
                         self.state_stack.push(State::Literal);
                         Ok(None)
                     } else if event.local_name().into_inner() == "triple" {
@@ -804,8 +807,13 @@ impl XmlInnerSolutionsParser {
                 Ok(None)
             }
             Event::End(_) => {
-                // tripletrail: trimmed, but not whitespace written as a character reference (#133).
-                let value = self.text_buffer.take_trimmed();
+                // tripletrail: a literal's text as it is (#1455); other text trimmed, but not
+                // whitespace written as a character reference (#133).
+                let value = if matches!(self.state_stack.last(), Some(State::Literal)) {
+                    self.text_buffer.take()
+                } else {
+                    self.text_buffer.take_trimmed()
+                };
                 let value = value.as_str();
                 match self.state_stack.pop().ok_or_else(|| {
                     QueryResultsSyntaxError::msg(
@@ -971,7 +979,8 @@ impl XmlInnerSolutionsParser {
 
 /// tripletrail: the text of an element, gathered from its text and entity reference events
 /// (#133). Whitespace at the ends of the text is trimmed, as upstream does, but not whitespace
-/// written as a character reference, which the serializer writes for that reason.
+/// written as a character reference, which the serializer writes for that reason. A literal's
+/// text is not trimmed at all (#1455): `<literal> a </literal>` is " a ".
 #[derive(Default)]
 struct Text {
     text: String,
@@ -989,6 +998,18 @@ impl Text {
         decode_xml_entity(event, &mut self.text, xml_version)?;
         self.refs.push((start, self.text.len()));
         Ok(())
+    }
+
+    /// Drops the text gathered so far.
+    fn clear(&mut self) {
+        self.text.clear();
+        self.refs.clear();
+    }
+
+    /// The text gathered since the last call, whole (a literal's, #1455).
+    fn take(&mut self) -> String {
+        self.refs.clear();
+        take(&mut self.text)
     }
 
     /// The text gathered since the last call, trimmed.
@@ -1130,5 +1151,95 @@ fn map_xml_error(error: Error) -> io::Error {
             Arc::try_unwrap(error).unwrap_or_else(|error| io::Error::new(error.kind(), error))
         }
         _ => io::Error::new(io::ErrorKind::InvalidData, error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{QueryResultsFormat, QueryResultsParser, QueryResultsSerializer};
+    use crate::{QuerySolution, SliceQueryResultsParserOutput};
+
+    fn parse(data: &str) -> Vec<QuerySolution> {
+        match QueryResultsParser::from_format(QueryResultsFormat::Xml)
+            .for_slice(data.as_bytes())
+            .unwrap()
+        {
+            SliceQueryResultsParserOutput::Solutions(solutions) => {
+                solutions.collect::<Result<_, _>>().unwrap()
+            }
+            SliceQueryResultsParserOutput::Boolean(_) => panic!("solutions expected"),
+        }
+    }
+
+    /// tripletrail (#1455): a literal's text is kept as it is, with the whitespace at its ends,
+    /// while the whitespace between elements and around IRIs is not part of any value.
+    #[test]
+    fn a_literal_keeps_the_whitespace_at_its_ends() {
+        let solutions = parse(
+            "<?xml version=\"1.0\"?>\n<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\">\n\
+             <head> <variable name=\"a\"/> <variable name=\"b\"/> <variable name=\"c\"/>\
+             <variable name=\"d\"/> <variable name=\"i\"/> </head>\n<results>\n  <result>\n\
+             <binding name=\"a\">\n      <literal> a </literal>\n    </binding>\n\
+             <binding name=\"b\"><literal xml:lang=\"en\">\tb\n</literal></binding>\n\
+             <binding name=\"c\"><literal datatype=\"http://www.w3.org/2001/XMLSchema#string\">\
+             \r\n c&amp; \n</literal></binding>\n\
+             <binding name=\"d\"><literal>   </literal></binding>\n\
+             <binding name=\"i\">\n  <uri> http://e/x </uri>\n</binding>\n  </result>\n</results>\n</sparql>",
+        );
+        let row = &solutions[0];
+        assert_eq!(
+            row.get("a"),
+            Some(&Literal::new_simple_literal(" a ").into())
+        );
+        assert_eq!(
+            row.get("b"),
+            Some(
+                &Literal::new_language_tagged_literal("\tb\n", "en")
+                    .unwrap()
+                    .into()
+            )
+        );
+        assert_eq!(
+            row.get("c"),
+            // XML reads a line end as `\n` (XML 1.0 §2.11).
+            Some(&Literal::new_simple_literal("\n c& \n").into())
+        );
+        assert_eq!(
+            row.get("d"),
+            Some(&Literal::new_simple_literal("   ").into())
+        );
+        assert_eq!(
+            row.get("i"),
+            Some(&NamedNode::new_unchecked("http://e/x").into())
+        );
+    }
+
+    /// The serializer's output, with its character references at a literal's ends, still
+    /// reads back as written.
+    #[test]
+    fn serialized_literals_with_end_whitespace_round_trip() {
+        let variables = vec![Variable::new_unchecked("v")];
+        let values = [" a ", "\tb\n", "  ", "c"];
+        let mut out = Vec::new();
+        let mut writer = QueryResultsSerializer::from_format(QueryResultsFormat::Xml)
+            .serialize_solutions_to_writer(&mut out, variables.clone())
+            .unwrap();
+        for v in values {
+            writer
+                .serialize([(
+                    variables[0].as_ref(),
+                    TermRef::from(LiteralRef::new_simple_literal(v)),
+                )])
+                .unwrap();
+        }
+        writer.finish().unwrap();
+        let solutions = parse(std::str::from_utf8(&out).unwrap());
+        let read: Vec<_> = solutions.iter().map(|s| s.get("v").cloned()).collect();
+        let expected: Vec<_> = values
+            .iter()
+            .map(|v| Some(Literal::new_simple_literal(*v).into()))
+            .collect();
+        assert_eq!(read, expected);
     }
 }

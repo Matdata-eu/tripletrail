@@ -35,6 +35,13 @@ remote endpoints in `SERVICE`.
    error. An XML `<triple>` must also have exactly one `<subject>`, `<predicate>` and
    `<object>`.
 
+6. **A literal's text is kept whole** (`src/xml.rs`, `Text::take`, #1455): 0.3.6 trims
+   whitespace at the ends of every element's text, so `<literal> a </literal>` from an
+   endpoint that writes plain spaces read as `"a"`. A literal's text is now kept as it is,
+   whitespace and all; the whitespace between elements, and at the ends of `<uri>`, `<bnode>`
+   and `<boolean>`, is still dropped. Tests: `xml::tests` (run with
+   `cargo test --manifest-path vendor/sparesults/Cargo.toml --lib`). To offer upstream.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer sparesults: as for oxrdfxml, and run the SPARQL query suites

@@ -251,6 +251,9 @@ jobs:
           if-no-files-found: ignore
       - name: Tests of the vendored SPARQL optimizer
         run: cargo test --manifest-path vendor/sparopt/Cargo.toml --features sep-0006 --lib
+      # The vendored results parsers' own tests (#1455: a literal's whitespace is kept).
+      - name: Tests of the vendored SPARQL results formats
+        run: cargo test --manifest-path vendor/sparesults/Cargo.toml --lib
       # The vendored evaluator's own tests (#148: ORDER BY's order is total), built as the
       # workspace builds it (a patched dependency: `cargo test --all` leaves it out).
       - name: Tests of the vendored SPARQL evaluator
