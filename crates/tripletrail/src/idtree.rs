@@ -1507,6 +1507,7 @@ impl Eval<'_> {
                 let row = edges.row(r);
                 (row[ca], row[cb])
             }));
+            EDGES_READ.with(|n| n.set(n.get() + edges.len() as u64));
             if pairs.len().saturating_mul(4) > max_ids() {
                 return None;
             }
@@ -5500,6 +5501,19 @@ fn substituted(e: &Expression, variable: &Variable, by: &Expression) -> Option<E
     let (mut found, mut ok) = (false, true);
     walk(&mut e, variable, by, &mut found, &mut ok);
     (found && ok).then_some(e)
+}
+
+thread_local! {
+    /// The edges the property path searches read from the store on this thread.
+    static EDGES_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The edges the property path searches of the id executor have read from the store on this
+/// thread so far: for tests that a search reads from the values given, not the whole
+/// closure (#1457).
+#[doc(hidden)]
+pub fn id_path_edges_read() -> u64 {
+    EDGES_READ.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
