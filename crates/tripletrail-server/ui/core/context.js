@@ -8,6 +8,29 @@
 const enc = encodeURIComponent;
 /** The pages of the tools app (#1334), at `/~/{ds}/{tool}`. */
 const TOOLS = ["search", "map", "explore", "describe", "query"];
+/** Where the user guide shows each page of the web UI: the top bar's Documentation button opens
+ *  it, relative to the documentation site (`--docs-url`). `tools` is the tools app's start page;
+ *  a page not named here opens the guide's home. The anchors are the headings' ids, as the
+ *  documentation site and GitHub make them (ui/test/guide-links.test.js checks them). */
+const GUIDE = Object.freeze({
+  datasets: "guide/02-first-steps#look-around-in-the-web-ui",
+  query: "guide/02-first-steps#ask-a-question",
+  map: "guide/10-maps-and-apis#the-map-page",
+  search: "guide/10-maps-and-apis#the-search-page",
+  records: "guide/10-maps-and-apis#the-records-page",
+  explore: "guide/10-maps-and-apis#the-explore-page",
+  describe: "guide/10-maps-and-apis#describe-pages",
+  shapes: "guide/10-maps-and-apis#the-shapes-page",
+  import: "guide/07-lifting#import-a-file-in-the-web-ui",
+  workbench: "guide/09-workbench",
+  access: "guide/12-access-control",
+  tasks: "guide/13-production#backups",
+  server: "guide/13-production#monitoring",
+  tools: "guide/10-maps-and-apis#the-tools-app-the-tools-without-the-admin-pages",
+});
+/** The guide's page on `page` of the web UI, relative to the documentation site: "" (its home)
+ *  for a page the guide has no section on. */
+const guidePage = (page) => (Object.hasOwn(GUIDE, page) ? GUIDE[page] : "");
 
 /** A context: `base` the base path, `ui` the path of the pages, `server` of the server's own
  *  resources (`datasets`), `matgui` where MatGUI's files are, and `queryStore` the name
@@ -55,4 +78,4 @@ function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vend
   });
 }
 
-export { create, TOOLS };
+export { create, TOOLS, GUIDE, guidePage };

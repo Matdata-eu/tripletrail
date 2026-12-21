@@ -457,7 +457,8 @@ test("Documentation: a fixed link, page intros with their chapter, About and a t
   const page = await open(t);
   await page.goto(base + "/$/ui/tasks");
   const docs = page.getByRole("link", { name: "Documentation" });
-  assert.equal(await docs.getAttribute("href"), "https://docs.tripletrail.eu/");
+  // The guide where it shows this page (#1464).
+  assert.equal(await docs.getAttribute("href"), "https://docs.tripletrail.eu/guide/13-production#backups");
   assert.equal(await docs.getAttribute("target"), "_blank");
   // Tasks and Backups say what they are for, also with nothing in them yet.
   await page.locator("#tasks-empty").waitFor();
@@ -465,6 +466,11 @@ test("Documentation: a fixed link, page intros with their chapter, About and a t
   assert.equal(await page.locator("#tasks-intro a").getAttribute("href"), "https://docs.tripletrail.eu/guide/13-production");
   assert.equal(await page.locator("#backups-intro a").getAttribute("href"), "https://docs.tripletrail.eu/guide/13-production#backups");
   assert.ok(await page.locator("#backups-intro").isVisible());
+  // Another page, by its tab: the button follows to that page's chapter (#1464).
+  await page.locator(".tabs a[data-page=access]").dispatchEvent("click");
+  await page.waitForURL(base + "/$/ui/access");
+  assert.equal(await docs.getAttribute("href"), "https://docs.tripletrail.eu/guide/12-access-control");
+  await page.goto(base + "/$/ui/tasks");
   // About: the documentation site, not the docs on GitHub.
   await page.locator("#about-btn").click();
   const about = page.locator("dialog.about-dialog");

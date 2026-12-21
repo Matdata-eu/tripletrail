@@ -200,7 +200,10 @@ function preferred(names) {
 }
 const DOCS = (root.dataset.docsUrl || "https://docs.tripletrail.eu").replace(/\/+$/, "");
 const docs = (p) => DOCS + "/" + String(p || "").replace(/^\/+/, "");
-$("#docs-link").href = docs("guide/");
+/** The Documentation button: the guide where it shows `page` (a tool, or `tools` for the start
+ *  page), else the guide's home. */
+const docsFor = (page) => { $("#docs-link").href = docs(Context.guidePage(page)); };
+docsFor("tools");
 if (root.dataset.admin) {
   $("#tools-admin").hidden = false;
 }
@@ -527,6 +530,7 @@ async function route() {
     shownDataset = null;
     header(home, null);
     show("missing");
+    docsFor("tools");
     document.title = "Not found · " + site;
     return;
   }
@@ -542,6 +546,7 @@ async function route() {
     shownDataset = null;
     header(null, null);
     show("start");
+    docsFor("tools");
     document.title = site;
     startPage();
     return;
@@ -551,6 +556,7 @@ async function route() {
   if (!home) store.set(DS_KEY, ds);
   header(ds, tool);
   show(tool);
+  docsFor(tool);
   document.title = `${TITLES[tool]} · ${ds} · ${site}`;
   const args = [enc(ds)];
   if (tool === "query") Query.render(shared, ds);
