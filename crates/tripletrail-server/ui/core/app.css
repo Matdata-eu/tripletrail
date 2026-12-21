@@ -253,6 +253,8 @@ summary.btn::-webkit-details-marker { display: none; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn:focus-visible, .icon-btn:focus-visible, .status-btn:focus-visible, .tabs a:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 input[type=text], input[type=password], input:not([type]), select { height: 32px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 0 8px; min-width: 0; }
+/* A small select or field sits beside .btn.small at its height (#1484). */
+select.small, input.small { height: 26px; padding: 0 6px; }
 input:focus, select:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
 /* Every field outside the top bar as the ones above: the page's surface, not the browser's grey. */
 main :is(input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file], [type=submit], [type=button], [type=reset]), select, textarea),
@@ -1472,6 +1474,7 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .records-add-filter-btn { color: var(--brand); border-color: transparent; background: none; }
 .records-add-filter-form { left: 0; flex-direction: row; align-items: center; }
 .records-add-filter-form input { width: 130px; }
+.records-add-filter-form :is(select, input) { height: 26px; padding: 0 6px; font-size: 12px; }
 .records-add-filter-form input[hidden] { display: none; }
 .records-add-filter-form .error:empty { display: none; }
 .records-table a.records-iri { color: var(--brand); text-decoration: none; }
