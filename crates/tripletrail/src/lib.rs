@@ -32,6 +32,8 @@ mod idtree;
 mod idvalue;
 mod measures;
 mod misspelt;
+#[doc(hidden)]
+pub use idtree::id_path_edges_read;
 pub use misspelt::nearest_name;
 mod owltime;
 pub use measures::warmed as measures_warmed;

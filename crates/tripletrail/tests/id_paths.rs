@@ -91,7 +91,8 @@ fn closures_on_ids_give_the_evaluators_rows() {
 }
 
 /// A path joined with a part that gives few values searches from those values, not over the
-/// whole closure: much faster than the closure on a larger tree.
+/// whole closure: it reads a small part of the edges the closure reads on a larger tree. Edges
+/// read, not time, so a busy machine cannot fail it (#1457).
 #[test]
 fn a_joined_path_searches_from_the_few_values_given() {
     let mut ttl = String::from("@prefix ex: <http://example.org/> .\n");
@@ -101,14 +102,18 @@ fn a_joined_path_searches_from_the_few_values_given() {
     ttl.push_str("ex:n59999 ex:id \"rare\" . ex:n5000 ex:id \"inner\" .\n");
     let e = Engine::new_tripletrail();
     e.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
-    let time = |body: &str| {
+    // The edges the id executor's path searches read for one query, on this thread.
+    let read = |body: &str| {
         let q =
             format!("PREFIX ex: <http://example.org/> SELECT (COUNT(*) AS ?n) WHERE {{ {body} }}");
-        let start = std::time::Instant::now();
+        let before = tripletrail::id_path_edges_read();
         let n = rows(&e, &q);
-        (start.elapsed(), n)
+        (tripletrail::id_path_edges_read() - before, n)
     };
-    let (all, _) = time("?s ex:up+ ?o");
+    // The whole closure, as a search that falls back to it reads: every edge (a count of the
+    // closure alone is answered another way, so its pairs are asked for).
+    let (all, _) = read("SELECT ?s ?o WHERE { ?s ex:up+ ?o }");
+    assert!(all >= 59_999, "the whole closure read {all} edges");
     for body in [
         "?s ex:id \"rare\" . ?s ex:up+ ?o",
         "?s ex:id \"rare\" OPTIONAL { ?s ex:up+ ?o }",
@@ -116,10 +121,11 @@ fn a_joined_path_searches_from_the_few_values_given() {
         "?o ex:id \"inner\" . ?s ex:up+ ?o",
         "?o ex:id \"inner\" . ?o ^ex:up+ ?s",
     ] {
-        let (few, n) = time(body);
+        let (few, n) = read(body);
+        // Read by the id executor (not left to the evaluator), and a few edges only.
         assert!(
-            few * 10 < all,
-            "{body}: {few:?} against {all:?} for the whole closure"
+            few > 0 && few * 100 < all,
+            "{body}: {few} edges read against {all} for the whole closure"
         );
         let off = format!(
             "#pragma tt.id-rewrites off\nPREFIX ex: <http://example.org/> SELECT (COUNT(*) AS ?n) WHERE {{ {body} }}"
