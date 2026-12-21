@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.87"
 name = "sparesults"
-version = "0.3.5"
+version = "0.3.6"
 authors = ["Tpt <thomas@pellissier-tanon.fr>"]
 build = false
 autolib = false
@@ -56,10 +56,10 @@ version = "0.2.3"
 version = "2.5"
 
 [dependencies.oxrdf]
-version = "=0.3.5"
+version = "=0.3.6"
 
 [dependencies.quick-xml]
-version = "0.41"
+version = "0.42"
 
 [dependencies.thiserror]
 version = "2"

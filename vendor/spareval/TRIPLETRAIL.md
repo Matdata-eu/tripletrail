@@ -2,8 +2,7 @@
 
 Base: spareval 0.2.10
 
-This is [spareval](https://crates.io/crates/spareval) 0.2.9 with the fixes of 0.2.10 (#1340;
-`Cargo.toml` keeps 0.2.9, as oxigraph 0.5.13 asks for `=0.2.9`), Oxigraph's SPARQL evaluator
+This is [spareval](https://crates.io/crates/spareval) 0.2.10 (#1340, #1444), Oxigraph's SPARQL evaluator
 (MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`), used through
 `[patch.crates-io]` in the workspace, `python/Cargo.toml` and `fuzz/Cargo.toml`. Every change
 is marked with a `tripletrail:` comment. Besides those, `Cargo.toml` asks for `thiserror` 2 (the
@@ -125,7 +124,7 @@ version the rest of the workspace uses).
    - a cast to `xsd:double` or `xsd:float` takes only XSD's lexical forms (`is_double_lexical`):
      `INF`, `+INF`, `-INF` and `NaN`, not Rust's `inf`, `infinity` or `nan`;
    - `--02-29` casts to `xsd:gMonthDay` (`february_29`), kept as written, as oxsdatatypes 0.2.4
-     refuses it (0.2.5 fixes it; oxigraph 0.5.13 pins 0.2.4);
+     refused it (0.2.5, used since #1444, takes it too);
    - booleans compare, `false < true` (`partial_cmp_literals`);
    - an integer outside the range of its derived type (`"300"^^xsd:byte`) is ill-typed, with no
      numeric value (`src/dataset.rs`, `in_derived_integer_range`, also used by the id executor).

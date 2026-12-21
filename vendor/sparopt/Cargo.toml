@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.87"
 name = "sparopt"
-version = "0.3.9"
+version = "0.3.10"
 authors = ["Tpt <thomas@pellissier-tanon.fr>"]
 build = false
 autolib = false
@@ -47,13 +47,13 @@ name = "sparopt"
 path = "src/lib.rs"
 
 [dependencies.oxrdf]
-version = "=0.3.5"
+version = "=0.3.6"
 
 [dependencies.rand]
-version = ">=0.8,<0.10"
+version = ">=0.8,<0.11"
 
 [dependencies.spargebra]
-version = "=0.4.8"
+version = "=0.4.9"
 # tripletrail: the vendored spargebra, with its bounded paths (#234), also when built alone.
 path = "../spargebra"
 

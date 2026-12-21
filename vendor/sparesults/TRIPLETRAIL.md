@@ -1,21 +1,22 @@
 # sparesults, patched for TripleTrail
 
-Base: sparesults 0.3.5
+Base: sparesults 0.3.6
 
-This is [sparesults](https://crates.io/crates/sparesults) 0.3.5, Oxigraph's parser and
+This is [sparesults](https://crates.io/crates/sparesults) 0.3.6, Oxigraph's parser and
 serializer of SPARQL query results (MIT OR Apache-2.0, by Tpt; used here under the MIT
 license, see `LICENSE-MIT`), used through `[patch.crates-io]` in the workspace,
 `python/Cargo.toml` and `fuzz/Cargo.toml`. Every change is marked with a `tripletrail:` comment.
 
-It is vendored to move its XML results format from quick-xml 0.37 to 0.41 (#133), for the
-same advisories as oxrdfxml (see `vendor/oxrdfxml/TRIPLETRAIL.md`). It parses the answers of
+It was vendored to move its XML results format from quick-xml 0.37 to 0.41 (#133), for the
+same advisories as oxrdfxml (see `vendor/oxrdfxml/TRIPLETRAIL.md`). 0.3.6 is on quick-xml 0.42
+itself (#1444); the changes below are what it still lacks. It parses the answers of
 remote endpoints in `SERVICE`.
 
-1. **Text is gathered across events** (`src/xml.rs`, `read_event` and `Text`): quick-xml 0.38
-   and later report `&amp;` and character references as events of their own, so the text of
-   a `<literal>`, `<uri>` or `<bnode>` is joined from its events before it is read. The
-   `trim_text` option is gone; whitespace at the ends of the text is trimmed as it was, but
-   not whitespace written as a character reference (`&#32;`).
+1. **Whitespace written as a character reference is kept** (`src/xml.rs`, `Text`): 0.3.6 gathers
+   the text of a `<literal>`, `<uri>` or `<bnode>` from its text and entity reference events and
+   trims whitespace at its ends after decoding them, so a `&#32;` that its own serializer writes
+   to keep a literal's leading or trailing space was trimmed too. Only whitespace written as
+   such is trimmed (#133).
 
 2. **The CSV and TSV term writers are public** (`src/csv.rs`, `src/lib.rs`: `write_csv_term`,
    `write_tsv_term`, hidden from the docs), so that TripleTrail's server writes each distinct

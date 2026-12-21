@@ -12,7 +12,7 @@ publish = false
 tripletrail = { workspace = true, features = ["remote-service"] }
 oxigraph.workspace = true
 spargebra.workspace = true
-oxsdatatypes = "0.2.4"
+oxsdatatypes = "0.2.5"
 clap = { version = "4", features = ["derive"] }
 
 [dev-dependencies]

@@ -1,8 +1,8 @@
 # oxttl, patched for TripleTrail
 
-Base: oxttl 0.2.5
+Base: oxttl 0.2.6
 
-This is [oxttl](https://crates.io/crates/oxttl) 0.2.5, Oxigraph's N-Triples, N-Quads, Turtle,
+This is [oxttl](https://crates.io/crates/oxttl) 0.2.6, Oxigraph's N-Triples, N-Quads, Turtle,
 TriG and N3 parser and serializer (MIT OR Apache-2.0, by Tpt; used here under the MIT license,
 see `LICENSE-MIT`), used through `[patch.crates-io]` in the workspace, `python/Cargo.toml` and
 `fuzz/Cargo.toml`. Every change is marked with a `tripletrail:` comment.
