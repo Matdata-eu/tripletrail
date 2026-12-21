@@ -10,7 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-oxigraph = { version = "0.5.13", default-features = false }
+oxigraph = { version = "0.5.14", default-features = false }
 tripletrail = { path = "../crates/tripletrail" }
 tripletrail-geo = { path = "../crates/tripletrail-geo" }
 tripletrail-routing = { path = "../crates/tripletrail-routing" }

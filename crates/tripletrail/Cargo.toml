@@ -21,7 +21,7 @@ spareval.workspace = true
 # Regular expressions of REGEX filters evaluated on ids (the evaluator's own crate).
 regex.workspace = true
 oxiri.workspace = true
-oxsdatatypes = "0.2.4"
+oxsdatatypes = "0.2.5"
 # RDFC-1.0 hashes (`canon`), and `MD5`/`SHA*` on ids (the evaluator's crates).
 sha2 = "0.11.1"
 md-5 = "0.11.0"

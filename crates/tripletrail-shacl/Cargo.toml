@@ -13,6 +13,6 @@ tripletrail-store.workspace = true
 spareval.workspace = true
 spargebra.workspace = true
 thiserror.workspace = true
-oxsdatatypes = "0.2.4"
+oxsdatatypes = "0.2.5"
 regex = "1"
 rustc-hash = "2"

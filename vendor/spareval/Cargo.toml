@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.87"
 name = "spareval"
-version = "0.2.9"
+version = "0.2.10"
 authors = ["Tpt <thomas@pellissier-tanon.fr>"]
 build = false
 autolib = false
@@ -68,14 +68,14 @@ version = ">=0.10,<0.12"
 version = "0.2.11"
 
 [dependencies.oxrdf]
-version = "=0.3.5"
+version = "=0.3.6"
 features = ["oxsdatatypes"]
 
 [dependencies.oxsdatatypes]
-version = "=0.2.4"
+version = "=0.2.5"
 
 [dependencies.rand]
-version = ">=0.8,<0.10"
+version = ">=0.8,<0.11"
 
 [dependencies.regex]
 version = "1.7"
@@ -90,13 +90,13 @@ version = ">=0.10,<0.12"
 version = ">=0.10,<0.12"
 
 [dependencies.sparesults]
-version = "=0.3.5"
+version = "=0.3.6"
 
 [dependencies.spargebra]
-version = "=0.4.8"
+version = "=0.4.9"
 
 [dependencies.sparopt]
-version = "=0.3.9"
+version = "=0.3.10"
 
 [dependencies.thiserror]
 version = "2"

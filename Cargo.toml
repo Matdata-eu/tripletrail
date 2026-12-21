@@ -11,9 +11,9 @@ repository = "https://github.com/Matdata-eu/tripletrail"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-oxigraph = { version = "0.5.13", default-features = false, features = ["rdf-12"] }
-spareval = { version = "0.2.9", features = ["sparql-12"] }
-spargebra = { version = "0.4.8", features = ["sparql-12"] }
+oxigraph = { version = "0.5.14", default-features = false, features = ["rdf-12"] }
+spareval = { version = "0.2.10", features = ["sparql-12"] }
+spargebra = { version = "0.4.9", features = ["sparql-12"] }
 oxiri = "0.2"
 geo = "0.33.1"
 wkt = "0.15.0"
