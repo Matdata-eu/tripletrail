@@ -1299,7 +1299,7 @@ fn sparql(
         }
         if let Some(folder) = &folder {
             let name = graph(history::GRAPH);
-            history::with_graph(folder, |g| {
+            history::with_graph(&entry.readers.history, folder, |g| {
                 g.iter()
                     .try_for_each(|t| writer.serialize_quad(t.in_graph(name.as_ref())))
             })?;
@@ -1738,7 +1738,13 @@ pub(crate) fn route(
                         .map_err(|_| HttpError::bad_request("before is the seq of a change"))?,
                 ),
             };
-            ok(history::listed(&folder, params.get("shape"), limit, before))
+            ok(history::listed(
+                &entry.readers.history,
+                &folder,
+                params.get("shape"),
+                limit,
+                before,
+            ))
         }
         (Method::Get | Method::Head, ["files"]) => {
             let own = own_files(&folder)?;

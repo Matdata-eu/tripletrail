@@ -406,9 +406,12 @@ feature again; a request counts without lengths if it is not made in time. They 
 dataset's entry (#584): its `MapState` (`map_state.rs`) is made with the entry and dropped with
 it, so deleting or replacing a dataset frees them with no call per cache. What the REST API,
 GraphQL and Search keep (the collections the shapes give each view and reader, the GraphQL
-schemas made of them and the Search page's class counts) belongs to the entry the same way, as
-its `ReaderCaches` (`reader_caches.rs`, #1445): counted as `readerCaches` and dropped under a
-memory quota after the map's caches and before the engine's indexes. `MapState::bytes()` is
+schemas made of them and the Search page's class counts), and the shapes history read so far
+for `…/shapes/sparql` and `…/shapes/history`, belong to the entry the same way, as its
+`ReaderCaches` (`reader_caches.rs`, #1445): counted as `readerCaches` and dropped under a
+memory quota after the map's caches and before the engine's indexes. The history's graph is
+behind an `Arc`, so queries on it don't wait on each other; new records go into a copy while
+one is read. `MapState::bytes()` is
 `mapCaches`, and `MapState::on_new_version()` drops what is kept of the data before a version
 once its warm-up is over (#511). Before that, the warm-up's incremental index update
 (`facet_index::update`) answers the boxes of the features a write changed, before and after it,

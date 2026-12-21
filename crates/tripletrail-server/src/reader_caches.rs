@@ -1,9 +1,10 @@
-//! What the REST and Search APIs and GraphQL keep of a dataset (#1445): the datasets the shapes
-//! give each view and reader (`rest.rs`), the GraphQL schemas made of them (`rest/graphql.rs`)
-//! and the Search page's class counts (`rest/search.rs`). They belong to the dataset's entry, as
-//! the map's caches do ([`crate::map_state::MapState`], #584): dropped with it, counted in
-//! `/$/stats` as `readerCaches`, and dropped under the dataset's memory quota after the map's
-//! caches and before the engine's indexes (#583).
+//! What the REST and Search APIs, GraphQL and the shapes' SPARQL keep of a dataset (#1445): the
+//! datasets the shapes give each view and reader (`rest.rs`), the GraphQL schemas made of them
+//! (`rest/graphql.rs`), the Search page's class counts (`rest/search.rs`) and the history of the
+//! shapes read so far (`shapes/history.rs`). They belong to the dataset's entry, as the map's
+//! caches do ([`crate::map_state::MapState`], #584): dropped with it, counted in `/$/stats` as
+//! `readerCaches`, and dropped under the dataset's memory quota after the map's caches and
+//! before the engine's indexes (#583).
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -16,6 +17,9 @@ pub(crate) struct ReaderCaches {
     pub(crate) sets: Mutex<crate::rest::SetCache>,
     pub(crate) schemas: Mutex<crate::rest::graphql::SchemaCache>,
     pub(crate) counts: Mutex<crate::rest::search::CountCache>,
+    /// The history of the dataset's shapes read so far, for `…/shapes/sparql` and
+    /// `…/shapes/history`.
+    pub(crate) history: Mutex<Option<crate::shapes::history::Read>>,
 }
 
 impl ReaderCaches {
@@ -24,16 +28,20 @@ impl ReaderCaches {
         crate::rest::sets_bytes(&lock(&self.sets))
             + crate::rest::graphql::schemas_bytes(&lock(&self.schemas))
             + crate::rest::search::counts_bytes(&lock(&self.counts))
+            + lock(&self.history)
+                .as_ref()
+                .map_or(0, crate::shapes::history::Read::bytes)
     }
 
     /// Drops these caches until they hold at most `target` bytes, cheapest to make again first:
     /// the GraphQL schemas, then the datasets, then the class counts (a count may take a
-    /// query per class). Answers what went, by its name in the log.
+    /// query per class), then the shapes history (read again from all its files). Answers what went, by its name in the log.
     pub(crate) fn shrink(&self, target: usize) -> Vec<&'static str> {
-        let steps: [(&'static str, &dyn Fn()); 3] = [
+        let steps: [(&'static str, &dyn Fn()); 4] = [
             ("graphqlSchemas", &|| lock(&self.schemas).clear()),
             ("apiSets", &|| lock(&self.sets).clear()),
             ("searchCounts", &|| lock(&self.counts).clear()),
+            ("shapesHistory", &|| *lock(&self.history) = None),
         ];
         let mut dropped = Vec::new();
         for (name, step) in steps {
@@ -108,11 +116,26 @@ mod tests {
         assert!(!lock(&entry.readers.sets).is_empty(), "the datasets kept");
         assert!(!lock(&entry.readers.schemas).is_empty(), "a schema kept");
         assert!(!lock(&entry.readers.counts).is_empty(), "the counts kept");
+        // A history read (an in-memory dataset has no shapes folder, so one of its own).
+        let dir = tripletrail_testdir::tempdir("reader-caches-history");
+        let folder = dir.join("shapes");
+        crate::shapes::history::record(
+            &folder,
+            crate::shapes::history::Change::new("files", None),
+            &tripletrail::oxigraph::model::Graph::new(),
+            &tripletrail::oxigraph::model::Graph::new(),
+            crate::shapes::history::Made::Version {
+                made: 1,
+                from: None,
+            },
+        );
+        crate::shapes::history::with_graph(&entry.readers.history, &folder, |_| ());
+        assert!(lock(&entry.readers.history).is_some(), "the history kept");
         assert!(entry.readers.bytes() > 0);
         assert_eq!(other.readers.bytes(), 0);
         assert_eq!(
             entry.readers.shrink(0),
-            ["graphqlSchemas", "apiSets", "searchCounts"]
+            ["graphqlSchemas", "apiSets", "searchCounts", "shapesHistory"]
         );
         assert_eq!(entry.readers.bytes(), 0);
 
