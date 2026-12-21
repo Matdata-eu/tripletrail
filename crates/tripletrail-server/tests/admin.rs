@@ -3822,12 +3822,10 @@ fn branded_pages_carry_the_operators_name_logo_and_colour() {
     assert!(!page.contains("{{"), "a placeholder is left");
     // The GraphQL playground keeps its own page; the API page is the admin UI's (#1489).
     assert!(text("/$/ui/api/kg").contains("<title>Rail &lt;KG&gt;</title>"));
-    for p in ["/$/ui/graphql/kg"] {
-        let page = text(p);
-        assert!(page.contains(">Rail &lt;KG&gt;</a>"), "{p}");
-        assert!(page.contains("--brand:#00634f"), "{p}");
-        assert!(!page.contains("{{"), "{p}");
-    }
+    let graphql = text("/$/ui/graphql/kg");
+    assert!(graphql.contains(">Rail &lt;KG&gt;</a>"), "{graphql}");
+    assert!(graphql.contains("--brand:#00634f"), "{graphql}");
+    assert!(!graphql.contains("{{"), "{graphql}");
     let favicon = ureq::get(&format!("{base}/$/ui/brand/favicon"))
         .call()
         .unwrap();
