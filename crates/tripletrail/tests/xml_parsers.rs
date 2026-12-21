@@ -116,8 +116,10 @@ fn xml_results(input: &str) -> Vec<Vec<Option<Term>>> {
         .collect()
 }
 
+/// Entity references are read, a literal's text is kept whole with the whitespace at its ends
+/// (#1455), and the text of an IRI is trimmed.
 #[test]
-fn xml_results_keep_entity_references_and_trim_whitespace() {
+fn xml_results_keep_entity_references_and_a_literals_whitespace() {
     let input = r#"<?xml version="1.0"?>
 <sparql xmlns="http://www.w3.org/2005/sparql-results#">
   <head><variable name="a"/><variable name="b"/><variable name="c"/></head>
@@ -126,7 +128,9 @@ fn xml_results_keep_entity_references_and_trim_whitespace() {
       <binding name="a"><literal>
         a &amp; b &lt;c&gt;
       </literal></binding>
-      <binding name="b"><uri>http://example.com/?x=1&amp;y=2</uri></binding>
+      <binding name="b"><uri>
+        http://example.com/?x=1&amp;y=2
+      </uri></binding>
       <binding name="c"><literal>&#32;kept </literal></binding>
     </result>
   </results>
@@ -134,13 +138,13 @@ fn xml_results_keep_entity_references_and_trim_whitespace() {
     assert_eq!(
         xml_results(input),
         [[
-            Some(Literal::new_simple_literal("a & b <c>").into()),
+            Some(Literal::new_simple_literal("\n        a & b <c>\n      ").into()),
             Some(
                 oxigraph::model::NamedNode::new("http://example.com/?x=1&y=2")
                     .unwrap()
                     .into()
             ),
-            Some(Literal::new_simple_literal(" kept").into()),
+            Some(Literal::new_simple_literal(" kept ").into()),
         ]]
     );
 }

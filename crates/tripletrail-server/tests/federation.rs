@@ -305,6 +305,11 @@ fn bind_join_sends_the_joining_values() {
 
 /// A SPARQL endpoint that answers every query with `results`, a JSON results document.
 fn canned_endpoint(results: &'static str) -> String {
+    canned_endpoint_as("application/sparql-results+json", results)
+}
+
+/// A SPARQL endpoint that answers every query with `results`, of the media type `kind`.
+fn canned_endpoint_as(kind: &'static str, results: &'static str) -> String {
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -328,7 +333,7 @@ fn canned_endpoint(results: &'static str) -> String {
             let mut stream = stream;
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/sparql-results+json\r\n\
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n\
                  Content-Length: {}\r\nConnection: close\r\n\r\n{results}",
                 results.len()
             );
@@ -368,4 +373,42 @@ fn bound_after_a_service_reads_its_answers() {
     assert_eq!(select(""), "?s\n<http://ex/a>\n<http://ex/b>\n");
     assert_eq!(select("FILTER(BOUND(?l))"), "?s\n<http://ex/a>\n");
     assert_eq!(select("FILTER(!BOUND(?l))"), "?s\n<http://ex/b>\n");
+}
+
+/// A literal with whitespace at its ends in a service's XML answer keeps it (#1455): an
+/// endpoint may write `<literal> a </literal>` with plain spaces, and the value is " a ", not
+/// "a", so a FILTER on it and its length see the whole of it.
+#[test]
+fn a_service_xml_answer_keeps_the_spaces_of_a_literal() {
+    let remote = canned_endpoint_as(
+        "application/sparql-results+xml",
+        "<?xml version=\"1.0\"?>\n<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\">\n\
+         <head><variable name=\"s\"/><variable name=\"l\"/></head>\n<results>\n\
+         <result>\n  <binding name=\"s\">\n    <uri>http://ex/a</uri>\n  </binding>\n\
+         <binding name=\"l\">\n    <literal> a </literal>\n  </binding>\n</result>\n\
+         <result><binding name=\"s\"><uri>http://ex/b</uri></binding>\
+         <binding name=\"l\"><literal xml:lang=\"en\">b\t</literal></binding></result>\n\
+         </results>\n</sparql>\n",
+    );
+    let local = serve(
+        "",
+        RemoteConfig {
+            allow: vec![format!("{remote}/")],
+            ..RemoteConfig::default()
+        },
+    );
+    let select = |filter: &str| {
+        let (code, body) = query(
+            &local,
+            &format!(
+                "SELECT ?s (STRLEN(?l) AS ?n) {{ SERVICE <{remote}/sparql> {{ ?s <http://ex/label> ?l }} \
+                 {filter} }} ORDER BY ?s"
+            ),
+        );
+        assert_eq!(code, 200, "{body}");
+        body
+    };
+    assert_eq!(select(""), "?s\t?n\n<http://ex/a>\t3\n<http://ex/b>\t2\n");
+    assert_eq!(select("FILTER(?l = \" a \")"), "?s\t?n\n<http://ex/a>\t3\n");
+    assert_eq!(select("FILTER(?l = \"a\")"), "?s\t?n\n");
 }
