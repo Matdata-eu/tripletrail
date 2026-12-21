@@ -66,7 +66,7 @@ const SCAN_FACTOR: u64 = 4;
 const MAX_LISTED_LENGTH: usize = 256;
 
 /// How much of the dataset a profile reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProfileOptions {
     /// Instances read per class.
     pub sample: usize,
@@ -164,16 +164,45 @@ pub struct GeometryPath {
 /// A kept profile: the generation and options it was computed for.
 type Kept = (u64, ProfileOptions, Arc<DatasetProfile>);
 
+/// What a profile is made for: the data's generation, the options, and the fingerprint of
+/// the readable graphs and row rules (none for the whole dataset).
+type Making = (u64, ProfileOptions, Option<u64>);
+
 /// Profiles kept: the whole dataset's, and those of sets of readable graphs (#203).
 #[derive(Default)]
 pub(crate) struct Cache {
     all: Mutex<Option<Kept>>,
     /// By the graphs' fingerprint, at most [`VIEWS_KEPT`].
     views: Mutex<HashMap<u64, Kept>>,
+    /// The profiles being made, each by one caller (#1468): another caller who asks for the
+    /// same one waits on its lock for it rather than making it a second time beside it.
+    making: Mutex<HashMap<Making, Arc<Mutex<()>>>>,
+    /// Profiles made (not answered from those kept), for tests.
+    made: std::sync::atomic::AtomicU64,
 }
 
 /// Profiles of sets of readable graphs kept.
 const VIEWS_KEPT: usize = 16;
+
+/// A profile being made (#1468): taken off [`Cache::making`] when its maker is done, whether
+/// it kept one or not.
+struct Listed<'a> {
+    cache: &'a Cache,
+    key: Making,
+    turn: Arc<Mutex<()>>,
+}
+
+impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+        let mut making = lock(&self.cache.making);
+        if making
+            .get(&self.key)
+            .is_some_and(|t| Arc::ptr_eq(t, &self.turn))
+        {
+            making.remove(&self.key);
+        }
+    }
+}
 
 /// The most classes counted on ids for a view under row rules; past it they are read as
 /// terms.
@@ -224,15 +253,40 @@ impl Engine {
             }
         };
         let kept = |k: &Kept| (Some(k.0) == generation && k.1 == options).then(|| Arc::clone(&k.2));
-        if generation.is_some() {
-            let hit = match fingerprint {
-                None => lock(&self.profile.all).as_ref().and_then(kept),
-                Some(f) => lock(&self.profile.views).get(&f).and_then(kept),
-            };
-            if let Some(profile) = hit {
+        let hit = || match fingerprint {
+            None => lock(&self.profile.all).as_ref().and_then(kept),
+            Some(f) => lock(&self.profile.views).get(&f).and_then(kept),
+        };
+        // One caller makes a profile at a time (#1468): after a start, the first class list
+        // and the map's warm-up both ask for the dataset's at once. A second caller waits for
+        // the first, then finds it kept; when the first did not keep one (it failed, or was
+        // cancelled), the second makes it itself.
+        let mut turn = None;
+        if let Some(generation) = generation {
+            if let Some(profile) = hit() {
                 return Ok(profile);
             }
+            let key = (generation, options, fingerprint);
+            turn = Some((
+                key,
+                Arc::clone(lock(&self.profile.making).entry(key).or_default()),
+            ));
         }
+        // Declared in this order, the turn is given up before it is taken off the list.
+        let _listed = turn.as_ref().map(|(key, t)| Listed {
+            cache: &self.profile,
+            key: *key,
+            turn: Arc::clone(t),
+        });
+        let _turn = turn.as_ref().map(|(_, t)| lock(t));
+        if turn.is_some()
+            && let Some(profile) = hit()
+        {
+            return Ok(profile);
+        }
+        self.profile
+            .made
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let classes_in = match (readable, &view) {
             (None, None) => self.dataset_statistics()?.classes.clone(),
             (readable, view) => self.classes_in(readable, view.as_ref())?,
@@ -960,6 +1014,54 @@ impl Profiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Callers who ask for the same profile at once make it once (#1468): the others wait
+    /// for it and are given the same one; a profile of other options is made apart.
+    #[test]
+    fn callers_at_once_make_a_profile_once() {
+        let mut ttl = String::from("@prefix ex: <http://example.com/> .\n");
+        for i in 0..40_000 {
+            ttl.push_str(&format!(
+                "ex:i{i} a ex:C{} ; ex:name \"thing {i}\" ; ex:next ex:i{} .\n",
+                i % 40,
+                (i + 1) % 40_000
+            ));
+        }
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(oxigraph::io::RdfFormat::Turtle, ttl.as_bytes())
+            .unwrap();
+        let options = ProfileOptions::default();
+        let made = || {
+            engine
+                .profile
+                .made
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let start = std::sync::Barrier::new(4);
+        let profiles: Vec<Arc<DatasetProfile>> = std::thread::scope(|scope| {
+            let callers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        engine.dataset_profile(options).unwrap()
+                    })
+                })
+                .collect();
+            callers.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        assert_eq!(made(), 1);
+        assert!(profiles.iter().all(|p| Arc::ptr_eq(p, &profiles[0])));
+        assert_eq!(profiles[0].classes.len(), 40);
+        assert!(lock(&engine.profile.making).is_empty());
+        // Other options: another profile.
+        let fewer = ProfileOptions {
+            max_classes: 3,
+            ..options
+        };
+        assert_eq!(engine.dataset_profile(fewer).unwrap().classes.len(), 3);
+        assert_eq!(made(), 2);
+    }
 
     #[test]
     fn geometry_types() {
