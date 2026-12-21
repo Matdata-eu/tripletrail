@@ -1705,6 +1705,14 @@ pub(crate) fn refresh_collections(state: &Arc<State>, entry: &Arc<Entry>, reader
     });
 }
 
+/// Waits until the rebuild of the collections of `reader` that [`refresh_collections`] started
+/// is over, or `until`, whichever comes first (#1466).
+pub(crate) fn wait_for_collections(entry: &Entry, reader: Reader, until: std::time::Instant) {
+    while rebuilding(entry, reader) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// The collections `reader` reads: node shapes with a target class and a geometry way. With a
 /// `view`, the shapes are generated from those graphs only (#203).
 fn make_collections(

@@ -218,6 +218,16 @@ impl ProfileScope {
         PROFILES.with(|p| *p.borrow_mut() = asked);
         Ok(Some(Self(())))
     }
+
+    /// The scope of `profiles` that a request already checked, for work it hands to a thread
+    /// of its own: that thread then reads the shapes the request read.
+    pub(crate) fn of_checked(profiles: Vec<NamedNode>) -> Option<Self> {
+        if profiles.is_empty() {
+            return None;
+        }
+        PROFILES.with(|p| *p.borrow_mut() = profiles);
+        Some(Self(()))
+    }
 }
 
 /// The profiles `params` ask for (`profile=`, IRIs, repeated or comma-separated), sorted and
