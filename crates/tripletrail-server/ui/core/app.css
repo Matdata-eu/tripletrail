@@ -239,7 +239,11 @@ table.grid { width: 100%; border-collapse: collapse; }
 
 /* buttons and fields, as MatGUI's */
 .btn { height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--yasgui-button-text, var(--text-2)); cursor: pointer; white-space: nowrap; }
-a.btn { display: inline-flex; align-items: center; text-decoration: none; }
+/* A link or a menu's summary styled as a button: centred like a <button> (Records, #1484). */
+a.btn, summary.btn { display: inline-flex; align-items: center; }
+a.btn { text-decoration: none; }
+summary.btn { list-style: none; }
+summary.btn::-webkit-details-marker { display: none; }
 .btn:hover { background: var(--surface-2); color: var(--text); }
 .btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--yasgui-on-brand, #fff); }
 .btn.primary:hover { background: var(--brand-strong); border-color: var(--brand-strong); }
@@ -1299,7 +1303,8 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .records-open-in > summary::-webkit-details-marker { display: none; }
 .records-open-in-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 6; display: flex; flex-direction: column; gap: 4px; padding: 6px;
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 18px rgb(16 24 40 / 14%); min-width: 150px; }
-.records-open-in-menu .btn { justify-content: flex-start; }
+/* Menu items, links or buttons, read the same: full width, text on the left (Open in and ⋯). */
+.records-open-in-menu .btn, .records-more-menu .btn { display: flex; align-items: center; justify-content: flex-start; width: 100%; text-align: left; }
 .records-tabs { display: flex; gap: 16px; border-bottom: 1px solid var(--border); margin-bottom: 8px; }
 .records-tab { border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; padding: 6px 0; margin-bottom: -1px; border-bottom: 2px solid transparent; cursor: pointer; }
 .records-tab[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--brand); }
@@ -1452,7 +1457,6 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .records-more-menu, .records-add-filter-form { position: absolute; top: calc(100% + 4px); z-index: 20; display: flex; flex-direction: column; gap: 4px; padding: 8px;
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,.12); white-space: nowrap; }
 .records-more-menu { right: 0; min-width: 200px; }
-.records-more-menu .btn { text-align: left; }
 .records-more-menu hr { width: 100%; border: 0; border-top: 1px solid var(--border); margin: 2px 0; }
 .records-more-columns { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 40dvh; overflow: auto; }
 .records-more-columns legend { color: var(--muted); padding: 0; margin-bottom: 2px; }
