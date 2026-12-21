@@ -1,5 +1,7 @@
 # tiny_http, patched for TripleTrail
 
+Base: tiny_http 0.12.0
+
 This is [tiny_http](https://crates.io/crates/tiny_http) 0.12.0 (MIT OR Apache-2.0, by
 Pierre Krieger, Corey Farwell and contributors; used here under the MIT license, see
 `LICENSE-MIT`), used through `[patch.crates-io]` in the workspace. Every change is marked with

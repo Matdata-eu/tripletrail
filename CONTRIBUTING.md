@@ -143,6 +143,15 @@ approach; to work on an open issue, say so in a comment on it.
 - Don't commit data you may not publish, such as data received from a customer under a
   confidentiality agreement.
 
+### Vendored crates
+
+Each crate in `vendor/` is an upstream release with TripleTrail's changes on top, each marked with
+a `tripletrail` comment and listed in its `TRIPLETRAIL.md`, whose `Base:` line names the release.
+The weekly Vendored crates workflow (`.github/scripts/vendor-versions.py`) files an issue when one
+is behind. To catch it up, replace the sources with the new release, apply every listed change
+the release does not already have, update the `Base:` line and the list, and run the tests the
+file names. Use one pull request per crate family (decision record 0018).
+
 ## Releasing
 
 1. Set the version in `[workspace.package]` of `Cargo.toml` (and run `cargo check` so
