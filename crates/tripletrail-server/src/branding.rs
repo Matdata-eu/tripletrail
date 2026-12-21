@@ -431,15 +431,14 @@ impl Branding {
         }
     }
 
-    /// The `<style>` of the REST API and GraphQL pages, which keep their own look: links and
-    /// buttons in `--site-color`. Empty without it.
+    /// The `<style>` of the GraphQL page, which keeps its own look: its buttons in
+    /// `--site-color`. Empty without it.
     pub(crate) fn page_style(&self) -> String {
         match &self.color {
             None => String::new(),
             Some(c) => format!(
-                "<style>:root{{--brand:{}}}@media (prefers-color-scheme: dark){{:root{{--brand:{}}}}}\
-                 .api-docs-bar a{{color:{}}}</style>",
-                c.light.brand, c.dark.brand, c.light.brand
+                "<style>:root{{--brand:{}}}@media (prefers-color-scheme: dark){{:root{{--brand:{}}}}}</style>",
+                c.light.brand, c.dark.brand
             ),
         }
     }

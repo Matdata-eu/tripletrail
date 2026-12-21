@@ -12,8 +12,6 @@ use tripletrail::geo::sync::RwLockUnpoisoned;
 
 const INDEX: &str = include_str!("../ui/admin/index.html");
 const APP_JS: &str = include_str!("../ui/admin/app.js");
-const API_DOCS: &str = include_str!("../ui/tools/api-docs.html");
-const API_DOCS_JS: &str = include_str!("../ui/tools/api-docs.js");
 const GRAPHQL: &str = include_str!("../ui/tools/graphql.html");
 const GRAPHQL_JS: &str = include_str!("../ui/tools/graphql.js");
 const APP_CSS: &str = include_str!("../ui/core/app.css");
@@ -37,6 +35,7 @@ const SHAPES_CHANGES_JS: &str = include_str!("../ui/admin/shapes-changes.js");
 const SHAPES_DIAGRAM_JS: &str = include_str!("../ui/admin/shapes-diagram.js");
 const SHAPES_TABLE_JS: &str = include_str!("../ui/admin/shapes-table.js");
 const EXPLORE_JS: &str = include_str!("../ui/tools/explore.js");
+const API_JS: &str = include_str!("../ui/tools/api.js");
 const AI_JS: &str = include_str!("../ui/tools/ai.js");
 const BUILDER_JS: &str = include_str!("../ui/tools/builder.js");
 const SEARCH_FACETS_JS: &str = include_str!("../ui/tools/search-facets.js");
@@ -81,6 +80,7 @@ const MODULES: &[(&str, &str, &str)] = &[
     ("tools", "search-facets.js", SEARCH_FACETS_JS),
     ("tools", "search-map.js", SEARCH_MAP_JS),
     ("tools", "explore.js", EXPLORE_JS),
+    ("tools", "api.js", API_JS),
     ("tools", "shell.js", SHELL_JS),
     ("tools", "sign-in.js", SIGN_IN_JS),
     ("admin", "modules.js", MODULES_JS),
@@ -364,7 +364,7 @@ pub(crate) fn serve(
         | ["index.html"]
         | [
             "datasets" | "query" | "map" | "search" | "explore" | "tasks" | "server" | "workbench"
-            | "access" | "shapes" | "import" | "records",
+            | "access" | "shapes" | "import" | "records" | "api",
             ..,
         ] => {
             let base = state
@@ -435,25 +435,6 @@ pub(crate) fn serve(
                 .push(("X-Content-Type-Options", "nosniff".to_owned()));
             Ok(reply)
         }
-        // The REST API's docs (#143): Swagger UI over `/{ds}/api/openapi.json`.
-        ["api", ds] => {
-            // The page names the dataset only; its definition is read under the caller's
-            // access, so the page tells nothing about a dataset the caller may not read.
-            let html = branded(API_DOCS, brand).replace("{{DATASET}}", &html_attribute(ds));
-            let mut reply = page("text/html; charset=utf-8", &html);
-            reply.headers.push((
-                "Content-Security-Policy",
-                format!(
-                    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:{}; \
-                     frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
-                    brand.image_origins()
-                ),
-            ));
-            reply
-                .headers
-                .push(("X-Content-Type-Options", "nosniff".to_owned()));
-            Ok(reply)
-        }
         // The GraphQL playground (#144) over `/{ds}/graphql`.
         ["graphql", ds] => {
             let html = branded(GRAPHQL, brand).replace("{{DATASET}}", &html_attribute(ds));
@@ -477,7 +458,6 @@ pub(crate) fn serve(
             .map(|(_, _, text)| page("text/javascript; charset=utf-8", text))
             .ok_or_else(|| HttpError(404, "not found".to_owned())),
         ["graphql.js"] => Ok(page("text/javascript; charset=utf-8", GRAPHQL_JS)),
-        ["api-docs.js"] => Ok(page("text/javascript; charset=utf-8", API_DOCS_JS)),
         ["app.js"] => Ok(page("text/javascript; charset=utf-8", APP_JS)),
         ["app.css"] => Ok(page("text/css; charset=utf-8", APP_CSS)),
         ["guide.js"] => Ok(page("text/javascript; charset=utf-8", GUIDE_JS)),
@@ -561,7 +541,7 @@ pub(crate) fn home(options: &crate::Options) -> &'static str {
 }
 
 /// The tools' pages at `/~/{ds}/{tool}` (#1334).
-const TOOLS: [&str; 5] = ["search", "map", "explore", "describe", "query"];
+const TOOLS: [&str; 6] = ["search", "map", "explore", "describe", "query", "api"];
 
 /// Where the tools app's files are (#1335): a path of this version and of the files' own
 /// digest, so that a browser keeps them for a year and a new build (a release, or a

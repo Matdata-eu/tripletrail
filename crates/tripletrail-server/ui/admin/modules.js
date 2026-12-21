@@ -10,6 +10,7 @@ import * as Query from "../tools/query.js";
 import * as Map from "../tools/map.js";
 import * as Search from "../tools/builder.js";
 import * as Explore from "../tools/explore.js";
+import * as Api from "../tools/api.js";
 
 Object.assign(window, {
   TripleTrailContext: Context,
@@ -20,4 +21,5 @@ Object.assign(window, {
   TripleTrailMap: Map,
   TripleTrailSearch: Search,
   TripleTrailExplore: Explore,
+  TripleTrailApi: Api,
 });

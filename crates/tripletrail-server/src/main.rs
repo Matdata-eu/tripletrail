@@ -95,7 +95,7 @@ enum Command {
         #[arg(long, env = "TRIPLETRAIL_TLS_CERT", hide = true)]
         tls_cert: Option<PathBuf>,
     },
-    /// Writes the tools app (search, map, Explore, describe, query) as static files into a
+    /// Writes the tools app (search, map, Explore, describe, query, API) as static files into a
     /// folder, for any web server: an intranet server, nginx, Cloudflare Pages. The files ask
     /// the server that `config.json` names (`endpoint`) for the data; that server serves the
     /// tools app (`serve --ui tools` or `admin,tools`) and allows the site with `--cors`.

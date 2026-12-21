@@ -40,7 +40,7 @@ use serde_json::{Value, json};
 use yaml_rust2::{Yaml, YamlLoader};
 
 /// The tools of a dataset in the app, in the order of its header.
-pub(crate) const TOOLS: [&str; 5] = ["search", "map", "explore", "describe", "query"];
+pub(crate) const TOOLS: [&str; 6] = ["search", "map", "explore", "describe", "query", "api"];
 
 /// The version of the app's `config.json`, for a client that reads it: a static bundle of the
 /// tools (#47) checks it as `ui::TOOLS_API`.

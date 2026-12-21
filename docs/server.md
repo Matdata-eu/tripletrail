@@ -3879,6 +3879,7 @@ admin pages and without the admin token. Its pages are one page that the server 
 | `/~/{ds}/explore?iri=` | The Explore page. |
 | `/~/{ds}/describe?iri=` | The resource's describe page (`/{ds}/describe?iri=`) under the app's header, with links to open it in Explore, Map and Query; a link followed in it changes the address, and a resource's own IRI (below) opens in the whole window. |
 | `/~/{ds}/query` | MatGUI on the dataset; its tabs are kept apart from the admin UI's (`tripletrail-tools`). The results' **Geo** tab offers the Map page's base maps (`basemaps` of `--tools-config`, else `--map-tiles` and `--map-basemap`) and none, not MatGUI's own list, whose hosts the app's CSP does not allow (#1439). |
+| `/~/{ds}/api` | The API page (#1489): the dataset's REST API in Swagger UI over `/{ds}/api/openapi.json`, as in the admin UI (see [the REST API](#rest-api-json-ld)). Its requests, **Try it out**'s included, carry the app's key and the dataset's `profile`. |
 
 The header names the tools and holds the dataset picker; links between the tools stay in the
 app, and the admin UI is linked when the server serves it. A dataset that does not exist, one
@@ -3998,7 +3999,7 @@ file) is a YAML file of what the tools app shows (#45). Every key is optional:
 | `accent` | The accent colour, `#rrggbb`, over `--site-color`, with the same contrast check. |
 | `footer` | A line of text at the start of the footer, at most 200 characters. |
 | `links` | The footer's links, `{label, url}` with an `http(s)` URL, in place of `--site-link`. |
-| `datasets` | The datasets the app lists, in order: a name, or `{name, tools}` with some of `search`, `map`, `explore`, `describe` and `query` (all of them when `tools` is left out), `alone: true` for a dataset with an app of its own, and `profile` (below). Without `datasets`, every dataset with every tool. |
+| `datasets` | The datasets the app lists, in order: a name, or `{name, tools}` with some of `search`, `map`, `explore`, `describe`, `query` and `api` (all of them when `tools` is left out), `alone: true` for a dataset with an app of its own, and `profile` (below). Without `datasets`, every dataset with every tool. |
 | `default` | The dataset the app opens on, over `--default-dataset`: one of `datasets`. |
 | `profile` | The shapes profile the tools read every dataset with, an absolute IRI (#1401). A dataset's own `profile` wins over it. |
 | `basemaps` | The map's base maps, `{title, tiles, attribution, maxzoom}` (an XYZ `http(s)` template with `{z}`, `{x}` and `{y}`; `attribution` is text; `maxzoom` 0 to 24, 19 by default), in place of `--map-tiles` and `--map-basemap`, for the Map page and the Query page's **Geo** tab; their origins are in the pages' `img-src` and `connect-src`. |
@@ -5555,9 +5556,12 @@ curl http://localhost:7878/kg/api/openapi.json
   `type` (`about:blank`), `title`, `status` and `detail`, such as `No class Nope` or
   `No record https://example.org/rail#NOPE in Station` (the id decoded). A refused write's
   422 adds `errors`, one per key.
-- **Docs page.** With the web UI on, `/$/ui/api/{ds}` shows the definition in Swagger UI
-  (5.34.0, Apache-2.0, built in), where each request can be tried out; `/{ds}/api/v1` links to it
-  as `docs`.
+- **API page** (#1489). The **API** tab of the admin UI (`/$/ui/api/{ds}`, with `?preview=` from
+  the Shapes page) and of the tools app (`/~/{ds}/api`) shows the definition in Swagger UI
+  (5.34.0, Apache-2.0, built in), where each request can be tried out with the page's own
+  credentials (the admin token and **View as**, or the tools app's key and profile). Swagger UI
+  takes the page's dark theme. `/{ds}/api/v1` links to it as `docs`: the admin UI's page when
+  the server has the admin UI, else the tools app's.
 - Requests run under the caller's access like queries: a caller limited to some graphs or
   rows sees datasets made from those, and records from those only.
 

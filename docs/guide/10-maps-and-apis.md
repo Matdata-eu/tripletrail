@@ -16,7 +16,7 @@ tripletrail serve --load network.ttl
 
 The web UI at `/$/ui/` is for the people who run the server: datasets, shapes, imports, access,
 backups. The people who only read the data need the tools: search, the map, Explore, the
-describe pages and queries. The tools app serves those at `/~/`, without the admin pages.
+describe pages, queries and the REST API's docs. The tools app serves those at `/~/`, without the admin pages.
 `--ui` chooses which the server offers: `admin`, `tools`, `admin,tools` (the default) or `none`.
 
 <!-- test: serve -->
@@ -36,6 +36,7 @@ and the header links them all:
 | `/~/ds/explore?iri=…` | Explore, from a resource |
 | `/~/ds/describe?iri=…` | The resource's describe page, with one row of links to open it in Explore, the map or a query (the page's own **Open in map** and **Explore** step aside for it) |
 | `/~/ds/query` | A query editor on the dataset, with its own tabs; the **Geo** tab of its results draws on the Map page's base maps |
+| `/~/ds/api` | [The API page](#the-api-page): the dataset's REST API in Swagger UI, where requests can be tried out |
 
 A dataset that does not exist and one you may not read show the same page, "Not found, or not
 for you":
@@ -1980,20 +1981,32 @@ values of the first records, rather than after reading the whole page. A page co
 the same however many keys its class has: TripleTrail reads all of a record's predicates at
 once rather than one key at a time.
 
-To try the API in a browser, open its docs page,
-[http://localhost:7878/$/ui/api/ds](http://localhost:7878/$/ui/api/ds). It shows every list
-and record of the OpenAPI definition in Swagger UI, and **Try it out** sends a request and
-shows the answer:
+### The API page
+
+To try the API in a browser, open the **API** tab, in the admin UI
+([http://localhost:7878/$/ui/api/ds](http://localhost:7878/$/ui/api/ds)) or in the tools app
+([http://localhost:7878/~/ds/api](http://localhost:7878/~/ds/api)). It shows every list and
+record of the OpenAPI definition in Swagger UI, and **Try it out** sends a request and shows
+the answer. The requests go out as the page's own do: with your sign-in (the admin UI's token
+and **View as**, or the tools app's key) and, in the tools app, with the dataset's shapes
+profile. Swagger UI links the definition as JSON under its title, the bar above it as YAML
+and, in the admin UI, the GraphQL playground. In a dark theme Swagger UI is dark too.
 
 <!-- test: run -->
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:7878/$/ui/api/ds'
+curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:7878/~/ds/api'
 ```
 
 <!-- test: output -->
 ```text
 200
+200
 ```
+
+`/ds/api/v1` names the page as `docs`: the admin UI's when the server has it, else the tools
+app's. With `--tools-config`, a dataset whose `tools` leave out `api` has no API page in the
+tools app; its API answers as before.
 
 Tools that want the definition as a file, such as client generators and linters, get it as
 JSON or YAML:

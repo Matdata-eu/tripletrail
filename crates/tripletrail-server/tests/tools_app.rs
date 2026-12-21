@@ -14,7 +14,7 @@ const DATA: &str = r#"
     geo:hasGeometry [ geo:asWKT "POINT(4.24 50.73)"^^geo:wktLiteral ] .
 "#;
 
-const TOOLS: [&str; 5] = ["search", "map", "explore", "describe", "query"];
+const TOOLS: [&str; 6] = ["search", "map", "explore", "describe", "query", "api"];
 
 fn engine() -> Engine {
     let engine = Engine::new_tripletrail();

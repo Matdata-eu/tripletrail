@@ -145,6 +145,11 @@ for (const theme of ["light", "dark"]) {
     await page.locator("#yasgui .CodeMirror").first().waitFor();
     // MatGUI's own findings, open as Matdata-eu/MatGUI#285; every other rule still runs here.
     await passes(page, "query", { axeKnown: ["aria-hidden-focus", "aria-input-field-name", "aria-required-children", "label-content-name-mismatch"] });
+    // The API page: Swagger UI over the REST API's definition (#1489).
+    await page.goto(base + "/~/ds/api");
+    await page.locator("#page-api .swagger-ui .info .title").waitFor();
+    // Swagger UI puts a link inside each operation's summary button: its own structure.
+    await passes(page, "api", { axeKnown: ["nested-interactive"] });
     // Not found, and the sign-in dialog.
     await page.goto(base + "/~/nope/map");
     await page.locator("#page-missing").waitFor();
