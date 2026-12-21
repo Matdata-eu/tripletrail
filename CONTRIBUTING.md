@@ -187,8 +187,8 @@ file names. Use one pull request per crate family (decision record 0018).
    [docs/store.md](docs/store.md) ("Upgrades in place").
 6. When a minor release (`1.2.0`) is tagged on main, or its branch `release/1.2.x` is cut from
    main before the tag, move main to the development version of the next release it works
-   towards, `1.3.0-dev` (after `release/0.5.x`, which ships 0.5.0 and its patches, main says
-   `0.6.0-dev`: Explore and the end-user tools come before 1.0): in `[workspace.package]` of `Cargo.toml`, `python/Cargo.toml` and
+   towards, `1.3.0-dev` (after `release/0.6.x`, which ships 0.6.0, its patches and 1.0, main says
+   `1.1.0-dev`): in `[workspace.package]` of `Cargo.toml`, `python/Cargo.toml` and
    `clients/js/package.json`, then `cargo update -w` for `Cargo.lock`, `python/Cargo.lock` and
    `fuzz/Cargo.lock`. A build from main then says it is newer than every release, and a test
    fails when it says an older one (#900). Patch releases (`1.2.1`) are cut from the
