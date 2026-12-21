@@ -15,7 +15,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use tripletrail::oxigraph::model::vocab::{rdf, rdfs, xsd};
 use tripletrail::oxigraph::model::{
@@ -307,15 +308,25 @@ fn sequence(dir: &Path) -> Vec<u64> {
     seqs
 }
 
-/// The history read so far, by shapes folder: the last record read, and the records as one
-/// graph. A query reads only the records written since (#1347 review).
-struct Read {
+/// The history of a dataset's shapes folder read so far: the last record read, and the records
+/// as one graph. A query reads only the records written since (#1347 review). It belongs to the
+/// dataset's entry (`ReaderCaches::history`, #1445): dropped with it and counted in its memory.
+/// The graph is shared, so queries read it at once without waiting on each other; new records
+/// go into a copy when a query still reads the old one.
+#[derive(Default)]
+pub(crate) struct Read {
+    folder: PathBuf,
     last: u64,
-    graph: Graph,
+    graph: Arc<Graph>,
+    bytes: usize,
 }
 
-static READ: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, Read>>> =
-    std::sync::Mutex::new(None);
+impl Read {
+    /// Roughly the bytes the graph holds.
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
 
 /// Whether a query on the shapes can read the history: it names its graph, or reads graphs
 /// by a variable or with `FROM NAMED`. Others leave the history out (and do not read it).
@@ -336,18 +347,27 @@ pub(crate) fn reaches(query: &str) -> bool {
 }
 
 /// Calls `f` with the history of `folder`'s shapes as one graph (empty without one), reading
-/// only the records written since the last call. A record that cannot be read is left out.
-pub(crate) fn with_graph<R>(folder: &Path, f: impl FnOnce(&Graph) -> R) -> R {
-    let mut read = READ
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let read = read.get_or_insert_with(Default::default);
-    let entry = read.entry(folder.to_path_buf()).or_insert_with(|| Read {
-        last: 0,
-        graph: Graph::new(),
-    });
-    refresh(folder, entry);
-    f(&entry.graph)
+/// only the records written since the last call into `read` (the dataset's). A record that
+/// cannot be read is left out. `read` is held only while new records are read, not while `f`
+/// runs.
+pub(crate) fn with_graph<R>(
+    read: &Mutex<Option<Read>>,
+    folder: &Path,
+    f: impl FnOnce(&Graph) -> R,
+) -> R {
+    let graph = {
+        let mut read = read.lock().unwrap_or_else(PoisonError::into_inner);
+        let read = match &mut *read {
+            Some(r) if r.folder == folder => r,
+            other => other.insert(Read {
+                folder: folder.to_path_buf(),
+                ..Read::default()
+            }),
+        };
+        refresh(folder, read);
+        Arc::clone(&read.graph)
+    };
+    f(&graph)
 }
 
 /// Reads the records after `read.last` into `read.graph`, or all of them again when the folder
@@ -357,7 +377,8 @@ fn refresh(folder: &Path, read: &mut Read) -> usize {
     let seqs = sequence(&dir);
     if seqs.last().copied().unwrap_or(0) < read.last {
         read.last = 0;
-        read.graph = Graph::new();
+        read.graph = Arc::default();
+        read.bytes = 0;
     }
     let mut files = 0;
     let after = read.last;
@@ -382,8 +403,10 @@ fn refresh(folder: &Path, read: &mut Read) -> usize {
                         ),
                         s => s,
                     };
-                    read.graph
-                        .insert(&Triple::new(subject, t.predicate, t.object));
+                    let t = Triple::new(subject, t.predicate, t.object);
+                    if Arc::make_mut(&mut read.graph).insert(&t) {
+                        read.bytes += triple_bytes(&t);
+                    }
                 }
             }
             Err(e) => eprintln!("shapes history {seq}.ttl: {e}"),
@@ -392,15 +415,18 @@ fn refresh(folder: &Path, read: &mut Read) -> usize {
     files
 }
 
+/// Roughly the heap a triple takes in a graph: its terms' text and the graph's index entries.
+fn triple_bytes(t: &Triple) -> usize {
+    let term = |s: &str| s.len() + 32;
+    3 * 64 + term(&t.subject.to_string()) + term(t.predicate.as_str()) + term(&t.object.to_string())
+}
+
 /// The history of `folder`'s shapes as one graph, read whole (for tests and copies).
 #[cfg(test)]
 fn graph(folder: &Path) -> Graph {
-    let mut read = Read {
-        last: 0,
-        graph: Graph::new(),
-    };
+    let mut read = Read::default();
     refresh(folder, &mut read);
-    read.graph
+    Arc::unwrap_or_clone(read.graph)
 }
 
 /// Changes listed in one answer at most.
@@ -410,6 +436,7 @@ pub(crate) const MAX_LIMIT: usize = 500;
 /// `before` (a sequence number), only those that changed `shape` (or one of its property
 /// shapes) when given. `more` says whether older ones are left.
 pub(crate) fn listed(
+    read: &Mutex<Option<Read>>,
     folder: &Path,
     shape: Option<&str>,
     limit: usize,
@@ -419,7 +446,7 @@ pub(crate) fn listed(
     // From the records read so far (one graph per folder), not every file again on each
     // request: the Shapes page asks this for each shape it shows (#1349).
     let seqs = sequence(&folder.join(FOLDER));
-    with_graph(folder, |g| {
+    with_graph(read, folder, |g| {
         let mut changes = Vec::new();
         let mut more = false;
         for seq in seqs.into_iter().rev() {
@@ -1007,12 +1034,12 @@ mod tests {
                 from: None,
             },
         );
-        let answer = listed(&folder, Some(node), 10, None);
+        let answer = listed(&Mutex::new(None), &folder, Some(node), 10, None);
         let shapes = &answer["changes"][0]["shapes"];
         assert_eq!(shapes[0]["shape"], prop.as_str(), "{answer:#}");
         assert_eq!(shapes[0]["of"], node, "{answer:#}");
         assert_eq!(shapes[0]["path"], "<https://x#maxSpeed>", "{answer:#}");
-        let answer = listed(&folder, Some("http://e/S"), 10, None);
+        let answer = listed(&Mutex::new(None), &folder, Some("http://e/S"), 10, None);
         let gauge = answer["changes"][0]["shapes"]
             .as_array()
             .and_then(|a| a.iter().find(|s| s["shape"] == "http://e/S-gauge"))
@@ -1081,10 +1108,7 @@ mod tests {
                 },
             )
         };
-        let mut read = Read {
-            last: 0,
-            graph: Graph::new(),
-        };
+        let mut read = Read::default();
         for n in 1..=3 {
             write(n);
         }
@@ -1093,6 +1117,52 @@ mod tests {
         write(4);
         assert_eq!(refresh(&folder, &mut read), 1);
         assert_eq!(read.graph.len(), graph(&folder).len());
+    }
+
+    /// Two queries on the history read it at once (#1445): one that is still reading does not
+    /// hold up the next, and a record written meanwhile goes into a copy.
+    #[test]
+    fn queries_on_the_history_do_not_wait_on_each_other() {
+        let dir = tripletrail_testdir::tempdir("shapes-history-shared");
+        let folder = dir.join("shapes");
+        let write = |n: u64| {
+            record(
+                &folder,
+                Change::new("files", None),
+                &Graph::new(),
+                &g(&format!("{P}ex:S{n} a sh:NodeShape .")),
+                Made::Version {
+                    made: n,
+                    from: None,
+                },
+            )
+        };
+        write(1);
+        let read = Mutex::new(None);
+        let (reading, started) = std::sync::mpsc::channel();
+        let (done, finish) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let (read, folder) = (&read, &folder);
+            let first = scope.spawn(move || {
+                with_graph(read, folder, |g| {
+                    reading.send(()).unwrap();
+                    // Holds the graph until the second query is over.
+                    finish
+                        .recv_timeout(std::time::Duration::from_secs(10))
+                        .expect("the second query waited on the first");
+                    g.len()
+                })
+            });
+            started.recv().unwrap();
+            write(2);
+            let second = with_graph(read, folder, Graph::len);
+            done.send(()).unwrap();
+            let first = first.join().unwrap();
+            assert!(second > first, "{second} > {first}");
+        });
+        let bytes = read.lock().unwrap().as_ref().map_or(0, Read::bytes);
+        assert!(bytes > 0);
+        assert_eq!(with_graph(&read, &folder, Graph::len), graph(&folder).len());
     }
 
     #[test]

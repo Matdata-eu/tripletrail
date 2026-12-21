@@ -489,7 +489,7 @@ tripletrail_dataset_memory_bytes{dataset="rail_v1",part="readerCaches"}
   map and the OGC API keep of it: collections, tiles, facet counts and their labels, and each
   feature's facet values, box and drawn geometry. `readerCaches` is what the REST API, GraphQL
   and the Search page keep of it: the collections the shapes give each reader, the GraphQL
-  schema made of them and the counts of each class.
+  schema made of them, the counts of each class and the history of the shapes read so far.
 
 - `tripletrail_budget_trips_total` counts, per dataset, the queries that ran into a budget:
   stopped by its query memory (`memory`; the 503 above is one), refused for more rows than `max-rows` (`rows`), or

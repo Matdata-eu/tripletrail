@@ -3301,7 +3301,8 @@ version.
     indexes of callers who see some graphs or rows, then the facet index of the full view. The facet indexes never hold more than a
     quarter of `maxMemory` (#796): a collection whose index would pass it is counted and drawn
     with queries. Then go the readers' caches (#1445): the GraphQL schemas, the REST API's
-    collections and the Search page's class counts, made again on the next request. Only
+    collections, the Search page's class counts and the shapes history read so far, made
+    again on the next request. Only
     then go the indexes and caches
     queries built (#18), largest first: the full-text, spatial, vector and range indexes
     and the result cache, with their views for callers who see some graphs. The next query
@@ -3356,8 +3357,8 @@ version.
   tiles, facet counts and labels of the dataset, #392, and its facet index: each feature's
   facet values, box and drawn geometry, with the grid that finds them in a window, #573,
   #598), and `readerCaches` (what the REST API, GraphQL and Search keep of the dataset: the
-  collections its shapes give each reader and caller, the GraphQL schemas made of them and the
-  Search page's class counts, #1445). The facet indexes of at most 8 limited views (callers under row policies or graph
+  collections its shapes give each reader and caller, the GraphQL schemas made of them, the
+  Search page's class counts and the shapes history read so far, #1445). The facet indexes of at most 8 limited views (callers under row policies or graph
   grants, each with a copy of its own) are kept per dataset, the one used least recently
   going first (#583); the full view's is not counted. A memory quota counts all of them; over
   it, the map's caches are dropped first, then the readers' caches, then the indexes and caches the engine can build
