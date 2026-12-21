@@ -153,6 +153,8 @@ async function listDatasets() {
   datasets = (config.datasets || []).filter((d) => !d.name.startsWith("$"));
   // The map's base maps, when the tools configuration names them (#45).
   shared.basemaps = Array.isArray(config.basemaps) ? config.basemaps : null;
+  // The server's own, for the Query page's Geo tab when the tools configuration names none (#1439).
+  shared.serverBasemaps = Array.isArray(config.serverBasemaps) ? config.serverBasemaps : [];
   shared.mapViews = config.mapViews || {};
   DEFAULT_DATASET = config.default || "";
   return datasets;

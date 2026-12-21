@@ -5269,7 +5269,7 @@ fn style(
 /// key `map`) first, then each `--map-basemap` (keys `basemap-1`, `basemap-2`…), each with
 /// its `key`, `title`, `tiles` (an XYZ URL template), `attribution` and `maxzoom` (the last
 /// zoom of its tiles). The page adds a grey version of the first and a plain background.
-fn basemaps(
+pub(crate) fn basemaps(
     tiles: Option<&str>,
     attribution: Option<&str>,
     more: &[crate::Basemap],

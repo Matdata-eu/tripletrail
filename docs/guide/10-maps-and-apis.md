@@ -35,7 +35,7 @@ and the header links them all:
 | `/~/ds/map` | The Map page, on the header's dataset (it has no picker of its own) |
 | `/~/ds/explore?iri=…` | Explore, from a resource |
 | `/~/ds/describe?iri=…` | The resource's describe page, with one row of links to open it in Explore, the map or a query (the page's own **Open in map** and **Explore** step aside for it) |
-| `/~/ds/query` | A query editor on the dataset, with its own tabs |
+| `/~/ds/query` | A query editor on the dataset, with its own tabs; the **Geo** tab of its results draws on the Map page's base maps |
 
 A dataset that does not exist and one you may not read show the same page, "Not found, or not
 for you":
@@ -130,7 +130,7 @@ the result from its config:
 
 <!-- test: run -->
 ```sh
-curl -s http://localhost:7878/~/config.json | grep -o '"title":"[^"]*"'
+curl -s http://localhost:7878/~/config.json | grep -o '"site":.*' | grep -o '"title":"[^"]*"'
 ```
 
 <!-- test: output -->
