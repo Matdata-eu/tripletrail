@@ -619,10 +619,17 @@ fn an_online_compaction_gives_up_while_reads_run() {
 /// A slow read that ends within the drain time is waited for, and the compaction goes
 /// through; reads that come meanwhile wait for the cutover itself only, not for the slow
 /// one.
+///
+/// The slow read is held long (2 s) and a probe read may take up to half of it: a probe that
+/// waited for the slow read waits for most of it, as the cutover starts long before the slow
+/// read ends, while a loaded machine's scheduling delays stay well under a second (#1454: 600
+/// ms once, over a 500 ms margin of an 800 ms read).
 #[test]
 fn an_online_compaction_waits_for_a_slow_read_without_holding_others() {
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
     use tripletrail_store::{OnlineCompaction, OnlineOutcome};
+    const HELD: Duration = Duration::from_millis(2_000);
     let dir = tripletrail_testdir::tempdir("compact-online-slow");
     churned(&dir, 2_000, 10);
     let store = Store::open(&dir).unwrap();
@@ -634,16 +641,16 @@ fn an_online_compaction_waits_for_a_slow_read_without_holding_others() {
         let held = scope.spawn(move || {
             let _r = store.reading();
             tx.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(800));
+            std::thread::sleep(HELD);
         });
         rx.recv().unwrap();
+        let held_from = std::time::Instant::now();
         let done = &done;
         let probe = scope.spawn(move || probe_reads(store, done));
-        let started = std::time::Instant::now();
         let outcome = store
             .compact_online(&OnlineCompaction::default(), &mut |_| {}, &mut || {})
             .unwrap();
-        let waited = started.elapsed();
+        let waited = held_from.elapsed();
         done.store(true, Ordering::SeqCst);
         held.join().unwrap();
         (outcome, probe.join().unwrap(), waited)
@@ -652,12 +659,10 @@ fn an_online_compaction_waits_for_a_slow_read_without_holding_others() {
         matches!(outcome, OnlineOutcome::Compacted(_)),
         "{outcome:?}"
     );
-    assert!(
-        waited >= std::time::Duration::from_millis(700),
-        "{waited:?}"
-    );
-    // Held back for the swap only, never for the 800 ms read.
-    assert!(worst < std::time::Duration::from_millis(500), "{worst:?}");
+    // The compaction waited for the slow read.
+    assert!(waited >= HELD - Duration::from_millis(100), "{waited:?}");
+    // Held back for the swap only, never for the slow read.
+    assert!(worst < HELD / 2, "{worst:?}");
     assert_eq!(store.data_epoch(), 1);
     assert_eq!(answers(&store), expected);
 }
