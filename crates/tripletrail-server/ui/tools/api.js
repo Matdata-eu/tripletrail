@@ -133,6 +133,8 @@ async function render(shared, args) {
     // Session cookies (browser sign-in) go with "Try it out", as with the other tools.
     withCredentials: true,
     defaultModelsExpandDepth: 0,
+    // No badge from Swagger's online validator: the page asks nothing of another site.
+    validatorUrl: null,
     requestInterceptor: outgoing,
   });
 }
