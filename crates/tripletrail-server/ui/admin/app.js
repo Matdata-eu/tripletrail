@@ -1084,7 +1084,8 @@
   /** Whether `url` is this server's own: the token and "view as" go with a tool's request only
    *  there, not to another address a tool is given (a query tab's endpoint, a definition's server). */
   function ownAddress(url) {
-    if (url == null) return true;
+    // No address, no headers: a caller that cannot name where its request goes gets none.
+    if (url == null) return false;
     try { return new URL(String(url), location.href).origin === location.origin; } catch (e) { return false; }
   }
   const shared = { ctx, listDatasets, fetch: (url, opts) => fetch(url, opts), profiled: (url) => url, requestHeaders: (url) => (ownAddress(url) ? viewAs.headers() : {}), applyTheme, preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
