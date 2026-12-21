@@ -568,7 +568,7 @@
     if (!target) return;
     try {
       await api("POST", `/$/datasets/${encodeURIComponent(ds.name)}/snapshot`, { params: { location: target } });
-      toast("Snapshot written to " + target + ". Attach it read-only from New dataset.", "ok");
+      toast("Snapshot written to " + target + ". Open it read-only from New dataset (Open a directory).", "ok");
     } catch (e) { fail(e); }
   }
   async function detach(ds) {
@@ -674,37 +674,114 @@
     } else if (loaded.length) openDataset(name);
   });
 
-  // ---------- new dataset ----------
+  // ---------- new dataset (#1480): four tiles by what you want to do, then only their fields ----------
   const newForm = $("#new-form");
-  function newKind() { return newForm.kind.value; }
-  function showNewFields() {
-    const k = newKind();
-    for (const f of $$("[data-for]", newForm)) f.hidden = !f.dataset.for.split(" ").includes(k);
-    newForm.location.required = k === "attach";
-    $("#new-submit").textContent = k === "attach" ? "Attach" : "Create";
+  /** The backups of the last open of the dialog, newest first: { name, dataset }. */
+  let newBackups = [];
+  /** Whether the name was typed, so a backup's suggested name no longer replaces it. */
+  let newNameTyped = false;
+  const VERBS = { empty: "Create dataset", restore: "Restore", open: "Open", alias: "Add alias" };
+  const newGoal = () => newForm.goal.value;
+  function suggestRestoredName() {
+    if (newNameTyped) return;
+    const b = newBackups.find((x) => x.name === newForm.from.value);
+    newForm.name.value = b && b.dataset ? b.dataset + "_restored" : "";
   }
-  newForm.addEventListener("change", showNewFields);
+  function showNewFields() {
+    const goal = newGoal();
+    for (const f of $$("[data-for]", newForm)) f.hidden = !f.dataset.for.split(" ").includes(goal);
+    newForm.location.required = goal === "open";
+    $("#new-submit").textContent = VERBS[goal] || "Create dataset";
+    const name = newForm.name.value.trim();
+    const shown = name || "name";
+    const home = serverInfo && serverInfo.location ? serverInfo.location.replace(/\/$/, "") : null;
+    $("#new-disk-hint").textContent = home ? `In ${home}/${shown}. Kept after a restart.` : "Kept after a restart.";
+    $("#new-endpoints").replaceChildren("Letters, digits, _ . and -. Endpoints: ",
+      el("span", { class: "mono" }, `/${shown}/sparql`), ", ", el("span", { class: "mono" }, `/${shown}/data`), " and the others.");
+    // What will happen, in one sentence.
+    const n = name || "the new dataset";
+    const where = newForm.store.value === "disk"
+      ? `on disk in ${home}/${name || "…"}, kept after a restart`
+      : "in memory, gone when the server stops";
+    const dir = newForm.location.value.trim() || "the directory";
+    const summary = {
+      empty: `Creates an empty, read-write dataset ${n}, ${where}.`,
+      restore: `Creates ${n} from ${newForm.from.value || "the backup"}, ${where}.`,
+      open: `Serves ${dir} as ${n}, ${newForm.mode.value === "read-only" ? "read-only" : "read-write"}. Nothing is copied.`,
+      alias: `Adds ${n} as another name for ${newForm["alias-of"].value || "a dataset"}. Queries to /${name || "name"}/sparql go to ${newForm["alias-of"].value || "it"}.`,
+    }[goal];
+    $("#new-summary").textContent = summary || "";
+  }
+  /** Turns a tile or card off, with the reason shown in it; returns whether it is on. */
+  function offerNew(input, why, reason) {
+    input.disabled = !!reason;
+    input.closest("label").classList.toggle("off", !!reason);
+    $(why).hidden = !reason;
+    return !reason;
+  }
+  newForm.addEventListener("change", (e) => {
+    // A restore suggests <dataset>_restored from its backup, until a name is typed.
+    if (e.target === newForm.from) suggestRestoredName();
+    if (e.target.name === "goal" && !newNameTyped) {
+      newForm.name.value = "";
+      if (newGoal() === "restore") suggestRestoredName();
+    }
+    showNewFields();
+  });
+  newForm.addEventListener("input", (e) => {
+    if (e.target === newForm.name) newNameTyped = true;
+    showNewFields();
+  });
+  $("#new-to-tasks").addEventListener("click", (e) => {
+    e.preventDefault();
+    $("#new-dialog").close();
+    go("tasks");
+  });
+  $("#new-dialog").addEventListener("close", () => $("#new-btn").focus());
   $("#new-btn").addEventListener("click", async () => {
     newForm.reset();
+    newNameTyped = false;
     $("#new-error").textContent = "";
-    newForm["alias-of"].replaceChildren(...realDatasets().map((d) => el("option", { value: d.name }, d.name)));
-    const backups = await api("GET", "/$/backups-list").catch(() => ({ backups: [] }));
-    newForm.from.replaceChildren(el("option", { value: "" }, "(empty)"), ...backups.backups.map((b) => el("option", { value: b }, b)));
+    const [info, list] = await Promise.all([
+      serverInfo ? serverInfo : api("GET", "/$/server").catch(() => null),
+      api("GET", "/$/backups-list").catch(() => ({ files: [] })),
+    ]);
+    if (info) serverInfo = info;
+    newBackups = (list.files || (list.backups || []).map((name) => ({ name })))
+      .slice().sort((a, b) => String(b.modified || b.time || b.name).localeCompare(String(a.modified || a.time || a.name)));
+    newForm.from.replaceChildren(...newBackups.map((b) => el("option", { value: b.name }, b.size != null ? `${b.name} (${fmtBytes(b.size)})` : b.name)));
+    $("#new-backup-hint").textContent = serverInfo && serverInfo.backupDir ? `Backups in ${serverInfo.backupDir}, newest first.` : "Newest first.";
+    const targets = realDatasets();
+    newForm["alias-of"].replaceChildren(...targets.map((d) => el("option", { value: d.name }, d.name)));
+    const restore = newForm.querySelector("input[name=goal][value=restore]");
+    const alias = newForm.querySelector("input[name=goal][value=alias]");
+    const disk = newForm.querySelector("input[name=store][value=disk]");
+    offerNew(restore, "#new-why-restore", newBackups.length ? null : "none");
+    offerNew(alias, "#new-why-alias", targets.length ? null : "none");
+    const onDisk = offerNew(disk, "#new-why-disk", serverInfo && serverInfo.location ? null : "none");
+    newForm.store.value = onDisk ? "disk" : "mem";
+    newForm.mode.value = "read-only";
+    newForm.goal.value = "empty";
     showNewFields();
     $("#new-dialog").showModal();
+    newForm.querySelector("input[name=goal]:checked").focus();
   });
   newForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const k = newKind();
+    const goal = newGoal();
     const p = { name: newForm.name.value.trim() };
-    if (k === "attach") { p.location = newForm.location.value.trim(); p.mode = newForm.mode.value; }
-    else if (k === "alias") p["alias-of"] = newForm["alias-of"].value;
-    else { p.type = k; if (newForm.from.value) p.from = newForm.from.value; }
+    if (goal === "open") { p.location = newForm.location.value.trim(); p.mode = newForm.mode.value; }
+    else if (goal === "alias") p["alias-of"] = newForm["alias-of"].value;
+    else {
+      p.type = newForm.store.value;
+      if (goal === "restore") p.from = newForm.from.value;
+    }
+    $("#new-error").textContent = "";
     $("#new-submit").disabled = true;
     try {
       await api("POST", "/$/datasets", { params: p });
       $("#new-dialog").close();
-      toast((k === "attach" ? "Attached " : "Created ") + p.name, "ok");
+      toast(({ empty: "Created ", restore: "Restored ", open: "Opened ", alias: "Added alias " }[goal]) + p.name, "ok");
       renderDatasets();
     } catch (err) {
       $("#new-error").textContent = err.message;
