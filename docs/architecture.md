@@ -364,6 +364,29 @@ signals within 50 m" takes 0.82 s on the large set, against 17 s before and 1.16
 - ✅ #59, #61: `Engine.validate(...)` / `Engine.infer(...)` in Python and `tripletrail validate` /
   `tripletrail infer` on the CLI.
 
+### 8.1 A dataset's shapes in the server
+
+The server reads each dataset with shapes in three layers, last wins: shapes generated from the
+data's profile, an installed pack (#148) and the dataset's own set (#137). They live in the
+store directory's `shapes` folder (`shapes.rs`), which is not the store format, so a store copy,
+snapshot or backup carries them and an older server ignores what it does not know:
+
+- the own set in versions `v1/`, `v2/`… with a `CURRENT` pointer, the last 10 kept (`KEEP`);
+  `pack/` and `pack.json` for the pack. Every write goes through `write_version` or the pack
+  writes, one at a time server-wide (`shapes::WRITES`).
+- `history/<seq>.ttl` (#1105, `shapes/history.rs`): one PROV-O activity per write, field by
+  field, never pruned. It is read as the graph `urn:tripletrail:shapes:history` by
+  `…/shapes/sparql` (only when a query can reach it) and listed by `GET …/shapes/history`.
+- `.proposals.json` (Enterprise, `shapes_review.rs`): changes proposed as pull requests to a
+  git-bound set (`shapes_git.rs`), not copied with the shapes.
+
+The Shapes page keeps unsaved edits as a draft in the browser, not on the server (#1224).
+Readers (Search, describe, the map, OGC API, REST and GraphQL) build their answers from the
+merged shapes. On Search, describe, the map and the OGC API, `profile=` (`tts:Profile`, #1367)
+narrows that to the node shapes of one profile and those in none, and their caches key on the
+profiles asked. Profiles
+choose what a reader shows, never what a caller may read.
+
 ---
 
 ## 9. Interfaces
@@ -452,6 +475,20 @@ Nothing in `core/` or `tools/` uses `admin/`, and no tool names a `/$/…` path:
 server's resources, the vendor files and the links to other pages from the context it is given
 (`ui.ctx`), so the tools can also run under another path. `ui/test/modules.test.js` checks both.
 `vendor/` holds the embedded libraries and `test/` the unit tests (`node --test`).
+
+### 9.1c The tools app at `/~/`
+The same `core/` and `tools/` modules are served a second time as the tools app (`ui.rs`,
+tracker #39), for people who read the data without the admin UI: `--ui admin,tools` (the
+default) serves both, `--ui tools` only the app. The app is one page; `/~/config.json`
+(versioned by its `api` field) tells it the datasets the caller may read and how to present
+them, from `--tools-config` (#45: branding, the datasets and tools listed, `alone` datasets with
+an app of their own, a shapes `profile` per app or dataset). That configuration is
+presentation, never access control: the dataset endpoints answer as before, under the caller's
+key or session. Sign-in is an API key in core (#44) or single sign-on with audit in Enterprise
+(ent#15, behind the `enterprise` feature). Every request of the app says
+`X-TripleTrail-Client: tools`. The app also ships as static files (`tools-bundle`, #47) that any
+web server can host against a TripleTrail endpoint, and can be framed by other sites
+(`--frame-ancestors`, `?embed=1`).
 
 ### 9.2 Python ✅
 tripletrail wraps `Engine` and has pyoxigraph's term, I/O and result classes itself (vendored
