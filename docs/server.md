@@ -3873,7 +3873,7 @@ admin pages and without the admin token. Its pages are one page that the server 
 | `/~/{ds}/map` | The Map page (`?feature=` selects one). |
 | `/~/{ds}/explore?iri=` | The Explore page. |
 | `/~/{ds}/describe?iri=` | The resource's describe page (`/{ds}/describe?iri=`) under the app's header, with links to open it in Explore, Map and Query; a link followed in it changes the address, and a resource's own IRI (below) opens in the whole window. |
-| `/~/{ds}/query` | MatGUI on the dataset; its tabs are kept apart from the admin UI's (`tripletrail-tools`). |
+| `/~/{ds}/query` | MatGUI on the dataset; its tabs are kept apart from the admin UI's (`tripletrail-tools`). The results' **Geo** tab offers the Map page's base maps (`basemaps` of `--tools-config`, else `--map-tiles` and `--map-basemap`) and none, not MatGUI's own list, whose hosts the app's CSP does not allow (#1439). |
 
 The header names the tools and holds the dataset picker; links between the tools stay in the
 app, and the admin UI is linked when the server serves it. A dataset that does not exist, one
@@ -3896,7 +3896,7 @@ The app asks for nothing under `/$/` but the sign-in (`/$/sso/`, #1335):
 | `/~/assets/{version}-{digest}/…` | The app's files of this build: `core/` and `tools/` (ES modules), `app.css`, `icon.svg`, the describe pages' `describe.js` and `describe-map.js`, and `vendor/` (MapLibre, MatGUI). `{digest}` is the start of the files' SHA-256, so a build that changed them has new paths, also under the same version; `/~/config.json` names the path (`assets`). Another build's path answers 404. | `public, max-age=31536000, immutable` |
 | `/~/base.js` | The base path's script (`--base-path`), which the app's page loads first. | `no-cache` |
 | `/~/brand/{favicon,logo,logo-dark,custom.css}` | The brand's files, as under `/$/ui/brand/`. | `no-cache` |
-| `/~/config.json` | The datasets the app lists that the caller may read (`name`, `alias`, `target`, `mode`, `tools`, `alone`, `profile`), the one it opens on (`default`), the site's `title`, `footer` and `links` (`site`), the map's `basemaps` when `--tools-config` names them, the version, the config's own version (`api`, 1), the files' path (`assets`) and whether the admin UI is served (`admin`). With browser sign-in (Enterprise), also `signIn`, `signOut` and `session` (see [signing in with a browser](#signing-in-with-a-browser)). | `private, no-cache` |
+| `/~/config.json` | The datasets the app lists that the caller may read (`name`, `alias`, `target`, `mode`, `tools`, `alone`, `profile`), the one it opens on (`default`), the site's `title`, `footer` and `links` (`site`), the map's `basemaps` when `--tools-config` names them, the server's own (`--map-tiles`, `--map-basemap`) as `serverBasemaps`, the version, the config's own version (`api`, 1), the files' path (`assets`) and whether the admin UI is served (`admin`). With browser sign-in (Enterprise), also `signIn`, `signOut` and `session` (see [signing in with a browser](#signing-in-with-a-browser)). | `private, no-cache` |
 | The pages | As above, with an `ETag`: a request with `If-None-Match` gets 304. | `no-cache` |
 
 With the tools app on, the describe pages load their scripts and the brand's files from these
@@ -3996,7 +3996,7 @@ file) is a YAML file of what the tools app shows (#45). Every key is optional:
 | `datasets` | The datasets the app lists, in order: a name, or `{name, tools}` with some of `search`, `map`, `explore`, `describe` and `query` (all of them when `tools` is left out), `alone: true` for a dataset with an app of its own, and `profile` (below). Without `datasets`, every dataset with every tool. |
 | `default` | The dataset the app opens on, over `--default-dataset`: one of `datasets`. |
 | `profile` | The shapes profile the tools read every dataset with, an absolute IRI (#1401). A dataset's own `profile` wins over it. |
-| `basemaps` | The map's base maps, `{title, tiles, attribution, maxzoom}` (an XYZ `http(s)` template with `{z}`, `{x}` and `{y}`; `attribution` is text; `maxzoom` 0 to 24, 19 by default), in place of `--map-tiles` and `--map-basemap`; their origins are in the pages' `img-src` and `connect-src`. |
+| `basemaps` | The map's base maps, `{title, tiles, attribution, maxzoom}` (an XYZ `http(s)` template with `{z}`, `{x}` and `{y}`; `attribution` is text; `maxzoom` 0 to 24, 19 by default), in place of `--map-tiles` and `--map-basemap`, for the Map page and the Query page's **Geo** tab; their origins are in the pages' `img-src` and `connect-src`. |
 
 The server does not start when the file has an unknown key or a value that is not as above:
 values are text or checked URLs, never HTML. A dataset the app does not list, or a tool it

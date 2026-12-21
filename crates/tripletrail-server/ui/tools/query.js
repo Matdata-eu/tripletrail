@@ -13,6 +13,44 @@ let datasets = [];
 let yasgui = null;
 const byName = (n) => datasets.find((d) => d.name === n);
 
+/** The Geo tab's backgrounds in the tools app (#1439): the base maps of its Map page (those of
+ *  the tools configuration, else the server's) and none, without MatGUI's own list or tile
+ *  overlays, whose hosts the app's CSP refuses. `null` elsewhere (the admin UI): MatGUI's own. */
+function geoOptions() {
+  if (ui.ctx.app !== "tools") return null;
+  const own = Array.isArray(ui.basemaps);
+  // The tools configuration's credits are text; the server's are the Map page's, as given.
+  const text = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const basemaps = {};
+  for (const b of (own ? ui.basemaps : ui.serverBasemaps || []).filter((b) => b && b.tiles)) {
+    let name = b.title || "Base map";
+    for (let i = 2; basemaps[name]; i++) name = `${b.title || "Base map"} (${i})`;
+    const options = { attribution: own ? text(b.attribution) : b.attribution || "", maxZoom: b.maxzoom ?? 19 };
+    // Made when the Geo tab draws: MatGUI loads Leaflet (window.L) with the tab.
+    basemaps[name] = () => window.L.tileLayer(b.tiles, options);
+  }
+  const none = "None";
+  basemaps[none] = () => window.L.layerGroup();
+  return { basemaps, defaultBasemap: Object.keys(basemaps)[0], tileOverlays: {} };
+}
+
+/** Gives the Geo tab of each results view [[geoOptions]]. MatGUI hands a tab's results view
+ *  no options of the Yasgui's own for its plugins, so they go on MatGUI's Geo plugin: a kind
+ *  of it that takes them, in its place, before the first tab is made. */
+function useOwnBackgrounds() {
+  const plugins = window.Yasgui?.Yasr?.plugins;
+  const options = geoOptions();
+  if (!plugins || !plugins.Geo || plugins.Geo.tripletrail || !options) return;
+  const Geo = plugins.Geo;
+  plugins.Geo = class extends Geo {
+    constructor(yasr) {
+      super(yasr);
+      this.options = { ...this.options, ...options };
+    }
+  };
+  plugins.Geo.tripletrail = true;
+}
+
 let matguiLoading = null;
 function loadMatgui() {
   if (window.Yasgui) return Promise.resolve();
@@ -86,6 +124,7 @@ async function render(shared, name) {
   if (!yasgui) {
     $("#yasgui").replaceChildren();
     registerUpdateResult();
+    useOwnBackgrounds();
     yasgui = new window.Yasgui($("#yasgui"), {
       // The caller's headers go with a query to this server only, not to an endpoint typed in a
       // tab (#44): MatGUI asks with the editor of the tab that runs it.
