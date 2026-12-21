@@ -14,6 +14,7 @@ Fixes for 0.6.x, backported from `main`. A backport adds its entry here, not as 
 ### Fixed
 
 - The Documentation button in the top bar opens the guide at the section on the page you are on (the Map page opens "The Map page", the Shapes page "The Shapes page"), in the admin UI and the tools app. In the tools app it opened `guide/`, a page the documentation site does not have (#1464).
+- Behind a reverse proxy under a path (`--base-path`), the tools app's maps start again: the Map tool, Search's map and Explore's map loaded MapLibre with the base path twice (`/tt/tt/~/assets/…`) and failed (#1462).
 
 ## 0.6.0 - 2026-12-21
 
