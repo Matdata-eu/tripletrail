@@ -15,6 +15,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 pub(crate) struct ReaderCaches {
     pub(crate) sets: Mutex<crate::rest::SetCache>,
+    /// The keys of `sets` being made again on a thread after a write (#1466).
+    pub(crate) refreshing: Mutex<std::collections::HashSet<crate::rest::SetKey>>,
     pub(crate) schemas: Mutex<crate::rest::graphql::SchemaCache>,
     pub(crate) counts: Mutex<crate::rest::search::CountCache>,
     /// The history of the dataset's shapes read so far, for `…/shapes/sparql` and

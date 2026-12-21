@@ -722,6 +722,9 @@ curl -s -G http://localhost:7878/ds/search/values --data-urlencode 'm={"class": 
 
 `/ds/search/classes` lists the classes and their properties with the kind of each, and
 `/ds/search/sparql` gives the SPARQL of a search. See [search](../server.md#search-by-name).
+On a large dataset, right after a write the list (and the Explore page's classes) may be the
+one from before it for a moment, while the new one is made in the background: a class the
+write added shows on the next visit.
 
 ### Search by meaning
 
