@@ -134,10 +134,11 @@ test("filters as chips: an operator for each kind, the same result as before, ke
     await page.selectOption("#records-filter-key", { label: column });
     return page.locator("#records-filter-op option").allInnerTexts();
   };
-  assert.deepEqual(await ops("maxSpeed"), ["=", "≠", ">", "≥", "<", "≤", "between"]);
-  assert.deepEqual(await ops("electrified"), ["is yes", "is no"]);
-  assert.deepEqual(await ops("from"), ["contains"]);
-  assert.deepEqual(await ops("line"), ["contains"]);
+  const presence = ["has a value", "has no value"];
+  assert.deepEqual(await ops("maxSpeed"), ["=", "≠", ">", "≥", "<", "≤", "between", ...presence]);
+  assert.deepEqual(await ops("electrified"), ["is yes", "is no", ...presence]);
+  assert.deepEqual(await ops("from"), ["contains", ...presence]);
+  assert.deepEqual(await ops("line"), ["contains", "is", "starts with", ...presence]);
   // is yes / is no take no value.
   await page.selectOption("#records-filter-key", { label: "electrified" });
   assert.equal(await page.locator("#records-filter-value").isVisible(), false);
@@ -190,4 +191,45 @@ test("filters as chips: an operator for each kind, the same result as before, ke
   await page.goto(base + "/$/ui/records/ds?class=Section&f=" + encodeURIComponent("nope eq 1") + "&f=" + encodeURIComponent("maxSpeed ge 300"));
   await count(page, "1 of 12 records");
   assert.deepEqual(await page.locator(".records-chip > span").allInnerTexts(), ["maxSpeed ≥ 300"]);
+});
+
+test("filters on every key of a class (#1486): the name, the geometry, text with is and starts with", async (t) => {
+  const { context, page, errors } = await open("/$/ui/records/ds?class=Station");
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await rows(page).first().waitFor();
+  await count(page, "10 records");
+  await page.click("#records-add-filter-btn");
+  // The name first (the first column shows it), then the columns, then the geometry.
+  const keys = await page.locator("#records-filter-key option").allInnerTexts();
+  assert.equal(keys.length, 3, "keys: " + keys.join(", "));
+  assert.equal(keys[1], "code");
+  const [name, , geometry] = keys;
+  await page.selectOption("#records-filter-key", { label: geometry });
+  assert.deepEqual(await page.locator("#records-filter-op option").allInnerTexts(), ["has a value", "has no value"]);
+  assert.equal(await page.locator("#records-filter-value").isVisible(), false);
+  await page.selectOption("#records-filter-key", { label: name });
+  assert.deepEqual(await page.locator("#records-filter-op option").allInnerTexts(), ["contains", "is", "starts with", "has a value", "has no value"]);
+  await page.keyboard.press("Escape");
+  // The name starts with "brussels", case aside: three stations.
+  await addFilter(page, name, "starts with", "brussels");
+  await count(page, "3 of 10 records");
+  // code is "BXN", exactly: one of them.
+  await addFilter(page, "code", "is", "BXN");
+  await count(page, "1 of 10 records");
+  // Every station has a geometry.
+  await page.getByRole("button", { name: "Remove the filter code is BXN" }).click();
+  await addFilter(page, geometry, "has no value");
+  await count(page, "0 of 10 records");
+  // The link keeps the new filters, and a reload shows them again.
+  const link = new URL(page.url());
+  assert.equal(link.searchParams.getAll("f").length, 2);
+  await page.reload();
+  await count(page, "0 of 10 records");
+  assert.deepEqual(await page.locator(".records-chip > span").allInnerTexts(), [name + " starts with brussels", geometry + " has no value"]);
+  await page.getByRole("button", { name: "Remove the filter " + geometry + " has no value" }).click();
+  await addFilter(page, geometry, "has a value");
+  await count(page, "3 of 10 records");
 });

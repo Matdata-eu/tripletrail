@@ -3633,9 +3633,12 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   its own. Above the grid: the class and its count, **Edit cells**, a **⋯** menu (Download
   CSV through `f=csv`, Import CSV, Open as SPARQL, Fit columns to the page, Fit to content (how the columns start, #1379), the
   columns shown and *Pages instead of scrolling*) and **+ New**; under it a search box (the model's `q`) and filters as chips
-  (#1261), each a `where` condition (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`, `true`,
-  `false`, `on`, `contains`). The link keeps them as `q=` and one `f=key op value` per chip; a
-  chip that does not fit its column is dropped. The grid loads `limit=100` blocks (`offset`) as
+  (#1261), each a `where` condition on any key of the class, its label, geometry and object keys
+  and keys past the columns included (#1486): `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`
+  (numbers), `true`, `false` (booleans), `on`, `before`, `after` (dates), `contains`, `is`,
+  `starts` (text; references take `contains`), and `exists`, `missing` (every kind, the only
+  ones for geometry and object keys). The link keeps them as `q=` and one `f=key op value` per
+  chip; a chip that does not fit its key is dropped. The grid loads `limit=100` blocks (`offset`) as
   it scrolls, up to 20,000 records, with a footer of what is loaded (#1263); with *Pages
   instead of scrolling* (kept in `localStorage` as `tripletrail-records-paging`) it pages,
   25 to 500 a page. The grid reads values as text (#1262): the
