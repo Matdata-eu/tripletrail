@@ -603,13 +603,14 @@ fn index(base: &str, sets: &[ApiSet], ui: bool, tools: bool) -> Value {
     let mut out = json!({ "openapi": format!("{base}/openapi.json"), "datasets": datasets });
     if let Some((origin, ds)) = base.strip_suffix("/api").and_then(|b| b.rsplit_once('/')) {
         out["graphql"] = format!("{origin}/{ds}/graphql").into();
-        // The API page and GraphQL playground of the web UI, when the server has one; the
-        // tools app's API page (#1489) when it has only that.
+        // The API and GraphQL pages of the web UI, when the server has one; the tools app's
+        // (#1489, #1493) when it has only that.
         if ui {
             out["docs"] = format!("{origin}/$/ui/api/{ds}").into();
             out["playground"] = format!("{origin}/$/ui/graphql/{ds}").into();
         } else if tools {
             out["docs"] = format!("{origin}/~/{ds}/api").into();
+            out["playground"] = format!("{origin}/~/{ds}/graphql").into();
         }
     }
     out

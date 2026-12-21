@@ -95,10 +95,10 @@ enum Command {
         #[arg(long, env = "TRIPLETRAIL_TLS_CERT", hide = true)]
         tls_cert: Option<PathBuf>,
     },
-    /// Writes the tools app (search, map, Explore, describe, query, API) as static files into a
-    /// folder, for any web server: an intranet server, nginx, Cloudflare Pages. The files ask
-    /// the server that `config.json` names (`endpoint`) for the data; that server serves the
-    /// tools app (`serve --ui tools` or `admin,tools`) and allows the site with `--cors`.
+    /// Writes the tools app (search, map, Explore, describe, query, API, GraphQL) as static
+    /// files into a folder, for any web server: an intranet server, nginx, Cloudflare Pages. The
+    /// files ask the server that `config.json` names (`endpoint`) for the data; that server
+    /// serves the tools app (`serve --ui tools` or `admin,tools`) and allows the site with `--cors`.
     ToolsBundle {
         /// The folder to write into (made when missing).
         dir: PathBuf,
@@ -1514,8 +1514,8 @@ struct ServeUiArgs {
         value_name = "TITLE|URL|ATTRIBUTION[|MAXZOOM]"
     )]
     map_basemaps: Vec<String>,
-    /// The name of this server on its pages (#262): the tab title and top bar of the web UI,
-    /// the REST API and GraphQL pages, the DCAT catalog's title (unless --catalog gives one)
+    /// The name of this server on its pages (#262): the tab title and top bar of the web UI
+    /// and the tools app, the DCAT catalog's title (unless --catalog gives one)
     /// and map exports. Plain text, at most 80 characters. Default: TripleTrail.
     #[arg(long, env = "TRIPLETRAIL_SITE_NAME")]
     site_name: Option<String>,

@@ -431,18 +431,6 @@ impl Branding {
         }
     }
 
-    /// The `<style>` of the GraphQL page, which keeps its own look: its buttons in
-    /// `--site-color`. Empty without it.
-    pub(crate) fn page_style(&self) -> String {
-        match &self.color {
-            None => String::new(),
-            Some(c) => format!(
-                "<style>:root{{--brand:{}}}@media (prefers-color-scheme: dark){{:root{{--brand:{}}}}}</style>",
-                c.light.brand, c.dark.brand
-            ),
-        }
-    }
-
     /// The top bar's logo: TripleTrail's mark, or `--site-logo` (and `--site-logo-dark` in
     /// the dark theme) at its own width.
     pub(crate) fn logo_html(&self) -> String {

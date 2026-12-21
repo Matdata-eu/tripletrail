@@ -2312,7 +2312,7 @@ file count like the options; `open: true` there is `--open`.
   frame-ancestors 'self'; base-uri 'self'; form-action 'self'
   ```
 
-  The web UI, REST API and GraphQL pages keep their own policies. A link on a page built from
+  The web UI and the tools app keep their own policies. A link on a page built from
   data is a link only for an `http` or `https` IRI.
 
 ## Authentication
@@ -3440,7 +3440,7 @@ http://127.0.0.1:7878/; }`), so the server's routes stay the same. The server pu
 front of:
 
 - the root paths in the attributes of its HTML pages (`href`, `src`, `action`, `data-…`): the
-  describe pages, the web UI, the REST API and GraphQL pages;
+  describe pages, the web UI and the tools app;
 - a `Location` header that starts at the root, and the root paths a `Link` header names;
 - the URLs in its answers: the OGC API's and the tiles' links and style, the REST API's and
   search's links, the service description's and VoID's endpoints, RDF4J's repository and
@@ -4010,7 +4010,7 @@ file) is a YAML file of what the tools app shows (#45). Every key is optional:
 | `accent` | The accent colour, `#rrggbb`, over `--site-color`, with the same contrast check. |
 | `footer` | A line of text at the start of the footer, at most 200 characters. |
 | `links` | The footer's links, `{label, url}` with an `http(s)` URL, in place of `--site-link`. |
-| `datasets` | The datasets the app lists, in order: a name, or `{name, tools}` with some of `search`, `map`, `explore`, `describe`, `query` and `api` (all of them when `tools` is left out), `alone: true` for a dataset with an app of its own, and `profile` (below). Without `datasets`, every dataset with every tool. |
+| `datasets` | The datasets the app lists, in order: a name, or `{name, tools}` with some of `search`, `map`, `explore`, `describe`, `query`, `api` and `graphql` (all of them when `tools` is left out), `alone: true` for a dataset with an app of its own, and `profile` (below). Without `datasets`, every dataset with every tool. |
 | `default` | The dataset the app opens on, over `--default-dataset`: one of `datasets`. |
 | `profile` | The shapes profile the tools read every dataset with, an absolute IRI (#1401). A dataset's own `profile` wins over it. |
 | `basemaps` | The map's base maps, `{title, tiles, attribution, maxzoom}` (an XYZ `http(s)` template with `{z}`, `{x}` and `{y}`; `attribution` is text; `maxzoom` 0 to 24, 19 by default), in place of `--map-tiles` and `--map-basemap`, for the Map page and the Query page's **Geo** tab; their origins are in the pages' `img-src` and `connect-src`. |
@@ -4123,7 +4123,7 @@ URLs, never HTML.
 
 | Option | Environment variable | What it sets |
 |---|---|---|
-| `--site-name NAME` | `TRIPLETRAIL_SITE_NAME` | The web UI's tab titles (`Query · NAME`) and top bar, the REST API and GraphQL pages' header, the map export's caption and citation, and the DCAT catalog's `dct:title` when `--catalog` gives none. At most 80 characters on one line. Default: TripleTrail ("TripleTrail server" in the top bar). |
+| `--site-name NAME` | `TRIPLETRAIL_SITE_NAME` | The web UI's tab titles (`Query · NAME`) and top bar, the map export's caption and citation, and the DCAT catalog's `dct:title` when `--catalog` gives none. At most 80 characters on one line. Default: TripleTrail ("TripleTrail server" in the top bar). |
 | `--site-favicon FILE\|URL` | `TRIPLETRAIL_SITE_FAVICON` | The pages' icon, served at `/$/ui/brand/favicon`. |
 | `--site-logo FILE\|URL` | `TRIPLETRAIL_SITE_LOGO` | The top bar's logo in place of TripleTrail's mark, 28 px high at its own width (at most 200 px), served at `/$/ui/brand/logo`. |
 | `--site-logo-dark FILE\|URL` | `TRIPLETRAIL_SITE_LOGO_DARK` | The logo in the dark theme, at `/$/ui/brand/logo-dark`. |
@@ -4152,7 +4152,7 @@ the same path, so the pages always name the server's path. `/$/ui/brand/favicon`
 
 With `--site-favicon`, the OGC API and describe pages link the favicon too, and their titles
 end with ` · NAME` under `--site-name`. A favicon or logo given as a URL is a redirect, so the
-REST API and GraphQL pages add its origin to their `img-src`.
+tools app adds its origin to its `img-src`.
 
 `GET /$/ui/config.json` gives the settings to scripts: `{"site": {"name", "named", "favicon",
 "logo", "logoDark", "color", "banner", "links", "supportUrl", "contactEmail", "defaults"},
@@ -5586,7 +5586,7 @@ generated shapes unless the dataset has its own), and writes them with mutations
   `application/graphql` body, or `GET` with `query`, `variables` (JSON) and `operationName`
   parameters. The answer is `application/json`, `{"data": …}` with `errors` when a field
   failed; a request without a query is a 400. A browser that opens `/{ds}/graphql` (asking for
-  `text/html`) is sent to the playground.
+  `text/html`) is sent (303) to the GraphQL page: the admin UI's, else the tools app's.
 - **Schema.** Each dataset is an object type (`Station`) with two root fields: `station(id:
   ID!)`, one record by its IRI or null, and `stations(first, after, filter, q, bbox)`, a
   connection with `edges { cursor node }`, `nodes`, `pageInfo { hasNextPage endCursor }`. `first` is 100 by default and at most 1,000; `after` takes a cursor; `filter`
@@ -5612,10 +5612,17 @@ generated shapes unless the dataset has its own), and writes them with mutations
   `…Filter` type gets `_` added (`Int_`); the root fields keep the class's name (`ints`).
 - **Introspection** works, so GraphQL clients and code generators read the schema from the
   endpoint.
-- **Playground.** With the web UI on, `/$/ui/graphql/{ds}` has the schema (where **Use as
-  query** writes a query for a list or a record), a query editor with variables, and the
-  answer. `/{ds}/api/v1` links to the endpoint as `graphql` and to the playground as
-  `playground`.
+- **GraphQL page** (#1493). A tab of the admin UI (`/$/ui/graphql/{ds}`) and of the tools
+  app (`/~/{ds}/graphql`; `graphql` in a dataset's `tools` of `--tools-config`): the schema
+  (where **Use as query** writes a query for a list or a record), a query editor with
+  variables, and the answer. The editor is CodeMirror 6 with cm6-graphql and graphql-js (all
+  MIT, in the UI's CodeMirror bundle): from the schema it completes fields, arguments and
+  types, marks what the schema lacks, and Ctrl+click on a field opens it in the schema.
+  **Examples** are written from the schema and the dataset's first record (a list, one
+  record by id, a filter, a text search, paging, a reference, the schema's types), so they run
+  as they are. Its requests carry the page's credentials and, in the tools app, the dataset's
+  shapes profile. `/{ds}/api/v1` links to the endpoint as `graphql` and to the page as
+  `playground` (the tools app's when the server has only that).
 - **Mutations** (#27). Each type has `createStation(record: JSON!, graph: String)`,
   `updateStation(id: ID!, record: JSON!)` and `deleteStation(id: ID!)`, which are the REST
   API's `POST`, `PATCH` and `DELETE` of the record: the same keys (a `JSON` object, as the REST

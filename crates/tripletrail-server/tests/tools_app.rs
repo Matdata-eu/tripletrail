@@ -14,7 +14,9 @@ const DATA: &str = r#"
     geo:hasGeometry [ geo:asWKT "POINT(4.24 50.73)"^^geo:wktLiteral ] .
 "#;
 
-const TOOLS: [&str; 6] = ["search", "map", "explore", "describe", "query", "api"];
+const TOOLS: [&str; 7] = [
+    "search", "map", "explore", "describe", "query", "api", "graphql",
+];
 
 fn engine() -> Engine {
     let engine = Engine::new_tripletrail();
@@ -104,6 +106,11 @@ fn tools_only_sends_the_root_to_the_tools_and_hides_the_admin_ui() {
     assert_eq!(get(&base, "/").1.as_deref(), Some("/~/"));
     // A browser opening a dataset's endpoint goes there too.
     assert_eq!(get(&base, "/kg/sparql").1.as_deref(), Some("/~/"));
+    // The GraphQL endpoint opens the tools app's GraphQL page (#1493).
+    assert_eq!(
+        get(&base, "/kg/graphql").1.as_deref(),
+        Some("/~/kg/graphql")
+    );
     // Nothing of the admin UI answers: the tools app has its own files (#1335).
     for path in [
         "/$/ui/",

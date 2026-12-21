@@ -11,6 +11,7 @@ import * as Map from "../tools/map.js";
 import * as Search from "../tools/builder.js";
 import * as Explore from "../tools/explore.js";
 import * as Api from "../tools/api.js";
+import * as GraphQL from "../tools/graphql.js";
 
 Object.assign(window, {
   TripleTrailContext: Context,
@@ -22,4 +23,5 @@ Object.assign(window, {
   TripleTrailSearch: Search,
   TripleTrailExplore: Explore,
   TripleTrailApi: Api,
+  TripleTrailGraphQL: GraphQL,
 });

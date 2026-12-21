@@ -1,5 +1,5 @@
 // The tools app at /~/ (#1334): a start page (a dataset and a search box), and the tools
-// (search, map, explore, describe, query, api) of a dataset at /~/{ds}/{tool}, with a header that
+// (search, map, explore, describe, query, api, graphql) of a dataset at /~/{ds}/{tool}, with a header that
 // names them. It gives the tools what the admin UI gives them (`ui`), with a context of its
 // own: links between the tools stay under /~/, MatGUI keeps the tools' query tabs apart, and
 // the admin pages are linked only when the server has the admin UI. Requests carry no admin
@@ -13,6 +13,7 @@ import * as MapTool from "./map.js";
 import * as Search from "./builder.js";
 import * as Explore from "./explore.js";
 import * as Api from "./api.js";
+import * as GraphQL from "./graphql.js";
 import * as SignIn from "./sign-in.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -21,7 +22,7 @@ const { el, toast, store } = Kit;
 const root = document.documentElement;
 const enc = encodeURIComponent;
 const TOOLS = Context.TOOLS;
-const TITLES = { search: "Search", map: "Map", explore: "Explore", describe: "Describe", query: "Query", api: "API" };
+const TITLES = { search: "Search", map: "Map", explore: "Explore", describe: "Describe", query: "Query", api: "API", graphql: "GraphQL" };
 const UI = "/~/";
 const DS_KEY = "tripletrail-tools-dataset"; // the dataset last opened
 const THEME_KEY = "tripletrail-theme";
@@ -566,6 +567,7 @@ async function route() {
   else if (tool === "search") Search.render(shared, args);
   else if (tool === "explore") Explore.render(shared, args);
   else if (tool === "api") Api.render(shared, args);
+  else if (tool === "graphql") GraphQL.render(shared, args);
   else describe(ds, here ? here.iri : undefined);
 }
 

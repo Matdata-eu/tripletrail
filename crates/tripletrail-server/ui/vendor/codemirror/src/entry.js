@@ -10,3 +10,7 @@ export { tags } from "@lezer/highlight";
 export { turtle } from "@codemirror/legacy-modes/mode/turtle";
 export { sparql } from "@codemirror/legacy-modes/mode/sparql";
 export { yaml } from "@codemirror/legacy-modes/mode/yaml";
+// The GraphQL tool (#1493): completion, error marks and hover docs from a schema (cm6-graphql),
+// the schema from an introspection answer, and the query printer for Prettify (graphql-js).
+export { graphql } from "cm6-graphql";
+export { buildClientSchema, getIntrospectionQuery, getNamedType, isLeafType, isObjectType, isInputObjectType, parse as parseGraphql, print as printGraphql } from "graphql";
