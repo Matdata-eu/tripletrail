@@ -184,7 +184,7 @@ test("four tiles, each with only its fields, the sentence and the button that sa
   await pick(dialog, /Restore a backup/);
   assert.equal(await button.innerText(), "Restore");
   assert.equal(await dialog.getByLabel("Name", { exact: true }).inputValue(), "ds_restored");
-  assert.match(await dialog.getByLabel("Backup", { exact: true }).innerText(), new RegExp(backups[0].replace(/\./g, "\\.")));
+  assert.ok((await dialog.getByLabel("Backup", { exact: true }).innerText()).includes(backups[0]));
   assert.equal(await summary.innerText(),
     `Creates ds_restored from ${backups[0]}, on disk in ${store}/ds_restored, kept after a restart.`);
   await button.click();
