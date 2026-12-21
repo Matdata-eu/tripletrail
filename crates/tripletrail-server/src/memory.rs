@@ -1,6 +1,7 @@
 //! The heap memory a dataset holds, as `/$/stats`, `/$/metrics` and the memory quota count it
-//! (#392): its engine's parts ([`tripletrail::MemoryUse`]) and the map's caches the server
-//! keeps for it (the collections, tiles, facet counts and their labels).
+//! (#392): its engine's parts ([`tripletrail::MemoryUse`]), the map's caches the server
+//! keeps for it (the collections, tiles, facet counts and their labels) and the REST and
+//! Search APIs' and GraphQL's (#1445).
 
 use serde_json::Value;
 
@@ -12,17 +13,20 @@ pub(crate) struct Usage {
     pub(crate) engine: tripletrail::MemoryUse,
     /// The map's and the OGC API's caches of this dataset.
     pub(crate) map_caches: usize,
+    /// The REST and Search APIs' and GraphQL's caches of this dataset (#1445).
+    pub(crate) reader_caches: usize,
 }
 
 impl Usage {
     pub(crate) fn total(&self) -> usize {
-        self.engine.total() + self.map_caches
+        self.engine.total() + self.map_caches + self.reader_caches
     }
 
     /// The parts by name, as `/$/stats` and `/$/metrics` show them.
     pub(crate) fn parts(&self) -> Vec<(&'static str, usize)> {
         let mut parts = self.engine.parts().to_vec();
         parts.push(("mapCaches", self.map_caches));
+        parts.push(("readerCaches", self.reader_caches));
         parts
     }
 }
@@ -33,6 +37,7 @@ pub(crate) fn of(entry: &Entry) -> Option<Usage> {
     Some(Usage {
         engine,
         map_caches: entry.map.bytes(),
+        reader_caches: entry.readers.bytes(),
     })
 }
 

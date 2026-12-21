@@ -90,6 +90,7 @@ mod rdf4j;
 #[doc(hidden)]
 pub mod rdf_formats;
 mod rdf_patch;
+mod reader_caches;
 mod reason;
 #[cfg(feature = "replication")]
 mod replication;

@@ -995,6 +995,111 @@ fn map_caches_go_before_the_query_indexes_under_a_memory_quota() {
     assert_eq!(r.status(), 200);
 }
 
+/// The REST, GraphQL and Search caches count in a dataset's memory (#1445): `/$/stats` shows them
+/// as `readerCaches`, and over its quota a dataset drops them, which are made again on request,
+/// before the indexes its queries run on.
+#[test]
+fn reader_caches_count_and_go_before_the_query_indexes_under_a_memory_quota() {
+    const TOKEN: &str = "admin-secret";
+    let engine = Engine::new().unwrap();
+    if !matches!(engine.store(), tripletrail::store::Dataset::TripleTrail(_)) {
+        return; // Memory is only measured for TripleTrail's own store.
+    }
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+    );
+    for i in 0..300 {
+        ttl.push_str(&format!(
+            "ex:s{i} a ex:Class{} ; rdfs:label \"station number {i} of the network\" ; ex:p{} \"v{i}\" .\n",
+            i % 30,
+            i % 40
+        ));
+    }
+    engine
+        .load(tripletrail::oxigraph::io::RdfFormat::Turtle, ttl.as_bytes())
+        .unwrap();
+    let dir = tripletrail_testdir::tempdir("quota-readers");
+    let limits = dir.join("limits.json");
+    std::fs::write(&limits, "{}").unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            admin_token: Some(TOKEN.to_owned()),
+            limits: Some(limits.clone()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let stats = || -> serde_json::Value {
+        let v: serde_json::Value = serde_json::from_str(
+            &ureq::get(&format!("{base}/$/stats/kg"))
+                .set("Authorization", &format!("Bearer {TOKEN}"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap(),
+        )
+        .unwrap();
+        v["datasets"]["/kg"].clone()
+    };
+    assert_eq!(stats()["memory"]["readerCaches"], 0);
+    // The full-text index a query built, and what the readers keep.
+    let r = ureq::get(&format!("{base}/kg/query"))
+        .query(
+            "query",
+            "PREFIX tt: <http://w3id.org/tripletrail/fn#> SELECT (COUNT(*) AS ?n) { ?s tt:search (\"number\" ?score ?l 5000) }",
+        )
+        .call()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let read = || {
+        for path in ["api/v1", "search/classes"] {
+            let r = ureq::get(&format!("{base}/kg/{path}")).call().unwrap();
+            assert_eq!(r.status(), 200);
+        }
+        let r = ureq::post(&format!("{base}/kg/graphql"))
+            .set("Content-Type", "application/json")
+            .send_string(r#"{"query": "{ __typename }"}"#)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    };
+    read();
+    let s = stats();
+    let text = s["memory"]["textIndex"].as_u64().unwrap();
+    let readers = s["memory"]["readerCaches"].as_u64().unwrap();
+    assert!(text > 0 && readers > 0, "{s}");
+    // A quota the data and its indexes fit in, but not with all of the readers' caches.
+    let quota = s["memoryBytes"].as_u64().unwrap() - readers / 2;
+    thread::sleep(Duration::from_millis(1100));
+    std::fs::write(
+        &limits,
+        format!(r#"{{"datasets": {{"kg": {{"maxMemory": {quota}}}}}}}"#),
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(1100));
+    assert_eq!(stats()["limits"]["maxMemory"], quota);
+    let r = ureq::post(&format!("{base}/kg/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string("INSERT DATA { <http://example.com/x> <http://example.com/p> 1 }");
+    assert!(r.is_ok(), "{r:?}");
+    let s = stats();
+    assert_eq!(s["quotaEvictions"], 1, "{s}");
+    assert_eq!(s["rejectedQuota"], 0, "{s}");
+    assert_eq!(s["memory"]["textIndex"], text, "{s}");
+    assert!(
+        s["memory"]["readerCaches"].as_u64().unwrap() < readers,
+        "{s}"
+    );
+    assert!(s["memoryBytes"].as_u64().unwrap() < quota, "{s}");
+    // The readers answer again.
+    read();
+}
+
 /// A tile build holds at most its dataset's budget (#633): a quarter of the memory quota.
 /// Under it a tile is the same, byte for byte, as without one; past it the build is refused
 /// with 413 and the reason, and the server goes on.
