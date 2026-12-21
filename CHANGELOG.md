@@ -7,9 +7,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
-Fixes for 0.6.x, backported from `main`. Until a release, its entries are files in
-[`changelog.d/`](changelog.d/README.md), one per change; `.github/scripts/changelog.py show`
-prints them as they will stand here.
+Fixes for 0.6.x, backported from `main`. A backport adds its entry here, not as a file in
+[`changelog.d/`](changelog.d/README.md): while `Cargo.toml` names a released version,
+`.github/scripts/release-notes.sh --check` refuses entries left there.
+
+### Fixed
+
+- The Documentation button in the top bar opens the guide at the section on the page you are on (the Map page opens "The Map page", the Shapes page "The Shapes page"), in the admin UI and the tools app. In the tools app it opened `guide/`, a page the documentation site does not have (#1464).
 
 ## 0.6.0 - 2026-12-21
 
