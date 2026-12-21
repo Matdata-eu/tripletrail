@@ -151,6 +151,10 @@ pub(crate) type SetCache = HashMap<SetKey, (crate::ogc::DataVersion, Sets)>;
 pub(crate) type SetKey = (Option<u64>, &'static str, Vec<String>);
 /// Sets of grants whose datasets are kept, per dataset.
 const SETS_KEPT: usize = 64;
+/// The refreshes of a dataset's kept datasets that run at once (#1466). Past it a request makes
+/// its own, as before: each refresh reads the dataset's profile on a thread outside the
+/// request pool, and callers with many views or profiles would start one each.
+const REFRESHES: usize = 4;
 
 /// Roughly the heap bytes of a dataset's kept datasets (`readerCaches`, #1445).
 pub(crate) fn sets_bytes(cache: &SetCache) -> usize {
@@ -690,8 +694,8 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
 
 /// The datasets of `reader` that `view` sees, as [`sets_for`] makes them, except after a write
 /// (#1466): while the shapes are the same and only the store generation moved, new ones are
-/// made on a thread, one at a time per key, and the request waits for them until `until`; past
-/// it, the ones kept from before the write answer. For lists that may lag a write by a moment,
+/// made on a thread, one at a time per key and [`REFRESHES`] per dataset, and the request waits
+/// for them until `until`; past it, the ones kept from before the write answer. For lists that may lag a write by a moment,
 /// such as the Search API's classes: making them again reads the whole dataset's profile
 /// (seconds on a large one), which a request after each write of a dataset that is written to
 /// often would otherwise wait for; a small dataset's are made well before `until`.
@@ -718,12 +722,18 @@ pub(crate) fn sets_kept_or_fresh(
     let Some(kept) = kept else {
         return sets_for(state, entry, view, reader);
     };
-    let started = entry
-        .readers
-        .refreshing
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key.clone());
+    let started = {
+        let mut refreshing = entry
+            .readers
+            .refreshing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !refreshing.contains(&key) && refreshing.len() >= REFRESHES {
+            drop(refreshing);
+            return sets_for(state, entry, view, reader);
+        }
+        refreshing.insert(key.clone())
+    };
     if started {
         let (state, entry, view) = (Arc::clone(state), Arc::clone(entry), view.clone());
         let mine = key.clone();
@@ -2490,6 +2500,28 @@ mod tests {
         let now = classes();
         assert!(now.contains(&depot) && now.contains(&station), "{now:?}");
         assert!(!refreshing());
+        // With as many refreshes of other keys running as may run at once, a request makes
+        // the classes itself and starts none.
+        let others: Vec<super::SetKey> = (0..super::REFRESHES)
+            .map(|i| (Some(i as u64 + 1), "other", Vec::new()))
+            .collect();
+        entry.readers.refreshing.lock().unwrap().extend(others);
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string("INSERT DATA { <http://example.com/y> a <http://example.com/Yard> }")
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let now = classes();
+        assert!(
+            now.contains(&"http://example.com/Yard".to_owned()),
+            "{now:?}"
+        );
+        assert!(!refreshing());
+        assert_eq!(
+            entry.readers.refreshing.lock().unwrap().len(),
+            super::REFRESHES
+        );
     }
 
     #[test]
