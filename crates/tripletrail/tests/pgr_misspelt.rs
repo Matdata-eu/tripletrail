@@ -12,12 +12,17 @@ ex:s2 a ex:Section ; ex:from ex:b ; ex:to ex:c ; ex:len 2 .
 
 /// The error of a Dijkstra call from a to c with `call` added to its parameters.
 fn error(call: &str) -> String {
+    error_of("pgr:pgr_dijkstra", call)
+}
+
+/// The error of a call of `function` from a to c with `call` added to its parameters.
+fn error_of(function: &str, call: &str) -> String {
     let e = Engine::new_tripletrail();
     e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
     let q = format!(
-        "PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+        "PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX rail: <http://w3id.org/tripletrail/rail#>
         SELECT * WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-          [] pgr:function pgr:pgr_dijkstra ; pgr:end_vid ex:c ; pgr:seq ?seq ; {call} .
+          [] pgr:function {function} ; pgr:end_vid ex:c ; pgr:seq ?seq ; {call} .
           {{ SELECT ?id ?source ?target ?cost WHERE {{
             ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:len ?cost }} }} }} }}"
     );
@@ -67,4 +72,39 @@ fn a_misspelt_parameter_is_named_with_the_nearest_one() {
         message.contains("unknown result column pgr:nod; did you mean pgr:node?"),
         "{message}"
     );
+}
+
+#[test]
+fn a_misspelt_function_is_named_with_the_nearest_one() {
+    // The issue's query (#1440): one letter missing.
+    let message = error_of("pgr:pgr_dijkstr", "pgr:start_vid ex:a");
+    assert!(
+        message.contains("unknown function pgr:pgr_dijkstr; did you mean pgr:pgr_dijkstra?"),
+        "{message}"
+    );
+    // TripleTrail's own functions, in rail:.
+    let message = error_of("rail:rout", "pgr:start_vid ex:a");
+    assert!(
+        message.contains("unknown function rail:rout; did you mean rail:route?"),
+        "{message}"
+    );
+    // A pgRouting function TripleTrail lacks is named as one, not as misspelt.
+    let message = error_of("pgr:pgr_alphaShape", "pgr:start_vid ex:a");
+    assert!(
+        message.contains("pgr:pgr_alphaShape is a pgRouting function TripleTrail does not have"),
+        "{message}"
+    );
+    assert!(!message.contains("did you mean"), "{message}");
+    // The right name still runs.
+    let e = Engine::new_tripletrail();
+    e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+    let q = "PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+        SELECT * WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
+          [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:c ; pgr:seq ?seq .
+          { SELECT ?id ?source ?target ?cost WHERE {
+            ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:len ?cost } } } }";
+    let Ok(tripletrail::oxigraph::sparql::QueryResults::Solutions(rows)) = e.query(q) else {
+        panic!("not a SELECT")
+    };
+    assert_eq!(rows.map(Result::unwrap).count(), 3);
 }
