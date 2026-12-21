@@ -5,7 +5,8 @@
     "fixed": [
       "The tools app's maps start again behind a reverse proxy under a path (--base-path).",
       "The Documentation button opens the guide at the section on the page you are on.",
-      "The class list of Explore, Search and Records answers in about a second after a write, instead of up to half a minute."
+      "The class list of Explore, Search and Records answers in about a second after a write, instead of up to half a minute.",
+      "The Query page adds its sign-in headers only to requests to this server."
     ]
   },
   {
