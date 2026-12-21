@@ -88,6 +88,14 @@ An alias has **Overview**, **Connect**, **Swap target** and **Remove alias** ins
 shown is in the page's link (`/$/ui/datasets/ds?section=connect`), so a link can open the
 dialog where you need it.
 
+**New dataset**, above the table, first asks what you want to do: **Start empty**, **Restore a
+backup**, **Open a directory** that TripleTrail wrote earlier on the server, or **Add an alias**,
+another name for a dataset. Pick one and the dialog asks only what that needs, such as a name and
+whether to keep the data on disk or in memory, and a sentence under the fields says what will
+happen before you press the button. What this server cannot do is greyed out with the reason:
+keeping data on disk needs a server started with `--location`, and restoring needs a backup,
+which **Tasks & backups** makes.
+
 Wherever a page shows an IRI, such as `https://example.org/rail#BXC` beside the station you
 clicked, the small button after it copies the IRI. **Share** in the top bar copies a link to
 what you see: a colleague who opens it gets the same page, with the same query, map position,
