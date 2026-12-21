@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.6.1",
+    "date": "2026-12-21",
+    "fixed": [
+      "The tools app's maps start again behind a reverse proxy under a path (--base-path).",
+      "The Documentation button opens the guide at the section on the page you are on.",
+      "The class list of Explore, Search and Records answers in about a second after a write, instead of up to half a minute."
+    ]
+  },
+  {
     "version": "0.6.0",
     "date": "2026-12-21",
     "new": [
