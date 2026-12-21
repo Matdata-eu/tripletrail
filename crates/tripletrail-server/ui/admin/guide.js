@@ -139,7 +139,7 @@
     ] },
     { title: "Read more", items: [
       { art: ART.query, title: "Documentation",
-        text: "The book button in the top bar opens the documentation: the user guide, chapter by chapter, from the first query to running in production. Pages such as Access, Tasks and Backups link to their chapter." },
+        text: "The book button in the top bar opens the user guide where it shows the page you are on; the guide goes chapter by chapter, from the first query to running in production. Pages such as Access, Tasks and Backups link to their chapter too." },
     ] },
   ];
 
