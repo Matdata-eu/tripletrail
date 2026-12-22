@@ -100,7 +100,8 @@ For Start empty, Restore and Open a directory, **More options** asks which **cla
 on the map, in Search and in the APIs**. **Every class in the data**, the default, has
 TripleTrail describe each class it finds, so everything works at once. **Only classes with
 shapes** shows nothing until you add shapes or a pack, which suits a curated model whose APIs
-should stay as they are. The Shapes page switches it later
+should stay as they are. A restore and an opened directory start on **As it was**, the choice
+the backup or the directory was made with. The Shapes page switches it later
 ([chapter 10](10-maps-and-apis.md#the-shapes-page)).
 
 Wherever a page shows an IRI, such as `https://example.org/rail#BXC` beside the station you

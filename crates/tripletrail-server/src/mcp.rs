@@ -257,18 +257,7 @@ fn tool_call(call: &Call<'_>, params: &Value) -> Result<Value, (i64, String)> {
             );
             query(call, &q, limit)
         }),
-        "list_shapes" => shapes(call).map(|g| {
-            let list = list_shapes(&g).to_string();
-            // The dataset shows only the classes with shapes (#1481): the others are still data.
-            match crate::shapes::shows_generated(call.state, call.entry) {
-                true => list,
-                false => format!(
-                    "{list}\nThis dataset shows only the classes that have a shape. Its other \
-                     classes are still in the data: dataset_summary lists them, and SPARQL \
-                     queries them."
-                ),
-            }
-        }),
+        "list_shapes" => shapes(call).map(|g| list_shapes(&g).to_string()),
         "shape" => text("iri").and_then(|iri| {
             let iri = NamedNode::new(&iri).map_err(|e| format!("Invalid IRI {iri}: {e}"))?;
             shape(&shapes(call)?, &iri)
@@ -539,6 +528,15 @@ fn summary(call: &Call<'_>) -> Result<Value, String> {
     });
     for (key, value) in catalog(call) {
         out[key] = Value::String(value);
+    }
+    // The dataset shows only the classes with shapes (#1481): list_shapes leaves the others
+    // out, which are still data.
+    if !crate::shapes::shows_generated(call.state, call.entry) {
+        out["generatedShapes"] = false.into();
+        out["note"] = "This dataset shows only the classes that have a shape, so list_shapes \
+                       leaves the others out. They are still in the data: the classes here \
+                       list them, and SPARQL queries them."
+            .into();
     }
     let (classes, properties, triples) = if call.context.readable.is_none()
         && call.context.row_rules.is_none()

@@ -280,4 +280,24 @@ test("More options: only classes with shapes, then the empty pages and the Shape
   // Search lists the classes again, without a restart.
   await page.goto(base + "/$/ui/search/curated");
   await page.locator(".sb-searchbox").first().waitFor();
+
+  // A backup of curated restores as it was, or with Every class when that is picked.
+  assert.ok((await fetch(`${base}/$/datasets/curated/generated-shapes?generatedShapes=false`, { method: "POST" })).ok);
+  const task = await (await fetch(`${base}/$/backup/curated?kind=store`, { method: "POST" })).json();
+  for (let i = 0; i < 200; i++) {
+    if ((await (await fetch(`${base}/$/tasks/${task.taskId}`)).json()).finished) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  await page.goto(base + "/$/ui/datasets");
+  for (const [name, choice, shown] of [["kept", null, false], ["every", /Every class in the data/, true]]) {
+    const again = await newDialog(page);
+    await pick(again, /Restore a backup/);
+    await again.locator("#new-more summary").click();
+    assert.equal(await again.getByRole("radio", { name: /As it was/ }).isChecked(), true);
+    if (choice) await pick(again, choice);
+    await again.getByLabel("Name", { exact: true }).fill(name);
+    await again.locator("#new-submit").click();
+    await again.waitFor({ state: "hidden" });
+    assert.equal((await dataset(base, name)).generatedShapes, shown, name);
+  }
 });

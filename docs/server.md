@@ -724,7 +724,7 @@ admin token is accepted there too. Queries need no token.
 | `POST /$/datasets/{alias}/swap?to=` | point an alias elsewhere; `release=true` detaches the old target when idle |
 | `POST /$/datasets/{name}/snapshot?location=` | save the dataset as a new dataset directory |
 | `POST /$/datasets/{name}/entailment?entailment=rdfs\|owl-rl\|none` | start keeping the RDFS or OWL 2 RL entailment (entailing once; `entailmentGraph=` as above) or stop. A graph that holds triples (and is not the one kept now) is refused with 409, because entailing replaces its content; give `replace=true` to replace it, as after a restart when it holds the old entailment. Moving it to another graph empties the old one. Stopping leaves the graph as it is, as data that no longer follows writes (`DROP GRAPH` it if it should go). The setting lasts while the dataset is attached; give `--rdfs` or `--owl-rl` to keep it across restarts |
-| `POST /$/datasets/{name}/generated-shapes?generatedShapes=true\|false` | show every class in the data (`true`, the default) or only the classes that a node shape of the dataset's pack or own set targets (`false`; #1481): the generated node shapes of the others are hidden from every reader, as if each were named with `tts:hidesGenerated`. A declared class keeps what its generated shape found (geometry, value lists, counts); SPARQL and the data are unchanged. Readers see the change at their next request. Kept in the dataset's shapes folder (`settings.json`), so a restart, a copy, a backup and its restore keep it; `GET /$/datasets/{name}` shows it as `generatedShapes`, and the `TripleTrail-Shapes` header of `…/shapes` adds `generatedShapes=false` |
+| `POST /$/datasets/{name}/generated-shapes?generatedShapes=true\|false` | show every class in the data (`true`, the default) or only the classes that a node shape of the dataset's pack or own set targets (`false`; #1481): the generated node shapes of the others are hidden from every reader, as if each were named with `tts:hidesGenerated`. A declared class keeps what its generated shape found (geometry, value lists, counts); SPARQL and the data are unchanged. Readers see the change at their next request. Kept in the dataset's shapes folder (`settings.json`), so a restart, a copy, a snapshot and a store backup (`kind=store`) with its restore keep it, as they keep the own shapes (an N-Quads backup holds the data only); `GET /$/datasets/{name}` shows it as `generatedShapes`, and the `TripleTrail-Shapes` header of `…/shapes` adds `generatedShapes=false` |
 | `POST /$/backup/{name}` | write `<name>_<date>_<time>.nq.gz` to the backup directory in the background; 202 with a task id. The backup holds exactly what was committed when it started. With `kind=store`, write `<name>_<date>_<time>.store` instead: a copy of the dataset's store (see below) |
 | `GET /$/backups-list` | backup files, each with its kind (`nquads` or `store`), dataset, time and size |
 | `POST /$/backups/{file}/verify` | check a backup in the background; 202 with a task id, whose `quads` is what the backup holds |
@@ -4550,9 +4550,10 @@ reader's shapes, and a limited caller sees only what it can read.
 - Every `/{ds}/search/…` endpoint takes `profile=` (IRIs, repeated or comma-separated, #1367):
   the classes and properties come from the shapes of those [profiles](#profiles-on-the-readers),
   and the `describe` links keep it.
-- `GET /{ds}/search/classes` answers `{"classes": [...]}`, with `"generatedShapes": false` beside
-  them when the dataset shows only the classes with shapes (#1481). It lists the classes to search, in the order the **Records** and
-  **Search** pages open on the first of (#1283): the classes a node shape of the dataset's own
+- `GET /{ds}/search/classes` answers `{"classes": [...]}`, with `"generatedShapes": false`
+  beside them when the dataset shows only the classes with shapes (#1481). It lists the
+  classes to search, in the order the **Records** and **Search** pages open on the first of
+  (#1283): the classes a node shape of the dataset's own
   set or its pack targets (`shaped`: true) and that have instances, then the others, then
   those of OWL, RDF, RDFS, SKOS and XSD (`meta`: true); within each, the most instances
   first, then by title. Per class: `id` (the REST API's dataset id),

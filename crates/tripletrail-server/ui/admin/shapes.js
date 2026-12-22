@@ -279,8 +279,9 @@ window.TripleTrailShapes = (function () {
       "Classes without a shape: ",
       state.shown ? el("b", {}, `shown (${without})`) : el("b", {}, `not shown (${without} in the data)`),
       state.shown ? ". " : ". Map, Search, Records and the APIs show only the classes that have a shape; describe pages and SPARQL still have every class. ",
-      el("button", { type: "button", class: "btn small", id: "shapes-shown-switch", disabled: !can, onclick: () => turn(!state.shown) },
-        state.shown ? "Show only classes with shapes" : "Show them"));
+      el("button", { type: "button", class: "btn small", id: "shapes-shown-switch", disabled: !can, "aria-describedby": can ? null : "shapes-shown-why", onclick: () => turn(!state.shown) },
+        state.shown ? "Show only classes with shapes" : "Show them"),
+      can ? null : el("span", { class: "muted", id: "shapes-shown-why" }, " This dataset can't keep settings of its own (read-only, or in memory without --location)."));
   }
 
   // ---------- Browse: the tree of areas and shapes (#1225) ----------

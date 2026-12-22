@@ -2550,7 +2550,8 @@ curl -s -X POST 'http://localhost:7878/$/datasets/ds/generated-shapes?generatedS
 
 `generatedShapes=true` shows every class again at the next request. A new dataset takes
 `generatedShapes=false` when it is created, and `GET /$/datasets/{name}` says which it shows.
-The setting is kept in the dataset's shapes folder, so a backup and its restore carry it.
+The setting is kept in the dataset's shapes folder, so a store backup (`kind=store`) and its
+restore carry it, as they carry the dataset's own shapes.
 
 A pack usually lives in a git repository, released with tags. Give the repository and the tag
 instead of the files: the pack is named after the repository and versioned by the tag (or

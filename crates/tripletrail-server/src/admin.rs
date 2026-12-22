@@ -1459,6 +1459,9 @@ fn add_dataset(state: &State, params: &Params) -> Result<Reply, HttpError> {
         location,
         mode,
     ));
+    // Every class shown is the default: a dataset that cannot keep the setting has it already.
+    let generated =
+        generated.filter(|&shown| !shown || crate::shapes::folder_of(state, &entry).is_some());
     if let Some(shown) = generated {
         let folder = crate::shapes::folder_of(state, &entry).ok_or_else(|| {
             HttpError(
