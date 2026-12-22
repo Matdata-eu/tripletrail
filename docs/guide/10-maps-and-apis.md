@@ -956,14 +956,33 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   MULTI geometry. The geometry keeps the CRS it is stored in: one in Belgian Lambert 72 is shown in
   WGS 84 and written back in Lambert 72.
 - **Import CSV…** in the grid's **⋯** menu creates or changes records of the class from a CSV file (`,` or
-  `;` between cells, up to 1,000 rows). Map each column to a key, to `id` or to nothing: a
-  column named as a key (case aside) is mapped to it at first. **Check** then says for each row
-  what it would do (create a record, change one, or why it cannot be written) and what would
-  break the shapes, and writes nothing; **Import** writes every row at once, and is offered once
-  a check rejects no row. A row whose `id` is a record already changes it, and its empty cells
-  leave those keys as they are; any other row is a new record. A key that takes several values
-  takes them in one cell, separated by `|`, and a key of texts with a language takes a column per
-  language, mapped as `label@nl`.
+  `;` between cells, up to 1,000 rows), in three steps. Nothing is written before the last.
+  - **File**: drop the file or choose it. The dialog says what it read (rows, columns, the
+    separator, the size) and shows the first rows. **Download an empty CSV for …** gives a file
+    with an `id` column and a column per key, to fill in.
+  - **Columns**: each column of the file with its first values, the key it goes to, that key's
+    type (with its unit, and whether it is required) and how it was matched. A column named as
+    a key or its title (case, spaces and signs aside: `Length km` finds `lengthKm`) goes to it at
+    first; pick another key, the record's id, or *(leave out)*. **Rows find their record by**
+    says whether the id column picks the record a row changes, or every row is new. Required keys
+    and the geometry that the file does not have are named under the table.
+  - **Review** checks every row against the shapes by itself, and writes nothing. The rows show
+    as they will be written: links by their labels, yes/no, numbers with their unit, and a changed
+    value as old → new. A cell that cannot be written is outlined, with the reason under the row
+    ("maxSpeed: “fast” is not a whole number. It takes one such as 120."). A row that breaks a
+    shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **Needs
+    a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
+    that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves
+    them out, or fix the file and choose it again (the columns you matched are kept). The button
+    says what it does: **Import 4 records**.
+  - When it is done, **Show them in the grid** keeps the grid to the records just imported (the
+    *Imported just now* chip; × shows them all again), and **Download the skipped rows** gives
+    the skipped lines as a CSV, as they were in the file.
+
+  A row whose `id` is a record already changes it, and its empty cells leave those keys as they
+  are; any other row is a new record. A key that takes several values takes them in one cell,
+  separated by `|`, and a key of texts with a language takes a column per language, mapped as
+  `label@nl`.
 - A link with `field` opens a record's form at that field, marked and with the cursor in it:
   `/$/ui/records/ds?class=Section&iri=https%3A%2F%2Fexample.org%2Frail%23S07&field=maxSpeed`.
   The field is a key or its property's IRI, as a validation result names it, so a finding links

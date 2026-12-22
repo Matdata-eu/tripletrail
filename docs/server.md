@@ -3631,7 +3631,9 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   (`/{ds}/search/results`, see [The search builder](#the-search-builder)). On a window wider
   than 1,400 px the top bar's dataset picker picks the dataset; on a narrower one the rail has
   its own. Above the grid: the class and its count, **Edit cells**, a **⋯** menu (Download
-  CSV through `f=csv`, Import CSV, Add a column (#1487: a property shape on the class's `shape`,
+  CSV through `f=csv`, Import CSV (#1494: three steps, File, Columns and Review, the review a
+  `POST /{ds}/api/import?dry=true` run on entering it; rows that need a fix are left out of the
+  file sent when skipped, and **Show them in the grid** sets the model's `ids`), Add a column (#1487: a property shape on the class's `shape`,
   written with `…/shapes/edit` `properties` and, for one value per record, a `maxCount` 1
   change, then the classes read again), Open as SPARQL, Fit columns to the page, Fit to content (how the columns start, #1379), the
   columns shown and *Pages instead of scrolling*) and **+ New**; under it a search box (the model's `q`) and filters as chips
@@ -4614,6 +4616,9 @@ reader's shapes, and a limited caller sees only what it can read.
   (`minLon > maxLon`) is two. A bad box is a 400, and a class without a geometry a 422. The
   Map page's **Search this area** (in a layer's Filter panel) opens the Search page with the
   area the map shows, and value suggestions keep to it too.
+
+  `"ids": [iri, …]` (at most 1,000) keeps only those resources; an id that is not an IRI is a
+  422. The Records grid's **Show them in the grid**, after a CSV import, uses it (#1494).
 
   The answer has `count` (all matches), `more`, `columns` (the conditions' properties, then
   the shown ones: `key`, `title`, `kind`), `rows` and the `sparql` it ran. The rows (`limit`:

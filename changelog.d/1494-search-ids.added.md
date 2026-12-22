@@ -1,0 +1,1 @@
+- `/{ds}/search/results` takes `ids` in its model: only those resources (at most 1,000) (#1494).

@@ -203,7 +203,7 @@ window.TripleTrailRecords = (function () {
           "aria-current": state.cls && c.id === state.cls.id ? "true" : null,
           onclick: () => {
             if (state.gridEdit && state.gridEdit.hasChanges()) { ui.toast("Save or discard the changes in the grid first.", "bad"); return; }
-            state.cls = c; state.iri = null; state.q = ""; state.chips = []; navigator(); grid(); closeRecord(); writeLink();
+            state.cls = c; state.iri = null; state.q = ""; state.chips = []; state.ids = null; navigator(); grid(); closeRecord(); writeLink();
           } },
         el("span", { class: "records-class-icon", "aria-hidden": "true" }, (c.title || c.id || "?").slice(0, 2)),
         el("span", { class: "records-class-name" }, c.title || c.id), el("span", { class: "muted small records-class-count" }, c.count == null ? "" : ui.fmtNum(c.count))))))
@@ -288,6 +288,7 @@ window.TripleTrailRecords = (function () {
     const keys = columnsOf(state.cls);
     const m = { class: state.cls.id, where: (state.chips || []).map((c) => ({ ...c })), show: keys.map((p) => p.key) };
     if (state.q) m.q = state.q;
+    if (state.ids) m.ids = state.ids;
     const s = (sorters || [])[0];
     if (s) m.sort = { key: s.field === "_label" ? "label" : s.field, desc: s.dir === "desc" };
     return m;
@@ -326,7 +327,10 @@ window.TripleTrailRecords = (function () {
       el("div", { class: "records-more-menu", role: "group", "aria-label": "More actions" },
         csv,
         c.writable && window.TripleTrailRecordImport ? item("records-import", "Import CSV…", "Create or change records from a CSV file (#1155)",
-          () => window.TripleTrailRecordImport.open(ui, { ds: state.ds, cls: c, imported: () => { if (state.table && state.cls === c) state.table.setData(); } })) : null,
+          () => window.TripleTrailRecordImport.open(ui, { ds: state.ds, cls: c,
+            imported: () => { if (state.table && state.cls === c) state.table.setData(); },
+            // Show them in the grid (#1494): the grid keeps to the imported records.
+            show: (ids) => { if (state.cls === c) { state.ids = ids; refilter(); } } })) : null,
         // A column is a property shape of the class's node shape (#1487): added as the Shapes
         // page adds one, then the classes are read again for the new column.
         c.writable && c.shape && window.TripleTrailRecordColumn ? item("records-add-column", "Add a column…", "Add a property to the class's node shape, as a new column",
@@ -552,7 +556,11 @@ window.TripleTrailRecords = (function () {
   function drawChips() {
     const box = document.getElementById("records-chips");
     if (!box || !state.cls) return;
-    box.replaceChildren(...state.chips.map((c, i) => {
+    const imported = state.ids ? el("span", { class: "records-chip", id: "records-imported-chip" },
+      el("span", {}, "Imported just now (" + ui.fmtNum(state.ids.length) + ")"),
+      el("button", { type: "button", class: "records-chip-x", "aria-label": "Remove the filter Imported just now", title: "Remove",
+        onclick: () => { state.ids = null; refilter(); document.getElementById("records-add-filter-btn")?.focus(); } }, "×")) : null;
+    box.replaceChildren(...(imported ? [imported] : []), ...state.chips.map((c, i) => {
       const text = chipText(state.cls, c);
       return el("span", { class: "records-chip" }, el("span", {}, text),
         el("button", { type: "button", class: "records-chip-x", "aria-label": "Remove the filter " + text, title: "Remove",
