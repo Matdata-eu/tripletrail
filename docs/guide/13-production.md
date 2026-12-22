@@ -1069,6 +1069,19 @@ sent it, when, to which dataset, what it did to each graph, and how it ended. Qu
 logged unless you ask for them with `--audit-reads`, nor is the text of an update (only its
 hash).
 
+Starting a new audit log needs a licence that covers `audit` (`Features:` in `tripletrail
+license inspect`). Without one the server does not start, and says why. A log that was already
+running goes on when the licence lapses or is removed, with a warning at start, once a day and
+in `GET /$/license` (`"auditLog": {"running": true, "licensed": false}`), so a lapsed licence
+never leaves a gap in the record. With the licence installed (see above):
+
+<!-- test: enterprise run
+# The tests have no licence: they start from a log that is already running (one start line).
+body='{"event":"start","seq":1,"time":"2026-01-01T00:00:00Z"}'
+hash=$(printf '%064d\n%s' 0 "$body" | sha256sum | cut -c1-64)
+printf '{"seq":1,"time":"2026-01-01T00:00:00Z","event":"start","hash":"%s"}\n' "$hash" > audit.jsonl
+-->
+
 <!-- test: enterprise serve -->
 ```sh
 tripletrail serve --load network.ttl --update-token s3cret --audit-log audit.jsonl
@@ -1106,8 +1119,11 @@ The chain is whole.
 ```
 
 Keep the last hash it prints somewhere else (a ticket, a log server) now and then: then lines
-cut from the end show too. The log is written whatever the licence says, so a lapsed licence
-never leaves a gap in it. To have the lines in your SIEM as well, add
+cut from the end show too. Each `start` line names the licence the server ran under (its id,
+key, customer, expiry and standing, never the licence itself), or `null` without one. To rotate
+the log by hand, do it while the licence is valid, since the new file is a new log: run
+`tripletrail audit verify` on the closed file and keep its last hash. The check is not copy
+protection: it only keeps a log going that was started under a licence. To have the lines in your SIEM as well, add
 `--audit-syslog udp://logs.example.org:514` (or `tcp://…`): each line also goes to that
 syslog collector as it is written.
 

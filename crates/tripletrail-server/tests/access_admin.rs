@@ -854,6 +854,23 @@ fn with_review_a_second_admin_approves_each_change() {
     assert_eq!(statuses, ["rejected", "approved", "approved"]);
 }
 
+/// A licence that covers the audit log: a new log needs one (enterprise #228).
+#[cfg(feature = "enterprise")]
+fn audit_licence() -> tripletrail_enterprise::license::License {
+    use tripletrail_enterprise::license::{Date, License};
+    License {
+        id: "2026-228".into(),
+        kid: "test".into(),
+        customer: "Example Rail AS".into(),
+        issued: Date::today().plus_days(-10),
+        expires: Date::today().plus_days(300),
+        features: ["audit".to_owned()].into(),
+        max_nodes: None,
+        max_cores: None,
+        note: None,
+    }
+}
+
 /// Reviewed access changes (#207) cannot be got round: an admin viewing as someone else
 /// makes, proposes and decides nothing (the audit log names the admin), the built-in admin
 /// token is no second admin, and an unknown dataset is refused before it is proposed.
@@ -876,6 +893,7 @@ fn review_is_not_got_round_by_view_as_or_the_admin_token() {
             auth_config: Some(dir.join("guard.json")),
             admin_token: Some("root".to_owned()),
             audit_log: Some(dir.join("audit.log")),
+            license: Ok(audit_licence()),
             ..Options::default()
         },
     )
