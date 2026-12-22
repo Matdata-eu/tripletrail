@@ -36,6 +36,10 @@ window.TripleTrailAccess = (function () {
     else if (p.readAllGraphs) out.push(el("span", { class: "access-badge read" }, "reads all"));
     if (p.readGraphs.length) out.push(el("span", { class: "access-badge read" }, `reads ${p.readGraphs.length} graph${p.readGraphs.length > 1 ? "s" : ""}`));
     if (p.writeGraphs.length) out.push(el("span", { class: "access-badge write" }, `writes ${p.writeGraphs.length} graph${p.writeGraphs.length > 1 ? "s" : ""}`));
+    // Adds only, never removes (#1520).
+    const appends = p.appendGraphs || [];
+    if (p.appendAllGraphs) out.push(el("span", { class: "access-badge write" }, "adds to all"));
+    if (appends.length) out.push(el("span", { class: "access-badge write" }, `adds to ${appends.length} graph${appends.length > 1 ? "s" : ""}`));
     return out;
   }
   /** Whether an answer is a proposal (auth.review, #207): the change waits for another admin. */
@@ -291,18 +295,26 @@ window.TripleTrailAccess = (function () {
   }
 
   // ---------- the graph access matrix of one dataset ----------
-  /** The level of policy `p` on graph `g`: "write", "read" or "". */
+  /** The levels a policy has on a graph: appending (#1520) adds, never removes, and reads
+   *  nothing by itself, so it goes with reading or not. */
+  const LEVELS = [["", "none"], ["read", "read"], ["append", "add only"], ["read+append", "read, add only"], ["write", "write"]];
+  /** The level of policy `p` on graph `g`: one of LEVELS' values. */
   function level(p, g) {
-    if (g === "*") return p.writeAllGraphs ? "write" : p.readAllGraphs ? "read" : "";
+    const appends = p.appendGraphs || [];
+    const of = (read, append) => (read && append ? "read+append" : append ? "append" : read ? "read" : "");
+    if (g === "*") return p.writeAllGraphs ? "write" : of(p.readAllGraphs, p.appendAllGraphs);
     if (p.writeGraphs.includes(g)) return "write";
-    if (p.readGraphs.includes(g)) return "read";
-    return "";
+    return of(p.readGraphs.includes(g), appends.includes(g));
   }
   function setLevel(p, g, v) {
-    if (g === "*") { p.writeAllGraphs = v === "write"; p.readAllGraphs = v === "read" || v === "write"; return; }
+    const read = v === "read" || v === "read+append" || v === "write";
+    const append = v === "append" || v === "read+append";
+    if (g === "*") { p.writeAllGraphs = v === "write"; p.readAllGraphs = read; p.appendAllGraphs = append; return; }
     p.readGraphs = p.readGraphs.filter((x) => x !== g);
     p.writeGraphs = p.writeGraphs.filter((x) => x !== g);
-    if (v === "read") p.readGraphs.push(g);
+    p.appendGraphs = (p.appendGraphs || []).filter((x) => x !== g);
+    if (read && v !== "write") p.readGraphs.push(g);
+    if (append) p.appendGraphs.push(g);
     if (v === "write") p.writeGraphs.push(g);
   }
   const slug = (s) => s.replace(/^.*[/#:]/, "").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "policy";
@@ -318,7 +330,7 @@ window.TripleTrailAccess = (function () {
     const saved = new Map(policies.map((p) => [p.id, key(p)]));
     const graphs = [{ graph: "*", label: "All graphs" }, { graph: DEFAULT_GRAPH, label: "Default graph" }, ...g.graphs];
     const status = el("p", { class: "muted small", role: "status" });
-    const isEmpty = (p) => !p.readAllGraphs && !p.writeAllGraphs && !p.readGraphs.length && !p.writeGraphs.length;
+    const isEmpty = (p) => !p.readAllGraphs && !p.writeAllGraphs && !p.appendAllGraphs && !p.readGraphs.length && !p.writeGraphs.length && !(p.appendGraphs || []).length;
     // A column never saved counts once it grants something; an empty one has nothing to save.
     const unsaved = () => policies.filter((p) => (saved.has(p.id) ? saved.get(p.id) !== key(p) : !isEmpty(p)));
     const render = () => {
@@ -333,8 +345,8 @@ window.TripleTrailAccess = (function () {
           policies.map((p) => el("td", {}, el("select", {
             "aria-label": `${who(p)} on ${row.label || row.graph}`,
             onchange: (e) => { setLevel(p, row.graph, e.target.value); render(); },
-          }, ["", "read", "write"].map((v) => {
-            const o = el("option", { value: v }, v || "none");
+          }, LEVELS.map(([v, label]) => {
+            const o = el("option", { value: v }, label);
             o.selected = level(p, row.graph) === v;
             return o;
           }))))))));
@@ -344,7 +356,7 @@ window.TripleTrailAccess = (function () {
     const addColumn = () => {
       const v = principal.value.trim();
       if (!v) return;
-      const p = { id: "", agents: [], groups: [], readAllGraphs: false, writeAllGraphs: false, readGraphs: [], writeGraphs: [] };
+      const p = { id: "", agents: [], groups: [], readAllGraphs: false, writeAllGraphs: false, appendAllGraphs: false, readGraphs: [], writeGraphs: [], appendGraphs: [] };
       if (v.toLowerCase() === "anyone") p.agents.push(ANYONE);
       else if (v.toLowerCase() === "signed-in") p.agents.push(SIGNED_IN);
       else if (/^[a-z][a-z0-9+.-]*:/i.test(v) && !/\s/.test(v) && v.includes(":") && !v.startsWith("tripletrail:")) p.agents.push(v);
@@ -357,7 +369,7 @@ window.TripleTrailAccess = (function () {
     };
     const prefix = el("input", { type: "text", placeholder: "urn:network:release:", "aria-label": "Graph prefix" });
     const column = el("select", { "aria-label": "Column" });
-    const bulkLevel = el("select", { "aria-label": "Level" }, ["read", "write", ""].map((v) => el("option", { value: v }, v || "none")));
+    const bulkLevel = el("select", { "aria-label": "Level" }, [...LEVELS.slice(1), LEVELS[0]].map(([v, label]) => el("option", { value: v }, label)));
     const refreshColumns = () => fill(column, policies.map((p, i) => el("option", { value: i }, who(p))));
     const bulk = () => {
       const p = policies[column.value];

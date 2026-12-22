@@ -23,6 +23,9 @@ pub struct PolicySpec {
     /// `sg:readGraph`: graphs read, not written.
     pub read_graphs: Vec<String>,
     pub write_graphs: Vec<String>,
+    /// `sg:appendAllGraphs` and `sg:appendGraph` (#1520): add, never remove or replace.
+    pub append_all: bool,
+    pub append_graphs: Vec<String>,
     /// The row rules (enterprise#8): `None` keeps those the file has, for a client that does
     /// not know them; `Some` writes these.
     pub rows: Option<Vec<RowSpec>>,
@@ -51,6 +54,8 @@ impl PolicySpec {
             "writeAllGraphs": self.write_all,
             "readGraphs": self.read_graphs,
             "writeGraphs": self.write_graphs,
+            "appendAllGraphs": self.append_all && !self.write_all,
+            "appendGraphs": self.append_graphs,
             "rowRules": self.rows.as_ref().map(|rows| rows
                 .iter()
                 .map(|r| serde_json::json!({ "rule": format!("sg:{}", r.rule), "shape": r.shape }))
@@ -123,6 +128,8 @@ impl PolicySpec {
             write_all,
             read_graphs: strings("readGraphs")?,
             write_graphs: strings("writeGraphs")?,
+            append_all: flag("appendAllGraphs")? && !write_all,
+            append_graphs: strings("appendGraphs")?,
             rows,
             hide_references,
         })
@@ -322,6 +329,18 @@ fn block(
     for g in &policy.write_graphs {
         lines.push(format!("    {} {}", sg("writeGraph"), compact(g, prefixes)));
     }
+    if policy.append_all && !policy.write_all {
+        lines.push(format!("    {} true", sg("appendAllGraphs")));
+    }
+    for g in &policy.append_graphs {
+        if !policy.write_graphs.contains(g) {
+            lines.push(format!(
+                "    {} {}",
+                sg("appendGraph"),
+                compact(g, prefixes)
+            ));
+        }
+    }
     for r in rows {
         lines.push(format!(
             "    {} {}",
@@ -457,6 +476,7 @@ pub fn write(text: &str, policy: &PolicySpec) -> Result<String, String> {
         .iter()
         .chain(&policy.read_graphs)
         .chain(&policy.write_graphs)
+        .chain(&policy.append_graphs)
     {
         NamedNode::new(iri).map_err(|e| format!("{iri}: {e}"))?;
     }
@@ -994,6 +1014,34 @@ ex:OwnArea a sh:NodeShape ; sh:targetClass ex:Project ;
             },
         );
         assert!(err.unwrap_err().contains("edit it in its file"));
+    }
+
+    #[test]
+    fn append_grants_are_written_and_read_back() {
+        let spec = PolicySpec {
+            id: "http://example.org/Loggers".to_owned(),
+            groups: vec!["loggers".to_owned()],
+            read_all: true,
+            append_graphs: vec!["urn:assets:log".to_owned()],
+            ..Default::default()
+        };
+        let text = write("", &spec).unwrap();
+        assert!(text.contains("sg:appendGraph <urn:assets:log>"), "{text}");
+        assert!(text.contains("sg:readAllGraphs true"), "{text}");
+        let back =
+            crate::policy::read_text(&text, tripletrail::oxigraph::io::RdfFormat::Turtle).unwrap();
+        assert_eq!(back[0].spec().unwrap().append_graphs, spec.append_graphs);
+        let all = PolicySpec {
+            append_all: true,
+            append_graphs: Vec::new(),
+            ..spec.clone()
+        };
+        let text = write("", &all).unwrap();
+        assert!(text.contains("sg:appendAllGraphs true"), "{text}");
+        let json = all.to_json();
+        assert_eq!(json["appendAllGraphs"], true);
+        let back = PolicySpec::from_json(&json).unwrap();
+        assert!(back.append_all && back.append_graphs.is_empty() && back.read_all);
     }
 
     #[test]

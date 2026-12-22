@@ -1,7 +1,9 @@
 //! Dataset access (#200) as [sparql-guard](https://matdata-eu.github.io/sparql-guard/reference/policy-language)
 //! policies: `sg:Policy` nodes that grant `sg:readAllGraphs` (and the proposed
 //! `sg:writeAllGraphs`), or `sg:readGraph` and the proposed `sg:writeGraph` (some named
-//! graphs, #201), to `sg:agent`s or `sg:group`s.
+//! graphs, #201), to `sg:agent`s or `sg:group`s. The proposed `sg:appendAllGraphs` and
+//! `sg:appendGraph` (#1520) let a caller add triples but never remove or replace them; unlike
+//! writing they do not grant reading.
 //!
 //! Row rules (`sg:visibleIf`, `sg:hideProperties`, #202) are compiled by the engine
 //! ([`tripletrail::RowRule`]); their shapes come from the same files. Shapes outside the spec's
@@ -45,6 +47,10 @@ pub struct Policy {
     pub read_graphs: Vec<String>,
     /// `sg:writeGraph`: graphs writable without `write`.
     pub write_graphs: Vec<String>,
+    /// `sg:appendAllGraphs` (#1520): triples may be added to every graph, none removed.
+    pub append: bool,
+    /// `sg:appendGraph` (#1520): graphs triples may be added to without `append`.
+    pub append_graphs: Vec<String>,
     /// `sg:visibleIf` and `sg:hideProperties` (#202).
     pub rows: Vec<RowRule>,
     /// The triples of the policy files, where the shapes of `rows` are: set when `rows` is not
@@ -78,6 +84,8 @@ impl Policy {
                 .cloned()
                 .collect(),
             write_graphs: self.write_graphs.clone(),
+            append_all: self.append,
+            append_graphs: self.append_graphs.clone(),
             rows: self
                 .rows
                 .iter()
@@ -229,6 +237,8 @@ fn policy(id: &str, properties: &[(String, Term)]) -> Result<Policy, String> {
         write: false,
         read_graphs: Vec::new(),
         write_graphs: Vec::new(),
+        append: false,
+        append_graphs: Vec::new(),
         rows: Vec::new(),
         shapes: None,
     };
@@ -253,6 +263,12 @@ fn policy(id: &str, properties: &[(String, Term)]) -> Result<Policy, String> {
             },
             "readAllGraphs" => p.read |= boolean(id, local, object)?,
             "writeAllGraphs" => p.write |= boolean(id, local, object)?,
+            "appendAllGraphs" => p.append |= boolean(id, local, object)?,
+            // Appending reads nothing by itself (#1520).
+            "appendGraph" => match object {
+                Term::NamedNode(n) => p.append_graphs.push(n.as_str().to_owned()),
+                _ => return Err(format!("{id}: sg:appendGraph must be an IRI")),
+            },
             "hideReferences" => references = boolean(id, local, object)?,
             // `*` and `+` paths are always allowed: every node on the way is checked at the scan.
             "allowTransitivePaths" => {
@@ -346,6 +362,31 @@ mod tests {
         assert!(!writers.applies_to(Some("urn:x"), &["other".to_owned()]));
         let jan = by("Jan");
         assert!(jan.applies_to(Some("https://example.org/people/jan"), &[]) && !jan.read);
+    }
+
+    #[test]
+    fn append_grants_add_without_reading() {
+        let p = parse(&format!(
+            "{PREFIXES} ex:Loggers a sg:Policy ; sg:group \"loggers\" ;
+              sg:appendGraph ex:log, <urn:x-arq:DefaultGraph> .
+            ex:Recorders a sg:Policy ; sg:group \"recorders\" ; sg:appendAllGraphs true ."
+        ))
+        .unwrap();
+        let by = |id: &str| p.iter().find(|x| x.id.contains(id)).unwrap();
+        let loggers = by("Loggers");
+        assert_eq!(
+            loggers.append_graphs,
+            ["http://example.org/log", DEFAULT_GRAPH]
+        );
+        // Appending reads nothing, and writes nothing it could remove.
+        assert!(!loggers.read && loggers.read_graphs.is_empty() && loggers.write_graphs.is_empty());
+        let recorders = by("Recorders");
+        assert!(recorders.append && !recorders.read && !recorders.write);
+        let e = parse(&format!(
+            "{PREFIXES} ex:P a sg:Policy ; sg:group \"g\" ; sg:appendGraph \"log\" ."
+        ))
+        .unwrap_err();
+        assert!(e.contains("sg:appendGraph must be an IRI"), "{e}");
     }
 
     #[test]

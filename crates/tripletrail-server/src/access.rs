@@ -523,6 +523,9 @@ fn explain(
         "admin": access.admin,
         "readableGraphs": (access.partial).then(|| graphs(auth.readable_graphs(&caller, &names))),
         "writableGraphs": (access.partial_write).then(|| graphs(auth.writable_graphs(&caller, &names))),
+        // Appending (#1520): every graph, or those added to without removing.
+        "append": access.append,
+        "appendableGraphs": (access.partial_append).then(|| graphs(auth.appendable_graphs(&caller, &names))),
         "policies": auth.applying_policies(&caller, &names),
         "rowRules": rules.as_ref().map(|(_, r)| r.iter().map(rule_json).collect::<Vec<_>>()).unwrap_or_default(),
     });

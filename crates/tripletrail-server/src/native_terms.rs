@@ -31,7 +31,13 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            ["sg:editableIf", "sg:writeAllGraphs", "sg:writeGraph"]
+            [
+                "sg:editableIf",
+                "sg:writeAllGraphs",
+                "sg:writeGraph",
+                "sg:appendAllGraphs",
+                "sg:appendGraph"
+            ]
         );
         // Every entry has its IRI, its label and its reason, as the page shows them.
         for t in all().as_array().unwrap() {
