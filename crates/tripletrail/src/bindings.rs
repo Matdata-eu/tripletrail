@@ -256,9 +256,6 @@ impl Binder {
     }
 
     fn pattern(&mut self, p: GraphPattern) -> Result<GraphPattern, Error> {
-        let mut b = |p: Box<GraphPattern>| -> Result<Box<GraphPattern>, Error> {
-            Ok(Box::new(self.pattern(*p)?))
-        };
         Ok(match p {
             GraphPattern::Bgp { patterns } => {
                 let mut out = Vec::with_capacity(patterns.len());
@@ -284,37 +281,36 @@ impl Binder {
                 _ => empty(),
             },
             GraphPattern::Join { left, right } => GraphPattern::Join {
-                left: b(left)?,
-                right: b(right)?,
+                left: self.boxed(*left)?,
+                right: self.boxed(*right)?,
             },
             GraphPattern::LeftJoin {
                 left,
                 right,
                 expression,
             } => GraphPattern::LeftJoin {
-                left: b(left)?,
-                right: b(right)?,
+                left: self.boxed(*left)?,
+                right: self.boxed(*right)?,
                 expression: expression.map(|e| self.expression(e)).transpose()?,
             },
-            #[cfg(feature = "sep-0006")]
             GraphPattern::Lateral { left, right } => GraphPattern::Lateral {
-                left: b(left)?,
-                right: b(right)?,
+                left: self.boxed(*left)?,
+                right: self.boxed(*right)?,
             },
             GraphPattern::Filter { expr, inner } => GraphPattern::Filter {
-                inner: b(inner)?,
+                inner: self.boxed(*inner)?,
                 expr: self.expression(expr)?,
             },
             GraphPattern::Union { left, right } => GraphPattern::Union {
-                left: b(left)?,
-                right: b(right)?,
+                left: self.boxed(*left)?,
+                right: self.boxed(*right)?,
             },
             GraphPattern::Minus { left, right } => GraphPattern::Minus {
-                left: b(left)?,
-                right: b(right)?,
+                left: self.boxed(*left)?,
+                right: self.boxed(*right)?,
             },
             GraphPattern::Graph { name, inner } => {
-                let inner = b(inner)?;
+                let inner = self.boxed(*inner)?;
                 match self.named_node(name) {
                     Some(name) => GraphPattern::Graph { name, inner },
                     None => empty(),
@@ -325,7 +321,7 @@ impl Binder {
                 inner,
                 silent,
             } => {
-                let inner = b(inner)?;
+                let inner = self.boxed(*inner)?;
                 match self.named_node(name) {
                     Some(name) => GraphPattern::Service {
                         name,
@@ -344,7 +340,7 @@ impl Binder {
                     return Err(self.binds_itself());
                 }
                 GraphPattern::Extend {
-                    inner: b(inner)?,
+                    inner: self.boxed(*inner)?,
                     variable,
                     expression: self.expression(expression)?,
                 }
@@ -377,7 +373,7 @@ impl Binder {
                 }
             },
             GraphPattern::OrderBy { inner, expression } => GraphPattern::OrderBy {
-                inner: b(inner)?,
+                inner: self.boxed(*inner)?,
                 expression: self.order(expression)?,
             },
             // A sub-select: the variable is the query's only if it selects it.
@@ -388,14 +384,18 @@ impl Binder {
                     GraphPattern::Project { inner, variables }
                 }
             }
-            GraphPattern::Distinct { inner } => GraphPattern::Distinct { inner: b(inner)? },
-            GraphPattern::Reduced { inner } => GraphPattern::Reduced { inner: b(inner)? },
+            GraphPattern::Distinct { inner } => GraphPattern::Distinct {
+                inner: self.boxed(*inner)?,
+            },
+            GraphPattern::Reduced { inner } => GraphPattern::Reduced {
+                inner: self.boxed(*inner)?,
+            },
             GraphPattern::Slice {
                 inner,
                 start,
                 length,
             } => GraphPattern::Slice {
-                inner: b(inner)?,
+                inner: self.boxed(*inner)?,
                 start,
                 length,
             },
@@ -407,7 +407,7 @@ impl Binder {
                 if aggregates.iter().any(|(v, _)| *v == self.variable) {
                     return Err(self.binds_itself());
                 }
-                let inner = b(inner)?;
+                let inner = self.boxed(*inner)?;
                 // Grouping by a constant: the value is put back by the `SELECT` above.
                 let variables = variables.into_iter().filter(|v| !self.is(v)).collect();
                 let mut out = Vec::with_capacity(aggregates.len());
@@ -421,6 +421,14 @@ impl Binder {
                 }
             }
         })
+    }
+
+    fn boxed(&mut self, p: GraphPattern) -> Result<Box<GraphPattern>, Error> {
+        Ok(Box::new(self.pattern(p)?))
+    }
+
+    fn boxed_expression(&mut self, e: Expression) -> Result<Box<Expression>, Error> {
+        Ok(Box::new(self.expression(e)?))
     }
 
     fn order(&mut self, order: Vec<OrderExpression>) -> Result<Vec<OrderExpression>, Error> {
@@ -451,29 +459,56 @@ impl Binder {
     }
 
     fn expression(&mut self, e: Expression) -> Result<Expression, Error> {
-        let mut b = |e: Box<Expression>| -> Result<Box<Expression>, Error> {
-            Ok(Box::new(self.expression(*e)?))
-        };
         Ok(match e {
             Expression::Variable(v) if self.is(&v) => self.value.expression(),
             Expression::Bound(v) if self.is(&v) => Expression::Literal(Literal::from(true)),
-            Expression::Or(l, r) => Expression::Or(b(l)?, b(r)?),
-            Expression::And(l, r) => Expression::And(b(l)?, b(r)?),
-            Expression::Equal(l, r) => Expression::Equal(b(l)?, b(r)?),
-            Expression::SameTerm(l, r) => Expression::SameTerm(b(l)?, b(r)?),
-            Expression::Greater(l, r) => Expression::Greater(b(l)?, b(r)?),
-            Expression::GreaterOrEqual(l, r) => Expression::GreaterOrEqual(b(l)?, b(r)?),
-            Expression::Less(l, r) => Expression::Less(b(l)?, b(r)?),
-            Expression::LessOrEqual(l, r) => Expression::LessOrEqual(b(l)?, b(r)?),
-            Expression::Add(l, r) => Expression::Add(b(l)?, b(r)?),
-            Expression::Subtract(l, r) => Expression::Subtract(b(l)?, b(r)?),
-            Expression::Multiply(l, r) => Expression::Multiply(b(l)?, b(r)?),
-            Expression::Divide(l, r) => Expression::Divide(b(l)?, b(r)?),
-            Expression::UnaryPlus(e) => Expression::UnaryPlus(b(e)?),
-            Expression::UnaryMinus(e) => Expression::UnaryMinus(b(e)?),
-            Expression::Not(e) => Expression::Not(b(e)?),
-            Expression::If(c, t, f) => Expression::If(b(c)?, b(t)?, b(f)?),
-            Expression::In(e, list) => Expression::In(b(e)?, self.expressions(list)?),
+            Expression::Or(l, r) => {
+                Expression::Or(self.boxed_expression(*l)?, self.boxed_expression(*r)?)
+            }
+            Expression::And(l, r) => {
+                Expression::And(self.boxed_expression(*l)?, self.boxed_expression(*r)?)
+            }
+            Expression::Equal(l, r) => {
+                Expression::Equal(self.boxed_expression(*l)?, self.boxed_expression(*r)?)
+            }
+            Expression::SameTerm(l, r) => {
+                Expression::SameTerm(self.boxed_expression(*l)?, self.boxed_expression(*r)?)
+            }
+            Expression::Greater(l, r) => {
+                Expression::Greater(self.boxed_expression(*l)?, self.boxed_expression(*r)?)
+            }
+            Expression::GreaterOrEqual(l, r) => {
+                Expression::GreaterOrEqual(self.boxed_expression(*l)?, self.boxed_expression(*r)?)
+            }
+            Expression::Less(l, r) => {
+                Expression::Less(self.boxed_expression(*l)?, self.boxed_expression(*r)?)
+            }
+            Expression::LessOrEqual(l, r) => {
+                Expression::LessOrEqual(self.boxed_expression(*l)?, self.boxed_expression(*r)?)
+            }
+            Expression::Add(l, r) => {
+                Expression::Add(self.boxed_expression(*l)?, self.boxed_expression(*r)?)
+            }
+            Expression::Subtract(l, r) => {
+                Expression::Subtract(self.boxed_expression(*l)?, self.boxed_expression(*r)?)
+            }
+            Expression::Multiply(l, r) => {
+                Expression::Multiply(self.boxed_expression(*l)?, self.boxed_expression(*r)?)
+            }
+            Expression::Divide(l, r) => {
+                Expression::Divide(self.boxed_expression(*l)?, self.boxed_expression(*r)?)
+            }
+            Expression::UnaryPlus(e) => Expression::UnaryPlus(self.boxed_expression(*e)?),
+            Expression::UnaryMinus(e) => Expression::UnaryMinus(self.boxed_expression(*e)?),
+            Expression::Not(e) => Expression::Not(self.boxed_expression(*e)?),
+            Expression::If(c, t, f) => Expression::If(
+                self.boxed_expression(*c)?,
+                self.boxed_expression(*t)?,
+                self.boxed_expression(*f)?,
+            ),
+            Expression::In(e, list) => {
+                Expression::In(self.boxed_expression(*e)?, self.expressions(list)?)
+            }
             Expression::Coalesce(list) => Expression::Coalesce(self.expressions(list)?),
             Expression::FunctionCall(f, args) => {
                 Expression::FunctionCall(f, self.expressions(args)?)
@@ -580,8 +615,9 @@ mod tests {
             lit("} ; DROP ALL ; #\"\\\n"),
         )
         .unwrap();
-        let again = SparqlParser::new().parse_query(&out).unwrap().to_string();
-        assert_eq!(out, again);
+        // The value is one literal of the pattern, its text escaped.
+        assert!(SparqlParser::new().parse_query(&out).is_ok(), "{out}");
+        assert!(out.contains(r#""} ; DROP ALL ; #\"\\\n""#), "{out}");
         assert!(!out.contains("?name"), "{out}");
     }
 
@@ -594,7 +630,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.matches("?o").count(), 1, "{out}");
-        assert!(bound("SELECT ?s WHERE { { SELECT ?s WHERE { ?s ?q ?o } } }", "o", lit("x")).is_err());
+        assert!(
+            bound(
+                "SELECT ?s WHERE { { SELECT ?s WHERE { ?s ?q ?o } } }",
+                "o",
+                lit("x")
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -606,7 +649,10 @@ mod tests {
             ("SELECT (COUNT(*) AS ?x) WHERE { ?s ?p ?o }", "x", lit("a")),
             ("SELECT * WHERE { ?s ?p ?o }", "o", blank),
         ] {
-            assert!(matches!(bound(q, name, value), Err(Error::Request(_))), "{q}");
+            assert!(
+                matches!(bound(q, name, value), Err(Error::Request(_))),
+                "{q}"
+            );
         }
     }
 }

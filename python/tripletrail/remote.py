@@ -285,12 +285,15 @@ class _Client:
     def _sparql_path(self, step=None):
         raise NotImplementedError
 
-    def query(self, query, *, timeout=None, default_graph=None, named_graphs=None, step=None):
+    def query(self, query, *, timeout=None, default_graph=None, named_graphs=None, step=None,
+              substitutions=None):
         """Runs a SPARQL query on the server: `QuerySolutions`, `QueryBoolean` or
         `QueryTriples` (a list of `Triple`), as `Engine.query`. Past `timeout` seconds,
         `TimeoutError`. `default_graph` and `named_graphs` (IRIs) set the dataset of the query
-        as the protocol's `default-graph-uri` and `named-graph-uri`."""
-        form = [("query", query)]
+        as the protocol's `default-graph-uri` and `named-graph-uri`. `substitutions` (a dict of
+        `Variable` or name to `NamedNode` or `Literal`) binds variables of the query, as in
+        `Engine.query`: sent as `$name` parameters, never written into the query."""
+        form = [("query", query)] + _substitutions(substitutions)
         if timeout is not None:
             form.append(("timeout", str(timeout)))
         for g in _as_list(default_graph):
@@ -314,6 +317,15 @@ class _Client:
             headers={"Accept": "application/json"},
         )
         return body.decode()
+
+
+def _substitutions(substitutions):
+    """`substitutions` as the SPARQL Protocol's `$name=<term>` parameters (N-Triples terms)."""
+    form = []
+    for variable, value in (substitutions or {}).items():
+        name = variable if isinstance(variable, str) else variable.value
+        form.append(("$" + name.lstrip("?$"), str(value)))
+    return form
 
 
 def _as_list(value):
@@ -341,9 +353,10 @@ class RemoteDataset(_Client):
     def _explain_path(self):
         return self._base + "/explain"
 
-    def update(self, update, *, timeout=None):
-        """Runs a SPARQL update on the dataset."""
-        form = [("update", update)]
+    def update(self, update, *, timeout=None, substitutions=None):
+        """Runs a SPARQL update on the dataset. `substitutions` binds variables of its
+        `DELETE`/`INSERT … WHERE` operations, templates included, as in `query`."""
+        form = [("update", update)] + _substitutions(substitutions)
         if timeout is not None:
             form.append(("timeout", str(timeout)))
         self._http.request("POST", self._base + "/update", form=form)
@@ -483,11 +496,11 @@ class Workspace(_Client):
     def delete_file(self, path):
         self._http.request("DELETE", self._base + "/files/" + _file_path(path))
 
-    def update(self, update, *, timeout=None):
-        """Runs a SPARQL update on an overlay's store (see `overlay`). A plain workspace's
-        store holds what its files hold: put the update in updates/ (write_file) and run it
-        as a pipeline step instead."""
-        form = [("update", update)]
+    def update(self, update, *, timeout=None, substitutions=None):
+        """Runs a SPARQL update on an overlay's store (see `overlay`), with `substitutions` as
+        in `RemoteDataset.update`. A plain workspace's store holds what its files hold: put the
+        update in updates/ (write_file) and run it as a pipeline step instead."""
+        form = [("update", update)] + _substitutions(substitutions)
         if timeout is not None:
             form.append(("timeout", str(timeout)))
         try:

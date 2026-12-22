@@ -124,6 +124,21 @@ fn native_term(o: &Bound<'_, PyAny>) -> Option<Term> {
     None
 }
 
+/// A dict of `Variable` (or name) to term, as substitutions.
+fn substitutions_from_py(substitutions: &Bound<'_, PyDict>) -> PyResult<Vec<(Variable, Term)>> {
+    let mut out = Vec::new();
+    for (variable, value) in substitutions.iter() {
+        let name = match variable.extract::<String>() {
+            Ok(s) => s,
+            Err(_) => str_attr(&variable, "value")?,
+        };
+        let variable = Variable::new(name.trim_start_matches(['?', '$']))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        out.push((variable, term_from_py(&value)?));
+    }
+    Ok(out)
+}
+
 /// A term of this module (or a string, read as an IRI) as a term.
 fn term_from_py(o: &Bound<'_, PyAny>) -> PyResult<Term> {
     if let Some(t) = native_term(o) {
@@ -429,17 +444,7 @@ impl PyEngine {
             options.dataset = Some(dataset);
         }
         if let Some(substitutions) = substitutions {
-            for (variable, value) in substitutions.iter() {
-                let name = match variable.extract::<String>() {
-                    Ok(s) => s,
-                    Err(_) => str_attr(&variable, "value")?,
-                };
-                let variable = Variable::new(name.trim_start_matches(['?', '$']))
-                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
-                options
-                    .substitutions
-                    .push((variable, term_from_py(&value)?));
-            }
+            options.substitutions = substitutions_from_py(substitutions)?;
         }
         let (engine, deadline) = deadline(&self.inner, timeout);
         let results = if let Ok(prepared) = query.cast::<PyPreparedQuery>() {
@@ -479,7 +484,9 @@ impl PyEngine {
 
     /// Runs a SPARQL update. The GIL is released meanwhile.
     /// `base_iri` and `prefixes` are declared before the update, as in pyoxigraph.
-    #[pyo3(signature = (update, *, base_iri = None, prefixes = None, timeout = None))]
+    /// `substitutions` (a dict of `Variable` to term) binds variables of its
+    /// `DELETE`/`INSERT … WHERE` operations, templates included, as in `query`.
+    #[pyo3(signature = (update, *, base_iri = None, prefixes = None, timeout = None, substitutions = None))]
     fn update(
         &self,
         py: Python<'_>,
@@ -487,10 +494,16 @@ impl PyEngine {
         base_iri: Option<&str>,
         prefixes: Option<&Bound<'_, PyDict>>,
         timeout: Option<f64>,
+        substitutions: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<()> {
         let (engine, _deadline) = deadline(&self.inner, timeout);
         let update = prologue(base_iri, prefixes)? + update;
-        py.detach(move || engine.update(&update)).map_err(to_py_err)
+        let options = tripletrail::UpdateOptions {
+            substitutions: substitutions.map(substitutions_from_py).transpose()?.unwrap_or_default(),
+            ..Default::default()
+        };
+        py.detach(move || engine.update_with_options(&update, &options))
+            .map_err(to_py_err)
     }
 
     /// Evaluates a query to the end and returns its plan with row counts and timings, and

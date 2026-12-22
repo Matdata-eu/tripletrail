@@ -69,6 +69,22 @@ for Fuseki or oxigraph-server work unchanged:
   at and the keywords it expected there.
 - `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}/sparql` and `/{ds}` take
   both.
+- Values for variables (#1522): a parameter `$name` of a query or an update, in the query string
+  or the form (`POST` of `application/sparql-query` or `-update` takes it in the query string),
+  binds `?name` to one term in N-Triples syntax: an IRI `<…>` or a literal (`"Ann"`,
+  `"42"^^<http://www.w3.org/2001/XMLSchema#integer>`, `"Gare"@fr`). This is how a client
+  passes a user's text into a query without writing it into the query: the term is parsed,
+  never pasted, so quotes, backslashes, line breaks or `}` in it stay inside the literal. The
+  variable is replaced by its value wherever the query reads it, selected or not (`SELECT
+  (COUNT(*) AS ?n) WHERE { ?s ex:name ?name }` with `$name="Ann"`), and a selected one
+  returns it; a sub-select that does not select it has its own `?name`. In an update the
+  value goes into the `DELETE`/`INSERT` templates and the `WHERE`, before graph access is
+  checked, so `GRAPH ?g` in a template with `$g=<…>` writes that graph only if the caller may.
+  RDF4J and GraphDB take the same parameters. A `400` names the parameter when its variable
+  is not in the query or update (a sub-select's own does not count), when the query binds it
+  itself (`BIND … AS ?name`), when it is given twice, or when its value is not one IRI or
+  literal (a blank node is refused: its label means nothing to the server). `/{ds}/explain`,
+  `/{ds}/why-empty` and RDF Patch take none.
 - `/{ds}/data`: Graph Store Protocol. `?graph=<iri>` or `?default` for one graph, nothing for
   the whole dataset (N-Quads/TriG/TriX/Thrift/Protobuf). Besides Oxigraph's formats it reads
   and writes Jena's RDF/JSON (`application/rdf+json`, one graph), TriX (`application/trix`),

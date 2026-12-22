@@ -150,6 +150,27 @@ def test_dataset(server):
         ds.query("SELECT nonsense")
 
 
+def test_substitutions(server):
+    ds = tripletrail.connect(server, dataset="subs")
+    ds.update("DROP SILENT ALL")
+    ds.load(DATA, "ttl")
+    count = "SELECT (COUNT(*) AS ?n) WHERE { ?s a ?class }"
+    station = tripletrail.NamedNode(E + "Station")
+    rows = list(ds.query(count, substitutions={tripletrail.Variable("class"): station}))
+    assert rows[0]["n"].value == "2"
+    # A value is a term, never query text.
+    odd = tripletrail.Literal('} ; DROP ALL ; #"')
+    rows = list(ds.query(count, substitutions={"class": odd}))
+    assert rows[0]["n"].value == "0"
+    ds.update(
+        "INSERT { ?s <http://e/seen> ?v } WHERE { ?s a ?class }",
+        substitutions={"class": station, "v": tripletrail.Literal("yes")},
+    )
+    assert len(list(ds.query("SELECT * { ?s <http://e/seen> \"yes\" }"))) == 2
+    with pytest.raises(remote.RemoteError):
+        ds.query(count, substitutions={"unused": station})
+
+
 def _fuseki_step(base_url, dataset, graph):
     """A step as written for Fuseki: an update to `{base_url}/{dataset}/update`."""
     import urllib.parse
