@@ -2346,3 +2346,91 @@ fn a_constraint_without_a_group_leaves_the_row_where_it_was() {
     assert!(row(group(&v, "Attributes"), "http://example.com/maxSpeed").is_none());
     assert_eq!(group(&v, "Attributes")["tab"], "Other properties");
 }
+
+/// After a write, a describe page answers from the profile kept from before it, without
+/// making the whole profile again (#1539); one new profile is made on a thread once the
+/// dataset has had no write for a moment, and the pages after it show the new class.
+/// `GET /$/datasets/{ds}/profile` stays of the current data.
+#[test]
+fn a_page_after_a_write_does_not_wait_for_the_profile() {
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine.clone())],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    // The key the generated shape of the depot's class gives its `depotCode` row: none
+    // until a profile with the class is made.
+    let key = || -> Value {
+        let r = ureq::get(&format!("{base}/kg/describe"))
+            .query("iri", "http://example.com/d1")
+            .query("format", "view")
+            .call()
+            .unwrap();
+        let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+        row(group(&v, "Attributes"), "http://example.com/depotCode").unwrap()["key"].clone()
+    };
+    let update = |text: &str| {
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string(text)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    };
+    view(&base);
+    let made = engine.dataset_profiles_made();
+    update(
+        "PREFIX ex: <http://example.com/>
+         INSERT DATA { ex:d1 a ex:Depot ; ex:depotCode \"D1\" }",
+    );
+    assert_eq!(
+        key(),
+        Value::Null,
+        "from the profile kept from before the write"
+    );
+    assert_eq!(
+        engine.dataset_profiles_made(),
+        made,
+        "the page did not make a profile"
+    );
+    let start = std::time::Instant::now();
+    while key() != "depotCode" {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "no new profile after the write"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // Made once, on a thread, at the end of the quiet period: a second or more after the
+    // write, while the pages before it answered from the kept profile.
+    assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+    assert_eq!(engine.dataset_profiles_made(), made + 1);
+    // The profile itself is of the data as it is now.
+    update("PREFIX ex: <http://example.com/> INSERT DATA { ex:y1 a ex:Yard }");
+    let profile: Value = serde_json::from_str(
+        &ureq::get(&format!("{base}/$/datasets/kg/profile"))
+            .set("Authorization", "Bearer t")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        profile["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["class"] == "http://example.com/Yard"),
+        "{profile}"
+    );
+}

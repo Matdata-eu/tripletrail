@@ -174,6 +174,9 @@ pub(crate) struct Cache {
     all: Mutex<Option<Kept>>,
     /// By the graphs' fingerprint, at most [`VIEWS_KEPT`].
     views: Mutex<HashMap<u64, Kept>>,
+    /// The profiles being made again on a thread after a write (#1539), by options and
+    /// fingerprint: one at a time each.
+    refreshing: Mutex<std::collections::HashSet<(ProfileOptions, Option<u64>)>>,
     /// The profiles being made, each by one caller (#1468): another caller who asks for the
     /// same one waits on its lock for it rather than making it a second time beside it.
     making: Mutex<HashMap<Making, Arc<Mutex<()>>>>,
@@ -229,6 +232,78 @@ impl Engine {
         self.dataset_profile_of(options, readable, None)
     }
 
+    /// How many profiles were made, not answered from those kept. For tests.
+    #[doc(hidden)]
+    pub fn dataset_profiles_made(&self) -> u64 {
+        self.profile.made.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The profile [`Engine::dataset_profile_of`] gives, when one is kept for these options,
+    /// graphs and rules, without waiting for a write since (#1539): for pages, which would
+    /// otherwise make the whole profile again after every write of a dataset written to often.
+    /// One kept from before a write answers at once, and a new one is made on a thread, one
+    /// at a time per options and view, once the store has had no write for `quiet` (or after
+    /// ten such periods, under writes that never stop); the callers after it get the new one.
+    /// `None` when none is kept: the caller makes it, with [`Engine::dataset_profile_of`].
+    pub fn dataset_profile_kept(
+        &self,
+        options: ProfileOptions,
+        readable: Option<&ReadableGraphs>,
+        rows: Option<&RowRules>,
+        quiet: std::time::Duration,
+    ) -> Option<Arc<DatasetProfile>> {
+        // Under row rules the profile is of a view, whose generation only making it tells:
+        // those callers keep [`Engine::dataset_profile_of`].
+        let (Dataset::TripleTrail(store), None) = (self.store(), rows) else {
+            return None;
+        };
+        let fingerprint = fingerprint(readable, rows);
+        let found = match fingerprint {
+            None => lock(&self.profile.all).clone(),
+            Some(f) => lock(&self.profile.views).get(&f).cloned(),
+        };
+        let (generation, _, profile) = found.filter(|k| k.1 == options)?;
+        if generation == store.generation() {
+            return Some(profile);
+        }
+        let key = (options, fingerprint);
+        if !lock(&self.profile.refreshing).insert(key) {
+            return Some(profile);
+        }
+        let engine = self.clone();
+        let readable = readable.cloned();
+        let spawned = std::thread::Builder::new()
+            .name("profile-refresh".to_owned())
+            .spawn(move || {
+                // Done, failed or panicked, the refresh is over: a key left behind would keep
+                // the next write's refresh from starting.
+                struct Over(Arc<Cache>, (ProfileOptions, Option<u64>));
+                impl Drop for Over {
+                    fn drop(&mut self) {
+                        lock(&self.0.refreshing).remove(&self.1);
+                    }
+                }
+                let _over = Over(Arc::clone(&engine.profile), key);
+                let Dataset::TripleTrail(store) = engine.store() else {
+                    return;
+                };
+                let mut seen = store.generation();
+                for _ in 0..QUIET_PERIODS_AT_MOST {
+                    std::thread::sleep(quiet);
+                    let now = store.generation();
+                    if now == seen {
+                        break;
+                    }
+                    seen = now;
+                }
+                let _ = engine.dataset_profile_of(options, readable.as_ref(), None);
+            });
+        if spawned.is_err() {
+            lock(&self.profile.refreshing).remove(&key);
+        }
+        Some(profile)
+    }
+
     /// The profile of what `rows` lets a caller see (#202) of the `readable` graphs (all
     /// without): read from one view of the store without the quads the rules hide, so no
     /// hidden class, property or count shows. Kept per graphs and rules.
@@ -244,16 +319,7 @@ impl Engine {
             (None, Dataset::TripleTrail(store)) => Some(store.generation()),
             (None, Dataset::Oxigraph(_)) => None,
         };
-        let fingerprint = match (readable, rows) {
-            (None, None) => None,
-            (r, rows) => {
-                use std::hash::{Hash, Hasher};
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                r.map(ReadableGraphs::fingerprint).hash(&mut hasher);
-                rows.map(RowRules::fingerprint).hash(&mut hasher);
-                Some(hasher.finish())
-            }
-        };
+        let fingerprint = fingerprint(readable, rows);
         let kept = |k: &Kept| (Some(k.0) == generation && k.1 == options).then(|| Arc::clone(&k.2));
         let hit = || match fingerprint {
             None => lock(&self.profile.all).as_ref().and_then(kept),
@@ -396,6 +462,25 @@ impl Engine {
         Ok(classes)
     }
 }
+
+/// The fingerprint of the readable graphs and row rules a profile is made for (none for the
+/// whole dataset).
+fn fingerprint(readable: Option<&ReadableGraphs>, rows: Option<&RowRules>) -> Option<u64> {
+    match (readable, rows) {
+        (None, None) => None,
+        (r, rows) => {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            r.map(ReadableGraphs::fingerprint).hash(&mut hasher);
+            rows.map(RowRules::fingerprint).hash(&mut hasher);
+            Some(hasher.finish())
+        }
+    }
+}
+
+/// How long a profile made again after writes (#1539) waits at most for the data to be quiet,
+/// in quiet periods: under writes that never stop, it is made at this pace instead.
+const QUIET_PERIODS_AT_MOST: u32 = 10;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1016,6 +1101,72 @@ impl Profiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After a write, a page's profile is the one kept from before, at once, and one new
+    /// profile is made on a thread once the writes stop for the quiet period (#1539): then
+    /// the next callers get the new one.
+    #[test]
+    fn a_kept_profile_answers_after_a_write_and_is_made_again_once() {
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                oxigraph::io::RdfFormat::Turtle,
+                "<http://example.com/a> a <http://example.com/Station> .".as_bytes(),
+            )
+            .unwrap();
+        let options = ProfileOptions::default();
+        let quiet = std::time::Duration::from_millis(300);
+        let made = || {
+            engine
+                .profile
+                .made
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let classes = |p: &DatasetProfile| -> Vec<String> {
+            p.classes
+                .iter()
+                .map(|c| c.class.as_str().to_owned())
+                .collect()
+        };
+        let kept = || engine.dataset_profile_kept(options, None, None, quiet);
+        assert!(kept().is_none(), "none kept yet: the caller makes it");
+        engine.dataset_profile(options).unwrap();
+        assert_eq!(made(), 1);
+        assert_eq!(classes(&kept().unwrap()), ["http://example.com/Station"]);
+        // Writes in a row, each followed by a page: the kept profile answers every time, and
+        // one refresh waits for the writes to stop.
+        for i in 0..5 {
+            engine
+                .update(&format!(
+                    "INSERT DATA {{ <http://example.com/d{i}> a <http://example.com/Depot> }}"
+                ))
+                .unwrap();
+            assert_eq!(classes(&kept().unwrap()), ["http://example.com/Station"]);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(made(), 1, "not made while the writes go on");
+        let start = std::time::Instant::now();
+        while !lock(&engine.profile.refreshing).is_empty() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(made(), 2, "made once");
+        let now = classes(&kept().unwrap());
+        assert!(
+            now.contains(&"http://example.com/Depot".to_owned()),
+            "{now:?}"
+        );
+        assert_eq!(made(), 2);
+        // The strict profile is of the current data, made at once after a write.
+        engine
+            .update("INSERT DATA { <http://example.com/y> a <http://example.com/Yard> }")
+            .unwrap();
+        let strict = classes(&engine.dataset_profile(options).unwrap());
+        assert!(
+            strict.contains(&"http://example.com/Yard".to_owned()),
+            "{strict:?}"
+        );
+    }
 
     /// Callers who ask for the same profile at once make it once (#1468): the others wait
     /// for it and are given the same one; a profile of other options is made apart.

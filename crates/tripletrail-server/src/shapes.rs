@@ -1246,6 +1246,31 @@ pub(crate) fn projected_with(
     Ok(active(state, entry, &reader_params(reader), view, Some(files))?.graph)
 }
 
+thread_local! {
+    /// Set by [`KeptProfile`]: the generated shapes may come from a profile kept from before
+    /// a write.
+    static KEPT_PROFILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, the shapes this thread reads are generated from the profile kept from
+/// before a write, if any, while a new one is made on a thread (#1539): for pages, such as
+/// describe, which would otherwise wait for the whole profile after every write. Not for
+/// readers that keep what they make per data version (REST, the map), which would keep the
+/// old shapes for the new version.
+pub(crate) struct KeptProfile(bool);
+
+impl KeptProfile {
+    pub(crate) fn scope() -> Self {
+        Self(KEPT_PROFILE.replace(true))
+    }
+}
+
+impl Drop for KeptProfile {
+    fn drop(&mut self) {
+        KEPT_PROFILE.set(self.0);
+    }
+}
+
 /// The shapes the data holds as `view` may read them (#1482), or `None` when it holds none.
 fn data_shapes(
     entry: &Entry,
@@ -1267,7 +1292,10 @@ fn active(
 ) -> Result<Active, HttpError> {
     let reader = reader(params)?;
     let profiles = profiles(params)?;
-    let profile = crate::profile::compute(state, entry, params, view)?;
+    let profile = match preview.is_none() && KEPT_PROFILE.get() {
+        true => crate::profile::kept_or_compute(state, entry, params, view)?,
+        false => crate::profile::compute(state, entry, params, view)?,
+    };
     let generated = shapes::generate(&profile);
     let folder = folder(state, entry).ok();
     let own = match (preview, &folder) {

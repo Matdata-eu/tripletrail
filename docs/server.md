@@ -789,6 +789,15 @@ bound. A profile costs about the same on large data as on small: 0.15 s for one 
 RINF graph (1.2 million triples, 40 classes). It runs under the dataset's query timeout
 (`timeout=` asks for less) and answers `503` when that runs out, as a query does. It is kept
 until the data changes. A caller sees the profile of a dataset they may read.
+Describe pages (`/{ds}/describe` and the Linked Data pages) do not wait for a new profile
+after a write (#1539): they answer with the one kept from before it, at once, and one new
+profile is made in the background once the dataset has had no write for 2 seconds (or after
+20 seconds of writes that never stop); the pages after it show what the write added. On a
+43-million-triple dataset written to every 10 seconds, describe pages had taken 10 to 16
+seconds each, rebuilding the profile, against about 1 second without writes. This endpoint,
+the shapes endpoint and the readers that keep what they make per data version (the map, the
+REST, Search and GraphQL APIs) still use the profile of the data as it is, and so does a
+caller under row rules.
 
 ### Shapes
 
