@@ -268,3 +268,41 @@ fn relation_triples_are_seeded_by_their_group() {
     let query = format!("SELECT ?a ?b WHERE {{ {values} {single} }}");
     assert_eq!(sorted(&e, &query), want, "{query}");
 }
+
+/// A blank node in a relation triple's own BGP (#1542) is a variable of the pattern that the
+/// query does not return: rows that differ in it alone are rows of their own, as without the
+/// relation's rewrite (here: the relation in a sub-select, which the rewrite plans alone).
+#[test]
+fn a_blank_node_beside_a_relation_triple_keeps_its_rows() {
+    let e = Engine::new_tripletrail();
+    e.load(
+        RdfFormat::Turtle,
+        format!(
+            "{}\nex:f1 a ex:Marked, ex:Twice . ex:f2 a ex:Marked .\n",
+            squares(120)
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    for (inline, apart) in [
+        (
+            "SELECT * WHERE { ?a a ex:Marked ; a [] . ?a geo:sfIntersects ?b }",
+            "SELECT * WHERE { ?a a ex:Marked ; a [] . { SELECT * WHERE { ?a geo:sfIntersects ?b } } }",
+        ),
+        (
+            "SELECT ?a WHERE { ?a a _:t . ?a geo:sfIntersects ?b }",
+            "SELECT ?a WHERE { ?a a _:t . { SELECT * WHERE { ?a geo:sfIntersects ?b } } }",
+        ),
+        (
+            "SELECT (COUNT(*) AS ?n) WHERE { ?a a [] . ?a geo:sfIntersects [] }",
+            "SELECT (COUNT(*) AS ?n) WHERE { ?a a [] . { SELECT ?a WHERE { ?a geo:sfIntersects ?b } } }",
+        ),
+    ] {
+        let want = sorted(&e, apart);
+        assert!(
+            !want.is_empty() && want[0] != "\"0\"^^<http://www.w3.org/2001/XMLSchema#integer>",
+            "{apart}"
+        );
+        assert_eq!(sorted(&e, inline), want, "{inline}");
+    }
+}
