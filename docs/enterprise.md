@@ -90,6 +90,7 @@ A licence never stops the server.
 | Later | The enterprise features turn off. The open features keep working. |
 | No licence, a changed licence, or an unknown key | As after the grace period, with the reason in the log. |
 | More cores than the licence covers | A warning only. |
+| An audit log runs, the licence does not cover `audit` | It goes on, with a warning at start, daily and in `/$/license`; a new log does not start. |
 
 Features that protect data are the exception: row-level policies keep being enforced after a
 licence lapses (only changing them turns off), so a lapsed licence never exposes data.
@@ -142,9 +143,23 @@ each change and admin call and each refused attempt at one, with what it did to 
 syslog collector too; `tripletrail audit report FILE` sums it up by agent and dataset), chained by SHA-256 hashes so that
 tampering shows, checked with `tripletrail audit verify FILE`. See
 [operations](server.md#operations). It comes with the Enterprise build (the open build has no
-`--audit-log`) and the licence is not checked for it: a record of changes that stopped when a
-licence lapsed, or had not been renewed in time, would have gaps exactly where they matter.
-The `audit` licence feature names it in contracts.
+`--audit-log`).
+
+Starting a new audit log needs a licence that covers `audit` (enterprise #228): a missing or
+empty file, or one that holds only a line cut off, is a new log, and without such a licence the
+server does not start and says why. A log that is already running (its last complete line is a
+line of the chain) goes on whatever the licence says, since a record of changes that stopped
+when a licence lapsed, or had not been renewed in time, would have gaps exactly where they
+matter. While it runs without a licence that covers it, the log warns at start and once a day,
+and `GET /$/license` has `"auditLog": {"running": true, "licensed": false, "message": …}`
+(`licensed: true` with one; no `auditLog` without `--audit-log`).
+
+Each `start` line names the licence the server ran under (`licence`: `id`, `kid`, `customer`,
+`expires`, `standing`), never the licence itself, or `null` without one. Logs written before
+this have no `licence` and still open. Rotating the log by hand makes a new file, so it needs the
+licence: rotate while the licence is valid, run `tripletrail audit verify` on each closed file
+and keep its last hash. The check is not copy protection: a copied log counts as running.
+`tripletrail audit verify` and `tripletrail audit report` need no licence.
 
 ## Reviewed access changes
 

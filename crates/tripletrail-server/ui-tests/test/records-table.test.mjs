@@ -190,13 +190,25 @@ test("in edit mode, Ctrl+click and Ctrl+Enter on the cell picked describe its IR
   await page.locator("#records-edit-cells[aria-pressed=true]").waitFor();
   const cell = (row, field) => rows(page).nth(row).locator(`.tabulator-cell[tabulator-field="${field}"]`);
   const iri = () => new URL(page.url()).searchParams.get("iri");
+  // The first record is read slowly, so that it arrives after the next cell is picked (#1530).
+  let slow = true;
+  let release;
+  const held = new Promise((r) => { release = r; });
+  await page.route((u) => u.pathname.endsWith("/describe"), async (route) => {
+    if (slow) { slow = false; await held; }
+    await route.continue();
+  });
   // Ctrl+click on a reference cell describes the resource it holds.
   await cell(0, "from").click({ modifiers: ["Control"] });
   await page.waitForFunction(() => /rail#[A-Z]{3}$/.test(new URL(location.href).searchParams.get("iri") || ""));
   const first = iri();
   // Ctrl+Enter on the cell picked (by a click, then the arrow keys): the next row's (left of
-  // the drawer, which covers the grid's right side).
+  // the drawer, which covers the grid's right side). The record that arrives in between leaves
+  // the focus in the grid.
   await cell(1, "from").click();
+  release();
+  await page.locator("#records-record h2#records-record-title:not(.visually-hidden)").waitFor();
+  assert.ok(await page.evaluate(() => !!document.activeElement?.closest("#records-table")), "the focus stays in the grid");
   await page.keyboard.press("Control+Enter");
   await page.waitForFunction((was) => { const i = new URL(location.href).searchParams.get("iri"); return i && i !== was; }, first);
   assert.match(iri(), /rail#[A-Z]{3}$/);

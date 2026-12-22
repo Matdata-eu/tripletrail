@@ -197,7 +197,6 @@ pub(crate) fn run(
     entry: &Entry,
     sort_memory: Option<usize>,
 ) -> Result<tripletrail::store::OnlineOutcome, tripletrail::Error> {
-    use tripletrail::store::OnlineOutcome;
     let started = Instant::now();
     let outcome = entry.engine.compact(
         &tripletrail::store::OnlineCompaction {
@@ -206,21 +205,30 @@ pub(crate) fn run(
         },
         &mut |line| eprintln!("compact {}: {line}", entry.name),
     )?;
-    let s = &entry.compaction;
-    s.nanos.fetch_add(
+    entry.compaction.nanos.fetch_add(
         u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
         Ordering::Relaxed,
     );
-    match &outcome {
+    note(entry, &outcome);
+    Ok(outcome)
+}
+
+/// Notes what a compaction of `entry` did in its state.
+fn note(entry: &Entry, outcome: &tripletrail::store::OnlineOutcome) {
+    use tripletrail::store::OnlineOutcome;
+    let s = &entry.compaction;
+    match outcome {
         OnlineOutcome::Compacted(c) => {
-            s.runs.fetch_add(1, Ordering::Relaxed);
+            // The fresh count first: a reader that sees the new `runs` (Acquire, as
+            // `/$/stats` reads it before the count) then sees the count it left (#1519).
+            fresh_count(entry, c.terms_after);
             s.bytes_freed.fetch_add(
                 c.bytes_before.saturating_sub(c.bytes_after),
                 Ordering::Relaxed,
             );
             s.last_cutover_millis
                 .store(c.cutover_millis, Ordering::Relaxed);
-            fresh_count(entry, c.terms_after);
+            s.runs.fetch_add(1, Ordering::Release);
         }
         // The count was stale (terms in use again): it now says so, rather than starting
         // the same compaction every ten intervals until a delete makes it count again.
@@ -229,7 +237,6 @@ pub(crate) fn run(
             s.gave_up.fetch_add(1, Ordering::Relaxed);
         }
     }
-    Ok(outcome)
 }
 
 /// Notes that `entry` has no dead terms of its `terms` now: after a compaction, or one that
@@ -433,5 +440,56 @@ mod tests {
         for bad in ["", "1-2", "25:00-01:00", "01:00-01:00", "01:00"] {
             assert!(Window::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    /// A finished compaction stores its fresh dead-term count before it counts the run, so
+    /// that `/$/stats` never shows the run with the old count (#1519). The count's lock is
+    /// held here while the compaction is noted: the run must not show until it is let go.
+    #[test]
+    fn a_compaction_counts_its_run_only_after_its_fresh_count() {
+        let entry = Arc::new(Entry::new(
+            "kg".to_owned(),
+            tripletrail::Engine::new_tripletrail(),
+            None,
+            crate::admin::Mode::ReadWrite,
+        ));
+        let old = || Count {
+            dead: DeadTerms {
+                terms: 300,
+                dead: 200,
+                ..DeadTerms::default()
+            },
+            at: SystemTime::now(),
+            dict_len: 300,
+            quads: 0,
+            removed: 0,
+            epoch: 0,
+        };
+        *entry.compaction.count.lock_unpoisoned() = Some(old());
+        let held = entry.compaction.count.lock_unpoisoned();
+        let noting = std::thread::spawn({
+            let entry = Arc::clone(&entry);
+            move || {
+                note(
+                    &entry,
+                    &tripletrail::store::OnlineOutcome::Compacted(tripletrail::store::Compacted {
+                        terms_before: 300,
+                        terms_after: 100,
+                        ..Default::default()
+                    }),
+                );
+            }
+        });
+        // Long enough for a run counted first to show: it must not.
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            assert_eq!(entry.compaction.runs.load(Ordering::Acquire), 0);
+            std::thread::yield_now();
+        }
+        drop(held);
+        noting.join().unwrap();
+        assert_eq!(entry.compaction.runs.load(Ordering::Acquire), 1);
+        let count = entry.compaction.count.lock_unpoisoned().clone().unwrap();
+        assert_eq!((count.dead.dead, count.dead.terms), (0, 100));
     }
 }
