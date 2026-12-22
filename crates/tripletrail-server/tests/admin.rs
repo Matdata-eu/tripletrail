@@ -283,6 +283,9 @@ fn a_swap_that_releases_can_remove_the_old_files() {
         .query("alias-of", "net_v1")
         .call()
         .unwrap();
+    let kept = || std::fs::read_to_string(dir.join("data/.datasets.json")).unwrap();
+    let before = kept();
+    assert!(before.contains("net_pinned"), "{before}");
     match s
         .admin("POST", "/$/datasets/net/swap")
         .query("to", "net_v2")
@@ -299,6 +302,7 @@ fn a_swap_that_releases_can_remove_the_old_files() {
     assert_eq!(s.get_json("/$/datasets/net")["target"], "net_v1");
     assert_eq!(s.count("net_pinned"), 5);
     assert!(v1.exists());
+    assert_eq!(kept(), before);
     s.admin("DELETE", "/$/datasets/net_pinned").call().unwrap();
 
     let r = s

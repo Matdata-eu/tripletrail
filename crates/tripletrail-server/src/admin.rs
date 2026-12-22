@@ -1544,10 +1544,31 @@ fn add_dataset(state: &State, params: &Params) -> Result<Reply, HttpError> {
     }
     crate::warm_row_rules(state, &entry);
     crate::shapes::follow_validity(state, &entry);
+    // A dataset on disk is kept across restarts when the server has a --location for the
+    // file (#1570); one in memory has nothing to come back to.
+    let kept = entry.location.is_some() && state.options.location.is_some();
     registry.datasets.insert(name.clone(), entry);
     created.dir = None;
-    let v = describe(state, &registry, &name, false);
-    Ok(json_reply(200, &v.unwrap_or(Value::Null)))
+    let mut v = describe(state, &registry, &name, false).unwrap_or(Value::Null);
+    drop(registry);
+    if kept {
+        crate::kept::record(state, &name);
+        crate::kept::save_or_500(state)?;
+    }
+    if let Value::Object(o) = &mut v {
+        o.insert("kept".into(), json!(kept));
+        if !kept {
+            o.insert(
+                "keptNote".into(),
+                json!(if state.options.location.is_none() {
+                    "not kept across a restart: the server has no --location to keep it in"
+                } else {
+                    "not kept across a restart: the dataset is in memory"
+                }),
+            );
+        }
+    }
+    Ok(json_reply(200, &v))
 }
 
 /// See `add_dataset`: the directory a create made, removed on drop unless the create
@@ -1831,6 +1852,8 @@ fn set_alias(state: &State, alias: &str, target: &str, replace: bool) -> Result<
         },
     );
     let v = describe(state, &registry, alias, false).unwrap_or(Value::Null);
+    drop(registry);
+    crate::kept::save_or_500(state)?;
     Ok(json_reply(200, &v))
 }
 
@@ -1932,8 +1955,18 @@ fn detach(state: &Arc<State>, name: &str, params: &Params) -> Result<Reply, Http
     {
         let mut registry = state.registry.write_unpoisoned();
         if registry.aliases.remove(name).is_some() {
+            drop(registry);
+            crate::kept::save_or_500(state)?;
             return Ok(json_reply(200, &json!({"removed": name, "alias": true})));
         }
+    }
+    // An entry that only the kept file holds (its directory or target was missing at start):
+    // removing it takes it out of the file.
+    if !state.registry.read_unpoisoned().datasets.contains_key(name)
+        && crate::kept::forget(state, name)
+    {
+        crate::kept::save_or_500(state)?;
+        return Ok(json_reply(200, &json!({"removed": name, "kept": true})));
     }
     let force = truthy(params, "force");
     detach_now(state, name, truthy(params, "delete-files"), !force)?;
@@ -1972,6 +2005,7 @@ fn detach_now(
             .remove(name)
             .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?
     };
+    let kept = crate::kept::save_or_500(state);
     // Running requests hold the entry; wait for them.
     let started = Instant::now();
     while Arc::strong_count(&entry) > 1 && started.elapsed() < DETACH_WAIT {
@@ -2011,7 +2045,7 @@ fn detach_now(
             ));
         }
     }
-    Ok(())
+    kept
 }
 
 /// `entailment=rdfs|none` and `entailmentGraph=`: the graph to keep the RDFS entailment in
@@ -2142,6 +2176,7 @@ fn entailment(state: &State, name: &str, params: &Params) -> Result<Reply, HttpE
         Some((g, regime)) => entry.engine.set_entailment(Some(g.clone()), *regime)?,
         None => entry.engine.set_rdfs_entailment(None)?,
     };
+    crate::kept::save_or_500(state)?;
     Ok(json_reply(
         200,
         &json!({

@@ -30,6 +30,7 @@ mod access_history;
 mod access_review;
 mod admin;
 pub mod auto_compact;
+mod kept;
 #[doc(hidden)]
 pub use admin::store_info_json;
 mod archive;
@@ -649,6 +650,9 @@ pub(crate) struct State {
         std::sync::Mutex<std::collections::BTreeMap<String, Arc<failover::election::Member>>>,
     /// The rest of the large answers of MCP tools, for `result_rows` (#495).
     pub(crate) mcp_pages: mcp::Pages,
+    /// The datasets that `<location>/.datasets.json` keeps (#1570): those made or attached
+    /// through the admin API. Held while the file is written.
+    pub(crate) kept: std::sync::Mutex<kept::Book>,
 }
 
 impl State {
@@ -965,6 +969,25 @@ impl Handle {
             .insert(name.to_owned(), entry);
     }
 
+    /// Serves the datasets and aliases made through the admin API that the server's
+    /// `--location` keeps in `.datasets.json` (#1570). Call it once the start flags' datasets
+    /// are served: a dataset of theirs wins over the file. A dataset whose directory is gone,
+    /// or an alias whose target is not served, is left out with a warning. Answers the names
+    /// of the datasets it served; an error is a file this release cannot read.
+    pub fn restore_kept(&self) -> Result<Vec<String>, String> {
+        kept::restore(self)
+    }
+
+    /// The dataset the alias `alias` points at, if there is one.
+    pub fn alias_target(&self, alias: &str) -> Option<String> {
+        self.state
+            .registry
+            .read_unpoisoned()
+            .aliases
+            .get(alias)
+            .map(|a| a.target.clone())
+    }
+
     /// Points the alias `alias` at the dataset `target`.
     pub fn alias(&self, alias: &str, target: &str) {
         self.state.registry.write_unpoisoned().aliases.insert(
@@ -1034,6 +1057,12 @@ impl Server {
         // (#818): before the policies are read, so that files with row rules load.
         #[cfg(feature = "enterprise")]
         tripletrail_enterprise::rows::install();
+        // The datasets and aliases the admin API made before a restart (#1570), read before
+        // any request can change them: a change written before they are served keeps them.
+        let kept = match &options.location {
+            Some(location) => kept::Book::read(location)?,
+            None => kept::Book::default(),
+        };
         let listener = std::net::TcpListener::bind(address)
             .map_err(|e| format!("cannot listen on {address}: {}", io_message(&e)))?;
         set_nodelay(&listener);
@@ -1135,6 +1164,7 @@ impl Server {
                 options,
                 tasks: Tasks::default(),
                 mcp_pages: mcp::Pages::default(),
+                kept: std::sync::Mutex::new(kept),
                 compaction: auto_compact::Running::default(),
                 starting: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),

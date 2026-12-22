@@ -3836,6 +3836,9 @@ fn serve(args: ServeArgs) -> Result<()> {
                     names.push(name);
                 }
             }
+            // The datasets and aliases made through the admin API before a restart (#1570):
+            // after the start flags' datasets, which win over the file.
+            names.extend(handle.restore_kept()?);
             #[cfg(feature = "replication")]
             let followed = |n: &str| follows.iter().any(|f| f.name == n);
             #[cfg(not(feature = "replication"))]
@@ -3849,6 +3852,16 @@ fn serve(args: ServeArgs) -> Result<()> {
                 }
             }
             for (alias, target) in &alias_pairs {
+                // A recorded alias stands as last swapped: --alias only gives its first target.
+                if let Some(kept) = handle.alias_target(alias) {
+                    if &kept != target {
+                        eprintln!(
+                            "--alias {alias}={target}: kept {alias} -> {kept}, as last set \
+                             through the admin API"
+                        );
+                    }
+                    continue;
+                }
                 if !names.contains(target) {
                     return Err(format!("--alias {alias}={target}: no dataset {target}").into());
                 }
