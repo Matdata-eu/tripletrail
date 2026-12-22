@@ -2219,7 +2219,30 @@ ex:c a ex:Signal ; ex:text "[0, 1]"^^tt:vector ; rdfs:label "c" .
 /// headers always, and as JSON when asked. A guarded write can tell whether its guard held.
 #[test]
 fn an_update_says_what_it_changed() {
-    let base = start(&["kg"], None);
+    // On the tripletrail store, whichever store the run's other tests use: Oxigraph's does not
+    // tell (below).
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [
+            ("kg".to_owned(), Engine::new_tripletrail()),
+            ("ox".to_owned(), Engine::new_oxigraph().unwrap()),
+        ],
+        Options {
+            threads: 2,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    // Oxigraph's store: no counts, and `{}` when asked.
+    let r = ureq::post(&format!("{base}/ox/update"))
+        .set("Content-Type", "application/sparql-update")
+        .set("Accept", "application/json")
+        .send_string("INSERT DATA { <urn:x> <urn:rev> 1 }")
+        .unwrap();
+    assert_eq!(r.header("TripleTrail-Added"), None);
+    assert_eq!(body(r), "{}");
     let update = |text: &str, json: bool| {
         let mut r = ureq::post(&format!("{base}/kg/update"))
             .set("Content-Type", "application/sparql-update");
