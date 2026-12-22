@@ -179,6 +179,8 @@ pub(crate) struct Cache {
     making: Mutex<HashMap<Making, Arc<Mutex<()>>>>,
     /// Profiles made (not answered from those kept), for tests.
     made: std::sync::atomic::AtomicU64,
+    /// The shapes the data holds (#1482), kept by the same rules.
+    pub(crate) data_shapes: crate::data_shapes::Cache,
 }
 
 /// Profiles of sets of readable graphs kept.

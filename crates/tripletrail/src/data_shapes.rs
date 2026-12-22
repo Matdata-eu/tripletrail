@@ -1,0 +1,339 @@
+//! The SHACL shapes the data holds (#1482, DR 0019): node shapes in any graph of the dataset,
+//! read in place as a layer of shapes, through the caller's view, and kept per store
+//! generation like the profile.
+
+use crate::{Engine, Error, ReadableGraphs, RowRules};
+use oxigraph::model::vocab::rdf;
+use oxigraph::model::{
+    Graph, GraphName, NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, Quad, Term,
+    TermRef, Triple,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use tripletrail_store::Snapshot;
+
+const SH: &str = "http://www.w3.org/ns/shacl#";
+
+/// The most node shapes read from the data; past it, the first by IRI.
+pub const MAX_DATA_SHAPES: usize = 5_000;
+
+/// The most triples read for them, a guard against a node shape that reaches far.
+const MAX_TRIPLES: usize = 500_000;
+
+/// Data shapes of sets of readable graphs kept.
+const VIEWS_KEPT: usize = 16;
+
+/// The shapes the data holds.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DataShapes {
+    /// The node shapes and what they reach, merged over the graphs (RDF union).
+    pub graph: Graph,
+    /// The graphs each named node shape is in (`None`: the default graph).
+    pub homes: BTreeMap<NamedNode, BTreeSet<Option<NamedNode>>>,
+    /// Node shapes found, before the cap.
+    pub found: usize,
+    /// Whether the cap left some out.
+    pub cut: bool,
+    /// The store generation they were read at, when the store has one.
+    pub generation: Option<u64>,
+}
+
+impl DataShapes {
+    /// Whether the data holds no shapes.
+    pub fn is_empty(&self) -> bool {
+        self.graph.is_empty()
+    }
+}
+
+type Kept = (u64, Arc<DataShapes>);
+
+/// Data shapes kept: the whole dataset's, and per view.
+#[derive(Default)]
+pub(crate) struct Cache {
+    kept: Mutex<HashMap<Option<u64>, Kept>>,
+    /// Layers read (not answered from those kept), for tests.
+    made: std::sync::atomic::AtomicU64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Predicates whose named objects are shapes too.
+const SHAPE_LINKS: [&str; 7] = [
+    "property",
+    "node",
+    "qualifiedValueShape",
+    "and",
+    "or",
+    "xone",
+    "not",
+];
+
+impl Engine {
+    /// The node shapes in the `readable` graphs (every graph without), as `rows` lets a caller
+    /// see them, with what they reach through blank nodes, lists and shape links. Kept until
+    /// the data changes, per view.
+    pub fn data_shapes_of(
+        &self,
+        readable: Option<&ReadableGraphs>,
+        rows: Option<&RowRules>,
+    ) -> Result<Arc<DataShapes>, Error> {
+        let view = rows.map(|rules| self.row_view(rules)).transpose()?;
+        let generation = match (&view, self.store()) {
+            (Some(view), _) => view.generation(),
+            (None, tripletrail_store::Dataset::TripleTrail(store)) => Some(store.generation()),
+            (None, tripletrail_store::Dataset::Oxigraph(_)) => None,
+        };
+        let fingerprint = match (readable, rows) {
+            (None, None) => None,
+            (r, rows) => {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                r.map(ReadableGraphs::fingerprint).hash(&mut hasher);
+                rows.map(RowRules::fingerprint).hash(&mut hasher);
+                Some(hasher.finish())
+            }
+        };
+        let cache = &self.profile.data_shapes;
+        if let Some(generation) = generation
+            && let Some((g, kept)) = lock(&cache.kept).get(&fingerprint)
+            && *g == generation
+        {
+            return Ok(Arc::clone(kept));
+        }
+        cache
+            .made
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut shapes = Reader {
+            engine: self,
+            view: view.as_ref(),
+            readable,
+        }
+        .read()?;
+        shapes.generation = generation;
+        let shapes = Arc::new(shapes);
+        if let Some(generation) = generation {
+            let mut kept = lock(&cache.kept);
+            if kept.len() >= VIEWS_KEPT && !kept.contains_key(&fingerprint) {
+                kept.clear();
+            }
+            kept.insert(fingerprint, (generation, Arc::clone(&shapes)));
+        }
+        Ok(shapes)
+    }
+
+    /// Data shape layers read, not answered from those kept (for tests).
+    pub fn data_shapes_made(&self) -> u64 {
+        self.profile
+            .data_shapes
+            .made
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+struct Reader<'a> {
+    engine: &'a Engine,
+    view: Option<&'a Snapshot>,
+    readable: Option<&'a ReadableGraphs>,
+}
+
+impl Reader<'_> {
+    /// The quads matching a pattern in the graphs read.
+    fn quads(
+        &self,
+        subject: Option<NamedOrBlankNodeRef<'_>>,
+        predicate: Option<NamedNodeRef<'_>>,
+        object: Option<TermRef<'_>>,
+    ) -> Box<dyn Iterator<Item = Result<Quad, Error>> + '_> {
+        let readable = self.readable;
+        let quads: Box<dyn Iterator<Item = Result<Quad, Error>>> = match self.view {
+            Some(view) => Box::new(
+                view.quads_for_pattern(subject, predicate, object, None)
+                    .map(Ok),
+            ),
+            None => Box::new(
+                self.engine
+                    .store()
+                    .quads_for_pattern(subject, predicate, object, None)
+                    .map(|q| q.map_err(Error::from)),
+            ),
+        };
+        Box::new(quads.filter(move |q| match (q, readable) {
+            (Ok(q), Some(r)) => r.contains(q.graph_name.as_ref()),
+            _ => true,
+        }))
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if self.engine.is_cancelled() {
+            Err(oxigraph::sparql::QueryEvaluationError::Cancelled.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn read(&self) -> Result<DataShapes, Error> {
+        let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
+        let node_shape: Term = sh("NodeShape").into();
+        // Node shapes as `shapes::node_shapes` finds them, with the graphs they are in.
+        let mut found: HashMap<NamedOrBlankNode, HashSet<GraphName>> = HashMap::new();
+        let mut add = |q: Quad| {
+            found.entry(q.subject).or_default().insert(q.graph_name);
+        };
+        for q in self.quads(None, Some(rdf::TYPE), Some(node_shape.as_ref())) {
+            add(q?);
+        }
+        for p in [sh("targetClass"), sh("property")] {
+            for (i, q) in self.quads(None, Some(p.as_ref()), None).enumerate() {
+                if i % 4096 == 0 {
+                    self.check()?;
+                }
+                add(q?);
+            }
+        }
+        let total = found.len();
+        // Named shapes first by IRI, then blank ones; past the cap, the first.
+        let mut shapes: Vec<(NamedOrBlankNode, HashSet<GraphName>)> = found.into_iter().collect();
+        shapes.sort_by(|a, b| {
+            let blank = |n: &NamedOrBlankNode| matches!(n, NamedOrBlankNode::BlankNode(_));
+            blank(&a.0)
+                .cmp(&blank(&b.0))
+                .then_with(|| a.0.to_string().cmp(&b.0.to_string()))
+        });
+        shapes.truncate(MAX_DATA_SHAPES);
+        let mut homes = BTreeMap::new();
+        for (shape, graphs) in &shapes {
+            if let NamedOrBlankNode::NamedNode(n) = shape {
+                homes.insert(
+                    n.clone(),
+                    graphs
+                        .iter()
+                        .map(|g| match g {
+                            GraphName::NamedNode(g)
+                                if g.as_str() != tripletrail_store::STORED_DEFAULT_GRAPH =>
+                            {
+                                Some(g.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                );
+            }
+        }
+        // What they reach: blank nodes (lists among them) and the named objects of shape links.
+        let links: HashSet<NamedNode> = SHAPE_LINKS.iter().map(|l| sh(l)).collect();
+        let mut graph = Graph::new();
+        let mut seen: HashSet<NamedOrBlankNode> = HashSet::new();
+        let mut queue: VecDeque<NamedOrBlankNode> = shapes.into_iter().map(|(s, _)| s).collect();
+        let mut triples = 0usize;
+        while let Some(node) = queue.pop_front() {
+            if !seen.insert(node.clone()) {
+                continue;
+            }
+            self.check()?;
+            for q in self.quads(Some(node.as_ref()), None, None) {
+                let q = q?;
+                let next = match &q.object {
+                    Term::BlankNode(b) => Some(NamedOrBlankNode::from(b.clone())),
+                    Term::NamedNode(n) if links.contains(&q.predicate) => {
+                        Some(NamedOrBlankNode::from(n.clone()))
+                    }
+                    _ => None,
+                };
+                if graph.insert(&Triple::new(q.subject, q.predicate, q.object)) {
+                    triples += 1;
+                }
+                if let Some(next) = next
+                    && !seen.contains(&next)
+                {
+                    queue.push_back(next);
+                }
+            }
+            if triples >= MAX_TRIPLES {
+                break;
+            }
+        }
+        Ok(DataShapes {
+            graph,
+            homes,
+            found: total,
+            cut: total > MAX_DATA_SHAPES || triples >= MAX_TRIPLES,
+            generation: None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxigraph::io::RdfFormat;
+
+    const DATA: &str = r#"@prefix ex: <http://example.com/> .
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        ex:s1 a ex:Station .
+        GRAPH <urn:model> {
+            ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ;
+                sh:property ex:NameShape , [ sh:path ex:code ; sh:in ( "A" "B" ) ] .
+            ex:NameShape sh:path ex:name ; sh:minCount 1 .
+            ex:Unrelated ex:says "not read" .
+        }
+        GRAPH <urn:other> { ex:OtherShape sh:targetClass ex:Operator . }"#;
+
+    fn engine() -> Engine {
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::TriG, DATA.as_bytes()).unwrap();
+        engine
+    }
+
+    fn iri(s: &str) -> NamedNode {
+        NamedNode::new_unchecked(format!("http://example.com/{s}"))
+    }
+
+    #[test]
+    fn node_shapes_and_what_they_reach_with_their_graphs() {
+        let engine = engine();
+        let shapes = engine.data_shapes_of(None, None).unwrap();
+        assert_eq!(shapes.found, 2);
+        assert!(!shapes.cut);
+        let subjects: HashSet<String> =
+            shapes.graph.iter().map(|t| t.subject.to_string()).collect();
+        // The named property shape, the blank one and its list are read; other triples not.
+        assert!(subjects.contains(&format!("<{}>", iri("NameShape").as_str())));
+        assert!(shapes.graph.iter().any(|t| t.object.to_string() == "\"B\""));
+        assert!(
+            !shapes
+                .graph
+                .iter()
+                .any(|t| t.object.to_string() == "\"not read\"")
+        );
+        assert_eq!(
+            shapes.homes[&iri("StationShape")],
+            BTreeSet::from([Some(NamedNode::new_unchecked("urn:model"))])
+        );
+    }
+
+    #[test]
+    fn kept_until_the_data_changes_and_read_through_the_graphs_a_caller_may_read() {
+        let engine = engine();
+        let first = engine.data_shapes_of(None, None).unwrap();
+        let again = engine.data_shapes_of(None, None).unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(engine.data_shapes_made(), 1);
+        engine
+            .update("INSERT DATA { <http://example.com/s2> a <http://example.com/Station> }")
+            .unwrap();
+        let after = engine.data_shapes_of(None, None).unwrap();
+        assert!(!Arc::ptr_eq(&first, &after));
+        assert_eq!(first.graph, after.graph);
+        // A caller who may read only urn:other gets only its shape.
+        let readable = ReadableGraphs {
+            default_graph: true,
+            named: vec![NamedNode::new_unchecked("urn:other")],
+        };
+        let seen = engine.data_shapes_of(Some(&readable), None).unwrap();
+        assert_eq!(seen.found, 1);
+        assert!(seen.homes.contains_key(&iri("OtherShape")));
+        assert!(!seen.homes.contains_key(&iri("StationShape")));
+    }
+}

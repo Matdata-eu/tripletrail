@@ -342,7 +342,8 @@ fn path(shapes: &Graph, p: TermRef<'_>, depth: usize) -> Option<PropertyPathExpr
 }
 
 /// Gives the declarations to parse a query with (see [`crate::Engine::set_validity_source`]).
-pub type Source = Arc<dyn Fn() -> Arc<Vec<Declaration>> + Send + Sync>;
+/// It is given the engine that parses, so it can read the data (#1482).
+pub type Source = Arc<dyn Fn(&crate::Engine) -> Arc<Vec<Declaration>> + Send + Sync>;
 
 /// An engine's source of declarations, and the ones it gave last.
 #[derive(Default)]

@@ -2515,6 +2515,40 @@ properties are filters, the order of rows on a page and units. Develop them in t
 [Workbench](09-workbench.md) and **Promote** them to the dataset, or keep them in a git
 repository the server pulls from. See [shapes](../server.md#shapes).
 
+### Shapes that come with the data
+
+When the data itself holds SHACL shapes, such as a model delivered with its shapes, the
+readers use them where they are, with no import step. Put a shape for sections in a graph of
+its own:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/update --data-urlencode 'update=PREFIX ex: <https://example.org/rail#>
+PREFIX sh: <http://www.w3.org/ns/shacl#>
+PREFIX tts: <http://w3id.org/tripletrail/shapes#>
+INSERT DATA { GRAPH <urn:model> {
+  ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ; tts:color "#cc3300" } }'
+curl -s -D - -o /dev/null 'http://localhost:7878/$/datasets/ds/shapes?reader=map' | grep -i '^tripletrail-shapes'
+```
+
+<!-- test: output contains -->
+```text
+dataShapes=1
+```
+
+The map now draws sections in that colour. A change to the shape is a change to the data: an
+update that edits or deletes it changes what the map, the APIs and the describe pages read at
+their next request. Shapes in the data sit above a [pack](#shape-packs) and below the
+dataset's own set, so a fix made on the [Shapes page](#the-shapes-page) still wins. A caller
+reads the shapes of the graphs they may read. Take it out again for the rest of this chapter:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/update --data-urlencode 'update=DROP GRAPH <urn:model>'
+```
+
+See [shapes in the data](../server.md#shapes-in-the-data).
+
 ### Shape packs
 
 Shapes written once for a kind of data (a rail standard, your company's model) can be

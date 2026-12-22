@@ -183,10 +183,30 @@ pub fn add_quality(all: &Graph, uppers: &[&Graph]) -> Graph {
     );
     let (property, key, target) = (sh("property"), tts("key"), sh("targetClass"));
     let mut out = all.clone();
-    for node in node_shapes(all) {
-        if all.object_for_subject_predicate(&node, &target).is_none() {
+    // A plain constraint shape joins its class's other node shape (#658), which gets the
+    // facet: one of its own would make it a class of its own for the readers.
+    let nodes = node_shapes(all);
+    let plain: HashSet<&NamedOrBlankNode> = nodes
+        .iter()
+        .filter(|n| super::is_plain_constraint(all, n.as_ref()))
+        .collect();
+    let hosted: HashSet<oxigraph::model::Term> = nodes
+        .iter()
+        .filter(|n| !plain.contains(n))
+        .flat_map(|n| all.objects_for_subject_predicate(n, &target))
+        .map(TermRef::into_owned)
+        .collect();
+    let joins = |n: &NamedOrBlankNode| {
+        plain.contains(n)
+            && all
+                .objects_for_subject_predicate(n, &target)
+                .all(|c| hosted.contains(&c.into_owned()))
+    };
+    for node in &nodes {
+        if all.object_for_subject_predicate(node, &target).is_none() || joins(node) {
             continue;
         }
+        let node = node.clone();
         let has = all
             .objects_for_subject_predicate(&node, &property)
             .filter_map(subject_of)
@@ -1492,6 +1512,36 @@ mod tests {
         let node = NamedNode::new_unchecked(format!("urn:tripletrail:shape:{class}"));
         all.object_for_subject_predicate(&node, &tts("hiddenFrom"))
             .is_some()
+    }
+
+    /// A plain constraint shape gets no quality facet of its own (#1482): it joins its class's
+    /// other node shape, which has one, and a facet would make it a class of its own.
+    #[test]
+    fn a_plain_shape_gets_no_quality_facet() {
+        // A generated shape says what the readers read (here its key).
+        let generated = parse(&format!(
+            "{GENERATED}<urn:tripletrail:shape:Signal> <{TTS}key> \"Signal\" .\n"
+        ));
+        let upper = parse(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             @prefix ex: <http://example.org/> .\n\
+             ex:set tts:qualityReport <urn:report> .\n\
+             ex:SignalShape a sh:NodeShape ; sh:targetClass ex:Signal .\n",
+        );
+        let out = add_quality(&overlay(&generated, &upper), &[&upper]);
+        let signal = NamedNode::new_unchecked("http://example.org/SignalShape");
+        assert!(
+            out.object_for_subject_predicate(&signal, &sh("property"))
+                .is_none()
+        );
+        let generated_signal = NamedNode::new_unchecked("urn:tripletrail:shape:Signal");
+        assert!(
+            out.object_for_subject_predicate(&generated_signal, &sh("property"))
+                .is_some(),
+            "{}",
+            out
+        );
     }
 
     /// DR 0019 point 6: a class is declared by any node shape above that targets it, or that

@@ -724,7 +724,7 @@ admin token is accepted there too. Queries need no token.
 | `POST /$/datasets/{alias}/swap?to=` | point an alias elsewhere; `release=true` detaches the old target when idle |
 | `POST /$/datasets/{name}/snapshot?location=` | save the dataset as a new dataset directory |
 | `POST /$/datasets/{name}/entailment?entailment=rdfs\|owl-rl\|none` | start keeping the RDFS or OWL 2 RL entailment (entailing once; `entailmentGraph=` as above) or stop. A graph that holds triples (and is not the one kept now) is refused with 409, because entailing replaces its content; give `replace=true` to replace it, as after a restart when it holds the old entailment. Moving it to another graph empties the old one. Stopping leaves the graph as it is, as data that no longer follows writes (`DROP GRAPH` it if it should go). The setting lasts while the dataset is attached; give `--rdfs` or `--owl-rl` to keep it across restarts |
-| `POST /$/datasets/{name}/generated-shapes?generatedShapes=true\|false` | show every class in the data (`true`, the default) or only the classes that a node shape of the dataset's pack or own set targets (`false`; #1481): the generated node shapes of the others are hidden from every reader, as if each were named with `tts:hidesGenerated`. A declared class keeps what its generated shape found (geometry, value lists, counts); SPARQL and the data are unchanged. Readers see the change at their next request. Kept in the dataset's shapes folder (`settings.json`), so a restart, a copy, a snapshot and a store backup (`kind=store`) with its restore keep it, as they keep the own shapes (an N-Quads backup holds the data only); `GET /$/datasets/{name}` shows it as `generatedShapes`, and the `TripleTrail-Shapes` header of `…/shapes` adds `generatedShapes=false` |
+| `POST /$/datasets/{name}/generated-shapes?generatedShapes=true\|false` | show every class in the data (`true`, the default) or only the classes that a node shape of the dataset's pack, own set or data targets (`false`; #1481): the generated node shapes of the others are hidden from every reader, as if each were named with `tts:hidesGenerated`. A declared class keeps what its generated shape found (geometry, value lists, counts); SPARQL and the data are unchanged. Readers see the change at their next request. Kept in the dataset's shapes folder (`settings.json`), so a restart, a copy, a snapshot and a store backup (`kind=store`) with its restore keep it, as they keep the own shapes (an N-Quads backup holds the data only); `GET /$/datasets/{name}` shows it as `generatedShapes`, and the `TripleTrail-Shapes` header of `…/shapes` adds `generatedShapes=false` |
 | `POST /$/backup/{name}` | write `<name>_<date>_<time>.nq.gz` to the backup directory in the background; 202 with a task id. The backup holds exactly what was committed when it started. With `kind=store`, write `<name>_<date>_<time>.store` instead: a copy of the dataset's store (see below) |
 | `GET /$/backups-list` | backup files, each with its kind (`nquads` or `store`), dataset, time and size |
 | `POST /$/backups/{file}/verify` | check a backup in the background; 202 with a task id, whose `quads` is what the backup holds |
@@ -932,7 +932,8 @@ declaration. An entity with none of these is never valid at a time. With `?x a C
 group, and `C` declared, only `C`'s declaration is read. The OGC API's `datetime` keeps the
 features `tt:validDuring` keeps, so a collection with `tts:validity` or `tts:time` gives the
 same features for `datetime=2026-11-26` as `tt:validAt "2026-11-26"^^xsd:date` does. The
-declarations are read again when the pack or the own set changes; outside the server,
+declarations are read again when the pack, the own set or the [shapes in the
+data](#shapes-in-the-data) change; outside the server,
 `Engine::set_validity` takes them (`tripletrail::validity::declarations` reads a shapes graph).
 
 #### Querying the shapes
@@ -944,7 +945,8 @@ answers for the same `reader=` and `profile=`; the named graph `urn:tripletrail:
 holds the generated layer, `urn:tripletrail:shapes:pack` the installed
 [shape pack](#shape-packs) (with `tts:pack` and `tts:packVersion` on
 `<urn:tripletrail:shapes:pack>`), `urn:tripletrail:shapes:local` the dataset's own set (with its
-`tts:version` on `<urn:tripletrail:shapes:local>`), and `http://w3id.org/tripletrail/shapes` the
+`tts:version` on `<urn:tripletrail:shapes:local>`), `urn:tripletrail:shapes:data` the
+[shapes the data holds](#shapes-in-the-data), and `http://w3id.org/tripletrail/shapes` the
 vocabulary, for the readers' labels. `TripleTrail-Shapes` names the set in use. A query reads
 only: a `POST` needs no admin rights.
 
@@ -996,6 +998,33 @@ the changes before it: pass the last `seq` of a page to get the next one. The an
 the records parsed once per shapes folder, so asking it per shape stays cheap. The Shapes page
 shows it on a shape's **History** tab and, for the whole set, as **Saved changes** on Changes,
 where **Save** also sends a `note`.
+
+#### Shapes in the data
+
+SHACL shapes that the data itself holds (a model delivered with its shapes, or the shapes our
+[schema tools](schema-tools.md) write) are read in place, as a layer of their own (#1482): no
+import or copy step. Their node shapes (typed `sh:NodeShape`, or the subject of
+`sh:targetClass` or `sh:property`) are read from the default graph and every named graph,
+whatever `unionDefaultGraph` says, with what they reach through blank nodes, RDF lists and the
+objects of `sh:property`, `sh:node`, `sh:qualifiedValueShape`, `sh:and`, `sh:or`, `sh:xone`
+and `sh:not`; a shape in several graphs is their union. The layers are overlaid as generated
+< [pack](#shape-packs) < **data** < [own set](#a-datasets-own-shapes), with the rules below for
+the own set: the data's model goes over a generic pack, and what the Shapes page writes still
+wins over both.
+
+- A write that changes a shape changes what the readers read at their next request: the layer
+  is kept per store generation, like the [profile](#dataset-profile). A write is flagged against
+  the shapes as they were before it, so a load that brings shapes and data together is not
+  checked against its own shapes (validate the dataset after it).
+- A caller reads the shapes of the graphs they may read (graph and row rules, as the profile):
+  the classes a hidden graph's shapes target fall back to their generated shapes.
+- At most 5,000 node shapes are read, the first by IRI; `TripleTrail-Shapes` then adds
+  `dataShapes=N; cut=5000`, and otherwise `dataShapes=N` whenever the data holds shapes.
+- With [only the classes with shapes](#admin-api) shown (`generatedShapes=false`), a class
+  that a data shape targets counts as declared, so a dataset can run on the shapes in its data
+  alone.
+- `…/shapes/sparql` holds the layer in the named graph `urn:tripletrail:shapes:data`, and
+  [validity](#validity) declarations (`tts:validity`, `tts:time`) in the data's shapes apply.
 
 #### A dataset's own shapes
 
