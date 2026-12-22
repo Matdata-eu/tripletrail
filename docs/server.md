@@ -3268,6 +3268,13 @@ version.
   with 503 like a hash join (#811). Beyond the limit it holds, while it reads a part, the
   values of the part's key (8 bytes each), and the geometries of the candidates it tests,
   parsed (#811).
+  A test against a constant geometry (`geof:sfIntersects(?w, "POLYGON(…)")`) whose index
+  candidates would go into the query as a `VALUES` block of their literals is left to the
+  `FILTER` when the block, about four times its literals' text on its way to the evaluator,
+  would pass the limit (#1551): the answer is the same and the rows are tested one by one.
+  Measured on a European rail network at `64M`, 8 concurrent map queries over a large box
+  (48k candidate geometries each) took 1.8 GB above the server's idle memory before, and
+  260 MB now, at up to three times the time.
   A hash join of the evaluator whose held rows would pass it fails the query with 503
   ("needs more memory than its limit"), and so do the rows `ORDER BY` sorts, the rows
   `DISTINCT` has seen, the groups of `GROUP BY` in the evaluator and the nodes a property
