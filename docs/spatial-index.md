@@ -381,8 +381,9 @@ The decisions:
    fixed rules, joins always probe.
 
 `RewriteStats` (`Engine::last_spatial_stats()`) counts the skipped tests (`skipped`), the
-constant tests left to the FILTER because their `VALUES` block would pass the query memory
-(`values_over_memory`, see below), the join
+constant tests whose `VALUES` block would pass the query memory (`values_over_memory`; of
+those, `id_blocks` joined as a table of term ids instead, the rest left to the FILTER, see
+`docs/server.md`), the join
 sides evaluated (`sides_evaluated`), the swept joins (`sweeps`) and the pinned blocks
 (`pinned`), and lists each decision
 with its estimates (`decisions`); `Engine::explain` and the server's `/explain` include them.
