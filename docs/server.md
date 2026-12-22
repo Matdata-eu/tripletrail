@@ -5532,9 +5532,10 @@ curl http://localhost:7878/kg/api/openapi.json
     A column of a link (a key whose values are records of another dataset) takes their IRIs,
     or (#1495) `{"key": "from", "match": "code"}`: each value (each of several, separated by
     `|`) is looked up among the target dataset's records by that key, one of their
-    single-valued keys of literals. A value no record has, or more than one has, rejects its
-    row with `errors` (`"no Station has code XYZ"`, `"2 Stations have label Mechelen"`), in the
-    dry run too; the other rows are then checked as a dry run and not written. A match key the
+    single-valued keys of literals, matched as literals of the key's datatype (texts by
+    language by their text). A value no record has, or more than one has, rejects its row with
+    `errors` (`"no Station has code XYZ"`, `"2 records of Station have label Mechelen"`), in
+    the dry run too; the other rows are then checked as a dry run and not written. A match key the
     target does not have, or a match on a key that is no link, is a 400. `/{ds}/search/classes`
     lists a link key's match keys as `match`.
 

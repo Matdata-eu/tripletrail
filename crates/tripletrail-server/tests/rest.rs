@@ -2036,7 +2036,7 @@ fn a_csv_import_matches_links_by_a_key_of_their_records() {
         assert_eq!(errors[0]["message"], "no Station has code XYZ", "{report}");
         assert_eq!(errors[0]["key"], "from", "{report}");
         assert_eq!(
-            errors[1]["message"], "2 Stations have label Mechelen",
+            errors[1]["message"], "2 records of Station have label Mechelen",
             "{report}"
         );
         assert_eq!(report["rows"][1]["action"], "create", "{report}");

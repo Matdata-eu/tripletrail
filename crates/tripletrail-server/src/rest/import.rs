@@ -170,7 +170,7 @@ pub(crate) fn import(
                                 "value": v,
                                 "message": match other.map_or(0, <[String]>::len) {
                                     0 => format!("no {} has {by} {v}", target.title),
-                                    n => format!("{n} {}s have {by} {v}", target.title),
+                                    n => format!("{n} records of {} have {by} {v}", target.title),
                                 },
                             })),
                         }
@@ -235,7 +235,8 @@ pub(crate) fn import(
         serde_json::from_slice(&body).map_err(|e| HttpError(500, e.to_string()))?;
     let status = if rejected_here {
         merge_unmatched(&mut batch, &unmatched);
-        if dry { status } else { 422 }
+        // The batch's own refusal (401, 403, …) stays; else nothing was written: 422.
+        if dry || status >= 400 { status } else { 422 }
     } else {
         status
     };
@@ -329,6 +330,8 @@ fn matching<'a>(
     Ok(out)
 }
 
+const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
+
 /// The records of `target` whose key `by` has one of `values` (as text): value → their IRIs.
 fn lookup(
     entry: &Entry,
@@ -343,14 +346,41 @@ fn lookup(
     };
     let values: Vec<&str> = values.into_iter().collect();
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
-    for chunk in values.chunks(200) {
-        let list: Vec<String> = chunk.iter().map(|v| crate::json_string(v)).collect();
-        let query = format!(
-            "SELECT DISTINCT ?v ?r WHERE {{ VALUES ?v {{ {} }} ?r {} ?x . FILTER(isIRI(?r) && STR(?x) = ?v) {} }}",
-            list.join(" "),
-            field.path,
-            target.members("?r")
-        );
+    // A key of one datatype: each value as that literal, which the store joins on its index.
+    // Texts by language (or a key of no known datatype) are compared by their text, which
+    // reads every value of the key, so those keep to that.
+    let exact = field.datatype.as_ref().filter(|_| !field.lang());
+    for chunk in values.chunks(500) {
+        let query = match exact {
+            Some(dt) => {
+                let pairs: Vec<String> = chunk
+                    .iter()
+                    .map(|v| {
+                        let text = crate::json_string(v);
+                        if dt.as_str() == XSD_STRING {
+                            format!("({text} {text})")
+                        } else {
+                            format!("({text} {text}^^{dt})")
+                        }
+                    })
+                    .collect();
+                format!(
+                    "SELECT DISTINCT ?v ?r WHERE {{ VALUES (?v ?x) {{ {} }} ?r {} ?x . FILTER(isIRI(?r)) {} }}",
+                    pairs.join(" "),
+                    field.path,
+                    target.members("?r")
+                )
+            }
+            None => {
+                let list: Vec<String> = chunk.iter().map(|v| crate::json_string(v)).collect();
+                format!(
+                    "SELECT DISTINCT ?v ?r WHERE {{ VALUES ?v {{ {} }} ?r {} ?x . FILTER(isIRI(?r) && STR(?x) = ?v) {} }}",
+                    list.join(" "),
+                    field.path,
+                    target.members("?r")
+                )
+            }
+        };
         for row in crate::ogc::run(entry, &query, timeout, view)? {
             if let (
                 Some(Some(tripletrail::oxigraph::model::Term::Literal(v))),
