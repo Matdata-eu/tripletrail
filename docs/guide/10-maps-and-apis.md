@@ -838,6 +838,9 @@ The link keeps the search and the filters (`q=` and an `f=` per chip, such as
   and Ctrl+Shift+click to open the drawer at the resources that link to it, as the
   Query page's table does; Ctrl+click on a label does the same for the record. With the keys:
   Ctrl+Enter and Ctrl+Shift+Enter on a link, or, while editing cells, on the cell picked.
+  A resource of another class opens as a record of its own class: a station from a section's
+  **from** shows and edits as a station, and the address names its class with `of=Station`
+  beside the grid's `class=Section`.
 
 Click a record and it opens in a drawer that slides over the grid's right side; the grid keeps
 its columns as they were, and the record's row is marked. At the drawer's top, **↑** and **↓**

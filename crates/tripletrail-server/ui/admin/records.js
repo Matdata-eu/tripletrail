@@ -97,6 +97,8 @@ window.TripleTrailRecords = (function () {
     if (state.q) q.set("q", state.q);
     for (const c of state.chips || []) q.append("f", c.key + " " + c.op + (c.value == null ? "" : " " + c.value));
     if (state.iri) q.set("iri", state.iri);
+    // A record of another class than the grid's (a reference followed, #1500): its own class.
+    if (state.iri && state.recCls && state.recCls !== state.cls) q.set("of", state.recCls.id);
     const search = q.toString();
     history.replaceState(null, "", "/$/ui/records/" + enc(state.ds) + (search ? "?" + search : ""));
   }
@@ -118,7 +120,8 @@ window.TripleTrailRecords = (function () {
     const asked = params.get("class");
     const cls = classes.find((c) => c.id === asked) || classes.find((c) => c.class === asked) || classes.find((c) => c.count) || classes[0] || null;
     leave();
-    state = { ds, classes, cls, iri: params.get("iri") || null, field: params.get("field") || null, q: (params.get("q") || "").trim(), table: null, filter: "", total: null,
+    const of = params.get("of");
+    state = { ds, classes, cls, iri: params.get("iri") || null, recCls: (of && classes.find((c) => c.id === of)) || cls, field: params.get("field") || null, q: (params.get("q") || "").trim(), table: null, filter: "", total: null,
       chips: cls ? params.getAll("f").map((t) => chipOf(cls, t)).filter(Boolean) : [] };
     // The dataset: the top bar's picker where it shows (wide windows), else this one (#1260).
     const select = el("select", { id: "records-ds", "aria-label": "Dataset", onchange: (e) => ui.go("records/" + enc(e.target.value)) },
@@ -182,7 +185,8 @@ window.TripleTrailRecords = (function () {
     if (state.cls) await grid();
     // A link to a field (#1157): the record's form at that field, or its row where it cannot be written.
     if (state.iri && state.field && state.cls && state.cls.writable) edit(state.iri, null, state.field);
-    else if (state.iri) record(state.iri);
+    // A link without `of` may name a record of another class (opened in a new tab, #1500).
+    else if (state.iri) record(state.iri, { cls: of ? state.recCls : null });
     writeLink();
   }
 
@@ -690,7 +694,17 @@ window.TripleTrailRecords = (function () {
    * with `incoming` (Ctrl+Shift+click) the resources that link to it first.
    */
   function describeIri(iri, incoming) {
-    record(iri, { incoming });
+    // A reference may be of any class: the record's own is found from what it is (#1500).
+    record(iri, { incoming, cls: null });
+  }
+
+  /** The class `iri` is shown and edited as (#1500): the grid's when it is one of `types` (the
+   *  record's classes, from describe), else the first class of the list it is, writable first. */
+  function classOf(types) {
+    const is = new Set((types || []).map((k) => k.iri));
+    if (state.cls && is.has(state.cls.class)) return state.cls;
+    const known = state.classes.filter((c) => is.has(c.class));
+    return known.find((c) => c.writable) || known[0] || null;
   }
   /**
    * A cell as people read it (#1262): a reference as chips, a boolean as Yes or No, a number
@@ -779,8 +793,10 @@ window.TripleTrailRecords = (function () {
 
   /** The record `iri` in the drawer; with `incoming`, its Linked from tab (#1217); `focus` names
    *  the element that takes the focus once it is drawn (the heading by default). */
-  async function record(iri, { incoming = false, focus = null } = {}) {
+  async function record(iri, { incoming = false, focus = null, cls: asked } = {}) {
     state.iri = iri;
+    // The record's class: the grid's unless said otherwise; null when it is found below.
+    state.recCls = asked === undefined ? state.cls : asked;
     writeLink();
     const box = document.getElementById("records-record");
     if (!box) return;
@@ -799,8 +815,9 @@ window.TripleTrailRecords = (function () {
     if (focus) document.getElementById(focus)?.focus();
     // Whether the saved record breaks the shapes (#1054), asked while the record is read.
     const Edit = window.TripleTrailRecordEdit;
-    const cls = state.cls;
-    const flagging = cls && cls.writable && Edit ? Edit.violations(ui, { ds: state.ds, cls, iri }) : Promise.resolve(null);
+    let cls = state.recCls;
+    const check = (c) => (c && c.writable && Edit ? Edit.violations(ui, { ds: state.ds, cls: c, iri }) : Promise.resolve(null));
+    let flagging = check(cls);
     let view;
     try { view = await ui.api("GET", base() + "/describe", { params: { iri, format: "view", reader: "forms" } }); }
     catch (e) {
@@ -816,6 +833,11 @@ window.TripleTrailRecords = (function () {
       return;
     }
     if (state.iri !== iri) return;
+    if (asked === null) {
+      cls = state.recCls = classOf(view.classes);
+      writeLink();
+      flagging = check(cls);
+    }
     const Forms = window.TripleTrailForms;
     const title = view.label || shortName(iri);
     const classes = (view.classes || []).map((k) => k.label || k.iri.replace(/^.*[#/]/, "")).join(", ");
@@ -834,7 +856,7 @@ window.TripleTrailRecords = (function () {
         el("a", { class: "btn small", href: "/$/ui/explore/" + enc(state.ds) + "?iri=" + enc(iri) }, "Explore"),
         sparql));
     const actions = el("div", { class: "records-actions" },
-      !gone && state.cls && state.cls.writable ? el("button", { type: "button", class: "btn small primary", id: "records-edit", onclick: () => edit(iri, view.label) }, "Edit") : null,
+      !gone && cls && cls.writable ? el("button", { type: "button", class: "btn small primary", id: "records-edit", onclick: () => edit(iri, view.label) }, "Edit") : null,
       geometries.length ? el("a", { class: "btn small", href: "/$/ui/map/" + enc(state.ds) + "?feature=" + enc(iri) }, "Map") : null,
       openIn);
     const head = el("div", { class: "records-record-head" },
@@ -868,7 +890,7 @@ window.TripleTrailRecords = (function () {
     if (early !== undefined) mark(early, drawn, note, cls);
     else flagging.then((flags) => { if (state.iri === iri && box.contains(head)) mark(flags, drawn, note, cls); });
     // A link's field on a record that cannot be edited: its row marked (#1157).
-    const linked = state.field && keyOf(cls, state.field);
+    const linked = state.field && cls && keyOf(cls, state.field);
     let hit = null;
     if (linked) {
       state.field = null;
@@ -982,22 +1004,23 @@ window.TripleTrailRecords = (function () {
   /** The record `iri` (null for a new one) in the edit form of records-edit.js (#82). */
   function edit(iri, label, field) {
     const box = document.getElementById("records-record");
-    if (!box || !state.cls || !window.TripleTrailRecordEdit) return;
+    // The record's own class (#1500), the grid's for a new record.
+    const cls = (iri && state.recCls) || state.cls;
+    if (!box || !cls || !window.TripleTrailRecordEdit) return;
     box.hidden = false;
     // The form fills the drawer, widened for a geometry's map; Esc no longer closes it.
     box.classList.add("records-editing", "records-drawer-wide");
     box.removeAttribute("aria-labelledby");
     box.setAttribute("aria-label", iri ? "Edit " + (label || iri.replace(/^.*[#/]/, "") || iri) : "New record");
-    const cls = state.cls;
-    const refresh = () => { if (state.table && state.cls === cls) state.table.setData(); };
+    const refresh = () => { if (state.table) state.table.setData(); };
     // Opened from a finding (#1157): the form at that key, and an offer to check again after.
     const focus = field ? keyOf(cls, field) : null;
     state.field = null;
     reveal(box);
     Promise.resolve(window.TripleTrailRecordEdit.open(ui, {
       box, ds: state.ds, cls, iri, label: label || null, field: focus,
-      saved: (id) => { refresh(); record(id).then(() => { if (focus) recheck(id, cls); }); },
-      closed: () => (iri ? record(iri) : shut()),
+      saved: (id) => { refresh(); record(id, { cls }).then(() => { if (focus) recheck(id, cls); }); },
+      closed: () => (iri ? record(iri, { cls }) : shut()),
       deleted: () => { shut(); refresh(); },
     })).then(() => reveal(box));
   }
@@ -1103,7 +1126,7 @@ window.TripleTrailRecords = (function () {
           i.count > i.subjects.length ? el("span", { class: "muted small" }, " (" + ui.fmtNum(i.count) + ")") : null),
         el("dd", {}, i.subjects.filter((s) => s.type === "uri").map((s, n) => el("span", {}, n ? ", " : null,
           el("a", { href: recordHref(s.value), title: s.value,
-            onclick: (e) => { e.preventDefault(); record(s.value); } }, s.label || s.value.replace(/^.*[#/]/, "")))))])),
+            onclick: (e) => { e.preventDefault(); record(s.value, { cls: null }); } }, s.label || s.value.replace(/^.*[#/]/, "")))))])),
       view.incomingTruncated ? el("p", { class: "muted small" }, "More resources link to it; Describe lists them.") : null);
   }
 

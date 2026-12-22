@@ -39,9 +39,15 @@ after(async () => {
   for (const f of cleanup.reverse()) await f();
 });
 
-/** One server on the guide's network in a store of its own, for every test (they only read). */
+/** One server on the guide's network in a store of its own, for every test that only reads. */
 async function serve() {
   if (base) return base;
+  base = await start();
+  return base;
+}
+
+/** A server on the guide's network in a store of its own: its address. */
+async function start() {
   assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
   const dir = mkdtempSync(join(tmpdir(), "ui-records-drawer-"));
   const server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--location", join(dir, "store"), "--load", network],
@@ -51,7 +57,7 @@ async function serve() {
     await new Promise((r) => (server.exitCode === null && server.signalCode === null ? server.on("exit", r) : r()));
     rmSync(dir, { recursive: true, force: true });
   });
-  base = await new Promise((done, fail) => {
+  const url = await new Promise((done, fail) => {
     let seen = "";
     const look = (chunk) => {
       seen += chunk;
@@ -63,16 +69,16 @@ async function serve() {
     server.on("exit", (code) => fail(new Error(`tripletrail exited (${code}): ${seen}`)));
   });
   for (let i = 0; i < 200; i++) {
-    const r = await fetch(base + "/$/ready").catch(() => null);
+    const r = await fetch(url + "/$/ready").catch(() => null);
     if (r && r.ok && (await r.json()).ready) break;
     await new Promise((r) => setTimeout(r, 50));
   }
   browser ??= await chromium.launch();
-  return base;
+  return url;
 }
 
-async function open(path, viewport = { width: 1440, height: 900 }, before) {
-  const url = await serve();
+async function open(path, viewport = { width: 1440, height: 900 }, before, server) {
+  const url = server ?? await serve();
   const context = await browser.newContext({ viewport });
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
   if (before) await context.addInitScript(before);
@@ -263,6 +269,50 @@ test("the link opens the record; a record without a geometry has no map; a gone 
   assert.equal(await drawer(page).locator(".records-sketch").count(), 0);
   assert.equal(await drawer(page).getByRole("link", { name: "Map" }).count(), 0);
   await rows(page).first().waitFor();
+});
+
+test("Ctrl+click on a reference opens and edits the record in its own class (#1500)", async (t) => {
+  // It writes, so it has a server of its own.
+  const own = await start();
+  const { context, page, errors } = await open("/$/ui/records/ds?class=Section", undefined, undefined, own);
+  const failed = [];
+  page.on("response", (r) => { if (r.status() >= 400) failed.push(r.status() + " " + r.request().method() + " " + r.url()); });
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await rows(page).first().waitFor();
+  // S01's "from" is Brussels-South, a station.
+  const from = rows(page).first().locator(".tabulator-cell[tabulator-field=from] a.records-ref");
+  await from.click({ modifiers: ["ControlOrMeta"] });
+  await title(page).filter({ hasText: "Brussels-South" }).waitFor();
+  assert.match(await drawer(page).locator(".records-record-head").innerText(), /Station/);
+  // The address names the record's class beside the grid's, and the grid stays on sections.
+  await page.waitForFunction(() => new URL(location.href).searchParams.get("of"));
+  const address = new URL(page.url()).searchParams;
+  assert.equal(address.get("class"), "Section");
+  assert.equal(address.get("of"), "Station");
+  assert.equal(address.get("iri"), EX + "BXS");
+  // Edit opens the station's form and saves to the station.
+  await drawer(page).getByRole("button", { name: "Edit" }).click();
+  const code = page.locator("#records-edit-code-0");
+  await code.waitFor();
+  assert.equal(await code.inputValue(), "BXS");
+  await code.fill("BXS-1");
+  const saved = page.waitForResponse((r) => r.request().method() !== "GET" && r.url().includes("/api/v1/Station/") && !r.url().includes("dry="));
+  await page.click("#records-save");
+  assert.equal((await saved).status() < 300, true, "the station was saved");
+  await title(page).filter({ hasText: "Brussels-South" }).waitFor();
+  assert.match(await drawer(page).innerText(), /BXS-1/);
+  assert.deepEqual(failed, [], "no request failed");
+  // The address opens the same record again, as a station.
+  await page.goto(page.url());
+  await title(page).filter({ hasText: "Brussels-South" }).waitFor();
+  assert.equal(await drawer(page).getByRole("button", { name: "Edit" }).count(), 1);
+  await drawer(page).getByRole("button", { name: "Edit" }).click();
+  await code.waitFor();
+  assert.equal(await code.inputValue(), "BXS-1");
+  assert.deepEqual(failed, [], "no request failed");
 });
 
 test("on a phone the drawer covers the page and closes", async (t) => {
