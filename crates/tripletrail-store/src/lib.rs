@@ -3717,6 +3717,118 @@ impl<'a> Transaction<'a> {
     /// A read-only view of the store as this transaction sees it so far.
     /// What this transaction changed so far, as ids: each quad added (`true`) or removed
     /// (`false`), once.
+    /// The id of a graph's name; `0` for the default graph, `None` for a name the dictionary
+    /// does not hold (so no quad is in that graph).
+    fn graph_id(&self, graph: GraphNameRef<'_>) -> Option<u64> {
+        let term: TermRef<'_> = match graph {
+            GraphNameRef::DefaultGraph => return Some(0),
+            GraphNameRef::NamedNode(n) => n.into(),
+            GraphNameRef::BlankNode(b) => b.into(),
+        };
+        term_id(&self.store().inner.d().dict.read_unpoisoned(), term).map(|id| id.0)
+    }
+
+    /// The quads of the graphs `pattern` selects as this transaction sees them, as ids, read
+    /// from the transaction's start and its changes: [`Transaction::view`] would apply every
+    /// change to a copy of the index first, which after a large insert took most of a
+    /// `MOVE` (#1534).
+    fn graph_quads(&self, pattern: index::Pattern) -> Vec<[u64; 4]> {
+        let selects = |q: &[u64; 4]| match pattern.g {
+            Some(g) => q[3] == g,
+            None => pattern.all_graphs || q[3] != 0,
+        };
+        let mut quads: Vec<[u64; 4]> = self
+            .base
+            .scan(pattern)
+            .filter(|q| self.pending.get(q) != Some(&false))
+            .collect();
+        quads.extend(
+            self.pending
+                .iter()
+                .filter(|&(q, &added)| added && selects(q))
+                .map(|(q, _)| *q),
+        );
+        quads
+    }
+
+    fn graph_pattern(g: Option<u64>, all_graphs: bool) -> index::Pattern {
+        index::Pattern {
+            s: None,
+            p: None,
+            o: None,
+            g,
+            all_graphs,
+        }
+    }
+
+    /// Whether the graph holds a quad, as this transaction sees it.
+    pub fn graph_has_quads(&self, graph: GraphNameRef<'_>) -> bool {
+        let Some(g) = self.graph_id(graph) else {
+            return false;
+        };
+        self.base
+            .scan(Self::graph_pattern(Some(g), false))
+            .any(|q| self.pending.get(&q) != Some(&false))
+            || self.pending.iter().any(|(q, &added)| added && q[3] == g)
+    }
+
+    /// Removes every quad of `graph` (`None`: every graph, or the named graphs only), by id,
+    /// without decoding a term (`DROP` and `CLEAR`, #1534). Returns how many it removed.
+    pub fn clear_graphs(&mut self, graph: Option<GraphNameRef<'_>>, named_only: bool) -> usize {
+        let pattern = match graph {
+            Some(graph) => match self.graph_id(graph) {
+                Some(g) => Self::graph_pattern(Some(g), false),
+                None => return 0,
+            },
+            None => Self::graph_pattern(None, !named_only),
+        };
+        let quads = self.graph_quads(pattern);
+        for &q in &quads {
+            self.remove_ids(q);
+        }
+        quads.len()
+    }
+
+    /// Adds every triple of `from` (with `from_all`: of every graph, the default one
+    /// included) to the graph `to`, by id: what `ADD`, and `COPY` and `MOVE` after their drop,
+    /// do (#1534). Returns how many quads it read.
+    pub fn copy_graph(
+        &mut self,
+        from: GraphNameRef<'_>,
+        from_all: bool,
+        to: GraphNameRef<'_>,
+    ) -> usize {
+        let pattern = if from_all {
+            Self::graph_pattern(None, true)
+        } else {
+            match self.graph_id(from) {
+                Some(g) => Self::graph_pattern(Some(g), false),
+                None => return 0,
+            }
+        };
+        let quads = self.graph_quads(pattern);
+        if quads.is_empty() {
+            return 0;
+        }
+        let to = match to {
+            GraphNameRef::DefaultGraph => 0,
+            GraphNameRef::NamedNode(n) => {
+                let data = self.store().inner.d();
+                let mut dict = data.dict_write();
+                self.interner.term(&mut dict, n.into())
+            }
+            GraphNameRef::BlankNode(b) => {
+                let data = self.store().inner.d();
+                let mut dict = data.dict_write();
+                self.interner.term(&mut dict, b.into())
+            }
+        };
+        for &[s, p, o, _] in &quads {
+            self.insert_ids([s, p, o, to]);
+        }
+        quads.len()
+    }
+
     pub fn pending_ids(&self) -> Vec<([u64; 4], bool)> {
         self.pending.iter().map(|(q, a)| (*q, *a)).collect()
     }

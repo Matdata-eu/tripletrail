@@ -42,6 +42,10 @@ const RUNS_RATIO: usize = 8;
 const MERGE_RATIO: usize = 64;
 /// See [`MERGE_RATIO`].
 const MERGE_RUNS: usize = 8;
+
+/// From how many changes a fold builds the permutations one after another rather than all at
+/// once (#1534): each holds a sorted copy of the changes while it is built.
+const SEQUENTIAL_FOLD_FROM: usize = 1 << 20;
 /// A store idle for a while merges its remaining runs into segments of up to this many
 /// quads (#442): rewriting a larger one takes minutes of I/O that the next writes would wait
 /// on (a billion quads: about 20 minutes per permutation set), so its runs wait for
@@ -1547,7 +1551,7 @@ impl QuadIndex {
     fn fold_spog(&mut self, delta: Vec<(Key, i64)>) {
         let spill = self.spill.clone();
         let pinned = self.pinned;
-        self.perms.par_iter_mut().enumerate().for_each(|(i, perm)| {
+        let fold = |(i, perm): (usize, &mut Perm)| {
             *perm = if i == 0 {
                 perm.folded(&delta, spill.as_deref(), pinned)
             } else {
@@ -1558,7 +1562,15 @@ impl QuadIndex {
                 keys.par_sort_unstable();
                 perm.folded(&keys, spill.as_deref(), pinned)
             };
-        });
+        };
+        // A large delta is folded one permutation at a time, each sorted on every core: in
+        // parallel, all eight copies of the changes were in memory at once, which for a
+        // `MOVE` of 11 million quads was most of its peak (#1534).
+        if delta.len() >= SEQUENTIAL_FOLD_FROM {
+            self.perms.iter_mut().enumerate().for_each(fold);
+        } else {
+            self.perms.par_iter_mut().enumerate().for_each(fold);
+        }
     }
 
     /// Whether a quad is in a named graph: one seek.
