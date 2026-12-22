@@ -220,6 +220,10 @@ pub const DEFAULT_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(60);
 /// A running server's settings.
 #[derive(Clone, Debug)]
 pub struct Options {
+    /// For tests only: routes let a caller with limited write grants through without their
+    /// own checks, so that the store's check at commit (DR 0020) is what refuses.
+    #[doc(hidden)]
+    pub unchecked_route_writes: bool,
     /// Longest a query or update may run; `None` for no limit. A request may ask for less
     /// with a `timeout` parameter in seconds, never for more.
     pub timeout: Option<Duration>,
@@ -468,6 +472,7 @@ impl Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            unchecked_route_writes: false,
             timeout: None,
             threads: 4,
             config_file: None,
@@ -1439,12 +1444,23 @@ impl HttpError {
     }
 }
 
+/// Whether the store refused a commit past the request's write grant (DR 0020).
+fn past_the_grant(e: &tripletrail::store::DatasetError) -> bool {
+    use tripletrail::store::{DatasetError, StoreError, UpdateError};
+    matches!(
+        e,
+        DatasetError::Store(StoreError::Forbidden(_))
+            | DatasetError::StoreUpdate(UpdateError::Store(StoreError::Forbidden(_)))
+    )
+}
+
 impl From<tripletrail::Error> for HttpError {
     fn from(e: tripletrail::Error) -> Self {
         let message = e.to_string();
         match e {
             tripletrail::Error::Syntax(_) | tripletrail::Error::Request(_) => Self(400, message),
             tripletrail::Error::Forbidden(_) => Self(403, message),
+            tripletrail::Error::Dataset(ref d) if past_the_grant(d) => Self(403, message),
             _ if e.is_bad_service_request() => Self(400, message),
             _ if message.contains("read-only") => Self(405, "The dataset is read-only".to_owned()),
             _ if message.contains("cancelled") => Self(503, TIMED_OUT.to_owned()),
@@ -1497,6 +1513,7 @@ impl From<tripletrail::store::DatasetError> for HttpError {
                 Self(405, "The dataset is read-only".to_owned())
             }
             tripletrail::store::DatasetError::Loader(_) => Self(400, e.to_string()),
+            _ if past_the_grant(&e) => Self(403, e.to_string()),
             _ if damaged_file(&e.to_string()).is_some() => Self::damaged(&e.to_string()),
             _ => Self(500, e.to_string()),
         }
@@ -1731,6 +1748,11 @@ struct Context {
     writable: Option<tripletrail::ReadableGraphs>,
     /// The graphs the caller may remove triples from, when it may add to more (#1520).
     deletable: Option<tripletrail::ReadableGraphs>,
+    /// The caller's write grants when they are limited (#201, #1520), whatever the route:
+    /// the store checks every commit of the request against them (DR 0020). Unlike
+    /// `writable` and `deletable`, which a route that checks graph by graph sets, this is
+    /// always set for such a caller.
+    write_grant: Option<WriteSets>,
     /// The row rules that apply to the caller (#202), compiled with the query.
     row_rules: Option<tripletrail::RowRules>,
     /// The chosen dataset's limits.
@@ -1755,6 +1777,13 @@ struct Context {
     /// `None` when a write could not be counted (a bulk load).
     #[cfg(feature = "enterprise")]
     graph_changes: Option<Vec<tripletrail::GraphChanges>>,
+}
+
+/// The graphs a caller may add to and remove from; `None`, any.
+#[derive(Clone)]
+struct WriteSets {
+    insert: Option<tripletrail::ReadableGraphs>,
+    remove: Option<tripletrail::ReadableGraphs>,
 }
 
 impl Context {
@@ -2122,7 +2151,11 @@ fn handle(state: &Arc<State>, mut request: Request) {
     // request instead of taking the worker thread down with it.
     let mut answer = || {
         panic::catch_unwind(AssertUnwindSafe(|| {
-            route(state, &mut request, &mut context)
+            // The write grant is the request's (DR 0020): none is left from another.
+            tripletrail::store::grant::clear();
+            let routed = route(state, &mut request, &mut context);
+            tripletrail::store::grant::clear();
+            routed
         }))
         .unwrap_or_else(|payload| Err(HttpError(500, panic_message(&*payload))))
     };
@@ -3004,6 +3037,22 @@ pub(crate) fn use_dataset(
     // Set first, so a refusal counts in the dataset's statistics.
     context.dataset = Some(Arc::clone(entry));
     context.limits = limits;
+    // The store checks every commit of this request against the caller's grants too
+    // (DR 0020), whatever route wrote it.
+    if let Some(grant) = &context.write_grant
+        && let Some(store) = entry.engine.store_id()
+    {
+        let set = |g: &tripletrail::ReadableGraphs| tripletrail::store::grant::GraphSet {
+            default_graph: g.default_graph,
+            named: g.named.clone(),
+        };
+        tripletrail::store::grant::set(tripletrail::store::grant::WriteGrant {
+            store,
+            insert: grant.insert.as_ref().map(set),
+            remove: grant.remove.as_ref().map(set),
+            strict: !state.options.unchecked_route_writes,
+        });
+    }
     context.permit = Some(limits::enter(entry, &limits)?);
     // After taking its turn, so a wait counts under the dataset's maxConcurrent.
     #[cfg(feature = "replication")]
@@ -4628,10 +4677,18 @@ fn check_access(
     }
     // Writes to some graphs only, or appends (#1520), where they are checked graph by graph;
     // elsewhere they are refused.
-    if access.limited_write() && partial_ok {
-        context.writable = (!access.append).then(|| auth.appendable_graphs(caller, names));
+    // Read once, for the route's checks and the store's alike: read twice, a policy swapped
+    // in between let the route allow a write that the store's commit check then refused.
+    context.write_grant = access.limited_write().then(|| WriteSets {
+        insert: (!access.append).then(|| auth.appendable_graphs(caller, names)),
+        remove: Some(auth.writable_graphs(caller, names)),
+    });
+    if let Some(grant) = &context.write_grant
+        && partial_ok
+    {
+        context.writable = grant.insert.clone();
         if access.appends() {
-            context.deletable = Some(auth.writable_graphs(caller, names));
+            context.deletable = grant.remove.clone();
         }
     }
     if let Some(rules) = row_rules_of(auth, caller, names, context.readable.as_ref()) {
@@ -4925,7 +4982,10 @@ fn may_write_by_rights(
         // A caller that may write some graphs (#201) is let through where `writable` is set:
         // the engine and the Graph Store Protocol check each graph written.
         // So is one that appends (#1520), where `deletable` is set.
-        return if context.access.is_some_and(|a| a.write) || context.limited_write() {
+        return if context.access.is_some_and(|a| a.write)
+            || context.limited_write()
+            || (state.options.unchecked_route_writes && context.write_grant.is_some())
+        {
             Ok(())
         } else {
             Err(auth::refuse(

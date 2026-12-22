@@ -519,3 +519,80 @@ fn accents_newlines_and_odd_names_do_not_break_the_draft() {
         assert_eq!(code, 400, "{name}: {body}");
     }
 }
+
+/// DR 0020: with the routes' own checks switched off (tests only), a write past the caller's
+/// graph grants is still refused by the store at commit, on a route that does not check
+/// graph by graph: the import's run.
+#[test]
+fn the_store_refuses_an_import_past_the_grants_at_commit() {
+    use tripletrail::oxigraph::io::RdfFormat;
+    let dir = tripletrail_testdir::tempdir("import-commit-grants");
+    let sg = "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n@prefix ex: <http://example.org/> .\n";
+    std::fs::write(
+        dir.join("kg.ttl"),
+        format!(
+            "{sg} ex:Editors a sg:Policy ; sg:group \"editors\" ; sg:readAllGraphs true ; sg:writeGraph <urn:wip> ."
+        ),
+    )
+    .unwrap();
+    let hash = tripletrail_server::auth::to_hex(&tripletrail_server::auth::sha256(b"editor"));
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{{"sha256": "{hash}", "agent": "https://example.org/people/editor", "groups": ["editors"]}}]}}, "datasets": {{"kg": {{"policies": ["kg.ttl"]}}}}}}"#
+        ),
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::TriG,
+            &b"<urn:release> { <urn:a> <urn:p> \"release\" }"[..],
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options {
+            auth_config: Some(dir.join("guard.json")),
+            unchecked_route_writes: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let send = |path: &str, body: &str| {
+        status(
+            ureq::post(&format!("{base}{path}"))
+                .set("X-API-Key", "editor")
+                .send_string(body),
+        )
+    };
+    let (code, body) = send("/kg/import?name=a.csv", "x\n1\n");
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    let id = upload["id"].as_str().unwrap();
+    let make = "CONSTRUCT { <urn:made> <urn:p> 1 } WHERE {}";
+    let (code, body) = send(&format!("/kg/import/{id}/run?graph=urn:release"), make);
+    assert_eq!(code, 403, "{body}");
+    assert!(body.contains("urn:release"), "{body}");
+    let ask = |q: &str| {
+        ureq::get(&format!("{base}/kg/query"))
+            .set("X-API-Key", "editor")
+            .set("Accept", "application/sparql-results+json")
+            .query("query", q)
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap()
+            .contains("true")
+    };
+    assert!(ask(
+        "ASK { GRAPH <urn:release> { <urn:a> <urn:p> \"release\" } }"
+    ));
+    assert!(!ask("ASK { GRAPH ?g { <urn:made> ?p ?o } }"));
+    // Into its own graph, the same run commits.
+    let (code, body) = send(&format!("/kg/import/{id}/run?graph=urn:wip"), make);
+    assert_eq!(code, 200, "{body}");
+}

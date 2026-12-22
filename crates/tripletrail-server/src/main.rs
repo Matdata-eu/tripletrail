@@ -3541,6 +3541,7 @@ fn serve(args: ServeArgs) -> Result<()> {
         &bind,
         Vec::new(),
         Options {
+            unchecked_route_writes: false,
             timeout,
             threads,
             keep_alive_timeout,
