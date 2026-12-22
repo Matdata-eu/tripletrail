@@ -122,15 +122,17 @@ pub(crate) fn route(
             let rows_ok = reads || row_writes(more);
             crate::check_access(state, context, &[id, entry.name.as_str()], true, rows_ok)?;
             // A caller who reads only some graphs (#203) gets the reads, kept to those graphs,
-            // and no writes, not even graph by graph; nor does a caller with row rules who may
-            // write only some graphs.
-            let limited = context.readable.is_some()
-                || (context.row_rules.is_some() && context.writable.is_some());
+            // and no writes, not even graph by graph; nor does a caller who may write only
+            // some graphs: this API's statement writes, updates and transactions do not check
+            // each graph written.
+            let limited = context.readable.is_some() || context.writable.is_some();
             if limited && !reads {
                 let why = if context.row_rules.is_some() {
                     "Row-level rules limit what you see of"
-                } else {
+                } else if context.readable.is_some() {
                     "You may read only some graphs of"
+                } else {
+                    "You may write only some graphs of"
                 };
                 let caller = context
                     .caller
