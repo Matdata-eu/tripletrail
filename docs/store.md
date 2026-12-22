@@ -449,6 +449,13 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
     triples to a large dataset does not rewrite it.
   - A checkpoint replaces the previous one by renaming a pointer file.
   - On open, a transaction cut short by a crash is dropped.
+  - On open, the log is replayed from the file in batches of 262,144 changes, each applied
+    before the next is read (#1562). A store of 5M quads with a 550 MB log of 10M changes
+    opens under a 500 MB memory limit. Holding the whole log as decoded quads, it peaked at
+    5.5 GB and was killed under a 1.5 GB limit. The batches cost time: that open takes about
+    55 s rather than 42 s. Nothing on disk changes while the log replays, so an open that
+    stops part way (a crash, a kill) replays the whole log again the next time. A read-write open then folds a log larger than 256 MB, which a crash or a
+    kill can leave, into a new checkpoint, so that the next open does not replay it again.
   - The log is folded into a new checkpoint once it reaches 256 MB
     (`Store::set_checkpoint_log_size`). A commit is complete once it is in the log: if that
     checkpoint fails (a full disk, say), the commit still succeeds, the log is kept, and the

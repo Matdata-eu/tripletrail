@@ -729,7 +729,12 @@ impl Store {
         // A store marked so before checkpoints said whether they hold compact keys.
         store.inner.d().dict_write().note_compact(render_wkt);
         store.replay(log)?;
+        // Opens the checkpoint's files first: a checkpoint below replaces its directory.
         store.verify_in_background(checkpoint);
+        // A log past the size a commit checkpoints at, left by a crash or a kill: folded now,
+        // so that the next open does not replay it again (#1562). Not while the files of a
+        // large store are checked: the first commit or the close does it then.
+        store.checkpoint_if_due(false);
         store.merge_in_background(&store.inner.writer.lock_unpoisoned());
         Ok(store)
     }
@@ -1047,22 +1052,83 @@ impl Store {
     }
 
     /// Applies logged transactions read at open.
-    fn replay(&self, log: Vec<(bool, Quad)>) -> Result<(), StoreError> {
-        let store = self;
-        if !log.is_empty() {
-            let mut writer = store.inner.writer.lock_unpoisoned();
-            let mut txn = Transaction::new(store);
-            for (insert, quad) in log {
-                if insert {
-                    txn.insert(quad.as_ref());
-                } else {
-                    txn.remove(quad.as_ref());
+    /// Applies the changes of the write-ahead log `log` (as it opens), read from the file in
+    /// batches of [`REPLAY_BATCH`] changes, each committed (in memory only) before the next is
+    /// read (#1562). The log's changes in order give the same quads in any batches. A log of
+    /// one large write held as decoded quads all at once took about ten times its size in
+    /// memory. Nothing on disk changes, so an open that stops part way replays the whole log
+    /// again next time.
+    fn replay(&self, log: persist::LogTail) -> Result<(), StoreError> {
+        self.apply_in_batches(|f| persist::replay_log(&log, f))
+    }
+
+    /// Applies logged `changes` held in memory (an online compaction's catch-up), as
+    /// [`Store::replay`] does.
+    pub(crate) fn replay_changes(&self, changes: Vec<(bool, Quad)>) -> Result<(), StoreError> {
+        self.apply_in_batches(|f| changes.into_iter().try_for_each(|(i, q)| f(i, q)))
+    }
+
+    /// Applies the changes that `feed` gives its argument, in order, committed in batches.
+    fn apply_in_batches(
+        &self,
+        feed: impl FnOnce(
+            &mut dyn FnMut(bool, Quad) -> Result<(), StoreError>,
+        ) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let batch = REPLAY_BATCH.get().max(1);
+        let fail_after = REPLAY_FAIL_AFTER.get();
+        let mut writer = self.inner.writer.lock_unpoisoned();
+        let mut txn = Some(Transaction::new(self));
+        let (mut changes, mut batches) = (0usize, 0usize);
+        let mut commit = |txn: Transaction<'_>, writer: &mut Option<persist::Disk>| {
+            let pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
+            self.commit(&pending, false, false, writer)?;
+            batches += 1;
+            if fail_after.is_some_and(|n| batches >= n) {
+                return Err(StoreError::Io(std::io::Error::other(
+                    "replay stopped (test)",
+                )));
+            }
+            Ok::<_, StoreError>(())
+        };
+        feed(&mut |insert, quad| {
+            let t = txn.get_or_insert_with(|| Transaction::new(self));
+            if insert {
+                t.insert(quad.as_ref());
+            } else {
+                t.remove(quad.as_ref());
+            }
+            changes += 1;
+            if changes % batch == 0 {
+                // Committed before the next batch starts: that one reads the quads this one
+                // leaves (a transaction removes only what is there when it starts).
+                if let Some(done) = txn.take() {
+                    commit(done, &mut writer)?;
                 }
             }
-            let pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
-            store.commit(&pending, false, false, &mut writer)?;
+            Ok(())
+        })?;
+        match txn {
+            Some(t) => commit(t, &mut writer),
+            None => Ok(()),
         }
-        Ok(())
+    }
+
+    /// Sets, for the calling thread, how many changes of the write-ahead log an open replays
+    /// at a time, and after how many batches it stops with an error, as a crash would (for
+    /// tests).
+    #[doc(hidden)]
+    pub fn replay_in_batches(changes: usize, fail_after: Option<usize>) {
+        REPLAY_BATCH.set(changes);
+        REPLAY_FAIL_AFTER.set(fail_after);
+    }
+
+    /// Sets, for the calling thread, the log size (in bytes) that the stores it opens start
+    /// with as [`Store::set_checkpoint_log_size`] (256 MB by default), which also decides
+    /// whether an open folds the log it replayed into a checkpoint (for tests).
+    #[doc(hidden)]
+    pub fn checkpoint_log_size_at_open(bytes: u64) {
+        persist::set_open_checkpoint_at(bytes);
     }
 
     /// Whether the store is kept on disk.
@@ -4174,6 +4240,14 @@ impl Default for Ephemeral {
             ids: hashbrown::HashTable::new(),
         }
     }
+}
+
+thread_local! {
+    /// The changes of the write-ahead log an open replays at a time (#1562): about 100 MB of
+    /// decoded quads and pending changes at most, whatever the size of the log.
+    static REPLAY_BATCH: std::cell::Cell<usize> = const { std::cell::Cell::new(1 << 18) };
+    /// Stops a replay after this many batches, as a crash would (for tests).
+    static REPLAY_FAIL_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 thread_local! {

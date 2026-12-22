@@ -447,6 +447,18 @@ fn check_len(
 }
 
 thread_local! {
+    /// The log size at which the stores opened on this thread checkpoint (#1562).
+    static OPEN_CHECKPOINT_AT: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(CHECKPOINT_LOG_SIZE) };
+}
+
+/// Sets, for this thread, the log size at which the stores it opens checkpoint: at a commit,
+/// and after the replay of a log that size or larger as they open (for tests).
+pub(crate) fn set_open_checkpoint_at(bytes: u64) {
+    OPEN_CHECKPOINT_AT.set(bytes);
+}
+
+thread_local! {
     /// Checkpoints larger than this are checked in the background (see [`Check::Lengths`]).
     static BACKGROUND_ABOVE: std::cell::Cell<u64> = const { std::cell::Cell::new(1 << 30) };
 }
@@ -1245,16 +1257,7 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 #[allow(clippy::type_complexity)]
 pub(crate) fn open(
     dir: &Path,
-) -> Result<
-    (
-        Dictionary,
-        QuadIndex,
-        Option<Saved>,
-        Disk,
-        Vec<(bool, Quad)>,
-    ),
-    StoreError,
-> {
+) -> Result<(Dictionary, QuadIndex, Option<Saved>, Disk, LogTail), StoreError> {
     fs::create_dir_all(dir)?;
     // Before reading anything: another writer could be replacing the checkpoint (#296).
     let lock = match lock(dir, true)? {
@@ -1303,7 +1306,13 @@ pub(crate) fn open(
         }
     }
     let wal_file = wal_path(dir, generation);
-    let (log, committed, transactions) = read_log(&wal_file)?;
+    // Read line by line, without decoding a quad: the changes are replayed from the file in
+    // batches (#1562).
+    let (committed, transactions) = log_extent(&wal_file)?;
+    let log = LogTail {
+        path: wal_file.clone(),
+        len: committed,
+    };
     let wal = OpenOptions::new()
         .create(true)
         .read(true)
@@ -1320,7 +1329,7 @@ pub(crate) fn open(
         wal,
         log_size: committed,
         durable,
-        checkpoint_at: CHECKPOINT_LOG_SIZE,
+        checkpoint_at: OPEN_CHECKPOINT_AT.get(),
         dict_pieces,
         spill: Arc::new(Spill::new(dir)?),
         archive: None,
@@ -1611,6 +1620,110 @@ pub enum LogEntry {
     Load(Option<u64>),
 }
 
+/// The committed part of a store's write-ahead log, for [`replay_log`]: the file and its
+/// length up to the last complete entry.
+pub(crate) struct LogTail {
+    path: PathBuf,
+    len: u64,
+}
+
+/// The length of the log at `path` up to its last complete entry, and its transactions, as
+/// [`scan_log`] counts them, read line by line without decoding a quad (#1562): a log of a
+/// large write holds millions of changes, and decoded all at once they took about ten times
+/// the log's size in memory.
+pub(crate) fn log_extent(path: &Path) -> Result<(u64, u64), StoreError> {
+    use io::BufRead as _;
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(e.into()),
+    };
+    let mut r = io::BufReader::with_capacity(1 << 20, file);
+    let mut line = Vec::new();
+    let (mut pos, mut committed, mut transactions) = (0u64, 0u64, 0u64);
+    // Changes since the last complete entry.
+    let mut pending = false;
+    loop {
+        line.clear();
+        let n = r.read_until(b'\n', &mut line)?;
+        if n == 0 || line.last() != Some(&b'\n') {
+            break; // the end, or a line cut short by a crash
+        }
+        pos += n as u64;
+        let line = &line[..n - 1];
+        match line.first() {
+            Some(b'C') => {
+                log_time(line, path)?;
+                committed = pos;
+                transactions += 1;
+                pending = false;
+            }
+            Some(b'L') => {
+                log_time(line, path)?;
+                committed = pos;
+            }
+            Some(b'+' | b'-') => {
+                if line.len() < 2 {
+                    return Err(corrupt(path));
+                }
+                pending = true;
+            }
+            Some(b'X') => {
+                if !pending {
+                    committed = pos;
+                }
+            }
+            _ => return Err(corrupt(path)),
+        }
+    }
+    Ok((committed, transactions))
+}
+
+/// Calls `f` with each change of the committed part of a log, in order, read line by line
+/// (#1562): only the line being decoded is in memory.
+pub(crate) fn replay_log(
+    log: &LogTail,
+    mut f: impl FnMut(bool, Quad) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    use io::{BufRead as _, Read as _};
+    if log.len == 0 {
+        return Ok(());
+    }
+    let file = File::open(&log.path)?;
+    let mut r = io::BufReader::with_capacity(1 << 20, file.take(log.len));
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if r.read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        if let Some(&op @ (b'+' | b'-')) = line.first() {
+            f(op == b'+', log_quad(&line, &log.path)?)?;
+        }
+    }
+}
+
+/// The quad of a `+ <quad> .` or `- <quad> .` line of the log at `path`.
+fn log_quad(line: &[u8], path: &Path) -> Result<Quad, StoreError> {
+    RdfParser::from_format(RdfFormat::NQuads)
+        .for_slice(line.get(2..).ok_or_else(|| corrupt(path))?)
+        .next()
+        .ok_or_else(|| corrupt(path))?
+        .map_err(|_| corrupt(path))
+}
+
+/// The time of a `C [millis]` or `L [millis]` line of the log at `path`.
+fn log_time(line: &[u8], path: &Path) -> Result<Option<u64>, StoreError> {
+    match line.get(1..) {
+        None | Some([]) => Ok(None),
+        Some(rest) => std::str::from_utf8(rest)
+            .ok()
+            .and_then(|r| r.trim().parse().ok())
+            .map(Some)
+            .ok_or_else(|| corrupt(path)),
+    }
+}
+
 /// The complete transactions of a log (their changes in order), the length of the log up to
 /// the last one, and how many there are.
 type ReadLog = (Vec<(bool, Quad)>, u64, u64);
@@ -1650,16 +1763,7 @@ pub(crate) fn scan_log_bytes(
     path: &Path,
     mut f: impl FnMut(LogEntry) -> bool,
 ) -> Result<u64, StoreError> {
-    let time = |line: &[u8]| -> Result<Option<u64>, StoreError> {
-        match line.get(1..) {
-            None | Some([]) => Ok(None),
-            Some(rest) => std::str::from_utf8(rest)
-                .ok()
-                .and_then(|r| r.trim().parse().ok())
-                .map(Some)
-                .ok_or_else(|| corrupt(path)),
-        }
-    };
+    let time = |line: &[u8]| log_time(line, path);
     let mut pending = Vec::new();
     let mut committed = 0;
     let mut pos = 0;
@@ -1684,12 +1788,7 @@ pub(crate) fn scan_log_bytes(
                 }
             }
             Some(&op @ (b'+' | b'-')) => {
-                let quad = RdfParser::from_format(RdfFormat::NQuads)
-                    .for_slice(line.get(2..).ok_or_else(|| corrupt(path))?)
-                    .next()
-                    .ok_or_else(|| corrupt(path))?
-                    .map_err(|_| corrupt(path))?;
-                pending.push((op == b'+', quad));
+                pending.push((op == b'+', log_quad(line, path)?));
             }
             // Information a reader may go without (#513): skipped, by name or not.
             Some(b'X') => {
@@ -2511,16 +2610,7 @@ pub(crate) fn rename_dir(from: &Path, to: &Path) -> io::Result<()> {
 #[allow(clippy::type_complexity)]
 pub(crate) fn open_read_only(
     dir: &Path,
-) -> Result<
-    (
-        Dictionary,
-        QuadIndex,
-        Option<Saved>,
-        Vec<(bool, Quad)>,
-        Option<File>,
-    ),
-    StoreError,
-> {
+) -> Result<(Dictionary, QuadIndex, Option<Saved>, LogTail, Option<File>), StoreError> {
     // A shared lock: other readers are fine, a writer is not (#296).
     let lock = lock(dir, false)?;
     check_format(dir, false)?;
@@ -2547,8 +2637,9 @@ pub(crate) fn open_read_only(
         let geoms = read_geometries(&cp, true, Some(&dict)).0;
         (dict, quads, geoms)
     };
-    let (log, _, _) = read_log(&wal_path(dir, generation))?;
-    Ok((dict, quads, saved, log, lock))
+    let path = wal_path(dir, generation);
+    let (len, _) = log_extent(&path)?;
+    Ok((dict, quads, saved, LogTail { path, len }, lock))
 }
 fn write_u64s(w: &mut impl Write, values: &[u64]) -> io::Result<()> {
     for chunk in values.chunks(8192) {
