@@ -976,7 +976,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     geometry can be written, **Geometry** under the table says where it **comes from**: a
     latitude and a longitude (WGS 84 degrees), **X and Y in a coordinate system** (an EPSG code
     such as `EPSG:31370`, Belgian Lambert 72), or WKT (in WGS 84, or in the code you give, or in
-    the cell's own `<…>`). Columns named `Lat`/`Lon`, `X`/`Y` or `WKT`/`Geometry` are picked at
+    the cell's own `<…>`). X, or the longitude, comes first in both, in `EPSG:4326` too; only a
+    cell's own `<…>` keeps the order of a GeoSPARQL literal, latitude first in `EPSG:4326`. Columns named `Lat`/`Lon`, `X`/`Y` or `WKT`/`Geometry` are picked at
     first; their rows in the table say *Makes the geometry*. A decimal comma is fine. A row
     whose geometry cells are empty keeps the record's geometry.
   - **Review** checks every row against the shapes by itself, and writes nothing. The rows show

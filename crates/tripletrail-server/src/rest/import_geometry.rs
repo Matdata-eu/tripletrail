@@ -8,9 +8,9 @@
 //! ```
 //!
 //! Latitude and longitude are WGS 84 degrees. X and Y are the CRS's easting and northing (or
-//! longitude and latitude, whatever the CRS's axis order). WKT is in `crs` (WGS 84 longitude
-//! and latitude without one), unless a cell starts with its own `<crs IRI>`, as a
-//! `geo:wktLiteral` does. A number may have a decimal comma. A row whose cells are all empty
+//! longitude and latitude, whatever the CRS's axis order). WKT is in `crs` (WGS 84 without
+//! one), X first as X and Y are (longitude first in EPSG:4326 too), unless a cell starts with
+//! its own `<crs IRI>`: then it is a `geo:wktLiteral`, in that CRS's axis order. A number may have a decimal comma. A row whose cells are all empty
 //! leaves the geometry as it is; a value that cannot be read, or a point outside the CRS's area
 //! of use, rejects the row.
 
@@ -209,8 +209,14 @@ impl Columns {
                     (None, Some(k)) => k.clone(),
                     (None, None) => wgs84(),
                 };
+                // The mapping's CRS reads X (longitude) first, as X and Y do and as spreadsheets
+                // and GIS exports write WKT; only a cell's own <CRS IRI> keeps the order of a
+                // geo:wktLiteral (latitude first in EPSG:4326). A geographic CRS keeps its
+                // coordinates longitude first, so the text is read as CRS84 and labelled.
+                let lat_first = own.is_none() && known.crs.is_lat_lon();
+                let read_as = if lat_first { CRS84 } else { known.iri.as_str() };
                 let literal = Term::Literal(Literal::new_typed_literal(
-                    format!("<{}> {text}", known.iri),
+                    format!("<{read_as}> {text}"),
                     tripletrail::geo::WKT_LITERAL,
                 ));
                 let geom =
@@ -220,7 +226,11 @@ impl Columns {
                             format!("{} cannot be read as WKT: {}", headers[*wkt], short(v)),
                         )
                     })?;
-                ((*geom).clone(), known)
+                let mut geom = (*geom).clone();
+                if lat_first {
+                    geom.crs = known.crs.clone();
+                }
+                (geom, known)
             }
         };
         let lon_lat = tripletrail::geo::transform_geom(&geom, &Crs::Crs84);
@@ -450,6 +460,34 @@ mod tests {
             .geometry(&row(["a", "", "", "", "", "POINT(4 x)"]), &headers())
             .unwrap_err();
         assert_eq!(e.1, "WKT cannot be read as WKT: POINT(4 x)");
+        // EPSG:4326 in the mapping reads longitude first, as X and Y do; a cell's own IRI
+        // keeps the literal's order, latitude first.
+        let wgs = Columns::read(Some(&json!({"wkt": "WKT", "crs": "EPSG:4326"})), &headers())
+            .unwrap()
+            .unwrap();
+        let (g, wkt) = wgs
+            .geometry(&row(["a", "", "", "", "", "POINT(4.35 50.85)"]), &headers())
+            .unwrap()
+            .unwrap();
+        assert_eq!(wkt, "POINT(4.35 50.85)");
+        assert_eq!(g.crs, Crs::Epsg4326);
+        let own = "<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(50.85 4.35)";
+        let (_, wkt) = wgs
+            .geometry(&row(["a", "", "", "", "", own]), &headers())
+            .unwrap()
+            .unwrap();
+        assert_eq!(wkt, "POINT(4.35 50.85)");
+        let xy = Columns::read(
+            Some(&json!({"x": "X", "y": "Y", "crs": "EPSG:4326"})),
+            &headers(),
+        )
+        .unwrap()
+        .unwrap();
+        let (_, wkt) = xy
+            .geometry(&row(["a", "", "", "4.35", "50.85", ""]), &headers())
+            .unwrap()
+            .unwrap();
+        assert_eq!(wkt, "POINT(4.35 50.85)");
         let lambert = Columns::read(Some(&json!({"wkt": "WKT", "crs": "31370"})), &headers())
             .unwrap()
             .unwrap();

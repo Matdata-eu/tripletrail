@@ -5548,8 +5548,9 @@ curl http://localhost:7878/kg/api/openapi.json
     `geometry` (#1496) makes the records' geometry from columns: `{"lat": …, "lon": …}` (WGS 84
     degrees), `{"x": …, "y": …, "crs": "EPSG:31370"}` (X and Y, easting and northing, in any CRS
     that transforms: a code, `EPSG:` code, CRS IRI or URN) or `{"wkt": …, "crs": …}` (`crs`
-    optional, WGS 84 longitude and latitude without it; a cell may start with its own
-    `<CRS IRI>`). A number may have a decimal comma. It is written as the OGC API writes a
+    optional, WGS 84 without it). Both forms read X, easting or longitude first, in EPSG:4326
+    and EPSG:4258 too; a WKT cell that starts with its own `<CRS IRI>` is a `geo:wktLiteral`
+    and keeps that CRS's axis order (latitude first in EPSG:4326). A number may have a decimal comma. It is written as the OGC API writes a
     feature's geometry: through the dataset's `tts:geometry` path of one or two properties, in the
     CRS of the geometry it replaces (WGS 84 for a record without one). Each row's geometry is
     reported as `geometry`, WKT in WGS 84 to 7 decimals, and its columns as key `geometry`.

@@ -459,7 +459,7 @@
           : g.form === "wkt" ? [column("wkt", "WKT"), el("label", { class: "ri-geo-part" }, el("span", { class: "small muted" }, "Coordinate system (EPSG code, optional)"), crs)] : [];
       const hint = g.form === "latlon" ? "Degrees, such as 50.8453 and 4.3571; a decimal comma is fine."
         : g.form === "xy" ? "Numbers in the system's unit, such as 149000 and 170000 in Belgian Lambert 72."
-          : g.form === "wkt" ? "Such as POINT(4.3571 50.8453) or LINESTRING(…), longitude first in WGS 84."
+          : g.form === "wkt" ? "Such as POINT(4.3571 50.8453) or LINESTRING(…): X or longitude first, also in EPSG:4326. A cell's own <…> keeps the order of a GeoSPARQL literal."
             : "Existing records keep their geometry; new ones get none.";
       const missing = g.form && !geoSet();
       return el("fieldset", { class: "ri-geo", id: "records-import-geometry" },

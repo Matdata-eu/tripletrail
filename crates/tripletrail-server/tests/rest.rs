@@ -2138,6 +2138,27 @@ fn a_csv_import_makes_geometry_from_lat_lon_x_y_or_wkt() {
     let w = wkt_of("http://example.com/s1");
     assert!(w.starts_with("POINT(4.3") && !w.starts_with('<'), "{w}");
 
+    // EPSG:4326 in the mapping reads longitude first in both forms, as spreadsheets write it.
+    for geometry in [
+        json!({ "wkt": "Geometry", "crs": "EPSG:4326" }),
+        json!({ "x": "X", "y": "Y", "crs": "EPSG:4326" }),
+    ] {
+        let csv = "code,Geometry,X,Y\nW84,POINT(4.35 50.85),4.35,50.85\n";
+        let columns = if geometry.get("wkt").is_some() {
+            json!({ "X": null, "Y": null })
+        } else {
+            json!({ "Geometry": null })
+        };
+        let body = json!({ "dataset": "Station", "csv": csv, "columns": columns,
+            "geometry": geometry });
+        let (status, _, report) = write("POST", &format!("{import}?dry=true"), &body);
+        assert_eq!(status, 200, "{report}");
+        assert_eq!(
+            report["rows"][0]["geometry"], "POINT(4.35 50.85)",
+            "{geometry} {report}"
+        );
+    }
+
     // An empty cell leaves the geometry; bad values reject their rows, and nothing is written.
     let csv = "id,label,Lat,Lon\n\
                http://example.com/s1,Brussels North,,\n\
@@ -2178,5 +2199,11 @@ fn a_csv_import_makes_geometry_from_lat_lon_x_y_or_wkt() {
     let body = json!({ "dataset": "Station", "csv": csv,
         "geometry": { "x": "X", "y": "Y", "crs": "EPSG:99999" } });
     let (status, _, report) = write("POST", &import, &body);
+    assert_eq!(status, 400, "{report}");
+    // A bad parameter is a 400 before any row is read.
+    let csv = "code,Lat,Lon\nZZ2,95,4\n";
+    let body = json!({ "dataset": "Station", "csv": csv,
+        "geometry": { "lat": "Lat", "lon": "Lon" } });
+    let (status, _, report) = write("POST", &format!("{import}?dry=maybe"), &body);
     assert_eq!(status, 400, "{report}");
 }
