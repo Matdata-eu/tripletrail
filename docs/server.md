@@ -3156,6 +3156,9 @@ version.
   {"time":"2026-12-04T20:59:35.364Z","event":"slow_request","dataset":"ds","method":"GET","path":"/ds/tiles/facets/Station","params":{"q":"brussels"},"status":200,"ms":4.16,"steps":[{"step":"query","ms":1.32,"query_hash":"aed8518b2311ff07"},{"step":"query","ms":1.66,"query_hash":"f1733c103edc1c9f"},{"step":"count facets","ms":3.66}]}
   ```
 - **Audit log** (TripleTrail Enterprise, #207): `--audit-log FILE` (`TRIPLETRAIL_AUDIT_LOG`)
+  needs a licence that covers `audit` to start a new log (a missing or empty file, or one that
+  holds only a line cut off); a log that is already running goes on without one (enterprise
+  #228, see [TripleTrail Enterprise](enterprise.md#audit-log)). It
   appends a JSON line for each request that changes something and for each refused attempt
   at one: SPARQL updates, Graph Store Protocol and RDF4J writes, loads, and every change under
   `/$/` (datasets, backups, access policies and keys, shapes, workspaces, sign-out).
@@ -3163,7 +3166,8 @@ version.
   (`TRIPLETRAIL_AUDIT_READS`), as `query` and `read` events (a read refused before its kind is
   known is a `read` too). A line has `seq`, `time`, `event` (`update`,
   `upload`, `admin`, or `change` for a change refused before its kind is known; `start` when
-  the server starts), `method`, `path` (without the query string, which can hold an
+  the server starts, with `licence`: the `id`, `kid`, `customer`, `expires` and `standing` of
+  the licence the server runs under, or `null`; older logs have none), `method`, `path` (without the query string, which can hold an
   update's text; `graph` is kept), `dataset`, `status`, `outcome` (`done`, `refused` for
   401, 403 and 429, `failed`), `agent`, `groups` and `auth` (`apiKey`, `password`,
   `trustedHeaders`, `oidc`, `session`, `anonymous`; no `auth` and a null agent when the

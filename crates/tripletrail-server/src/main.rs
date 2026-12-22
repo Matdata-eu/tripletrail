@@ -4014,7 +4014,12 @@ fn watch_license(server: &Server) {
                 );
             }
         }
-        status.warning().is_some()
+        // An audit log that was running goes on without a licence that covers it (ent #228).
+        let unlicensed_audit = audit_warning(&options, &status);
+        if let Some(w) = &unlicensed_audit {
+            eprintln!("warning: {w}");
+        }
+        status.warning().is_some() || unlicensed_audit.is_some()
     };
     if report() {
         std::thread::spawn(move || {
@@ -4024,6 +4029,16 @@ fn watch_license(server: &Server) {
             }
         });
     }
+}
+
+/// The warning for an audit log that runs without a licence that covers it (ent #228).
+#[cfg(feature = "enterprise")]
+fn audit_warning(
+    options: &Options,
+    status: &tripletrail_enterprise::license::Status,
+) -> Option<String> {
+    (options.audit_log.is_some() && !status.allows(tripletrail_enterprise::features::AUDIT))
+        .then(|| tripletrail_server::AUDIT_UNLICENSED.to_owned())
 }
 
 #[cfg(feature = "enterprise")]
