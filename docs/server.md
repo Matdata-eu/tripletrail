@@ -2750,7 +2750,7 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   reads) as it was before the request, so `<mine>` ends up holding all of it, its own triples
   included. Over the Graph Store Protocol such a caller writes one writable graph, named with
   `?graph=` (or `?default` with `<urn:x-arq:DefaultGraph>`); a TriG or N-Quads body that names
-  any other graph is refused (403, nothing applied). Other services do not take its writes.
+  any other graph is refused (403, nothing applied). Other services, the RDF4J API included, do not take its writes (403); they still answer its reads.
 - `sg:appendAllGraphs true` and `sg:appendGraph <g>` (write terms proposed for the
   sparql-guard spec, #1520) let the caller add to the dataset or those graphs, and never remove
   or replace what is there. They grant no reading: a caller that adds and reads gets
@@ -2762,7 +2762,7 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   would match nothing. Over the Graph Store Protocol such a caller may `POST` (201 for a new
   graph only if it may read the graph, else 204); `PUT` and `DELETE` answer 403. Over the REST
   API ([REST](#rest-api-json-ld)) it may create records and add values; a write that removes or
-  replaces a value answers 403. The RDF4J protocol and `/{ds}/import` refuse its writes. Grants
+  replaces a value answers 403. The RDF4J API and `/{ds}/import` refuse its writes, and answer its reads. Grants
   add up: `sg:writeGraph <wip>` with `sg:appendGraph <log>` deletes in `<wip>` and only adds to
   `<log>`; `sg:writeAllGraphs` includes appending.
 - Row rules (#202, **TripleTrail Enterprise**, #818; see [enterprise](enterprise.md#row-level-policies)): `sg:visibleIf <shape>` hides the targets of the shape that do not conform
@@ -2855,7 +2855,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   `GET /$/access/datasets/{ds}/explain?agent=&groups=` (server admins) explains a caller's
   access (`agent` an IRI or `anonymous`, the default; `groups` separated by commas): whether
   it reads and writes the dataset, whether it may only add (`append`, #1520), the graphs it
-  may read, write or add to (`appendableGraphs`) when only some, the IRIs of
+  may read, write or add to (`appendableGraphs`, `null` when it may add to all) when only
+  some, the IRIs of
   the policies that apply and the row rules in force. With `resource=<iri>` it tells whether
   the caller sees that resource, which `sg:visibleIf` shapes hide it, which of its properties
   `sg:hideProperties` hides and which `sg:editableIf` shapes keep it from being changed (each

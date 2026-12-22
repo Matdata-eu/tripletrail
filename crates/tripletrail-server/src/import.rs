@@ -98,11 +98,7 @@ pub(crate) fn route(
     // A preview's WHERE is free text and a run counts the graph: only for callers who may read
     // and write the whole dataset (routing already refuses graph grants and row rules here;
     // this keeps it so).
-    if context.readable.is_some()
-        || context.writable.is_some()
-        || context.deletable.is_some()
-        || context.row_rules.is_some()
-    {
+    if context.readable.is_some() || context.limited_write() || context.row_rules.is_some() {
         return Err(HttpError(
             403,
             "Importing needs access to the whole dataset: your access is limited to some \

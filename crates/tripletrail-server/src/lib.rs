@@ -1746,6 +1746,14 @@ struct Context {
     graph_changes: Option<Vec<tripletrail::GraphChanges>>,
 }
 
+impl Context {
+    /// Whether the caller may write only some graphs (#201) or only add to some or all (#1520):
+    /// `writable` alone is `None` under `sg:appendAllGraphs`, so routes ask this instead.
+    fn limited_write(&self) -> bool {
+        self.writable.is_some() || self.deletable.is_some()
+    }
+}
+
 /// What lets an update through to a store that is not a dataset (see [`Context::update_gate`]).
 pub(crate) struct UpdateGate {
     /// Whether the caller may change the store; when it may, it writes as a writer.
@@ -4797,10 +4805,7 @@ fn may_write_by_rights(
         // A caller that may write some graphs (#201) is let through where `writable` is set:
         // the engine and the Graph Store Protocol check each graph written.
         // So is one that appends (#1520), where `deletable` is set.
-        return if context.access.is_some_and(|a| a.write)
-            || context.writable.is_some()
-            || context.deletable.is_some()
-        {
+        return if context.access.is_some_and(|a| a.write) || context.limited_write() {
             Ok(())
         } else {
             Err(auth::refuse(

@@ -1214,6 +1214,79 @@ fn a_graph_write_grant_writes_only_its_graphs() {
     );
     assert_eq!(put("team", "?graph=urn:release"), 204);
     assert_eq!(put("team", "?graph=urn:wip"), 403);
+
+    // The RDF4J API answers the team's reads, and refuses its writes, which it could not
+    // keep to the release graph: statements, updates and transactions.
+    let repo = format!("{base}/repositories/assets");
+    let code = |r: Result<ureq::Response, ureq::Error>| match r {
+        Ok(r) => r.status(),
+        Err(ureq::Error::Status(code, _)) => code,
+        Err(e) => panic!("{e}"),
+    };
+    let size = ureq::get(&format!("{repo}/size"))
+        .set("X-API-Key", "team")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    let before = size.trim().to_owned();
+    let nt = "<urn:x> <urn:in> \"rdf4j\" .\n";
+    let release = "context=%3Curn:release%3E";
+    for (method, path, kind, body) in [
+        (
+            "POST",
+            format!("{repo}/statements"),
+            "application/sparql-update",
+            "DELETE DATA { GRAPH <urn:release> { <urn:a> <urn:in> \"release\" } }",
+        ),
+        (
+            "POST",
+            format!("{repo}/statements"),
+            "application/n-triples",
+            nt,
+        ),
+        (
+            "POST",
+            format!("{repo}/statements?{release}"),
+            "application/n-triples",
+            nt,
+        ),
+        (
+            "PUT",
+            format!("{repo}/statements?{release}"),
+            "application/n-triples",
+            nt,
+        ),
+        (
+            "DELETE",
+            format!("{repo}/statements?{release}"),
+            "application/n-triples",
+            "",
+        ),
+        (
+            "POST",
+            format!("{repo}/transactions"),
+            "application/n-triples",
+            "",
+        ),
+    ] {
+        let r = ureq::request(method, &path)
+            .set("X-API-Key", "team")
+            .set("Content-Type", kind);
+        assert_eq!(code(r.send_string(body)), 403, "{method} {path} {body}");
+    }
+    let after = ureq::get(&format!("{repo}/size"))
+        .set("X-API-Key", "team")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert_eq!(after.trim(), before);
+    // The team's Graph Store PUT above left the release graph holding one triple.
+    assert!(ask(
+        "ASK { GRAPH <urn:release> { <urn:b> <urn:in> \"put\" } }"
+    ));
+    assert!(!ask("ASK { <urn:x> ?p ?o }"));
 }
 
 /// A policy swapped while updates run (enterprise #9): each update is judged under one
@@ -4369,7 +4442,9 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
         .load(
             RdfFormat::TriG,
             &b"@prefix ex: <http://example.com/> .
-               <urn:release> { ex:a a ex:Asset ; ex:name \"first\" . }
+               @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+               <urn:release> { ex:a a ex:Asset ; ex:name \"first\" ;
+                 geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] . }
                <urn:wip> { <urn:w> <urn:in> \"wip\" . }
                <urn:log> { <urn:l> <urn:in> \"log\" . }"[..],
         )
@@ -4515,6 +4590,159 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
         "recorder",
         "ASK { <http://example.com/b> <http://example.com/name> \"second\" }"
     ));
+
+    // GraphQL: a create passes; an update or a delete is refused, and changes nothing.
+    let graphql = |query: &str| {
+        let body = serde_json::json!({ "query": query }).to_string();
+        let (code, text) = answer(
+            ureq::post(&format!("{base}/assets/graphql"))
+                .set("X-API-Key", "recorder")
+                .set("Content-Type", "application/json")
+                .send_string(&body),
+        );
+        assert_eq!(code, 200, "{text}");
+        text
+    };
+    let made = graphql(
+        r#"mutation { createAsset(record: {id: "http://example.com/c", name: "third"}) { id } }"#,
+    );
+    assert!(!made.contains("errors"), "{made}");
+    for refused in [
+        r#"mutation { updateAsset(id: "http://example.com/a", record: {name: "changed"}) { id } }"#,
+        r#"mutation { deleteAsset(id: "http://example.com/a") }"#,
+    ] {
+        let text = graphql(refused);
+        assert!(
+            text.contains("403") && text.contains("only add"),
+            "{refused}: {text}"
+        );
+    }
+    assert!(ask(
+        "recorder",
+        "ASK { <http://example.com/c> <http://example.com/name> \"third\" }"
+    ));
+    assert!(ask(
+        "recorder",
+        "ASK { <http://example.com/a> <http://example.com/name> \"first\" }"
+    ));
+
+    // OGC API Features Part 4: a new feature passes; replace, update and delete do not.
+    let ogc = |method: &str, path: &str, body: Option<serde_json::Value>| {
+        let r = ureq::request(
+            method,
+            &format!("{base}/assets/ogc/collections/Asset/items{path}"),
+        )
+        .set("X-API-Key", "recorder");
+        answer(match body {
+            Some(b) => r
+                .set("Content-Type", "application/geo+json")
+                .send_string(&b.to_string()),
+            None => r.call(),
+        })
+    };
+    let feature = serde_json::json!({ "type": "Feature", "geometry": null,
+                                      "properties": { "name": "fourth" } });
+    let (code, body) = ogc("POST", "", Some(feature.clone()));
+    assert_eq!(code, 201, "{body}");
+    let a = "/http%3A%2F%2Fexample.com%2Fa";
+    for (method, body) in [
+        ("PUT", Some(feature)),
+        (
+            "PATCH",
+            Some(serde_json::json!({ "properties": { "name": "patched" } })),
+        ),
+        ("DELETE", None),
+    ] {
+        let (code, text) = ogc(method, a, body);
+        assert_eq!(code, 403, "{method}: {text}");
+    }
+    assert!(ask(
+        "recorder",
+        "ASK { <http://example.com/a> <http://example.com/name> \"first\" ; \
+         <http://www.opengis.net/ont/geosparql#hasGeometry> ?g }"
+    ));
+    assert!(ask(
+        "recorder",
+        "ASK { ?f <http://example.com/name> \"fourth\" }"
+    ));
+
+    // RDF Patch: only added rows pass; a patch that deletes is refused as a whole.
+    let patch = |text: &str| {
+        answer(
+            ureq::post(&format!("{base}/assets/patch"))
+                .set("X-API-Key", "recorder")
+                .set("Content-Type", "application/rdf-patch")
+                .send_string(text),
+        )
+    };
+    let (code, body) = patch("A <urn:p1> <urn:in> \"patched\" .\n");
+    assert_eq!(code, 200, "{body}");
+    let (code, body) =
+        patch("A <urn:p2> <urn:in> \"patched\" .\nD <urn:w> <urn:in> \"wip\" <urn:wip> .\n");
+    assert_eq!(code, 403, "{body}");
+    assert!(ask("recorder", "ASK { <urn:p1> <urn:in> \"patched\" }"));
+    assert!(!ask("recorder", "ASK { <urn:p2> ?p ?o }"));
+    assert!(ask(
+        "recorder",
+        "ASK { GRAPH <urn:wip> { <urn:w> <urn:in> \"wip\" } }"
+    ));
+
+    // The RDF4J API answers the reads and refuses every write, which it would not check.
+    let repo = format!("{base}/repositories/assets");
+    let (code, before) = answer(
+        ureq::get(&format!("{repo}/size"))
+            .set("X-API-Key", "recorder")
+            .call(),
+    );
+    assert_eq!(code, 200, "{before}");
+    let nt = "<urn:x> <urn:in> \"rdf4j\" .\n";
+    for (method, path, kind, body) in [
+        (
+            "POST",
+            format!("{repo}/statements"),
+            "application/sparql-update",
+            "DELETE DATA { GRAPH <urn:wip> { <urn:w> <urn:in> \"wip\" } }",
+        ),
+        (
+            "POST",
+            format!("{repo}/statements"),
+            "application/n-triples",
+            nt,
+        ),
+        (
+            "PUT",
+            format!("{repo}/statements?context=%3Curn:wip%3E"),
+            "application/n-triples",
+            nt,
+        ),
+        (
+            "DELETE",
+            format!("{repo}/statements?context=%3Curn:wip%3E"),
+            "application/n-triples",
+            "",
+        ),
+        (
+            "POST",
+            format!("{repo}/transactions"),
+            "application/n-triples",
+            "",
+        ),
+    ] {
+        let (code, text) = answer(
+            ureq::request(method, &path)
+                .set("X-API-Key", "recorder")
+                .set("Content-Type", kind)
+                .send_string(body),
+        );
+        assert_eq!(code, 403, "{method} {path}: {text}");
+        assert!(text.contains("only add"), "{text}");
+    }
+    let (_, after) = answer(
+        ureq::get(&format!("{repo}/size"))
+            .set("X-API-Key", "recorder")
+            .call(),
+    );
+    assert_eq!(after, before);
 
     // A caller that appends to one graph and reads nothing: it adds there only, its WHERE
     // matches nothing, and a new graph is not told apart from an existing one.
