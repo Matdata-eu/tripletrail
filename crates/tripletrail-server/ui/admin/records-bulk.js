@@ -142,8 +142,11 @@
     }
 
     const rowsOf = (out) => out.rows.map((r) => ({ iri: r.iri, label: r.label || r.iri, values: r.values || {} }));
-    const read = (m, limit, offset) => ui.api("GET", "/" + enc(ctx.ds) + "/search/results",
-      { params: { m: JSON.stringify(m), limit: String(limit), offset: String(offset || 0) } });
+    // A model with `ids` (#1494) goes as a form in a POST: too long for an address.
+    const read = (m, limit, offset) => {
+      const p = { m: JSON.stringify(m), limit: String(limit), offset: String(offset || 0) };
+      return ui.api(m.ids ? "POST" : "GET", "/" + enc(ctx.ds) + "/search/results", m.ids ? { form: p } : { params: p });
+    };
 
     async function preview() {
       stale();

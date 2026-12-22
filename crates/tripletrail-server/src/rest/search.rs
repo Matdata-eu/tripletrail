@@ -166,16 +166,16 @@ pub(crate) fn classes(
     } else {
         Vec::new()
     };
-    let out: Vec<_> = sets
-        .iter()
-        .zip(&counts)
-        // SHACL's own classes are the shapes, not records (as on the map).
-        .filter(|(s, _)| !s.class.as_str().starts_with(SH))
-        .map(|(s, count)| {
-            let api = rest
-                .as_ref()
-                .and_then(|r| r.iter().find(|a| a.class == s.class));
-            let properties: Vec<_> = s
+    let out: Vec<_> =
+        sets.iter()
+            .zip(&counts)
+            // SHACL's own classes are the shapes, not records (as on the map).
+            .filter(|(s, _)| !s.class.as_str().starts_with(SH))
+            .map(|(s, count)| {
+                let api = rest
+                    .as_ref()
+                    .and_then(|r| r.iter().find(|a| a.class == s.class));
+                let properties: Vec<_> = s
                 .fields
                 .iter()
                 .map(|f| {
@@ -205,6 +205,16 @@ pub(crate) fn classes(
                             .any(|k| k.key == f.key && k.predicate.is_some())),
                     });
                     if let Some(t) = target {
+                        // The target's keys a CSV import can match its records by (#1495).
+                        let by: Vec<&str> = sets
+                            .iter()
+                            .find(|x| x.slug == t)
+                            .and_then(|x| rest.as_ref()?.iter().find(|a| a.class == x.class))
+                            .map(|a| super::import::match_keys(a).map(|f| f.key.as_str()).collect())
+                            .unwrap_or_default();
+                        if !by.is_empty() {
+                            p["match"] = by.into();
+                        }
                         p["target"] = t.into();
                     }
                     if let Some(d) = &f.datatype {
@@ -219,56 +229,56 @@ pub(crate) fn classes(
                     p
                 })
                 .collect();
-            let mut c = json!({
-                "id": s.slug,
-                "title": s.title,
-                "class": s.class.as_str(),
-                "geometry": s.geometry.is_some(),
-                "properties": properties,
-            });
-            // The node shape the class's keys come from, which the Records page adds a
-            // column (a property shape) to (#1487).
-            if let Term::NamedNode(n) = &s.node {
-                c["shape"] = n.as_str().into();
-            }
-            if let Some((n, blank)) = count {
-                c["count"] = (*n).into();
-                // Members, but no records to list: they are all blank nodes (#1382).
-                if *blank {
-                    c["blankNodes"] = true.into();
+                let mut c = json!({
+                    "id": s.slug,
+                    "title": s.title,
+                    "class": s.class.as_str(),
+                    "geometry": s.geometry.is_some(),
+                    "properties": properties,
+                });
+                // The node shape the class's keys come from, which the Records page adds a
+                // column (a property shape) to (#1487).
+                if let Term::NamedNode(n) = &s.node {
+                    c["shape"] = n.as_str().into();
                 }
-            }
-            if let Some((_, id)) = served.iter().find(|(class, _)| *class == s.class) {
-                c["map"] = id.as_str().into();
-            }
-            if let Some(a) = api {
-                c["writable"] = true.into();
-                c["rest"] = a.slug.as_str().into();
-                if let Some((_, id)) = editable.iter().find(|(class, _)| *class == s.class) {
-                    c["collection"] = id.as_str().into();
+                if let Some((n, blank)) = count {
+                    c["count"] = (*n).into();
+                    // Members, but no records to list: they are all blank nodes (#1382).
+                    if *blank {
+                        c["blankNodes"] = true.into();
+                    }
                 }
-            }
-            if let Some(t) = &s.iri_template {
-                c["iriTemplate"] = t.as_str().into();
-            }
-            if let Some(l) = &s.label {
-                c["label"] = l.as_str().into();
-            }
-            if let Some(d) = &s.description {
-                c["description"] = d.as_str().into();
-            }
-            // A shape of the dataset's own or of its pack, not only a generated one (#1283).
-            let shaped = shaped.contains(&s.class)
-                || !matches!(&s.node, Term::NamedNode(n) if n.as_str().starts_with(GENERATED));
-            if shaped {
-                c["shaped"] = true.into();
-            }
-            if meta(&s.class) {
-                c["meta"] = true.into();
-            }
-            c
-        })
-        .collect();
+                if let Some((_, id)) = served.iter().find(|(class, _)| *class == s.class) {
+                    c["map"] = id.as_str().into();
+                }
+                if let Some(a) = api {
+                    c["writable"] = true.into();
+                    c["rest"] = a.slug.as_str().into();
+                    if let Some((_, id)) = editable.iter().find(|(class, _)| *class == s.class) {
+                        c["collection"] = id.as_str().into();
+                    }
+                }
+                if let Some(t) = &s.iri_template {
+                    c["iriTemplate"] = t.as_str().into();
+                }
+                if let Some(l) = &s.label {
+                    c["label"] = l.as_str().into();
+                }
+                if let Some(d) = &s.description {
+                    c["description"] = d.as_str().into();
+                }
+                // A shape of the dataset's own or of its pack, not only a generated one (#1283).
+                let shaped = shaped.contains(&s.class)
+                    || !matches!(&s.node, Term::NamedNode(n) if n.as_str().starts_with(GENERATED));
+                if shaped {
+                    c["shaped"] = true.into();
+                }
+                if meta(&s.class) {
+                    c["meta"] = true.into();
+                }
+                c
+            })
+            .collect();
     let mut out = out;
     out.sort_by(|a, b| {
         first_rank(a)
@@ -580,6 +590,8 @@ struct Model {
     sort: Option<(String, bool)>,
     /// Words the resource's label holds, case aside (#81).
     q: Option<String>,
+    /// Only these resources (#1494: the records an import wrote), at most [`MAX_ROWS`].
+    ids: Vec<NamedNode>,
 }
 
 /// The most memory a `matches` condition's compiled expression may take.
@@ -687,6 +699,22 @@ fn model(params: &Params) -> Result<Model, HttpError> {
         .and_then(|q| q.as_str())
         .map(|q| q.trim().to_lowercase())
         .filter(|q| !q.is_empty());
+    let ids = match m.get("ids") {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(serde_json::Value::Array(a)) if a.len() <= MAX_ROWS => a
+            .iter()
+            .map(|v| {
+                let t = text_of(Some(v));
+                NamedNode::new(&t).map_err(|_| HttpError(422, format!("ids: {t} is not an IRI")))
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => {
+            return Err(HttpError(
+                422,
+                format!("ids is a list of at most {MAX_ROWS} IRIs"),
+            ));
+        }
+    };
     Ok(Model {
         class,
         conditions,
@@ -694,6 +722,7 @@ fn model(params: &Params) -> Result<Model, HttpError> {
         area,
         sort,
         q,
+        ids,
     })
 }
 
@@ -828,6 +857,10 @@ fn pattern<'a>(
     // Records are resources with an IRI (#1382): a blank node has no address to open, page or
     // link to, so it is neither listed nor counted.
     let mut pattern = vec![set.members("?s"), "FILTER(isIRI(?s))".to_owned()];
+    if !m.ids.is_empty() {
+        let ids: Vec<String> = m.ids.iter().map(ToString::to_string).collect();
+        pattern.insert(0, format!("VALUES ?s {{ {} }}", ids.join(" ")));
+    }
     if let Some(wkt) = &m.area {
         let geometry = set.geometry.as_ref().ok_or_else(|| {
             HttpError(

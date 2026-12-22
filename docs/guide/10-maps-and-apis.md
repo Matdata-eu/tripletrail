@@ -961,14 +961,44 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   MULTI geometry. The geometry keeps the CRS it is stored in: one in Belgian Lambert 72 is shown in
   WGS 84 and written back in Lambert 72.
 - **Import CSV…** in the grid's **⋯** menu creates or changes records of the class from a CSV file (`,` or
-  `;` between cells, up to 1,000 rows). Map each column to a key, to `id` or to nothing: a
-  column named as a key (case aside) is mapped to it at first. **Check** then says for each row
-  what it would do (create a record, change one, or why it cannot be written) and what would
-  break the shapes, and writes nothing; **Import** writes every row at once, and is offered once
-  a check rejects no row. A row whose `id` is a record already changes it, and its empty cells
-  leave those keys as they are; any other row is a new record. A key that takes several values
-  takes them in one cell, separated by `|`, and a key of texts with a language takes a column per
-  language, mapped as `label@nl`.
+  `;` between cells, up to 1,000 rows), in three steps. Nothing is written before the last.
+  - **File**: drop the file or choose it. The dialog says what it read (rows, columns, the
+    separator, the size) and shows the first rows. **Download an empty CSV for …** gives a file
+    with an `id` column and a column per key, to fill in.
+  - **Columns**: each column of the file with its first values, the key it goes to, that key's
+    type (with its unit, and whether it is required) and how it was matched. A link column says
+    how its values name the records: **matched by the Station's** IRI, or a key of theirs such
+    as `code` or `label` (codes are matched by code at first). A column named as
+    a key or its title (case, spaces and signs aside: `Length km` finds `lengthKm`) goes to it at
+    first; pick another key, the record's id, or *(leave out)*. **Rows find their record by**
+    says whether the id column picks the record a row changes, or every row is new. Required keys
+    and the geometry that the file does not have are named under the table. For a class whose
+    geometry can be written, **Geometry** under the table says where it **comes from**: a
+    latitude and a longitude (WGS 84 degrees), **X and Y in a coordinate system** (an EPSG code
+    such as `EPSG:31370`, Belgian Lambert 72), or WKT (in WGS 84, or in the code you give, or in
+    the cell's own `<…>`). X, or the longitude, comes first in both, in `EPSG:4326` too; only a
+    cell's own `<…>` keeps the order of a GeoSPARQL literal, latitude first in `EPSG:4326`. Columns named `Lat`/`Lon`, `X`/`Y` or `WKT`/`Geometry` are picked at
+    first; their rows in the table say *Makes the geometry*. A decimal comma is fine. A row
+    whose geometry cells are empty keeps the record's geometry.
+  - **Review** checks every row against the shapes by itself, and writes nothing. The rows show
+    as they will be written: links by their labels, yes/no, numbers with their unit, and a changed
+    value as old → new, and the geometry as the point's latitude and longitude. A cell that cannot
+    be written is outlined, with the reason under the row ("maxSpeed: “fast” is not a whole
+    number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). A row that breaks a
+    shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **Needs
+    a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
+    that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves
+    them out, or fix the file and choose it again (the columns you matched are kept). The button
+    says what it does: **Import 4 records**.
+  - When it is done, **Show them in the grid** keeps the grid to the records just imported (the
+    *Imported just now* chip; × shows them all again. Unlike the other chips it is not kept in
+    the page's link), and **Download the skipped rows** gives
+    the skipped lines as a CSV, as they were in the file.
+
+  A row whose `id` is a record already changes it, and its empty cells leave those keys as they
+  are; any other row is a new record. A key that takes several values takes them in one cell,
+  separated by `|`, and a key of texts with a language takes a column per language, mapped as
+  `label@nl`.
 - A link with `field` opens a record's form at that field, marked and with the cursor in it:
   `/$/ui/records/ds?class=Section&iri=https%3A%2F%2Fexample.org%2Frail%23S07&field=maxSpeed`.
   The field is a key or its property's IRI, as a validation result names it, so a finding links
@@ -2196,6 +2226,45 @@ curl -s -X POST 'http://localhost:7878/ds/api/import?dry=true' -H 'Content-Type:
 
 Without `?dry=true` the rows are written, all or nothing; a row that cannot be written is listed
 with `"action": "reject"`, its status and why, and nothing is written.
+
+A spreadsheet names a section's stations by their codes, not their IRIs. A link column then says
+which key of the stations it holds, `{"key": "from", "match": "code"}`, and each code is looked
+up; one that no station has, or more than one has, rejects its row:
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/ds/api/import?dry=true' -H 'Content-Type: application/json' -d '{
+  "dataset": "Section", "columns": {"From": {"key": "from", "match": "code"}, "To": {"key": "to", "match": "label"}},
+  "csv": "line,From,To\n36,BXN,Leuven\n37,XYZ,Leuven\n"}' \
+  | grep -o '"action":"[a-z]*"\|"message":"no [^"]*"'
+```
+
+<!-- test: output -->
+```text
+"action":"create"
+"action":"reject"
+"message":"no Station has code XYZ"
+```
+
+The geometry comes from columns too, named in `geometry`: `{"lat": "Lat", "lon": "Lon"}` for
+WGS 84 degrees, `{"x": "X", "y": "Y", "crs": "EPSG:31370"}` for coordinates in another system,
+or `{"wkt": "Geometry"}` (with an optional `crs`). The dry run gives each row's geometry in
+WGS 84; a point outside the system's area rejects its row. A station given in Belgian Lambert 72
+is kept as the class keeps its geometry, here in WGS 84:
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/ds/api/import?dry=true' -H 'Content-Type: application/json' -d '{
+  "dataset": "Station", "geometry": {"x": "X", "y": "Y", "crs": "EPSG:31370"},
+  "csv": "label,code,X,Y\nPalace,PAL,149000,170000\nNowhere,NWH,4.35,50.85\n"}' \
+  | grep -o '"geometry":"[^"]*"\|"message":"[^"]*area[^"]*"' | sort -u
+```
+
+<!-- test: output -->
+```text
+"geometry":"POINT(4.3545552 50.8404116)"
+"message":"4.35 50.85 lies outside the area of EPSG:31370 (BD72 / Belgian Lambert 72)"
+```
 
 A value that is a blank node of a class with a shape, such as an address
 (`ex:address [ a ex:Address ; ex:city "Gent" ]`), comes inside the record as an object with

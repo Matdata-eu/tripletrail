@@ -3643,7 +3643,9 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   (`/{ds}/search/results`, see [The search builder](#the-search-builder)). On a window wider
   than 1,400 px the top bar's dataset picker picks the dataset; on a narrower one the rail has
   its own. Above the grid: the class and its count, **Edit cells**, a **⋯** menu (Download
-  CSV through `f=csv`, Import CSV, Add a column (#1487: a property shape on the class's `shape`,
+  CSV through `f=csv`, Import CSV (#1494: three steps, File, Columns and Review, the review a
+  `POST /{ds}/api/import?dry=true` run on entering it; rows that need a fix are left out of the
+  file sent when skipped, and **Show them in the grid** sets the model's `ids`), Add a column (#1487: a property shape on the class's `shape`,
   written with `…/shapes/edit` `properties` and, for one value per record, a `maxCount` 1
   change, then the classes read again), Open as SPARQL, Fit columns to the page, Fit to content (how the columns start, #1379), the
   columns shown and *Pages instead of scrolling*) and **+ New**; under it a search box (the model's `q`) and filters as chips
@@ -4630,6 +4632,12 @@ reader's shapes, and a limited caller sees only what it can read.
   Map page's **Search this area** (in a layer's Filter panel) opens the Search page with the
   area the map shows, and value suggestions keep to it too.
 
+  `"ids": [iri, …]` (at most 1,000) keeps only those resources; an id that is not an IRI is a
+  422. The Records grid's **Show them in the grid**, after a CSV import, uses it (#1494).
+  As 1,000 IRIs make an address longer than most proxies take, `search/results` and
+  `search/sparql` also take their parameters as a form (`POST`, `application/x-www-form-urlencoded`),
+  as `search/similar` does; the Records page sends a model with `ids` that way.
+
   The answer has `count` (all matches), `more`, `columns` (the conditions' properties, then
   the shown ones: `key`, `title`, `kind`), `rows` and the `sparql` it ran. The rows (`limit`:
   100 by default, at most 1,000) come in label order, each with `iri`, `label`, `describe` and
@@ -5535,6 +5543,29 @@ curl http://localhost:7878/kg/api/openapi.json
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
     id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
+    A column of a link (a key whose values are records of another dataset) takes their IRIs,
+    or (#1495) `{"key": "from", "match": "code"}`: each value (each of several, separated by
+    `|`) is looked up among the target dataset's records by that key, one of their
+    single-valued keys of literals, matched as literals of the key's datatype (texts by
+    language by their text). A value no record has, or more than one has, rejects its row with
+    `errors` (`"no Station has code XYZ"`, `"2 records of Station have label Mechelen"`), in
+    the dry run too; the other rows are then checked as a dry run and not written. A match key the
+    target does not have, or a match on a key that is no link, is a 400. `/{ds}/search/classes`
+    lists a link key's match keys as `match`.
+    `geometry` (#1496) makes the records' geometry from columns: `{"lat": …, "lon": …}` (WGS 84
+    degrees), `{"x": …, "y": …, "crs": "EPSG:31370"}` (X and Y, easting and northing, in any CRS
+    that transforms: a code, `EPSG:` code, CRS IRI or URN) or `{"wkt": …, "crs": …}` (`crs`
+    optional, WGS 84 without it). Both forms read X, easting or longitude first, in EPSG:4326
+    and EPSG:4258 too; a WKT cell that starts with its own `<CRS IRI>` is a `geo:wktLiteral`
+    and keeps that CRS's axis order (latitude first in EPSG:4326). A number may have a decimal comma. It is written as the OGC API writes a
+    feature's geometry: through the dataset's `tts:geometry` path of one or two properties, in the
+    CRS of the geometry it replaces (WGS 84 for a record without one). Each row's geometry is
+    reported as `geometry`, WKT in WGS 84 to 7 decimals, and its columns as key `geometry`.
+    Empty cells leave a changed record's geometry as it is; one of two cells empty, a value that is
+    no number or no WKT, a latitude past ±90 or a longitude past ±180, or a point outside the
+    CRS's area of use (by a tenth of a degree) rejects the row with `errors` of key `geometry`. An
+    unknown code, a column the file lacks, a column in `columns` too, or a dataset whose geometry
+    is missing or not written through one or two properties is a 400.
 
   A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. `PUT`, `PATCH` and
   `DELETE` with `If-Match` (that tag, or `*` for any existing record) are refused with 412

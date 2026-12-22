@@ -14,15 +14,25 @@
 //! leave the keys as they are); any other row is a new record (a `POST`, with the `id` when
 //! the row has one). A cell of a key that takes several values lists them separated by `|`.
 //!
+//! A column of a link (a key whose values are records of another dataset) takes the records'
+//! IRIs, or (#1495) a key of theirs that names them: `{"key": "from", "match": "code"}` looks
+//! each cell up among the target dataset's records by that key (a single-valued key of literals,
+//! [`match_keys`]). A value no record has, or more than one has, rejects its row.
+//!
+//! `geometry` (#1496) makes the records' geometry from a latitude and a longitude, an X and a
+//! Y in a CRS, or WKT ([`super::import_geometry`]), written as the OGC API writes a feature's.
+//!
 //! `dry=true` reports what would be created, changed or rejected, with the records' shape
 //! results, and writes nothing. Without it the rows are written, all or nothing.
 
-use super::{ApiSet, Field, find, sets};
+use super::import_geometry::Columns;
+use super::write::GeometryEdit;
+use super::{ApiSet, Field, find, reference, sets};
 use crate::View;
 use crate::admin::Entry;
 use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 /// Where a column goes.
@@ -70,7 +80,7 @@ pub(crate) fn import(
     };
     if let Some(key) = request
         .keys()
-        .find(|k| !matches!(k.as_str(), "dataset" | "csv" | "columns"))
+        .find(|k| !matches!(k.as_str(), "dataset" | "csv" | "columns" | "geometry"))
     {
         return Err(HttpError::bad_request(format!(
             "Unknown key {key}: {SHAPE}"
@@ -116,7 +126,40 @@ pub(crate) fn import(
             "columns names {name}, which is no column of the CSV"
         )));
     }
-    let targets = mapping(set, &headers, &columns)?;
+    let geometry = Columns::read(request.get("geometry"), &headers)?;
+    let geometry_columns = geometry.as_ref().map(Columns::columns).unwrap_or_default();
+    // The predicates a geometry is written through, as the OGC API's writes do (#1496).
+    let steps = match &geometry {
+        None => Vec::new(),
+        Some(_) => set
+            .geometry
+            .as_ref()
+            .and_then(|ways| ways.path())
+            .and_then(crate::ogc::write::way_steps)
+            .ok_or_else(|| {
+                HttpError::bad_request(match &set.geometry {
+                    None => format!("{} has no geometry: its shape has no tts:geometry", set.slug),
+                    Some(_) => format!(
+                        "{}'s geometry is read through a path that is not one or two properties: it cannot be written",
+                        set.slug
+                    ),
+                })
+            })?,
+    };
+    let targets = mapping(set, &headers, &columns, &geometry_columns)?;
+    let matched = matching(&all, set, &headers, &columns, &targets)?;
+    // Each matched column's values, looked up once: value → the records that have it.
+    let mut found: Vec<HashMap<String, Vec<String>>> = vec![HashMap::new(); headers.len()];
+    for (c, m) in matched.iter().enumerate() {
+        if let Some((target, key)) = m {
+            let field = set_field(set, &targets[c]);
+            let values: HashSet<&str> = rows
+                .iter()
+                .flat_map(|r| cells(field, r[c].trim()))
+                .collect();
+            found[c] = lookup(entry, target, key, values, timeout, view)?;
+        }
+    }
     let id_column = targets.iter().position(|t| t == &Some(Target::Id));
     // The rows' ids that are records of the dataset already: those rows change them.
     let existing = match id_column {
@@ -125,11 +168,36 @@ pub(crate) fn import(
     };
     let mut operations = Vec::with_capacity(rows.len());
     let mut actions = Vec::with_capacity(rows.len());
-    for row in &rows {
+    // Rows whose matched links name no record, or more than one: rejected here (#1495).
+    let mut unmatched: Vec<Option<Vec<Value>>> = vec![None; rows.len()];
+    // Each operation's geometry, and each row's as WGS 84 WKT for the report (#1496).
+    let mut edits: Vec<Option<GeometryEdit>> = Vec::with_capacity(rows.len());
+    let mut shown: Vec<Option<String>> = vec![None; rows.len()];
+    for (i, row) in rows.iter().enumerate() {
+        let mut edit = None;
+        if let Some(columns) = &geometry {
+            match columns.geometry(row, &headers) {
+                Ok(None) => {}
+                Ok(Some((geom, wkt))) => {
+                    edit = Some(GeometryEdit {
+                        steps: steps.clone(),
+                        geometry: Some(geom),
+                    });
+                    shown[i] = Some(wkt);
+                }
+                Err((value, message)) => {
+                    unmatched[i].get_or_insert_with(Vec::new).push(json!({
+                        "key": "geometry",
+                        "value": value,
+                        "message": message,
+                    }));
+                }
+            }
+        }
         let id = id_column.map(|c| row[c].trim()).filter(|id| !id.is_empty());
         let update = id.is_some_and(|id| existing.contains(id));
         let mut record = Map::new();
-        for (cell, target) in row.iter().zip(&targets) {
+        for (c, (cell, target)) in row.iter().zip(&targets).enumerate() {
             let Some(Target::Key(key, lang)) = target else {
                 continue;
             };
@@ -138,6 +206,28 @@ pub(crate) fn import(
                 continue;
             }
             let field = set.fields.iter().find(|f| &f.key == key);
+            let resolved;
+            let cell = match &matched[c] {
+                Some((target, by)) => {
+                    let mut iris = Vec::new();
+                    for v in cells(field, cell) {
+                        match found[c].get(v).map(Vec::as_slice) {
+                            Some([one]) => iris.push(one.clone()),
+                            other => unmatched[i].get_or_insert_with(Vec::new).push(json!({
+                                "key": key,
+                                "value": v,
+                                "message": match other.map_or(0, <[String]>::len) {
+                                    0 => format!("no {} has {by} {v}", target.title),
+                                    n => format!("{n} records of {} have {by} {v}", target.title),
+                                },
+                            })),
+                        }
+                    }
+                    resolved = iris.join("|");
+                    resolved.as_str()
+                }
+                None => cell,
+            };
             let value = value(field, cell, lang.as_deref());
             match (record.get_mut(key), value) {
                 // Two columns of one key of texts: one per language.
@@ -159,34 +249,67 @@ pub(crate) fn import(
         }
         op["record"] = Value::Object(record);
         actions.push(if update { "update" } else { "create" });
-        operations.push(op);
+        if unmatched[i].is_none() {
+            operations.push(op);
+            edits.push(edit);
+        }
     }
+    let rejected_here = unmatched.iter().any(Option::is_some);
     let batch_body = json!({ "operations": operations }).to_string();
     let mut batch_params = Params(Vec::new());
-    if dry {
+    // Nothing is written while a row is rejected here: the other rows are checked as a dry run.
+    if dry || rejected_here {
         batch_params.0.push(("dry".to_owned(), "true".to_owned()));
     }
     if let Some(t) = params.get("timeout") {
         batch_params.0.push(("timeout".to_owned(), t.to_owned()));
     }
-    let answer = super::batch(
-        state,
-        entry,
-        &batch_params,
-        timeout,
-        view,
-        batch_body.as_bytes(),
-        options,
-        quota,
-    )?;
-    let status = answer.status;
-    let mut headers_out = answer.headers.clone();
-    let mut body = Vec::new();
-    let mut reader = answer.body;
-    std::io::Read::read_to_end(&mut reader, &mut body)
-        .map_err(|e| HttpError(500, e.to_string()))?;
-    let batch: Value = serde_json::from_slice(&body).map_err(|e| HttpError(500, e.to_string()))?;
-    let report = report(&batch, &actions, &lines, &headers, &targets, dry);
+    // Every row rejected here: there is nothing for the batch to check.
+    let (status, mut headers_out, mut batch) = if operations.is_empty() {
+        (200, Vec::new(), json!({ "written": false, "results": [] }))
+    } else {
+        let answer = super::batch_with(
+            state,
+            entry,
+            &batch_params,
+            timeout,
+            view,
+            batch_body.as_bytes(),
+            options,
+            quota,
+            &edits,
+        )?;
+        let mut body = Vec::new();
+        let mut reader = answer.body;
+        std::io::Read::read_to_end(&mut reader, &mut body)
+            .map_err(|e| HttpError(500, e.to_string()))?;
+        let batch: Value =
+            serde_json::from_slice(&body).map_err(|e| HttpError(500, e.to_string()))?;
+        (answer.status, answer.headers, batch)
+    };
+    let status = if rejected_here {
+        merge_unmatched(&mut batch, &unmatched);
+        // The batch's own refusal (401, 403, …) stays; else nothing was written: 422.
+        if dry || status >= 400 { status } else { 422 }
+    } else {
+        status
+    };
+    let mut report = report(&batch, &actions, &lines, &headers, &targets, dry);
+    if let Some(Value::Array(rows)) = report.get_mut("rows") {
+        for row in rows {
+            let i = row["row"].as_u64().unwrap_or(0) as usize;
+            if let Some(Some(wkt)) = i.checked_sub(1).and_then(|i| shown.get(i)) {
+                row["geometry"] = wkt.as_str().into();
+            }
+        }
+    }
+    if let Some(Value::Array(columns)) = report.get_mut("columns") {
+        for c in &geometry_columns {
+            if let Some(column) = columns.get_mut(*c) {
+                column["key"] = "geometry".into();
+            }
+        }
+    }
     let mut reply = Reply::bytes(status, "application/json", report.to_string().into_bytes());
     reply.headers.append(&mut headers_out);
     Ok(reply)
@@ -194,6 +317,188 @@ pub(crate) fn import(
 
 const SHAPE: &str =
     "The body must be {\"dataset\": \"…\", \"csv\": \"…\", \"columns\": {\"header\": \"key\", …}}";
+
+/// The field of a column's key.
+fn set_field<'a>(set: &'a ApiSet, target: &Option<Target>) -> Option<&'a Field> {
+    match target {
+        Some(Target::Key(key, _)) => set.fields.iter().find(|f| &f.key == key),
+        _ => None,
+    }
+}
+
+/// A cell's values: several, separated by `|`, for a key that takes several.
+fn cells<'a>(field: Option<&Field>, cell: &'a str) -> Vec<&'a str> {
+    if field.is_some_and(|f| !f.single) && cell.contains('|') {
+        cell.split('|')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect()
+    } else if cell.is_empty() {
+        Vec::new()
+    } else {
+        vec![cell]
+    }
+}
+
+/// The keys of a dataset that a link column can name its records by (#1495): single-valued
+/// keys of literals, each one property.
+pub(crate) fn match_keys(set: &ApiSet) -> impl Iterator<Item = &Field> {
+    set.fields
+        .iter()
+        .filter(|f| f.single && !f.iri && f.embed.is_none() && f.predicate.is_some())
+}
+
+/// Per column, the dataset and key its links are matched by, from `{"key", "match"}` in
+/// `columns` (#1495); None for the records' IRIs.
+fn matching<'a>(
+    all: &'a [ApiSet],
+    set: &ApiSet,
+    headers: &[String],
+    columns: &Map<String, Value>,
+    targets: &[Option<Target>],
+) -> Result<Vec<Option<(&'a ApiSet, String)>>, HttpError> {
+    let mut out = Vec::with_capacity(headers.len());
+    for (header, t) in headers.iter().zip(targets) {
+        let by = columns
+            .get(header)
+            .and_then(|c| c.get("match"))
+            .map(|m| {
+                m.as_str().map(str::to_owned).ok_or_else(|| {
+                    HttpError::bad_request(format!("The column {header}'s match is a key's name"))
+                })
+            })
+            .transpose()?
+            .filter(|m| !matches!(m.as_str(), "id" | "iri"));
+        let Some(by) = by else {
+            out.push(None);
+            continue;
+        };
+        let field = set_field(set, t);
+        let target = field
+            .filter(|f| f.iri)
+            .and_then(|f| reference(all, f))
+            .ok_or_else(|| {
+                HttpError::bad_request(format!(
+                    "The column {header} is matched by {by}, but its key is no link to records"
+                ))
+            })?;
+        if !match_keys(target).any(|f| f.key == by) {
+            let keys: Vec<&str> = match_keys(target).map(|f| f.key.as_str()).collect();
+            return Err(HttpError::bad_request(format!(
+                "{} records cannot be matched by {by}: they can by {}",
+                target.title,
+                if keys.is_empty() {
+                    "their IRIs only".to_owned()
+                } else {
+                    format!("iri, {}", keys.join(", "))
+                }
+            )));
+        }
+        out.push(Some((target, by)));
+    }
+    Ok(out)
+}
+
+const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
+
+/// The records of `target` whose key `by` has one of `values` (as text): value → their IRIs.
+fn lookup(
+    entry: &Entry,
+    target: &ApiSet,
+    by: &str,
+    values: HashSet<&str>,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<HashMap<String, Vec<String>>, HttpError> {
+    let Some(field) = target.fields.iter().find(|f| f.key == by) else {
+        return Ok(HashMap::new());
+    };
+    let values: Vec<&str> = values.into_iter().collect();
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    // A key of one datatype: each value as that literal, which the store joins on its index.
+    // Texts by language (or a key of no known datatype) are compared by their text, which
+    // reads every value of the key, so those keep to that.
+    let exact = field.datatype.as_ref().filter(|_| !field.lang());
+    for chunk in values.chunks(500) {
+        let query = match exact {
+            Some(dt) => {
+                let pairs: Vec<String> = chunk
+                    .iter()
+                    .map(|v| {
+                        let text = crate::json_string(v);
+                        if dt.as_str() == XSD_STRING {
+                            format!("({text} {text})")
+                        } else {
+                            format!("({text} {text}^^{dt})")
+                        }
+                    })
+                    .collect();
+                format!(
+                    "SELECT DISTINCT ?v ?r WHERE {{ VALUES (?v ?x) {{ {} }} ?r {} ?x . FILTER(isIRI(?r)) {} }}",
+                    pairs.join(" "),
+                    field.path,
+                    target.members("?r")
+                )
+            }
+            None => {
+                let list: Vec<String> = chunk.iter().map(|v| crate::json_string(v)).collect();
+                format!(
+                    "SELECT DISTINCT ?v ?r WHERE {{ VALUES ?v {{ {} }} ?r {} ?x . FILTER(isIRI(?r) && STR(?x) = ?v) {} }}",
+                    list.join(" "),
+                    field.path,
+                    target.members("?r")
+                )
+            }
+        };
+        for row in crate::ogc::run(entry, &query, timeout, view)? {
+            if let (
+                Some(Some(tripletrail::oxigraph::model::Term::Literal(v))),
+                Some(Some(tripletrail::oxigraph::model::Term::NamedNode(r))),
+            ) = (row.first(), row.get(1))
+            {
+                out.entry(v.value().to_owned())
+                    .or_default()
+                    .push(r.as_str().to_owned());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The batch's results with the rows rejected before it (#1495) put back in their places, and
+/// every other row marked as not written because of them (424), as the batch marks them.
+fn merge_unmatched(batch: &mut Value, unmatched: &[Option<Vec<Value>>]) {
+    let sent: Vec<Value> = batch["results"].as_array().cloned().unwrap_or_default();
+    let mut sent = sent.into_iter();
+    let results: Vec<Value> = unmatched
+        .iter()
+        .enumerate()
+        .map(|(i, errors)| match errors {
+            Some(errors) => json!({
+                "index": i,
+                "status": 422,
+                "message": if errors.iter().all(|e| e["key"] == "geometry") {
+                    "The geometry cannot be read"
+                } else if errors.iter().all(|e| e["key"] != "geometry") {
+                    "A link names no record, or more than one"
+                } else {
+                    "The geometry cannot be read, and a link names no record or more than one"
+                },
+                "errors": errors,
+            }),
+            None => {
+                let mut r = sent.next().unwrap_or_else(|| json!({}));
+                r["index"] = i.into();
+                if r["status"].as_u64().is_none_or(|s| s < 400) {
+                    r["status"] = 424.into();
+                }
+                r
+            }
+        })
+        .collect();
+    batch["results"] = Value::Array(results);
+    batch["written"] = false.into();
+}
 
 /// A CSV's header, rows and the lines where its rows start.
 type Csv = (Vec<String>, Vec<Vec<String>>, Vec<u64>);
@@ -273,9 +578,20 @@ fn mapping(
     set: &ApiSet,
     headers: &[String],
     columns: &Map<String, Value>,
+    geometry: &[usize],
 ) -> Result<Vec<Option<Target>>, HttpError> {
     let mut out = Vec::with_capacity(headers.len());
-    for header in headers {
+    for (i, header) in headers.iter().enumerate() {
+        // A column of the geometry (#1496) goes there only.
+        if geometry.contains(&i) {
+            if columns.get(header).is_some_and(|v| !v.is_null()) {
+                return Err(HttpError::bad_request(format!(
+                    "The column {header} makes the geometry: map it to null in columns, or leave it out"
+                )));
+            }
+            out.push(None);
+            continue;
+        }
         let target = match columns.get(header) {
             Some(Value::Null) => None,
             Some(Value::String(name)) => Some(target(set, name).ok_or_else(|| {
@@ -285,9 +601,20 @@ fn mapping(
                     keys(set)
                 ))
             })?),
+            // A link matched by a key of its records (#1495): `{"key": …, "match": …}`.
+            Some(Value::Object(o)) if o.get("key").is_some_and(Value::is_string) => {
+                let name = o["key"].as_str().unwrap_or_default();
+                Some(target(set, name).ok_or_else(|| {
+                    HttpError::bad_request(format!(
+                        "{name} (for the column {header}) is no key of {}: its keys are {}",
+                        set.slug,
+                        keys(set)
+                    ))
+                })?)
+            }
             Some(_) => {
                 return Err(HttpError::bad_request(format!(
-                    "The column {header} maps to a key's name, id or null"
+                    "The column {header} maps to a key's name, id, null or {{\"key\": …, \"match\": …}}"
                 )));
             }
             None => target(set, header).or_else(|| {
