@@ -90,8 +90,13 @@ async function render(shared, args) {
     history.replaceState(null, "", ui.ctx.link("search", ds) + location.search);
   }
   root.replaceChildren(el("p", { class: "muted loading", role: "status" }, "Loading the classes…"));
-  let classes;
-  try { classes = (await ui.api("GET", "/" + encodeURIComponent(ds) + "/search/classes", { params: { preview: previewId() } })).classes; }
+  let classes, onlyShaped = false;
+  try {
+    const listed = await ui.api("GET", "/" + encodeURIComponent(ds) + "/search/classes", { params: { preview: previewId() } });
+    classes = listed.classes;
+    // The dataset shows only the classes with shapes (#1481).
+    onlyShaped = listed.generatedShapes === false;
+  }
   catch (e) {
     root.replaceChildren(el("p", { class: "error loading" }, e.message, " ",
       el("button", { class: "btn small", type: "button", onclick: () => render(shared, args) }, "Retry")));
@@ -147,8 +152,12 @@ async function render(shared, args) {
   similar(ds);
   if (!classes.length) {
     for (const x of root.querySelectorAll(".sb-facets, .sb-searchbox, .sb-chips-row")) x.hidden = true;
-    document.getElementById("sb-results").replaceChildren(el("p", { class: "muted sb-none" }, "This dataset has no classes to search yet. ",
-      el("a", { href: ui.ctx.link("datasets", ds), "data-route": "" }, "Add data on the Datasets page"), "."));
+    const shapes = ui.ctx.link("shapes", ds);
+    document.getElementById("sb-results").replaceChildren(onlyShaped
+      ? el("p", { class: "muted sb-none" }, "This dataset shows only the classes with shapes, and none has one yet. ",
+        shapes ? [el("a", { href: shapes, "data-route": "" }, "Add shapes or show every class on the Shapes page"), "."] : "Add shapes or a pack to search its classes.")
+      : el("p", { class: "muted sb-none" }, "This dataset has no classes to search yet. ",
+        el("a", { href: ui.ctx.link("datasets", ds), "data-route": "" }, "Add data on the Datasets page"), "."));
     return;
   }
   draw();

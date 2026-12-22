@@ -285,7 +285,14 @@ pub(crate) fn classes(
     Ok(Reply::bytes(
         200,
         "application/json",
-        json!({ "classes": out }).to_string().into_bytes(),
+        // Said only when the dataset shows only the classes with shapes (#1481), so the pages
+        // can tell an empty list from a dataset without data.
+        match crate::shapes::shows_generated(state, entry) {
+            true => json!({ "classes": out }),
+            false => json!({ "classes": out, "generatedShapes": false }),
+        }
+        .to_string()
+        .into_bytes(),
     ))
 }
 

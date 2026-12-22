@@ -2598,6 +2598,12 @@ or property, and opens the areas with a match. The arrow keys move through the t
 opens an area or a shape's property shapes, Left closes it, Enter opens what is picked. On a
 phone a list to pick from takes the tree's place.
 
+A line at the top says whether the classes without a shape are shown, and how many there are:
+"Classes without a shape: shown (12)", or "not shown (12 in the data)" for a dataset that shows
+only the classes with shapes. Its button switches it (`generatedShapes`, above). While they are
+not shown, the Map, Search and Records pages say so when they have nothing to list, with a link
+back here. Describe pages and SPARQL still have every class.
+
 A shape opens on tabs:
 
 - **Overview**: its description, the classes it targets (each a link to their records), how

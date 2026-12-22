@@ -241,3 +241,43 @@ test("the link to Tasks & backups closes the dialog and opens that page (#1480)"
   await dialog.waitFor({ state: "hidden" });
   await page.waitForURL(/\/\$\/ui\/tasks/);
 });
+
+test("More options: only classes with shapes, then the empty pages and the Shapes page's switch (#1481)", async (t) => {
+  const { base } = await serve(true);
+  const page = await open(t, base);
+  const dialog = await newDialog(page);
+  // Closed by default, on Every class; Add an alias has no such option.
+  const more = dialog.locator("#new-more");
+  assert.equal(await more.evaluate((d) => d.open), false);
+  await more.locator("summary").click();
+  const classes = dialog.getByRole("group", { name: "Classes on the map, in Search and in the APIs" });
+  assert.equal(await classes.getByRole("radio", { name: /Every class in the data/ }).isChecked(), true);
+  await pick(dialog, /Only classes with shapes/);
+  await dialog.getByLabel("Name", { exact: true }).fill("curated");
+  assert.match(await dialog.locator("#new-summary").innerText(), /Only classes with shapes are shown\.$/);
+  await dialog.locator("#new-submit").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal((await dataset(base, "curated")).generatedShapes, false);
+  const turtle = await import("node:fs").then((fs) => fs.readFileSync(network, "utf8"));
+  assert.ok((await fetch(`${base}/curated/data`, { method: "POST", headers: { "Content-Type": "text/turtle" }, body: turtle })).ok);
+
+  // Search and Records say why they are empty, with the way to the Shapes page.
+  await page.goto(base + "/$/ui/search/curated");
+  await page.getByText("This dataset shows only the classes with shapes, and none has one yet.").waitFor();
+  await page.goto(base + "/$/ui/records/curated");
+  await page.getByText("Only classes with shapes are shown, and none has one yet.").waitFor();
+  await page.getByRole("link", { name: "Add shapes or show every class" }).click();
+
+  // The Shapes page: not shown, with the count of classes in the data, and Show them.
+  const line = page.locator("#shapes-shown");
+  await line.waitFor();
+  assert.match(await line.innerText(), /^Classes without a shape: not shown \(\d+ in the data\)/);
+  assert.match(await line.innerText(), /describe pages and SPARQL still have every class/);
+  await page.getByRole("button", { name: "Show them" }).click();
+  await page.getByRole("button", { name: "Show only classes with shapes" }).waitFor();
+  assert.match(await line.innerText(), /^Classes without a shape: shown \(\d+\)/);
+  assert.equal((await dataset(base, "curated")).generatedShapes, true);
+  // Search lists the classes again, without a restart.
+  await page.goto(base + "/$/ui/search/curated");
+  await page.locator(".sb-searchbox").first().waitFor();
+});

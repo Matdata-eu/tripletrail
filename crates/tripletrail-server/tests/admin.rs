@@ -5518,6 +5518,11 @@ fn a_dataset_can_show_only_the_classes_with_shapes() {
         .into_string()
         .unwrap();
     assert!(page.contains("O1"), "{page}");
+    // The pages learn why a class is missing: Search's classes and the map's style say so.
+    let listed = s.get_json("/kg/search/classes");
+    assert_eq!(listed["generatedShapes"], false, "{listed}");
+    let style = s.get_json("/kg/tiles/style.json");
+    assert_eq!(style["metadata"]["tripletrail:generatedShapes"], false);
     // Switching back shows every class at the next request.
     assert_eq!(
         status(
@@ -5529,6 +5534,11 @@ fn a_dataset_can_show_only_the_classes_with_shapes() {
     );
     assert!(shows("search", "Operator"));
     assert_eq!(s.get_json("/$/datasets/kg")["generatedShapes"], true);
+    assert!(
+        s.get_json("/kg/search/classes")
+            .get("generatedShapes")
+            .is_none()
+    );
     s.admin("POST", "/$/datasets/kg/generated-shapes")
         .query("generatedShapes", "false")
         .call()

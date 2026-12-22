@@ -4550,7 +4550,8 @@ reader's shapes, and a limited caller sees only what it can read.
 - Every `/{ds}/search/…` endpoint takes `profile=` (IRIs, repeated or comma-separated, #1367):
   the classes and properties come from the shapes of those [profiles](#profiles-on-the-readers),
   and the `describe` links keep it.
-- `GET /{ds}/search/classes` lists the classes to search, in the order the **Records** and
+- `GET /{ds}/search/classes` answers `{"classes": [...]}`, with `"generatedShapes": false` beside
+  them when the dataset shows only the classes with shapes (#1481). It lists the classes to search, in the order the **Records** and
   **Search** pages open on the first of (#1283): the classes a node shape of the dataset's own
   set or its pack targets (`shaped`: true) and that have instances, then the others, then
   those of OWL, RDF, RDFS, SKOS and XSD (`meta`: true); within each, the most instances
@@ -5124,6 +5125,8 @@ dataset, the one the web UI's Map page draws:
   a shapes change gives a new one. Stores that keep no generation leave it out.
 - `metadata."tripletrail:tileVersion"` is the tile version the style's tile URL carries as
   `?v=` (#869, see the tiles above).
+- `metadata."tripletrail:generatedShapes"` is `false` when the dataset shows only the classes
+  with shapes (#1481), so the Map page can explain an empty layer list; it is left out otherwise.
 - `metadata."tripletrail:views"`, when the shapes have map views (`tts:MapView` not
   `sh:deactivated`), lists them by `sh:order`, then by title: `key`, `title`, `description`,
   the `collections` each shows, and the `filters` (`{id: {key: [values] | {"min", "max"}}}`)

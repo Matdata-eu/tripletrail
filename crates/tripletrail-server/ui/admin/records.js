@@ -113,15 +113,19 @@ window.TripleTrailRecords = (function () {
     if (!ds || !datasets.includes(ds)) ds = state && datasets.includes(state.ds) ? state.ds : ui.preferred(datasets);
     if (!ds) { root.replaceChildren(el("p", { class: "muted loading" }, "No dataset yet.")); return; }
     root.replaceChildren(el("p", { class: "muted loading" }, "Loading the classes…"));
-    let classes;
-    try { classes = (await ui.api("GET", "/" + enc(ds) + "/search/classes")).classes; }
-    catch (e) { root.replaceChildren(el("p", { class: "error loading" }, e.message)); return; }
+    let classes, onlyShaped;
+    try {
+      const listed = await ui.api("GET", "/" + enc(ds) + "/search/classes");
+      classes = listed.classes;
+      // The dataset shows only the classes with shapes (#1481).
+      onlyShaped = listed.generatedShapes === false;
+    } catch (e) { root.replaceChildren(el("p", { class: "error loading" }, e.message)); return; }
     const params = new URLSearchParams(location.search);
     const asked = params.get("class");
     const cls = classes.find((c) => c.id === asked) || classes.find((c) => c.class === asked) || classes.find((c) => c.count) || classes[0] || null;
     leave();
     const of = params.get("of");
-    state = { ds, classes, cls, iri: params.get("iri") || null, recCls: (of && classes.find((c) => c.id === of)) || cls, field: params.get("field") || null, q: (params.get("q") || "").trim(), table: null, filter: "", total: null,
+    state = { ds, classes, onlyShaped, cls, iri: params.get("iri") || null, recCls: (of && classes.find((c) => c.id === of)) || cls, field: params.get("field") || null, q: (params.get("q") || "").trim(), table: null, filter: "", total: null,
       chips: cls ? params.getAll("f").map((t) => chipOf(cls, t)).filter(Boolean) : [] };
     // The dataset: the top bar's picker where it shows (wide windows), else this one (#1260).
     const select = el("select", { id: "records-ds", "aria-label": "Dataset", onchange: (e) => ui.go("records/" + enc(e.target.value)) },
@@ -211,7 +215,10 @@ window.TripleTrailRecords = (function () {
           } },
         el("span", { class: "records-class-icon", "aria-hidden": "true" }, (c.title || c.id || "?").slice(0, 2)),
         el("span", { class: "records-class-name" }, c.title || c.id), el("span", { class: "muted small records-class-count" }, c.count == null ? "" : ui.fmtNum(c.count))))))
-      : el("p", { class: "muted small" }, state.classes.length ? "No class matches." : "No class with records yet."));
+      : el("p", { class: "muted small" }, state.classes.length ? "No class matches."
+        : state.onlyShaped ? ["Only classes with shapes are shown, and none has one yet. ",
+          el("a", { href: ui.ctx.link("shapes", state.ds), "data-route": "" }, "Add shapes or show every class"), "."]
+        : "No class with records yet."));
   }
 
   // ---------- the grid ----------

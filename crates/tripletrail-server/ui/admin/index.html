@@ -306,6 +306,14 @@
           <label class="nd-card"><input type="radio" name="mode" value="read-only"><span><b>Read-only</b><span class="hint">Opens at once: files are memory-mapped, not loaded. For published releases.</span></span></label>
           <label class="nd-card"><input type="radio" name="mode" value="read-write"><span><b>Read-write</b><span class="hint">Takes writes, like a dataset made here.</span></span></label>
         </fieldset>
+        <details class="nd-more" id="new-more" data-for="empty restore open">
+          <summary>More options</summary>
+          <fieldset class="nd-cards">
+            <legend>Classes on the map, in Search and in the APIs</legend>
+            <label class="nd-card"><input type="radio" name="classes" value="every"><span><b>Every class in the data.</b><span class="hint">TripleTrail describes each class it finds, so everything works at once.</span></span></label>
+            <label class="nd-card"><input type="radio" name="classes" value="only" aria-describedby="new-why-only"><span><b>Only classes with shapes.</b><span class="hint">Nothing shows until you add shapes or a pack. For a curated model and stable APIs.</span><span class="nd-why" id="new-why-only" hidden>Start the server with --location to keep this setting.</span></span></label>
+          </fieldset>
+        </details>
       </div>
       <p class="nd-summary" id="new-summary" aria-live="polite"></p>
       <p class="error small" id="new-error" role="alert"></p>

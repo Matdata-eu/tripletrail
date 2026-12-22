@@ -710,7 +710,9 @@
       open: `Serves ${dir} as ${n}, ${newForm.mode.value === "read-only" ? "read-only" : "read-write"}. Nothing is copied.`,
       alias: `Adds ${n} as another name for ${newForm["alias-of"].value || "a dataset"}. Queries to /${name || "name"}/sparql go to ${newForm["alias-of"].value || "it"}.`,
     }[goal];
-    $("#new-summary").textContent = summary || "";
+    // Only classes with shapes (#1481): said when chosen, as it changes what every reader shows.
+    const only = goal !== "alias" && newForm.classes.value === "only" ? " Only classes with shapes are shown." : "";
+    $("#new-summary").textContent = summary ? summary + only : "";
   }
   /** Turns a tile or card off, with the reason shown in it; returns whether it is on. */
   function offerNew(input, why, reason) {
@@ -764,6 +766,10 @@
     const onDisk = offerNew(disk, "#new-why-disk", serverInfo && serverInfo.location ? null : "none");
     newForm.store.value = onDisk ? "disk" : "mem";
     newForm.mode.value = "read-only";
+    newForm.classes.value = "every";
+    $("#new-more").open = false;
+    // An in-memory dataset keeps the setting under --location only.
+    offerNew(newForm.querySelector("input[name=classes][value=only]"), "#new-why-only", serverInfo && serverInfo.location ? null : "none");
     newForm.goal.value = "empty";
     showNewFields();
     $("#new-dialog").showModal();
@@ -779,6 +785,8 @@
       p.type = newForm.store.value;
       if (goal === "restore") p.from = newForm.from.value;
     }
+    // Sent only when chosen: a restored backup or an opened directory keeps its own otherwise.
+    if (goal !== "alias" && newForm.classes.value === "only") p.generatedShapes = "false";
     $("#new-error").textContent = "";
     $("#new-submit").disabled = true;
     try {

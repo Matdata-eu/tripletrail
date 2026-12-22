@@ -369,6 +369,7 @@ async function render(shared, args) {
     legend(layers, collections, name, tiles, state);
   };
   state.views = (style.metadata && style.metadata["tripletrail:views"]) || [];
+  state.onlyShaped = !!style.metadata && style.metadata["tripletrail:generatedShapes"] === false;
   viewPicker(views, state.views, collections, state, apply);
   legend(layers, collections, name, tiles, state);
   const zoomNote = () => {
@@ -768,7 +769,11 @@ async function layerQuery(ds, c, state) {
  *  its facets to filter it by. */
 function legend(target, collections, ds, tiles, state) {
   if (!collections.length) {
-    target.replaceChildren(el("p", { class: "muted small" }, "Nothing with a geometry in this dataset: features need a GeoSPARQL geometry (geo:hasGeometry/geo:asWKT)."));
+    const shapes = state.onlyShaped && ui.ctx.link("shapes", ds);
+    target.replaceChildren(state.onlyShaped
+      ? el("p", { class: "muted small" }, "This dataset shows only the classes with shapes, and none with a geometry has one yet. ",
+        shapes ? [el("a", { href: shapes, "data-route": "" }, "Add shapes or show every class"), "."] : "")
+      : el("p", { class: "muted small" }, "Nothing with a geometry in this dataset: features need a GeoSPARQL geometry (geo:hasGeometry/geo:asWKT)."));
     // The datasets that do have layers, to go to (#1115).
     const others = datasetNames.filter((d) => d !== ds);
     Promise.all(others.map(hasLayers)).then((answers) => {
