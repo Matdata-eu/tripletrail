@@ -107,6 +107,18 @@ function withProfiles(params) {
   for (const p of profiles) q.append("profile", p);
   return q;
 }
+/** Open page (#1502): in the tools app its Describe tool, in the same tab (Back returns
+ *  here); in the admin UI, which has no describe page of its own, the server's describe page
+ *  in a new tab. */
+function openPage(iri) {
+  const { el } = ui;
+  const q = withProfiles({ iri }).toString();
+  if (ui.ctx.app === "tools") {
+    return el("a", { class: "btn small", href: ui.ctx.link("describe", state.ds, q),
+      onclick: (e) => { if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return; e.preventDefault(); ui.go("describe/" + encodeURIComponent(state.ds) + "?" + q); } }, "Open page");
+  }
+  return el("a", { class: "btn small", href: "/" + encodeURIComponent(state.ds) + "/describe?" + q, target: "_blank", rel: "noopener" }, "Open page");
+}
 const page = () => document.getElementById("page-explore");
 
 // ---------- SPARQL ----------
@@ -1112,7 +1124,7 @@ async function select_(n) {
         : el("button", { class: "btn small", onclick: () => expand(n).then(() => select_(n)).catch(ui.fail) }, "Expand")) : null,
       el("button", { class: "btn small", onclick: () => { n.pinned = !n.pinned; n.fresh = !n.pinned; select_(n); restart(); } }, n.pinned ? "Unpin" : "Pin"),
       n.id !== state.start ? el("button", { class: "btn small", onclick: () => { state.hidden.add(n.id); select_(null); restart(); save(); } }, "Hide") : null,
-      n.iri ? el("a", { class: "btn small", href: "/" + encodeURIComponent(state.ds) + "/describe?" + withProfiles({ iri: n.iri }), target: "_blank", rel: "noopener" }, "Open page") : null,
+      n.iri ? openPage(n.iri) : null,
       n.iri && n.id !== state.start ? el("button", { class: "btn small", onclick: () => ui.go("explore/" + encodeURIComponent(state.ds) + "?" + startAt(n.iri)) }, "Start here") : null,
       n.iri ? el("button", { class: "btn small", title: "Then select another node to find the shortest path between them", onclick: () => { state.pathFrom = n.id; select_(n); } },
         state.pathFrom === n.id ? "Path from here: select another node" : "Path from here") : null,
