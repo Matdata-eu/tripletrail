@@ -554,6 +554,15 @@ fn stats_json(state: &State, registry: &Registry, entry: &Entry) -> Value {
     let gate = entry.gate.counts();
     let memory = crate::memory::of(entry);
     let cache = entry.engine.result_cache_stats();
+    // The compaction counters before the dead-term count: a finished compaction stores its
+    // fresh count before it bumps `runs`, so a `runs` read here comes with that count (#1519).
+    let c = &entry.compaction;
+    let compactions = json!({
+        "runs": c.runs.load(Ordering::Acquire),
+        "gaveUp": n(&c.gave_up),
+        "skipped": n(&c.skipped),
+        "bytesFreed": n(&c.bytes_freed),
+    });
     json!({
         "Requests": n(&s.requests),
         "RequestsGood": n(&s.good),
@@ -605,12 +614,7 @@ fn stats_json(state: &State, registry: &Registry, entry: &Entry) -> Value {
             "bytes": c.bytes(),
             "counted": rfc3339(c.at),
         })),
-        "compactions": {
-            "runs": n(&entry.compaction.runs),
-            "gaveUp": n(&entry.compaction.gave_up),
-            "skipped": n(&entry.compaction.skipped),
-            "bytesFreed": n(&entry.compaction.bytes_freed),
-        },
+        "compactions": compactions,
     })
 }
 
