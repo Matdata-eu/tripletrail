@@ -342,6 +342,10 @@ drop ds 403
 access 403
 ```
 
+A pattern is a plain prefix: `net*` would also cover a `network` dataset of someone else.
+When such names exist, use `net-*` and give the alias `net` an entry of its own,
+`"net": {"admins": ["net-builders"]}`. An alias needs its admins to administer the dataset it
+points to as well, so an alias that a server admin points elsewhere gives the builder nothing.
 A dataset's own entry in `datasets` wins over a pattern, and a longer pattern over a shorter
 one, so `"net-archive": {"admins": ["archivists"]}` keeps that one dataset from the builder.
 The pattern's `policies` and `shapeEditors` apply to its datasets in the same way, and the

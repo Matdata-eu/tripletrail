@@ -2716,8 +2716,11 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   (and alias) whose name starts with `net`. A dataset's own entry wins, then the longest
   pattern that covers it, then the top-level `policies`; a `*` anywhere else stops the server
   from starting. A pattern's `policies`, `admins` and `shapeEditors` apply to every dataset it
-  covers. So an application on a shared server can build into a fresh dataset, swap its alias
-  and drop the old one, and nothing of anyone else's:
+  covers. A pattern is a plain prefix: `net*` also covers `network-of-someone-else`, so
+  prefer `net-*` and give the alias `net` an exact entry with the same admins when other
+  names on the server start with `net`. An alias counts by its own name and by the dataset it
+  points to: its admins need both. So an application on a shared server can build into a
+  fresh dataset, swap its alias and drop the old one, and nothing of anyone else's:
 
   ```json
   {

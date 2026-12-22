@@ -4851,20 +4851,24 @@ fn a_dataset_pattern_admin_keeps_its_own_datasets() {
     let dir = tripletrail_testdir::tempdir("auth-pattern-admin");
     let key = |k: &str, extra: &str| {
         format!(
-            r#"{{"sha256": "{}", "agent": "https://example.org/apps/{k}", "groups": ["builders"]{extra}}}"#,
+            r#"{{"sha256": "{}", "agent": "https://example.org/apps/{k}", "groups": ["builders"{extra}}}"#,
             hash(k)
         )
     };
     std::fs::write(
         dir.join("auth.json"),
         format!(
-            r#"{{"auth": {{"apiKeys": [{}, {}]}},
+            r#"{{"auth": {{"apiKeys": [{}, {}, {}]}},
                 "datasets": {{
                     "net*": {{"admins": ["builders"]}},
                     "net-kept": {{"admins": ["others"]}}
                 }}}}"#,
-            key("net", r#", "datasets": ["net*"]"#),
-            key("free", ""),
+            key("net", r#"], "datasets": ["net*"]"#),
+            key("free", "]"),
+            key(
+                "netmon",
+                r#", "tripletrail:monitor"], "datasets": ["net*"]"#
+            ),
         ),
     )
     .unwrap();
@@ -4958,6 +4962,23 @@ fn a_dataset_pattern_admin_keeps_its_own_datasets() {
     // A key not limited to datasets, in the same group, gets no more than its datasets either.
     refused(call("DELETE", "/$/datasets/geo-1", "free", &[]));
     ok(call("POST", "/$/compact/net-2", "free", &[]));
+    // An alias in the pattern that a server admin pointed elsewhere leads nowhere: not to a
+    // release of its target by a swap, nor to a backup or compaction of it.
+    ok(call(
+        "POST",
+        "/$/datasets",
+        "root",
+        &[("name", "net-x"), ("alias-of", "geo-1")],
+    ));
+    refused(call(
+        "POST",
+        "/$/datasets/net-x/swap",
+        "net",
+        &[("to", "net-2"), ("release", "true")],
+    ));
+    refused(call("POST", "/$/backup/net-x", "net", &[]));
+    refused(call("POST", "/$/compact/net-x", "net", &[]));
+    refused(call("DELETE", "/$/datasets/net-x", "net", &[]));
 
     // Listings show only its own datasets, tasks and backups.
     ok(call("POST", "/$/backup/net-2", "net", &[]));
@@ -4974,9 +4995,13 @@ fn a_dataset_pattern_admin_keeps_its_own_datasets() {
         names.sort();
         names
     };
-    // The dataset list shows what the key may read: net-kept too, which has no policies.
-    assert_eq!(names("net"), ["/net", "/net-2", "/net-kept"]);
-    assert_eq!(names("root"), ["/geo-1", "/net", "/net-2", "/net-kept"]);
+    // The dataset list shows what the key may read: net-kept too, which has no policies
+    // (and net-x: an alias is read under its own name, as everywhere).
+    assert_eq!(names("net"), ["/net", "/net-2", "/net-kept", "/net-x"]);
+    assert_eq!(
+        names("root"),
+        ["/geo-1", "/net", "/net-2", "/net-kept", "/net-x"]
+    );
     let datasets_of = |path: &str, key: &str, field: &str| {
         let (code, body) = call("GET", path, key, &[]);
         assert_eq!(code, 200, "{body}");
@@ -5006,6 +5031,13 @@ fn a_dataset_pattern_admin_keeps_its_own_datasets() {
         ["geo-1", "net-2"]
     );
     assert_eq!(datasets_of("/$/backups-list", "net", "dataset"), ["net-2"]);
+    // In the monitor group too, a limited key sees only its own.
+    assert_eq!(
+        datasets_of("/$/backups-list", "netmon", "dataset"),
+        ["net-2"]
+    );
+    assert!(!datasets_of("/$/tasks", "netmon", "dataset").contains(&"geo-1".to_owned()));
+    refused(call("GET", "/$/server", "netmon", &[]));
     assert!(datasets_of("/$/tasks", "root", "dataset").contains(&"geo-1".to_owned()));
     assert!(!datasets_of("/$/tasks", "net", "dataset").contains(&"geo-1".to_owned()));
     assert!(datasets_of("/$/tasks", "net", "dataset").contains(&"net-2".to_owned()));

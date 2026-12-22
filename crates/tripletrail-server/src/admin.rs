@@ -693,11 +693,20 @@ fn scope<'a>(
     let Some(caller) = caller.filter(|c| !c.is_admin()) else {
         return Ok(None);
     };
+    // An alias is judged by its own name and by the dataset it points to, so that no alias
+    // that a server admin pointed elsewhere leads to another's data (a swap's release of the
+    // old target included).
     let dataset_admin = move |name: &str| {
-        state
-            .auth
-            .as_ref()
-            .is_some_and(|a| a.access(caller, &[name]).admin)
+        let target = state
+            .registry
+            .read_unpoisoned()
+            .aliases
+            .get(name)
+            .map(|a| a.target.clone());
+        state.auth.as_ref().is_some_and(|a| {
+            a.access(caller, &[name]).admin
+                && target.is_none_or(|t| a.access(caller, &[t.as_str()]).admin)
+        })
     };
     let backup_admin =
         |file: &str| BackupName::parse(file).is_some_and(|b| dataset_admin(b.dataset));
@@ -785,7 +794,8 @@ fn scope<'a>(
             "This needs the group tripletrail:admin or tripletrail:monitor",
         ));
     }
-    Ok(((limited || policies) && !monitor && listing)
+    // A limited key keeps its scope in the monitor group too.
+    Ok(((limited || (policies && !monitor)) && listing)
         .then(|| Box::new(dataset_admin) as Box<dyn Fn(&str) -> bool>))
 }
 
