@@ -257,3 +257,60 @@ test("link columns are matched by a key of their records: a code, a label, or th
   assert.equal(b.f.value, "https://example.org/rail#BXN");
   assert.equal(b.t.value, "https://example.org/rail#MEC");
 });
+
+test("the geometry comes from Lat/Lon, X/Y in a coordinate system, or WKT columns (#1496)", async (t) => {
+  const { base, dir } = await serve();
+  const page = await open(t, base, "Station");
+  const where = async (code) => {
+    const q = `SELECT ?w WHERE { ?s <https://example.org/rail#code> "${code}" ; <http://www.opengis.net/ont/geosparql#hasGeometry>/<http://www.opengis.net/ont/geosparql#asWKT> ?w }`;
+    const r = await fetch(base + "/ds/query?query=" + encodeURIComponent(q), { headers: { Accept: "application/sparql-results+json" } });
+    const [b] = (await r.json()).results.bindings;
+    return b ? b.w.value : null;
+  };
+
+  // Lat and Lon with decimal commas: guessed from their names, shown as a point, written.
+  let dialog = await importFile(page, dir, "label;code;Lat;Lon\nGhent;GNT2;51,0357;3,7106\nNowhere;NWH;95;4\n");
+  await page.click("#records-import-next");
+  assert.equal(await page.inputValue("#records-import-geo-form"), "latlon");
+  assert.equal(await page.locator("#records-import-col-2").innerText(), "Geometry: latitude");
+  assert.equal(await page.locator("#records-import-col-3").innerText(), "Geometry: longitude");
+  await axeOn(page);
+  await page.click("#records-import-next");
+  await page.locator("#records-import-rows").waitFor();
+  assert.match(await page.locator('#records-import-rows tr[data-line="2"]').innerText(), /51\.03570, 3\.71060/);
+  assert.deepEqual(await page.locator("#records-import-rows .ri-why-bad").allInnerTexts(), ["Geometry: Lat 95 is not between -90 and 90."]);
+  await axeOn(page);
+  await page.click("#records-import-next");
+  await page.locator("#records-import-done").waitFor();
+  assert.equal(await where("GNT2"), "POINT(3.7106 51.0357)");
+  await dialog.getByRole("button", { name: "Close" }).first().click();
+
+  // X and Y in Belgian Lambert 72: the coordinate system is asked for, then the point is in Brussels.
+  dialog = await importFile(page, dir, "label,code,X,Y\nAt the palace,PAL,149000,170000\n");
+  await page.click("#records-import-next");
+  assert.equal(await page.inputValue("#records-import-geo-form"), "xy");
+  assert.match(await page.locator("#records-import-geo-missing").innerText(), /coordinate system/);
+  assert.equal(await page.locator("#records-import-next").isDisabled(), true);
+  await page.fill("#records-import-geo-crs", "EPSG:31370");
+  await page.locator("#records-import-geo-crs").dispatchEvent("change");
+  await page.locator("#records-import-geo-missing").waitFor({ state: "detached" });
+  await page.click("#records-import-next");
+  await page.locator("#records-import-rows").waitFor();
+  assert.match(await page.locator('#records-import-rows tr[data-line="2"]').innerText(), /50\.8\d+, 4\.3\d+/);
+  await page.click("#records-import-next");
+  await page.locator("#records-import-done").waitFor();
+  assert.match(await where("PAL"), /^POINT\(4\.3\d+ 50\.8\d+\)$/);
+  await dialog.getByRole("button", { name: "Close" }).first().click();
+
+  // WKT changes an existing station's geometry; a row without one keeps its own.
+  dialog = await importFile(page, dir, "id,Geometry\nhttps://example.org/rail#BXS,POINT(4.336 50.836)\nhttps://example.org/rail#BXC,\n");
+  await page.click("#records-import-next");
+  assert.equal(await page.inputValue("#records-import-geo-form"), "wkt");
+  await page.click("#records-import-next");
+  await page.locator("#records-import-rows").waitFor();
+  assert.match(await page.locator('#records-import-rows tr[data-line="3"]').innerText(), /\(kept\)/);
+  await page.click("#records-import-next");
+  await page.locator("#records-import-done").waitFor();
+  assert.equal(await where("BXS"), "POINT(4.336 50.836)");
+  assert.equal(await where("BXC"), "POINT(4.3571 50.8456)");
+});

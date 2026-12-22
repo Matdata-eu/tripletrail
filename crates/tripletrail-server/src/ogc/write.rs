@@ -111,7 +111,12 @@ pub(crate) fn editable(
 
 /// The predicates of the collection's first geometry way, when it is one or two.
 fn writable_way(collection: &Collection) -> Option<Vec<NamedNode>> {
-    let path = collection.geometry.path()?;
+    way_steps(collection.geometry.path()?)
+}
+
+/// The predicates of a geometry way's path (`<P>` or `<P1>/<P2>`), when it is one or two: the
+/// way a write changes a geometry (also the CSV import's, #1496).
+pub(crate) fn way_steps(path: &str) -> Option<Vec<NamedNode>> {
     let mut steps = Vec::new();
     let mut rest = path;
     loop {

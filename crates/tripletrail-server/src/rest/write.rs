@@ -80,7 +80,8 @@ pub(crate) struct Request<'a> {
 pub(crate) struct GeometryEdit {
     /// The way's predicates.
     pub(crate) steps: Vec<NamedNode>,
-    /// The new geometry, in CRS84; `None` removes the record's geometry.
+    /// The new geometry, in CRS84 or another CRS that transforms (the CSV import's, #1496);
+    /// `None` removes the record's geometry.
     pub(crate) geometry: Option<tripletrail::geo::Geom>,
 }
 

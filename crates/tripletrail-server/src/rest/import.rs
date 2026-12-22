@@ -19,9 +19,14 @@
 //! each cell up among the target dataset's records by that key (a single-valued key of literals,
 //! [`match_keys`]). A value no record has, or more than one has, rejects its row.
 //!
+//! `geometry` (#1496) makes the records' geometry from a latitude and a longitude, an X and a
+//! Y in a CRS, or WKT ([`super::import_geometry`]), written as the OGC API writes a feature's.
+//!
 //! `dry=true` reports what would be created, changed or rejected, with the records' shape
 //! results, and writes nothing. Without it the rows are written, all or nothing.
 
+use super::import_geometry::Columns;
+use super::write::GeometryEdit;
 use super::{ApiSet, Field, find, reference, sets};
 use crate::View;
 use crate::admin::Entry;
@@ -75,7 +80,7 @@ pub(crate) fn import(
     };
     if let Some(key) = request
         .keys()
-        .find(|k| !matches!(k.as_str(), "dataset" | "csv" | "columns"))
+        .find(|k| !matches!(k.as_str(), "dataset" | "csv" | "columns" | "geometry"))
     {
         return Err(HttpError::bad_request(format!(
             "Unknown key {key}: {SHAPE}"
@@ -121,7 +126,27 @@ pub(crate) fn import(
             "columns names {name}, which is no column of the CSV"
         )));
     }
-    let targets = mapping(set, &headers, &columns)?;
+    let geometry = Columns::read(request.get("geometry"), &headers)?;
+    let geometry_columns = geometry.as_ref().map(Columns::columns).unwrap_or_default();
+    // The predicates a geometry is written through, as the OGC API's writes do (#1496).
+    let steps = match &geometry {
+        None => Vec::new(),
+        Some(_) => set
+            .geometry
+            .as_ref()
+            .and_then(|ways| ways.path())
+            .and_then(crate::ogc::write::way_steps)
+            .ok_or_else(|| {
+                HttpError::bad_request(match &set.geometry {
+                    None => format!("{} has no geometry: its shape has no tts:geometry", set.slug),
+                    Some(_) => format!(
+                        "{}'s geometry is read through a path that is not one or two properties: it cannot be written",
+                        set.slug
+                    ),
+                })
+            })?,
+    };
+    let targets = mapping(set, &headers, &columns, &geometry_columns)?;
     let matched = matching(&all, set, &headers, &columns, &targets)?;
     // Each matched column's values, looked up once: value → the records that have it.
     let mut found: Vec<HashMap<String, Vec<String>>> = vec![HashMap::new(); headers.len()];
@@ -145,7 +170,30 @@ pub(crate) fn import(
     let mut actions = Vec::with_capacity(rows.len());
     // Rows whose matched links name no record, or more than one: rejected here (#1495).
     let mut unmatched: Vec<Option<Vec<Value>>> = vec![None; rows.len()];
+    // Each operation's geometry, and each row's as WGS 84 WKT for the report (#1496).
+    let mut edits: Vec<Option<GeometryEdit>> = Vec::with_capacity(rows.len());
+    let mut shown: Vec<Option<String>> = vec![None; rows.len()];
     for (i, row) in rows.iter().enumerate() {
+        let mut edit = None;
+        if let Some(columns) = &geometry {
+            match columns.geometry(row, &headers) {
+                Ok(None) => {}
+                Ok(Some((geom, wkt))) => {
+                    edit = Some(GeometryEdit {
+                        steps: steps.clone(),
+                        geometry: Some(geom),
+                    });
+                    shown[i] = Some(wkt);
+                }
+                Err((value, message)) => {
+                    unmatched[i].get_or_insert_with(Vec::new).push(json!({
+                        "key": "geometry",
+                        "value": value,
+                        "message": message,
+                    }));
+                }
+            }
+        }
         let id = id_column.map(|c| row[c].trim()).filter(|id| !id.is_empty());
         let update = id.is_some_and(|id| existing.contains(id));
         let mut record = Map::new();
@@ -203,6 +251,7 @@ pub(crate) fn import(
         actions.push(if update { "update" } else { "create" });
         if unmatched[i].is_none() {
             operations.push(op);
+            edits.push(edit);
         }
     }
     let rejected_here = unmatched.iter().any(Option::is_some);
@@ -215,24 +264,29 @@ pub(crate) fn import(
     if let Some(t) = params.get("timeout") {
         batch_params.0.push(("timeout".to_owned(), t.to_owned()));
     }
-    let answer = super::batch(
-        state,
-        entry,
-        &batch_params,
-        timeout,
-        view,
-        batch_body.as_bytes(),
-        options,
-        quota,
-    )?;
-    let status = answer.status;
-    let mut headers_out = answer.headers.clone();
-    let mut body = Vec::new();
-    let mut reader = answer.body;
-    std::io::Read::read_to_end(&mut reader, &mut body)
-        .map_err(|e| HttpError(500, e.to_string()))?;
-    let mut batch: Value =
-        serde_json::from_slice(&body).map_err(|e| HttpError(500, e.to_string()))?;
+    // Every row rejected here: there is nothing for the batch to check.
+    let (status, mut headers_out, mut batch) = if operations.is_empty() {
+        (200, Vec::new(), json!({ "written": false, "results": [] }))
+    } else {
+        let answer = super::batch_with(
+            state,
+            entry,
+            &batch_params,
+            timeout,
+            view,
+            batch_body.as_bytes(),
+            options,
+            quota,
+            &edits,
+        )?;
+        let mut body = Vec::new();
+        let mut reader = answer.body;
+        std::io::Read::read_to_end(&mut reader, &mut body)
+            .map_err(|e| HttpError(500, e.to_string()))?;
+        let batch: Value =
+            serde_json::from_slice(&body).map_err(|e| HttpError(500, e.to_string()))?;
+        (answer.status, answer.headers, batch)
+    };
     let status = if rejected_here {
         merge_unmatched(&mut batch, &unmatched);
         // The batch's own refusal (401, 403, …) stays; else nothing was written: 422.
@@ -240,7 +294,22 @@ pub(crate) fn import(
     } else {
         status
     };
-    let report = report(&batch, &actions, &lines, &headers, &targets, dry);
+    let mut report = report(&batch, &actions, &lines, &headers, &targets, dry);
+    if let Some(Value::Array(rows)) = report.get_mut("rows") {
+        for row in rows {
+            let i = row["row"].as_u64().unwrap_or(0) as usize;
+            if let Some(Some(wkt)) = i.checked_sub(1).and_then(|i| shown.get(i)) {
+                row["geometry"] = wkt.as_str().into();
+            }
+        }
+    }
+    if let Some(Value::Array(columns)) = report.get_mut("columns") {
+        for c in &geometry_columns {
+            if let Some(column) = columns.get_mut(*c) {
+                column["key"] = "geometry".into();
+            }
+        }
+    }
     let mut reply = Reply::bytes(status, "application/json", report.to_string().into_bytes());
     reply.headers.append(&mut headers_out);
     Ok(reply)
@@ -408,7 +477,13 @@ fn merge_unmatched(batch: &mut Value, unmatched: &[Option<Vec<Value>>]) {
             Some(errors) => json!({
                 "index": i,
                 "status": 422,
-                "message": "A link names no record, or more than one",
+                "message": if errors.iter().all(|e| e["key"] == "geometry") {
+                    "The geometry cannot be read"
+                } else if errors.iter().all(|e| e["key"] != "geometry") {
+                    "A link names no record, or more than one"
+                } else {
+                    "The geometry cannot be read, and a link names no record or more than one"
+                },
                 "errors": errors,
             }),
             None => {
@@ -503,9 +578,20 @@ fn mapping(
     set: &ApiSet,
     headers: &[String],
     columns: &Map<String, Value>,
+    geometry: &[usize],
 ) -> Result<Vec<Option<Target>>, HttpError> {
     let mut out = Vec::with_capacity(headers.len());
-    for header in headers {
+    for (i, header) in headers.iter().enumerate() {
+        // A column of the geometry (#1496) goes there only.
+        if geometry.contains(&i) {
+            if columns.get(header).is_some_and(|v| !v.is_null()) {
+                return Err(HttpError::bad_request(format!(
+                    "The column {header} makes the geometry: map it to null in columns, or leave it out"
+                )));
+            }
+            out.push(None);
+            continue;
+        }
         let target = match columns.get(header) {
             Some(Value::Null) => None,
             Some(Value::String(name)) => Some(target(set, name).ok_or_else(|| {

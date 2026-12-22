@@ -5545,6 +5545,20 @@ curl http://localhost:7878/kg/api/openapi.json
     the dry run too; the other rows are then checked as a dry run and not written. A match key the
     target does not have, or a match on a key that is no link, is a 400. `/{ds}/search/classes`
     lists a link key's match keys as `match`.
+    `geometry` (#1496) makes the records' geometry from columns: `{"lat": …, "lon": …}` (WGS 84
+    degrees), `{"x": …, "y": …, "crs": "EPSG:31370"}` (X and Y, easting and northing, in any CRS
+    that transforms: a code, `EPSG:` code, CRS IRI or URN) or `{"wkt": …, "crs": …}` (`crs`
+    optional, WGS 84 without it). Both forms read X, easting or longitude first, in EPSG:4326
+    and EPSG:4258 too; a WKT cell that starts with its own `<CRS IRI>` is a `geo:wktLiteral`
+    and keeps that CRS's axis order (latitude first in EPSG:4326). A number may have a decimal comma. It is written as the OGC API writes a
+    feature's geometry: through the dataset's `tts:geometry` path of one or two properties, in the
+    CRS of the geometry it replaces (WGS 84 for a record without one). Each row's geometry is
+    reported as `geometry`, WKT in WGS 84 to 7 decimals, and its columns as key `geometry`.
+    Empty cells leave a changed record's geometry as it is; one of two cells empty, a value that is
+    no number or no WKT, a latitude past ±90 or a longitude past ±180, or a point outside the
+    CRS's area of use (by a tenth of a degree) rejects the row with `errors` of key `geometry`. An
+    unknown code, a column the file lacks, a column in `columns` too, or a dataset whose geometry
+    is missing or not written through one or two properties is a 400.
 
   A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. `PUT`, `PATCH` and
   `DELETE` with `If-Match` (that tag, or `*` for any existing record) are refused with 412

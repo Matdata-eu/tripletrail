@@ -2065,3 +2065,145 @@ fn a_csv_import_matches_links_by_a_key_of_their_records() {
         assert!(answer.to_string().contains(part), "{part}: {answer}");
     }
 }
+
+/// #1496: a CSV's Lat/Lon, X/Y with an EPSG code, or WKT columns make the records' geometry,
+/// written as the OGC API writes it (in the CRS the record keeps its geometry in).
+#[test]
+fn a_csv_import_makes_geometry_from_lat_lon_x_y_or_wkt() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             ex:s1 a ex:Station ; rdfs:label \"Brussels-North\" ; ex:code \"BXN\" ;\n\
+               geo:hasGeometry [ geo:asWKT \"POINT(4.36 50.86)\"^^geo:wktLiteral ] .\n\
+             ex:s2 a ex:Station ; rdfs:label \"Halle\" ; ex:code \"HAL\" ;\n\
+               geo:hasGeometry [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(140000 160000)\"^^geo:wktLiteral ] .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let base = start(engine.clone());
+    let import = format!("{base}/kg/api/import");
+    let wkt_of = |iri: &str| -> String {
+        let QueryResults::Solutions(mut rows) = engine
+            .query(&format!(
+                "SELECT ?w WHERE {{ <{iri}> <http://www.opengis.net/ont/geosparql#hasGeometry>/<http://www.opengis.net/ont/geosparql#asWKT> ?w }}"
+            ))
+            .unwrap()
+        else {
+            panic!()
+        };
+        match rows.next().map(|r| r.unwrap().get("w").cloned()) {
+            Some(Some(tripletrail::oxigraph::model::Term::Literal(l))) => l.value().to_owned(),
+            other => format!("{other:?}"),
+        }
+    };
+
+    // Lat and Lon, with a decimal comma in a `;` file: a new station, in WGS 84.
+    let csv = "code;Lat;Lon\nGNT;51,0357;3,7106\n";
+    let body = json!({ "dataset": "Station", "csv": csv,
+        "geometry": { "lat": "Lat", "lon": "Lon" } });
+    let (status, _, report) = write("POST", &format!("{import}?dry=true"), &body);
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(
+        report["rows"][0]["geometry"], "POINT(3.7106 51.0357)",
+        "{report}"
+    );
+    assert_eq!(report["columns"][1]["key"], "geometry", "{report}");
+    let (status, _, report) = write("POST", &import, &body);
+    assert_eq!(status, 200, "{report}");
+    let id = report["rows"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(wkt_of(&id), "POINT(3.7106 51.0357)");
+
+    // X and Y in Belgian Lambert 72 change a station kept in Lambert 72: it stays in it, exactly.
+    let csv = "id,X,Y\nhttp://example.com/s2,141000.5,161000.25\n";
+    let body = json!({ "dataset": "Station", "csv": csv,
+        "geometry": { "x": "X", "y": "Y", "crs": "EPSG:31370" } });
+    let (status, _, report) = write("POST", &import, &body);
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["rows"][0]["action"], "update", "{report}");
+    assert_eq!(
+        wkt_of("http://example.com/s2"),
+        "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(141000.5 161000.25)"
+    );
+
+    // WKT in Lambert 72 changes a station kept in WGS 84: it is brought to WGS 84.
+    let csv = "id,Geometry\nhttp://example.com/s1,POINT(149000 170000)\n";
+    let body = json!({ "dataset": "Station", "csv": csv,
+        "geometry": { "wkt": "Geometry", "crs": "EPSG:31370" } });
+    let (status, _, report) = write("POST", &import, &body);
+    assert_eq!(status, 200, "{report}");
+    let w = wkt_of("http://example.com/s1");
+    assert!(w.starts_with("POINT(4.3") && !w.starts_with('<'), "{w}");
+
+    // EPSG:4326 in the mapping reads longitude first in both forms, as spreadsheets write it.
+    for geometry in [
+        json!({ "wkt": "Geometry", "crs": "EPSG:4326" }),
+        json!({ "x": "X", "y": "Y", "crs": "EPSG:4326" }),
+    ] {
+        let csv = "code,Geometry,X,Y\nW84,POINT(4.35 50.85),4.35,50.85\n";
+        let columns = if geometry.get("wkt").is_some() {
+            json!({ "X": null, "Y": null })
+        } else {
+            json!({ "Geometry": null })
+        };
+        let body = json!({ "dataset": "Station", "csv": csv, "columns": columns,
+            "geometry": geometry });
+        let (status, _, report) = write("POST", &format!("{import}?dry=true"), &body);
+        assert_eq!(status, 200, "{report}");
+        assert_eq!(
+            report["rows"][0]["geometry"], "POINT(4.35 50.85)",
+            "{geometry} {report}"
+        );
+    }
+
+    // An empty cell leaves the geometry; bad values reject their rows, and nothing is written.
+    let csv = "id,label,Lat,Lon\n\
+               http://example.com/s1,Brussels North,,\n\
+               ,Nowhere,95,4\n\
+               ,Somewhere,fifty,4\n";
+    let body = json!({ "dataset": "Station", "csv": csv,
+        "geometry": { "lat": "Lat", "lon": "Lon" } });
+    let (status, _, report) = write("POST", &import, &body);
+    assert_eq!(status, 422, "{report}");
+    assert_eq!(report["written"], false, "{report}");
+    assert_eq!(report["rows"][0]["status"], 424, "{report}");
+    assert_eq!(
+        report["rows"][1]["errors"][0]["message"], "Lat 95 is not between -90 and 90",
+        "{report}"
+    );
+    assert_eq!(
+        report["rows"][1]["errors"][0]["key"], "geometry",
+        "{report}"
+    );
+    assert_eq!(
+        report["rows"][2]["errors"][0]["message"], "Lat fifty is no number",
+        "{report}"
+    );
+    assert!(wkt_of("http://example.com/s1").starts_with("POINT(4.3"));
+
+    // A point outside the CRS's area, an unknown code, and a class without a geometry.
+    let csv = "code,X,Y\nZZ1,4.35,50.85\n";
+    let body = json!({ "dataset": "Station", "csv": csv,
+        "geometry": { "x": "X", "y": "Y", "crs": "EPSG:31370" } });
+    let (status, _, report) = write("POST", &format!("{import}?dry=true"), &body);
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["rejected"], 1, "{report}");
+    let message = report["rows"][0]["errors"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("outside the area of EPSG:31370"),
+        "{report}"
+    );
+    let body = json!({ "dataset": "Station", "csv": csv,
+        "geometry": { "x": "X", "y": "Y", "crs": "EPSG:99999" } });
+    let (status, _, report) = write("POST", &import, &body);
+    assert_eq!(status, 400, "{report}");
+    // A bad parameter is a 400 before any row is read.
+    let csv = "code,Lat,Lon\nZZ2,95,4\n";
+    let body = json!({ "dataset": "Station", "csv": csv,
+        "geometry": { "lat": "Lat", "lon": "Lon" } });
+    let (status, _, report) = write("POST", &format!("{import}?dry=maybe"), &body);
+    assert_eq!(status, 400, "{report}");
+}

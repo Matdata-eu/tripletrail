@@ -972,11 +972,19 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     a key or its title (case, spaces and signs aside: `Length km` finds `lengthKm`) goes to it at
     first; pick another key, the record's id, or *(leave out)*. **Rows find their record by**
     says whether the id column picks the record a row changes, or every row is new. Required keys
-    and the geometry that the file does not have are named under the table.
+    and the geometry that the file does not have are named under the table. For a class whose
+    geometry can be written, **Geometry** under the table says where it **comes from**: a
+    latitude and a longitude (WGS 84 degrees), **X and Y in a coordinate system** (an EPSG code
+    such as `EPSG:31370`, Belgian Lambert 72), or WKT (in WGS 84, or in the code you give, or in
+    the cell's own `<…>`). X, or the longitude, comes first in both, in `EPSG:4326` too; only a
+    cell's own `<…>` keeps the order of a GeoSPARQL literal, latitude first in `EPSG:4326`. Columns named `Lat`/`Lon`, `X`/`Y` or `WKT`/`Geometry` are picked at
+    first; their rows in the table say *Makes the geometry*. A decimal comma is fine. A row
+    whose geometry cells are empty keeps the record's geometry.
   - **Review** checks every row against the shapes by itself, and writes nothing. The rows show
     as they will be written: links by their labels, yes/no, numbers with their unit, and a changed
-    value as old → new. A cell that cannot be written is outlined, with the reason under the row
-    ("maxSpeed: “fast” is not a whole number. It takes one such as 120."). A row that breaks a
+    value as old → new, and the geometry as the point's latitude and longitude. A cell that cannot
+    be written is outlined, with the reason under the row ("maxSpeed: “fast” is not a whole
+    number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). A row that breaks a
     shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **Needs
     a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
     that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves
@@ -2236,6 +2244,26 @@ curl -s -X POST 'http://localhost:7878/ds/api/import?dry=true' -H 'Content-Type:
 "action":"create"
 "action":"reject"
 "message":"no Station has code XYZ"
+```
+
+The geometry comes from columns too, named in `geometry`: `{"lat": "Lat", "lon": "Lon"}` for
+WGS 84 degrees, `{"x": "X", "y": "Y", "crs": "EPSG:31370"}` for coordinates in another system,
+or `{"wkt": "Geometry"}` (with an optional `crs`). The dry run gives each row's geometry in
+WGS 84; a point outside the system's area rejects its row. A station given in Belgian Lambert 72
+is kept as the class keeps its geometry, here in WGS 84:
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/ds/api/import?dry=true' -H 'Content-Type: application/json' -d '{
+  "dataset": "Station", "geometry": {"x": "X", "y": "Y", "crs": "EPSG:31370"},
+  "csv": "label,code,X,Y\nPalace,PAL,149000,170000\nNowhere,NWH,4.35,50.85\n"}' \
+  | grep -o '"geometry":"[^"]*"\|"message":"[^"]*area[^"]*"' | sort -u
+```
+
+<!-- test: output -->
+```text
+"geometry":"POINT(4.3545552 50.8404116)"
+"message":"4.35 50.85 lies outside the area of EPSG:31370 (BD72 / Belgian Lambert 72)"
 ```
 
 A value that is a blank node of a class with a shape, such as an address
