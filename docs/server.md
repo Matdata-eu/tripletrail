@@ -712,7 +712,15 @@ curl -H "$T" -X POST "http://srv:7878/\$/datasets?name=network_20261107&location
 curl -H "$T" -X POST "http://srv:7878/\$/datasets/network/swap?to=network_20261107&release=true"
 # Roll back: swap to the previous version (GET /$/datasets/network shows it as "previous").
 curl -H "$T" -X POST "http://srv:7878/\$/datasets/network/swap?to=network_20261106"
+# Or, once there is no going back: also remove the old version's directory when it is idle.
+curl -H "$T" -X POST "http://srv:7878/\$/datasets/network/swap?to=network_20261108&release=true&delete-files=true"
 ```
+
+`delete-files=true` on a swap goes with `release=true` only (a `400` otherwise): it removes the
+old target's directory once its running requests have finished, by the rules of
+`DELETE /$/datasets/{name}?delete-files=true`, so that each release does not leave one behind.
+Only a dataset directory is removed. An old target in memory is detached, and nothing is removed.
+The old version can no longer be swapped back to, so keep a backup if you may want to roll back.
 
 Clients always query `/network/sparql`. The alias is created with
 `POST /$/datasets?name=network&alias-of=network_20261106`, or `--alias network=network_20261106` at start.
@@ -748,7 +756,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/datasets/{name}/shapes/history` | the record of the shapes' changes, newest first: see [The shapes history](#the-shapes-history) |
 | `POST /$/datasets` | `name` (or Fuseki's `dbName`) and one of: `location` + `mode` (attach a directory), `type=mem` or `type=disk` (new empty dataset; `disk` goes to `<location>/<name>`), `alias-of` (an alias), plus `from=<backup file>` to restore into a new dataset; `unionDefaultGraph=true`; `entailment=rdfs` or `entailment=owl-rl` (with `entailmentGraph=`, default `urn:tripletrail:inferred`) keeps the RDFS or OWL 2 RL entailment up to date with every write, like `--rdfs` and `--owl-rl`; `generatedShapes=false` shows only the classes that have a shape (see below; needs a disk dataset or `--location`) |
 | `DELETE /$/datasets/{name}` | detach once its running requests finish; `delete-files=true` also removes its directory (only a dataset directory); refused while an alias points at it unless `force=true` |
-| `POST /$/datasets/{alias}/swap?to=` | point an alias elsewhere; `release=true` detaches the old target when idle |
+| `POST /$/datasets/{alias}/swap?to=` | point an alias elsewhere; `release=true` detaches the old target when idle, and `delete-files=true` with it also removes the old target's directory, as `DELETE` does (#1571; without `release=true`, a `400`) |
 | `POST /$/datasets/{name}/snapshot?location=` | save the dataset as a new dataset directory |
 | `POST /$/datasets/{name}/entailment?entailment=rdfs\|owl-rl\|none` | start keeping the RDFS or OWL 2 RL entailment (entailing once; `entailmentGraph=` as above) or stop. A graph that holds triples (and is not the one kept now) is refused with 409, because entailing replaces its content; give `replace=true` to replace it, as after a restart when it holds the old entailment. Moving it to another graph empties the old one. Stopping leaves the graph as it is, as data that no longer follows writes (`DROP GRAPH` it if it should go). The setting lasts while the dataset is attached; give `--rdfs` or `--owl-rl` to keep it across restarts |
 | `POST /$/datasets/{name}/generated-shapes?generatedShapes=true\|false` | show every class in the data (`true`, the default) or only the classes that a node shape of the dataset's pack, own set or data targets (`false`; #1481): the generated node shapes of the others are hidden from every reader, as if each were named with `tts:hidesGenerated`. A declared class keeps what its generated shape found (geometry, value lists, counts); SPARQL and the data are unchanged. Readers see the change at their next request. Kept in the dataset's shapes folder (`settings.json`), so a restart, a copy, a snapshot and a store backup (`kind=store`) with its restore keep it, as they keep the own shapes (an N-Quads backup holds the data only); `GET /$/datasets/{name}` shows it as `generatedShapes`, and the `TripleTrail-Shapes` header of `…/shapes` adds `generatedShapes=false` |

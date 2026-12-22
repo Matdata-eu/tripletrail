@@ -1836,9 +1836,19 @@ fn set_alias(state: &State, alias: &str, target: &str, replace: bool) -> Result<
 
 /// Points an alias at another dataset (creating the alias if needed). New requests on the
 /// alias go to the new target at once; requests already running finish on the old one. With
-/// `release=true` the old target is detached once they have.
+/// `release=true` the old target is detached once they have, and with `delete-files=true` too
+/// its directory is removed, by the rules of `DELETE …?delete-files=true` (#1571).
 fn swap(state: &Arc<State>, alias: &str, params: &Params) -> Result<Reply, HttpError> {
     let target = require(params, &["to", "target"])?;
+    // The files of an old target that stays attached are never removed.
+    if truthy(params, "delete-files") && !truthy(params, "release") {
+        return Err(HttpError(
+            400,
+            "delete-files=true removes the old target's directory only with release=true, \
+             which detaches it once idle"
+                .to_owned(),
+        ));
+    }
     let reply = set_alias(state, alias, target, true)?;
     carry_shapes(state, alias, target);
     if truthy(params, "release") {

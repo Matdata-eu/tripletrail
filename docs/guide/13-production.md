@@ -105,6 +105,35 @@ with every process that maps it. Pipelines can write such a folder for you with 
 step ([chapter 8](08-pipelines.md)). See
 [releasing a new version](../server.md#releasing-a-new-version-without-downtime).
 
+Each release leaves the old version's directory behind. Once you no longer need to roll back
+to it, add `delete-files=true` to a swap with `release=true`: the old version is detached
+once it is idle, and its directory removed. Here `rail_v3` replaces `rail_v2`, whose
+directory goes:
+
+<!-- test: run -->
+```sh
+tripletrail load --location data --dataset rail_v3 network.ttl extra.ttl
+```
+
+<!-- test: run -->
+```sh
+T='Authorization: Bearer adm1n'
+curl -s -o /dev/null -X POST -H "$T" 'http://localhost:7878/$/datasets?name=rail_v3&location=data/rail_v3&mode=read-only'
+curl -s -o /dev/null -X POST -H "$T" 'http://localhost:7878/$/datasets/rail/swap?to=rail_v3&release=true&delete-files=true'
+for i in $(seq 100); do [ -d data/rail_v2 ] || break; sleep 0.1; done
+ls -d data/rail_v?
+```
+
+<!-- test: output -->
+```text
+data/rail_v1
+data/rail_v3
+```
+
+Without `release=true`, `delete-files=true` is refused with a `400`: the files of a version
+that stays attached are never removed. Only a dataset directory is removed, as by
+`DELETE /$/datasets/{name}?delete-files=true`.
+
 ## Disk space
 
 `tripletrail disk-usage` shows what a dataset on disk takes: its files by kind, and the
@@ -441,13 +470,13 @@ curl -s 'http://localhost:7878/$/metrics' | grep '^tripletrail_triples'
 <!-- test: output unordered -->
 ```text
 tripletrail_triples{dataset="rail_v1"} 158
-tripletrail_triples{dataset="rail_v2"} 159
+tripletrail_triples{dataset="rail_v3"} 159
 ```
 
 - For datasets on disk it also has the write-ahead log, commits and checkpoints with their
   times, runs waiting to be merged, and the check of the files; for read replicas their lag,
   and on a leader the replicas it hears from. `rail_v1` has taken no writes since this server
-  started (`rail_v2`, read-only, has no commits to count):
+  started (`rail_v3`, read-only, has no commits to count):
 
 <!-- test: run -->
 ```sh
