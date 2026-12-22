@@ -1123,7 +1123,8 @@ opened; the nodes already drawn stay where they are.
 - A node with many links of one kind shows the first 8 and a box such as `has (9,950 more)`;
   click it for 50 more.
 - The panel beside the graph shows the selected node's values and links, with **Collapse**,
-  **Pin** (or drag the node), **Hide**, **Open page** for its describe page, and **Start here**.
+  **Pin** (or drag the node), **Hide**, **Open page** for its describe page (in the tools app,
+  the **Describe** tool in the same tab; in the admin UI, a new tab), and **Start here**.
 - **Filter** hides links by predicate and nodes by class, and **Fit** brings everything into view.
 - **View** sets how the graph is drawn, as the Query page's graph view does: edges straight or
   curved, edge labels as names, as short symbols (`a` for `rdf:type`, `⊂` for
@@ -2287,6 +2288,22 @@ curl -s http://localhost:7878/ds/graphql -H 'Content-Type: application/json' \
 ```text
 {"data":{"stations":{"nodes":[{"label":"Brussels-South","code":"BXS"}]}}}
 ```
+
+To page, a client asks for `pageInfo` and sends its `endCursor` back as `after`. With the cursor
+in a variable, the first page simply leaves the variable out:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/graphql -H 'Content-Type: application/json' \
+  -d '{"query": "query Page($after: String) { stations(first: 2, after: $after) { pageInfo { hasNextPage endCursor } } }", "variables": {}}'
+```
+
+<!-- test: output -->
+```text
+{"data":{"stations":{"pageInfo":{"hasNextPage":true,"endCursor":"1"}}}}
+```
+
+The next page sends `{"after": "1"}` as its variables.
 
 TripleTrail reads only the keys the query asks for, so a list of a hundred records with only
 their labels comes back quickly even when their class has a hundred keys. A reference is an
@@ -3913,6 +3930,41 @@ curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:7878/ds/api/v1/MainSt
 
 Classes that are subclasses of each other leave nothing out, and a feature of two unrelated
 classes stays in both. `shapes import-atlas` writes the setting in the `_set.ttl` it makes.
+
+### Shapes and an ontology in the data
+
+Shapes and ontologies are data too: a Turtle file may hold the SHACL shapes of its classes or
+the OWL ontology that declares them, and they stay triples you can query. They are not records,
+so TripleTrail generates no shape for SHACL's own classes (`sh:NodeShape`, `sh:PropertyShape`…),
+and the classes of OWL, RDF and RDFS (`owl:Class`, `owl:ObjectProperty`, `rdfs:Class`,
+`rdf:Property`…) are only on the Search page and the describe pages: no map layer, OGC
+collection, REST or GraphQL type, record form or AI class. Declare the stations as an OWL class
+and give them a shape, in the data:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/update --data-urlencode 'update=PREFIX ex: <https://example.org/rail#>
+PREFIX owl: <http://www.w3.org/2002/07/owl#>
+PREFIX sh: <http://www.w3.org/ns/shacl#>
+INSERT DATA { ex:Station a owl:Class . ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station }' > /dev/null
+curl -s 'http://localhost:7878/ds/api/v1' | grep -o '"id":"[A-Za-z]*"'
+curl -s 'http://localhost:7878/ds/search/classes' | grep -o '"class":"[^"]*owl#Class"'
+```
+
+<!-- test: output -->
+```text
+"id":"MainStation"
+"id":"Section"
+"id":"Station"
+"id":"Works"
+"id":"connection"
+"id":"section"
+"id":"track"
+"class":"http://www.w3.org/2002/07/owl#Class"
+```
+
+The REST API has no `Class` or `NodeShape` among its types, and Search lists the ontology's classes after the records.
+To read shapes in the data as the dataset's shapes, put them in the dataset's own set.
 
 ## What you learnt
 

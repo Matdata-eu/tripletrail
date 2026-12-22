@@ -777,7 +777,7 @@ shapes (`sh:property`) and of the blank nodes they hold, with `reader=` and `pro
 for the whole set. A shape that is not there is a 404, and a value that is not an IRI a 400. The
 Shapes page's **Turtle** tab reads it.
 
-The generated set has a node shape per class (`urn:tripletrail:shape:` and the class IRI,
+The generated set has a node shape per class, but for SHACL's own (see below) (`urn:tripletrail:shape:` and the class IRI,
 percent-encoded, so a customised set can override it by IRI) with:
 
 - per property a property shape: `sh:path`, `sh:name` (the property's label, else its local
@@ -825,6 +825,12 @@ percent-encoded, so a customised set can override it by IRI) with:
   `era:InfrastructureElement` over operational points, tracks and sections). The sample of the
   first instances tells first; when it says yes, the profile reads every instance's types to
   confirm, as the instances outside the sample may have no other type.
+  The vocabularies' own classes are not records (#1499): SHACL's classes (`sh:NodeShape`,
+  `sh:PropertyShape`, SHACL-AF's rules and functions: shapes held in the data) get no
+  generated shape, and the classes of OWL, RDF and RDFS (`owl:Class`, `owl:ObjectProperty`,
+  `owl:NamedIndividual`, `rdfs:Class`, `rdf:Property`…: an ontology in the data) are
+  `tts:hiddenFrom` every reader but `search`, `describe` and `validation`. Their triples stay
+  data, for SPARQL and the describe pages.
 
 `reader=` (`validation`, `map`, `describe`, `search`, `ogc-features`, `rest-api`, `graphql`,
 `ai`, `forms`) answers that reader's projection: shapes it is `tts:hiddenFrom`, or not `tts:onlyFor`,
@@ -3676,7 +3682,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   around it and settle, while the nodes already drawn stay where they are. A shared link
   reopens its nodes a level at a time, six side by side. The panel
   beside the graph has the selected node's values, its links with how many are shown, and
-  *Collapse*, *Pin* (drag a node to pin it too), *Hide*, *Open page* (its describe page) and
+  *Collapse*, *Pin* (drag a node to pin it too), *Hide*, *Open page* (its describe page: the tools app's Describe tool
+  in the same tab, #1502, or the server's describe page in a new tab in the admin UI) and
   *Start here*. *Filter* hides predicates and classes. At most 1,500 nodes are drawn. A blank
   node is named by its label, or else by the link to it with its class or its geometry's WKT
   type (`hasGeometry · Point`). *SVG* saves the picture, and *CONSTRUCT* the query that gives
@@ -5630,7 +5637,9 @@ generated shapes unless the dataset has its own), and writes them with mutations
   takes a text per key, as `?key=` on the REST API; `q` searches the labels and `bbox` (`[minx,
   miny, maxx, maxy]`, WGS 84) the geometry. A key's GraphQL name is its REST key with
   characters outside `[_0-9A-Za-z]` replaced by `_`. Every type has `id` (null for a blank node) and
-  `type`.
+  `type`. An argument that is `null`, written so or from a variable the request leaves out, is
+  no argument (#1498), and so is a `null` key in `filter`: the first page of a query with
+  `$after` needs no `after` variable.
 - **Values.** Numbers and booleans by their datatype (`Int`, `Float`, `Boolean`), language
   strings as a `LangString` map (`{"en": …, "fr": …}`), other literals as `String`; a key with
   `sh:maxCount 1` is one value, others a list. A reference to another dataset's records is an
