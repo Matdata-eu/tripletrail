@@ -70,7 +70,8 @@ fn memory_trips_are_counted_apart_from_timeouts() {
 /// A test against a constant box whose index candidates, as a `VALUES` block of their
 /// literals, would pass the query memory is left to the `FILTER` (#1551): the block was
 /// copied on its way to the evaluator and counted nowhere, so concurrent map queries over a
-/// large box each held several times the limit. The answer stays the same.
+/// large box each held several times the limit. The candidates join as a table of their term
+/// ids instead (#1556). The answer stays the same.
 #[test]
 fn a_box_test_past_the_query_memory_is_left_to_the_filter() {
     let _one = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
@@ -126,6 +127,9 @@ fn a_box_test_past_the_query_memory_is_left_to_the_filter() {
     assert_eq!(free["candidates"], 1000, "{free}");
     let bounded = spatial(Some("1MB"));
     assert_eq!(bounded["values_over_memory"], 1, "{bounded}");
+    // Joined as a table of the candidates' term ids (#1556): the index still narrows the rows.
+    assert_eq!(bounded["id_blocks"], 1, "{bounded}");
+    assert_eq!(free["id_blocks"], 0, "{free}");
     let count = |memory| {
         let v: serde_json::Value = serde_json::from_str(&ask("query", memory)).unwrap();
         v["results"]["bindings"][0]["n"]["value"].clone()

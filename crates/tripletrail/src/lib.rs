@@ -3837,7 +3837,7 @@ impl Engine {
         };
         let executor = executor.map_or(String::new(), |e| format!(r#","executor":"{e}""#));
         Ok(format!(
-            r#"{{"rows":{rows}{databases}{hints}{executor},"spatial":{{"filters":{},"joins":{},"triples":{},"virtual_properties":{},"candidates":{},"skipped":{},"values_over_memory":{},"sides_evaluated":{},"sweeps":{},"pinned":{},"materialized":{},"lookup_ms":{},"decisions":[{}]}},"plan":{}}}"#,
+            r#"{{"rows":{rows}{databases}{hints}{executor},"spatial":{{"filters":{},"joins":{},"triples":{},"virtual_properties":{},"candidates":{},"skipped":{},"values_over_memory":{},"id_blocks":{},"sides_evaluated":{},"sweeps":{},"pinned":{},"materialized":{},"lookup_ms":{},"decisions":[{}]}},"plan":{}}}"#,
             stats.filters,
             stats.joins,
             stats.triples,
@@ -3845,6 +3845,7 @@ impl Engine {
             stats.candidates,
             stats.skipped,
             stats.values_over_memory,
+            stats.id_blocks,
             stats.sides_evaluated,
             stats.sweeps,
             stats.pinned,

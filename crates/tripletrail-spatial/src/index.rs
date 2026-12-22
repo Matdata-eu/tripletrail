@@ -1164,6 +1164,14 @@ impl SpatialIndex {
         Some(found)
     }
 
+    /// The term id of a slot's literal in the store, if the store gives ids (#1556).
+    pub(crate) fn slot_id(&self, slot: u32) -> Option<TermId> {
+        match &self.store {
+            Dataset::TripleTrail(_) => self.slots.id(slot),
+            _ => None,
+        }
+    }
+
     /// The geometry literal of a slot that [`SpatialIndex::tested`] gave.
     pub(crate) fn slot_literal(&self, slot: u32) -> &Literal {
         self.slots.literal(slot, &self.store)
