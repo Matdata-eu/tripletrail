@@ -421,7 +421,7 @@ const SERVICES: [(&str, &str, &[&str]); 5] = [
 
 /// A dataset (or alias) as `/$/datasets` describes it: Fuseki's keys (`ds.name`, `ds.state`,
 /// `ds.services`) and tripletrail's.
-fn describe(registry: &Registry, name: &str, detail: bool) -> Option<Value> {
+fn describe(state: &State, registry: &Registry, name: &str, detail: bool) -> Option<Value> {
     if let Some(alias) = registry.aliases.get(name) {
         let target = registry.datasets.get(&alias.target);
         let mut v = json!({
@@ -455,6 +455,7 @@ fn describe(registry: &Registry, name: &str, detail: bool) -> Option<Value> {
         "fileCheck": file_check(entry),
         "damagedFile": damaged_file(entry),
         "unionDefaultGraph": entry.engine.union_default_graph(),
+        "generatedShapes": crate::shapes::shows_generated(state, entry),
         "entailment": match entry.engine.kept_entailment() {
             Some((graph, regime)) => {
                 json!({"regime": tripletrail::regime_name(regime), "graph": graph.as_str()})
@@ -894,7 +895,7 @@ pub(crate) fn route(
                 .iter()
                 .filter_map(|n| {
                     let all = listed(state, caller, &registry, n)?;
-                    describe(&registry, n, false)
+                    describe(state, &registry, n, false)
                         .map(|v| if all { v } else { limited(v) })
                         .map(|v| catalog.add(&registry, n, v))
                 })
@@ -909,7 +910,7 @@ pub(crate) fn route(
                 return Err(HttpError(404, format!("No dataset {name}")));
             };
             #[cfg_attr(not(feature = "replication"), allow(unused_mut))]
-            let mut v = describe(&registry, name, all)
+            let mut v = describe(state, &registry, name, all)
                 .map(|v| if all { v } else { limited(v) })
                 .map(|v| Catalog::new(state, request).add(&registry, name, v))
                 .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?;
@@ -1034,6 +1035,9 @@ pub(crate) fn route(
         ["datasets", name, "snapshot"] if method == Method::Post => snapshot(state, name, params),
         ["datasets", name, "entailment"] if method == Method::Post => {
             entailment(state, name, params)
+        }
+        ["datasets", name, "generated-shapes"] if method == Method::Post => {
+            generated_shapes(state, name, params)
         }
         ["backup", name] if method == Method::Post => backup(state, name, params),
         ["compact", name] if method == Method::Post => compact(state, name),
@@ -1262,7 +1266,7 @@ fn server_info(state: &State) -> Reply {
         .datasets
         .keys()
         .chain(registry.aliases.keys())
-        .filter_map(|n| describe(&registry, n, false))
+        .filter_map(|n| describe(state, &registry, n, false))
         .collect();
     json_reply(
         200,
@@ -1317,6 +1321,21 @@ fn add_dataset(state: &State, params: &Params) -> Result<Reply, HttpError> {
         }),
     };
     let entailment = entailment_setting(params)?;
+    let generated = generated_setting(params)?;
+    if generated == Some(false)
+        && params.get("location").is_none()
+        && state.options.location.is_none()
+        && params
+            .get("type")
+            .is_none_or(|t| t.eq_ignore_ascii_case("mem"))
+    {
+        return Err(HttpError(
+            409,
+            "generatedShapes=false needs a place to keep the setting: a disk dataset, or a \
+             server started with --location"
+                .to_owned(),
+        ));
+    }
     {
         let registry = state.registry.read_unpoisoned();
         if registry.datasets.contains_key(&name) || registry.aliases.contains_key(&name) {
@@ -1440,11 +1459,21 @@ fn add_dataset(state: &State, params: &Params) -> Result<Reply, HttpError> {
         location,
         mode,
     ));
+    if let Some(shown) = generated {
+        let folder = crate::shapes::folder_of(state, &entry).ok_or_else(|| {
+            HttpError(
+                409,
+                format!("Dataset {name} has no shapes folder to keep generatedShapes in"),
+            )
+        })?;
+        crate::shapes::set_generated_shown(&folder, shown)
+            .map_err(|e| HttpError(500, format!("Keeping generatedShapes: {e}")))?;
+    }
     crate::warm_row_rules(state, &entry);
     crate::shapes::follow_validity(state, &entry);
     registry.datasets.insert(name.clone(), entry);
     created.dir = None;
-    let v = describe(&registry, &name, false);
+    let v = describe(state, &registry, &name, false);
     Ok(json_reply(200, &v.unwrap_or(Value::Null)))
 }
 
@@ -1728,7 +1757,7 @@ fn set_alias(state: &State, alias: &str, target: &str, replace: bool) -> Result<
             previous: previous.clone(),
         },
     );
-    let v = describe(&registry, alias, false).unwrap_or(Value::Null);
+    let v = describe(state, &registry, alias, false).unwrap_or(Value::Null);
     Ok(json_reply(200, &v))
 }
 
@@ -1899,6 +1928,46 @@ fn entailment_setting(params: &Params) -> Result<Option<Option<Kept>>, HttpError
     NamedNode::new(graph)
         .map(|g| Some(Some((g, regime))))
         .map_err(|e| HttpError::bad_request(format!("entailmentGraph {graph:?}: {e}")))
+}
+
+/// `generatedShapes=true|false`: whether the readers show the classes that no shape of the
+/// dataset's declares (#1481), or `None` when the request does not say.
+fn generated_setting(params: &Params) -> Result<Option<bool>, HttpError> {
+    let Some(value) = params.get("generatedShapes") else {
+        return Ok(None);
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Ok(Some(true)),
+        "false" | "0" | "no" => Ok(Some(false)),
+        other => Err(HttpError::bad_request(format!(
+            "generatedShapes must be true or false, not {other}"
+        ))),
+    }
+}
+
+/// `POST /$/datasets/{name}/generated-shapes`: shows (`generatedShapes=true`) or hides
+/// (`false`) the classes that no shape of the dataset's declares, for every reader (#1481).
+/// The readers see it at their next request; nothing is written to the data.
+fn generated_shapes(state: &State, name: &str, params: &Params) -> Result<Reply, HttpError> {
+    let shown = generated_setting(params)?
+        .ok_or_else(|| HttpError::bad_request("generatedShapes=true or false is required"))?;
+    let entry = resolve(state, name)?;
+    let folder = crate::shapes::folder_of(state, &entry).ok_or_else(|| {
+        HttpError(
+            409,
+            format!(
+                "Dataset {} is in memory and the server has no --location to keep the \
+                 setting in",
+                entry.name
+            ),
+        )
+    })?;
+    crate::shapes::set_generated_shown(&folder, shown)
+        .map_err(|e| HttpError(500, format!("Keeping generatedShapes: {e}")))?;
+    Ok(json_reply(
+        200,
+        &json!({"dataset": entry.name, "generatedShapes": shown}),
+    ))
 }
 
 /// A kept entailment: the graph it is kept in and its rules.

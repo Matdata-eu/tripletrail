@@ -327,11 +327,45 @@ fn folder(state: &State, entry: &Entry) -> Result<PathBuf, HttpError> {
     })
 }
 
-/// The dataset's shapes folder, when it has a set of its own.
+/// The dataset's shapes folder, when it has a set of its own, a pack or a setting.
 pub(crate) fn own_folder(state: &State, entry: &Entry) -> Option<PathBuf> {
     folder(state, entry)
         .ok()
-        .filter(|f| current(f).is_some() || pack_dir(f).is_some())
+        .filter(|f| current(f).is_some() || pack_dir(f).is_some() || f.join(SETTINGS).is_file())
+}
+
+/// The dataset's settings for its shapes, kept in its shapes folder so that a copy, a backup
+/// and a restore carry them: `{"generatedShapes": false}` (#1481).
+const SETTINGS: &str = "settings.json";
+
+/// Whether the readers show the classes that no shape of the dataset's declares (#1481):
+/// `generatedShapes`, true unless the dataset turned it off.
+pub(crate) fn generated_shown(folder: &Path) -> bool {
+    fs::read_to_string(folder.join(SETTINGS))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|v| v.get("generatedShapes")?.as_bool())
+        .unwrap_or(true)
+}
+
+/// Keeps `generatedShapes` in the shapes folder `folder`, which it creates if need be.
+pub(crate) fn set_generated_shown(folder: &Path, shown: bool) -> std::io::Result<()> {
+    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    fs::create_dir_all(folder)?;
+    let mut settings = fs::read_to_string(folder.join(SETTINGS))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    settings["generatedShapes"] = Value::Bool(shown);
+    let temporary = folder.join(".settings.json.new");
+    fs::write(&temporary, serde_json::to_vec_pretty(&settings)?)?;
+    fs::rename(&temporary, folder.join(SETTINGS))
+}
+
+/// [`generated_shown`] of the dataset: true when it cannot keep shapes.
+pub(crate) fn shows_generated(state: &State, entry: &Entry) -> bool {
+    folder(state, entry).map_or(true, |f| generated_shown(&f))
 }
 
 /// Copies a dataset's shapes folder (every kept version) to `to`, which must not exist yet:
@@ -427,8 +461,9 @@ pub(crate) fn current_version(folder: &Path) -> Option<u64> {
     current(folder)
 }
 
-/// What the readers' shapes are made from besides the data, for caches: the own set's version
-/// and when the installed pack was written (a pack installed or removed changes it; #92).
+/// What the readers' shapes are made from besides the data, for caches: the own set's version,
+/// when the installed pack was written (a pack installed or removed changes it; #92), and
+/// whether classes without a shape are shown (#1481).
 pub(crate) fn shapes_stamp(folder: &Path) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let own = current(folder);
@@ -436,11 +471,12 @@ pub(crate) fn shapes_stamp(folder: &Path) -> Option<u64> {
         let meta = fs::metadata(dir.join(PACK_INFO)).ok()?;
         Some((meta.modified().ok()?, meta.len()))
     });
-    if own.is_none() && pack.is_none() {
+    let shown = generated_shown(folder);
+    if own.is_none() && pack.is_none() && shown {
         return None;
     }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (own, pack).hash(&mut hasher);
+    (own, pack, shown).hash(&mut hasher);
     Some(hasher.finish())
 }
 
@@ -1216,6 +1252,10 @@ fn active(
         }
         None => (None, "generated".to_owned()),
     };
+    let source = match folder.as_deref().is_none_or(generated_shown) {
+        true => source,
+        false => format!("{source}; generatedShapes=false"),
+    };
     // generated < pack < own (#148): the dataset's own set overrides the pack's shapes.
     let pack = match folder.as_deref().map(pack_files).transpose()?.flatten() {
         Some((info, files)) => Some((pack_label(&info), pack_set(&info, &files)?)),
@@ -1234,8 +1274,14 @@ fn active(
         all = shapes::keep_profile(&all, &generated);
     }
     // A higher set may keep the generated shapes it does not take over from some readers.
+    // The dataset may show only the classes that have a shape (#1481): then every reader.
+    let shown = folder.as_deref().is_none_or(generated_shown);
+    let every: Vec<NamedNode> = match shown {
+        true => Vec::new(),
+        false => Reader::ALL.iter().map(|r| r.iri()).collect(),
+    };
     let uppers: Vec<&Graph> = pack.iter().map(|(_, g)| g).chain(own.as_ref()).collect();
-    let all = shapes::hide_generated(&all, &generated, &uppers);
+    let all = shapes::hide_generated(&all, &generated, &uppers, &every);
     // A set that files each instance under its most specific class only (#448).
     let all = shapes::mark_most_specific(&all, &uppers);
     // A stored validation report as every class's data-quality facet (#92).

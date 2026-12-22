@@ -2563,7 +2563,8 @@ A pack can keep the generated layers off the map. The generated shapes add one f
 other class with a geometry: in RINF, the references and coordinates between the features. A
 set that names `tts:Reader-Map` with `tts:hidesGenerated`, about itself (a `tts:ShapeSet`),
 shows only its own classes on the map, and the OGC API and describe pages still have the
-others. A generated shape that the set (or the dataset's own set) overrides or refines stays.
+others. A generated shape stays when the set (or the dataset's own set) has a node shape for its
+class, whatever that shape is called.
 Version 1.1 of the pack, with that one more file, draws the stations alone, while the OGC API still serves
 the sections:
 
@@ -2593,6 +2594,32 @@ after:
 OGC API:
 "id":"Section"
 ```
+
+A dataset can go further and show only the classes that have a shape, to every reader at once:
+the map, Search, Records, the OGC API, the REST and GraphQL APIs and the AI. That suits a
+curated model, whose APIs should not grow a collection or a type each time a load brings a new
+`rdf:type`. A class has a shape when a node shape of the pack or the dataset's own set targets
+it (`sh:targetClass`), whatever the shape is called. It keeps what the generated shape found in
+the data, such as its geometry and value lists. The other classes stay in the data: SPARQL and
+the describe pages still have them. Here the pack's stations stay and the sections go:
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/$/datasets/ds/generated-shapes?generatedShapes=false'
+echo
+curl -s 'http://localhost:7878/ds/ogc/collections' | grep -o '"id":"\(Station\|Section\)"' | sort -u
+curl -s -X POST 'http://localhost:7878/$/datasets/ds/generated-shapes?generatedShapes=true' > /dev/null
+```
+
+<!-- test: output -->
+```text
+{"dataset":"ds","generatedShapes":false}
+"id":"Station"
+```
+
+`generatedShapes=true` shows every class again at the next request. A new dataset takes
+`generatedShapes=false` when it is created, and `GET /$/datasets/{name}` says which it shows.
+The setting is kept in the dataset's shapes folder, so a backup and its restore carry it.
 
 A pack usually lives in a git repository, released with tags. Give the repository and the tag
 instead of the files: the pack is named after the repository and versioned by the tag (or

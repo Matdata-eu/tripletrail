@@ -1041,6 +1041,7 @@ route /$/compact/{}
 route /$/datasets
 route /$/datasets/{}
 route /$/datasets/{}/entailment
+route /$/datasets/{}/generated-shapes
 route /$/datasets/{}/infer
 route /$/datasets/{}/profile
 route /$/datasets/{}/shapes/**
