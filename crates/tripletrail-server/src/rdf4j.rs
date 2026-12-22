@@ -126,7 +126,9 @@ pub(crate) fn route(
             // some graphs, or only add (#1520): this API's statement writes, updates and
             // transactions do not check each graph written or each triple removed.
             let limited = context.readable.is_some() || context.limited_write();
-            if limited && !reads {
+            // Tests reach the store's own check at commit past this refusal (DR 0020).
+            let unchecked = state.options.unchecked_route_writes && context.readable.is_none();
+            if limited && !reads && !unchecked {
                 let why = if context.row_rules.is_some() {
                     "Row-level rules limit what you see of"
                 } else if context.readable.is_some() {

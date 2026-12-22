@@ -519,7 +519,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request'
       || startsWith(github.event.pull_request.title, 'chore(release)')
-      || startsWith(github.head_ref, 'release/upgrade-fixture-')
+      || startsWith(github.head_ref, 'bot/upgrade-fixture-')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

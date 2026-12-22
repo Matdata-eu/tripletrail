@@ -1801,7 +1801,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail"
-version = "1.0.0-dev"
+version = "0.7.0"
 dependencies = [
  "md-5",
  "oxigraph",
@@ -1836,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-fx"
-version = "1.0.0-dev"
+version = "0.7.0"
 dependencies = [
  "calamine",
  "crabz2",
@@ -1860,7 +1860,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-geo"
-version = "1.0.0-dev"
+version = "0.7.0"
 dependencies = [
  "crs-definitions",
  "flate2",
@@ -1880,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-pgr"
-version = "1.0.0-dev"
+version = "0.7.0"
 dependencies = [
  "geo",
  "oxigraph",
@@ -1897,11 +1897,11 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-routing"
-version = "1.0.0-dev"
+version = "0.7.0"
 
 [[package]]
 name = "tripletrail-shacl"
-version = "1.0.0-dev"
+version = "0.7.0"
 dependencies = [
  "oxigraph",
  "oxsdatatypes",
@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-spatial"
-version = "1.0.0-dev"
+version = "0.7.0"
 dependencies = [
  "crc32fast",
  "geo",
@@ -1929,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-store"
-version = "1.0.0-dev"
+version = "0.7.0"
 dependencies = [
  "arc-swap",
  "crc32fast",

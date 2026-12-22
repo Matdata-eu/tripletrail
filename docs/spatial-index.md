@@ -380,7 +380,10 @@ The decisions:
    would sort a whole side to meet a few geometries the R-tree reaches directly. With the
    fixed rules, joins always probe.
 
-`RewriteStats` (`Engine::last_spatial_stats()`) counts the skipped tests (`skipped`), the join
+`RewriteStats` (`Engine::last_spatial_stats()`) counts the skipped tests (`skipped`), the
+constant tests whose `VALUES` block would pass the query memory (`values_over_memory`; of
+those, `id_blocks` joined as a table of term ids instead, the rest left to the FILTER, see
+`docs/server.md`), the join
 sides evaluated (`sides_evaluated`), the swept joins (`sweeps`) and the pinned blocks
 (`pinned`), and lists each decision
 with its estimates (`decisions`); `Engine::explain` and the server's `/explain` include them.

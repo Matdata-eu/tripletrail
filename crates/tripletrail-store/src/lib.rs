@@ -23,6 +23,7 @@ pub mod entail;
 mod estimate;
 mod geobin;
 mod geoms;
+pub mod grant;
 mod id;
 mod index;
 mod labels;
@@ -130,6 +131,9 @@ pub enum StoreError {
     Unsupported(String),
     #[error("the dataset is read-only")]
     ReadOnly,
+    /// A commit past the write grant of the request ([`grant`]): nothing was written.
+    #[error("{0}")]
+    Forbidden(String),
     /// Another process has the store open for writing (or, to write, has it open at all).
     #[error("the store {0} is in use by another process")]
     Locked(String),
@@ -205,6 +209,9 @@ struct Open(std::sync::Weak<Inner>);
 impl Drop for Open {
     fn drop(&mut self) {
         if let Some(inner) = self.0.upgrade() {
+            // A log grown past its size that no commit could fold (#1560) is folded now,
+            // rather than replayed whole by every later open.
+            Store::borrowing(Arc::clone(&inner)).checkpoint_if_due(true);
             inner
                 .closed
                 .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -235,6 +242,15 @@ impl Store {
         let inner = Arc::new(inner);
         Self {
             _open: Arc::new(Open(Arc::downgrade(&inner))),
+            inner,
+        }
+    }
+
+    /// A handle on the store of `inner` whose drop does not close it, for the code that runs
+    /// as the store closes or from a thread of its own.
+    fn borrowing(inner: Arc<Inner>) -> Self {
+        Self {
+            _open: Arc::new(Open(std::sync::Weak::new())),
             inner,
         }
     }
@@ -825,6 +841,7 @@ impl Store {
                         && inner.last_write.load(SeqCst) > 0
             })
         };
+        let store = Arc::downgrade(&self.inner);
         let spawned = std::thread::Builder::new()
             .name("tripletrail-verify".into())
             .spawn(move || {
@@ -833,7 +850,20 @@ impl Store {
                     Ok(false) => Verification::Stopped,
                     Err(e) => damaged(e),
                 };
+                let verified = v == Verification::Verified;
                 state.set(v);
+                // The commits made during the check could not fold the log (#1560): the
+                // first one now does, rather than wait for the next commit, which may never
+                // come.
+                if verified
+                    && let Some(inner) = store.upgrade()
+                    && !inner.closed.load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    let store = Store::borrowing(inner);
+                    if store.checkpoint_if_due(false) {
+                        store.merge_in_background(&store.inner.writer.lock_unpoisoned());
+                    }
+                }
             });
         if spawned.is_err() {
             self.inner.verification.set(Verification::Stopped);
@@ -1392,6 +1422,8 @@ impl Store {
         let locked = start.elapsed();
         let mut txn = Transaction::new(self);
         let result = f(&mut txn)?;
+        // What the caller changed, before the store keeps its entailment up to date.
+        self.check_grant(txn.pending.iter().map(|(q, added)| (*q, *added)))?;
         if !txn.entailed
             && let Some((into, regime)) = self.kept_entailment()
         {
@@ -1482,6 +1514,59 @@ impl Store {
         ))
     }
 
+    /// Refuses a transaction's changes past the write grant of this thread ([`grant`]): an
+    /// added quad in a graph the caller may not add to, or a removed one in a graph it may
+    /// not remove from. Without a grant for this store, nothing is looked at.
+    fn check_grant(
+        &self,
+        pending: impl IntoIterator<Item = ([u64; 4], bool)>,
+    ) -> Result<(), StoreError> {
+        let Some(grant) = grant::active(self.store_id()) else {
+            return Ok(());
+        };
+        let ids = |set: &grant::GraphSet| -> rustc_hash::FxHashSet<u64> {
+            let mut ids: rustc_hash::FxHashSet<u64> = set
+                .named
+                .iter()
+                .filter_map(|n| self.term_id(n.as_ref().into()))
+                .map(|id| id.0)
+                .collect();
+            if set.default_graph {
+                ids.insert(0);
+            }
+            ids
+        };
+        let insert = grant.insert.as_ref().map(ids);
+        let remove = grant.remove.as_ref().map(ids);
+        for (q, added) in pending {
+            let allowed = if added { &insert } else { &remove };
+            if allowed.as_ref().is_none_or(|a| a.contains(&q[3])) {
+                continue;
+            }
+            let graph = match q[3] {
+                0 => "the default graph".to_owned(),
+                g => format!(
+                    "the graph {}",
+                    decode_term(&self.inner.d().dict.read_unpoisoned(), g)
+                ),
+            };
+            let message = if added {
+                format!("The write adds to {graph}, to which you may not add")
+            } else {
+                format!("The write removes from {graph}, from which you may not remove")
+            };
+            // A route checks its writes before they run: one that did not is a bug, which
+            // shows in the server's tests (here only refused).
+            #[cfg(not(test))]
+            debug_assert!(
+                !grant.strict,
+                "{message}: a write path did not check the caller's grants"
+            );
+            return Err(StoreError::Forbidden(message));
+        }
+        Ok(())
+    }
+
     /// Applies a transaction's writes. The caller holds the writer lock. `fold`: into the
     /// segments, however small the delta (see [`FOLD_ENTAILED`]).
     fn commit(
@@ -1532,11 +1617,7 @@ impl Store {
         // not its failure. The log stays as it is and the next commit tries again.
         if may_checkpoint
             && let Some(disk) = writer.as_mut()
-            && disk.log_size() > disk.checkpoint_at
-            // An online compaction catches up from this log: the checkpoint waits for it,
-            // unless the log grows past four times its size (the compaction then gives up).
-            && (!self.inner.compacting.load(std::sync::atomic::Ordering::SeqCst)
-                || disk.log_size() > 4 * disk.checkpoint_at)
+            && self.checkpoint_due(disk)
         {
             let start = std::time::Instant::now();
             if let Err(e) = self.checkpoint_with(disk, false) {
@@ -2117,6 +2198,17 @@ impl Store {
         sorter: Sorter,
         writer: &mut Option<persist::Disk>,
     ) -> Result<usize, StoreError> {
+        // A bulk load is not checked quad by quad: under a write grant that limits adding
+        // ([`grant`]) it is refused whole. No route bulk-loads for such a caller.
+        if let Some(grant) = grant::active(self.store_id())
+            && grant.insert.is_some()
+        {
+            #[cfg(not(test))]
+            debug_assert!(!grant.strict, "a bulk load under a limited write grant");
+            return Err(StoreError::Forbidden(
+                "A bulk load needs the right to write every graph".to_owned(),
+            ));
+        }
         let added = sorter.len();
         self.inner.load.set(LoadPhase::Sorting);
         let steps = Arc::clone(&self.inner.load.steps);
@@ -2330,16 +2422,67 @@ impl Store {
 
     /// [`Store::checkpoint`], only when a transaction was committed to the log since the last
     /// checkpoint: a server that stops without having written anything leaves its
-    /// checkpoint as it is (#440).
+    /// checkpoint as it is (#440). While the files of a large store are still checked after
+    /// it opened, waits for the check rather than keep the log (#1560): a server that stops
+    /// then would leave every later start to replay it.
     pub fn checkpoint_if_changed(&self) -> Result<(), StoreError> {
+        let changed =
+            |writer: &Option<persist::Disk>| writer.as_ref().is_some_and(|d| d.transactions > 0);
+        if !changed(&self.inner.writer.lock_unpoisoned()) {
+            return Ok(());
+        }
+        // Without the writer lock: the check pauses while a write waits for it.
+        self.wait_verified()?;
         let mut writer = self.inner.writer.lock_unpoisoned();
-        if let Some(disk) = writer.as_mut()
-            && disk.transactions > 0
+        if changed(&writer)
+            && let Some(disk) = writer.as_mut()
         {
             self.checkpoint_with(disk, false)?;
             self.merge_in_background(&writer);
         }
         Ok(())
+    }
+
+    /// Whether the log has grown past the size at which a commit folds it into a checkpoint.
+    /// An online compaction catches up from this log: the checkpoint waits for it, unless
+    /// the log grows past four times its size (the compaction then gives up).
+    fn checkpoint_due(&self, disk: &persist::Disk) -> bool {
+        disk.log_size() > disk.checkpoint_at
+            && (!self
+                .inner
+                .compacting
+                .load(std::sync::atomic::Ordering::SeqCst)
+                || disk.log_size() > 4 * disk.checkpoint_at)
+    }
+
+    /// Folds a log grown past its size into a checkpoint, for when the commit that filled it
+    /// could not (#1560): while the files of a large store are checked after it opened, no
+    /// checkpoint is written (see [`Store::checkpoint_with`]). With `wait` (the store is
+    /// closing), waits for that check first; without, does nothing while it runs. Whether a
+    /// checkpoint was written; a failure keeps the log, which the next open replays.
+    fn checkpoint_if_due(&self, wait: bool) -> bool {
+        let due =
+            |disk: &Option<persist::Disk>| disk.as_ref().is_some_and(|d| self.checkpoint_due(d));
+        if self.inner.read_only || !due(&self.inner.writer.lock_unpoisoned()) {
+            return false;
+        }
+        if wait && self.wait_verified().is_err() {
+            return false;
+        }
+        let mut writer = self.inner.writer.lock_unpoisoned();
+        if !due(&writer) || self.verification() == Verification::Checking {
+            return false;
+        }
+        let Some(disk) = writer.as_mut() else {
+            return false;
+        };
+        match self.checkpoint_with(disk, false) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("tripletrail-store: checkpoint failed, keeping the write-ahead log: {e}");
+                false
+            }
+        }
     }
 
     /// Archives each write-ahead log into `dir` when a checkpoint retires it (#222), so that
@@ -6042,6 +6185,95 @@ impl<'a> QueryableDataset<'a> for Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DR 0020: a commit past the write grant of the thread is refused whole, whichever path
+    /// wrote it; other stores and other threads are not limited by it.
+    #[test]
+    fn a_commit_past_the_write_grant_is_refused_whole() {
+        let store = Store::new();
+        let n = |s: &str| NamedNode::new_unchecked(s);
+        let quad = |s: &str, g: &str| Quad::new(n(s), n("urn:p"), n("urn:o"), n(g));
+        let wip = quad("urn:w", "urn:wip");
+        let log = quad("urn:l", "urn:log");
+        store
+            .transaction(|t| {
+                t.insert(wip.as_ref());
+                t.insert(log.as_ref());
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        let other = Store::new();
+        let set = |names: &[&str]| grant::GraphSet {
+            default_graph: false,
+            named: names.iter().map(|g| n(g)).collect(),
+        };
+        // Writes <urn:wip>, adds to <urn:log> too, and to a graph not made yet.
+        grant::set(grant::WriteGrant {
+            store: store.store_id(),
+            insert: Some(set(&["urn:wip", "urn:log", "urn:new"])),
+            remove: Some(set(&["urn:wip"])),
+            strict: true,
+        });
+        let write = |inserts: &[&Quad], removes: &[&Quad]| {
+            store.transaction(|t| {
+                for q in inserts {
+                    t.insert(q.as_ref());
+                }
+                for q in removes {
+                    t.remove(q.as_ref());
+                }
+                Ok::<_, StoreError>(())
+            })
+        };
+        let added = quad("urn:a", "urn:log");
+        let fresh = quad("urn:f", "urn:new");
+        assert!(write(&[&added, &fresh], &[&wip]).is_ok());
+        assert!(store.contains(&added) && store.contains(&fresh) && !store.contains(&wip));
+        // A removal from <urn:log>, with an allowed insert beside it: nothing is written.
+        let more = quad("urn:m", "urn:log");
+        let err = write(&[&more], &[&log]).unwrap_err();
+        assert!(matches!(err, StoreError::Forbidden(_)), "{err}");
+        assert!(err.to_string().contains("urn:log"), "{err}");
+        assert!(store.contains(&log) && !store.contains(&more));
+        // An insert into a graph outside, or into the default graph.
+        let outside = quad("urn:x", "urn:other");
+        assert!(matches!(
+            write(&[&outside], &[]),
+            Err(StoreError::Forbidden(_))
+        ));
+        let default = Quad::new(n("urn:x"), n("urn:p"), n("urn:o"), GraphName::DefaultGraph);
+        let err = write(&[&default], &[]).unwrap_err();
+        assert!(err.to_string().contains("the default graph"), "{err}");
+        assert!(!store.contains(&outside) && !store.contains(&default));
+        // A bulk load is refused whole.
+        assert!(matches!(
+            store.bulk_load_quads([added.clone()]),
+            Err(StoreError::Forbidden(_))
+        ));
+        // Another store, and another thread, are not limited.
+        other
+            .transaction(|t| {
+                t.insert(outside.as_ref());
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                assert!(
+                    store
+                        .transaction(|t| {
+                            t.insert(outside.as_ref());
+                            Ok::<_, StoreError>(())
+                        })
+                        .is_ok()
+                );
+            });
+        });
+        // Once cleared, the next request writes as it may.
+        grant::clear();
+        assert!(write(&[&default], &[&log]).is_ok());
+        assert!(store.contains(&default) && !store.contains(&log));
+    }
 
     /// A reader like a pipe: at most 64 KB per read.
     struct Piped<'a> {

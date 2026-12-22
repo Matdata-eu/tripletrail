@@ -436,6 +436,21 @@ pub struct RewriteStats {
     /// The query memory (bytes) a join on term ids would have passed with its sides, boxes
     /// and table (#811): the query then fails with the memory error.
     pub over_memory: Option<usize>,
+    /// Constant tests left to the FILTER because their `VALUES` block would have passed the
+    /// query memory (#1551).
+    pub values_over_memory: usize,
+    /// Of those, the tests joined as a table of their candidates' term ids instead (#1556).
+    pub id_blocks: usize,
+}
+
+/// How many copies of a constant test's `VALUES` block a query holds at once on its way to
+/// the evaluator (the rewrite's, the algebra's, the optimizer's and the plan's), measured on
+/// a block of 48k WKT literals (#1551).
+const VALUES_COPIES: usize = 4;
+
+/// The heap a literal takes: its text and datatype, and the term around them.
+fn literal_bytes(l: &Literal) -> usize {
+    l.value().len() + l.datatype().as_str().len() + std::mem::size_of::<Literal>()
 }
 
 /// How far to grow a geometry's bounding box before probing the index.
@@ -2184,6 +2199,8 @@ struct Rewriter<'a> {
     /// `distance_bound` to it, so that the `BIND` is dropped.
     distance_binds: Vec<(Variable, Expression)>,
     distance_bound: Option<Variable>,
+    /// The bytes of the literals put in `VALUES` blocks of constant tests so far (#1551).
+    injected: usize,
 }
 
 /// How often each variable name is written in `query`.
@@ -2254,6 +2271,7 @@ impl<'a> Rewriter<'a> {
             exists: 0,
             distance_binds: Vec::new(),
             distance_bound: None,
+            injected: 0,
         }
     }
 
@@ -2347,7 +2365,11 @@ impl<'a> Rewriter<'a> {
     }
 
     /// The indexed geometries passing a constant test.
-    fn constant_candidates(&mut self, plan: &Plan, constant: &Term) -> Option<Vec<Literal>> {
+    fn constant_candidates(
+        &mut self,
+        plan: &Plan,
+        constant: &Term,
+    ) -> Option<(Arc<SpatialIndex>, Vec<u32>)> {
         let geom = parse_wkt_literal(constant)?;
         let index = self.index()?;
         let boxes = reach(&index, plan, &geom)?;
@@ -2374,12 +2396,32 @@ impl<'a> Rewriter<'a> {
         let found = found?;
         self.stats.filters += 1;
         self.stats.candidates += found.len();
-        Some(
-            found
-                .iter()
-                .map(|&slot| index.slot_literal(slot).clone())
-                .collect(),
-        )
+        Some((index, found.to_vec()))
+    }
+
+    /// The candidates `slots` of a constant test of `var` as a table of their literals' term
+    /// ids (#1556), when the index has them, the context makes tables, and the ids, with the
+    /// literals' text already held, stay within the query memory.
+    fn id_block(
+        &mut self,
+        index: &SpatialIndex,
+        slots: &[u32],
+        var: &Variable,
+        budget: Option<usize>,
+    ) -> Option<GraphPattern> {
+        let ids: Vec<TermId> = slots
+            .iter()
+            .map(|&slot| index.slot_id(slot))
+            .collect::<Option<_>>()?;
+        let bytes = ids.len() * size_of::<TermId>();
+        if budget.is_some_and(|b| self.injected * VALUES_COPIES + bytes > b / 2) {
+            return None;
+        }
+        let block = self
+            .ctx
+            .table(std::slice::from_ref(var), IdRows { width: 1, ids })?;
+        self.stats.id_blocks += 1;
+        Some(block)
     }
 
     /// The geometries a join side can take: from a constant test of the same FILTER, or by
@@ -3357,7 +3399,48 @@ impl<'a> Rewriter<'a> {
                         left.push((plan, var));
                         continue;
                     }
-                    if let Some(found) = self.constant_candidates(plan, &constant) {
+                    if let Some((index, slots)) = self.constant_candidates(plan, &constant) {
+                        // Within the query memory (#1551): a block of literals is copied on
+                        // its way to the evaluator, none of it counted there. Past it the
+                        // candidates join as a table of their term ids, 8 bytes each
+                        // (#1556), or, without ids or past the limit even so, the FILTER
+                        // tests the rows.
+                        let budget = self.ctx.query_memory();
+                        let mut bytes = 0usize;
+                        let mut found = Vec::with_capacity(slots.len());
+                        for &slot in &slots {
+                            let literal = index.slot_literal(slot);
+                            bytes += literal_bytes(literal);
+                            if budget.is_some_and(|b| {
+                                (self.injected + bytes).saturating_mul(VALUES_COPIES) > b
+                            }) {
+                                found.clear();
+                                break;
+                            }
+                            found.push(literal.clone());
+                        }
+                        if found.len() < slots.len() {
+                            let block = self.id_block(&index, &slots, &var, budget);
+                            note_slow(started, || match &block {
+                                Some(_) => {
+                                    format!("{} as term ids: past the query memory", plan.conjunct)
+                                }
+                                None => format!(
+                                    "{} left to the FILTER: past the query memory",
+                                    plan.conjunct
+                                ),
+                            });
+                            self.stats.values_over_memory += 1;
+                            match block {
+                                Some(block) => {
+                                    answered.push(&plan.conjunct);
+                                    blocks.push(block);
+                                }
+                                None => left.push((plan, var)),
+                            }
+                            continue;
+                        }
+                        self.injected += bytes;
                         answered.push(&plan.conjunct);
                         let set: LiteralSet = found.into_iter().collect();
                         let set = match known.remove(&var) {

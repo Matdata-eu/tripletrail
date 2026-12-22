@@ -2856,6 +2856,11 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   replaces a value answers 403. The RDF4J API and `/{ds}/import` refuse its writes, and answer its reads. Grants
   add up: `sg:writeGraph <wip>` with `sg:appendGraph <log>` deletes in `<wip>` and only adds to
   `<log>`; `sg:writeAllGraphs` includes appending.
+- Every write route checks a write against these grants before it runs. The store checks
+  again when the request commits: an added quad in a graph the caller may not write
+  or add to, or a removed one in a graph it may not remove from, refuses the whole commit
+  (403, nothing written), whichever route made it. A bulk load by such a caller is refused
+  whole. Callers that may write the whole dataset are not checked, at no cost.
 - Row rules (#202, **TripleTrail Enterprise**, #818; see [enterprise](enterprise.md#row-level-policies)): `sg:visibleIf <shape>` hides the targets of the shape that do not conform
   to it, as subject and (unless `sg:hideReferences false`) as object; `sg:hideProperties
   <shape>` hides the predicates of the shape's `sh:property` paths on its targets, or
@@ -3115,7 +3120,9 @@ version.
   once (#878), so a server started in its place can listen while the old one finishes, `/$/ready` answers
   503, running requests get `--shutdown-grace` seconds (30 by default) to finish, and read-write
   datasets written to since their last checkpoint are checkpointed, so the next start replays
-  no log (a dataset that was not written to keeps its checkpoint as it is). Read replicas
+  no log (a dataset that was not written to keeps its checkpoint as it is). A dataset whose
+  files are still being checked (see damaged store files below) is checkpointed once the check
+  ends, which the shutdown waits for. Read replicas
   (`--follow`) finish the read of the leader's log they are applying, then apply no other and
   copy no new base, so nothing writes into their folders once the server has stopped.
 - **Damaged store files**: a store whose checkpoint is larger than 1 GiB opens without reading
@@ -3314,6 +3321,15 @@ version.
   with 503 like a hash join (#811). Beyond the limit it holds, while it reads a part, the
   values of the part's key (8 bytes each), and the geometries of the candidates it tests,
   parsed (#811).
+  A test against a constant geometry (`geof:sfIntersects(?w, "POLYGON(…)")`) puts its index
+  candidates in the query as a `VALUES` block of their literals. When that block, about four
+  times its literals' text on its way to the evaluator, would pass the limit (#1551), the
+  candidates join as a table of their term ids instead, 8 bytes each (#1556). Only when the
+  store gives no ids, or the ids alone pass half the limit, is the test left to the `FILTER`,
+  which tests the rows one by one. The answer is the same either way.
+  Measured on a European rail network at `64M`, 8 concurrent map queries over a large box
+  (48k candidate geometries each) took 1.8 GB above the server's idle memory before #1551,
+  and 185 MB now. A single such query takes 1.9 s instead of 3.0 s without a limit.
   A hash join of the evaluator whose held rows would pass it fails the query with 503
   ("needs more memory than its limit"), and so do the rows `ORDER BY` sorts, the rows
   `DISTINCT` has seen, the groups of `GROUP BY` in the evaluator and the nodes a property
