@@ -141,7 +141,7 @@ test("a value read from a saved shape keeps its kind", () => {
 const NATIVE = require("../native-terms.json").terms;
 
 test("the edit rule is marked, and the read-only rules of the examples are not", () => {
-  assert.deepStrictEqual(NATIVE.map((t) => t.label), ["sg:editableIf", "sg:writeAllGraphs", "sg:writeGraph"]);
+  assert.deepStrictEqual(NATIVE.map((t) => t.label), ["sg:editableIf", "sg:writeAllGraphs", "sg:writeGraph", "sg:appendAllGraphs", "sg:appendGraph"]);
   assert.strictEqual(rows.nativeRule("editableIf", NATIVE).label, "sg:editableIf");
   assert.strictEqual(rows.nativeRule("visibleIf", NATIVE), undefined);
   assert.strictEqual(rows.nativeRule("hideProperties", NATIVE), undefined);

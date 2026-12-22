@@ -297,8 +297,8 @@ window.TripleTrailShapes = (function () {
       return { key: "f:" + s.file, label: s.file.replace(/\.ttl$/, ""), rank: 1 };
     if (s.layer === "own") return { key: "own", label: "The own set", rank: 1 };
     if (s.layer === "data") return { key: "data", label: "From the data", rank: 2 };
-    if (s.layer === "pack") return { key: "pack", label: "From the pack", rank: 2 };
-    return { key: "generated", label: "Generated from the data", rank: 3 };
+    if (s.layer === "pack") return { key: "pack", label: "From the pack", rank: 3 };
+    return { key: "generated", label: "Generated from the data", rank: 4 };
   }
   /** The shapes shown, by area: the profile and the search applied. */
   function areas() {

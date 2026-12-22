@@ -193,6 +193,32 @@ line,sections,km
 0,2,4
 ```
 
+Two patterns that share no variable can still be joined, by a filter that compares their
+values. Sections of the same length on different lines:
+
+<!-- test: query -->
+```sparql
+PREFIX ex: <https://example.org/rail#>
+SELECT ?line ?other ?km WHERE {
+  ?a a ex:Section ; ex:line ?line ; ex:lengthKm ?km .
+  ?b a ex:Section ; ex:line ?other ; ex:lengthKm ?length .
+  FILTER(?km = ?length && ?line < ?other)
+}
+ORDER BY ?km
+```
+
+<!-- test: output -->
+```text
+line,other,km
+161,36,30
+125,59,60
+```
+
+`=` compares values, not how they are written: `60`, `60.0` and `"6.0E1"^^xsd:double` are
+equal, and so is one instant written in two time zones. TripleTrail joins the two patterns
+on that value rather than testing every pair of sections, so such a query stays as fast as a
+shared variable on a large network.
+
 ## See how a query ran
 
 After a query has run, the **Explain** tab of the results shows the plan TripleTrail ran. Its

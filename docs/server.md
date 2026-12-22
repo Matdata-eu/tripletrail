@@ -161,11 +161,12 @@ how that request runs (#238). Other engines read them as comments.
 | `#pragma tt.spatial-rewrite off` | Evaluate GeoSPARQL filters and joins as written, without the spatial index. |
 | `#pragma tt.range-rewrite off` | Evaluate numeric, date and date-time range `FILTER`s without the range index. |
 | `#pragma tt.id-rewrites off` | Evaluate counts and rows without the shortcuts on term ids. These shortcuts order their own joins, so a `COUNT` keeps its order under `tt.optimizer off` unless this hint is given too. |
+| `#pragma tt.equality-rewrite off` | Evaluate a `FILTER(?a = ?b)` between parts of the pattern that share no variable as written, testing every pair of their rows, instead of joining the parts on the values' key. |
 | `#pragma tt.result-cache off` | The result cache neither answers nor keeps the query. |
 | `#pragma tt.executor ids` (or `spareval`) | Which executor answers the query, over `--executor`: `ids` answers a `SELECT` or `CONSTRUCT` whose pattern runs on term ids straight from the id tables; `spareval` hands it to the evaluator. `/{ds}/explain` says which one did under `executor`. |
 | `#pragma tt.timeout 30s` | The request's timeout (`500ms`, `2m`, or seconds), like `?timeout=`, which wins when both are given. Never more than the server's or the dataset's timeout. |
 
-The answers stay the same; only the work done changes. A query with one of the first five
+The answers stay the same; only the work done changes. A query with one of the first six
 hints, or `tt.executor`, is neither answered from nor kept in the result cache, so timing it
 measures the work.
 Hints are read from comments only: a `#pragma` line inside a string literal is data. An unknown `tt.` hint, or a bad
@@ -2785,6 +2786,20 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   included. Over the Graph Store Protocol such a caller writes one writable graph, named with
   `?graph=` (or `?default` with `<urn:x-arq:DefaultGraph>`); a TriG or N-Quads body that names
   any other graph is refused (403, nothing applied). Other services, the RDF4J API included, do not take its writes (403); they still answer its reads.
+- `sg:appendAllGraphs true` and `sg:appendGraph <g>` (write terms proposed for the
+  sparql-guard spec, #1520) let the caller add to the dataset or those graphs, and never remove
+  or replace what is there. They grant no reading: a caller that adds and reads gets
+  `sg:readAllGraphs` or `sg:readGraph` too, and one that only adds reads nothing (its `WHERE`
+  sees an empty dataset). Over SPARQL Update, `INSERT DATA`, `INSERT … WHERE`, `CREATE`, `ADD`
+  and `LOAD` are allowed; an update with `DELETE DATA`, a `DELETE` template (`DELETE WHERE`,
+  `DELETE`/`INSERT`), `CLEAR`, `DROP`, `COPY` or `MOVE` of a graph the caller may only add to,
+  or a `GRAPH ?g` delete template, is refused as a whole (403, nothing applied), even when it
+  would match nothing. Over the Graph Store Protocol such a caller may `POST` (201 for a new
+  graph only if it may read the graph, else 204); `PUT` and `DELETE` answer 403. Over the REST
+  API ([REST](#rest-api-json-ld)) it may create records and add values; a write that removes or
+  replaces a value answers 403. The RDF4J API and `/{ds}/import` refuse its writes, and answer its reads. Grants
+  add up: `sg:writeGraph <wip>` with `sg:appendGraph <log>` deletes in `<wip>` and only adds to
+  `<log>`; `sg:writeAllGraphs` includes appending.
 - Row rules (#202, **TripleTrail Enterprise**, #818; see [enterprise](enterprise.md#row-level-policies)): `sg:visibleIf <shape>` hides the targets of the shape that do not conform
   to it, as subject and (unless `sg:hideReferences false`) as object; `sg:hideProperties
   <shape>` hides the predicates of the shape's `sh:property` paths on its targets, or
@@ -2874,7 +2889,9 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
 
   `GET /$/access/datasets/{ds}/explain?agent=&groups=` (server admins) explains a caller's
   access (`agent` an IRI or `anonymous`, the default; `groups` separated by commas): whether
-  it reads and writes the dataset, the graphs it may read or write when only some, the IRIs of
+  it reads and writes the dataset, whether it may only add (`append`, #1520), the graphs it
+  may read, write or add to (`appendableGraphs`, `null` when it may add to all) when only
+  some, the IRIs of
   the policies that apply and the row rules in force. With `resource=<iri>` it tells whether
   the caller sees that resource, which `sg:visibleIf` shapes hide it, which of its properties
   `sg:hideProperties` hides and which `sg:editableIf` shapes keep it from being changed (each
@@ -2907,7 +2924,8 @@ Server admins (`tripletrail:admin`) read and change who may do what under `/$/ac
 the API the access pages use:
 
 - `GET /$/access`: for each dataset, its policies (as JSON: `id`, `agents`, `groups`,
-  `readAllGraphs`, `writeAllGraphs`, `readGraphs`, `writeGraphs`, and the row rules
+  `readAllGraphs`, `writeAllGraphs`, `appendAllGraphs`, `readGraphs`, `writeGraphs`,
+  `appendGraphs`, and the row rules
   `rowRules`, `[{"rule": "sg:visibleIf", "shape": IRI}]`, with `hideReferences`), the files they come from,
   whether it has policies of its own, whether they can be edited (Turtle files only) and whether
   it is closed (policies are on and none apply to it); the API keys (label, agent, groups,
@@ -2936,8 +2954,8 @@ the API the access pages use:
   boolean, such as `"25"` (#901), and `anyOf` as one list of conditions per `sh:or`; `null` for a shape the builder could not
   write back as it is, such as one with a label, `sh:minCount 2` or a language-tagged value),
   the policy terms only TripleTrail enforces, not the sparql-guard proxy (`nativeTerms`,
-  enterprise#120: `[{term, label, reason}]`, the write terms `sg:editableIf`, `sg:writeAllGraphs`
-  and `sg:writeGraph`, kept in `crates/tripletrail-server/ui/native-terms.json`, which the Access
+  enterprise#120: `[{term, label, reason}]`, the write terms `sg:editableIf`, `sg:writeAllGraphs`,
+  `sg:writeGraph`, `sg:appendAllGraphs` and `sg:appendGraph`, kept in `crates/tripletrail-server/ui/native-terms.json`, which the Access
   page marks "TripleTrail only"), and the classes of the data with their instances (at most 200); with
   `?class=IRI` also that class's properties, most used first, with a sample value, whether
   values are IRIs or literals (`kind`), and the datatype of the literals when they all have the
@@ -3021,9 +3039,10 @@ The UI's **Access** page (`/$/ui/access`) is built on this API: an overview of t
 (with a warning for the closed ones), the API keys (create one, shown once, or revoke one) and the groups, an anonymous access switch, and per dataset a graph
 access matrix. Its rows are the graphs (with "All graphs" and the default graph), its columns
 the policies, one per group or agent (a new column makes a policy
-`urn:tripletrail:access:{dataset}:{name}`), and each cell is none, read or write. "Grant many
+`urn:tripletrail:access:{dataset}:{name}`), and each cell is none, read, add only, read and
+add only, or write. "Grant many
 graphs at once" sets a column for every graph whose IRI starts with a prefix; the grants are
-written one `sg:readGraph` or `sg:writeGraph` per graph, so the file stays plain sparql-guard. "View
+written one `sg:readGraph`, `sg:appendGraph` or `sg:writeGraph` per graph, so the file stays plain sparql-guard. "View
 as someone else" opens the query page as an agent with groups (or anonymously), with a banner
 saying whose view it is until you stop it; it lasts for the browser tab. The map, the
 graph explorer and the top bar's search box show that caller's view too; describe pages, opened

@@ -1047,7 +1047,11 @@ struct Active {
     /// The dataset's own set, with its version, when it has one.
     own: Option<Graph>,
     /// The shapes the data holds (#1482), as the caller may read them, when it holds any.
+<<<<<<< HEAD
     pub(crate) data: Option<std::sync::Arc<tripletrail::data_shapes::DataShapes>>,
+=======
+    data: Option<std::sync::Arc<tripletrail::data_shapes::DataShapes>>,
+>>>>>>> origin/main
     /// The layers together, projected for the `reader` and `profile` parameters.
     graph: Graph,
     /// `generated`, or `local; version=N`, after `pack NAME@VERSION; ` with a pack.
@@ -1183,6 +1187,7 @@ pub(crate) fn follow_validity(state: &State, entry: &Entry) {
         let written = WRITTEN.load(Ordering::Relaxed);
         // The data's shapes, kept per store generation; none on a store without one, which
         // would read them for each query.
+<<<<<<< HEAD
         let data = engine
             .data_shapes_of(None, None)
             .ok()
@@ -1191,6 +1196,25 @@ pub(crate) fn follow_validity(state: &State, entry: &Entry) {
         if let Some(k) = kept.as_mut()
             && k.written == written
             && k.data.as_deref() == data.as_deref()
+=======
+        let data = match engine.store() {
+            tripletrail::store::Dataset::TripleTrail(_) => engine
+                .data_shapes_of(None, None)
+                .ok()
+                .filter(|d| !d.is_empty()),
+            tripletrail::store::Dataset::Oxigraph(_) => None,
+        };
+        // The same layer as kept (no write since) needs no comparison of its triples.
+        let same = |kept: &Option<Arc<DataShapes>>| match (kept, &data) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = kept.as_mut()
+            && k.written == written
+            && same(&k.data)
+>>>>>>> origin/main
         {
             if k.checked.elapsed() < VALIDITY_CHECK {
                 return Arc::clone(&k.declarations);
