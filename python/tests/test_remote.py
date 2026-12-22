@@ -151,7 +151,7 @@ def test_dataset(server):
 
 
 def test_substitutions(server):
-    ds = tripletrail.connect(server, dataset="subs")
+    ds = tripletrail.connect(server, dataset="ds")
     ds.update("DROP SILENT ALL")
     ds.load(DATA, "ttl")
     count = "SELECT (COUNT(*) AS ?n) WHERE { ?s a ?class }"
