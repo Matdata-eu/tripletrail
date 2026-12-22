@@ -1,5 +1,31 @@
 [
   {
+    "version": "0.7.0",
+    "date": "2026-12-22",
+    "new": [
+      "Add-only access: a key or user may add data to the dataset or a graph but never remove or replace any (\"add only\" and \"read, add only\" on the Access page).",
+      "Admins of a group of datasets by name pattern, such as net*: an application can build a fresh dataset, swap its alias and drop the old one.",
+      "$name request parameters give values to a query's or an update's variables without writing them into its text.",
+      "An update says what it changed: the triples it added and removed, also from the Python and JavaScript clients.",
+      "Shapes held in the data are read in place, and a dataset can show only the classes that have a shape.",
+      "API and GraphQL tabs try the dataset's REST API and GraphQL schema with the page's own sign-in.",
+      "Records imports CSV in three steps, links records by a key such as a code, makes geometry from Lat/Lon, X/Y or WKT, and adds a column from the grid."
+    ],
+    "improved": [
+      "The New dataset dialog asks first what you want to do and shows only the fields it needs.",
+      "Records' + Filter offers every property of the class, with the operators of its kind.",
+      "Shapes and ontologies loaded as data are no longer shown as records.",
+      "Spatial joins after another join or in a cycle, FILTER(?a = ?b) joins and COPY, MOVE and DROP of large graphs are much faster.",
+      "A map filtered by facet values and panned stays light on memory."
+    ],
+    "fixed": [
+      "GraphQL reads a null argument as no argument.",
+      "A misspelt routing function names the one you meant.",
+      "Records opens a reference as a record of its own class and keeps the focus where you put it.",
+      "Web UI buttons line up across the pages."
+    ]
+  },
+  {
     "version": "0.6.1",
     "date": "2026-12-22",
     "fixed": [
