@@ -3624,7 +3624,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   `color.{collection}={key}`. A range facet's numbers show with their unit (`qudt:hasUnit`).
   The search box finds the map's features by the words of their labels; a result goes on the
   map (its layer shown) and opens its page beside it.
-- **Records** (`/$/ui/records/{ds}?class=…&iri=…`): a class's records in a grid over the full
+- **Records** (`/$/ui/records/{ds}?class=…&iri=…`, with `of=…` when the open record is of another
+  class than the grid's, #1500; without it the record's class is found from its types): a class's records in a grid over the full
   width, beside a rail of the classes (`/{ds}/search/classes`, in its order; without `class=`
   the page opens on the first with a count) that collapses to icons (kept in
   `localStorage` as `tripletrail-records-rail`); the grid pages, sorts and filters on the server
