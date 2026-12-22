@@ -2580,13 +2580,22 @@ fn value_forms(
 }
 
 /// The queries of map, tile, facet and OGC API requests that run at once in the whole server,
-/// at most one per core (#1544). Such a query holds memory its limit does not count (the
-/// geometry tests and property paths of a box or a facet), a few hundred megabytes on RINF,
-/// and a map panned with a filter asked for over a hundred at once: from 13 GB to the server's
-/// 36 GB limit in 20 s. Past the cores they only took turns anyway.
+/// at most one per core the process sees (#1544). Such a query can hold memory its limit does
+/// not count (the box and path tests of a filter the facet index cannot answer): eight at once
+/// with `query-memory=64MB` took 1.9 GB on RINF, and a map panned with a filter ran over a
+/// hundred at once.
 static REQUEST_QUERIES: LazyLock<QueryTurns> = LazyLock::new(|| {
     QueryTurns::new(std::thread::available_parallelism().map_or(4, |n| n.get().max(2)))
 });
+
+/// The answer (503, with `Retry-After`) of a request whose query found no turn in time.
+pub(crate) const QUERIES_BUSY: &str = "The server's map queries are all busy: ask again shortly";
+
+thread_local! {
+    /// The turns this thread holds: a query started while the thread holds one (in a row
+    /// callback, say) runs on it, rather than wait for a second that may never come.
+    static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Turns for the queries of requests ([`REQUEST_QUERIES`]).
 pub(crate) struct QueryTurns {
@@ -2595,12 +2604,20 @@ pub(crate) struct QueryTurns {
     most: usize,
 }
 
-/// A query's turn, given back when dropped.
-pub(crate) struct Turn<'a>(Option<&'a QueryTurns>);
+/// A query's turn, given back when dropped: `Some` for a turn of the pool, `None` for one
+/// that needed none (no request's, or the thread's own again). `held` when counted in
+/// [`HELD`].
+pub(crate) struct Turn<'a> {
+    of: Option<&'a QueryTurns>,
+    held: bool,
+}
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        if let Some(turns) = self.0 {
+        if self.held {
+            HELD.with(|h| h.set(h.get() - 1));
+        }
+        if let Some(turns) = self.of {
             *turns.running.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
             turns.freed.notify_one();
         }
@@ -2626,7 +2643,18 @@ impl QueryTurns {
         timeout: Option<Duration>,
     ) -> Result<Turn<'_>, HttpError> {
         if view.stop.is_none() {
-            return Ok(Turn(None));
+            return Ok(Turn {
+                of: None,
+                held: false,
+            });
+        }
+        // A query inside another of this thread's: on the turn the thread holds.
+        if HELD.with(|h| h.get()) > 0 {
+            HELD.with(|h| h.set(h.get() + 1));
+            return Ok(Turn {
+                of: None,
+                held: true,
+            });
         }
         let until = timeout.map(|t| std::time::Instant::now() + t);
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -2634,10 +2662,7 @@ impl QueryTurns {
             view.check()?;
             let left = until.map(|u| u.saturating_duration_since(std::time::Instant::now()));
             if left.is_some_and(|l| l.is_zero()) {
-                return Err(HttpError(
-                    503,
-                    "The server's map queries are all busy: ask again shortly".to_owned(),
-                ));
+                return Err(HttpError(503, QUERIES_BUSY.to_owned()));
             }
             // A short step, so that a request that stops is seen.
             let step = left.map_or(Duration::from_millis(200), |l| {
@@ -2650,7 +2675,11 @@ impl QueryTurns {
                 .0;
         }
         *running += 1;
-        Ok(Turn(Some(self)))
+        HELD.with(|h| h.set(h.get() + 1));
+        Ok(Turn {
+            of: Some(self),
+            held: true,
+        })
     }
 
     #[cfg(test)]
@@ -4319,17 +4348,32 @@ mod tests {
         };
         let first = turns.take(&request, None).unwrap();
         assert_eq!(turns.running(), 1);
-        let started = std::time::Instant::now();
-        let waited = turns
-            .take(&request, Some(Duration::from_millis(100)))
-            .err()
-            .expect("no turn while the first runs");
-        assert_eq!(waited.0, 503);
-        assert!(started.elapsed() >= Duration::from_millis(100));
+        // Another thread waits, then gets 503.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let started = std::time::Instant::now();
+                let waited = turns
+                    .take(&request, Some(Duration::from_millis(100)))
+                    .err()
+                    .expect("no turn while the first runs");
+                assert_eq!((waited.0, waited.1.as_str()), (503, QUERIES_BUSY));
+                assert!(started.elapsed() >= Duration::from_millis(100));
+            });
+        });
         // A warm-up or a facet index build does not wait.
         let background = turns.take(&View::default(), None).unwrap();
         assert_eq!(turns.running(), 1);
         drop(background);
+        // A query started inside another on the same thread runs on its turn, and gives back
+        // none when it ends.
+        {
+            let inner = turns
+                .take(&request, Some(Duration::from_millis(10)))
+                .unwrap();
+            assert_eq!(turns.running(), 1);
+            drop(inner);
+            assert_eq!(turns.running(), 1);
+        }
         // A turn given back is the next one's.
         std::thread::scope(|scope| {
             let next = scope.spawn(|| {
