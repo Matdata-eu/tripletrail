@@ -1533,13 +1533,9 @@ fn parsed<'a>(
     .collect()
 }
 
-/// The pairs of a `probe` geometry and an `other` one (every indexed geometry when `None`)
-/// whose bounding boxes meet once the probe's is grown by `margin`, and that pass `accepts`,
-/// from a sweep-line join in each coordinate space (the index's trees: geographic, or one per
-/// other CRS). `None` beyond `limit` pairs.
 /// The rows of a join block: its `VALUES` rows, or those of the unions and joins of `VALUES`
-/// that [`pairs_pattern`] writes. A table of term ids counts as none (its size was bounded
-/// when it was made).
+/// that [`pairs_pattern`] writes. A table of term ids (a join on ids) counts as none: it has
+/// its own cap when it is made, not the blocks' budget.
 fn block_rows(p: &GraphPattern) -> usize {
     match p {
         GraphPattern::Values { bindings, .. } => bindings.len(),
