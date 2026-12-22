@@ -3650,6 +3650,7 @@ fn audit_lines_also_go_to_syslog() {
             threads: 2,
             update_token: Some("update-token".to_owned()),
             audit_log: Some(dir.join("audit.jsonl")),
+            license: Ok(audit_licence()),
             audit_syslog: Some(format!("udp://{}", collector.local_addr().unwrap())),
             ..Options::default()
         },
@@ -3690,6 +3691,23 @@ fn audit_lines_also_go_to_syslog() {
     );
 }
 
+/// A licence that covers the audit log: a new log needs one (enterprise #228).
+#[cfg(feature = "enterprise")]
+fn audit_licence() -> tripletrail_enterprise::license::License {
+    use tripletrail_enterprise::license::{Date, License};
+    License {
+        id: "2026-228".into(),
+        kid: "test".into(),
+        customer: "Example Rail AS".into(),
+        issued: Date::today().plus_days(-10),
+        expires: Date::today().plus_days(300),
+        features: ["audit".to_owned()].into(),
+        max_nodes: None,
+        max_cores: None,
+        note: None,
+    }
+}
+
 #[cfg(feature = "enterprise")]
 #[test]
 fn changes_are_written_to_the_audit_log() {
@@ -3706,6 +3724,7 @@ fn changes_are_written_to_the_audit_log() {
                 admin_token: Some("admin-token".to_owned()),
                 auth_config: Some(path.to_path_buf()),
                 audit_log: Some(log.clone()),
+                license: Ok(audit_licence()),
                 audit_reads: reads,
                 backup_dir: Some(dir.to_path_buf()),
                 workspaces: WorkspaceOptions {

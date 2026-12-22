@@ -20,6 +20,10 @@
 //!   (lines with their trailing spaces trimmed), `contains`: each line of the block is in the
 //!   output, `unordered`: the same lines in any order.
 //!
+//! - A directive whose comment goes on over more lines (`<!-- test: enterprise run`, the script,
+//!   then `-->` on a line of its own) holds its block itself, hidden from readers: for a step the
+//!   test needs and the reader does not, such as what a licence the test cannot have would do.
+//!
 //! Every chapter runs in a folder of its own, on its own server port: `7878` in the blocks is
 //! replaced with that port. `GUIDE_CHAPTER=04` runs only the chapters whose file name contains
 //! it. Without `bash` and `curl` the test is skipped, except under CI.
@@ -51,6 +55,28 @@ fn blocks(markdown: &str) -> Vec<Block> {
     let mut lines = markdown.lines().enumerate();
     while let Some((n, line)) = lines.next() {
         let trimmed = line.trim();
+        // A directive whose comment goes on over more lines holds its block itself, hidden.
+        if let Some(rest) = trimmed
+            .strip_prefix("<!--")
+            .filter(|r| !r.ends_with("-->"))
+            .map(str::trim)
+            .and_then(|r| r.strip_prefix("test:"))
+        {
+            let mut text = String::new();
+            for (_, inner) in lines.by_ref() {
+                if inner.trim() == "-->" {
+                    break;
+                }
+                text.push_str(inner);
+                text.push('\n');
+            }
+            out.push(Block {
+                directive: rest.trim().to_string(),
+                line: n + 1,
+                text,
+            });
+            continue;
+        }
         if let Some(rest) = trimmed
             .strip_prefix("<!--")
             .and_then(|r| r.strip_suffix("-->"))

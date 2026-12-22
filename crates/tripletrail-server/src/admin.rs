@@ -824,6 +824,17 @@ pub(crate) fn route(
                 .as_ref()
                 .is_some_and(crate::auth::Auth::has_row_rules);
             license["rowPolicies"] = crate::row_policies::to_json(&state.options, in_use);
+            if state.options.audit_log.is_some() {
+                let licensed = state
+                    .options
+                    .license_status()
+                    .allows(tripletrail_enterprise::features::AUDIT);
+                let mut audit = serde_json::json!({ "running": true, "licensed": licensed });
+                if !licensed {
+                    audit["message"] = crate::AUDIT_UNLICENSED.into();
+                }
+                license["auditLog"] = audit;
+            }
             Ok(json_reply(200, &license))
         }
         ["access", more @ ..] => {
