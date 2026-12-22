@@ -9,16 +9,19 @@
       "An update says what it changed: the triples it added and removed, also from the Python and JavaScript clients.",
       "Shapes held in the data are read in place, and a dataset can show only the classes that have a shape.",
       "API and GraphQL tabs try the dataset's REST API and GraphQL schema with the page's own sign-in.",
-      "Records imports CSV in three steps, links records by a key such as a code, makes geometry from Lat/Lon, X/Y or WKT, and adds a column from the grid."
+      "Records imports CSV in three steps, links records by a key such as a code, makes geometry from Lat/Lon, X/Y or WKT, and adds a column from the grid.",
+      "A swap with release=true can remove the old dataset's files, so each release leaves none behind."
     ],
     "improved": [
       "The New dataset dialog asks first what you want to do and shows only the fields it needs.",
       "Records' + Filter offers every property of the class, with the operators of its kind.",
       "Shapes and ontologies loaded as data are no longer shown as records.",
       "Spatial joins after another join or in a cycle, FILTER(?a = ?b) joins and COPY, MOVE and DROP of large graphs are much faster.",
-      "A map filtered by facet values and panned stays light on memory."
+      "A map filtered by facet values and panned stays light on memory.",
+      "Opening a store with a large write-ahead log needs far less memory, and describe pages no longer wait after every write."
     ],
     "fixed": [
+      "Datasets and aliases made through the admin API come back after a restart.",
       "GraphQL reads a null argument as no argument.",
       "A misspelt routing function names the one you meant.",
       "Records opens a reference as a record of its own class and keeps the focus where you put it.",
