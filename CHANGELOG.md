@@ -265,6 +265,12 @@ Read this first.
   11 million changes took 2.5 minutes and 10 GB of memory. The log is now folded into a
   checkpoint as soon as the check ends, and a store that closes or a server that stops waits
   for the check and folds it (#1560).
+- Datasets and aliases made through the admin API came back after a restart only if a start
+  flag named them, so a swap-based release answered 404 on its alias after one. A server with
+  `--location` now keeps them in `<location>/.datasets.json`, with each dataset's mode,
+  union default graph and kept entailment, and serves them again at start. A start flag wins for
+  a dataset it names, and `--alias` no longer undoes the last swap. `POST /$/datasets` answers
+  `"kept": false` for a dataset that can't be kept (#1570).
 
 ## 0.6.1 - 2026-12-22
 
