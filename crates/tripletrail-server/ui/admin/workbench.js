@@ -438,7 +438,7 @@ ex:OrderShape a sh:NodeShape ;
 
   function layout(root) {
     const bar = el("div", { class: "wb-bar" },
-      el("a", { class: "btn small", href: "/$/ui/workbench", "data-route": "", title: "All workspaces" }, "←"),
+      el("a", { class: "btn", href: "/$/ui/workbench", "data-route": "", title: "All workspaces" }, "←"),
       el("input", { class: "wb-name", value: ws.name, "aria-label": "Workspace name",
         onchange: (e) => patch({ name: e.target.value.trim() || "Untitled" }) }),
       el("span", { id: "wb-life" }),
