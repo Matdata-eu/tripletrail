@@ -105,6 +105,35 @@ with every process that maps it. Pipelines can write such a folder for you with 
 step ([chapter 8](08-pipelines.md)). See
 [releasing a new version](../server.md#releasing-a-new-version-without-downtime).
 
+Each release leaves the old version's directory behind. Once you no longer need to roll back
+to it, add `delete-files=true` to a swap with `release=true`: the old version is detached
+once it is idle, and its directory removed. Here `rail_v3` replaces `rail_v2`, whose
+directory goes:
+
+<!-- test: run -->
+```sh
+tripletrail load --location data --dataset rail_v3 network.ttl extra.ttl
+```
+
+<!-- test: run -->
+```sh
+T='Authorization: Bearer adm1n'
+curl -s -o /dev/null -X POST -H "$T" 'http://localhost:7878/$/datasets?name=rail_v3&location=data/rail_v3&mode=read-only'
+curl -s -o /dev/null -X POST -H "$T" 'http://localhost:7878/$/datasets/rail/swap?to=rail_v3&release=true&delete-files=true'
+for i in $(seq 100); do [ -d data/rail_v2 ] || break; sleep 0.1; done
+ls -d data/rail_v?
+```
+
+<!-- test: output -->
+```text
+data/rail_v1
+data/rail_v3
+```
+
+Without `release=true`, `delete-files=true` is refused with a `400`: the files of a version
+that stays attached are never removed. Only a dataset directory is removed, as by
+`DELETE /$/datasets/{name}?delete-files=true`.
+
 The server keeps what the admin API set up, so that it is still there after a restart. A
 server with `--location` records each dataset on disk that `POST /$/datasets` made or
 attached, and every alias as it was last swapped, in `.datasets.json` in that folder. At the
@@ -454,13 +483,13 @@ curl -s 'http://localhost:7878/$/metrics' | grep '^tripletrail_triples'
 <!-- test: output unordered -->
 ```text
 tripletrail_triples{dataset="rail_v1"} 158
-tripletrail_triples{dataset="rail_v2"} 159
+tripletrail_triples{dataset="rail_v3"} 159
 ```
 
 - For datasets on disk it also has the write-ahead log, commits and checkpoints with their
   times, runs waiting to be merged, and the check of the files; for read replicas their lag,
   and on a leader the replicas it hears from. `rail_v1` has taken no writes since this server
-  started (`rail_v2`, read-only, has no commits to count):
+  started (`rail_v3`, read-only, has no commits to count):
 
 <!-- test: run -->
 ```sh
@@ -1203,17 +1232,17 @@ curl -s http://localhost:7878/.well-known/dcat -H 'Accept: application/n-triples
 <https://data.example.org/rail_v1/void#dataset> <http://purl.org/dc/terms/title> "rail_v1" .
 <https://data.example.org/rail_v1/void#dump> <http://purl.org/dc/terms/title> "Dump (N-Quads)" .
 <https://data.example.org/rail_v1/void#sparql> <http://purl.org/dc/terms/title> "SPARQL endpoint" .
-<https://data.example.org/rail_v2/sparql> <http://purl.org/dc/terms/title> "SPARQL endpoint of rail_v2" .
-<https://data.example.org/rail_v2/sparql> <http://www.w3.org/ns/dcat#endpointURL> <https://data.example.org/rail_v2/sparql> .
-<https://data.example.org/rail_v2/void#dataset> <http://purl.org/dc/terms/title> "Rail network" .
-<https://data.example.org/rail_v2/void#dump> <http://purl.org/dc/terms/title> "Dump (N-Quads)" .
-<https://data.example.org/rail_v2/void#sparql> <http://purl.org/dc/terms/title> "SPARQL endpoint" .
+<https://data.example.org/rail_v3/sparql> <http://purl.org/dc/terms/title> "SPARQL endpoint of rail_v3" .
+<https://data.example.org/rail_v3/sparql> <http://www.w3.org/ns/dcat#endpointURL> <https://data.example.org/rail_v3/sparql> .
+<https://data.example.org/rail_v3/void#dataset> <http://purl.org/dc/terms/title> "Rail network" .
+<https://data.example.org/rail_v3/void#dump> <http://purl.org/dc/terms/title> "Dump (N-Quads)" .
+<https://data.example.org/rail_v3/void#sparql> <http://purl.org/dc/terms/title> "SPARQL endpoint" .
 <https://example.org/infrabel> <http://purl.org/dc/terms/title> "Example rail infrastructure manager" .
 ```
 
-The catalog lists the datasets themselves: `rail_v1`, and `rail_v2`, which the swap earlier
+The catalog lists the datasets themselves: `rail_v1`, and `rail_v3`, which the swap earlier
 attached and which the server kept across the restart. What the file says about the alias
-`rail` goes to the dataset it names, here `rail_v2`, because the alias stays swapped. A dataset with no title or
+`rail` goes to the dataset it names, here `rail_v3`, because the alias stays swapped. A dataset with no title or
 description in the file gets its name and a short sentence, since DCAT-AP requires both. The
 two `X-Forwarded-` headers are what a reverse proxy sends: the IRIs are then the public
 ones, here `https://data.example.org/`. Each caller sees only the datasets it may list.
