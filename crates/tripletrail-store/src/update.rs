@@ -379,6 +379,25 @@ fn apply(
             insert,
             using,
             pattern,
+        } if delete.is_empty()
+            && rows.is_none()
+            && prepare.is_none()
+            && plain_copy(insert, using.as_ref(), pattern, union_default_graph).is_some() =>
+        {
+            // COPY, MOVE and ADD copy by id, never decoding a term (#1534).
+            if let Some((from, to)) =
+                plain_copy(insert, using.as_ref(), pattern, union_default_graph)
+            {
+                let from_all = from.is_none();
+                let from = from.unwrap_or(GraphName::DefaultGraph);
+                t.copy_graph(from.as_ref(), from_all, to.as_ref());
+            }
+        }
+        GraphUpdateOperation::DeleteInsert {
+            delete,
+            insert,
+            using,
+            pattern,
         } => {
             // Only the variables the templates use, each distinct row once when the INSERT
             // template has no blank nodes (each row then makes the same quads however often it
@@ -676,20 +695,67 @@ fn fresh(b: &BlankNode, bnodes: &mut FxHashMap<BlankNode, BlankNode>) -> BlankNo
 }
 
 fn has_graph(t: &Transaction<'_>, g: &NamedNode) -> bool {
-    t.view()
-        .quads_for_pattern(None, None, None, Some(GraphNameRef::NamedNode(g.as_ref())))
-        .next()
-        .is_some()
+    t.graph_has_quads(GraphNameRef::NamedNode(g.as_ref()))
 }
 
-/// Removes the quads of `graph` (`None`: every graph, or only named graphs).
+/// Removes the quads of `graph` (`None`: every graph, or only named graphs), by id (#1534).
 fn remove_all(t: &mut Transaction<'_>, graph: Option<GraphNameRef<'_>>, named_only: bool) {
-    let quads: Vec<Quad> = t
-        .view()
-        .quads_for_pattern(None, None, None, graph)
-        .filter(|q| !(named_only && q.graph_name.is_default_graph()))
-        .collect();
-    t.remove_all(&quads);
+    t.clear_graphs(graph, named_only);
+}
+
+/// The source and target of the `INSERT` that spargebra writes for `COPY`, `MOVE` and `ADD`
+/// (with [`spargebra::COPY_VARIABLES`]), when it can be copied by id (#1534): the source
+/// graph (`None`: the union of all graphs) and the target. Not when row rules or a `prepare`
+/// read the `WHERE`, nor when a `USING` other than the stored default graph limits it (a
+/// caller who reads only some graphs).
+fn plain_copy(
+    insert: &[QuadPattern],
+    using: Option<&spargebra::algebra::QueryDataset>,
+    pattern: &GraphPattern,
+    union_default_graph: bool,
+) -> Option<(Option<GraphName>, GraphName)> {
+    let spo = spargebra::COPY_VARIABLES.map(Variable::new_unchecked);
+    let [quad] = insert else {
+        return None;
+    };
+    let is = |t: &TermPattern, v: &Variable| matches!(t, TermPattern::Variable(x) if x == v);
+    if !(is(&quad.subject, &spo[0])
+        && matches!(&quad.predicate, NamedNodePattern::Variable(x) if *x == spo[1])
+        && is(&quad.object, &spo[2]))
+    {
+        return None;
+    }
+    let to = match &quad.graph_name {
+        GraphNamePattern::NamedNode(n) => GraphName::NamedNode(n.clone()),
+        GraphNamePattern::DefaultGraph => GraphName::DefaultGraph,
+        GraphNamePattern::Variable(_) => return None,
+    };
+    let all = |p: &GraphPattern| {
+        matches!(p, GraphPattern::Bgp { patterns } if matches!(patterns.as_slice(),
+            [t] if is(&t.subject, &spo[0])
+                && matches!(&t.predicate, NamedNodePattern::Variable(x) if *x == spo[1])
+                && is(&t.object, &spo[2])))
+    };
+    let stored_default = |d: &spargebra::algebra::QueryDataset| {
+        d.named.is_none()
+            && matches!(d.default.as_slice(), [g] if g.as_str() == STORED_DEFAULT_GRAPH)
+    };
+    let from = match pattern {
+        GraphPattern::Graph {
+            name: NamedNodePattern::NamedNode(from),
+            inner,
+        } if all(inner) && using.is_none_or(stored_default) => {
+            Some(GraphName::NamedNode(from.clone()))
+        }
+        p if all(p) => match using {
+            None if union_default_graph => None,
+            None => Some(GraphName::DefaultGraph),
+            Some(d) if stored_default(d) => Some(GraphName::DefaultGraph),
+            Some(_) => return None,
+        },
+        _ => return None,
+    };
+    Some((from, to))
 }
 
 fn named_node(p: &NamedNodePattern, s: &QuerySolution) -> Option<NamedNode> {
