@@ -188,6 +188,9 @@ Read this first.
   indexes one after another. A `MOVE` of a 3-million-quad graph took 11 s and 0.9 GB more than
   the idle store, down from 71 s and 2.6 GB. Building the indexes one at a time makes the
   apply step of such a commit slower (1.4 s to 3.1 s for a `COPY` of 3 million quads) (#1534).
+- A commit of more than about a million changes builds its indexes from one copy of the
+  changes, permuted and sorted in place for each index in turn. A `MOVE` of an 11-million-quad
+  graph peaked at 3.5 GB rather than 4.1 GB (#1534).
 - A spatial test against a large constant box under `--query-memory` keeps the index: when
   its candidates' literals would pass the query's memory, they join as a table of their term
   ids (8 bytes each) instead of being left to the `FILTER`. On a European rail network at
@@ -246,6 +249,12 @@ Read this first.
   to the `FILTER` instead, with the same answer. `/explain` counts these as
   `values_over_memory`. Eight concurrent such queries at `64M` took 1.8 GB above idle memory
   before and 260 MB now (#1551).
+- A dataset written right after it opened, while the files of a checkpoint larger than 1 GiB
+  were still being checked, kept its write-ahead log however large it grew, and a server
+  stopped then left it too: every later open replayed the whole log, which for one write of
+  11 million changes took 2.5 minutes and 10 GB of memory. The log is now folded into a
+  checkpoint as soon as the check ends, and a store that closes or a server that stops waits
+  for the check and folds it (#1560).
 
 ## 0.6.1 - 2026-12-22
 
