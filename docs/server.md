@@ -2741,7 +2741,7 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   reads) as it was before the request, so `<mine>` ends up holding all of it, its own triples
   included. Over the Graph Store Protocol such a caller writes one writable graph, named with
   `?graph=` (or `?default` with `<urn:x-arq:DefaultGraph>`); a TriG or N-Quads body that names
-  any other graph is refused (403, nothing applied). Other services do not take its writes.
+  any other graph is refused (403, nothing applied). Other services, the RDF4J API included, do not take its writes (403); they still answer its reads.
 - Row rules (#202, **TripleTrail Enterprise**, #818; see [enterprise](enterprise.md#row-level-policies)): `sg:visibleIf <shape>` hides the targets of the shape that do not conform
   to it, as subject and (unless `sg:hideReferences false`) as object; `sg:hideProperties
   <shape>` hides the predicates of the shape's `sh:property` paths on its targets, or

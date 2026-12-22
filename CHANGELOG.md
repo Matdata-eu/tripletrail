@@ -11,6 +11,12 @@ Fixes for 0.6.x, backported from `main`. A backport adds its entry here, not as 
 [`changelog.d/`](changelog.d/README.md): while `Cargo.toml` names a released version,
 `.github/scripts/release-notes.sh --check` refuses entries left there.
 
+### Fixed
+
+- The RDF4J API refuses statement writes, updates and transactions from a caller that may write
+  only some graphs (`sg:writeGraph`), as the access documentation says; it answers that caller's
+  reads as before.
+
 ## 0.6.1 - 2026-12-21
 
 Four fixes for the tools app, the admin UI and the class list. The store format is unchanged: 0.6.1 opens 0.6.0 datasets as they are.
