@@ -32,6 +32,8 @@ const CURRENT: &str = "CURRENT";
 /// The installed pack (#148), in the answers, and its folder and description in the shapes
 /// folder.
 const PACK_SET: &str = "urn:tripletrail:shapes:pack";
+/// The shapes the data holds (#1482), as a layer in `…/shapes/sparql`.
+const DATA_SET: &str = "urn:tripletrail:shapes:data";
 const PACK: &str = "pack";
 const PACK_INFO: &str = "pack.json";
 /// Where a write keeps the pack it replaces until the new one is in place.
@@ -1044,6 +1046,8 @@ struct Active {
     pack: Option<Graph>,
     /// The dataset's own set, with its version, when it has one.
     own: Option<Graph>,
+    /// The shapes the data holds (#1482), as the caller may read them, when it holds any.
+    data: Option<std::sync::Arc<tripletrail::data_shapes::DataShapes>>,
     /// The layers together, projected for the `reader` and `profile` parameters.
     graph: Graph,
     /// `generated`, or `local; version=N`, after `pack NAME@VERSION; ` with a pack.
@@ -1127,15 +1131,21 @@ fn declared_in(folder: &Path, reader: Reader) -> Result<Option<Graph>, HttpError
 
 /// The pack and the own set of the shapes folder `folder`, overlaid: `None` when it has neither.
 fn layered_in(folder: &Path) -> Result<Option<Graph>, HttpError> {
-    let pack = match pack_files(folder)? {
+    layered_with(Some(folder), None)
+}
+
+/// The pack, the shapes the data holds (`data`, #1482) and the own set, overlaid in that order:
+/// `None` when there are none.
+fn layered_with(folder: Option<&Path>, data: Option<&Graph>) -> Result<Option<Graph>, HttpError> {
+    let pack = match folder.map(pack_files).transpose()?.flatten() {
         Some((info, files)) => Some(pack_set(&info, &files)?),
         None => None,
     };
-    let own = match own_files(folder)? {
+    let own = match folder.map(own_files).transpose()?.flatten() {
         Some((version, files)) => Some(own_set(version, &files, None)?),
         None => None,
     };
-    let mut layers = pack.iter().chain(own.iter());
+    let mut layers = pack.iter().chain(data).chain(own.iter());
     let Some(first) = layers.next() else {
         return Ok(None);
     };
@@ -1154,38 +1164,59 @@ const VALIDITY_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Gives the dataset's engine the validity its shapes declare (`tts:validity`, and the map's
 /// `tts:time`; #302), read again when its pack or own set changes: at once when this server
-/// wrote shapes, else within [`VALIDITY_CHECK`]. Between those, a query reads no file.
+/// wrote shapes, else within [`VALIDITY_CHECK`]; and when the shapes the data holds change
+/// (#1482), seen by the store generation. Between those, a query reads no file.
 pub(crate) fn follow_validity(state: &State, entry: &Entry) {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
-    let Some(folder) = folder_of(state, entry) else {
-        return;
-    };
+    use tripletrail::data_shapes::DataShapes;
+    let folder = folder_of(state, entry);
     struct Kept {
         written: u64,
         checked: std::time::Instant,
         stamp: Option<u64>,
+        data: Option<Arc<DataShapes>>,
         declarations: Arc<Vec<tripletrail::validity::Declaration>>,
     }
     let kept: Mutex<Option<Kept>> = Mutex::new(None);
-    entry.engine.set_validity_source(Arc::new(move || {
+    entry.engine.set_validity_source(Arc::new(move |engine| {
         let written = WRITTEN.load(Ordering::Relaxed);
+        // The data's shapes, kept per store generation; none on a store without one, which
+        // would read them for each query.
+        let data = match engine.store() {
+            tripletrail::store::Dataset::TripleTrail(_) => engine
+                .data_shapes_of(None, None)
+                .ok()
+                .filter(|d| !d.is_empty()),
+            tripletrail::store::Dataset::Oxigraph(_) => None,
+        };
+        // The same layer as kept (no write since) needs no comparison of its triples.
+        let same = |kept: &Option<Arc<DataShapes>>| match (kept, &data) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            (None, None) => true,
+            _ => false,
+        };
         let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(k) = kept.as_mut()
             && k.written == written
+            && same(&k.data)
         {
             if k.checked.elapsed() < VALIDITY_CHECK {
                 return Arc::clone(&k.declarations);
             }
-            if shapes_stamp(&folder) == k.stamp {
+            if folder.as_deref().and_then(shapes_stamp) == k.stamp {
                 k.checked = std::time::Instant::now();
                 return Arc::clone(&k.declarations);
             }
         }
-        let stamp = shapes_stamp(&folder);
-        let declarations = Arc::new(match declared_in(&folder, Reader::OgcFeatures) {
-            Ok(Some(shapes)) => tripletrail::validity::declarations(&shapes),
-            _ => Vec::new(),
+        let stamp = folder.as_deref().and_then(shapes_stamp);
+        let shapes = layered_with(folder.as_deref(), data.as_ref().map(|d| &d.graph))
+            .ok()
+            .flatten()
+            .map(|all| shapes::project(&all, Some(Reader::OgcFeatures), &[]));
+        let declarations = Arc::new(match shapes {
+            Some(shapes) => tripletrail::validity::declarations(&shapes),
+            None => Vec::new(),
         });
         // The same declarations as before stay the same `Arc`: the engine keeps its answers.
         let declarations = match kept.as_ref() {
@@ -1196,6 +1227,7 @@ pub(crate) fn follow_validity(state: &State, entry: &Entry) {
             written,
             checked: std::time::Instant::now(),
             stamp,
+            data,
             declarations: Arc::clone(&declarations),
         });
         declarations
@@ -1212,6 +1244,17 @@ pub(crate) fn projected_with(
     files: &[SetFile],
 ) -> Result<Graph, HttpError> {
     Ok(active(state, entry, &reader_params(reader), view, Some(files))?.graph)
+}
+
+/// The shapes the data holds as `view` may read them (#1482), or `None` when it holds none.
+fn data_shapes(
+    entry: &Entry,
+    view: &View,
+) -> Result<Option<std::sync::Arc<tripletrail::data_shapes::DataShapes>>, HttpError> {
+    let data = entry
+        .engine
+        .data_shapes_of(view.graphs.as_ref(), view.rows.as_ref())?;
+    Ok((!data.is_empty()).then_some(data))
 }
 
 /// The shapes as `params` ask for them; `preview` stands in for the dataset's own set.
@@ -1261,16 +1304,23 @@ fn active(
         Some((info, files)) => Some((pack_label(&info), pack_set(&info, &files)?)),
         None => None,
     };
+    // The shapes the data holds, read in place through the caller's view (#1482, DR 0019).
+    let data = data_shapes(entry, view)?;
     let mut all = generated.clone();
     if let Some((_, pack)) = &pack {
         all = shapes::overlay(&all, pack);
+    }
+    // generated < pack < data < own: the data's model over a generic pack, the own set (what
+    // the Shapes page writes) over both.
+    if let Some(data) = &data {
+        all = shapes::overlay(&all, &data.graph);
     }
     if let Some(own) = &own {
         all = shapes::overlay(&all, own);
     }
     // A refined or customised generated property keeps its profile (sh:in, counts) for the
     // readers (#1186, #1196).
-    if pack.is_some() || own.is_some() {
+    if pack.is_some() || data.is_some() || own.is_some() {
         all = shapes::keep_profile(&all, &generated);
     }
     // A higher set may keep the generated shapes it does not take over from some readers.
@@ -1280,7 +1330,12 @@ fn active(
         true => Vec::new(),
         false => Reader::ALL.iter().map(|r| r.iri()).collect(),
     };
-    let uppers: Vec<&Graph> = pack.iter().map(|(_, g)| g).chain(own.as_ref()).collect();
+    let uppers: Vec<&Graph> = pack
+        .iter()
+        .map(|(_, g)| g)
+        .chain(data.as_ref().map(|d| &d.graph))
+        .chain(own.as_ref())
+        .collect();
     let all = shapes::hide_generated(&all, &generated, &uppers, &every);
     // A set that files each instance under its most specific class only (#448).
     let all = shapes::mark_most_specific(&all, &uppers);
@@ -1293,11 +1348,21 @@ fn active(
         (Some((label, _)), false) => format!("pack {label}"),
         (None, _) => source,
     };
+    let source = match &data {
+        Some(d) if d.cut => format!(
+            "{source}; dataShapes={}; cut={}",
+            d.found,
+            tripletrail::data_shapes::MAX_DATA_SHAPES
+        ),
+        Some(d) => format!("{source}; dataShapes={}", d.found),
+        None => source,
+    };
     Ok(Active {
         graph: shapes::project(&all, reader, &profiles),
         generated,
         pack: pack.map(|(_, graph)| graph),
         own,
+        data,
         source,
         generation: profile.generation,
     })
@@ -1346,6 +1411,7 @@ fn sparql(
             ),
             (graph(shapes::GENERATED_SET), Some(&active.generated)),
             (graph(PACK_SET), active.pack.as_ref()),
+            (graph(DATA_SET), active.data.as_ref().map(|d| &d.graph)),
             (graph(LOCAL_SET), active.own.as_ref()),
         ];
         for (name, layer) in layers {

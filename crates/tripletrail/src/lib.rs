@@ -13,6 +13,7 @@ mod cache;
 pub mod canon;
 pub mod complexity;
 mod cosine_order;
+pub mod data_shapes;
 mod direct;
 mod graph_use;
 pub use cache::{CacheStatus, ResultCacheStats};
@@ -4782,7 +4783,7 @@ impl Engine {
     /// (`tts:validity`, and the map's `tts:time`). Replaces a source set before.
     pub fn set_validity(&self, declarations: Vec<validity::Declaration>) {
         let declarations = Arc::new(declarations);
-        self.set_validity_source(Arc::new(move || Arc::clone(&declarations)));
+        self.set_validity_source(Arc::new(move |_| Arc::clone(&declarations)));
     }
 
     /// Reads the validity declarations from `source` each time a query is parsed (#302): the
@@ -4807,7 +4808,7 @@ impl Engine {
         let Some(source) = source else {
             return Arc::clone(&self.validity.none);
         };
-        let now = source();
+        let now = source(self);
         let mut seen = self.validity.seen.lock().unwrap_or_else(|e| e.into_inner());
         if !seen.as_ref().is_some_and(|s| Arc::ptr_eq(s, &now)) {
             if seen.is_some() {

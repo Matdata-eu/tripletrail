@@ -640,7 +640,7 @@ fn in_profiles(shapes: &Graph, shape: NamedOrBlankNodeRef<'_>, profiles: &[Named
 /// Whether `node` is a plain SHACL constraint shape of a class (#658): it targets a class,
 /// and it and its property shapes say nothing but SHACL, RDF and RDFS, so it is not written
 /// for a reader (no `tts:` annotation, nor rinf-describe's or DASH's).
-fn is_plain_constraint(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> bool {
+pub(crate) fn is_plain_constraint(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> bool {
     const PLAIN: [&str; 3] = [
         SH,
         "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
