@@ -53,9 +53,9 @@ test("no tool names a /$/ path: they come from the context", () => {
 });
 
 // The page scripts that are no modules: base.js runs first on every page (boot.js in its
-// place in a static bundle of the tools, #47), and the API docs, GraphQL and describe pages
+// place in a static bundle of the tools, #47), and the GraphQL and describe pages
 // load their own.
-const CLASSIC = ["core/base.js", "tools/boot.js", "tools/theme.js", "tools/api-docs.js", "tools/graphql.js", "tools/describe.js", "tools/describe-map.js"];
+const CLASSIC = ["core/base.js", "tools/boot.js", "tools/theme.js", "tools/graphql.js", "tools/describe.js", "tools/describe-map.js"];
 
 test("the core and the tools are ES modules: they export, and put nothing on window", () => {
   for (const dir of ["core", "tools"]) {
@@ -114,7 +114,7 @@ test("the tools app's context (#1334): a tool at /~/{ds}/{tool}, admin pages onl
   assert.strictEqual(c.vendor("maplibre/"), "/$/ui/vendor/maplibre/");
   const toolsOnly = Context.create({ app: "tools", ui: "/~/", admin: "" });
   assert.strictEqual(toolsOnly.link("workbench"), null);
-  assert.deepStrictEqual(Context.TOOLS, ["search", "map", "explore", "describe", "query"]);
+  assert.deepStrictEqual(Context.TOOLS, ["search", "map", "explore", "describe", "query", "api"]);
 });
 
 test("an embedded tools app (#47) keeps embed=1 on its own pages only", () => {

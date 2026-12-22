@@ -390,7 +390,7 @@
       ["OGC API Features", base + "/ogc", "In QGIS: Layer › Add Layer › Add WFS / OGC API Features Layer, and paste this URL."],
       ["Vector tiles", base + "/tiles/{collection}/{z}/{x}/{y}.mvt", "MapLibre, OpenLayers, Leaflet and QGIS vector tiles; the collection all gives every layer."],
       ["GraphQL", base + "/graphql", "A schema from the shapes; try it on the GraphQL page."],
-      ["REST API (JSON-LD)", base + "/api", "A resource per shape; the API docs page has its OpenAPI."],
+      ["REST API (JSON-LD)", base + "/api", "A resource per shape; the API page shows its OpenAPI definition and tries requests."],
       ["VoID", base + "/void", "The dataset's description, for catalogues."],
     ];
   }
@@ -413,7 +413,7 @@
     $("#ds-open").replaceChildren(
       el("span", { class: "muted small", id: "ds-open-label" }, "Open in"),
       el("div", { class: "ds-open-tools", role: "group", "aria-labelledby": "ds-open-label" },
-        open("Query", "query", "primary"), open("Map", "map"), open("Search", "search"), open("Records", "records"), open("Explore", "explore"), open("Shapes", "shapes")),
+        open("Query", "query", "primary"), open("Map", "map"), open("Search", "search"), open("Records", "records"), open("Explore", "explore"), open("API", "api"), open("Shapes", "shapes")),
       el("button", { class: "btn ds-copy-endpoint", type: "button", title: endpoint, onclick: () => copyText(endpoint, "SPARQL endpoint") }, "Copy SPARQL endpoint"));
     // The sections.
     const list = ds.alias ? ALIAS_SECTIONS : DS_SECTIONS;
@@ -979,11 +979,12 @@
     if (HOME !== "datasets" && /^\/\$\/ui\/(index\.html)?$/.test((window.ttPath?.() ?? location.pathname))) history.replaceState(null, "", UI + HOME + location.search + location.hash);
     const [p = HOME, arg] = (window.ttPath?.() ?? location.pathname).slice(UI.length).split("/").filter(Boolean);
     const name = arg ? decodeURIComponent(arg) : null;
-    page = ["datasets", "query", "map", "search", "explore", "tasks", "server", "workbench", "access", "shapes", "import", "records"].includes(p) ? p : "datasets";
+    page = ["datasets", "query", "map", "search", "explore", "tasks", "server", "workbench", "access", "shapes", "import", "records", "api"].includes(p) ? p : "datasets";
     if (page !== "workbench" && document.body.dataset.page === "workbench" && window.TripleTrailWorkbench) window.TripleTrailWorkbench.leave();
     if (page !== "map" && window.TripleTrailMap) window.TripleTrailMap.leave();
     if (page !== "explore" && window.TripleTrailExplore) window.TripleTrailExplore.leave();
     if (page !== "records" && window.TripleTrailRecords) window.TripleTrailRecords.leave();
+    if (page !== "api" && window.TripleTrailApi) window.TripleTrailApi.leave();
     document.body.dataset.page = page;
     if (!(page === "datasets" && name)) for (const d of $$("dialog[open]")) if (d.id === "ds-dialog") d.close();
     for (const s of $$(".page")) s.hidden = s.id !== "page-" + page;
@@ -1011,6 +1012,10 @@
     else if (page === "explore") {
       if (window.TripleTrailExplore) window.TripleTrailExplore.render(shared, name ? [encodeURIComponent(name)] : []);
       else $("#page-explore").replaceChildren(el("p", { class: "error loading" }, "The Explore page could not be loaded."));
+    }
+    else if (page === "api") {
+      if (window.TripleTrailApi) window.TripleTrailApi.render(shared, name ? [encodeURIComponent(name)] : []);
+      else $("#page-api").replaceChildren(el("p", { class: "error loading" }, "The API page could not be loaded."));
     }
     else if (page === "records") {
       if (window.TripleTrailRecords) window.TripleTrailRecords.render(shared, name ? [encodeURIComponent(name)] : []);
@@ -1076,7 +1081,14 @@
   // Where the tools find the server's resources, the vendor files and the other pages (#41).
   const ctx = window.TripleTrailContext.create({ base: window.TT_BASE || "", matgui: MATGUI, queryStore: "tripletrail-ui" });
   // The admin reads with no shapes profile: its fetch is the browser's (#1401).
-  const shared = { ctx, listDatasets, fetch: (url, opts) => fetch(url, opts), profiled: (url) => url, requestHeaders: () => viewAs.headers(), applyTheme, preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
+  /** Whether `url` is this server's own: the token and "view as" go with a tool's request only
+   *  there, not to another address a tool is given (a query tab's endpoint, a definition's server). */
+  function ownAddress(url) {
+    // No address, no headers: a caller that cannot name where its request goes gets none.
+    if (url == null) return false;
+    try { return new URL(String(url), location.href).origin === location.origin; } catch (e) { return false; }
+  }
+  const shared = { ctx, listDatasets, fetch: (url, opts) => fetch(url, opts), profiled: (url) => url, requestHeaders: (url) => (ownAddress(url) ? viewAs.headers() : {}), applyTheme, preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
   window.addEventListener("popstate", route);
   // Tabs that do not fit the top bar go into a More menu at the end of the row (#549), last tab
   // first, so none runs under the search box. On narrow screens (the CSS puts the tabs on a row of

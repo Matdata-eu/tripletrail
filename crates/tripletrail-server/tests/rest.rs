@@ -288,17 +288,17 @@ fn records_from_the_shapes() {
     assert_eq!(by_accept("application/json"), "application/json");
     assert_eq!(by_accept("text/html,*/*;q=0.8"), "application/ld+json");
 
-    // The docs page (Swagger UI) and its files.
+    // The docs: the admin UI's API page (Swagger UI, #1489) and its files.
     let docs = index["docs"].as_str().unwrap();
     assert!(docs.ends_with("/$/ui/api/kg"), "{docs}");
-    let page = ureq::get(docs).call().unwrap();
-    assert!(
-        page.header("Content-Security-Policy")
-            .unwrap()
-            .contains("default-src 'self'")
-    );
-    let html = page.into_string().unwrap();
-    assert!(html.contains("data-dataset=\"kg\""), "{html}");
+    let html = ureq::get(docs).call().unwrap().into_string().unwrap();
+    assert!(html.contains("id=\"page-api\""), "{html}");
+    let module = ureq::get(&format!("{base}/$/ui/tools/api.js"))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(module.contains("SwaggerUIBundle"), "{module}");
     for file in [
         "swagger-ui/swagger-ui-bundle.js",
         "swagger-ui/swagger-ui.css",

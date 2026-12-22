@@ -889,6 +889,31 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 
 /* Explore (#226): the graph beside a side panel. */
 .page-explore { display: flex; flex-direction: column; gap: 8px; }
+/* The API page (#1489): Swagger UI over the REST API's OpenAPI definition, in a card; its own
+   dark theme (html.dark-mode) follows the page's while the page is shown. */
+.page-api { display: flex; flex-direction: column; gap: 8px; }
+.page-api .query-bar { flex-wrap: wrap; }
+.api-docs { background: var(--surface, #fff); border: 1px solid var(--border); border-radius: 8px; padding: 4px 0; min-height: 200px; }
+.api-docs > .loading, .api-docs > .error { padding: 12px 16px; }
+.api-docs .swagger-ui .wrapper { padding: 0 16px; }
+html.dark-mode .api-docs { background: #1c2022; }
+/* Swagger UI's own colours, darker where white text or a link on them falls short of WCAG 2.1
+   AA contrast (4.5:1), and a visible keyboard focus on its controls (#46). */
+.page-api .swagger-ui .opblock.opblock-get .opblock-summary-method { background: #0b62c4; }
+.page-api .swagger-ui .opblock.opblock-post .opblock-summary-method { background: #12735a; }
+.page-api .swagger-ui .opblock.opblock-put .opblock-summary-method { background: #a35400; }
+.page-api .swagger-ui .opblock.opblock-delete .opblock-summary-method { background: #c01f1f; }
+.page-api .swagger-ui .opblock.opblock-patch .opblock-summary-method { background: #0d7462; }
+.page-api .swagger-ui .opblock.opblock-head .opblock-summary-method,
+.page-api .swagger-ui .opblock.opblock-options .opblock-summary-method { background: #7a2fb5; }
+.page-api .swagger-ui .info .title small { background: #5b6372; }
+.page-api .swagger-ui .info .title small.version-stamp { background: #4a7300; }
+.page-api .swagger-ui .info a, .page-api .swagger-ui .info .url { color: #1f5fad; }
+html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-ui .info .url { color: #8cc4ff; }
+.page-api .swagger-ui :is(button, a, input, select, textarea, [tabindex]):focus-visible { outline: 2px solid var(--focus) !important; outline-offset: 2px; }
+/* The definition names one server, its own: no picker for it (an empty bar without one). */
+.page-api .swagger-ui .scheme-container .servers, .page-api .swagger-ui .scheme-container .servers-title { display: none; }
+.page-api .swagger-ui .scheme-container:not(:has(.auth-wrapper)) { display: none; }
 .ex-bar { flex-wrap: wrap; }
 .ex-start { margin: 0; flex: 1 1 420px; flex-wrap: wrap; min-width: 0; }
 .ex-start input { flex: 1; min-width: 160px; height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
