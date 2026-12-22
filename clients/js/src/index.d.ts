@@ -54,6 +54,12 @@ export interface QueryOptions {
   signal?: AbortSignal;
 }
 
+/** The quads an update added and removed, net, over the whole request. */
+export interface UpdateCounts {
+  added: number;
+  removed: number;
+}
+
 export interface UpdateOptions {
   /** `using-graph-uri`. */
   usingGraphs?: string[];
@@ -85,7 +91,8 @@ export class TripleTrail {
   select(query: string, options?: QueryOptions): Promise<SelectResult>;
   ask(query: string, options?: QueryOptions): Promise<boolean>;
   construct(query: string, options?: QueryOptions): Promise<string>;
-  update(update: string, options?: UpdateOptions): Promise<void>;
+  /** What the update changed, net; `null` when the server does not say. */
+  update(update: string, options?: UpdateOptions): Promise<UpdateCounts | null>;
 }
 
 export class GraphStore {
