@@ -26,6 +26,7 @@ Read this first.
   - A `$name` request parameter on `/{ds}/sparql`, `/{ds}/query` or `/{ds}/update` now binds the variable `?name`; one the query has no variable for, or a value that does not parse as an N-Triples term, is a 400 (#1522). The RDF4J API keeps ignoring unused bindings, as RDF4J does.
   - The admin UI's REST API docs page and the GraphQL playground are replaced by the **API** and **GraphQL** tabs (#1489, #1493); a browser opening `/{ds}/graphql` is sent to the tab.
   - Map and OGC API requests take turns, at most one query per core at once in the whole server (#1544).
+  - The store checks each commit against the caller's graph grants (#1520, #1538): a write that reaches a graph the caller may not write, or removes where it may only add, is refused whole with 403 and nothing written, also where a route's own check let it through. Writers of the whole dataset are not checked.
 - **Enterprise: a new audit log needs a licence that covers `audit`** (enterprise#228). Before
   upgrading a server that starts a fresh `--audit-log` file (a new install, or a log rotated by
   hand), check that its licence lists `audit` (`tripletrail license inspect`): without one it no
@@ -150,6 +151,10 @@ Read this first.
   `rdf:Property`…) are shown by Search and the describe pages only. **API change:** they leave
   the map, the OGC API collections, the REST API's datasets, the GraphQL schema, the Records
   page and the AI assistant's classes. Their triples stay data for SPARQL.
+- The store checks each commit of a request against the caller's graph grants
+  (`sg:writeGraph`, `sg:appendAllGraphs`, `sg:appendGraph`), after the route's own check: a
+  write past them is refused whole with 403 and nothing written. Writers of the whole dataset
+  are not checked (#1520).
 - **Enterprise: the audit log's start lines name the licence** (enterprise#228): each `start`
   line has `licence` (`id`, `kid`, `customer`, `expires`, `standing`, never the licence itself,
   or `null`), and `GET /$/license` has `auditLog` (`running`, `licensed`) while a log runs. See
@@ -183,6 +188,11 @@ Read this first.
   indexes one after another. A `MOVE` of a 3-million-quad graph took 11 s and 0.9 GB more than
   the idle store, down from 71 s and 2.6 GB. Building the indexes one at a time makes the
   apply step of such a commit slower (1.4 s to 3.1 s for a `COPY` of 3 million quads) (#1534).
+- A spatial test against a large constant box under `--query-memory` keeps the index: when
+  its candidates' literals would pass the query's memory, they join as a table of their term
+  ids (8 bytes each) instead of being left to the `FILTER`. On a European rail network at
+  `64M`, a filtered map query takes 1.9 s instead of 5 s, and 8 concurrent ones add 185 MB
+  (#1556). `/explain` counts these as `id_blocks`.
 
 ### Fixed
 
@@ -230,6 +240,12 @@ Read this first.
   OGC API requests take turns, at most one per core at once in the whole server. On RINF,
   five such requests at once went from over 11 GB (killed) to about 110 MB, and one from a
   60 s timeout to 0.4 s (#1544).
+- A spatial test against a large constant box (a map filtered by country, say) no longer holds
+  several times `--query-memory` outside the limit: when the index's candidates, put in the
+  query as a `VALUES` block of their literals, would pass the query's memory, the test is left
+  to the `FILTER` instead, with the same answer. `/explain` counts these as
+  `values_over_memory`. Eight concurrent such queries at `64M` took 1.8 GB above idle memory
+  before and 260 MB now (#1551).
 
 ## 0.6.1 - 2026-12-22
 
