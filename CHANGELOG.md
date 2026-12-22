@@ -11,20 +11,17 @@ Fixes for 0.6.x, backported from `main`. A backport adds its entry here, not as 
 [`changelog.d/`](changelog.d/README.md): while `Cargo.toml` names a released version,
 `.github/scripts/release-notes.sh --check` refuses entries left there.
 
-### Fixed
+## 0.6.1 - 2026-12-22
 
-- The RDF4J API refuses statement writes, updates and transactions from a caller that may write
-  only some graphs (`sg:writeGraph`), as the access documentation says; it answers that caller's
-  reads as before.
-
-## 0.6.1 - 2026-12-21
-
-Four fixes for the tools app, the admin UI and the class list. The store format is unchanged: 0.6.1 opens 0.6.0 datasets as they are.
+Five fixes for the tools app, the admin UI, the RDF4J API and the class list. The store format is unchanged: 0.6.1 opens 0.6.0 datasets as they are.
 
 ### Fixed
 
 - The Documentation button in the top bar opens the guide at the section on the page you are on (the Map page opens "The Map page", the Shapes page "The Shapes page"), in the admin UI and the tools app. In the tools app it opened `guide/`, a page the documentation site does not have (#1464).
 - Behind a reverse proxy under a path (`--base-path`), the tools app's maps start again: the Map tool, Search's map and Explore's map loaded MapLibre with the base path twice (`/tt/tt/~/assets/…`) and failed (#1462).
+- The RDF4J API refuses statement writes, updates and transactions from a caller that may write
+  only some graphs (`sg:writeGraph`), as the access documentation says; it answers that caller's
+  reads as before.
 - The admin UI's Query page adds its sign-in and "view as" headers only to requests to this server.
 - The class list of the Explore, Search and Records pages (`/{ds}/search/classes`) no longer makes the dataset's shapes and map collections again inside the request after a write (#1466): they are made in the background, at most four at a time per dataset, and a request waits at most a second for them before it answers the list from before the write. On RINF of eight countries the first list after a write took 19-32 s and now takes 1.1-1.4 s.
 
