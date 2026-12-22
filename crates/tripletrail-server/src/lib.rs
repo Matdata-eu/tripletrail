@@ -3558,16 +3558,20 @@ fn route(
                 _ => return Err(HttpError(405, format!("{method} is not allowed here"))),
             };
             context.operation = Some(Operation::Read);
-            // A browser that opens the endpoint gets the playground.
+            // A browser that opens the endpoint gets the GraphQL page (#1493): the admin UI's,
+            // else the tools app's.
             if body.is_none()
                 && !params.has("query")
-                && state.options.ui
+                && (state.options.ui || state.options.tools)
                 && request_header(request, "Accept").is_some_and(|a| a.contains("text/html"))
             {
+                let page = if state.options.ui {
+                    format!("/$/ui/graphql/{}", segments[0])
+                } else {
+                    format!("/~/{}/graphql", segments[0])
+                };
                 let mut reply = Reply::empty(303);
-                reply
-                    .headers
-                    .push(("Location", format!("/$/ui/graphql/{}", segments[0])));
+                reply.headers.push(("Location", page));
                 return Ok(reply);
             }
             let entry = Arc::clone(&entry);

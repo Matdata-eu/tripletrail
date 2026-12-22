@@ -198,14 +198,6 @@ fn the_ui_pages_keep_their_own_policy() {
         ui.referrer.as_deref(),
         Some("strict-origin-when-cross-origin")
     );
-    // The GraphQL playground, a page of its own, keeps its stricter policy.
-    let graphql = fetch(&format!("{base}/$/ui/graphql/kg"), "text/html", false);
-    assert!(
-        graphql
-            .csp
-            .unwrap()
-            .starts_with("default-src 'self'; style-src 'self' 'unsafe-inline'")
-    );
 }
 
 #[test]

@@ -233,15 +233,10 @@ fn records_are_queried_with_graphql() {
         .call()
         .unwrap();
     assert_eq!(page.get_url(), format!("{base}/$/ui/graphql/kg"));
-    assert!(
-        page.header("Content-Security-Policy")
-            .unwrap()
-            .contains("default-src 'self'")
-    );
+    // The page is the admin UI's GraphQL tab (#1493); its module and editor are served.
     let html = page.into_string().unwrap();
-    assert!(html.contains("data-dataset=\"kg\""), "{html}");
-    for file in ["graphql.js", "vendor/codemirror/codemirror.min.js"] {
-        assert!(html.contains(&format!("../{file}")), "{file}");
+    assert!(html.contains("id=\"page-graphql\""), "{html}");
+    for file in ["tools/graphql.js", "vendor/codemirror/codemirror.min.js"] {
         let r = ureq::get(&format!("{base}/$/ui/{file}")).call().unwrap();
         assert_eq!(r.status(), 200, "{file}");
     }

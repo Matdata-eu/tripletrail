@@ -3820,12 +3820,9 @@ fn branded_pages_carry_the_operators_name_logo_and_colour() {
     assert!(page.contains("<img class=\"logo-img\" src=\"/$/ui/brand/logo\""));
     assert!(page.contains("--yasgui-brand:#00634f"));
     assert!(!page.contains("{{"), "a placeholder is left");
-    // The GraphQL playground keeps its own page; the API page is the admin UI's (#1489).
+    // The API and GraphQL pages are the admin UI's (#1489, #1493).
     assert!(text("/$/ui/api/kg").contains("<title>Rail &lt;KG&gt;</title>"));
-    let graphql = text("/$/ui/graphql/kg");
-    assert!(graphql.contains(">Rail &lt;KG&gt;</a>"), "{graphql}");
-    assert!(graphql.contains("--brand:#00634f"), "{graphql}");
-    assert!(!graphql.contains("{{"), "{graphql}");
+    assert!(text("/$/ui/graphql/kg").contains("<title>Rail &lt;KG&gt;</title>"));
     let favicon = ureq::get(&format!("{base}/$/ui/brand/favicon"))
         .call()
         .unwrap();
@@ -3931,15 +3928,6 @@ fn banner_footer_links_and_contact_reach_the_pages() {
     ));
     assert!(page.contains("data-support-url=\"https://example.org/help\""));
     assert!(page.contains("data-contact-email=\"data@example.org\""));
-    // The GraphQL playground's page of its own allows the brand's image host.
-    let api = get("/$/ui/graphql/kg");
-    assert!(
-        api.header("Content-Security-Policy")
-            .unwrap()
-            .contains("img-src 'self' data: https://cdn.example.org;"),
-        "{:?}",
-        api.header("Content-Security-Policy")
-    );
     let ogc = get("/kg/ogc/collections?f=html").into_string().unwrap();
     assert!(
         ogc.contains(" · Rail KG</title><link rel=\"icon\" href=\"/$/ui/brand/favicon\">"),

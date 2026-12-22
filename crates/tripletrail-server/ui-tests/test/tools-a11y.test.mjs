@@ -150,6 +150,13 @@ for (const theme of ["light", "dark"]) {
     await page.locator("#page-api .swagger-ui .info .title").waitFor();
     // Swagger UI puts a link inside each operation's summary button: its own structure.
     await passes(page, "api", { axeKnown: ["nested-interactive"] });
+    // The GraphQL page (#1493): the schema, the editor with an example, and an answer.
+    await page.goto(base + "/~/ds/graphql");
+    await page.locator("#gq-examples option").nth(1).waitFor({ state: "attached" });
+    await page.locator("#page-graphql .gq-type").first().waitFor();
+    await page.click("#gq-run");
+    await page.locator("#gq-out", { hasText: '"data"' }).waitFor();
+    await passes(page, "graphql");
     // Not found, and the sign-in dialog.
     await page.goto(base + "/~/nope/map");
     await page.locator("#page-missing").waitFor();

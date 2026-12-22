@@ -1201,7 +1201,7 @@ Stations and sections of the network, with their geometry.
 
 A server you run for a team, a customer or the public can carry that service's name and look
 instead of TripleTrail's. Four options set it: `--site-name` names the server in the web
-UI's tab titles and top bar, on the REST API and GraphQL pages, in map exports and as the
+UI's and the tools app's tab titles and top bar, in map exports and as the
 catalog's title (unless `--catalog` gives one). `--site-logo` replaces the mark in the top
 bar (`--site-logo-dark` for the dark theme). `--site-favicon` sets the browser tab's icon, and
 `--site-color` sets the colour of buttons, links and tabs. Images are SVG, PNG, ICO, WebP or

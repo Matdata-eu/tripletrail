@@ -7,7 +7,7 @@
 // An ES module, which node loads too for the unit tests.
 const enc = encodeURIComponent;
 /** The pages of the tools app (#1334), at `/~/{ds}/{tool}`. */
-const TOOLS = ["search", "map", "explore", "describe", "query", "api"];
+const TOOLS = ["search", "map", "explore", "describe", "query", "api", "graphql"];
 /** Where the user guide shows each page of the web UI: the top bar's Documentation button opens
  *  it, relative to the documentation site (`--docs-url`). `tools` is the tools app's start page;
  *  a page not named here opens the guide's home. The anchors are the headings' ids, as the
@@ -18,6 +18,7 @@ const GUIDE = Object.freeze({
   map: "guide/10-maps-and-apis#the-map-page",
   search: "guide/10-maps-and-apis#the-search-page",
   api: "guide/10-maps-and-apis#the-api-page",
+  graphql: "guide/10-maps-and-apis#graphql",
   records: "guide/10-maps-and-apis#the-records-page",
   explore: "guide/10-maps-and-apis#the-explore-page",
   describe: "guide/10-maps-and-apis#describe-pages",
@@ -76,7 +77,7 @@ function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vend
      *  app reads it from its page, where the server already put the base path in front: it
      *  gets it only once. */
     vendor: (path = "") => (underBase(assets) ? "" : base) + assets + "vendor/" + path,
-    /** A page of the UI: a tool (`query`, `search`, `map`, `explore`, `api`) or another page
+    /** A page of the UI: a tool (`query`, `search`, `map`, `explore`, `api`, `graphql`) or another page
      *  (`datasets`, `workbench`), of dataset `ds` when given, with the query string `q`.
      *  In the tools app, null for an admin page when the server has no admin UI. */
     link: app === "tools" ? toolsLink : adminLink,

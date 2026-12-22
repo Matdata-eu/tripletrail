@@ -12,7 +12,6 @@ use tripletrail::geo::sync::RwLockUnpoisoned;
 
 const INDEX: &str = include_str!("../ui/admin/index.html");
 const APP_JS: &str = include_str!("../ui/admin/app.js");
-const GRAPHQL: &str = include_str!("../ui/tools/graphql.html");
 const GRAPHQL_JS: &str = include_str!("../ui/tools/graphql.js");
 const APP_CSS: &str = include_str!("../ui/core/app.css");
 const GUIDE_JS: &str = include_str!("../ui/admin/guide.js");
@@ -82,6 +81,7 @@ const MODULES: &[(&str, &str, &str)] = &[
     ("tools", "search-map.js", SEARCH_MAP_JS),
     ("tools", "explore.js", EXPLORE_JS),
     ("tools", "api.js", API_JS),
+    ("tools", "graphql.js", GRAPHQL_JS),
     ("tools", "shell.js", SHELL_JS),
     ("tools", "sign-in.js", SIGN_IN_JS),
     ("admin", "modules.js", MODULES_JS),
@@ -150,7 +150,8 @@ const MATGUI: &[(&str, &str, &[u8], bool)] = &[
 ];
 
 /// The Workbench's editor and tables (#402), both MIT: CodeMirror 6 bundled by
-/// `ui/vendor/codemirror/src/build.sh`, and Tabulator 6.3.1's build. Always embedded.
+/// `ui/vendor/codemirror/src/build.sh` (with cm6-graphql and graphql-js for the GraphQL page,
+/// #1493), and Tabulator 6.3.1's build. Always embedded.
 const WORKBENCH_VENDOR: &[(&str, &str, &[u8], bool)] = &[
     // MapLibre GL JS 6.16.0 (BSD-3-Clause), for the describe pages' map; its module loads
     // its worker from beside it.
@@ -365,7 +366,7 @@ pub(crate) fn serve(
         | ["index.html"]
         | [
             "datasets" | "query" | "map" | "search" | "explore" | "tasks" | "server" | "workbench"
-            | "access" | "shapes" | "import" | "records" | "api",
+            | "access" | "shapes" | "import" | "records" | "api" | "graphql",
             ..,
         ] => {
             let base = state
@@ -436,29 +437,11 @@ pub(crate) fn serve(
                 .push(("X-Content-Type-Options", "nosniff".to_owned()));
             Ok(reply)
         }
-        // The GraphQL playground (#144) over `/{ds}/graphql`.
-        ["graphql", ds] => {
-            let html = branded(GRAPHQL, brand).replace("{{DATASET}}", &html_attribute(ds));
-            let mut reply = page("text/html; charset=utf-8", &html);
-            reply.headers.push((
-                "Content-Security-Policy",
-                format!(
-                    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:{}; \
-                     frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
-                    brand.image_origins()
-                ),
-            ));
-            reply
-                .headers
-                .push(("X-Content-Type-Options", "nosniff".to_owned()));
-            Ok(reply)
-        }
         [folder @ ("core" | "tools" | "admin"), file] => MODULES
             .iter()
             .find(|(d, f, _)| d == folder && f == file)
             .map(|(_, _, text)| page("text/javascript; charset=utf-8", text))
             .ok_or_else(|| HttpError(404, "not found".to_owned())),
-        ["graphql.js"] => Ok(page("text/javascript; charset=utf-8", GRAPHQL_JS)),
         ["app.js"] => Ok(page("text/javascript; charset=utf-8", APP_JS)),
         ["app.css"] => Ok(page("text/css; charset=utf-8", APP_CSS)),
         ["guide.js"] => Ok(page("text/javascript; charset=utf-8", GUIDE_JS)),
@@ -543,7 +526,9 @@ pub(crate) fn home(options: &crate::Options) -> &'static str {
 }
 
 /// The tools' pages at `/~/{ds}/{tool}` (#1334).
-const TOOLS: [&str; 6] = ["search", "map", "explore", "describe", "query", "api"];
+const TOOLS: [&str; 7] = [
+    "search", "map", "explore", "describe", "query", "api", "graphql",
+];
 
 /// Where the tools app's files are (#1335): a path of this version and of the files' own
 /// digest, so that a browser keeps them for a year and a new build (a release, or a
@@ -1137,14 +1122,6 @@ pub fn write_tools_bundle(
         .as_bytes(),
     )?;
     Ok(written)
-}
-
-/// The REST API and GraphQL pages with the server's name, favicon and colour.
-fn branded(template: &str, brand: &Branding) -> String {
-    template
-        .replace("{{FAVICON}}", brand.favicon_href())
-        .replace("{{BRAND_STYLE}}", &brand.page_style())
-        .replace("{{SITE_NAME}}", &html_attribute(brand.name()))
 }
 
 fn html_attribute(s: &str) -> String {

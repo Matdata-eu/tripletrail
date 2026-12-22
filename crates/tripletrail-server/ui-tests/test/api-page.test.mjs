@@ -104,8 +104,8 @@ test("the tools app's API tab, and Swagger UI's dark theme only while it is show
   await page.locator("#page-api .swagger-ui .info .title").waitFor();
   // The header's picker is the dataset's: no second one in the page.
   assert.equal(await page.locator("#api-ds").count(), 0);
-  // The tools app links nothing under /$/: no GraphQL playground.
-  assert.equal(await page.locator("#page-api a", { hasText: "GraphQL" }).count(), 0);
+  // The GraphQL page it links to is the tools app's own (#1493), nothing under /$/.
+  assert.equal(await page.locator("#page-api a", { hasText: "GraphQL" }).getAttribute("href"), "/~/ds/graphql");
   assert.equal(await page.evaluate(() => document.documentElement.classList.contains("dark-mode")), true);
   await page.click("#tools-tabs >> text=Search");
   await page.waitForURL(base + "/~/ds/search");

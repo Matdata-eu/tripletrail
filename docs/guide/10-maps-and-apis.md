@@ -16,7 +16,7 @@ tripletrail serve --load network.ttl
 
 The web UI at `/$/ui/` is for the people who run the server: datasets, shapes, imports, access,
 backups. The people who only read the data need the tools: search, the map, Explore, the
-describe pages, queries and the REST API's docs. The tools app serves those at `/~/`, without the admin pages.
+describe pages, queries, the REST API's docs and GraphQL. The tools app serves those at `/~/`, without the admin pages.
 `--ui` chooses which the server offers: `admin`, `tools`, `admin,tools` (the default) or `none`.
 
 <!-- test: serve -->
@@ -37,6 +37,7 @@ and the header links them all:
 | `/~/ds/describe?iri=…` | The resource's describe page, with one row of links to open it in Explore, the map or a query (the page's own **Open in map** and **Explore** step aside for it) |
 | `/~/ds/query` | A query editor on the dataset, with its own tabs; the **Geo** tab of its results draws on the Map page's base maps |
 | `/~/ds/api` | [The API page](#the-api-page): the dataset's REST API in Swagger UI, where requests can be tried out |
+| `/~/ds/graphql` | [The GraphQL page](#the-graphql-page): a GraphQL editor that completes from the dataset's schema, with examples that run as they are |
 
 A dataset that does not exist and one you may not read show the same page, "Not found, or not
 for you":
@@ -2011,7 +2012,7 @@ record of the OpenAPI definition in Swagger UI, and **Try it out** sends a reque
 the answer. The requests go out as the page's own do: with your sign-in (the admin UI's token
 and **View as**, or the tools app's key) and, in the tools app, with the dataset's shapes
 profile. Swagger UI links the definition as JSON under its title, the bar above it as YAML
-and, in the admin UI, the GraphQL playground. In a dark theme Swagger UI is dark too.
+and the GraphQL page. In a dark theme Swagger UI is dark too.
 
 <!-- test: run -->
 ```sh
@@ -2217,12 +2218,17 @@ curl -s http://localhost:7878/ds/graphql -H 'Content-Type: application/json' \
 TripleTrail reads only the keys the query asks for, so a list of a hundred records with only
 their labels comes back quickly even when their class has a hundred keys. A reference is an
 object: ask for its keys, and TripleTrail reads the records it refers to, one query per level
-however many records the list has. Open
-[http://localhost:7878/ds/graphql](http://localhost:7878/ds/graphql) in a browser for the
-playground: the schema on the left, where **Use as query** writes a query for a list or a
-record, an editor, and the answer (**Run**, or Ctrl+Enter). A request has the query timeout as a whole and reads at most 500,000 values,
-so a query that follows references back and forth many levels deep gets an error rather than
-a huge answer: ask for fewer records or levels.
+however many records the list has. A request has the query timeout as a whole and reads at
+most 500,000 values, so a query that follows references back and forth many levels deep gets
+an error rather than a huge answer: ask for fewer records or levels.
+
+### The GraphQL page
+
+To write GraphQL queries in a browser, open the **GraphQL** tab, in the admin UI
+([http://localhost:7878/$/ui/graphql/ds](http://localhost:7878/$/ui/graphql/ds)) or in the
+tools app ([http://localhost:7878/~/ds/graphql](http://localhost:7878/~/ds/graphql)). A
+browser that opens the endpoint itself, `/ds/graphql`, is sent there too: to the admin UI's
+page, or to the tools app's when the server has only that.
 
 <!-- test: run -->
 ```sh
@@ -2233,6 +2239,28 @@ curl -s -o /dev/null -D - -H 'Accept: text/html' http://localhost:7878/ds/graphq
 ```text
 /$/ui/graphql/ds
 ```
+
+The page has three panes:
+
+- **Schema**: each class as a list (`stations`) and a field for one record (`station`), with
+  their arguments and keys. **Use as query** writes a query for it.
+- **Query**: the editor, with **Variables** (JSON) below it. It knows the dataset's schema:
+  Ctrl+Space lists the fields, arguments and types that fit where the cursor is, with their
+  descriptions, and a field or argument the schema does not have is underlined in red before
+  you run anything. Ctrl+click (Cmd+click on a Mac) on a field opens it in the Schema pane.
+  **Prettify** lays the query out again (it drops comments).
+- **Answer**: the JSON that **Run** (or Ctrl+Enter) brings back, and how long it took.
+
+On a first visit the editor holds the first example. **Examples** has more, written from the
+dataset's own schema and first records, so each runs as it is: the first ten records of a
+class, one record by its IRI (as a variable), a filter on a key, a text search, pages with
+`first` and `after`, a reference followed to the record it refers to, and the schema's own
+types. On the sample network, the filter example is the query above:
+`stations(filter: { code: "BXS" })`. The editor keeps your query and variables per dataset in
+the browser. Requests go out as the other tools' do: with your sign-in and, in the tools app,
+the dataset's shapes profile. The **REST API** button opens the same records on
+[the API page](#the-api-page). With `--tools-config`, a dataset whose `tools` leave out
+`graphql` has no GraphQL page in the tools app; its endpoint answers as before.
 
 ### Write records with mutations
 
@@ -3824,8 +3852,9 @@ classes stays in both. `shapes import-atlas` writes the setting in the `_set.ttl
   dataset's own shapes.
 - `clients/js` is a JavaScript client for queries, updates, graphs and the admin API.
 - `--mcp` serves each dataset to AI agents at `/ds/mcp`, read-only and under the caller's access.
-- `/ds/graphql` answers GraphQL queries over the same records, with a playground at
-  `/$/ui/graphql/ds`, and writes them with mutations checked against the shapes.
+- `/ds/graphql` answers GraphQL queries over the same records, and writes them with
+  mutations checked against the shapes; the **GraphQL** tab (`/$/ui/graphql/ds`,
+  `/~/ds/graphql`) completes queries from the schema and has examples that run as they are.
 - The dataset's shapes decide what they show, and can be customised, or come from a shape
   pack shared between datasets; `?dry=true` and `tripletrail shapes check` say what a new
   release of a pack would change first.

@@ -1,7 +1,7 @@
 {
   "name": "tripletrail-workbench-codemirror",
   "private": true,
-  "description": "The CodeMirror 6 bundle of the TripleTrail Workbench (build.sh)",
+  "description": "The CodeMirror 6 bundle of the TripleTrail Workbench and GraphQL tool (build.sh)",
   "dependencies": {
     "@codemirror/autocomplete": "^6",
     "@codemirror/commands": "^6",
@@ -11,7 +11,9 @@
     "@codemirror/search": "^6",
     "@codemirror/state": "^6",
     "@codemirror/view": "^6",
-    "@lezer/highlight": "^1"
+    "@lezer/highlight": "^1",
+    "cm6-graphql": "^1",
+    "graphql": "^17"
   },
   "devDependencies": {
     "esbuild": "0.25.12"

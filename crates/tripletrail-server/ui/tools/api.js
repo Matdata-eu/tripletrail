@@ -101,8 +101,8 @@ async function render(shared, args) {
     datasets.map((d) => el("option", { value: d, selected: d === ds }, d)));
   const box = el("div", { class: "api-docs" }, el("p", { class: "muted loading" }, "Loading the API's definition…"));
   const json = definition(ds, preview, profiles);
-  // The GraphQL playground is an admin page: the tools app links to nothing under /$/.
-  const graphql = ui.ctx.app === "tools" ? null : ui.ctx.link("graphql", ds);
+  // The same records as GraphQL: its page in this app (#1493).
+  const graphql = ui.ctx.link("graphql", ds);
   root.replaceChildren(
     el("div", { class: "query-bar" },
       // In the tools app the header's picker is the dataset's (#1418).

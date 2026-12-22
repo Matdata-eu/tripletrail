@@ -86,7 +86,7 @@ test("the dialog groups a dataset by task, the section in the link (#1211)", asy
   assert.match(await page.locator("#ds-title").innerText(), /ds\s*read-write/);
   // Open in: the tools, then the endpoint.
   const tools = page.getByRole("group", { name: "Open in" });
-  assert.deepEqual(await tools.getByRole("button").allInnerTexts(), ["Query", "Map", "Search", "Records", "Explore", "API", "Shapes"]);
+  assert.deepEqual(await tools.getByRole("button").allInnerTexts(), ["Query", "Map", "Search", "Records", "Explore", "API", "GraphQL", "Shapes"]);
   assert.equal(await page.locator(".ds-copy-endpoint").getAttribute("title"), base + "/ds/sparql");
   // The sections, one at a time; Overview first.
   const nav = page.getByRole("navigation", { name: "Dataset sections" });
