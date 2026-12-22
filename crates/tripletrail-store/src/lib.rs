@@ -205,6 +205,9 @@ struct Open(std::sync::Weak<Inner>);
 impl Drop for Open {
     fn drop(&mut self) {
         if let Some(inner) = self.0.upgrade() {
+            // A log grown past its size that no commit could fold (#1560) is folded now,
+            // rather than replayed whole by every later open.
+            Store::borrowing(Arc::clone(&inner)).checkpoint_if_due(true);
             inner
                 .closed
                 .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -235,6 +238,15 @@ impl Store {
         let inner = Arc::new(inner);
         Self {
             _open: Arc::new(Open(Arc::downgrade(&inner))),
+            inner,
+        }
+    }
+
+    /// A handle on the store of `inner` whose drop does not close it, for the code that runs
+    /// as the store closes or from a thread of its own.
+    fn borrowing(inner: Arc<Inner>) -> Self {
+        Self {
+            _open: Arc::new(Open(std::sync::Weak::new())),
             inner,
         }
     }
@@ -825,6 +837,7 @@ impl Store {
                         && inner.last_write.load(SeqCst) > 0
             })
         };
+        let store = Arc::downgrade(&self.inner);
         let spawned = std::thread::Builder::new()
             .name("tripletrail-verify".into())
             .spawn(move || {
@@ -833,7 +846,20 @@ impl Store {
                     Ok(false) => Verification::Stopped,
                     Err(e) => damaged(e),
                 };
+                let verified = v == Verification::Verified;
                 state.set(v);
+                // The commits made during the check could not fold the log (#1560): the
+                // first one now does, rather than wait for the next commit, which may never
+                // come.
+                if verified
+                    && let Some(inner) = store.upgrade()
+                    && !inner.closed.load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    let store = Store::borrowing(inner);
+                    if store.checkpoint_if_due(false) {
+                        store.merge_in_background(&store.inner.writer.lock_unpoisoned());
+                    }
+                }
             });
         if spawned.is_err() {
             self.inner.verification.set(Verification::Stopped);
@@ -1532,11 +1558,7 @@ impl Store {
         // not its failure. The log stays as it is and the next commit tries again.
         if may_checkpoint
             && let Some(disk) = writer.as_mut()
-            && disk.log_size() > disk.checkpoint_at
-            // An online compaction catches up from this log: the checkpoint waits for it,
-            // unless the log grows past four times its size (the compaction then gives up).
-            && (!self.inner.compacting.load(std::sync::atomic::Ordering::SeqCst)
-                || disk.log_size() > 4 * disk.checkpoint_at)
+            && self.checkpoint_due(disk)
         {
             let start = std::time::Instant::now();
             if let Err(e) = self.checkpoint_with(disk, false) {
@@ -2330,16 +2352,60 @@ impl Store {
 
     /// [`Store::checkpoint`], only when a transaction was committed to the log since the last
     /// checkpoint: a server that stops without having written anything leaves its
-    /// checkpoint as it is (#440).
+    /// checkpoint as it is (#440). While the files of a large store are still checked after
+    /// it opened, waits for the check rather than keep the log (#1560): a server that stops
+    /// then would leave every later start to replay it.
     pub fn checkpoint_if_changed(&self) -> Result<(), StoreError> {
         let mut writer = self.inner.writer.lock_unpoisoned();
         if let Some(disk) = writer.as_mut()
             && disk.transactions > 0
         {
-            self.checkpoint_with(disk, false)?;
+            self.checkpoint_writing(disk, true, false)?;
             self.merge_in_background(&writer);
         }
         Ok(())
+    }
+
+    /// Whether the log has grown past the size at which a commit folds it into a checkpoint.
+    /// An online compaction catches up from this log: the checkpoint waits for it, unless
+    /// the log grows past four times its size (the compaction then gives up).
+    fn checkpoint_due(&self, disk: &persist::Disk) -> bool {
+        disk.log_size() > disk.checkpoint_at
+            && (!self
+                .inner
+                .compacting
+                .load(std::sync::atomic::Ordering::SeqCst)
+                || disk.log_size() > 4 * disk.checkpoint_at)
+    }
+
+    /// Folds a log grown past its size into a checkpoint, for when the commit that filled it
+    /// could not (#1560): while the files of a large store are checked after it opened, no
+    /// checkpoint is written (see [`Store::checkpoint_with`]). With `wait` (the store is
+    /// closing), waits for that check first; without, does nothing while it runs. Whether a
+    /// checkpoint was written; a failure keeps the log, which the next open replays.
+    fn checkpoint_if_due(&self, wait: bool) -> bool {
+        let due =
+            |disk: &Option<persist::Disk>| disk.as_ref().is_some_and(|d| self.checkpoint_due(d));
+        if self.inner.read_only || !due(&self.inner.writer.lock_unpoisoned()) {
+            return false;
+        }
+        if wait && self.wait_verified().is_err() {
+            return false;
+        }
+        let mut writer = self.inner.writer.lock_unpoisoned();
+        if !due(&writer) || self.verification() == Verification::Checking {
+            return false;
+        }
+        let Some(disk) = writer.as_mut() else {
+            return false;
+        };
+        match self.checkpoint_with(disk, false) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("tripletrail-store: checkpoint failed, keeping the write-ahead log: {e}");
+                false
+            }
+        }
     }
 
     /// Archives each write-ahead log into `dir` when a checkpoint retires it (#222), so that

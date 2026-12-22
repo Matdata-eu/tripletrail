@@ -4629,3 +4629,98 @@ fn copy_of_the_union_default_graph_reads_every_graph() {
             .any(|q| q.contains("\"30\"") && q.ends_with("<http://example.com/u>"))
     );
 }
+
+/// The bytes of a store's write-ahead logs.
+fn log_bytes(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("wal-"))
+        .map(|e| e.metadata().unwrap().len())
+        .sum()
+}
+
+#[test]
+fn a_log_filled_while_the_files_are_checked_is_folded_after_the_check_and_on_close() {
+    // #1560: while a large store's files are checked after it opens, a commit that fills
+    // the log can't fold it into a checkpoint. The end of the check does, and so does
+    // closing the store, rather than every later open replaying the log.
+    Store::verify_in_background_above(0);
+    let dir = temp_dir("verify-log");
+    {
+        let store = Store::open(&dir).unwrap();
+        store.bulk_load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+        store.checkpoint().unwrap();
+    }
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            Store::hold_verification(false);
+        }
+    }
+    let quad = |i: usize| {
+        Quad::new(
+            NamedNodeRef::new_unchecked(&format!("http://example.com/log{i}")).into_owned(),
+            NamedNodeRef::new_unchecked("http://example.com/p").into_owned(),
+            Literal::from(i as i64),
+            GraphNameRef::DefaultGraph,
+        )
+    };
+
+    // The check ends while the store stays open: its thread folds the log.
+    Store::hold_verification(true);
+    let release = Release;
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(store.verification(), Verification::Checking);
+    store.set_checkpoint_log_size(0);
+    store.insert(&quad(1)).unwrap();
+    assert!(log_bytes(&dir) > 0, "no checkpoint during the check");
+    drop(release);
+    let start = std::time::Instant::now();
+    while log_bytes(&dir) > 0 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "the log was not folded after the check"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(store.verification(), Verification::Verified);
+    let len = store.len();
+    drop(store);
+
+    // The store closes during the check: closing waits for it and folds the log.
+    Store::hold_verification(true);
+    let release = Release;
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(store.verification(), Verification::Checking);
+    store.set_checkpoint_log_size(0);
+    store.insert(&quad(2)).unwrap();
+    assert!(log_bytes(&dir) > 0);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(release);
+        });
+        drop(store);
+    });
+    assert_eq!(log_bytes(&dir), 0, "closing folded the log");
+
+    // A server's shutdown checkpoint during the check waits for it, even below the log size.
+    Store::hold_verification(true);
+    let release = Release;
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(store.len(), len + 1);
+    store.insert(&quad(3)).unwrap();
+    assert!(log_bytes(&dir) > 0);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(release);
+        });
+        store.checkpoint_if_changed().unwrap();
+    });
+    assert_eq!(log_bytes(&dir), 0, "the shutdown checkpoint folded the log");
+    drop(store);
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(store.len(), len + 2);
+}
