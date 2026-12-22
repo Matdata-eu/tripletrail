@@ -27,6 +27,7 @@ Read this first.
   - The admin UI's REST API docs page and the GraphQL playground are replaced by the **API** and **GraphQL** tabs (#1489, #1493); a browser opening `/{ds}/graphql` is sent to the tab.
   - Map and OGC API requests take turns, at most one query per core at once in the whole server (#1544).
   - The store checks each commit against the caller's graph grants (#1520, #1538): a write that reaches a graph the caller may not write, or removes where it may only add, is refused whole with 403 and nothing written, also where a route's own check let it through. Writers of the whole dataset are not checked.
+  - With `--location`, datasets and aliases made through the admin API now come back after a restart, kept in `<location>/.datasets.json` (#1570). A start flag still wins for a dataset it names, and `--alias` no longer undoes the last swap.
 - **Enterprise: a new audit log needs a licence that covers `audit`** (enterprise#228). Before
   upgrading a server that starts a fresh `--audit-log` file (a new install, or a log rotated by
   hand), check that its licence lists `audit` (`tripletrail license inspect`): without one it no
