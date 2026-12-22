@@ -1849,6 +1849,31 @@ fn swap(state: &Arc<State>, alias: &str, params: &Params) -> Result<Reply, HttpE
                 .to_owned(),
         ));
     }
+    // As `DELETE` refuses an aliased dataset: the files of an old target that another alias
+    // still serves are not removed (the release would drop that alias too).
+    if truthy(params, "delete-files") {
+        let registry = state.registry.read_unpoisoned();
+        let target = target.strip_prefix('/').unwrap_or(target);
+        if let Some(old) = registry.aliases.get(alias).map(|a| a.target.as_str())
+            && old != target
+        {
+            let others: Vec<&str> = registry
+                .aliases_of(old)
+                .into_iter()
+                .filter(|a| *a != alias)
+                .collect();
+            if !others.is_empty() {
+                return Err(HttpError(
+                    409,
+                    format!(
+                        "{old} is also the target of {}: swap or remove that alias first, or \
+                         release without delete-files=true",
+                        others.join(", ")
+                    ),
+                ));
+            }
+        }
+    }
     let reply = set_alias(state, alias, target, true)?;
     carry_shapes(state, alias, target);
     if truthy(params, "release") {

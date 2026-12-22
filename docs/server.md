@@ -720,6 +720,8 @@ curl -H "$T" -X POST "http://srv:7878/\$/datasets/network/swap?to=network_202611
 old target's directory once its running requests have finished, by the rules of
 `DELETE /$/datasets/{name}?delete-files=true`, so that each release does not leave one behind.
 Only a dataset directory is removed. An old target in memory is detached, and nothing is removed.
+An old target that another alias still points at is refused with a `409` naming that alias, and
+nothing changes, as `DELETE` refuses an aliased dataset.
 The old version can no longer be swapped back to, so keep a backup if you may want to roll back.
 
 Clients always query `/network/sparql`. The alias is created with

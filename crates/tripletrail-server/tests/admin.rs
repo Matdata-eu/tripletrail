@@ -277,6 +277,30 @@ fn a_swap_that_releases_can_remove_the_old_files() {
     assert_eq!(s.get_json("/$/datasets/net")["target"], "net_v1");
     assert!(v1.exists());
 
+    // Another alias still serves net_v1: its files stay, and nothing changes (409).
+    s.admin("POST", "/$/datasets")
+        .query("name", "net_pinned")
+        .query("alias-of", "net_v1")
+        .call()
+        .unwrap();
+    match s
+        .admin("POST", "/$/datasets/net/swap")
+        .query("to", "net_v2")
+        .query("release", "true")
+        .query("delete-files", "true")
+        .call()
+    {
+        Err(ureq::Error::Status(409, r)) => {
+            let body = r.into_string().unwrap();
+            assert!(body.contains("net_pinned"), "{body}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(s.get_json("/$/datasets/net")["target"], "net_v1");
+    assert_eq!(s.count("net_pinned"), 5);
+    assert!(v1.exists());
+    s.admin("DELETE", "/$/datasets/net_pinned").call().unwrap();
+
     let r = s
         .admin("POST", "/$/datasets/net/swap")
         .query("to", "net_v2")
