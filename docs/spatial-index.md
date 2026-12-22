@@ -182,9 +182,10 @@ as above. A later one whose side an earlier block binds, as a variable of the bl
 its side's triples (the feature whose geometry it is), probes the index with that block's
 geometries only, an index nested-loop join, or sweeps them when both are large; the new block
 joins the earlier one on that variable. The relation that closes a cycle finds both of its
-variables bound and becomes a block joined on both. All the blocks of one FILTER together stay
-under 5 million pairs: past that, the remaining tests are checked by the FILTER on the joined
-rows, as before, and a slow query notes it in the log. On 5,000 squares of side 2 in a 100 x
+variables bound and becomes a block joined on both. The `VALUES` blocks of one FILTER
+together stay under 5 million pairs; each join on term ids (below) has its own cap of 128 M
+term ids instead. Past that, the remaining tests are checked by the FILTER on the joined rows,
+as before, and a slow query notes it in the log. On 5,000 squares of side 2 in a 100 x
 100 box, a chain of two relations (463,000 rows) takes 0.45 s, the same from 10 seed features
 10 ms, and the triangle 0.7 s; each timed out at 30 s before, testing the second relation on
 every row of the first. The VALUES blocks are placed first in a left-deep join, and each following join
