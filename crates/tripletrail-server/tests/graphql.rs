@@ -521,3 +521,43 @@ fn records_are_written_with_mutations_and_checked_against_the_shapes() {
     );
     assert!(!ask("ASK { <http://example.com/s2> ?p ?o }"));
 }
+
+#[test]
+fn a_null_or_unset_optional_argument_is_absent() {
+    // Relay paging (#1498): the first page leaves `$after` unset, and a null literal or a null
+    // filter key reads as no argument, as for any nullable argument.
+    let base = start();
+    let count = |answer: &Value| {
+        assert!(answer["errors"].is_null(), "{answer}");
+        answer["data"]["stations"]["nodes"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let paged = "query P($after: String, $first: Int, $q: String) {
+        stations(first: $first, after: $after, q: $q) { nodes { id } } }";
+    assert_eq!(count(&post(&base, paged, json!({ "first": 2 }))), 2);
+    assert_eq!(
+        count(&post(
+            &base,
+            paged,
+            json!({ "first": null, "after": null, "q": null })
+        )),
+        12
+    );
+    for query in [
+        "{ stations(after: null, first: null, q: null, bbox: null, filter: null) { nodes { id } } }",
+        "{ stations(filter: {country: null}) { nodes { id } } }",
+    ] {
+        assert_eq!(count(&post(&base, query, json!({}))), 12, "{query}");
+    }
+    // A null filter key beside a set one: only the set one filters.
+    assert_eq!(
+        count(&post(
+            &base,
+            "{ stations(filter: {country: \"FR\", open: null}) { nodes { id } } }",
+            json!({})
+        )),
+        4
+    );
+}
