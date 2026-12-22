@@ -1959,3 +1959,109 @@ fn a_csv_import_reports_a_dry_run_then_writes_all_rows() {
         assert!(answer.to_string().contains(part), "{part}: {answer}");
     }
 }
+
+/// A CSV import's link columns matched by a key of the target's records (#1495): each value
+/// looked up by that key; one that no record has, or more than one has, rejects its row, the
+/// dry run says so too, and `/search/classes` names the keys a link can be matched by.
+#[test]
+fn a_csv_import_matches_links_by_a_key_of_their_records() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             ex:s1 a ex:Station ; rdfs:label \"Brussels-North\" ; ex:code \"BXN\" .\n\
+             ex:s2 a ex:Station ; rdfs:label \"Mechelen\" ; ex:code \"MEC\" .\n\
+             ex:s3 a ex:Station ; rdfs:label \"Mechelen\" ; ex:code \"MEX\" .\n\
+             ex:t1 a ex:Section ; ex:line \"25\" ; ex:from ex:s1 ; ex:to ex:s2 .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let base = start(engine);
+    let import = format!("{base}/kg/api/import");
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let section = classes["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "Section")
+        .unwrap();
+    let from = section["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "from")
+        .unwrap();
+    assert_eq!(from["target"], "Station", "{from}");
+    let by: Vec<&str> = from["match"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k.as_str().unwrap())
+        .collect();
+    assert!(by.contains(&"code") && by.contains(&"label"), "{from}");
+
+    // By code, and by IRI next to it.
+    let csv = "line,From,To\n36,BXN,http://example.com/s2\n";
+    let body = json!({ "dataset": "Section", "csv": csv,
+        "columns": { "From": { "key": "from", "match": "code" }, "To": "to" } });
+    let (status, _, report) = write("POST", &import, &body);
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["written"], true, "{report}");
+    let id = report["rows"][0]["id"].as_str().unwrap().to_owned();
+    let (_, _, made) = get(&format!(
+        "{base}/kg/api/v1/Section/{}",
+        id.replace(':', "%3A").replace('/', "%2F")
+    ));
+    assert_eq!(made["from"]["id"], "http://example.com/s1", "{made}");
+    assert_eq!(made["to"]["id"], "http://example.com/s2", "{made}");
+
+    // An unknown code and an ambiguous label reject their rows, the dry run as the write; the
+    // good row is not written either, and says why.
+    let csv = "line,From,To\n50,XYZ,Mechelen\n51,BXN,Brussels-North\n";
+    let body = json!({ "dataset": "Section", "csv": csv, "columns": {
+        "From": { "key": "from", "match": "code" }, "To": { "key": "to", "match": "label" } } });
+    for dry in [true, false] {
+        let url = if dry {
+            format!("{import}?dry=true")
+        } else {
+            import.clone()
+        };
+        let (status, _, report) = write("POST", &url, &body);
+        assert_eq!(status == 200, dry, "{status} {report}");
+        assert_eq!(report["written"], false, "{report}");
+        assert_eq!(report["rejected"], 1, "{report}");
+        let errors = &report["rows"][0]["errors"];
+        assert_eq!(errors[0]["message"], "no Station has code XYZ", "{report}");
+        assert_eq!(errors[0]["key"], "from", "{report}");
+        assert_eq!(
+            errors[1]["message"], "2 records of Station have label Mechelen",
+            "{report}"
+        );
+        assert_eq!(report["rows"][1]["action"], "create", "{report}");
+        assert_eq!(
+            report["rows"][1]["message"],
+            "Not written: another row cannot be"
+        );
+    }
+    let (_, _, all) = get(&format!("{base}/kg/api/v1/Section"));
+    assert_eq!(all["@graph"].as_array().unwrap().len(), 2, "{all}");
+
+    // A match key that is not one, and a match on a key that is no link, are the request's.
+    for (columns, part) in [
+        (
+            json!({ "From": { "key": "from", "match": "colour" } }),
+            "cannot be matched by colour",
+        ),
+        (
+            json!({ "line": { "key": "line", "match": "code" } }),
+            "is no link to records",
+        ),
+    ] {
+        let body = json!({ "dataset": "Section", "csv": "line,From\n1,BXN\n", "columns": columns });
+        let (status, _, answer) = write("POST", &import, &body);
+        assert_eq!(status, 400, "{answer}");
+        assert!(answer.to_string().contains(part), "{part}: {answer}");
+    }
+}

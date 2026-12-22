@@ -234,3 +234,26 @@ test("hundreds of rows: old values for every changed record, and the grid keeps 
   const long = urls.filter((u) => u.length > 4000);
   assert.deepEqual(long, [], "no address longer than a proxy takes");
 });
+
+test("link columns are matched by a key of their records: a code, a label, or the IRI (#1495)", async (t) => {
+  const { base, dir } = await serve();
+  const page = await open(t, base, "Section");
+  await importFile(page, dir, "line,From,To\nL1,BXN,Mechelen\nL2,XYZ,Leuven\n");
+  await page.click("#records-import-next");
+  // Codes, not IRIs: matched by the Station's code at first; To is switched to the label.
+  assert.equal(await page.inputValue("#records-import-match-1"), "code");
+  assert.equal(await page.inputValue("#records-import-match-2"), "code");
+  await page.selectOption("#records-import-match-2", "label");
+  await axeOn(page);
+  await page.click("#records-import-next");
+  await page.locator("#records-import-rows").waitFor();
+  assert.deepEqual(await page.locator("#records-import-rows .ri-why-bad").allInnerTexts(), ["from: no Station has code XYZ."]);
+  assert.match(await page.locator('#records-import-rows tr[data-line="2"]').innerText(), /New/);
+  await page.click("#records-import-next");
+  await page.locator("#records-import-done").waitFor();
+  const q = "SELECT ?f ?t WHERE { ?s <https://example.org/rail#line> \"L1\" ; <https://example.org/rail#from> ?f ; <https://example.org/rail#to> ?t }";
+  const r = await fetch(base + "/ds/query?query=" + encodeURIComponent(q), { headers: { Accept: "application/sparql-results+json" } });
+  const [b] = (await r.json()).results.bindings;
+  assert.equal(b.f.value, "https://example.org/rail#BXN");
+  assert.equal(b.t.value, "https://example.org/rail#MEC");
+});

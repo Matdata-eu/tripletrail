@@ -966,7 +966,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     separator, the size) and shows the first rows. **Download an empty CSV for …** gives a file
     with an `id` column and a column per key, to fill in.
   - **Columns**: each column of the file with its first values, the key it goes to, that key's
-    type (with its unit, and whether it is required) and how it was matched. A column named as
+    type (with its unit, and whether it is required) and how it was matched. A link column says
+    how its values name the records: **matched by the Station's** IRI, or a key of theirs such
+    as `code` or `label` (codes are matched by code at first). A column named as
     a key or its title (case, spaces and signs aside: `Length km` finds `lengthKm`) goes to it at
     first; pick another key, the record's id, or *(leave out)*. **Rows find their record by**
     says whether the id column picks the record a row changes, or every row is new. Required keys
@@ -2216,6 +2218,25 @@ curl -s -X POST 'http://localhost:7878/ds/api/import?dry=true' -H 'Content-Type:
 
 Without `?dry=true` the rows are written, all or nothing; a row that cannot be written is listed
 with `"action": "reject"`, its status and why, and nothing is written.
+
+A spreadsheet names a section's stations by their codes, not their IRIs. A link column then says
+which key of the stations it holds, `{"key": "from", "match": "code"}`, and each code is looked
+up; one that no station has, or more than one has, rejects its row:
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/ds/api/import?dry=true' -H 'Content-Type: application/json' -d '{
+  "dataset": "Section", "columns": {"From": {"key": "from", "match": "code"}, "To": {"key": "to", "match": "label"}},
+  "csv": "line,From,To\n36,BXN,Leuven\n37,XYZ,Leuven\n"}' \
+  | grep -o '"action":"[a-z]*"\|"message":"no [^"]*"'
+```
+
+<!-- test: output -->
+```text
+"action":"create"
+"action":"reject"
+"message":"no Station has code XYZ"
+```
 
 A value that is a blank node of a class with a shape, such as an address
 (`ex:address [ a ex:Address ; ex:city "Gent" ]`), comes inside the record as an object with

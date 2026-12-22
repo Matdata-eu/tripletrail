@@ -74,11 +74,24 @@
   }
   const guess = (column, keys) => match(column, keys).key;
 
-  /** The import's `columns`: every column, mapped to its key or to null. */
-  function columnsBody(columns, chosen) {
+  /** The import's `columns`: every column, mapped to its key or to null; a link column matched
+   *  by a key of its records (`by[i]`, #1495) as `{key, match}`. */
+  function columnsBody(columns, chosen, by) {
     const out = {};
-    columns.forEach((c, i) => { out[c] = chosen[i] ? chosen[i] : null; });
+    columns.forEach((c, i) => {
+      out[c] = !chosen[i] ? null : by && by[i] ? { key: chosen[i], match: by[i] } : chosen[i];
+    });
     return out;
+  }
+
+  const isIri = (v) => /^[a-z][a-z0-9+.-]*:[^\s<>"{}|^`\\]+$/i.test(v);
+
+  /** How a link column's values name their records at first (#1495): "" (their IRIs) when
+   *  every value is one, else the target's key `code`, `label` or the first it offers. */
+  function linkBy(values, p) {
+    const keys = (p && p.match) || [];
+    if (!keys.length || values.every((v) => v.split("|").every((x) => !x.trim() || isIri(x.trim())))) return "";
+    return keys.find((k) => /^(code|id|identifier)$/i.test(k)) || keys.find((k) => /label|name/i.test(k)) || keys[0];
   }
 
   /** A CSV of the header and these rows, as written in the file. */
@@ -122,6 +135,8 @@
             : k === "date" ? `${v} is not a date. Write it as 2026-12-31.`
               : k === "date and time" ? `${v} is not a date and time. Write it as 2026-12-31T08:00:00Z.`
                 : null;
+    } else if (/^(no \S|\d+ .+ have )/.test(m)) {
+      why = m + "."; // a link matched by a key (#1495): "no Station has code XYZ"
     } else if (/IRI/.test(m)) {
       why = p && p.kind === "reference"
         ? `${v} is not a link to a ${p.target || "record"}. Write its IRI, such as https://example.org/…`
@@ -168,7 +183,7 @@
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
   const lines = (rows) => (rows.length === 1 ? "line " : "lines ") + rows.map((r) => r.line).join(", ");
 
-  const pure = { parse, separatorOf, headerOf, match, guess, columnsBody, csvOf, template, kindText, plain, readable, changes, plural };
+  const pure = { parse, separatorOf, headerOf, match, guess, columnsBody, linkBy, csvOf, template, kindText, plain, readable, changes, plural };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = pure;
     return;
@@ -188,7 +203,7 @@
     const keys = props.filter((p) => p.kind !== "geometry");
     const prop = (key) => props.find((p) => p.key === key);
     const url = "/" + enc(ctx.ds) + "/api/import";
-    const s = { step: 1, file: null, parsed: null, chosen: [], how: [], by: "id", report: null, filter: "all", skip: true, done: null, olds: {}, labels: {} };
+    const s = { step: 1, file: null, parsed: null, chosen: [], how: [], linkBy: [], by: "id", report: null, filter: "all", skip: true, done: null, olds: {}, labels: {} };
 
     const head = el("div", { class: "dlg-head" });
     const body = el("div", { class: "dlg-body ri-body" });
@@ -236,18 +251,19 @@
       s.parsed = parse(text);
       // Columns the person matched are kept when the same header comes back.
       const old = s.oldHeader;
-      s.chosen = []; s.how = [];
+      s.chosen = []; s.how = []; s.linkBy = [];
       s.parsed.header.forEach((h, i) => {
         const j = old ? old.header.indexOf(h) : -1;
-        if (j >= 0) { s.chosen[i] = old.chosen[j]; s.how[i] = old.how[j]; return; }
+        if (j >= 0) { s.chosen[i] = old.chosen[j]; s.how[i] = old.how[j]; s.linkBy[i] = old.linkBy[j] || ""; return; }
         const m = match(h, keys);
         s.chosen[i] = m.key; s.how[i] = m.key ? m.how : (h ? "none" : "out");
+        s.linkBy[i] = linkBy(s.parsed.rows.map((r) => r.cells[i].trim()).filter(Boolean), prop(m.key));
       });
       s.by = s.chosen.includes("id") ? "id" : "new";
       s.report = null;
       draw();
     }
-    const remember = () => { if (s.parsed) s.oldHeader = { header: s.parsed.header, chosen: s.chosen.slice(), how: s.how.slice() }; };
+    const remember = () => { if (s.parsed) s.oldHeader = { header: s.parsed.header, chosen: s.chosen.slice(), how: s.how.slice(), linkBy: s.linkBy.slice() }; };
 
     // ---- step 1: the file ----
     function drawFile() {
@@ -302,6 +318,7 @@
           onchange: () => {
             s.chosen[i] = select.value;
             s.how[i] = select.value ? "you" : "out";
+            s.linkBy[i] = linkBy(p.rows.map((r) => r.cells[i].trim()).filter(Boolean), prop(select.value));
             if (select.value === "id") s.by = "id";
             s.report = null;
             drawColumns();
@@ -316,7 +333,8 @@
         return el("tr", {},
           el("td", { class: "ri-col" }, h),
           el("td", { class: "muted ri-vals" }, shown.length ? shown.join(", ") + (new Set(values).size > 3 ? ", …" : "") : "(empty)"),
-          el("td", {}, el("div", { class: "ri-goes" }, select, k ? el("span", { class: "ri-chip" }, kindText(k)) : s.chosen[i] === "id" ? el("span", { class: "ri-chip" }, "IRI") : null)),
+          el("td", {}, el("div", { class: "ri-goes" }, select, k ? el("span", { class: "ri-chip" }, kindText(k)) : s.chosen[i] === "id" ? el("span", { class: "ri-chip" }, "IRI") : null),
+            k && k.kind === "reference" && (k.match || []).length ? linkPicker(i, h, k) : null),
           el("td", { class: "small ri-how ri-how-" + (s.chosen[i] ? s.how[i] : "out") }, s.chosen[i] ? HOW[s.how[i]] : s.how[i] === "none" ? HOW.none : HOW.out));
       });
       const missing = props.filter((k) => !s.chosen.includes(k.key) && (k.required || k.kind === "geometry"));
@@ -335,6 +353,15 @@
       note.textContent = `${used} of ${plural(p.header.length, "column")} go to a key. Review checks every row against the shapes.`;
     }
 
+    /** "matched by the Station's code / label / IRI" under a link column (#1495). */
+    function linkPicker(i, h, k) {
+      const pick = el("select", { id: "records-import-match-" + i, class: "ri-match", "aria-label": `Match the column ${h}'s ${k.target || "record"}s by`,
+        onchange: () => { s.linkBy[i] = pick.value; s.report = null; } },
+        el("option", { value: "" }, "IRI"), k.match.map((m) => el("option", { value: m }, m)));
+      pick.value = s.linkBy[i] || "";
+      return el("div", { class: "ri-matched small muted" }, `matched by the ${k.target || "record"}'s `, pick);
+    }
+
     // ---- step 3: the review ----
     async function send(dry, rows) {
       const h = { "X-TripleTrail-Client": "ui", Accept: "application/json", "Content-Type": "application/json", ...ui.viewAs.headers() };
@@ -343,7 +370,7 @@
       const chosen = s.chosen.map((c) => (c === "id" && s.by === "new" ? "" : c));
       const r = await fetch(url + (dry ? "?dry=true" : ""), {
         method: "POST", headers: h,
-        body: JSON.stringify({ dataset: cls.rest, csv: csvOf(s.parsed, rows), columns: columnsBody(s.parsed.header, chosen) }),
+        body: JSON.stringify({ dataset: cls.rest, csv: csvOf(s.parsed, rows), columns: columnsBody(s.parsed.header, chosen, s.linkBy) }),
       });
       const text = await r.text();
       if (r.status === 401) ui.openToken("Importing records needs a token that may write.");
