@@ -12,6 +12,10 @@
 //    reason. Rows that need a fix can be skipped: they are left out of the file before it is
 //    sent. Import writes the rest in one transaction.
 // 4. Done: the counts, Show them in the grid (ctx.imported(ids)) and the skipped rows as a CSV.
+//
+// A class whose geometry the OGC API writes (`collection`) takes it from the file too (#1496):
+// a latitude and a longitude, an X and a Y in a CRS (an EPSG code), or WKT, guessed from the
+// columns' names and chosen under the columns; the review shows each row's point.
 "use strict";
 
 (function (root) {
@@ -135,6 +139,8 @@
             : k === "date" ? `${v} is not a date. Write it as 2026-12-31.`
               : k === "date and time" ? `${v} is not a date and time. Write it as 2026-12-31T08:00:00Z.`
                 : null;
+    } else if (e.key === "geometry") {
+      return "Geometry: " + m + "."; // #1496: "Lat 95 is not between -90 and 90"
     } else if (/^(no \S|\d+ .+ have )/.test(m)) {
       why = m + "."; // a link matched by a key (#1495): "no Station has code XYZ"
     } else if (/IRI/.test(m)) {
@@ -180,10 +186,46 @@
     return set(c) !== set(asCell(old));
   }
 
+  /** The geometry a file's columns give at first (#1496): `form` "latlon", "xy", "wkt" or ""
+   *  and each part's column (its place, -1 for none), from the columns' names. */
+  function geometryGuess(header) {
+    const find = (re) => header.findIndex((h) => re.test(squash(h)));
+    const g = { form: "", lat: find(/^(lat|latitude|breedte|breite)$/), lon: find(/^(lon|lng|long|longitude|lengte|lange)$/),
+      x: find(/^(x|easting|east|xcoord|xcoordinate)$/), y: find(/^(y|northing|north|ycoord|ycoordinate)$/),
+      wkt: find(/^(wkt|geometry|geom|geometrie|shape|the_geom|thegeom|wktgeometry)$/), crs: "" };
+    g.form = g.lat >= 0 && g.lon >= 0 ? "latlon" : g.wkt >= 0 ? "wkt" : g.x >= 0 && g.y >= 0 ? "xy" : "";
+    return g;
+  }
+
+  /** The columns (places) a geometry takes. */
+  const geometryColumns = (g) => (!g || !g.form ? [] : g.form === "latlon" ? [g.lat, g.lon] : g.form === "xy" ? [g.x, g.y] : [g.wkt]).filter((i) => i >= 0);
+
+  /** The import's `geometry` for `g` over `header`, or null (no form, or a part without a column). */
+  function geometryBody(g, header) {
+    if (!g || !g.form) return null;
+    const name = (i) => (i >= 0 ? header[i] : null);
+    const out = g.form === "latlon" ? { lat: name(g.lat), lon: name(g.lon) }
+      : g.form === "xy" ? { x: name(g.x), y: name(g.y), crs: (g.crs || "").trim() || null }
+        : { wkt: name(g.wkt), ...((g.crs || "").trim() ? { crs: g.crs.trim() } : {}) };
+    return Object.values(out).every((v) => v) ? out : null;
+  }
+
+  /** A row's geometry as the report gives it (WKT in WGS 84), for a person: a point as
+   *  "50.84500, 4.35700" (latitude first), another shape by its kind and points. */
+  function placeText(wkt) {
+    const w = String(wkt || "").trim();
+    const pt = /^POINT\s*(?:Z|M|ZM)?\s*\(\s*(-?[\d.eE+-]+)\s+(-?[\d.eE+-]+)/i.exec(w);
+    if (pt) return `${Number(pt[2]).toFixed(5)}, ${Number(pt[1]).toFixed(5)}`;
+    const kind = /^([A-Za-z]+)/.exec(w);
+    if (!kind) return w;
+    const n = (w.match(/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\s+-?\d/g) || []).length;
+    return kind[1].charAt(0) + kind[1].slice(1).toLowerCase() + ` (${plural(n, "point")})`;
+  }
+
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
   const lines = (rows) => (rows.length === 1 ? "line " : "lines ") + rows.map((r) => r.line).join(", ");
 
-  const pure = { parse, separatorOf, headerOf, match, guess, columnsBody, linkBy, csvOf, template, kindText, plain, readable, changes, plural };
+  const pure = { parse, separatorOf, headerOf, match, guess, columnsBody, linkBy, csvOf, template, kindText, plain, readable, changes, plural, geometryGuess, geometryColumns, geometryBody, placeText };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = pure;
     return;
@@ -203,7 +245,11 @@
     const keys = props.filter((p) => p.kind !== "geometry");
     const prop = (key) => props.find((p) => p.key === key);
     const url = "/" + enc(ctx.ds) + "/api/import";
-    const s = { step: 1, file: null, parsed: null, chosen: [], how: [], linkBy: [], by: "id", report: null, filter: "all", skip: true, done: null, olds: {}, labels: {} };
+    const s = { step: 1, file: null, parsed: null, chosen: [], how: [], linkBy: [], by: "id", report: null, filter: "all", skip: true, done: null, olds: {}, labels: {}, geo: null };
+    // The geometry is imported when the OGC API writes the class's (#1496).
+    const geoWritable = !!cls.collection;
+    const geoUsed = () => geometryColumns(s.geo);
+    const geoSet = () => !!geometryBody(s.geo, s.parsed ? s.parsed.header : []);
 
     const head = el("div", { class: "dlg-head" });
     const body = el("div", { class: "dlg-body ri-body" });
@@ -218,7 +264,7 @@
 
     // ---- the steps' heading ----
     const STEPS = ["File", "Columns", "Review"];
-    const reachable = (n) => n === 1 || (s.parsed && !trouble() && (n === 2 || s.chosen.some(Boolean)));
+    const reachable = (n) => n === 1 || (s.parsed && !trouble() && (n === 2 || s.chosen.some(Boolean) || geoSet()));
     function drawHead() {
       head.replaceChildren(...[
         el("h2", { id: "records-import-title" }, "Import records into " + title),
@@ -260,10 +306,16 @@
         s.linkBy[i] = linkBy(s.parsed.rows.map((r) => r.cells[i].trim()).filter(Boolean), prop(m.key));
       });
       s.by = s.chosen.includes("id") ? "id" : "new";
+      // The geometry's columns go there alone; one the person chose before is kept.
+      s.geo = !geoWritable ? null
+        : old && old.geo && old.geo.form && sameHeader(old.header, s.parsed.header) ? { ...old.geo }
+          : geometryGuess(s.parsed.header);
+      for (const i of geoUsed()) { s.chosen[i] = ""; s.how[i] = "geo"; }
       s.report = null;
       draw();
     }
-    const remember = () => { if (s.parsed) s.oldHeader = { header: s.parsed.header, chosen: s.chosen.slice(), how: s.how.slice(), linkBy: s.linkBy.slice() }; };
+    const remember = () => { if (s.parsed) s.oldHeader = { header: s.parsed.header, chosen: s.chosen.slice(), how: s.how.slice(), linkBy: s.linkBy.slice(), geo: s.geo && { ...s.geo } }; };
+    const sameHeader = (a, b) => a.length === b.length && a.every((h, i) => h === b[i]);
 
     // ---- step 1: the file ----
     function drawFile() {
@@ -304,7 +356,8 @@
     }
 
     // ---- step 2: the columns ----
-    const HOW = { name: "Matched by name", you: "Chosen by you", out: "Left out", none: "No key in the shapes" };
+    const HOW = { name: "Matched by name", you: "Chosen by you", out: "Left out", none: "No key in the shapes", geo: "Makes the geometry" };
+    const GEO_PART = { lat: "latitude", lon: "longitude", x: "X", y: "Y", wkt: "WKT" };
     function drawColumns() {
       const p = s.parsed;
       const hasId = s.chosen.includes("id");
@@ -314,6 +367,15 @@
         el("option", { value: "new" }, "nothing: every row is a new record"));
       by.value = hasId ? s.by : "new";
       const rows = p.header.map((h, i) => {
+        const part = geoUsed().includes(i) ? ["lat", "lon", "x", "y", "wkt"].find((k) => s.geo[k] === i && geoUsed().includes(s.geo[k])) : null;
+        if (part) {
+          const values = [...new Set(p.rows.map((r) => r.cells[i].trim()).filter(Boolean))];
+          return el("tr", { class: "ri-geo-col" },
+            el("td", { class: "ri-col" }, h),
+            el("td", { class: "muted ri-vals" }, values.length ? values.slice(0, 3).join(", ") + (values.length > 3 ? ", …" : "") : "(empty)"),
+            el("td", {}, el("span", { class: "ri-chip", id: "records-import-col-" + i }, "Geometry: " + GEO_PART[part])),
+            el("td", { class: "small ri-how ri-how-geo" }, HOW.geo));
+        }
         const select = el("select", { id: "records-import-col-" + i, "aria-label": "Key for the column " + h,
           onchange: () => {
             s.chosen[i] = select.value;
@@ -337,8 +399,8 @@
             k && k.kind === "reference" && (k.match || []).length ? linkPicker(i, h, k) : null),
           el("td", { class: "small ri-how ri-how-" + (s.chosen[i] ? s.how[i] : "out") }, s.chosen[i] ? HOW[s.how[i]] : s.how[i] === "none" ? HOW.none : HOW.out));
       });
-      const missing = props.filter((k) => !s.chosen.includes(k.key) && (k.required || k.kind === "geometry"));
-      const used = s.chosen.filter(Boolean).length;
+      const missing = props.filter((k) => !s.chosen.includes(k.key) && (k.required || (k.kind === "geometry" && !geoSet())));
+      const used = s.chosen.filter(Boolean).length + geoUsed().length * (geoSet() ? 1 : 0);
       body.replaceChildren(
         el("div", { class: "ri-by" }, el("label", { for: "records-import-by" }, "Rows find their record by"), by,
           el("span", { class: "muted small" }, hasId ? "A row with an empty or unknown id becomes a new record." : "No column goes to the id, so every row is a new record.")),
@@ -347,10 +409,65 @@
           el("tbody", {}, rows))),
         missing.length ? el("p", { class: "ri-warn", id: "records-import-missing" },
           "Not in the file: ", missing.flatMap((k, i) => [i ? ", " : "", el("b", {}, k.title || k.key), k.required ? " (required)" : ""]),
-          `. New records are written without ${missing.length === 1 ? "it" : "them"}${missing.some((k) => k.required) ? " and break a shape" : ""}; existing records keep theirs.`) : "");
+          `. New records are written without ${missing.length === 1 ? "it" : "them"}${missing.some((k) => k.required) ? " and break a shape" : ""}; existing records keep theirs.`) : "",
+        geoWritable ? geometryPicker() : "");
       next.textContent = "Next: review";
-      next.disabled = !used;
-      note.textContent = `${used} of ${plural(p.header.length, "column")} go to a key. Review checks every row against the shapes.`;
+      next.disabled = !used || (s.geo && s.geo.form && !geoSet());
+      note.textContent = `${used} of ${plural(p.header.length, "column")} are imported. Review checks every row against the shapes.`;
+    }
+
+    /** Where the records' geometry comes from (#1496): none, Lat + Lon, X + Y in a CRS, or WKT. */
+    const CRSS = [["EPSG:4326", "WGS 84"], ["EPSG:31370", "Belgian Lambert 72"], ["EPSG:3812", "Belgian Lambert 2008"],
+      ["EPSG:28992", "Amersfoort / RD New"], ["EPSG:2154", "RGF93 / Lambert-93"], ["EPSG:25831", "ETRS89 / UTM 31N"],
+      ["EPSG:25832", "ETRS89 / UTM 32N"], ["EPSG:3035", "ETRS89 / LAEA Europe"], ["EPSG:3857", "Web Mercator"]];
+    function geometryPicker() {
+      const p = s.parsed, g = s.geo;
+      const redo = () => { s.report = null; drawColumns(); };
+      // A column given to the geometry leaves its key; one taken from it goes back to none.
+      const setPart = (k, i) => {
+        const before = geoUsed();
+        g[k] = i;
+        for (const j of before) if (!geoUsed().includes(j)) { s.chosen[j] = ""; s.how[j] = "out"; }
+        for (const j of geoUsed()) { s.chosen[j] = ""; s.how[j] = "geo"; }
+        redo();
+      };
+      const form = el("select", { id: "records-import-geo-form", "aria-label": "The records' geometry comes from",
+        onchange: () => {
+          const before = geoUsed();
+          g.form = form.value;
+          if (g.form) { const guess = geometryGuess(p.header); for (const k of ["lat", "lon", "x", "y", "wkt"]) if (g[k] < 0) g[k] = guess[k]; }
+          for (const j of before) if (!geoUsed().includes(j)) { s.chosen[j] = ""; s.how[j] = "out"; }
+          for (const j of geoUsed()) { s.chosen[j] = ""; s.how[j] = "geo"; }
+          redo();
+        } },
+        el("option", { value: "" }, "no column (left as it is)"),
+        el("option", { value: "latlon" }, "latitude and longitude (WGS 84)"),
+        el("option", { value: "xy" }, "X and Y in a coordinate system"),
+        el("option", { value: "wkt" }, "WKT"));
+      form.value = g.form;
+      const column = (k, label) => {
+        const sel = el("select", { id: "records-import-geo-" + k, "aria-label": label + " column", onchange: () => setPart(k, Number(sel.value)) },
+          el("option", { value: "-1" }, "(choose a column)"), p.header.map((h, i) => el("option", { value: String(i) }, h)));
+        sel.value = String(g[k]);
+        return el("label", { class: "ri-geo-part" }, el("span", { class: "small muted" }, label), sel);
+      };
+      const crs = el("input", { id: "records-import-geo-crs", list: "records-import-crs-list", value: g.crs || "", autocomplete: "off",
+        placeholder: g.form === "wkt" ? "WGS 84 (or the cell's own <…>)" : "EPSG:31370", "aria-describedby": "records-import-geo-hint",
+        onchange: () => { g.crs = crs.value; redo(); } });
+      const parts = g.form === "latlon" ? [column("lat", "Latitude"), column("lon", "Longitude")]
+        : g.form === "xy" ? [column("x", "X (easting)"), column("y", "Y (northing)"), el("label", { class: "ri-geo-part" }, el("span", { class: "small muted" }, "Coordinate system (EPSG code)"), crs)]
+          : g.form === "wkt" ? [column("wkt", "WKT"), el("label", { class: "ri-geo-part" }, el("span", { class: "small muted" }, "Coordinate system (EPSG code, optional)"), crs)] : [];
+      const hint = g.form === "latlon" ? "Degrees, such as 50.8453 and 4.3571; a decimal comma is fine."
+        : g.form === "xy" ? "Numbers in the system's unit, such as 149000 and 170000 in Belgian Lambert 72."
+          : g.form === "wkt" ? "Such as POINT(4.3571 50.8453) or LINESTRING(…), longitude first in WGS 84."
+            : "Existing records keep their geometry; new ones get none.";
+      const missing = g.form && !geoSet();
+      return el("fieldset", { class: "ri-geo", id: "records-import-geometry" },
+        el("legend", {}, "Geometry"),
+        el("div", { class: "ri-geo-row" }, el("label", { for: "records-import-geo-form" }, "Comes from"), form, ...parts),
+        el("datalist", { id: "records-import-crs-list" }, CRSS.map(([v, l]) => el("option", { value: v }, l))),
+        el("p", { class: "muted small", id: "records-import-geo-hint" }, hint, " Shown in WGS 84 and stored as the class keeps it."),
+        missing ? el("p", { class: "ri-warn", id: "records-import-geo-missing" }, g.form === "xy" && !(g.crs || "").trim() ? "Give the coordinate system of X and Y." : "Choose a column for each part of the geometry.") : "");
     }
 
     /** "matched by the Station's code / label / IRI" under a link column (#1495). */
@@ -370,7 +487,8 @@
       const chosen = s.chosen.map((c) => (c === "id" && s.by === "new" ? "" : c));
       const r = await fetch(url + (dry ? "?dry=true" : ""), {
         method: "POST", headers: h,
-        body: JSON.stringify({ dataset: cls.rest, csv: csvOf(s.parsed, rows), columns: columnsBody(s.parsed.header, chosen, s.linkBy) }),
+        body: JSON.stringify({ dataset: cls.rest, csv: csvOf(s.parsed, rows), columns: columnsBody(s.parsed.header, chosen, s.linkBy),
+          ...(geoSet() ? { geometry: geometryBody(s.geo, s.parsed.header) } : {}) }),
       });
       const text = await r.text();
       if (r.status === 401) ui.openToken("Importing records needs a token that may write.");
@@ -451,6 +569,7 @@
       const all = s.report;
       const bad = all.filter((x) => kind(x) === "bad");
       const cols = s.parsed.header.map((h, i) => ({ i, key: s.chosen[i] })).filter((c) => c.key && c.key !== "id");
+      const geo = geoSet();
       const shown = all.filter(FILTERS.find((f) => f[0] === s.filter)[2]);
       const chips = el("div", { class: "ri-chips", role: "group", "aria-label": "Show rows" },
         FILTERS.map(([id, label, keep]) => el("button", { type: "button", class: "ri-filter", "aria-pressed": String(s.filter === id),
@@ -476,23 +595,25 @@
               return el("td", { class: "ri-changed" }, el("s", { class: "muted" }, readable(asCell(old[c.key]), p, s.labels) || "(none)"), " → ", el("b", {}, readable(cell, p, s.labels)));
             }
             return el("td", {}, readable(cell.trim() ? cell : known(c.key) ? asCell(old[c.key]) : "", p, s.labels));
-          }));
+          }),
+          geo ? geoCell(x, wrong.get("geometry")) : null);
         const notes = [];
         if (k === "bad") {
           const reasons = (x.r.errors || []).map((e) => plain(e, prop(e.key)));
-          notes.push(el("tr", { class: "ri-why" + (skipped ? " ri-skipped" : "") }, el("td", {}), el("td", { colspan: String(cols.length + 2), class: "ri-why-bad" },
+          notes.push(el("tr", { class: "ri-why" + (skipped ? " ri-skipped" : "") }, el("td", {}), el("td", { colspan: String(cols.length + 2 + (geo ? 1 : 0)), class: "ri-why-bad" },
             reasons.length ? reasons.join(" ") : plain({ message: x.r.message }, null))));
         }
         if (breaks(x)) {
           const v = x.r.violations.map((f) => (f.key ? (prop(f.key) ? prop(f.key).title || f.key : f.key) + ": " : "") + (f.message || "")).join(" ");
-          notes.push(el("tr", { class: "ri-why" }, el("td", {}), el("td", { colspan: String(cols.length + 2), class: "ri-why-warn" },
+          notes.push(el("tr", { class: "ri-why" }, el("td", {}), el("td", { colspan: String(cols.length + 2 + (geo ? 1 : 0)), class: "ri-why-warn" },
             "Breaks a shape: " + v + " Imported anyway, and listed under Validation.")));
         }
         return [tr, ...notes];
       });
       const table = el("div", { class: "ri-table ri-review" }, el("table", { class: "records-subtable", id: "records-import-rows" },
-        el("thead", {}, el("tr", {}, el("th", {}, "Line"), el("th", {}, "Does"), el("th", {}, "Record"), cols.map((c) => { const p = prop(c.key); return el("th", {}, (p && p.title) || c.key); }))),
-        el("tbody", {}, rows.length ? rows : el("tr", {}, el("td", { colspan: String(cols.length + 3), class: "muted" }, "No row here.")))));
+        el("thead", {}, el("tr", {}, el("th", {}, "Line"), el("th", {}, "Does"), el("th", {}, "Record"), cols.map((c) => { const p = prop(c.key); return el("th", {}, (p && p.title) || c.key); }),
+          geo ? el("th", {}, "Geometry") : null)),
+        el("tbody", {}, rows.length ? rows : el("tr", {}, el("td", { colspan: String(cols.length + 3 + (geo ? 1 : 0)), class: "muted" }, "No row here.")))));
       const out = [chips, table];
       if (bad.length) {
         const box = el("input", { type: "checkbox", id: "records-import-skip", checked: s.skip ? "" : null,
@@ -510,6 +631,14 @@
       note.textContent = blocked && written
         ? "All rows are written at once, so a row that needs a fix holds back the others."
         : written ? (written === 1 ? "One transaction." : `One transaction: all ${written} or none.`) : "";
+    }
+
+    /** A row's geometry in the review (#1496): its point as latitude, longitude, the cells that
+     *  cannot be read outlined, or "(kept)" when the row gives none. */
+    function geoCell(x, wrong) {
+      if (wrong) return el("td", {}, el("span", { class: "ri-bad" }, wrong.value || ""));
+      if (x.r.geometry) return el("td", { class: "ri-geo-cell", title: x.r.geometry }, placeText(x.r.geometry));
+      return el("td", { class: "muted" }, kind(x) === "chg" ? "(kept)" : "(none)");
     }
 
     async function importNow() {

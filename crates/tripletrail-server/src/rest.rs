@@ -20,9 +20,10 @@
 mod batch;
 pub(crate) mod graphql;
 mod import;
+mod import_geometry;
 pub(crate) mod search;
 mod write;
-pub(crate) use batch::batch;
+pub(crate) use batch::{batch, batch_with};
 pub(crate) use import::import;
 pub(crate) use write::{
     GeometryEdit, Method as WriteMethod, Request as WriteRequest, VIOLATIONS, flagged_write,

@@ -1520,6 +1520,15 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .ri-how-you { color: var(--brand); }
 .ri-how-out, .ri-how-none { color: var(--text-2); }
 .ri-warn { padding: 10px 14px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 16%, var(--surface)); }
+/* The geometry from the file (#1496). */
+.ri-geo { border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; margin: 0; }
+.ri-geo legend { font-weight: 600; padding: 0 4px; }
+.ri-geo-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.ri-geo-row > label:first-child { align-self: center; font-weight: 500; }
+.ri-geo-part { display: flex; flex-direction: column; gap: 2px; }
+.ri-geo-part input { min-width: 12em; }
+.ri-how-geo { color: var(--brand); }
+.ri-geo-cell { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ri-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .ri-filter { font: inherit; font-size: 13px; padding: 5px 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--text); cursor: pointer; }
 .ri-filter[aria-pressed="true"] { border-color: var(--brand); background: var(--brand-soft); }

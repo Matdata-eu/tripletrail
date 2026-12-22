@@ -16,7 +16,8 @@
 //! and flagged, as by the single writes. `dry=true` checks the whole batch and writes nothing.
 
 use super::write::{
-    Method, Op, Plan, Refused, commit, may_write_plan, plan, referenced_by, violations, writer,
+    GeometryEdit, Method, Op, Plan, Refused, commit, may_write_plan, plan, referenced_by,
+    violations, writer,
 };
 use super::{Sets, find, records, sets};
 use crate::View;
@@ -45,6 +46,33 @@ pub(crate) fn batch(
     body: &[u8],
     options: &tripletrail::UpdateOptions,
     quota: &dyn Fn() -> Result<(), HttpError>,
+) -> Result<Reply, HttpError> {
+    batch_with(
+        state,
+        entry,
+        params,
+        timeout,
+        view,
+        body,
+        options,
+        quota,
+        &[],
+    )
+}
+
+/// [`batch`], with the geometry each operation writes besides its record (`geometries` by the
+/// operations' places, shorter when the last ones write none): the CSV import's (#1496).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn batch_with(
+    state: &State,
+    entry: &Entry,
+    params: &Params,
+    timeout: Option<Duration>,
+    view: &View,
+    body: &[u8],
+    options: &tripletrail::UpdateOptions,
+    quota: &dyn Fn() -> Result<(), HttpError>,
+    geometries: &[Option<GeometryEdit>],
 ) -> Result<Reply, HttpError> {
     if let Some((name, _)) = params
         .0
@@ -125,7 +153,16 @@ pub(crate) fn batch(
             }
         };
         let planned = plan(
-            state, entry, &sets, op, None, None, options, false, timeout, view,
+            state,
+            entry,
+            &sets,
+            op,
+            None,
+            geometries.get(i).and_then(Option::as_ref),
+            options,
+            false,
+            timeout,
+            view,
         )
         .and_then(|p| {
             may_write_plan(&p, options)?;

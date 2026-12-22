@@ -71,3 +71,24 @@ test("a link column is matched by its records' IRIs, or by a key of theirs at fi
     { From: { key: "from", match: "code" }, To: "to", x: null });
   assert.strictEqual(r.plain({ key: "from", value: "XYZ", message: "no Station has code XYZ" }, { key: "from", title: "From" }), "From: no Station has code XYZ.");
 });
+
+test("the geometry's columns are guessed by name and sent as the import's geometry (#1496)", () => {
+  const g = r.geometryGuess(["Name", "Latitude", "Lng", "WKT"]);
+  assert.equal(g.form, "latlon");
+  assert.deepEqual(r.geometryColumns(g), [1, 2]);
+  assert.deepEqual(r.geometryBody(g, ["Name", "Latitude", "Lng", "WKT"]), { lat: "Latitude", lon: "Lng" });
+  assert.equal(r.geometryGuess(["id", "geometry"]).form, "wkt");
+  assert.equal(r.geometryGuess(["X", "Y"]).form, "xy");
+  assert.equal(r.geometryGuess(["Name", "Code"]).form, "");
+  // X and Y need the coordinate system; WKT does not.
+  assert.equal(r.geometryBody({ form: "xy", x: 0, y: 1, crs: "" }, ["X", "Y"]), null);
+  assert.deepEqual(r.geometryBody({ form: "xy", x: 0, y: 1, crs: " EPSG:31370 " }, ["X", "Y"]), { x: "X", y: "Y", crs: "EPSG:31370" });
+  assert.deepEqual(r.geometryBody({ form: "wkt", wkt: 0, crs: "" }, ["G"]), { wkt: "G" });
+  assert.equal(r.geometryBody({ form: "latlon", lat: 0, lon: -1 }, ["Lat"]), null);
+});
+
+test("a row's geometry reads as latitude, longitude, or its kind and points (#1496)", () => {
+  assert.equal(r.placeText("POINT(4.357 50.845)"), "50.84500, 4.35700");
+  assert.equal(r.placeText("LINESTRING(4 50,5 51,6 52)"), "Linestring (3 points)");
+  assert.equal(r.plain({ key: "geometry", value: "95", message: "Lat 95 is not between -90 and 90" }, null), "Geometry: Lat 95 is not between -90 and 90.");
+});
