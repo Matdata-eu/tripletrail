@@ -2856,6 +2856,11 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   replaces a value answers 403. The RDF4J API and `/{ds}/import` refuse its writes, and answer its reads. Grants
   add up: `sg:writeGraph <wip>` with `sg:appendGraph <log>` deletes in `<wip>` and only adds to
   `<log>`; `sg:writeAllGraphs` includes appending.
+- Every write route checks a write against these grants before it runs. The store checks
+  again when the request commits: an added quad in a graph the caller may not write
+  or add to, or a removed one in a graph it may not remove from, refuses the whole commit
+  (403, nothing written), whichever route made it. A bulk load by such a caller is refused
+  whole. Callers that may write the whole dataset are not checked, at no cost.
 - Row rules (#202, **TripleTrail Enterprise**, #818; see [enterprise](enterprise.md#row-level-policies)): `sg:visibleIf <shape>` hides the targets of the shape that do not conform
   to it, as subject and (unless `sg:hideReferences false`) as object; `sg:hideProperties
   <shape>` hides the predicates of the shape's `sh:property` paths on its targets, or
