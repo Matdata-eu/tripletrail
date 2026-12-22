@@ -2356,11 +2356,18 @@ impl Store {
     /// it opened, waits for the check rather than keep the log (#1560): a server that stops
     /// then would leave every later start to replay it.
     pub fn checkpoint_if_changed(&self) -> Result<(), StoreError> {
+        let changed =
+            |writer: &Option<persist::Disk>| writer.as_ref().is_some_and(|d| d.transactions > 0);
+        if !changed(&self.inner.writer.lock_unpoisoned()) {
+            return Ok(());
+        }
+        // Without the writer lock: the check pauses while a write waits for it.
+        self.wait_verified()?;
         let mut writer = self.inner.writer.lock_unpoisoned();
-        if let Some(disk) = writer.as_mut()
-            && disk.transactions > 0
+        if changed(&writer)
+            && let Some(disk) = writer.as_mut()
         {
-            self.checkpoint_writing(disk, true, false)?;
+            self.checkpoint_with(disk, false)?;
             self.merge_in_background(&writer);
         }
         Ok(())

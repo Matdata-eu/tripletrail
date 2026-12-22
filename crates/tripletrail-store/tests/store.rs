@@ -4713,14 +4713,15 @@ fn a_log_filled_while_the_files_are_checked_is_folded_after_the_check_and_on_clo
     store.insert(&quad(3)).unwrap();
     assert!(log_bytes(&dir) > 0);
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            drop(release);
-        });
-        store.checkpoint_if_changed().unwrap();
+        let waiting = scope.spawn(|| store.checkpoint_if_changed());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // A write that comes in while it waits is not held up, nor does it hold up the check.
+        store.insert(&quad(4)).unwrap();
+        drop(release);
+        waiting.join().unwrap().unwrap();
     });
     assert_eq!(log_bytes(&dir), 0, "the shutdown checkpoint folded the log");
     drop(store);
     let store = Store::open(&dir).unwrap();
-    assert_eq!(store.len(), len + 2);
+    assert_eq!(store.len(), len + 3);
 }
