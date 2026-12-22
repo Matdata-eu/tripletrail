@@ -142,14 +142,20 @@ test("filters as chips: an operator for each kind, the same result as before, ke
   // is yes / is no take no value.
   await page.selectOption("#records-filter-key", { label: "electrified" });
   assert.equal(await page.locator("#records-filter-value").isVisible(), false);
-  // A value that does not fit is said, and no chip is made.
+  // A value that does not fit is said, with what fits (#1503), and no chip is made.
   await page.selectOption("#records-filter-key", { label: "lengthKm" });
   await page.selectOption("#records-filter-op", { label: "between" });
   assert.equal(await page.locator("#records-filter-value").getAttribute("placeholder"), "20..60");
   await page.fill("#records-filter-value", "abc");
   await page.click("#records-filter-add");
-  assert.match(await page.locator(".records-add-filter-form [role=status]").innerText(), /fits lengthKm/);
+  const said = page.locator(".records-add-filter-form [role=status]");
+  assert.equal(await said.innerText(), "lengthKm takes two numbers, such as 20..60.");
+  await page.selectOption("#records-filter-op", { label: "=" });
+  await page.fill("#records-filter-value", "fast");
+  await page.click("#records-filter-add");
+  assert.equal(await said.innerText(), "lengthKm takes a number, such as 120.");
   assert.equal(await page.locator(".records-chip").count(), 0);
+  await page.selectOption("#records-filter-op", { label: "between" });
   // lengthKm between 20 and 60, with Enter; then electrified is yes, and maxSpeed > 120.
   await page.fill("#records-filter-value", "20..60");
   await page.keyboard.press("Enter");
@@ -202,10 +208,12 @@ test("filters on every key of a class (#1486): the name, the geometry, text with
   await rows(page).first().waitFor();
   await count(page, "10 records");
   await page.click("#records-add-filter-btn");
-  // The name first (the first column shows it), then the columns, then the geometry.
+  // The name first (the first column shows it), then the columns, then the geometry, each as
+  // the grid heads it (#1503): the name column by the class's name, the geometry as Geometry.
   const keys = await page.locator("#records-filter-key option").allInnerTexts();
-  assert.equal(keys.length, 3, "keys: " + keys.join(", "));
-  assert.equal(keys[1], "code");
+  const heading = await page.locator("#records-table .tabulator-col[tabulator-field=_label] .tabulator-col-title").innerText();
+  assert.deepEqual(keys, [heading, "code", "Geometry"]);
+  assert.equal(heading, "Station");
   const [name, , geometry] = keys;
   await page.selectOption("#records-filter-key", { label: geometry });
   assert.deepEqual(await page.locator("#records-filter-op option").allInnerTexts(), ["has a value", "has no value"]);

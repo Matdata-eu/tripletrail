@@ -783,14 +783,16 @@ Above the grid are the class's name and count, **Edit cells**, the **⋯** menu 
 - The search box keeps the records whose name holds the text (their IRI, for a record without
   one), case aside. It searches as you stop typing; Enter searches at once.
 - **+ Filter** adds a filter as a chip: pick a property, an operator and a value. Every
-  property of the class is in the list, not only the grid's columns: the name first, then the
-  columns, then the geometry and nested objects. A number takes `=`, `≠`, `>`, `≥`, `<`, `≤` or
+  property of the class is in the list, not only the grid's columns, each named as the grid heads
+  it: the name first (as the name column, *Station*), then the columns, then *Geometry* and nested
+  objects. A number takes `=`, `≠`, `>`, `≥`, `<`, `≤` or
   *between* (`20..60`), a yes-or-no property *is yes* or *is no*, a date *on*, *before* or
   *after* (`2026-12-21`), text *contains*, *is* (the exact text) or *starts with*, and a
   reference (*from*, *to*) *contains*, which looks in the linked resource's label and IRI. Every
-  property, a geometry too, also takes *has a value* and *has no value*: `hasGeometry has no value`
+  property, a geometry too, also takes *has a value* and *has no value*: `Geometry has no value`
   lists the stations still to be put on the map. Text is found case aside, except with *is*. A
-  value that does not fit the property is refused with a note. Each chip reads like
+  value that does not fit the property is refused with a note that says what fits:
+  *maxSpeed takes a number, such as 120.* Each chip reads like
   `maxSpeed ≥ 120` and its **×** takes it off. While the search or a filter is on, the count
   says how many of the class's records are left (*6 of 12 records*).
 - The **⋯** menu has **Download CSV** (the filtered records, up to 10,000, read with your token
