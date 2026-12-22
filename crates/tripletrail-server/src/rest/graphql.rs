@@ -685,16 +685,16 @@ fn mutate(
         .ok_or("Mutations are sent with POST, by a caller who may write")?;
     r.spend(1)?;
     let set = find(&r.sets, slug)?;
-    let id = match ctx.args.get("id") {
+    let id = match arg(ctx, "id") {
         Some(v) => Some(v.string()?.to_owned()),
         None => None,
     };
-    let body = match ctx.args.get("record") {
+    let body = match arg(ctx, "record") {
         Some(v) => v.as_value().clone().into_json()?,
         None => Value::Object(serde_json::Map::new()),
     };
     let mut params = Vec::new();
-    if let Some(g) = ctx.args.get("graph") {
+    if let Some(g) = arg(ctx, "graph") {
         params.push(("graph".to_owned(), g.string()?.to_owned()));
     }
     let encoded = id.as_deref().map(percent_encode);
@@ -969,6 +969,15 @@ fn failed(e: HttpError) -> async_graphql::Error {
     async_graphql::Error::new(e.1)
 }
 
+/// An argument the request gives a value: a null one, written or from a variable the request
+/// leaves out, is no argument (#1498), as GraphQL reads a nullable argument.
+fn arg<'a>(
+    ctx: &'a ResolverContext<'_>,
+    name: &str,
+) -> Option<async_graphql::dynamic::ValueAccessor<'a>> {
+    ctx.args.get(name).filter(|v| !v.is_null())
+}
+
 /// The root list of a dataset: a page of its records, as a connection.
 fn list_records(
     ctx: &ResolverContext<'_>,
@@ -978,14 +987,14 @@ fn list_records(
     // Once the request's time or values are spent, no more reads start.
     r.spend(1)?;
     let set = find(&r.sets, slug)?;
-    let first = match ctx.args.get("first") {
+    let first = match arg(ctx, "first") {
         Some(v) => usize::try_from(v.i64()?).map_err(|_| "first must not be negative")?,
         None => DEFAULT_FIRST,
     };
     if first > MAX_FIRST {
         return Err(format!("first is at most {MAX_FIRST}").into());
     }
-    let offset = match ctx.args.get("after") {
+    let offset = match arg(ctx, "after") {
         Some(v) => {
             let cursor = v.string()?;
             cursor
@@ -1004,18 +1013,18 @@ fn list_records(
         ("limit".to_owned(), first.max(1).to_string()),
         ("offset".to_owned(), offset.to_string()),
     ];
-    if let Some(filter) = ctx.args.get("filter") {
+    if let Some(filter) = arg(ctx, "filter") {
         let filter = filter.object()?;
         for (n, field) in named(&set.fields) {
-            if let Some(v) = filter.get(&n) {
+            if let Some(v) = filter.get(&n).filter(|v| !v.is_null()) {
                 params.push((field.key.clone(), v.string()?.to_owned()));
             }
         }
     }
-    if let Some(q) = ctx.args.get("q") {
+    if let Some(q) = arg(ctx, "q") {
         params.push(("q".to_owned(), q.string()?.to_owned()));
     }
-    if let Some(bbox) = ctx.args.get("bbox") {
+    if let Some(bbox) = arg(ctx, "bbox") {
         let numbers: Vec<String> = bbox
             .list()?
             .iter()
