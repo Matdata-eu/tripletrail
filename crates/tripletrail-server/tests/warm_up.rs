@@ -197,10 +197,11 @@ fn the_warm_up_counts_each_named_graph_too() {
         2
     );
     assert_eq!(asked(), before);
-    // Another filter beside the graph is counted.
+    // Another filter beside the graph is counted, in the facet index the warm-up made, without
+    // asking the engine either (#1544).
     let near = get("facets/Station?graph=http://example.com/g1&bbox=0.5,0.5,1.5,1.5");
     assert_eq!(near["features"], 1, "{near}");
-    assert!(asked() > before);
+    assert_eq!(asked(), before);
     // After a write, the graph's counts of the data before it, marked stale (#438), until
     // the map is warmed again; then the new ones.
     store

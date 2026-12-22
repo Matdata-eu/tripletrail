@@ -2191,6 +2191,8 @@ fn handle(state: &Arc<State>, mut request: Request) {
     };
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
         context.trip = metrics::Trip::of_error(status, &message);
+        // The map's queries were all busy (#1544): a turn comes soon.
+        let busy = status == 503 && message == ogc::QUERIES_BUSY;
         let mut reply = if problem_json && (400..500).contains(&status) {
             problem_reply(status, &message)
         } else {
@@ -2213,6 +2215,9 @@ fn handle(state: &Arc<State>, mut request: Request) {
         if status == 429 {
             let wait = context.retry_after.unwrap_or(1);
             reply.headers.push(("Retry-After", wait.to_string()));
+        }
+        if busy {
+            reply.headers.push(("Retry-After", "1".to_owned()));
         }
         if context.vary_accept {
             reply.headers.push(("Vary", "Accept".to_owned()));
@@ -2614,7 +2619,8 @@ fn send_reply(
         headers.extend(header(
             "Access-Control-Expose-Headers",
             "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations, \
-             TripleTrail-Tile-Version, ETag, Location, Content-Crs",
+             TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, ETag, Location, \
+             Content-Crs",
         ));
         if *request.method() == Method::Options {
             headers.extend(header(
@@ -4188,18 +4194,12 @@ pub(crate) fn protocol(
             update_within_quota(context, || tripletrail::Engine::update_only_removes(&u))?;
             let (engine, _deadline) = with_deadline(engine, timeout);
             #[cfg(feature = "otel")]
-            otel::step("sparql.update", || {
-                engine.update_with_options(&u, &update_options)
+            let counts = otel::step("sparql.update", || {
+                engine.update_counted(&u, &update_options)
             })?;
             #[cfg(not(feature = "otel"))]
-            engine.update_with_options(&u, &update_options)?;
-            // 200 with a page, as Fuseki answers: clients written against Fuseki check for
-            // 200 (the protocol allows 204 too).
-            Ok(Reply::bytes(
-                200,
-                "text/html; charset=utf-8",
-                UPDATE_SUCCEEDED.as_bytes().to_vec(),
-            ))
+            let counts = engine.update_counted(&u, &update_options)?;
+            Ok(update_answer(request, context, counts))
         }
         (_, Some(_), Some(_)) => Err(HttpError::bad_request("Both a query and an update")),
         ("query" | "sparql" | "update", None, None)
@@ -4230,6 +4230,49 @@ pub(crate) fn protocol(
             }
         ))),
     }
+}
+
+/// The answer to a SPARQL update that succeeded. What it changed (#1521) goes in the
+/// `TripleTrail-Added` and `TripleTrail-Removed` headers, and with `Accept: application/json`
+/// in a JSON body. Without that, the body is Fuseki's page with 200: clients written against
+/// Fuseki check for 200 (the protocol allows 204 too). A caller who may not read the whole
+/// dataset is told nothing of it (DR 0020): a count of 0 would say that a quad was there.
+fn update_answer(
+    request: &Request,
+    context: &Context,
+    counts: Option<tripletrail::UpdateCounts>,
+) -> Reply {
+    let reads_all = context.readable.is_none()
+        && context.row_rules.is_none()
+        && context.access.as_ref().is_none_or(|a| a.read);
+    let counts = counts.filter(|_| reads_all);
+    let json = request_header(request, "Accept").is_some_and(|a| {
+        a.split(',')
+            .any(|t| t.split(';').next().unwrap_or("").trim() == "application/json")
+    });
+    let mut reply = if json {
+        let body = match counts {
+            Some(c) => serde_json::json!({ "added": c.added, "removed": c.removed }),
+            None => serde_json::json!({}),
+        };
+        Reply::bytes(200, "application/json", body.to_string().into_bytes())
+    } else {
+        Reply::bytes(
+            200,
+            "text/html; charset=utf-8",
+            UPDATE_SUCCEEDED.as_bytes().to_vec(),
+        )
+    };
+    if let Some(c) = counts {
+        reply
+            .headers
+            .push(("TripleTrail-Added", c.added.to_string()));
+        reply
+            .headers
+            .push(("TripleTrail-Removed", c.removed.to_string()));
+    }
+    reply.headers.push(("Vary", "Accept".to_owned()));
+    reply
 }
 
 /// The base IRI of [`Options::base_iris`] that `url` falls under (the longest), and its

@@ -2214,3 +2214,78 @@ ex:c a ex:Signal ; ex:text "[0, 1]"^^tt:vector ; rdfs:label "c" .
         ]})
     );
 }
+
+/// #1521: the answer to an update says what it changed, net, over the whole request: in
+/// headers always, and as JSON when asked. A guarded write can tell whether its guard held.
+#[test]
+fn an_update_says_what_it_changed() {
+    // On the tripletrail store, whichever store the run's other tests use: Oxigraph's does not
+    // tell (below).
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [
+            ("kg".to_owned(), Engine::new_tripletrail()),
+            ("ox".to_owned(), Engine::new_oxigraph().unwrap()),
+        ],
+        Options {
+            threads: 2,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    // Oxigraph's store: no counts, and `{}` when asked.
+    let r = ureq::post(&format!("{base}/ox/update"))
+        .set("Content-Type", "application/sparql-update")
+        .set("Accept", "application/json")
+        .send_string("INSERT DATA { <urn:x> <urn:rev> 1 }")
+        .unwrap();
+    assert_eq!(r.header("TripleTrail-Added"), None);
+    assert_eq!(body(r), "{}");
+    let update = |text: &str, json: bool| {
+        let mut r = ureq::post(&format!("{base}/kg/update"))
+            .set("Content-Type", "application/sparql-update");
+        if json {
+            r = r.set("Accept", "application/json");
+        }
+        let r = r.send_string(text).unwrap();
+        let header = |n: &str| r.header(n).map(|v| v.parse::<u64>().unwrap());
+        let counts = (header("TripleTrail-Added"), header("TripleTrail-Removed"));
+        let content_type = r.content_type().to_owned();
+        (counts, content_type, body(r))
+    };
+    // Without Accept: Fuseki's page, and the counts in headers.
+    let (counts, content_type, page) = update(
+        "INSERT DATA { <urn:x> <urn:rev> 1 . <urn:x> <urn:name> \"x\" }",
+        false,
+    );
+    assert_eq!(counts, (Some(2), Some(0)));
+    assert_eq!(content_type, "text/html");
+    assert!(page.contains("Update succeeded"));
+
+    // A guarded write whose guard holds, then the same one again: its guard no longer holds,
+    // and the answer says that nothing changed.
+    let guarded = "DELETE { <urn:x> <urn:rev> 1 } INSERT { <urn:x> <urn:rev> 2 } \
+                   WHERE { <urn:x> <urn:rev> 1 }";
+    let (counts, content_type, json) = update(guarded, true);
+    assert_eq!(counts, (Some(1), Some(1)));
+    assert_eq!(content_type, "application/json");
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json, serde_json::json!({"added": 1, "removed": 1}));
+    let (counts, _, json) = update(guarded, true);
+    assert_eq!(counts, (Some(0), Some(0)));
+    assert_eq!(json, r#"{"added":0,"removed":0}"#);
+
+    // Several operations: counted over the request, net. A quad removed and added again is
+    // neither; one added that was there already is not counted.
+    let (counts, _, _) = update(
+        "DELETE DATA { <urn:x> <urn:name> \"x\" } ; INSERT DATA { <urn:x> <urn:name> \"x\" } ;
+         INSERT DATA { <urn:x> <urn:rev> 2 . <urn:y> <urn:rev> 1 } ;
+         DELETE WHERE { <urn:nothing> ?p ?o }",
+        false,
+    );
+    assert_eq!(counts, (Some(1), Some(0)));
+    let (counts, _, _) = update("CLEAR DEFAULT", false);
+    assert_eq!(counts, (Some(0), Some(3)));
+}

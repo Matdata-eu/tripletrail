@@ -189,8 +189,19 @@ fn keys_decide_who_reads_writes_and_administers() {
         catalog.contains("/rinf/sparql") && !catalog.contains("/kg/"),
         "{catalog}"
     );
-    let datasets = ureq::get(&format!("{base}/$/datasets")).set("X-API-Key", "rinf-key");
-    assert_eq!(status(datasets, None).0, 403);
+    // The dataset list names only rinf too (#1535); the server-wide pages stay closed.
+    let datasets = ureq::get(&format!("{base}/$/datasets"))
+        .set("X-API-Key", "rinf-key")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(
+        datasets.contains("/rinf") && !datasets.contains("/kg"),
+        "{datasets}"
+    );
+    let server = ureq::get(&format!("{base}/$/server")).set("X-API-Key", "rinf-key");
+    assert_eq!(status(server, None).0, 403);
 
     // Expired and unknown keys are 401, never anonymous.
     assert_eq!(
@@ -4831,6 +4842,289 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
     );
     assert_eq!(graph_store("editor", "PUT", "?graph=urn:wip"), 204);
     assert_eq!(graph_store("editor", "PUT", "?graph=urn:log"), 403);
+}
+
+/// #1521 with DR 0020: only a caller who may read the whole dataset is told what an update
+/// changed. A count of 0 would tell an appending or limited caller that a quad was there.
+#[test]
+fn only_callers_who_read_everything_are_told_what_an_update_changed() {
+    let dir = tripletrail_testdir::tempdir("auth-update-counts");
+    std::fs::write(
+        dir.join("assets.ttl"),
+        format!(
+            "{SG} ex:Writers a sg:Policy ; sg:group \"writers\" ;
+               sg:readAllGraphs true ; sg:writeAllGraphs true .
+             ex:Loggers a sg:Policy ; sg:group \"loggers\" ; sg:appendGraph <urn:log> .
+             ex:Editors a sg:Policy ; sg:group \"editors\" ;
+               sg:readGraph <urn:wip> ; sg:writeGraph <urn:wip> ."
+        ),
+    )
+    .unwrap();
+    let key = |k: &str, group: &str| {
+        format!(
+            r#"{{"sha256": "{}", "agent": "https://example.org/people/{k}", "groups": ["{group}"]}}"#,
+            hash(k)
+        )
+    };
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{}, {}, {}]}}, "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            key("writer", "writers"),
+            key("logger", "loggers"),
+            key("editor", "editors"),
+        ),
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::TriG,
+            &b"<urn:log> { <urn:l> <urn:in> \"log\" . } <urn:wip> { <urn:w> <urn:in> \"wip\" . }"[..],
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("assets".to_owned(), engine)],
+        Options {
+            threads: 2,
+            auth_config: Some(dir.join("guard.json")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let update = |key: &str, text: &str| {
+        let r = ureq::post(&format!("{base}/assets/update"))
+            .set("X-API-Key", key)
+            .set("Accept", "application/json")
+            .set("Content-Type", "application/sparql-update")
+            .send_string(text)
+            .unwrap();
+        let added = r.header("TripleTrail-Added").map(str::to_owned);
+        (added, r.into_string().unwrap())
+    };
+    // The writer reads everything: told.
+    let (added, json) = update(
+        "writer",
+        "INSERT DATA { GRAPH <urn:log> { <urn:a> <urn:in> 1 } }",
+    );
+    assert_eq!(added.as_deref(), Some("1"));
+    assert_eq!(json, r#"{"added":1,"removed":0}"#);
+    // An appending caller is not told whether the triple was there already.
+    for text in [
+        "INSERT DATA { GRAPH <urn:log> { <urn:l> <urn:in> \"log\" } }",
+        "INSERT DATA { GRAPH <urn:log> { <urn:b> <urn:in> 1 } }",
+    ] {
+        let (added, json) = update("logger", text);
+        assert_eq!((added, json.as_str()), (None, "{}"), "{text}");
+    }
+    // Nor a caller who reads some graphs only.
+    let (added, json) = update(
+        "editor",
+        "INSERT DATA { GRAPH <urn:wip> { <urn:c> <urn:in> 1 } }",
+    );
+    assert_eq!((added, json.as_str()), (None, "{}"));
+}
+
+/// An application's admin keeps its own datasets on a shared server (#1535): `net*` covers
+/// the alias `net` and the datasets `net-1`, `net-2`, …; `geo-1` belongs to someone else.
+#[test]
+fn a_dataset_pattern_admin_keeps_its_own_datasets() {
+    let dir = tripletrail_testdir::tempdir("auth-pattern-admin");
+    let key = |k: &str, extra: &str| {
+        format!(
+            r#"{{"sha256": "{}", "agent": "https://example.org/apps/{k}", "groups": ["builders"{extra}}}"#,
+            hash(k)
+        )
+    };
+    std::fs::write(
+        dir.join("auth.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{}, {}, {}]}},
+                "datasets": {{
+                    "net*": {{"admins": ["builders"]}},
+                    "net-kept": {{"admins": ["others"]}}
+                }}}}"#,
+            key("net", r#"], "datasets": ["net*"]"#),
+            key("free", "]"),
+            key(
+                "netmon",
+                r#", "tripletrail:monitor"], "datasets": ["net*"]"#
+            ),
+        ),
+    )
+    .unwrap();
+    let engine = || {
+        let e = Engine::new_tripletrail();
+        e.load(RdfFormat::NTriples, &b"<urn:s> <urn:p> \"o\" .\n"[..])
+            .unwrap();
+        e
+    };
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [
+            ("net-1".to_owned(), engine()),
+            ("net-kept".to_owned(), engine()),
+            ("geo-1".to_owned(), engine()),
+        ],
+        Options {
+            threads: 2,
+            auth_config: Some(dir.join("auth.json")),
+            admin_token: Some("root".to_owned()),
+            backup_dir: Some(dir.join("backups")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let call = |method: &str, path: &str, key: &str, params: &[(&str, &str)]| {
+        let mut r = ureq::request(method, &format!("{base}{path}"));
+        r = if key == "root" {
+            r.set("Authorization", "Bearer root")
+        } else {
+            r.set("X-API-Key", key)
+        };
+        for (k, v) in params {
+            r = r.query(k, v);
+        }
+        match r.call() {
+            Ok(r) => (r.status(), r.into_string().unwrap()),
+            Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let ok = |(code, body): (u16, String)| assert!(code < 300, "{code} {body}");
+    let refused = |(code, body): (u16, String)| assert_eq!(code, 403, "{body}");
+
+    // Build into a fresh dataset, point the alias at it, and drop the old one.
+    ok(call(
+        "POST",
+        "/$/datasets",
+        "net",
+        &[("name", "net-2"), ("type", "mem")],
+    ));
+    ok(call(
+        "POST",
+        "/$/datasets",
+        "net",
+        &[("name", "net"), ("alias-of", "net-1")],
+    ));
+    ok(call(
+        "POST",
+        "/$/datasets/net/swap",
+        "net",
+        &[("to", "net-2")],
+    ));
+    ok(call("DELETE", "/$/datasets/net-1", "net", &[]));
+    // Nothing outside the pattern: no new dataset, no swap to it, no drop, no access pages.
+    refused(call(
+        "POST",
+        "/$/datasets",
+        "net",
+        &[("name", "geo-2"), ("type", "mem")],
+    ));
+    refused(call(
+        "POST",
+        "/$/datasets",
+        "net",
+        &[("name", "net-3"), ("alias-of", "geo-1")],
+    ));
+    refused(call(
+        "POST",
+        "/$/datasets/net/swap",
+        "net",
+        &[("to", "geo-1")],
+    ));
+    refused(call("DELETE", "/$/datasets/geo-1", "net", &[]));
+    refused(call("GET", "/$/access", "net", &[]));
+    refused(call("GET", "/$/server", "net", &[]));
+    // An entry of its own beats the pattern.
+    refused(call("DELETE", "/$/datasets/net-kept", "net", &[]));
+    // A key not limited to datasets, in the same group, gets no more than its datasets either.
+    refused(call("DELETE", "/$/datasets/geo-1", "free", &[]));
+    ok(call("POST", "/$/compact/net-2", "free", &[]));
+    // An alias in the pattern that a server admin pointed elsewhere leads nowhere: not to a
+    // release of its target by a swap, nor to a backup or compaction of it.
+    ok(call(
+        "POST",
+        "/$/datasets",
+        "root",
+        &[("name", "net-x"), ("alias-of", "geo-1")],
+    ));
+    refused(call(
+        "POST",
+        "/$/datasets/net-x/swap",
+        "net",
+        &[("to", "net-2"), ("release", "true")],
+    ));
+    refused(call("POST", "/$/backup/net-x", "net", &[]));
+    refused(call("POST", "/$/compact/net-x", "net", &[]));
+    refused(call("DELETE", "/$/datasets/net-x", "net", &[]));
+
+    // Listings show only its own datasets, tasks and backups.
+    ok(call("POST", "/$/backup/net-2", "net", &[]));
+    ok(call("POST", "/$/backup/geo-1", "root", &[]));
+    let names = |key: &str| {
+        let (_, body) = call("GET", "/$/datasets", key, &[]);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let mut names: Vec<String> = v["datasets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["ds.name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    // The dataset list shows what the key may read: net-kept too, which has no policies
+    // (and net-x: an alias is read under its own name, as everywhere).
+    assert_eq!(names("net"), ["/net", "/net-2", "/net-kept", "/net-x"]);
+    assert_eq!(
+        names("root"),
+        ["/geo-1", "/net", "/net-2", "/net-kept", "/net-x"]
+    );
+    let datasets_of = |path: &str, key: &str, field: &str| {
+        let (code, body) = call("GET", path, key, &[]);
+        assert_eq!(code, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let list = v.get("files").unwrap_or(&v).as_array().unwrap().clone();
+        let mut out: Vec<String> = list
+            .iter()
+            .filter_map(|t| {
+                t[field]
+                    .as_str()
+                    .map(|d| d.trim_start_matches('/').to_owned())
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    };
+    // The backups run as tasks: wait for both files.
+    for _ in 0..200 {
+        if datasets_of("/$/backups-list", "root", "dataset").len() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(
+        datasets_of("/$/backups-list", "root", "dataset"),
+        ["geo-1", "net-2"]
+    );
+    assert_eq!(datasets_of("/$/backups-list", "net", "dataset"), ["net-2"]);
+    // In the monitor group too, a limited key sees only its own.
+    assert_eq!(
+        datasets_of("/$/backups-list", "netmon", "dataset"),
+        ["net-2"]
+    );
+    assert!(!datasets_of("/$/tasks", "netmon", "dataset").contains(&"geo-1".to_owned()));
+    refused(call("GET", "/$/server", "netmon", &[]));
+    assert!(datasets_of("/$/tasks", "root", "dataset").contains(&"geo-1".to_owned()));
+    assert!(!datasets_of("/$/tasks", "net", "dataset").contains(&"geo-1".to_owned()));
+    assert!(datasets_of("/$/tasks", "net", "dataset").contains(&"net-2".to_owned()));
 }
 
 /// DR 0020: with the routes' own checks switched off (tests only), the RDF4J API's writes

@@ -138,7 +138,9 @@ def test_dataset(server):
     ds.load(DATA, "ttl")
     ds.load(SHAPES, "text/turtle", to_graph=tripletrail.NamedNode(E + "shapes"))
     assert len(list(ds.query("SELECT * { ?s a <http://e/Station> }"))) == 2
-    ds.update("INSERT DATA { GRAPH <http://e/g> { <http://e/x> <http://e/p> 1 } }")
+    changed = ds.update("INSERT DATA { GRAPH <http://e/g> { <http://e/x> <http://e/p> 1 } }")
+    assert changed == {"added": 1, "removed": 0}
+    assert ds.update("INSERT DATA { GRAPH <http://e/g> { <http://e/x> <http://e/p> 1 } }") == {"added": 0, "removed": 0}
     assert b"<http://e/p>" in ds.dump(from_graph=tripletrail.NamedNode(E + "g"))
     assert b"<http://e/g>" in ds.dump()
     report = ds.validate(tripletrail.NamedNode(E + "shapes"))

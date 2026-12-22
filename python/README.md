@@ -39,8 +39,9 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
 - `prepare(q, *, base_iri=None, prefixes=None)`: a `PreparedQuery`, parsed once, that
   `query(prepared, substitutions={...})` runs with new values for the variables in its
   `variables` (the ones it selects), without writing them into the query's text.
-- `update(u, *, base_iri=None, prefixes=None, timeout=None)`, `explain(q)` (plan with row
-  counts and timings, as JSON).
+- `update(u, *, base_iri=None, prefixes=None, timeout=None)` returns what the update changed,
+  net, as `{"added": n, "removed": m}` (`None` on the Oxigraph store). `explain(q)` gives the
+  plan with row counts and timings, as JSON.
 - `load(input=None, format=None, *, path=None, base_iri=None, to_graph=None,
   rename_blank_nodes=False, lenient=False)` (or `bulk_load`): bulk load from bytes, str, a file
   object or a path. `format` is an `RdfFormat`, media type or extension. Blank node labels are
@@ -172,7 +173,8 @@ ds.validate(tripletrail.NamedNode("http://…/shapes"))
   gives the changes as an RDF Patch (or `patch("added")`, `patch("removed")` as N-Quads),
   `drop_changes()` drops them and `detach()` makes it a plain workspace again.
 - A dataset: `update`, `load` and `dump` with the Graph Store Protocol, `validate` and
-  `infer` with the shapes of one of its graphs (reading only).
+  `infer` with the shapes of one of its graphs (reading only). `update` returns what it
+  changed, as `{"added": n, "removed": m}`, or `None` when the server doesn't tell the caller.
 
 Only the standard library is used. In a notebook, `%load_ext tripletrail` adds two cell magics,
 which show results as a table (a `pandas.DataFrame` with pandas):

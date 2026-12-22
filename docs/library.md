@@ -135,7 +135,7 @@ const { variables, rows, incomplete } = await kg.select("SELECT * { ?s ?p ?o }")
 | `select(q, options)` | `POST /{ds}/query`: `{variables, rows, incomplete}`, each row a map from variable to SPARQL JSON term; `incomplete` when the row budget cut the answer (`partial: true`) |
 | `ask(q)`, `construct(q, {accept})` | a boolean; RDF text (N-Triples unless `accept` names another format) |
 | `query(q, {accept})` | the raw `Response` |
-| `update(u, {usingGraphs, usingNamedGraphs})` | `POST /{ds}/update` |
+| `update(u, {usingGraphs, usingNamedGraphs})` | `POST /{ds}/update`: what it changed, net, as `{added, removed}`, or `null` when the server doesn't say (a caller who may not read the whole dataset, a dataset on Oxigraph's store) |
 | `graphs.get/put/post/delete(graph, …)` | the Graph Store Protocol on `/{ds}/data`; `null` is the default graph |
 | `admin.ping/ready/server/datasets/dataset/stats` | `/$/ping`, `/$/ready` (no throw on 503), `/$/server`, `/$/datasets`, `/$/datasets/{name}`, `/$/stats` |
 | `admin.createDataset(name, {type, location, mode, aliasOf, …})`, `admin.deleteDataset(name, {deleteFiles, force})` | `POST`/`DELETE /$/datasets` |
