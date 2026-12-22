@@ -213,6 +213,10 @@ pub const DEFAULT_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(60);
 /// A running server's settings.
 #[derive(Clone, Debug)]
 pub struct Options {
+    /// For tests only: routes let a caller with limited write grants through without their
+    /// own checks, so that the store's check at commit (DR 0020) is what refuses.
+    #[doc(hidden)]
+    pub unchecked_route_writes: bool,
     /// Longest a query or update may run; `None` for no limit. A request may ask for less
     /// with a `timeout` parameter in seconds, never for more.
     pub timeout: Option<Duration>,
@@ -461,6 +465,7 @@ impl Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            unchecked_route_writes: false,
             timeout: None,
             threads: 4,
             config_file: None,
@@ -1732,6 +1737,11 @@ struct Context {
     writable: Option<tripletrail::ReadableGraphs>,
     /// The graphs the caller may remove triples from, when it may add to more (#1520).
     deletable: Option<tripletrail::ReadableGraphs>,
+    /// The caller's write grants when they are limited (#201, #1520), whatever the route:
+    /// the store checks every commit of the request against them (DR 0020). Unlike
+    /// `writable` and `deletable`, which a route that checks graph by graph sets, this is
+    /// always set for such a caller.
+    write_grant: Option<WriteSets>,
     /// The row rules that apply to the caller (#202), compiled with the query.
     row_rules: Option<tripletrail::RowRules>,
     /// The chosen dataset's limits.
@@ -1756,6 +1766,13 @@ struct Context {
     /// `None` when a write could not be counted (a bulk load).
     #[cfg(feature = "enterprise")]
     graph_changes: Option<Vec<tripletrail::GraphChanges>>,
+}
+
+/// The graphs a caller may add to and remove from; `None`, any.
+#[derive(Clone)]
+struct WriteSets {
+    insert: Option<tripletrail::ReadableGraphs>,
+    remove: Option<tripletrail::ReadableGraphs>,
 }
 
 impl Context {
@@ -3004,7 +3021,7 @@ pub(crate) fn use_dataset(
     context.limits = limits;
     // The store checks every commit of this request against the caller's grants too
     // (DR 0020), whatever route wrote it.
-    if context.limited_write()
+    if let Some(grant) = &context.write_grant
         && let Some(store) = entry.engine.store_id()
     {
         let set = |g: &tripletrail::ReadableGraphs| tripletrail::store::grant::GraphSet {
@@ -3013,14 +3030,9 @@ pub(crate) fn use_dataset(
         };
         tripletrail::store::grant::set(tripletrail::store::grant::WriteGrant {
             store,
-            insert: context.writable.as_ref().map(set),
-            // A caller that may write only some graphs removes from those; one that may also
-            // only add removes from its writable graphs alone.
-            remove: context
-                .deletable
-                .as_ref()
-                .or(context.writable.as_ref())
-                .map(set),
+            insert: grant.insert.as_ref().map(set),
+            remove: grant.remove.as_ref().map(set),
+            strict: !state.options.unchecked_route_writes,
         });
     }
     context.permit = Some(limits::enter(entry, &limits)?);
@@ -4545,6 +4557,10 @@ fn check_access(
     }
     // Writes to some graphs only, or appends (#1520), where they are checked graph by graph;
     // elsewhere they are refused.
+    context.write_grant = access.limited_write().then(|| WriteSets {
+        insert: (!access.append).then(|| auth.appendable_graphs(caller, names)),
+        remove: Some(auth.writable_graphs(caller, names)),
+    });
     if access.limited_write() && partial_ok {
         context.writable = (!access.append).then(|| auth.appendable_graphs(caller, names));
         if access.appends() {
@@ -4842,7 +4858,10 @@ fn may_write_by_rights(
         // A caller that may write some graphs (#201) is let through where `writable` is set:
         // the engine and the Graph Store Protocol check each graph written.
         // So is one that appends (#1520), where `deletable` is set.
-        return if context.access.is_some_and(|a| a.write) || context.limited_write() {
+        return if context.access.is_some_and(|a| a.write)
+            || context.limited_write()
+            || (state.options.unchecked_route_writes && context.write_grant.is_some())
+        {
             Ok(())
         } else {
             Err(auth::refuse(

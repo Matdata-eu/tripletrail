@@ -4813,3 +4813,133 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
     assert_eq!(graph_store("editor", "PUT", "?graph=urn:wip"), 204);
     assert_eq!(graph_store("editor", "PUT", "?graph=urn:log"), 403);
 }
+
+/// DR 0020: with the routes' own checks switched off (tests only), the RDF4J API's writes
+/// past the caller's graph grants are refused by the store at commit, nothing written; its
+/// writes within them commit.
+#[test]
+fn the_store_refuses_rdf4j_writes_past_the_grants_at_commit() {
+    let dir = tripletrail_testdir::tempdir("auth-commit-grants");
+    std::fs::write(
+        dir.join("assets.ttl"),
+        format!(
+            "{SG} ex:Editors a sg:Policy ; sg:group \"editors\" ;
+               sg:readAllGraphs true ; sg:writeGraph <urn:wip> ; sg:appendGraph <urn:log> ."
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{{"sha256": "{}", "agent": "https://example.org/people/editor", "groups": ["editors"]}}]}}, "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            hash("editor")
+        ),
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::TriG,
+            &b"<urn:release> { <urn:a> <urn:in> \"release\" }
+               <urn:wip> { <urn:w> <urn:in> \"wip\" }
+               <urn:log> { <urn:l> <urn:in> \"log\" }"[..],
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("assets".to_owned(), engine)],
+        Options {
+            threads: 2,
+            auth_config: Some(dir.join("guard.json")),
+            unchecked_route_writes: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let repo = format!("{base}/repositories/assets");
+    let send = |method: &str, path: &str, kind: &str, body: &str| match ureq::request(
+        method,
+        &format!("{repo}{path}"),
+    )
+    .set("X-API-Key", "editor")
+    .set("Content-Type", kind)
+    .send_string(body)
+    {
+        Ok(r) => (r.status(), r.into_string().unwrap()),
+        Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap()),
+        Err(e) => panic!("{e}"),
+    };
+    let ask = |q: &str| {
+        ureq::get(&format!("{base}/assets/query"))
+            .set("X-API-Key", "editor")
+            .set("Accept", "application/sparql-results+json")
+            .query("query", q)
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap()
+            .contains("true")
+    };
+    let update = "application/sparql-update";
+    let nt = "application/n-triples";
+    for (method, path, kind, body, graph) in [
+        (
+            "POST",
+            "/statements",
+            update,
+            "DELETE DATA { GRAPH <urn:release> { <urn:a> <urn:in> \"release\" } }",
+            "urn:release",
+        ),
+        (
+            "POST",
+            "/statements",
+            update,
+            "DELETE DATA { GRAPH <urn:log> { <urn:l> <urn:in> \"log\" } }",
+            "urn:log",
+        ),
+        (
+            "POST",
+            "/statements?context=%3Curn:release%3E",
+            nt,
+            "<urn:x> <urn:in> \"x\" .\n",
+            "urn:release",
+        ),
+        (
+            "DELETE",
+            "/statements?context=%3Curn:release%3E",
+            nt,
+            "",
+            "urn:release",
+        ),
+        (
+            "PUT",
+            "/statements?context=%3Curn:log%3E",
+            nt,
+            "<urn:x> <urn:in> \"x\" .\n",
+            "urn:log",
+        ),
+    ] {
+        let (code, text) = send(method, path, kind, body);
+        assert_eq!(code, 403, "{method} {path} {body}: {text}");
+        // A statements POST is a bulk load, refused whole.
+        assert!(text.contains(graph) || text.contains("bulk load"), "{text}");
+    }
+    assert!(ask(
+        "ASK { GRAPH <urn:release> { <urn:a> <urn:in> \"release\" } }"
+    ));
+    assert!(ask("ASK { GRAPH <urn:log> { <urn:l> <urn:in> \"log\" } }"));
+    assert!(!ask("ASK { GRAPH ?g { <urn:x> ?p ?o } }"));
+    // Within the grants: removing from <urn:wip>, adding to <urn:log>.
+    let (code, text) = send(
+        "POST",
+        "/statements",
+        update,
+        "DELETE DATA { GRAPH <urn:wip> { <urn:w> <urn:in> \"wip\" } } ; \
+         INSERT DATA { GRAPH <urn:log> { <urn:n> <urn:in> \"new\" } }",
+    );
+    assert_eq!(code, 204, "{text}");
+    assert!(!ask("ASK { GRAPH <urn:wip> { <urn:w> ?p ?o } }"));
+    assert!(ask("ASK { GRAPH <urn:log> { <urn:n> ?p ?o } }"));
+}

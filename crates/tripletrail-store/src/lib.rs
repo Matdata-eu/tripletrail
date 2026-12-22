@@ -1396,6 +1396,8 @@ impl Store {
         let locked = start.elapsed();
         let mut txn = Transaction::new(self);
         let result = f(&mut txn)?;
+        // What the caller changed, before the store keeps its entailment up to date.
+        self.check_grant(txn.pending.iter().map(|(q, added)| (*q, *added)))?;
         if !txn.entailed
             && let Some((into, regime)) = self.kept_entailment()
         {
@@ -1407,7 +1409,6 @@ impl Store {
         // changes returned.
         let fold = txn.fold;
         let pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
-        self.check_grant(&pending)?;
         let changed = start.elapsed();
         // Group commit (#709): the log is synced after the writer lock is let go, so that
         // the transactions queued behind this one share the sync. The transaction is applied
@@ -1489,12 +1490,11 @@ impl Store {
 
     /// Refuses a transaction's changes past the write grant of this thread ([`grant`]): an
     /// added quad in a graph the caller may not add to, or a removed one in a graph it may
-    /// not remove from. The graph the store keeps its entailment in follows the data and is
-    /// not checked. Without a grant for this store, nothing is looked at.
-    fn check_grant(&self, pending: &[([u64; 4], bool)]) -> Result<(), StoreError> {
-        if pending.is_empty() {
-            return Ok(());
-        }
+    /// not remove from. Without a grant for this store, nothing is looked at.
+    fn check_grant(
+        &self,
+        pending: impl IntoIterator<Item = ([u64; 4], bool)>,
+    ) -> Result<(), StoreError> {
         let Some(grant) = grant::active(self.store_id()) else {
             return Ok(());
         };
@@ -1512,13 +1512,9 @@ impl Store {
         };
         let insert = grant.insert.as_ref().map(ids);
         let remove = grant.remove.as_ref().map(ids);
-        let entailed = self
-            .kept_entailment()
-            .and_then(|(into, _)| self.term_id(into.as_ref().into()))
-            .map(|id| id.0);
-        for &(q, added) in pending {
+        for (q, added) in pending {
             let allowed = if added { &insert } else { &remove };
-            if Some(q[3]) == entailed || allowed.as_ref().is_none_or(|a| a.contains(&q[3])) {
+            if allowed.as_ref().is_none_or(|a| a.contains(&q[3])) {
                 continue;
             }
             let graph = match q[3] {
@@ -1537,7 +1533,7 @@ impl Store {
             // shows in the server's tests (here only refused).
             #[cfg(not(test))]
             debug_assert!(
-                false,
+                !grant.strict,
                 "{message}: a write path did not check the caller's grants"
             );
             return Err(StoreError::Forbidden(message));
@@ -2182,9 +2178,11 @@ impl Store {
     ) -> Result<usize, StoreError> {
         // A bulk load is not checked quad by quad: under a write grant that limits adding
         // ([`grant`]) it is refused whole. No route bulk-loads for such a caller.
-        if grant::active(self.store_id()).is_some_and(|g| g.insert.is_some()) {
+        if let Some(grant) = grant::active(self.store_id())
+            && grant.insert.is_some()
+        {
             #[cfg(not(test))]
-            debug_assert!(false, "a bulk load under a limited write grant");
+            debug_assert!(!grant.strict, "a bulk load under a limited write grant");
             return Err(StoreError::Forbidden(
                 "A bulk load needs the right to write every graph".to_owned(),
             ));
@@ -6022,6 +6020,7 @@ mod tests {
             store: store.store_id(),
             insert: Some(set(&["urn:wip", "urn:log", "urn:new"])),
             remove: Some(set(&["urn:wip"])),
+            strict: true,
         });
         let write = |inserts: &[&Quad], removes: &[&Quad]| {
             store.transaction(|t| {
