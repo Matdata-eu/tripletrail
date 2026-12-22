@@ -436,6 +436,19 @@ pub struct RewriteStats {
     /// The query memory (bytes) a join on term ids would have passed with its sides, boxes
     /// and table (#811): the query then fails with the memory error.
     pub over_memory: Option<usize>,
+    /// Constant tests left to the FILTER because their `VALUES` block would have passed the
+    /// query memory (#1551).
+    pub values_over_memory: usize,
+}
+
+/// How many copies of a constant test's `VALUES` block a query holds at once on its way to
+/// the evaluator (the rewrite's, the algebra's, the optimizer's and the plan's), measured on
+/// a block of 48k WKT literals (#1551).
+const VALUES_COPIES: usize = 4;
+
+/// The heap a literal takes: its text and datatype, and the term around them.
+fn literal_bytes(l: &Literal) -> usize {
+    l.value().len() + l.datatype().as_str().len() + std::mem::size_of::<Literal>()
 }
 
 /// How far to grow a geometry's bounding box before probing the index.
@@ -2184,6 +2197,8 @@ struct Rewriter<'a> {
     /// `distance_bound` to it, so that the `BIND` is dropped.
     distance_binds: Vec<(Variable, Expression)>,
     distance_bound: Option<Variable>,
+    /// The bytes of the literals put in `VALUES` blocks of constant tests so far (#1551).
+    injected: usize,
 }
 
 /// How often each variable name is written in `query`.
@@ -2254,6 +2269,7 @@ impl<'a> Rewriter<'a> {
             exists: 0,
             distance_binds: Vec::new(),
             distance_bound: None,
+            injected: 0,
         }
     }
 
@@ -3358,6 +3374,25 @@ impl<'a> Rewriter<'a> {
                         continue;
                     }
                     if let Some(found) = self.constant_candidates(plan, &constant) {
+                        // Within the query memory (#1551): the block's literals are copied
+                        // on their way to the evaluator, none of it counted there, so a block
+                        // past it is left out and the FILTER tests its rows instead.
+                        let bytes: usize = found.iter().map(literal_bytes).sum();
+                        let budget = self.ctx.query_memory();
+                        if budget.is_some_and(|b| {
+                            (self.injected + bytes).saturating_mul(VALUES_COPIES) > b
+                        }) {
+                            note_slow(started, || {
+                                format!(
+                                    "{} left to the FILTER: past the query memory",
+                                    plan.conjunct
+                                )
+                            });
+                            self.stats.values_over_memory += 1;
+                            left.push((plan, var));
+                            continue;
+                        }
+                        self.injected += bytes;
                         answered.push(&plan.conjunct);
                         let set: LiteralSet = found.into_iter().collect();
                         let set = match known.remove(&var) {
