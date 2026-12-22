@@ -737,10 +737,15 @@ A server with `--location` keeps what the admin API set up in `<location>/.datas
   2. Then the file's datasets open. A start flag wins for a name it gives.
   3. Then the file's aliases are set. `--alias` only sets an alias that the file doesn't know,
      so a restart keeps the last swap and logs `kept NAME -> TARGET` when the flag says
-     otherwise.
+     otherwise. Once any admin change has written the file, it knows every alias, also one
+     that only `--alias` set: editing `--alias` then no longer moves it. Move it with a swap,
+     or `DELETE` the alias so that `--alias` sets it again at the next start.
   4. A kept entailment is entailed again into the graph the file names, as `--rdfs` does.
   - A dataset whose directory is gone, or an alias whose target isn't served, is left out with
-    a warning. The start goes on.
+    a warning. The start goes on. It stays in the file, so a restart once the directory is
+    back serves it again; `DELETE /$/datasets/{name}` takes it out of the file.
+  - The file is read before the server takes requests, so a change made while the datasets
+    are still opening keeps the others.
   - A file that doesn't parse, or one from a later format version, stops the start with its
     path.
 - **Writes:** the file is written whole after every change through the admin API (create,

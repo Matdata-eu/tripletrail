@@ -652,7 +652,7 @@ pub(crate) struct State {
     pub(crate) mcp_pages: mcp::Pages,
     /// The datasets that `<location>/.datasets.json` keeps (#1570): those made or attached
     /// through the admin API. Held while the file is written.
-    pub(crate) kept: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    pub(crate) kept: std::sync::Mutex<kept::Book>,
 }
 
 impl State {
@@ -1057,6 +1057,12 @@ impl Server {
         // (#818): before the policies are read, so that files with row rules load.
         #[cfg(feature = "enterprise")]
         tripletrail_enterprise::rows::install();
+        // The datasets and aliases the admin API made before a restart (#1570), read before
+        // any request can change them: a change written before they are served keeps them.
+        let kept = match &options.location {
+            Some(location) => kept::Book::read(location)?,
+            None => kept::Book::default(),
+        };
         let listener = std::net::TcpListener::bind(address)
             .map_err(|e| format!("cannot listen on {address}: {}", io_message(&e)))?;
         set_nodelay(&listener);
@@ -1158,7 +1164,7 @@ impl Server {
                 options,
                 tasks: Tasks::default(),
                 mcp_pages: mcp::Pages::default(),
-                kept: std::sync::Mutex::default(),
+                kept: std::sync::Mutex::new(kept),
                 compaction: auto_compact::Running::default(),
                 starting: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),

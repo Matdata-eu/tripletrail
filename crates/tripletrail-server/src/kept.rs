@@ -53,6 +53,37 @@ pub(crate) struct Kept {
     pub(crate) aliases: Vec<Aliased>,
 }
 
+/// What the server keeps in the file: the datasets it records, and the entries read from the
+/// file that it does not serve (not yet, while it starts, or because their directory or target
+/// is missing). Those are written back as they were, so that no change made meanwhile drops
+/// them; serving a dataset or alias of that name, or removing it through the admin API, does.
+#[derive(Debug, Default)]
+pub(crate) struct Book {
+    pub(crate) recorded: std::collections::BTreeSet<String>,
+    pub(crate) unserved: Kept,
+}
+
+impl Book {
+    /// The file under `location`, read when the server is built: before any request can write
+    /// it.
+    pub(crate) fn read(location: &Path) -> Result<Self, String> {
+        Ok(Self {
+            recorded: std::collections::BTreeSet::new(),
+            unserved: read(location)?,
+        })
+    }
+}
+
+/// Takes the entry `name` (a dataset or an alias) out of the entries read but not served:
+/// `true` if there was one. For `DELETE /$/datasets/{name}` of a name that only the file holds.
+pub(crate) fn forget(state: &State, name: &str) -> bool {
+    let mut book = state.kept.lock_unpoisoned();
+    let before = book.unserved.datasets.len() + book.unserved.aliases.len();
+    book.unserved.datasets.retain(|d| d.name != name);
+    book.unserved.aliases.retain(|a| a.name != name);
+    before != book.unserved.datasets.len() + book.unserved.aliases.len()
+}
+
 /// The file's text for `kept`.
 pub(crate) fn render(kept: &Kept) -> String {
     let datasets: Vec<Value> = kept
@@ -202,15 +233,20 @@ pub(crate) fn write(location: &Path, text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// What the registry holds now that the file keeps: the recorded datasets still served, and
-/// every alias.
-fn current(state: &State, recorded: &mut std::collections::BTreeSet<String>) -> Kept {
+/// What the file keeps now: the recorded datasets that are served from a directory, every
+/// alias, and the entries read from the file but not served whose name nothing served took.
+fn current(state: &State, book: &mut Book) -> Kept {
     let registry = state.registry.read_unpoisoned();
-    recorded.retain(|name| registry.datasets.contains_key(name));
+    book.recorded
+        .retain(|name| registry.datasets.contains_key(name));
     let base = state.options.location.as_deref();
-    let datasets = recorded
+    let mut datasets: Vec<Dataset> = book
+        .recorded
         .iter()
         .filter_map(|name| registry.datasets.get(name))
+        // A dataset in memory made under a recorded name, while the detach of the one on disk
+        // still waits for its requests, is not that dataset.
+        .filter(|entry| entry.location.is_some())
         .map(|entry| Dataset {
             name: entry.name.clone(),
             location: entry
@@ -222,7 +258,7 @@ fn current(state: &State, recorded: &mut std::collections::BTreeSet<String>) -> 
             entailment: entry.engine.kept_entailment(),
         })
         .collect();
-    let aliases = registry
+    let mut aliases: Vec<Aliased> = registry
         .aliases
         .iter()
         .map(|(name, a)| Aliased {
@@ -232,6 +268,14 @@ fn current(state: &State, recorded: &mut std::collections::BTreeSet<String>) -> 
             since: Some(a.since),
         })
         .collect();
+    let taken =
+        |name: &str| registry.datasets.contains_key(name) || registry.aliases.contains_key(name);
+    book.unserved.datasets.retain(|d| !taken(&d.name));
+    book.unserved.aliases.retain(|a| !taken(&a.name));
+    datasets.extend(book.unserved.datasets.iter().cloned());
+    aliases.extend(book.unserved.aliases.iter().cloned());
+    datasets.sort_by(|a, b| a.name.cmp(&b.name));
+    aliases.sort_by(|a, b| a.name.cmp(&b.name));
     Kept { datasets, aliases }
 }
 
@@ -243,13 +287,11 @@ pub(crate) fn save(state: &State) -> Result<(), String> {
         return Ok(());
     };
     // Held while writing: two changes write one after the other, each the registry as it is.
-    let mut recorded = state.kept.lock_unpoisoned();
-    let kept = current(state, &mut recorded);
+    let mut book = state.kept.lock_unpoisoned();
+    let kept = current(state, &mut book);
     write(location, &render(&kept)).map_err(|e| {
-        format!(
-            "{}: {e}; the change holds until the server restarts",
-            location.join(FILE).display()
-        )
+        eprintln!("{}: {e}", location.join(FILE).display());
+        format!("{FILE} was not written ({e}); the change holds until the server restarts")
     })
 }
 
@@ -261,7 +303,11 @@ pub(crate) fn save_or_500(state: &State) -> Result<(), crate::HttpError> {
 /// Notes that the dataset `name`, just made or attached through the admin API, is kept in the
 /// file from now on.
 pub(crate) fn record(state: &State, name: &str) {
-    state.kept.lock_unpoisoned().insert(name.to_owned());
+    state
+        .kept
+        .lock_unpoisoned()
+        .recorded
+        .insert(name.to_owned());
 }
 
 /// Serves the datasets and aliases of the file under the server's `--location` (#1570):
@@ -273,7 +319,8 @@ pub(crate) fn restore(handle: &crate::Handle) -> Result<Vec<String>, String> {
     let Some(location) = state.options.location.clone() else {
         return Ok(Vec::new());
     };
-    let kept = read(&location)?;
+    // Read when the server was built; what is not served here stays in it, and in the file.
+    let kept = state.kept.lock_unpoisoned().unserved.clone();
     let mut served = Vec::new();
     for d in kept.datasets {
         let taken = {
@@ -348,6 +395,10 @@ pub(crate) fn restore(handle: &crate::Handle) -> Result<Vec<String>, String> {
     }
     let mut registry = state.registry.write_unpoisoned();
     for a in kept.aliases {
+        if registry.aliases.contains_key(&a.name) {
+            // Set through the admin API while the server started: the newer one stands.
+            continue;
+        }
         if registry.datasets.contains_key(&a.name) {
             eprintln!(
                 "warning: {}: alias {} is not served: a dataset of that name is",
@@ -374,6 +425,16 @@ pub(crate) fn restore(handle: &crate::Handle) -> Result<Vec<String>, String> {
             },
         );
     }
+    drop(registry);
+    // The entries served now are the registry's; those left out stay as they were.
+    let book = &mut *state.kept.lock_unpoisoned();
+    let registry = state.registry.read_unpoisoned();
+    book.unserved
+        .datasets
+        .retain(|d| !served.contains(&d.name) && !registry.datasets.contains_key(&d.name));
+    book.unserved
+        .aliases
+        .retain(|a| !registry.aliases.contains_key(&a.name));
     Ok(served)
 }
 

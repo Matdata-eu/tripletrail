@@ -12,15 +12,18 @@ use std::time::{Duration, Instant};
 const TOKEN: &str = "kept-secret";
 
 struct Serving {
-    child: Child,
+    /// The `serve` process, if the test started one (else a server in this process).
+    child: Option<Child>,
     base: String,
     lines: std::sync::mpsc::Receiver<String>,
 }
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        self.child.kill().ok();
-        self.child.wait().ok();
+        if let Some(child) = &mut self.child {
+            child.kill().ok();
+            child.wait().ok();
+        }
     }
 }
 
@@ -120,7 +123,7 @@ fn serve(location: &Path, flags: &[&str]) -> Serving {
         std::thread::sleep(Duration::from_millis(50));
     }
     Serving {
-        child: started.child,
+        child: Some(started.child),
         base,
         lines: started.lines,
     }
@@ -244,7 +247,7 @@ fn a_server_without_a_location_says_an_attached_dataset_is_not_kept() {
     );
     let s = Serving {
         base: started.base(),
-        child: started.child,
+        child: Some(started.child),
         lines: started.lines,
     };
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -290,4 +293,54 @@ fn a_file_this_release_cannot_read_stops_the_start() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{said}");
     assert!(said.contains("written by TripleTrail 9.0.0"), "{said}");
+}
+
+#[test]
+fn a_change_made_before_the_kept_datasets_are_served_keeps_them() {
+    use tripletrail_server::{Options, Server};
+    let dir = tripletrail_testdir::tempdir("kept-early");
+    let location = dir.join("data");
+    for name in ["net-1", "net-2"] {
+        drop(tripletrail::store::Store::open(location.join(name)).unwrap());
+    }
+    std::fs::write(
+        location.join(".datasets.json"),
+        r#"{"version": 1, "datasets": [{"name": "net-1"}, {"name": "net-2"}, {"name": "lost"}],
+            "aliases": [{"name": "net", "target": "net-2", "previous": "net-1"}]}"#,
+    )
+    .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        Vec::<(String, tripletrail::Engine)>::new(),
+        Options {
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(location.clone()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let handle = server.handle();
+    let s = Serving {
+        child: None,
+        base: format!("http://{}", server.address()),
+        lines: std::sync::mpsc::channel().1,
+    };
+    server.spawn();
+    // A change while the server starts, before the file's datasets are served.
+    s.post("/$/datasets", &[("name", "other"), ("type", "disk")]);
+    let file = std::fs::read_to_string(location.join(".datasets.json")).unwrap();
+    for name in ["\"net-1\"", "\"net-2\"", "\"lost\"", "\"other\"", "\"net\""] {
+        assert!(file.contains(name), "{name} kept: {file}");
+    }
+    assert_eq!(handle.restore_kept().unwrap(), ["net-1", "net-2"]);
+    assert_eq!(s.names(), ["net -> net-2", "net-1", "net-2", "other"]);
+    // The entry whose directory is missing stays in the file through other changes, until
+    // the admin API removes it.
+    s.post("/$/datasets/net/swap", &[("to", "net-1")]);
+    let file = std::fs::read_to_string(location.join(".datasets.json")).unwrap();
+    assert!(file.contains("\"lost\""), "{file}");
+    s.admin("DELETE", "/$/datasets/lost").call().unwrap();
+    let file = std::fs::read_to_string(location.join(".datasets.json")).unwrap();
+    assert!(!file.contains("\"lost\""), "{file}");
+    assert!(file.contains("\"other\""), "{file}");
 }

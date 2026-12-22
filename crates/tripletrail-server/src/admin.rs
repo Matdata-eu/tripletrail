@@ -1925,6 +1925,14 @@ fn detach(state: &Arc<State>, name: &str, params: &Params) -> Result<Reply, Http
             return Ok(json_reply(200, &json!({"removed": name, "alias": true})));
         }
     }
+    // An entry that only the kept file holds (its directory or target was missing at start):
+    // removing it takes it out of the file.
+    if !state.registry.read_unpoisoned().datasets.contains_key(name)
+        && crate::kept::forget(state, name)
+    {
+        crate::kept::save_or_500(state)?;
+        return Ok(json_reply(200, &json!({"removed": name, "kept": true})));
+    }
     let force = truthy(params, "force");
     detach_now(state, name, truthy(params, "delete-files"), !force)?;
     Ok(json_reply(200, &json!({"removed": name, "alias": false})))

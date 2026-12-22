@@ -100,19 +100,19 @@ stations
 ```
 
 To roll back, swap to `rail_v1` again. `release=true` on the swap detaches the old version
-once it is idle.
-
-The server keeps what the admin API set up, so that it is still there after a restart. A server
-with `--location` records each dataset on disk that `POST /$/datasets` made or attached, and
-every alias as it was last swapped, in `.datasets.json` in that folder. At the next start it
-serves them again after the datasets of its start flags. A flag that names the same dataset
-wins. `--alias` only gives an alias its first target, so a restart doesn't undo the last
-swap. A dataset whose folder is gone is left out with a warning in the log. Datasets in
-memory, and those on a server without `--location`, are not kept, and the answer to
-`POST /$/datasets` says so with `"kept": false`. A read-only dataset is memory-mapped, so it opens at once and shares memory
+once it is idle. A read-only dataset is memory-mapped, so it opens at once and shares memory
 with every process that maps it. Pipelines can write such a folder for you with a `publish`
 step ([chapter 8](08-pipelines.md)). See
 [releasing a new version](../server.md#releasing-a-new-version-without-downtime).
+
+The server keeps what the admin API set up, so that it is still there after a restart. A
+server with `--location` records each dataset on disk that `POST /$/datasets` made or
+attached, and every alias as it was last swapped, in `.datasets.json` in that folder. At the
+next start it serves them again after the datasets of its start flags. A flag that names the
+same dataset wins. `--alias` only gives an alias its first target, so a restart doesn't undo
+the last swap. A dataset whose folder is gone is left out with a warning in the log. Datasets
+in memory, and those on a server without `--location`, are not kept, and the answer to
+`POST /$/datasets` says so with `"kept": false`.
 
 ## Disk space
 
