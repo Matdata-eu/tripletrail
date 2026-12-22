@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
 use tripletrail_server::{Options, Server};
@@ -226,6 +226,140 @@ fn attach_query_swap_and_detach() {
         .map(|d| d["ds.name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["/assets_v1", "/assets"]);
+}
+
+/// #1571: a swap with `release=true&delete-files=true` also removes the old target's
+/// directory once it is idle, by the rules of `DELETE …?delete-files=true`; the alias answers
+/// from the new target throughout. Without `release=true`, `delete-files` is a 400 that
+/// changes nothing. An in-memory target is detached and nothing is removed.
+#[test]
+fn a_swap_that_releases_can_remove_the_old_files() {
+    let dir = temp_dir("swap-delete");
+    let v1 = saved_dataset(
+        &dir,
+        "net_v1",
+        "<http://example.com/v> <http://example.com/is> 1",
+    );
+    let v2 = saved_dataset(
+        &dir,
+        "net_v2",
+        "<http://example.com/v> <http://example.com/is> 2 . <http://example.com/w> <http://example.com/is> 2",
+    );
+    let s = start(&dir, Vec::new());
+    for (name, path) in [("net_v1", &v1), ("net_v2", &v2)] {
+        s.admin("POST", "/$/datasets")
+            .query("name", name)
+            .query("location", path.to_str().unwrap())
+            .query("mode", "read-only")
+            .call()
+            .unwrap();
+    }
+    s.admin("POST", "/$/datasets")
+        .query("name", "net")
+        .query("alias-of", "net_v1")
+        .call()
+        .unwrap();
+    assert_eq!(s.count("net"), 5);
+
+    // delete-files alone would remove the files of a dataset that stays attached: refused.
+    match s
+        .admin("POST", "/$/datasets/net/swap")
+        .query("to", "net_v2")
+        .query("delete-files", "true")
+        .call()
+    {
+        Err(ureq::Error::Status(400, r)) => {
+            let body = r.into_string().unwrap();
+            assert!(body.contains("release=true"), "{body}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(s.get_json("/$/datasets/net")["target"], "net_v1");
+    assert!(v1.exists());
+
+    // Another alias still serves net_v1: its files stay, and nothing changes (409).
+    s.admin("POST", "/$/datasets")
+        .query("name", "net_pinned")
+        .query("alias-of", "net_v1")
+        .call()
+        .unwrap();
+    let kept = || std::fs::read_to_string(dir.join("data/.datasets.json")).unwrap();
+    let before = kept();
+    assert!(before.contains("net_pinned"), "{before}");
+    match s
+        .admin("POST", "/$/datasets/net/swap")
+        .query("to", "net_v2")
+        .query("release", "true")
+        .query("delete-files", "true")
+        .call()
+    {
+        Err(ureq::Error::Status(409, r)) => {
+            let body = r.into_string().unwrap();
+            assert!(body.contains("net_pinned"), "{body}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(s.get_json("/$/datasets/net")["target"], "net_v1");
+    assert_eq!(s.count("net_pinned"), 5);
+    assert!(v1.exists());
+    assert_eq!(kept(), before);
+    s.admin("DELETE", "/$/datasets/net_pinned").call().unwrap();
+
+    let r = s
+        .admin("POST", "/$/datasets/net/swap")
+        .query("to", "net_v2")
+        .query("release", "true")
+        .query("delete-files", "true")
+        .call()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(s.count("net"), 6);
+    let gone = |path: &Path, name: &str| {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let detached =
+                status(ureq::get(&format!("{}/{name}/query?query=ASK{{}}", s.base)).call()) == 404;
+            if detached && !path.exists() {
+                return true;
+            }
+            if Instant::now() > until {
+                return false;
+            }
+            assert_eq!(s.count("net"), 6, "the alias answers meanwhile");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert!(
+        gone(&v1, "net_v1"),
+        "net_v1 is detached and its directory removed"
+    );
+    assert!(v2.exists());
+    assert_eq!(s.count("net"), 6);
+
+    // In memory: detached, and there is nothing to remove.
+    for name in ["mem_v1", "mem_v2"] {
+        s.admin("POST", "/$/datasets")
+            .query("name", name)
+            .query("dbType", "mem")
+            .call()
+            .unwrap();
+    }
+    s.admin("POST", "/$/datasets")
+        .query("name", "mem")
+        .query("alias-of", "mem_v1")
+        .call()
+        .unwrap();
+    let r = s
+        .admin("POST", "/$/datasets/mem/swap")
+        .query("to", "mem_v2")
+        .query("release", "true")
+        .query("delete-files", "true")
+        .call()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(gone(Path::new("/nonexistent/mem_v1"), "mem_v1"));
+    assert_eq!(s.get_json("/$/datasets/mem")["target"], "mem_v2");
+    assert!(v2.exists());
 }
 
 #[test]
