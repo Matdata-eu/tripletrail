@@ -3680,6 +3680,7 @@ impl<'a> Rewriter<'a> {
         if !patterns.iter().any(|t| relation(t).is_some()) {
             return seeded(bgp(patterns));
         }
+<<<<<<< HEAD
         // Blank nodes as variables of their own (#1542): the DISTINCT below keeps the rows
         // that differ in them alone apart, and they are projected away after it.
         let mut blank: HashMap<String, Variable> = HashMap::new();
@@ -3701,6 +3702,8 @@ impl<'a> Rewriter<'a> {
             })
             .collect();
         let hidden: HashSet<Variable> = blank.into_values().collect();
+=======
+>>>>>>> origin/main
         let original = seeded(bgp(patterns.clone()));
         let visible: Vec<Variable> = {
             let mut v: Vec<Variable> = in_scope(&original).into_iter().collect();
