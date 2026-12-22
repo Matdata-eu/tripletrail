@@ -728,7 +728,13 @@ impl Store {
             .store(render_wkt, std::sync::atomic::Ordering::Relaxed);
         // A store marked so before checkpoints said whether they hold compact keys.
         store.inner.d().dict_write().note_compact(render_wkt);
-        store.replay(log)?;
+        if let Err(e) = store.replay(log) {
+            // The store holds only part of the log: it must never be checkpointed, which would
+            // retire the log with the rest of its changes. Without its disk, closing it writes
+            // nothing, and the next open replays the whole log again.
+            store.inner.writer.lock_unpoisoned().take();
+            return Err(e);
+        }
         // Opens the checkpoint's files first: a checkpoint below replaces its directory.
         store.verify_in_background(checkpoint);
         // A log past the size a commit checkpoints at, left by a crash or a kill: folded now,

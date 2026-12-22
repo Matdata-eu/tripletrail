@@ -182,10 +182,40 @@ fn a_log_replays_in_batches_and_again_after_a_stop() {
     let logged = log();
     assert!(logged > 0, "the writes are in the log");
 
-    // Stopped after the third batch of seven changes: an error, and nothing changed on disk.
+    // Stopped after the third batch of seven changes: an error, and nothing changed on disk,
+    // even with the log past the checkpoint size (closing the store that stopped must not
+    // fold the part it replayed).
+    let files = || {
+        let mut names: Vec<String> = std::fs::read_dir(dir.join(""))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("wal-") || n.starts_with("checkpoint-") || n == "CURRENT")
+            .collect();
+        names.sort();
+        names
+    };
+    let before = files();
+    Store::checkpoint_log_size_at_open(0);
     Store::replay_in_batches(7, Some(3));
     assert!(Store::open(&dir).is_err());
-    assert_eq!(log(), logged);
+    assert_eq!((log(), files()), (logged, before.clone()));
+    // A damaged line half way through the log: the open fails the same way.
+    let wal = dir.join(before.iter().find(|n| n.starts_with("wal-")).unwrap());
+    let text = std::fs::read(&wal).unwrap();
+    let mut damaged = text.clone();
+    let half = damaged.len() / 2;
+    let line = half + damaged[half..].iter().position(|&b| b == b'\n').unwrap() + 1;
+    damaged.splice(
+        line..line,
+        b"+ <http://example.com/broken .\n".iter().copied(),
+    );
+    std::fs::write(&wal, &damaged).unwrap();
+    Store::replay_in_batches(7, None);
+    assert!(Store::open(&dir).is_err());
+    assert_eq!(files(), before);
+    assert_eq!(std::fs::read(&wal).unwrap(), damaged);
+    std::fs::write(&wal, &text).unwrap();
     Store::replay_in_batches(7, None);
     Store::checkpoint_log_size_at_open(u64::MAX);
     {
