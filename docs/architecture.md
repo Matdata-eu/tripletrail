@@ -220,6 +220,15 @@ flowchart TB
    - ✅ #57: the remaining correlated shapes from the rail KG UPDATEs: inner patterns after
      `BIND`/`OPTIONAL` planned with their bound variables, BIND-keyed joins as `LATERAL`,
      correlated `UNION`, `LATERAL` triples after `VALUES`.
+   - ✅ #185, #1479 (`equality.rs`): a join written as a filter, `FILTER(?a = ?b)` between
+     parts that share no variable. When the pattern proves a side is never a literal, `?b`
+     becomes `?a`. Otherwise both parts get a key variable, a key of their side's value
+     written with SPARQL built-ins (equal values have equal keys: numbers as `xsd:float`,
+     instants in UTC), so that the id executor computes it too, and are joined on it, with
+     the filter kept on the joined rows; an `||` of equalities is a union of such joins, each
+     row from the first equality that holds. A function relating the same two parts (a
+     spatial relation) leaves them to the spatial rewrite. `#pragma tt.equality-rewrite off`
+     leaves the filter as written.
 3. **Spatial rewrite** (`tripletrail-spatial`, ✅): spatial FILTERs, relation triples and KNN
    become `VALUES` candidate blocks and pins, decided by the cost model (§5.2). It runs side
    queries (`values_of`) through the same planner (✅ #75) and checks the cancellation token

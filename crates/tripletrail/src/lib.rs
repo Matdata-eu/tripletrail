@@ -6241,9 +6241,15 @@ fn merge_counts(into: &mut Vec<GraphChanges>, more: &[GraphChanges]) {
 /// Whether every object of a predicate is surely an IRI or a blank node in `snapshot` (a
 /// predicate it does not hold has none), for [`equality`].
 fn resources(snapshot: &Snapshot) -> impl Fn(&NamedNode) -> bool + '_ {
-    move |p: &NamedNode| match snapshot.term_id(p.as_ref().into()) {
-        None => true,
-        Some(id) => snapshot.objects_are_resources(id) == Some(true),
+    move |p: &NamedNode| {
+        // A column of a table the spatial rewrite made holds any term (#1479).
+        if tripletrail_store::is_table_column(p.as_str()) {
+            return false;
+        }
+        match snapshot.term_id(p.as_ref().into()) {
+            None => true,
+            Some(id) => snapshot.objects_are_resources(id) == Some(true),
+        }
     }
 }
 

@@ -9,6 +9,8 @@
 //!   without the spatial index.
 //! - `#pragma tt.range-rewrite off`: numeric range `FILTER`s without the range index.
 //! - `#pragma tt.id-rewrites off`: counts and rows without the shortcuts on term ids.
+//! - `#pragma tt.equality-rewrite off`: a `FILTER(?a = ?b)` between parts of the pattern
+//!   that share no variable is evaluated as written, over their cross product.
 //! - `#pragma tt.result-cache off`: the result cache neither answers nor keeps the query.
 //! - `#pragma tt.executor ids` (or `spareval`): which executor runs the query (#11), over the
 //!   server's `--executor`. `ids` answers a whole query from tables of term ids when they
@@ -48,6 +50,7 @@ pub struct Hints {
     pub spatial_rewrite_off: bool,
     pub range_rewrite_off: bool,
     pub id_rewrites_off: bool,
+    pub equality_rewrite_off: bool,
     pub result_cache_off: bool,
     pub timeout: Option<Duration>,
     /// `tt.executor`: `Some(true)` for `ids`, `Some(false)` for `spareval`.
@@ -116,6 +119,7 @@ impl Hints {
                 "spatial-rewrite" => hints.spatial_rewrite_off = off(name)?,
                 "range-rewrite" => hints.range_rewrite_off = off(name)?,
                 "id-rewrites" => hints.id_rewrites_off = off(name)?,
+                "equality-rewrite" => hints.equality_rewrite_off = off(name)?,
                 "result-cache" => hints.result_cache_off = off(name)?,
                 "executor" => {
                     hints.executor_ids = Some(match value {
@@ -132,8 +136,8 @@ impl Hints {
                 _ => {
                     return Err(format!(
                         "Unknown query hint #pragma tt.{name} (known: optimizer, join-order, \
-                         spatial-rewrite, range-rewrite, id-rewrites, result-cache, executor, \
-                         timeout)"
+                         spatial-rewrite, range-rewrite, id-rewrites, equality-rewrite, result-cache, \
+                         executor, timeout)"
                     ));
                 }
             }
@@ -149,6 +153,7 @@ impl Hints {
             || self.spatial_rewrite_off
             || self.range_rewrite_off
             || self.id_rewrites_off
+            || self.equality_rewrite_off
             || self.executor_ids.is_some()
     }
 
@@ -177,6 +182,9 @@ impl fmt::Display for Hints {
         }
         if self.id_rewrites_off {
             lines.push("tt.id-rewrites off".to_owned());
+        }
+        if self.equality_rewrite_off {
+            lines.push("tt.equality-rewrite off".to_owned());
         }
         if self.result_cache_off {
             lines.push("tt.result-cache off".to_owned());

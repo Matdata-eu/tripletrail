@@ -161,11 +161,12 @@ how that request runs (#238). Other engines read them as comments.
 | `#pragma tt.spatial-rewrite off` | Evaluate GeoSPARQL filters and joins as written, without the spatial index. |
 | `#pragma tt.range-rewrite off` | Evaluate numeric, date and date-time range `FILTER`s without the range index. |
 | `#pragma tt.id-rewrites off` | Evaluate counts and rows without the shortcuts on term ids. These shortcuts order their own joins, so a `COUNT` keeps its order under `tt.optimizer off` unless this hint is given too. |
+| `#pragma tt.equality-rewrite off` | Evaluate a `FILTER(?a = ?b)` between parts of the pattern that share no variable as written, testing every pair of their rows, instead of joining the parts on the values' key. |
 | `#pragma tt.result-cache off` | The result cache neither answers nor keeps the query. |
 | `#pragma tt.executor ids` (or `spareval`) | Which executor answers the query, over `--executor`: `ids` answers a `SELECT` or `CONSTRUCT` whose pattern runs on term ids straight from the id tables; `spareval` hands it to the evaluator. `/{ds}/explain` says which one did under `executor`. |
 | `#pragma tt.timeout 30s` | The request's timeout (`500ms`, `2m`, or seconds), like `?timeout=`, which wins when both are given. Never more than the server's or the dataset's timeout. |
 
-The answers stay the same; only the work done changes. A query with one of the first five
+The answers stay the same; only the work done changes. A query with one of the first six
 hints, or `tt.executor`, is neither answered from nor kept in the result cache, so timing it
 measures the work.
 Hints are read from comments only: a `#pragma` line inside a string literal is data. An unknown `tt.` hint, or a bad
