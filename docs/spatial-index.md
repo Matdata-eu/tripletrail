@@ -175,8 +175,19 @@ the index: candidates of other classes found in the same place (track elements a
 a region, for operational points) are then skipped before their exact test rather than in the
 final join.
 
-Only one pair block is added per FILTER; further two-variable tests are checked by the FILTER on
-the joined rows. The VALUES blocks are placed first in a left-deep join, and each following join
+A FILTER with several two-variable tests gets a pair block for each (#1478): a chain
+(`?a`–`?b`–`?c`) or a cycle (the triangle `?a`–`?b`–`?c`–`?a`) of relations, in the FILTER form or
+as relation triples (`?a geo:sfIntersects ?b . ?b geo:sfIntersects ?c`). The first is planned
+as above. A later one whose side an earlier block binds, as a variable of the block or through
+its side's triples (the feature whose geometry it is), probes the index with that block's
+geometries only, an index nested-loop join, or sweeps them when both are large; the new block
+joins the earlier one on that variable. The relation that closes a cycle finds both of its
+variables bound and becomes a block joined on both. All the blocks of one FILTER together stay
+under 5 million pairs: past that, the remaining tests are checked by the FILTER on the joined
+rows, as before, and a slow query notes it in the log. On 5,000 squares of side 2 in a 100 x
+100 box, a chain of two relations (463,000 rows) takes 0.45 s, the same from 10 seed features
+10 ms, and the triangle 0.7 s; each timed out at 30 s before, testing the second relation on
+every row of the first. The VALUES blocks are placed first in a left-deep join, and each following join
 operand is picked to share a variable with what is already joined, so evaluation starts from the
 candidates instead of the cartesian product of unconnected parts.
 
