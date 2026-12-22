@@ -1537,6 +1537,18 @@ fn parsed<'a>(
 /// whose bounding boxes meet once the probe's is grown by `margin`, and that pass `accepts`,
 /// from a sweep-line join in each coordinate space (the index's trees: geographic, or one per
 /// other CRS). `None` beyond `limit` pairs.
+/// The rows of a join block: its `VALUES` rows, or those of the unions and joins of `VALUES`
+/// that [`pairs_pattern`] writes. A table of term ids counts as none (its size was bounded
+/// when it was made).
+fn block_rows(p: &GraphPattern) -> usize {
+    match p {
+        GraphPattern::Values { bindings, .. } => bindings.len(),
+        GraphPattern::Union { left, right } => block_rows(left).saturating_add(block_rows(right)),
+        GraphPattern::Join { left, right } => block_rows(left).saturating_mul(block_rows(right)),
+        _ => 0,
+    }
+}
+
 /// Above this many bytes of literals, pairs are written per geometry (see [`pairs_pattern`]).
 const MAX_PAIRS_BYTES: usize = 64 << 20;
 
@@ -3265,6 +3277,49 @@ impl<'a> Rewriter<'a> {
         out
     }
 
+    /// The geometries `x` takes in the rows of the join blocks made so far, when they bind it:
+    /// as a variable of a block, or through its side in `inner` (the operands connected to
+    /// it, not to `y`), which shares a variable with a block, such as the feature whose
+    /// geometry it is (#1478). `None` when no block binds it, or the evaluation fails.
+    fn bound_values(
+        &mut self,
+        x: &Variable,
+        y: &Variable,
+        blocks: &[GraphPattern],
+        inner: &GraphPattern,
+    ) -> Option<LiteralSet> {
+        if self.scoped > 0 {
+            return None;
+        }
+        let pattern = match blocks.iter().find(|b| in_scope(b).contains(x)) {
+            Some(block) => block.clone(),
+            None => {
+                let side = side(inner, x, y)?;
+                let names = in_scope(&side);
+                let linked: Vec<GraphPattern> = blocks
+                    .iter()
+                    .filter(|b| !in_scope(b).is_disjoint(&names))
+                    .cloned()
+                    .collect();
+                if linked.is_empty() {
+                    return None;
+                }
+                linked.into_iter().rev().fold(side, |acc, b| join(b, acc))
+            }
+        };
+        self.stats.sides_evaluated += 1;
+        let values = self.ctx.values_of(&pattern, x)?;
+        Some(
+            values
+                .into_iter()
+                .filter_map(|t| match t {
+                    Term::Literal(l) => Some(l),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
     fn filter(&mut self, expr: Expression, inner: GraphPattern) -> GraphPattern {
         let mut conjuncts = Vec::new();
         split_and(expr.clone(), &mut conjuncts);
@@ -3296,6 +3351,9 @@ impl<'a> Rewriter<'a> {
             };
         };
         let binds = |var: &Variable| binds_geometry(&inner, var, &predicates);
+        // The rows of the join blocks so far, which together stay under `MAX_SWEEP_PAIRS`.
+        let mut pairs_total = 0usize;
+        let started = Instant::now();
         for plan in &found {
             match plan.shape() {
                 Some(Shape::Constant { var, constant }) if binds(&var) => {
@@ -3314,14 +3372,45 @@ impl<'a> Rewriter<'a> {
                     }
                 }
                 Some(Shape::Join { a, b }) if binds(&a) && binds(&b) => {
+                    // A join after another (a chain, or the relation closing a cycle, #1478):
+                    // a side an earlier block binds probes the index with that block's
+                    // geometries only, and the new block joins the earlier one on it.
+                    let mut given = known.clone();
+                    let mut linked = Vec::new();
+                    if !blocks.is_empty() {
+                        if pairs_total >= MAX_SWEEP_PAIRS {
+                            note_slow(started, || {
+                                format!("{} left to the FILTER: the blocks are full", plan.conjunct)
+                            });
+                            continue;
+                        }
+                        for (x, y) in [(&a, &b), (&b, &a)] {
+                            if let Some(set) = self.bound_values(x, y, &blocks, &inner) {
+                                linked.push(x.clone());
+                                given.insert(x.clone(), set);
+                            }
+                        }
+                    }
                     if let Some((values, sides)) =
-                        self.join_values(plan, (&a, &b), &inner, &known, &left, &conjuncts)
+                        self.join_values(plan, (&a, &b), &inner, &given, &left, &conjuncts)
                     {
+                        // The block must bind what links it, or the join would not hold.
+                        let scope = in_scope(&values);
+                        if !linked.iter().all(|v| scope.contains(v)) {
+                            continue;
+                        }
+                        let rows = block_rows(&values);
+                        if !blocks.is_empty() && pairs_total.saturating_add(rows) > MAX_SWEEP_PAIRS
+                        {
+                            note_slow(started, || {
+                                format!("{} left to the FILTER: {rows} more pairs", plan.conjunct)
+                            });
+                            continue;
+                        }
+                        pairs_total = pairs_total.saturating_add(rows);
                         answered.push(&plan.conjunct);
                         blocks.push(values);
-                        consumed = sides;
-                        // One pair block is enough; further joins are checked by the FILTER.
-                        break;
+                        consumed.extend(sides);
                     }
                 }
                 _ => {}
