@@ -113,6 +113,7 @@ test("four tiles, each with only its fields, the sentence and the button that sa
   const restore = dialog.getByRole("radio", { name: /Restore a backup/ });
   assert.equal(await restore.isDisabled(), true);
   assert.match(await dialog.locator("#new-why-restore").innerText(), /No backups yet/);
+  assert.equal(await dialog.getByRole("link", { name: "Tasks & backups" }).isVisible(), true);
   assert.equal(await dialog.getByRole("radio", { name: /On disk/ }).isChecked(), true);
   const button = dialog.locator("#new-submit");
   const summary = dialog.locator("#new-summary");
@@ -211,13 +212,31 @@ test("four tiles, each with only its fields, the sentence and the button that sa
 test("without --location On disk is greyed out with the reason and In memory is chosen (#1480)", async (t) => {
   const { base } = await serve(false);
   const page = await open(t, base);
+  // No request fails and nothing is logged as an error while the dialog opens (#1501).
+  const failed = [];
+  const logged = [];
+  page.on("response", (r) => { if (r.status() >= 400) failed.push(r.status() + " " + r.url()); });
+  page.on("console", (m) => { if (m.type() === "error") logged.push(m.text()); });
   const dialog = await newDialog(page);
   const disk = dialog.getByRole("radio", { name: /On disk/ });
   assert.equal(await disk.isDisabled(), true);
   assert.match(await dialog.locator("#new-why-disk").innerText(), /Start the server with --location to keep datasets on disk/);
   assert.equal(await dialog.getByRole("radio", { name: /In memory/ }).isChecked(), true);
+  // Restore a backup: no backup directory, so the reason is how to start the server (#1501),
+  // not a link to Tasks & backups, which could not make one.
   assert.equal(await dialog.getByRole("radio", { name: /Restore a backup/ }).isDisabled(), true);
-  // The link to Tasks & backups closes the dialog and opens that page.
+  assert.equal(await dialog.locator("#new-why-restore").innerText(), "Start the server with --location or --backup-dir to make backups.");
+  assert.equal(await dialog.getByRole("link", { name: "Tasks & backups" }).isVisible(), false);
+  // With no name yet, the sentence reads without one.
+  assert.equal(await dialog.locator("#new-summary").innerText(), "Creates an empty, read-write dataset, in memory, gone when the server stops.");
+  assert.deepEqual(failed, [], "failed requests");
+  assert.deepEqual(logged, [], "console errors");
+});
+
+test("the link to Tasks & backups closes the dialog and opens that page (#1480)", async (t) => {
+  const { base } = await serve(true);
+  const page = await open(t, base);
+  const dialog = await newDialog(page);
   await dialog.getByRole("link", { name: "Tasks & backups" }).click();
   await dialog.waitFor({ state: "hidden" });
   await page.waitForURL(/\/\$\/ui\/tasks/);
