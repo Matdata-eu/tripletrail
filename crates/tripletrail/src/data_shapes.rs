@@ -51,8 +51,34 @@ type Kept = (u64, Arc<DataShapes>);
 #[derive(Default)]
 pub(crate) struct Cache {
     kept: Mutex<HashMap<Option<u64>, Kept>>,
+    /// The layers being read, each by one caller (#1533): another caller who asks for the
+    /// same one after a write waits for it rather than reading it a second time beside it.
+    making: Mutex<HashMap<Making, Arc<Mutex<()>>>>,
     /// Layers read (not answered from those kept), for tests.
     made: std::sync::atomic::AtomicU64,
+}
+
+/// A layer being read: the store generation and the view's fingerprint.
+type Making = (u64, Option<u64>);
+
+/// A layer being read (#1533): taken off [`Cache::making`] when its reader is done, whether
+/// it kept one or not.
+struct Listed<'a> {
+    cache: &'a Cache,
+    key: Making,
+    turn: Arc<Mutex<()>>,
+}
+
+impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+        let mut making = lock(&self.cache.making);
+        if making
+            .get(&self.key)
+            .is_some_and(|t| Arc::ptr_eq(t, &self.turn))
+        {
+            making.remove(&self.key);
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -96,11 +122,33 @@ impl Engine {
             }
         };
         let cache = &self.profile.data_shapes;
-        if let Some(generation) = generation
-            && let Some((g, kept)) = lock(&cache.kept).get(&fingerprint)
-            && *g == generation
+        let hit = || {
+            let generation = generation?;
+            let kept = lock(&cache.kept);
+            let (g, shapes) = kept.get(&fingerprint)?;
+            (*g == generation).then(|| Arc::clone(shapes))
+        };
+        if let Some(shapes) = hit() {
+            return Ok(shapes);
+        }
+        // One caller reads a layer at a time (#1533), as for the profile (#1468): a second
+        // waits for the first, then finds it kept, or reads it itself when the first did not
+        // keep one.
+        let turn = generation.map(|g| {
+            let key = (g, fingerprint);
+            (key, Arc::clone(lock(&cache.making).entry(key).or_default()))
+        });
+        // Declared in this order, the turn is given up before it is taken off the list.
+        let _listed = turn.as_ref().map(|(key, t)| Listed {
+            cache,
+            key: *key,
+            turn: Arc::clone(t),
+        });
+        let _turn = turn.as_ref().map(|(_, t)| lock(t));
+        if turn.is_some()
+            && let Some(shapes) = hit()
         {
-            return Ok(Arc::clone(kept));
+            return Ok(shapes);
         }
         cache
             .made
@@ -335,5 +383,59 @@ mod tests {
         assert_eq!(seen.found, 1);
         assert!(seen.homes.contains_key(&iri("OtherShape")));
         assert!(!seen.homes.contains_key(&iri("StationShape")));
+    }
+
+    /// Callers who ask for the same layer at once after a write read it once (#1533); when
+    /// the one reading it stops without keeping it, the next caller reads it itself.
+    #[test]
+    fn callers_at_once_read_a_layer_once() {
+        let engine = engine();
+        let made = || engine.data_shapes_made();
+        engine
+            .update("INSERT DATA { <http://example.com/s2> a <http://example.com/Station> }")
+            .unwrap();
+        let start = std::sync::Barrier::new(4);
+        let layers: Vec<Arc<DataShapes>> = std::thread::scope(|scope| {
+            let callers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        engine.data_shapes_of(None, None).unwrap()
+                    })
+                })
+                .collect();
+            callers.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        assert_eq!(made(), 1);
+        assert!(layers.iter().all(|l| Arc::ptr_eq(l, &layers[0])));
+        assert!(lock(&engine.profile.data_shapes.making).is_empty());
+
+        // A reader that stops without keeping the layer: the caller waiting for it reads it.
+        engine
+            .update("INSERT DATA { <http://example.com/s3> a <http://example.com/Station> }")
+            .unwrap();
+        let generation = match engine.store() {
+            tripletrail_store::Dataset::TripleTrail(store) => store.generation(),
+            tripletrail_store::Dataset::Oxigraph(_) => unreachable!(),
+        };
+        let cache = &engine.profile.data_shapes;
+        let key = (generation, None);
+        let turn = Arc::clone(lock(&cache.making).entry(key).or_default());
+        let listed = Listed {
+            cache,
+            key,
+            turn: Arc::clone(&turn),
+        };
+        let held = lock(&turn);
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| engine.data_shapes_of(None, None).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert_eq!(made(), 1, "the second caller waits for the first");
+            drop(held);
+            drop(listed);
+            assert_eq!(waiting.join().unwrap().found, layers[0].found);
+        });
+        assert_eq!(made(), 2);
+        assert!(lock(&cache.making).is_empty());
     }
 }

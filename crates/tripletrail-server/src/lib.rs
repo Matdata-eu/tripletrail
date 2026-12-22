@@ -206,6 +206,13 @@ impl Basemap {
     pub const DEFAULT_MAXZOOM: u8 = 19;
 }
 
+/// Said at start, daily and in `/$/license` while an audit log runs without a licence that
+/// covers it (enterprise #228).
+#[cfg(feature = "enterprise")]
+pub const AUDIT_UNLICENSED: &str = "the audit log keeps running, but the TripleTrail Enterprise \
+     licence does not cover audit: a new audit log (a fresh file, or one rotated by hand) will \
+     not start until a licence that covers audit is installed";
+
 /// How long a connection may stay idle before the server closes it, unless the options say
 /// otherwise (`--keep-alive-timeout`).
 pub const DEFAULT_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -1086,13 +1093,17 @@ impl Server {
         #[cfg(feature = "enterprise")]
         let audit = match &options.audit_log {
             Some(path) => {
+                // A new audit log needs a licence that covers audit; one that is running goes
+                // on without (enterprise #228). Checked before anything is shipped.
+                let status = options.license_status();
+                tripletrail_enterprise::audit::may_start(path, &status)?;
                 let ship = options
                     .audit_syslog
                     .as_deref()
                     .map(tripletrail_enterprise::syslog::Shipper::start)
                     .transpose()?;
-                Some(tripletrail_enterprise::audit::Log::open_shipping(
-                    path, ship,
+                Some(tripletrail_enterprise::audit::Log::open_licensed(
+                    path, ship, &status,
                 )?)
             }
             None => None,

@@ -3568,10 +3568,21 @@ impl<'a> Rewriter<'a> {
     /// geometry if they have none) and between geometries. The other triples stay in the same
     /// group, so they restrict which geometries the spatial test (and its index lookup) sees.
     fn bgp(&mut self, patterns: Vec<TriplePattern>) -> GraphPattern {
+        self.seeded_bgp(patterns, None)
+    }
+
+    /// [`Self::bgp`], with `seeds` (VALUES of the group, of distinct rows with every value
+    /// bound) joined ahead of its relation triples' lookups, so that their tests are planned
+    /// from the seeds as in the FILTER form (#1518).
+    fn seeded_bgp(
+        &mut self,
+        patterns: Vec<TriplePattern>,
+        seeds: Option<GraphPattern>,
+    ) -> GraphPattern {
         let (virtuals, patterns): (Vec<_>, Vec<_>) = patterns
             .into_iter()
             .partition(|t| virtual_function(t).is_some());
-        let mut out = self.relation_bgp(patterns);
+        let mut out = self.relation_bgp(patterns, seeds);
         for t in virtuals {
             out = join(out, self.virtual_property(&t));
         }
@@ -3649,7 +3660,15 @@ impl<'a> Rewriter<'a> {
         union(bgp(vec![t.clone()]), computed)
     }
 
-    fn relation_bgp(&mut self, patterns: Vec<TriplePattern>) -> GraphPattern {
+    fn relation_bgp(
+        &mut self,
+        patterns: Vec<TriplePattern>,
+        seeds: Option<GraphPattern>,
+    ) -> GraphPattern {
+        let seeded = |p: GraphPattern| match &seeds {
+            Some(v) => join(v.clone(), p),
+            None => p,
+        };
         let relation = |t: &TriplePattern| match &t.predicate {
             NamedNodePattern::NamedNode(p) => p
                 .as_str()
@@ -3659,9 +3678,9 @@ impl<'a> Rewriter<'a> {
             NamedNodePattern::Variable(_) => None,
         };
         if !patterns.iter().any(|t| relation(t).is_some()) {
-            return bgp(patterns);
+            return seeded(bgp(patterns));
         }
-        let original = bgp(patterns.clone());
+        let original = seeded(bgp(patterns.clone()));
         let visible: Vec<Variable> = {
             let mut v: Vec<Variable> = in_scope(&original).into_iter().collect();
             v.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -3669,7 +3688,7 @@ impl<'a> Rewriter<'a> {
         };
         let (relations, plain): (Vec<_>, Vec<_>) =
             patterns.into_iter().partition(|t| relation(t).is_some());
-        let mut inner = bgp(plain);
+        let mut inner = seeded(bgp(plain));
         let mut test: Option<Expression> = None;
         let mut asserted = false;
         for t in &relations {
@@ -3713,6 +3732,57 @@ impl<'a> Rewriter<'a> {
                 variables: visible,
             }),
         }
+    }
+
+    /// A group (a join, flattened over its nested joins only) with a BGP of relation triples
+    /// among its operands (#1518). The relation triples are rewritten with the siblings that
+    /// narrow their sides, as the FILTER form plans its tests with the whole group: the other
+    /// BGPs' triples join the relation BGP's, and VALUES are joined ahead of the geometry
+    /// lookups. The rewrite ends in a DISTINCT, so a sibling joins it only when that keeps its
+    /// own rows apart: a BGP without blank nodes, a VALUES of distinct rows with every value
+    /// bound. The other operands stay outside, joined to the result.
+    fn relation_group(&mut self, p: GraphPattern) -> GraphPattern {
+        fn operands(p: GraphPattern, out: &mut Vec<GraphPattern>) {
+            match p {
+                GraphPattern::Join { left, right } => {
+                    operands(*left, out);
+                    operands(*right, out);
+                }
+                other => out.push(other),
+            }
+        }
+        let mut ops = Vec::new();
+        operands(p, &mut ops);
+        let (mut triples, mut seeds, mut rest) = (Vec::new(), None, Vec::new());
+        for op in ops {
+            match op {
+                GraphPattern::Bgp { patterns }
+                    if patterns.iter().any(is_relation) || !patterns.iter().any(has_blank_node) =>
+                {
+                    triples.extend(patterns);
+                }
+                GraphPattern::Values {
+                    variables,
+                    bindings,
+                } if distinct_bound_rows(&bindings) => {
+                    let v = GraphPattern::Values {
+                        variables,
+                        bindings,
+                    };
+                    seeds = Some(match seeds {
+                        None => v,
+                        Some(s) => join(s, v),
+                    });
+                }
+                other => rest.push(other),
+            }
+        }
+        let mut out = self.seeded_bgp(triples, seeds);
+        for op in rest {
+            let op = self.walk(op);
+            out = join(out, op);
+        }
+        out
     }
 
     /// Walks a pattern this rewriter generated (its BGPs hold no relation triples to expand,
@@ -3932,6 +4002,11 @@ impl<'a> Rewriter<'a> {
                         right: b(self.walk(*relation)),
                     }
                 }
+                G::Join { left, right }
+                    if self.exists == 0 && (has_relation(&left) || has_relation(&right)) =>
+                {
+                    self.relation_group(G::Join { left, right })
+                }
                 G::Join { left, right } => G::Join {
                     left: b(self.walk(*left)),
                     right: b(self.walk(*right)),
@@ -4044,18 +4119,37 @@ impl<'a> Rewriter<'a> {
     }
 }
 
+/// Whether `t` has a blank node (which a BGP does not project: two of its rows may differ in
+/// it alone).
+fn has_blank_node(t: &TriplePattern) -> bool {
+    matches!(t.subject, TermPattern::BlankNode(_)) || matches!(t.object, TermPattern::BlankNode(_))
+}
+
+/// Whether VALUES `rows` are pairwise distinct and bind every variable: joined to other
+/// patterns under a DISTINCT, each still gives its own rows.
+fn distinct_bound_rows(rows: &[Vec<Option<GroundTerm>>]) -> bool {
+    let mut seen = HashSet::new();
+    rows.iter()
+        .all(|r| r.iter().all(Option::is_some) && seen.insert(r))
+}
+
 /// Whether `p`'s join operands hold a GeoSPARQL relation triple.
 fn has_relation(p: &GraphPattern) -> bool {
     match p {
         GraphPattern::Join { left, right } => has_relation(left) || has_relation(right),
-        GraphPattern::Bgp { patterns } => patterns.iter().any(|t| match &t.predicate {
-            NamedNodePattern::NamedNode(p) => p
-                .as_str()
-                .strip_prefix(GEO)
-                .is_some_and(|n| RELATIONS.contains(&n) || NOT_INDEXABLE.contains(&n)),
-            NamedNodePattern::Variable(_) => false,
-        }),
+        GraphPattern::Bgp { patterns } => patterns.iter().any(is_relation),
         _ => false,
+    }
+}
+
+/// Whether `t` is a GeoSPARQL relation triple.
+fn is_relation(t: &TriplePattern) -> bool {
+    match &t.predicate {
+        NamedNodePattern::NamedNode(p) => p
+            .as_str()
+            .strip_prefix(GEO)
+            .is_some_and(|n| RELATIONS.contains(&n) || NOT_INDEXABLE.contains(&n)),
+        NamedNodePattern::Variable(_) => false,
     }
 }
 

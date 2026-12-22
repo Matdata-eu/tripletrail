@@ -183,6 +183,16 @@ window.TripleTrailRecords = (function () {
       }
     };
     document.addEventListener("click", outside);
+    // What the person does outside the drawer while a record is read (#1530): a record that
+    // arrives after it leaves the focus where they put it.
+    const acted = (e) => {
+      const box = document.getElementById("records-record");
+      if (!box || !box.contains(e.target)) state.acted = (state.acted || 0) + 1;
+    };
+    document.addEventListener("pointerdown", acted, true);
+    document.addEventListener("keydown", acted, true);
+    listeners.push(() => document.removeEventListener("pointerdown", acted, true));
+    listeners.push(() => document.removeEventListener("keydown", acted, true));
     listeners.push(() => document.removeEventListener("click", outside));
     listeners.push(() => document.removeEventListener("keydown", esc));
     navigator();
@@ -837,6 +847,9 @@ window.TripleTrailRecords = (function () {
    *  the element that takes the focus once it is drawn (the heading by default). */
   async function record(iri, { incoming = false, focus = null, cls: asked } = {}) {
     state.iri = iri;
+    // Focus moves to the record only while the person has done nothing else since (#1530).
+    const since = state.acted || 0;
+    const mayFocus = () => (state.acted || 0) === since;
     // The record's class: the grid's unless said otherwise; null when it is found below.
     state.recCls = asked === undefined ? state.cls : asked;
     writeLink();
@@ -871,7 +884,7 @@ window.TripleTrailRecords = (function () {
           ? el("p", { class: "records-gone", role: "status" }, "This record is not in the dataset: it may have been deleted, or you may not read it.")
           : el("p", { class: "error" }, e.message));
       position();
-      if (!focus) box.querySelector("h2").focus({ preventScroll: true });
+      if (!focus && mayFocus()) box.querySelector("h2").focus({ preventScroll: true });
       return;
     }
     if (state.iri !== iri) return;
@@ -909,7 +922,7 @@ window.TripleTrailRecords = (function () {
       box.replaceChildren(drawerNav(), head, said, el("p", { class: "records-gone", role: "status" },
         "This record is not in the dataset: it may have been deleted, or you may not read it."), actions);
       position();
-      if (!focus) head.querySelector("h2").focus({ preventScroll: true });
+      if (!focus && mayFocus()) head.querySelector("h2").focus({ preventScroll: true });
       return;
     }
     const drawn = []; // each row with its element, for the shapes' marks
@@ -976,10 +989,11 @@ window.TripleTrailRecords = (function () {
     const tablist = el("div", { class: "records-tabs", role: "tablist", "aria-label": "Record" }, order.map((k) => tabs[k]));
     box.replaceChildren(drawerNav(), head, said, actions, note,
       el("div", { class: "records-drawer-body" }, tablist, panes.details, panes.incoming, panes.triples));
-    pick(incoming ? "incoming" : "details", incoming);
+    pick(incoming ? "incoming" : "details", incoming && mayFocus());
     position();
     reveal(box);
     if (hit) queueMicrotask(() => hit.node.scrollIntoView({ block: "center" }));
+    if (!mayFocus()) return;
     if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
     else if (!incoming) head.querySelector("h2").focus({ preventScroll: true });
   }
