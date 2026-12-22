@@ -3841,6 +3841,41 @@ curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:7878/ds/api/v1/MainSt
 Classes that are subclasses of each other leave nothing out, and a feature of two unrelated
 classes stays in both. `shapes import-atlas` writes the setting in the `_set.ttl` it makes.
 
+### Shapes and an ontology in the data
+
+Shapes and ontologies are data too: a Turtle file may hold the SHACL shapes of its classes or
+the OWL ontology that declares them, and they stay triples you can query. They are not records,
+so TripleTrail generates no shape for SHACL's own classes (`sh:NodeShape`, `sh:PropertyShape`…),
+and the classes of OWL, RDF and RDFS (`owl:Class`, `owl:ObjectProperty`, `rdfs:Class`,
+`rdf:Property`…) are only on the Search page and the describe pages: no map layer, OGC
+collection, REST or GraphQL type, record form or AI class. Declare the stations as an OWL class
+and give them a shape, in the data:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/update --data-urlencode 'update=PREFIX ex: <https://example.org/rail#>
+PREFIX owl: <http://www.w3.org/2002/07/owl#>
+PREFIX sh: <http://www.w3.org/ns/shacl#>
+INSERT DATA { ex:Station a owl:Class . ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station }' > /dev/null
+curl -s 'http://localhost:7878/ds/api/v1' | grep -o '"id":"[A-Za-z]*"'
+curl -s 'http://localhost:7878/ds/search/classes' | grep -o '"class":"[^"]*owl#Class"'
+```
+
+<!-- test: output -->
+```text
+"id":"MainStation"
+"id":"Section"
+"id":"Station"
+"id":"Works"
+"id":"connection"
+"id":"section"
+"id":"track"
+"class":"http://www.w3.org/2002/07/owl#Class"
+```
+
+The REST API has no `Class` or `NodeShape` among its types, and Search lists the ontology's classes after the records.
+To read shapes in the data as the dataset's shapes, put them in the dataset's own set.
+
 ## What you learnt
 
 - The Map page, describe pages, the Search and Explore pages, OGC API Features, vector tiles and the REST API work on any

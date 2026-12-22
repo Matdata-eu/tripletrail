@@ -777,7 +777,7 @@ shapes (`sh:property`) and of the blank nodes they hold, with `reader=` and `pro
 for the whole set. A shape that is not there is a 404, and a value that is not an IRI a 400. The
 Shapes page's **Turtle** tab reads it.
 
-The generated set has a node shape per class (`urn:tripletrail:shape:` and the class IRI,
+The generated set has a node shape per class, but for SHACL's own (see below) (`urn:tripletrail:shape:` and the class IRI,
 percent-encoded, so a customised set can override it by IRI) with:
 
 - per property a property shape: `sh:path`, `sh:name` (the property's label, else its local
@@ -825,6 +825,12 @@ percent-encoded, so a customised set can override it by IRI) with:
   `era:InfrastructureElement` over operational points, tracks and sections). The sample of the
   first instances tells first; when it says yes, the profile reads every instance's types to
   confirm, as the instances outside the sample may have no other type.
+  The vocabularies' own classes are not records (#1499): SHACL's classes (`sh:NodeShape`,
+  `sh:PropertyShape`, SHACL-AF's rules and functions: shapes held in the data) get no
+  generated shape, and the classes of OWL, RDF and RDFS (`owl:Class`, `owl:ObjectProperty`,
+  `owl:NamedIndividual`, `rdfs:Class`, `rdf:Property`…: an ontology in the data) are
+  `tts:hiddenFrom` every reader but `search`, `describe` and `validation`. Their triples stay
+  data, for SPARQL and the describe pages.
 
 `reader=` (`validation`, `map`, `describe`, `search`, `ogc-features`, `rest-api`, `graphql`,
 `ai`, `forms`) answers that reader's projection: shapes it is `tts:hiddenFrom`, or not `tts:onlyFor`,

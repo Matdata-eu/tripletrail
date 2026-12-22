@@ -291,7 +291,8 @@ pub fn generate(profile: &DatasetProfile) -> Graph {
     }
     let mut node_keys = HashSet::new();
     let mut colours = PALETTE.iter().cycle();
-    for class in &profile.classes {
+    // SHACL's own classes (the shapes in the data) are never records (#1499).
+    for class in profile.classes.iter().filter(|c| !is_shacl_class(&c.class)) {
         // An umbrella class's features are drawn as those of its narrower classes.
         let off_map = is_geometry_class(&class.class) || class.umbrella;
         node_shape(
@@ -305,6 +306,29 @@ pub fn generate(profile: &DatasetProfile) -> Graph {
     }
     graph
 }
+
+/// SHACL's own classes (`sh:NodeShape`, `sh:PropertyShape`, SHACL-AF's rules and functions…):
+/// shapes held in the data, which get no generated shape of their own (#1499).
+fn is_shacl_class(class: &NamedNode) -> bool {
+    class.as_str().starts_with("http://www.w3.org/ns/shacl#")
+}
+
+/// The classes of OWL, RDF and RDFS, which describe an ontology rather than the data
+/// (`owl:Class`, `owl:ObjectProperty`, `rdfs:Class`, `rdf:Property`, `owl:Restriction`…): their
+/// generated shapes are read by Search and the describe pages only (#1499). That includes
+/// `owl:NamedIndividual` and `owl:Thing`, which only repeat what an individual's own classes say.
+fn is_vocabulary_class(class: &NamedNode) -> bool {
+    [
+        "http://www.w3.org/2002/07/owl#",
+        "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+        "http://www.w3.org/2000/01/rdf-schema#",
+    ]
+    .iter()
+    .any(|ns| class.as_str().starts_with(ns))
+}
+
+/// The readers that show an ontology's own classes: the rest leave them out (#1499).
+const VOCABULARY_READERS: [Reader; 3] = [Reader::Search, Reader::Describe, Reader::Validation];
 
 /// GeoSPARQL's and Simple Features' classes (`geo:Geometry`, `sf:Point`…): their instances
 /// are the geometries of features, which the map draws as those features.
@@ -351,7 +375,14 @@ fn node_shape<'a>(
         add(graph, tts("labelPath"), label.clone().into());
         add(graph, tts("searchable"), Literal::from(true).into());
     }
-    if class.geometries.is_empty() {
+    if is_vocabulary_class(&class.class) {
+        for reader in Reader::ALL
+            .into_iter()
+            .filter(|r| !VOCABULARY_READERS.contains(r))
+        {
+            add(graph, tts("hiddenFrom"), reader.iri().into());
+        }
+    } else if class.geometries.is_empty() {
         for reader in [Reader::Map, Reader::OgcFeatures] {
             add(graph, tts("hiddenFrom"), reader.iri().into());
         }
