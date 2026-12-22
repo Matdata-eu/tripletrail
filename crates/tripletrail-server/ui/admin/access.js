@@ -67,10 +67,12 @@ window.TripleTrailAccess = (function () {
       o.review ? await proposalsSection() : null,
       table("Datasets", ["Dataset", "Policies", "Files", ""], o.datasets.map((d) =>
         el("tr", {},
-          el("th", { scope: "row" }, el("a", { href: "/$/ui/access/" + encodeURIComponent(d.name), "data-route": true }, d.name)),
+          el("th", { scope: "row" }, el("a", { href: "/$/ui/access/" + encodeURIComponent(d.name), "data-route": true }, d.name),
+            // A name pattern covers every dataset whose name starts with its prefix (#1535).
+            d.pattern ? el("span", { class: "muted small" }, ` (${d.covers} dataset${d.covers === 1 ? "" : "s"})`) : null),
           el("td", {}, d.closed ? el("span", { class: "access-badge bad" }, "closed") :
             d.policies.length ? el("ul", { class: "access-list" }, d.policies.map((p) => el("li", {}, who(p), " ", badges(p)))) : el("span", { class: "muted" }, "open (no policies)")),
-          el("td", { class: "small" }, d.ownPolicies ? d.files.join(", ") : el("span", { class: "muted" }, "default policies")),
+          el("td", { class: "small" }, d.ownPolicies ? d.files.join(", ") : el("span", { class: "muted" }, d.entry ? `policies of ${d.entry}` : "default policies")),
           el("td", {}, el("a", { href: "/$/ui/access/" + encodeURIComponent(d.name), "data-route": true, class: "btn small" }, "Edit access"))))),
       anonymousSwitch(o),
       table("API keys", ["Label", "Agent", "Groups", "Datasets", "Expires", "Last used", "Id", ""], o.keys.map((k) =>
@@ -320,7 +322,9 @@ window.TripleTrailAccess = (function () {
   const slug = (s) => s.replace(/^.*[/#:]/, "").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "policy";
 
   async function matrix(name) {
-    const [o, g] = await Promise.all([ui.api("GET", "/$/access"), ui.api("GET", `/$/access/datasets/${encodeURIComponent(name)}/graphs`)]);
+    // A name pattern (#1535) is no dataset of its own, so it has no graphs to list.
+    const [o, g] = await Promise.all([ui.api("GET", "/$/access"),
+      name.endsWith("*") ? { graphs: [] } : ui.api("GET", `/$/access/datasets/${encodeURIComponent(name)}/graphs`)]);
     const d = o.datasets.find((x) => x.name === name);
     if (!d) { fill(page(), el("p", { class: "error" }, `No dataset ${name}.`)); return; }
     // Working copies; saved policy by policy.
@@ -401,7 +405,8 @@ window.TripleTrailAccess = (function () {
       el("h2", {}, `Access to ${name}`),
       intro(),
       !d.editable ? el("p", { class: "access-warning" }, "These policies are not in Turtle (.ttl) files and cannot be edited here.") : null,
-      !d.ownPolicies ? el("p", { class: "muted" }, "This dataset uses the default policies. Saving gives it its own policy file, starting as a copy of them.") : null,
+      d.pattern ? el("p", { class: "muted" }, `These policies apply to every dataset whose name starts with ${name.slice(0, -1)} and that has no entry of its own.`) : null,
+      !d.ownPolicies ? el("p", { class: "muted" }, `This dataset uses ${d.entry ? `the policies of ${d.entry}` : "the default policies"}. Saving gives it its own policy file, starting as a copy of them.`) : null,
       blank ? el("p", { class: "muted small" }, `${blank} polic${blank > 1 ? "ies" : "y"} without an IRI are not shown and stay as they are.`) : null,
       el("div", { class: "access-scroll" }, grid),
       el("div", { class: "access-row" }, principal, el("button", { type: "button", class: "btn", onclick: addColumn }, "Add column")),

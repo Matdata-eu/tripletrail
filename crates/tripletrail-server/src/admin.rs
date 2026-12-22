@@ -668,6 +668,123 @@ pub(crate) fn bearer_is(request: &Request, token: &str) -> bool {
             == 0
 }
 
+/// Which datasets a caller who is no server admin sees in the listings of `/$/` (#1535):
+/// `None` for all of them.
+type Scope<'a> = Option<Box<dyn Fn(&str) -> bool + 'a>>;
+
+/// Refuses what `caller` may not do under `/$/`, and gives the datasets its listings show.
+///
+/// A dataset's admins (`datasets.<name>.admins`, or a `prefix*` entry's, #1535) detach, back
+/// up, compact, upgrade and swap it, and create datasets whose names they would admin; a swap
+/// needs both the alias and its new target in scope. Opening a directory of the server,
+/// snapshots to a server path and everything server-wide stay with server admins.
+fn scope<'a>(
+    state: &'a State,
+    caller: Option<&'a crate::auth::Caller>,
+    method: &Method,
+    rest: &[&str],
+    params: &Params,
+    changes: bool,
+) -> Result<Scope<'a>, HttpError> {
+    let Some(caller) = caller.filter(|c| !c.is_admin()) else {
+        return Ok(None);
+    };
+    let dataset_admin = move |name: &str| {
+        state
+            .auth
+            .as_ref()
+            .is_some_and(|a| a.access(caller, &[name]).admin)
+    };
+    let backup_admin =
+        |file: &str| BackupName::parse(file).is_some_and(|b| dataset_admin(b.dataset));
+    let new_dataset = || {
+        let Some(name) = params.get("name").or_else(|| params.get("dbName")) else {
+            return false;
+        };
+        dataset_admin(name.strip_prefix('/').unwrap_or(name))
+            && params.get("location").is_none()
+            && params.get("from").is_none_or(backup_admin)
+            && params
+                .get("alias-of")
+                .or_else(|| params.get("aliasOf"))
+                .is_none_or(dataset_admin)
+    };
+    // A key limited to some datasets sees nothing of the others; listings show its own.
+    let limited = caller.datasets.is_some();
+    let monitor = caller.in_group(crate::auth::MONITOR);
+    let policies = state.auth.as_ref().is_some_and(|a| a.policies_on());
+    let get = matches!(method, Method::Get | Method::Head);
+    // The dataset list shows what the caller may read; these show a dataset's admins their own.
+    let listing = get && matches!(rest, ["backups-list" | "tasks"] | ["tasks", _]);
+    let allowed = match (method, rest) {
+        (Method::Delete, ["datasets", name])
+        | (Method::Post, ["backup", name])
+        | (Method::Post, ["compact", name])
+        | (Method::Post, ["digest", name])
+        | (Method::Post, ["datasets", name, "entailment"]) => dataset_admin(name),
+        // File names and sizes of the store: its admins only, reads included.
+        (_, ["datasets", name, "upgrade"]) => dataset_admin(name),
+        (Method::Post, ["diff", name]) => {
+            dataset_admin(name) && params.get("to").is_some_and(dataset_admin)
+        }
+        // Both ends, so that no alias is pointed at another's data, nor another's alias moved.
+        (Method::Post, ["datasets", alias, "swap"]) => {
+            dataset_admin(alias)
+                && params
+                    .get("to")
+                    .or_else(|| params.get("target"))
+                    .is_some_and(dataset_admin)
+        }
+        (Method::Post, ["datasets"]) => new_dataset(),
+        _ if limited => {
+            listing
+                || (get && matches!(rest, ["datasets"] | ["datasets", _]))
+                || matches!(rest, ["ping" | "ready"] | ["role", _])
+        }
+        // Binding a repository names files and URLs of the server: server admins only.
+        (_, ["datasets", _, "shapes", "git"]) if changes => false,
+        // A dataset's shape editors propose changes (and refresh the proposals) as its
+        // admins do; the review on the forge decides (#145).
+        (_, ["datasets", name, "shapes", "proposals"]) if changes => {
+            dataset_admin(name)
+                || state
+                    .auth
+                    .as_ref()
+                    .is_some_and(|a| a.edits_shapes(caller, &[name]))
+        }
+        // A dataset's admins keep its shapes.
+        (_, ["datasets", name, "shapes", ..]) if changes => dataset_admin(name),
+        _ => !changes,
+    };
+    if !allowed {
+        return Err(crate::auth::refuse(
+            caller,
+            if limited {
+                "A key limited to datasets has no access to this part of /$/"
+            } else {
+                "This needs the group tripletrail:admin (or, for one dataset, its admins)"
+            },
+        ));
+    }
+    // With policies, the server-wide pages name every dataset; the task and backup lists
+    // show a dataset's admins their own.
+    if !changes
+        && !monitor
+        && policies
+        && matches!(
+            rest,
+            ["server" | "metrics" | "status" | "limits" | "license"]
+        )
+    {
+        return Err(crate::auth::refuse(
+            caller,
+            "This needs the group tripletrail:admin or tripletrail:monitor",
+        ));
+    }
+    Ok(((limited || policies) && !monitor && listing)
+        .then(|| Box::new(dataset_admin) as Box<dyn Fn(&str) -> bool>))
+}
+
 /// A push webhook, which `…/shapes/pull` checks against the binding's secret itself.
 fn webhook(request: &Request) -> bool {
     #[cfg(feature = "git")]
@@ -711,83 +828,6 @@ pub(crate) fn route(
         context.changes = true;
     }
     let changes = changes || refreshing;
-    // A key limited to some datasets sees nothing of the others, here included.
-    if let Some(caller) = caller
-        && caller.datasets.is_some()
-        && !caller.is_admin()
-        && !matches!(rest, ["ping" | "ready"] | ["role", _])
-    {
-        return Err(crate::auth::refuse(
-            caller,
-            "A key limited to datasets has no access to /$/",
-        ));
-    }
-    if let Some(caller) = caller
-        && !caller.is_admin()
-    {
-        // Detaching, backing up and compacting one dataset is open to that dataset's admins too; every
-        // other change (new datasets, swaps, snapshots to a server path) to server admins.
-        let dataset_admin = |name: &str| {
-            state
-                .auth
-                .as_ref()
-                .is_some_and(|a| a.access(caller, &[name]).admin)
-        };
-        let allowed = match (&method, rest) {
-            (Method::Delete, ["datasets", name])
-            | (Method::Post, ["backup", name])
-            | (Method::Post, ["compact", name])
-            | (Method::Post, ["digest", name]) => dataset_admin(name),
-            // File names and sizes of the store: its admins only, reads included.
-            (_, ["datasets", name, "upgrade"]) => dataset_admin(name),
-            (Method::Post, ["diff", name]) => {
-                dataset_admin(name) && params.get("to").is_some_and(dataset_admin)
-            }
-            // Binding a repository names files and URLs of the server: server admins only.
-            (_, ["datasets", _, "shapes", "git"]) if changes => false,
-            // A dataset's shape editors propose changes (and refresh the proposals) as its
-            // admins do; the review on the forge decides (#145).
-            (_, ["datasets", name, "shapes", "proposals"]) if changes => {
-                dataset_admin(name)
-                    || state
-                        .auth
-                        .as_ref()
-                        .is_some_and(|a| a.edits_shapes(caller, &[name]))
-            }
-            // A dataset's admins keep its shapes.
-            (_, ["datasets", name, "shapes", ..]) if changes => dataset_admin(name),
-            _ => !changes,
-        };
-        if !allowed {
-            return Err(crate::auth::refuse(
-                caller,
-                "This needs the group tripletrail:admin (or, for one dataset, its admins)",
-            ));
-        }
-        // With policies, the server-wide pages name every dataset.
-        let monitor = caller.in_group(crate::auth::MONITOR);
-        if !changes
-            && !monitor
-            && state.auth.as_ref().is_some_and(|a| a.policies_on())
-            && matches!(
-                rest,
-                [
-                    "server"
-                        | "metrics"
-                        | "status"
-                        | "tasks"
-                        | "backups-list"
-                        | "limits"
-                        | "license"
-                ] | ["tasks", _]
-            )
-        {
-            return Err(crate::auth::refuse(
-                caller,
-                "This needs the group tripletrail:admin or tripletrail:monitor",
-            ));
-        }
-    }
     if caller.is_none() && changes && !authorized(state, request) {
         return Err(HttpError(
             401,
@@ -805,6 +845,9 @@ pub(crate) fn route(
             .0
             .extend(form_urlencoded::parse(body.as_bytes()).into_owned());
     }
+    // Who may do what under /$/ is checked once the form body's parameters are in: a new
+    // dataset's name and a swap's target can come in either.
+    let scope = scope(state, caller, &method, rest, params, changes)?;
     let get = matches!(method, Method::Get | Method::Head);
     match rest {
         ["ping"] => Ok(Reply::bytes(200, "text/plain", b"ok\n".to_vec())),
@@ -1057,7 +1100,7 @@ pub(crate) fn route(
         }
         ["digest", name] if method == Method::Post => digest(state, name),
         ["diff", name] if method == Method::Post => diff(state, name, params),
-        ["backups-list"] if get => backups_list(state),
+        ["backups-list"] if get => backups_list(state, scope.as_deref()),
         ["backups", file, "verify"] if method == Method::Post => verify_backup(state, file),
         ["tasks"] if get => {
             let tasks: Vec<Value> = state
@@ -1065,6 +1108,7 @@ pub(crate) fn route(
                 .list
                 .lock_unpoisoned()
                 .iter()
+                .filter(|t| scope.as_ref().is_none_or(|s| s(&t.dataset)))
                 .map(|t| t.to_json())
                 .collect();
             Ok(json_reply(200, &Value::Array(tasks)))
@@ -1074,6 +1118,7 @@ pub(crate) fn route(
                 .parse::<u64>()
                 .ok()
                 .and_then(|id| state.tasks.get(id))
+                .filter(|t| scope.as_ref().is_none_or(|s| s(&t.dataset)))
                 .ok_or_else(|| HttpError(404, format!("No task {id}")))?;
             Ok(json_reply(200, &task.to_json()))
         }
@@ -2662,7 +2707,8 @@ fn size_of(path: &Path) -> u64 {
     }
 }
 
-fn backups_list(state: &State) -> Result<Reply, HttpError> {
+/// The backup files, of the datasets `scope` keeps (#1535) when given.
+fn backups_list(state: &State, scope: Option<&dyn Fn(&str) -> bool>) -> Result<Reply, HttpError> {
     let dir = backup_dir(state)?;
     let mut files: Vec<(String, u64, Option<SystemTime>)> = match std::fs::read_dir(dir) {
         Ok(entries) => entries
@@ -2670,7 +2716,8 @@ fn backups_list(state: &State) -> Result<Reply, HttpError> {
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let meta = e.metadata().ok()?;
-                let listed = meta.is_file() || (meta.is_dir() && is_store_backup(&name));
+                let listed = (meta.is_file() || (meta.is_dir() && is_store_backup(&name)))
+                    && scope.is_none_or(|s| BackupName::parse(&name).is_some_and(|b| s(b.dataset)));
                 (listed && !name.starts_with('.'))
                     .then(|| (name, size_of(&e.path()), meta.modified().ok()))
             })

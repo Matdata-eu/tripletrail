@@ -267,6 +267,86 @@ graph store POST 201
 records. The policy can mix the grants, for example `sg:writeGraph` on a working graph and
 `sg:appendGraph` on a log.
 
+### Admins of a group of datasets
+
+On a server that several applications share, each application often rebuilds its own data:
+it loads into a fresh dataset, points an alias at it, and drops the old one. A key in
+`tripletrail:admin` could do that, but it could also drop everyone else's data. A name
+pattern in the configuration's `datasets` gives the application exactly its own datasets: a
+name ending in `*` covers every dataset, and alias, whose name starts with the rest. Save as
+`builder-auth.json`, with a key for the application (`tripletrail hash-key
+net-builder-secret`):
+
+<!-- test: file builder-auth.json -->
+```json
+{
+  "auth": {
+    "apiKeys": [
+      { "sha256": "118fcd86048279b35a3527d0210a6b48a525068729af47590b691adc68f739bd",
+        "agent": "https://example.org/programs/net-builder", "groups": ["net-builders"],
+        "datasets": ["net*"] }
+    ]
+  },
+  "datasets": {
+    "net*": { "admins": ["net-builders"] }
+  }
+}
+```
+
+<!-- test: serve -->
+```sh
+tripletrail serve --load network.ttl --auth-config builder-auth.json
+```
+
+The application makes `net-1` and an alias `net` for it, then builds `net-2`, swaps the
+alias and drops `net-1`:
+
+<!-- test: run -->
+```sh
+key=(-H "Authorization: Bearer net-builder-secret")
+admin=http://localhost:7878/\$
+curl -s -o /dev/null -w 'create net-1 %{http_code}\n' "${key[@]}" -X POST "$admin/datasets?name=net-1&dbType=mem"
+curl -s -o /dev/null -w 'alias net %{http_code}\n' "${key[@]}" -X POST "$admin/datasets?name=net&alias-of=net-1"
+curl -s -o /dev/null -w 'create net-2 %{http_code}\n' "${key[@]}" -X POST "$admin/datasets?name=net-2&dbType=mem"
+curl -s -o /dev/null -w 'swap %{http_code}\n' "${key[@]}" -X POST "$admin/datasets/net/swap?to=net-2"
+curl -s -o /dev/null -w 'drop net-1 %{http_code}\n' "${key[@]}" -X DELETE "$admin/datasets/net-1"
+```
+
+<!-- test: output -->
+```text
+create net-1 200
+alias net 200
+create net-2 200
+swap 200
+drop net-1 200
+```
+
+Everything outside the pattern is refused: a dataset of another name, pointing the alias at
+another dataset, dropping one, and the server-wide pages such as the Access API:
+
+<!-- test: run -->
+```sh
+key=(-H "Authorization: Bearer net-builder-secret")
+admin=http://localhost:7878/\$
+curl -s -o /dev/null -w 'create geo-1 %{http_code}\n' "${key[@]}" -X POST "$admin/datasets?name=geo-1&dbType=mem"
+curl -s -o /dev/null -w 'swap to ds %{http_code}\n' "${key[@]}" -X POST "$admin/datasets/net/swap?to=ds"
+curl -s -o /dev/null -w 'drop ds %{http_code}\n' "${key[@]}" -X DELETE "$admin/datasets/ds"
+curl -s -o /dev/null -w 'access %{http_code}\n' "${key[@]}" "$admin/access"
+```
+
+<!-- test: output -->
+```text
+create geo-1 403
+swap to ds 403
+drop ds 403
+access 403
+```
+
+A dataset's own entry in `datasets` wins over a pattern, and a longer pattern over a shorter
+one, so `"net-archive": {"admins": ["archivists"]}` keeps that one dataset from the builder.
+The pattern's `policies` and `shapeEditors` apply to its datasets in the same way, and the
+Access page shows the pattern as a row of its own, with how many datasets it covers.
+
 ## Rows hidden from some callers
 
 Row-level policies are a feature of **TripleTrail Enterprise** (see
@@ -758,6 +838,8 @@ and [running it in production](13-production.md) for the rest.
 - `--update-token` and `--admin-token` are the quick way to protect writes and the admin API.
 - `--auth-config` gives each person or program a key, an agent and groups.
 - Policies decide per dataset, per graph and per resource who reads and who writes.
+- A name ending in `*` in `datasets` gives an application's admins a group of datasets of its
+  own, to create, swap and drop, and nothing else.
 - `sg:visibleIf` hides the resources a shape rejects from every answer; `sg:editableIf` limits
   which of them a caller may change; the explain page says which rule hides what. Row-level
   policies need TripleTrail Enterprise.
