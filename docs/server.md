@@ -3586,6 +3586,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   /srv/tt/scratch, kept after a restart.") and a button named after it (Create dataset, Restore,
   Open, Add alias). What the server cannot offer is greyed out with the reason: *On disk* without
   `--location`, *Restore a backup* while there are no backups (with a link to Tasks & backups),
+  or, on a server with no backup directory (neither `--location` nor `--backup-dir`), with how to
+  start it to make backups (#1501; the dialog then does not ask `/$/backups-list`),
   *Add an alias* while there is no dataset. Picking a backup suggests the name
   `<dataset>_restored`. The dialog sends the same `POST /$/datasets` parameters as before.
 - **Query**: [MatGUI](https://github.com/Matdata-eu/Matgui) on the chosen dataset, with its
