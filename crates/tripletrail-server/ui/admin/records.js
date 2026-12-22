@@ -237,6 +237,20 @@ window.TripleTrailRecords = (function () {
     const rank = (p) => (named(p) ? 0 : p.kind === "geometry" || p.kind === "object" ? 2 : 1);
     return c.properties.map((p, i) => [p, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([p]) => p);
   }
+  /** How the grid heads a key (#1503): the label as its name column (the class's title), the
+   *  geometry as Geometry, a column by its title. The filter list and chips say the same. */
+  function headingOf(c, p) {
+    if (c && c.label && (p.path === c.label || p.path === "<" + c.label + ">")) return c.title || c.id;
+    if (p.kind === "geometry") return "Geometry";
+    return p.title || p.key;
+  }
+  /** What a value for `op` on a key of `kind` looks like, for a value that does not fit (#1503). */
+  function expects(kind, op) {
+    if (kind === "number") return op === "between" ? "two numbers, such as 20..60" : "a number, such as 120";
+    if (kind === "date") return "a date, such as " + new Date().toISOString().slice(0, 10);
+    if (kind === "reference" || kind === "iri") return "a label or an IRI";
+    return "some text";
+  }
   /** Whether a key has a value at all: what every kind takes (#1486). */
   const PRESENCE = [{ op: "exists", says: "has a value" }, { op: "missing", says: "has no value" }];
   /** The operators a key of `kind` takes: the search's `op`, how a chip writes it, and whether
@@ -279,7 +293,7 @@ window.TripleTrailRecords = (function () {
   function chipText(cls, c) {
     const p = cls.properties.find((x) => x.key === c.key);
     const o = opsOf(p ? p.kind : "").find((x) => x.op === c.op) || { says: c.op };
-    const name = (p && (p.title || p.key)) || c.key;
+    const name = p ? headingOf(cls, p) : c.key;
     return name + " " + o.says + (c.value == null ? "" : " " + (c.op === "between" ? c.value.replaceAll("..", "–") : c.value));
   }
 
@@ -566,7 +580,7 @@ window.TripleTrailRecords = (function () {
   /** + Filter: a small form that picks a column, an operator fitting its kind and a value. */
   function filterAdder(cls, keys, made) {
     const wrap = el("details", { class: "records-add-filter", id: "records-add-filter" });
-    const key = el("select", { id: "records-filter-key", "aria-label": "Column" }, keys.map((p) => el("option", { value: p.key }, p.title || p.key)));
+    const key = el("select", { id: "records-filter-key", "aria-label": "Column" }, keys.map((p) => el("option", { value: p.key }, headingOf(cls, p))));
     const op = el("select", { id: "records-filter-op", "aria-label": "Operator" });
     const value = el("input", { type: "text", id: "records-filter-value", "aria-label": "Value" });
     const said = el("span", { class: "small error", role: "status" });
@@ -584,7 +598,12 @@ window.TripleTrailRecords = (function () {
     op.onchange = hint;
     const add = () => {
       const c = chip(cls, key.value, op.value, value.value);
-      if (!c) { said.textContent = "Give a value that fits " + (keys.find((p) => p.key === key.value)?.title || key.value) + "."; value.focus(); return; }
+      if (!c) {
+        const p = keys.find((x) => x.key === key.value);
+        said.textContent = (p ? headingOf(cls, p) : key.value) + " takes " + expects(p && p.kind, op.value) + ".";
+        value.focus();
+        return;
+      }
       said.textContent = "";
       value.value = "";
       wrap.open = false;
