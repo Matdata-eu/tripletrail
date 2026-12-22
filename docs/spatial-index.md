@@ -247,6 +247,15 @@ with that predicate, the original pattern is unioned in. The "no default geometr
 `MINUS` when the side is a variable: `FILTER NOT EXISTS` was evaluated once per row and made the
 all-pairs query 100 times slower.
 
+The relation triples are planned with their whole group (#1518), as the FILTER form is: the
+group's other triples, also those a `VALUES` between them puts in another BGP, and its `VALUES`
+narrow the relation's sides before the index is probed. `VALUES ?a { … 10 features … }
+?a geo:sfIntersects ?b` on the 5,000 squares above takes 10 ms rather than 1.2 s (a sweep of
+every pair, joined with the seeds afterwards), and a chain of two relations from the same seeds
+22 ms rather than 5.9 s. A `VALUES` with a repeated row or an unbound value, or a BGP with a
+blank node, stays outside the rewrite (it ends in a `DISTINCT`, which would merge its rows), and
+is joined afterwards as before.
+
 ### Nearest neighbours
 
 A SELECT whose solutions are ordered first by ascending `geof:distance(?w, C [, unit])`,
