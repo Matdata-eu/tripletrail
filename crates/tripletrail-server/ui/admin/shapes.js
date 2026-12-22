@@ -296,6 +296,7 @@ window.TripleTrailShapes = (function () {
     if (s.layer === "own" && s.file && state.outline.shapes.filter((x) => x.file === s.file && x.layer === "own").length > 1)
       return { key: "f:" + s.file, label: s.file.replace(/\.ttl$/, ""), rank: 1 };
     if (s.layer === "own") return { key: "own", label: "The own set", rank: 1 };
+    if (s.layer === "data") return { key: "data", label: "From the data", rank: 2 };
     if (s.layer === "pack") return { key: "pack", label: "From the pack", rank: 2 };
     return { key: "generated", label: "Generated from the data", rank: 3 };
   }
@@ -421,7 +422,13 @@ window.TripleTrailShapes = (function () {
 
   function layerText(s) {
     return s.layer === "own" ? "In the dataset's own set" + (s.file ? ", file " + s.file : "")
+      : s.layer === "data" ? "In the data, " + homes(s) + ": changed by writing the data"
       : s.layer === "pack" ? "From the installed shape pack" : "Generated from the data";
+  }
+  /** Where the data holds a shape (#1482): its graphs, `null` being the default graph. */
+  function homes(s) {
+    const graphs = (s.graphs || []).map((g) => g === null ? "the default graph" : "graph " + g);
+    return graphs.length ? graphs.join(", ") : "its graphs";
   }
 
   // ---------- the table of settings ----------
@@ -1510,7 +1517,7 @@ window.TripleTrailShapes = (function () {
       }
     };
     return el("section", { class: "shapes-main" },
-      el("h3", {}, title(s), " ", el("span", { class: "shapes-layer " + s.layer }, s.layer)),
+      el("h3", {}, title(s), " ", el("span", { class: "shapes-layer " + s.layer, title: layerText(s) }, s.layer)),
       el("p", { class: "muted small" }, el("code", {}, s.iri), ui.copyButton(s.iri), " · ", layerText(s),
         s.classes.length ? " · targets " : null,
         ...s.classes.flatMap((c, i) => [i ? ", " : null, el("code", { title: c }, short(c))])),
@@ -1541,7 +1548,7 @@ window.TripleTrailShapes = (function () {
 
   // ---------- Diagram (#1106): every node shape as a class diagram ----------
   const Dgm = window.TripleTrailShapesDiagram;
-  const LAYERS = [["own", "Own set"], ["pack", "Pack"], ["generated", "Generated"]];
+  const LAYERS = [["own", "Own set"], ["data", "Data"], ["pack", "Pack"], ["generated", "Generated"]];
   const dKey = () => "tripletrail-shapes-diagram:" + encodeURIComponent(state.who || "") + ":" + encodeURIComponent(state.ds);
   /** The positions dragged to, kept in this browser per dataset and user. */
   function keptPositions() {
@@ -2481,7 +2488,9 @@ window.TripleTrailShapes = (function () {
     const chosen = s.properties.find((q) => q.path === state.formFor);
     const one = state.lens !== "all";
     return el("div", { class: "shapes-properties" },
-      s.layer !== "own" && canSave ? el("p", { class: "muted small" }, "Saving a change writes the changes to the dataset's own set; the rest of the shape still comes from the ", s.layer, " one.") : null,
+      s.layer === "data" ? el("p", { class: "muted small", id: "shapes-data-home" }, "This shape is in the data, ", homes(s),
+        ": change it there by writing the data.", canSave ? " Saving a change here writes it to the dataset's own set, over the data's shape." : "") : null,
+      s.layer !== "own" && s.layer !== "data" && canSave ? el("p", { class: "muted small" }, "Saving a change writes the changes to the dataset's own set; the rest of the shape still comes from the ", s.layer, " one.") : null,
       el("div", { class: "shapes-node" },
         el("label", {}, "Name ", input(s, null, "name", "text")),
         el("label", {}, "Key ", input(s, null, "key", "text")),

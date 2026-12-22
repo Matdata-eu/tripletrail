@@ -1023,6 +1023,9 @@ wins over both.
 - With [only the classes with shapes](#admin-api) shown (`generatedShapes=false`), a class
   that a data shape targets counts as declared, so a dataset can run on the shapes in its data
   alone.
+- The Shapes page lists them under **From the data**, each with the graphs that hold it. They
+  are changed by writing the data; a change saved on the page goes to the own set, over the
+  data's shape.
 - `…/shapes/sparql` holds the layer in the named graph `urn:tripletrail:shapes:data`, and
   [validity](#validity) declarations (`tts:validity`, `tts:time`) in the data's shapes apply.
 
@@ -1075,9 +1078,11 @@ The UI's **Shapes** page (`/$/ui/shapes/{name}`, #145) reads and changes the sha
 two requests:
 
 - `GET …/shapes/outline` gives every node shape of the layers together (generated < pack <
-  own), with `iri`, `classes`, `layer` (`generated`, `pack` or `own`), `overrides` (an own or
-  pack shape that replaces a lower one), `refines` (it changes the lower one, with
-  `tts:refines`), `file` (the own file that holds it), `instances`, its
+  data < own), with `iri`, `classes`, `layer` (`generated`, `pack`, `data` or `own`),
+  `overrides` (an own, data or pack shape that replaces a lower one), `refines` (it changes
+  the lower one, with `tts:refines`), `file` (the own file that holds it), `graphs` (the graphs
+  of the data that hold a [data shape](#shapes-in-the-data), `null` for the default graph),
+  `instances`, its
   settings, and `properties`: each property shape's `path`, `iri`, `class` (its `sh:class`) or
   `datatype`, and settings, in `sh:order`.
   Settings are `name`, `description`, `label` and `key` (text; with several languages also

@@ -2536,7 +2536,8 @@ curl -s -D - -o /dev/null 'http://localhost:7878/$/datasets/ds/shapes?reader=map
 dataShapes=1
 ```
 
-The map now draws sections in that colour. A change to the shape is a change to the data: an
+The map now draws sections in that colour, and the [Shapes page](#the-shapes-page) lists the
+shape under **From the data**, saying which graph holds it. A change to the shape is a change to the data: an
 update that edits or deletes it changes what the map, the APIs and the describe pages read at
 their next request. Shapes in the data sit above a [pack](#shape-packs) and below the
 dataset's own set, so a fix made on the [Shapes page](#the-shapes-page) still wins. A caller

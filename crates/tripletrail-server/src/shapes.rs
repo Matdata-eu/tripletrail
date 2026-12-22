@@ -1047,7 +1047,7 @@ struct Active {
     /// The dataset's own set, with its version, when it has one.
     own: Option<Graph>,
     /// The shapes the data holds (#1482), as the caller may read them, when it holds any.
-    data: Option<std::sync::Arc<tripletrail::data_shapes::DataShapes>>,
+    pub(crate) data: Option<std::sync::Arc<tripletrail::data_shapes::DataShapes>>,
     /// The layers together, projected for the `reader` and `profile` parameters.
     graph: Graph,
     /// `generated`, or `local; version=N`, after `pack NAME@VERSION; ` with a pack.
