@@ -4611,14 +4611,18 @@ fn check_access(
     }
     // Writes to some graphs only, or appends (#1520), where they are checked graph by graph;
     // elsewhere they are refused.
+    // Read once, for the route's checks and the store's alike: read twice, a policy swapped
+    // in between let the route allow a write that the store's commit check then refused.
     context.write_grant = access.limited_write().then(|| WriteSets {
         insert: (!access.append).then(|| auth.appendable_graphs(caller, names)),
         remove: Some(auth.writable_graphs(caller, names)),
     });
-    if access.limited_write() && partial_ok {
-        context.writable = (!access.append).then(|| auth.appendable_graphs(caller, names));
+    if let Some(grant) = &context.write_grant
+        && partial_ok
+    {
+        context.writable = grant.insert.clone();
         if access.appends() {
-            context.deletable = Some(auth.writable_graphs(caller, names));
+            context.deletable = grant.remove.clone();
         }
     }
     if let Some(rules) = row_rules_of(auth, caller, names, context.readable.as_ref()) {
