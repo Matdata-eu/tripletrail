@@ -206,8 +206,6 @@ impl Basemap {
     pub const DEFAULT_MAXZOOM: u8 = 19;
 }
 
-/// How long a connection may stay idle before the server closes it, unless the options say
-/// otherwise (`--keep-alive-timeout`).
 /// Said at start, daily and in `/$/license` while an audit log runs without a licence that
 /// covers it (enterprise #228).
 #[cfg(feature = "enterprise")]
@@ -215,6 +213,8 @@ pub const AUDIT_UNLICENSED: &str = "the audit log keeps running, but the TripleT
      licence does not cover audit: a new audit log (a fresh file, or one rotated by hand) will \
      not start until a licence that covers audit is installed";
 
+/// How long a connection may stay idle before the server closes it, unless the options say
+/// otherwise (`--keep-alive-timeout`).
 pub const DEFAULT_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A running server's settings.
