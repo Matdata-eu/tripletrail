@@ -328,6 +328,49 @@ curl -s http://localhost:7878/rail/update --data-urlencode \
   'update=DELETE WHERE { GRAPH <https://example.org/graph/timetable> { ?s ?p ?o } }'
 ```
 
+### Know whether an update changed anything
+
+Every update that succeeds says what it changed in two headers, `TripleTrail-Added` and
+`TripleTrail-Removed`. With `Accept: application/json`, the body says the same. The counts are
+net, over the whole request: a triple removed and added again counts as neither, and one added
+that was already there doesn't count.
+
+This tells a guarded write whether its guard held. Correct the opening year of Bruges (BRG),
+but only if it still reads 1838, the year added above. The first time, the guard holds, and one
+triple is replaced:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/rail/update -H 'Accept: application/json' --data-urlencode \
+  'update=PREFIX ex: <https://example.org/rail#>
+DELETE { ex:BRG ex:openedIn 1838 } INSERT { ex:BRG ex:openedIn 1844 } WHERE { ex:BRG ex:openedIn 1838 }'
+```
+
+<!-- test: output -->
+```text
+{"added":1,"removed":1}
+```
+
+Sent again, the year no longer reads 1838, so the guard doesn't hold, and the answer says that
+nothing changed:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/rail/update -H 'Accept: application/json' --data-urlencode \
+  'update=PREFIX ex: <https://example.org/rail#>
+DELETE { ex:BRG ex:openedIn 1838 } INSERT { ex:BRG ex:openedIn 1844 } WHERE { ex:BRG ex:openedIn 1838 }'
+```
+
+<!-- test: output -->
+```text
+{"added":0,"removed":0}
+```
+
+So several programs can change the same data without a lock: each writes with a guard on what
+it read, for example a revision number, and tries again when the answer says nothing changed.
+Without `Accept: application/json`, the body stays the page that Fuseki sends. Only a caller who
+may read the whole dataset is told the counts (see [access control](12-access-control.md)).
+
 ## Get the data out
 
 A `GET` of `/rail/data` gives the whole dataset, with its graphs, as N-Quads or TriG

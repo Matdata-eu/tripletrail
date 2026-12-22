@@ -342,11 +342,19 @@ class RemoteDataset(_Client):
         return self._base + "/explain"
 
     def update(self, update, *, timeout=None):
-        """Runs a SPARQL update on the dataset."""
+        """Runs a SPARQL update on the dataset. Returns what it changed, net, as
+        `{"added": n, "removed": m}`, or None when the server does not say (a caller who may
+        not read the whole dataset is not told)."""
         form = [("update", update)]
         if timeout is not None:
             form.append(("timeout", str(timeout)))
-        self._http.request("POST", self._base + "/update", form=form)
+        body, content_type = self._http.request(
+            "POST", self._base + "/update", form=form, headers={"Accept": "application/json"}
+        )
+        if not content_type.startswith("application/json"):
+            return None
+        counts = json.loads(body) if body else {}
+        return counts if "added" in counts else None
 
     def load(self, input=None, format=None, *, path=None, base_iri=None, to_graph=None):
         """Adds RDF (bytes, str, a file object, or `path`) to the dataset, in `to_graph` or the

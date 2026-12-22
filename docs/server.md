@@ -67,8 +67,18 @@ for Fuseki or oxigraph-server work unchanged:
   IRI or `{` not closed, an update sent as a query (`error at 1:22: unknown prefix foo: in
   foo:bar; declare it with PREFIX foo: <…>`). Otherwise it names the token the parser stopped
   at and the keywords it expected there.
-- `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}/sparql` and `/{ds}` take
-  both.
+- `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}/sparql` and `/{ds}` take both.
+  An update that succeeds answers 200 with Fuseki's page. It says what it changed in the headers
+  `TripleTrail-Added` and `TripleTrail-Removed`, the quads added and removed (#1521). With `Accept:
+  application/json`, the body is `{"added": n, "removed": m}` instead of the page. The counts are
+  net, over all the operations of the request, as in the [audit log](enterprise.md#audit-log): a
+  quad removed and added again is neither, and one added that was there already is not counted. The
+  quads that a [kept entailment](validation-and-reasoning.md#rdfs-entailment) (`--rdfs`, `--owl-rl`)
+  adds or removes because of the update are counted too, since they change in the same transaction.
+  They cost nothing measurable: the transaction already holds them. A caller who may not read the
+  whole dataset gets no headers and `{}`: one who reads some graphs only, appends only, or is under
+  row rules. Otherwise a 0 would tell them that a quad they cannot read is there. A dataset on
+  Oxigraph's store does not report counts either.
 - `/{ds}/data`: Graph Store Protocol. `?graph=<iri>` or `?default` for one graph, nothing for
   the whole dataset (N-Quads/TriG/TriX/Thrift/Protobuf). Besides Oxigraph's formats it reads
   and writes Jena's RDF/JSON (`application/rdf+json`, one graph), TriX (`application/trix`),
