@@ -5509,6 +5509,15 @@ fn a_dataset_can_show_only_the_classes_with_shapes() {
         .into_string()
         .unwrap();
     assert!(r.contains("true"), "{r}");
+    // So does its describe page.
+    let page = ureq::get(&url("/kg/describe"))
+        .query("iri", "http://example.com/o1")
+        .query("format", "view")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(page.contains("O1"), "{page}");
     // Switching back shows every class at the next request.
     assert_eq!(
         status(
