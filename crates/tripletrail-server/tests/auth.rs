@@ -4844,6 +4844,90 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
     assert_eq!(graph_store("editor", "PUT", "?graph=urn:log"), 403);
 }
 
+/// #1521 with DR 0020: only a caller who may read the whole dataset is told what an update
+/// changed. A count of 0 would tell an appending or limited caller that a quad was there.
+#[test]
+fn only_callers_who_read_everything_are_told_what_an_update_changed() {
+    let dir = tripletrail_testdir::tempdir("auth-update-counts");
+    std::fs::write(
+        dir.join("assets.ttl"),
+        format!(
+            "{SG} ex:Writers a sg:Policy ; sg:group \"writers\" ;
+               sg:readAllGraphs true ; sg:writeAllGraphs true .
+             ex:Loggers a sg:Policy ; sg:group \"loggers\" ; sg:appendGraph <urn:log> .
+             ex:Editors a sg:Policy ; sg:group \"editors\" ;
+               sg:readGraph <urn:wip> ; sg:writeGraph <urn:wip> ."
+        ),
+    )
+    .unwrap();
+    let key = |k: &str, group: &str| {
+        format!(
+            r#"{{"sha256": "{}", "agent": "https://example.org/people/{k}", "groups": ["{group}"]}}"#,
+            hash(k)
+        )
+    };
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{}, {}, {}]}}, "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            key("writer", "writers"),
+            key("logger", "loggers"),
+            key("editor", "editors"),
+        ),
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::TriG,
+            &b"<urn:log> { <urn:l> <urn:in> \"log\" . } <urn:wip> { <urn:w> <urn:in> \"wip\" . }"[..],
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("assets".to_owned(), engine)],
+        Options {
+            threads: 2,
+            auth_config: Some(dir.join("guard.json")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let update = |key: &str, text: &str| {
+        let r = ureq::post(&format!("{base}/assets/update"))
+            .set("X-API-Key", key)
+            .set("Accept", "application/json")
+            .set("Content-Type", "application/sparql-update")
+            .send_string(text)
+            .unwrap();
+        let added = r.header("TripleTrail-Added").map(str::to_owned);
+        (added, r.into_string().unwrap())
+    };
+    // The writer reads everything: told.
+    let (added, json) = update(
+        "writer",
+        "INSERT DATA { GRAPH <urn:log> { <urn:a> <urn:in> 1 } }",
+    );
+    assert_eq!(added.as_deref(), Some("1"));
+    assert_eq!(json, r#"{"added":1,"removed":0}"#);
+    // An appending caller is not told whether the triple was there already.
+    for text in [
+        "INSERT DATA { GRAPH <urn:log> { <urn:l> <urn:in> \"log\" } }",
+        "INSERT DATA { GRAPH <urn:log> { <urn:b> <urn:in> 1 } }",
+    ] {
+        let (added, json) = update("logger", text);
+        assert_eq!((added, json.as_str()), (None, "{}"), "{text}");
+    }
+    // Nor a caller who reads some graphs only.
+    let (added, json) = update(
+        "editor",
+        "INSERT DATA { GRAPH <urn:wip> { <urn:c> <urn:in> 1 } }",
+    );
+    assert_eq!((added, json.as_str()), (None, "{}"));
+}
+
 /// An application's admin keeps its own datasets on a shared server (#1535): `net*` covers
 /// the alias `net` and the datasets `net-1`, `net-2`, …; `geo-1` belongs to someone else.
 #[test]

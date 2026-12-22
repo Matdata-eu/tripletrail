@@ -67,8 +67,18 @@ for Fuseki or oxigraph-server work unchanged:
   IRI or `{` not closed, an update sent as a query (`error at 1:22: unknown prefix foo: in
   foo:bar; declare it with PREFIX foo: <…>`). Otherwise it names the token the parser stopped
   at and the keywords it expected there.
-- `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}/sparql` and `/{ds}` take
-  both.
+- `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}/sparql` and `/{ds}` take both.
+  An update that succeeds answers 200 with Fuseki's page. It says what it changed in the headers
+  `TripleTrail-Added` and `TripleTrail-Removed`, the quads added and removed (#1521). With `Accept:
+  application/json`, the body is `{"added": n, "removed": m}` instead of the page. The counts are
+  net, over all the operations of the request, as in the [audit log](enterprise.md#audit-log): a
+  quad removed and added again is neither, and one added that was there already is not counted. The
+  quads that a [kept entailment](validation-and-reasoning.md#rdfs-entailment) (`--rdfs`, `--owl-rl`)
+  adds or removes because of the update are counted too, since they change in the same transaction.
+  They cost nothing measurable: the transaction already holds them. A caller who may not read the
+  whole dataset gets no headers and `{}`: one who reads some graphs only, appends only, or is under
+  row rules. Otherwise a 0 would tell them that a quad they cannot read is there. A dataset on
+  Oxigraph's store does not report counts either.
 - `/{ds}/data`: Graph Store Protocol. `?graph=<iri>` or `?default` for one graph, nothing for
   the whole dataset (N-Quads/TriG/TriX/Thrift/Protobuf). Besides Oxigraph's formats it reads
   and writes Jena's RDF/JSON (`application/rdf+json`, one graph), TriX (`application/trix`),
@@ -1024,6 +1034,9 @@ wins over both.
 - With [only the classes with shapes](#admin-api) shown (`generatedShapes=false`), a class
   that a data shape targets counts as declared, so a dataset can run on the shapes in its data
   alone.
+- The Shapes page lists them under **From the data**, each with the graphs that hold it. They
+  are changed by writing the data; a change saved on the page goes to the own set, over the
+  data's shape.
 - `…/shapes/sparql` holds the layer in the named graph `urn:tripletrail:shapes:data`, and
   [validity](#validity) declarations (`tts:validity`, `tts:time`) in the data's shapes apply.
 
@@ -1076,9 +1089,11 @@ The UI's **Shapes** page (`/$/ui/shapes/{name}`, #145) reads and changes the sha
 two requests:
 
 - `GET …/shapes/outline` gives every node shape of the layers together (generated < pack <
-  own), with `iri`, `classes`, `layer` (`generated`, `pack` or `own`), `overrides` (an own or
-  pack shape that replaces a lower one), `refines` (it changes the lower one, with
-  `tts:refines`), `file` (the own file that holds it), `instances`, its
+  data < own), with `iri`, `classes`, `layer` (`generated`, `pack`, `data` or `own`),
+  `overrides` (an own, data or pack shape that replaces a lower one), `refines` (it changes
+  the lower one, with `tts:refines`), `file` (the own file that holds it), `graphs` (the graphs
+  of the data that hold a [data shape](#shapes-in-the-data), `null` for the default graph),
+  `instances`, its
   settings, and `properties`: each property shape's `path`, `iri`, `class` (its `sh:class`) or
   `datatype`, and settings, in `sh:order`.
   Settings are `name`, `description`, `label` and `key` (text; with several languages also

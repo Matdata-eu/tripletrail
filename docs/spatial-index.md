@@ -243,9 +243,21 @@ On benchmark v2 (large set, 4 cores), against the previous `VALUES` path:
 side becomes its geometry literal: its own `geo:asWKT` if it is a geometry, its default geometry's,
 or any geometry's if it has no default geometry. The relation is then a FILTER on those literals,
 which goes through the same planning as a written FILTER. If the store asserts relation triples
-with that predicate, the original pattern is unioned in. The "no default geometry" branch uses
+with that predicate, the original pattern is unioned in. The rewrite ends in a `DISTINCT` (a
+feature with several geometries matches once); the pattern's blank nodes are kept in it as
+variables of their own and dropped after it, so the rows that differ in a blank node alone stay
+apart (#1542). The "no default geometry" branch uses
 `MINUS` when the side is a variable: `FILTER NOT EXISTS` was evaluated once per row and made the
 all-pairs query 100 times slower.
+
+The relation triples are planned with their whole group (#1518), as the FILTER form is: the
+group's other triples, also those a `VALUES` between them puts in another BGP, and its `VALUES`
+narrow the relation's sides before the index is probed. `VALUES ?a { … 10 features … }
+?a geo:sfIntersects ?b` on the 5,000 squares above takes 10 ms rather than 1.2 s (a sweep of
+every pair, joined with the seeds afterwards), and a chain of two relations from the same seeds
+22 ms rather than 5.9 s. A `VALUES` with a repeated row or an unbound value, or a BGP with a
+blank node, stays outside the rewrite (it ends in a `DISTINCT`, which would merge its rows), and
+is joined afterwards as before.
 
 ### Nearest neighbours
 

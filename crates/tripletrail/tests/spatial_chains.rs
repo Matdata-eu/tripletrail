@@ -173,3 +173,136 @@ fn chains_and_cycles_of_relations_are_joined_block_by_block() {
         }
     }
 }
+
+/// A relation triple narrowed outside its BGP (#1518): a `VALUES` of the group, or another
+/// BGP of it, seeds the relation's join as it seeds the FILTER form, so only the seeds' pairs
+/// are found. A `VALUES` with a repeated row, or a sibling with a blank node, keeps its rows.
+#[test]
+fn relation_triples_are_seeded_by_their_group() {
+    let e = Engine::new_tripletrail();
+    e.load(
+        RdfFormat::Turtle,
+        format!(
+            "{}\nex:f1 a ex:Marked, ex:Twice . ex:f2 a ex:Marked .\n",
+            squares(120)
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let seeds = [
+        "<http://example.com/f1>",
+        "<http://example.com/f2>",
+        "<http://example.com/two>",
+    ];
+    let values = format!("VALUES ?a {{ {} }}", seeds.join(" "));
+    let single = "?a geo:sfIntersects ?b .";
+    let chain = "?a geo:sfIntersects ?b . ?b geo:sfIntersects ?c .";
+    let pairs = |seeds: &[&str]| -> Vec<String> {
+        let mut out: Vec<String> = sorted(&e, "SELECT ?a ?b WHERE { ?a geo:sfIntersects ?b }")
+            .into_iter()
+            .filter(|p| seeds.iter().any(|s| p.split(' ').next() == Some(s)))
+            .collect();
+        out.sort();
+        out
+    };
+    let all = sorted(&e, &format!("SELECT ?a ?b WHERE {{ {single} }}"));
+    let everything = e.last_spatial_stats().candidates;
+    // The seeds before the triples, after them, and as a separate BGP of the group.
+    for query in [
+        format!("SELECT ?a ?b WHERE {{ {values} {single} }}"),
+        format!("SELECT ?a ?b WHERE {{ {single} {values} }}"),
+    ] {
+        let want = pairs(&seeds);
+        let got = sorted(&e, &query);
+        let candidates = e.last_spatial_stats().candidates;
+        assert_eq!(got, want, "{query}");
+        assert!(
+            candidates * 10 < everything,
+            "{query}: {candidates} candidates, {everything} unseeded"
+        );
+    }
+    let marked = [seeds[0], seeds[1]];
+    let query = format!("SELECT ?a ?b WHERE {{ ?a a ex:Marked . VALUES ?z {{ 1 }} {single} }}");
+    let want = pairs(&marked);
+    let got = sorted(&e, &query);
+    let candidates = e.last_spatial_stats().candidates;
+    assert_eq!(got, want, "{query}");
+    assert!(
+        candidates * 10 < everything,
+        "{query}: {candidates} candidates"
+    );
+    // The chain in property form, seeded: against the single relation's pairs.
+    let query = format!("SELECT ?a ?b ?c WHERE {{ {values} {chain} }}");
+    assert_eq!(sorted(&e, &query), composed(&e, Some(&seeds), false));
+    // A repeated row gives its rows twice, as without the rewrite.
+    let twice = format!("VALUES ?a {{ {0} {0} {1} }}", seeds[0], seeds[1]);
+    let mut want = pairs(&[seeds[0]]);
+    want.extend(pairs(&[seeds[0]]));
+    want.extend(pairs(&[seeds[1]]));
+    want.sort();
+    let query = format!("SELECT ?a ?b WHERE {{ {twice} {single} }}");
+    assert_eq!(sorted(&e, &query), want, "{query}");
+    // A blank node in a sibling BGP: ex:f1 has two types, so two rows per pair.
+    let query = format!("SELECT ?a ?b WHERE {{ ?a a [] . {values} {single} }}");
+    // ex:f1 is a Square, Marked and Twice; ex:f2 Square and Marked; ex:two a Square.
+    let mut want: Vec<String> = Vec::new();
+    for (seed, types) in [(seeds[0], 3), (seeds[1], 2), (seeds[2], 1)] {
+        for _ in 0..types {
+            want.extend(pairs(&[seed]));
+        }
+    }
+    want.sort();
+    assert_eq!(sorted(&e, &query), want, "{query}");
+    assert!(!all.is_empty());
+    // An asserted relation triple counts, seeded too.
+    e.load(
+        RdfFormat::Turtle,
+        "@prefix ex: <http://example.com/> .
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+         ex:f1 geo:sfIntersects ex:nowhere ."
+            .as_bytes(),
+    )
+    .unwrap();
+    let want = pairs(&seeds);
+    assert!(want.contains(&"<http://example.com/f1> <http://example.com/nowhere>".to_owned()));
+    let query = format!("SELECT ?a ?b WHERE {{ {values} {single} }}");
+    assert_eq!(sorted(&e, &query), want, "{query}");
+}
+
+/// A blank node in a relation triple's own BGP (#1542) is a variable of the pattern that the
+/// query does not return: rows that differ in it alone are rows of their own, as without the
+/// relation's rewrite (here: the relation in a sub-select, which the rewrite plans alone).
+#[test]
+fn a_blank_node_beside_a_relation_triple_keeps_its_rows() {
+    let e = Engine::new_tripletrail();
+    e.load(
+        RdfFormat::Turtle,
+        format!(
+            "{}\nex:f1 a ex:Marked, ex:Twice . ex:f2 a ex:Marked .\n",
+            squares(120)
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    for (inline, apart) in [
+        (
+            "SELECT * WHERE { ?a a ex:Marked ; a [] . ?a geo:sfIntersects ?b }",
+            "SELECT * WHERE { ?a a ex:Marked ; a [] . { SELECT * WHERE { ?a geo:sfIntersects ?b } } }",
+        ),
+        (
+            "SELECT ?a WHERE { ?a a _:t . ?a geo:sfIntersects ?b }",
+            "SELECT ?a WHERE { ?a a _:t . { SELECT * WHERE { ?a geo:sfIntersects ?b } } }",
+        ),
+        (
+            "SELECT (COUNT(*) AS ?n) WHERE { ?a a [] . ?a geo:sfIntersects [] }",
+            "SELECT (COUNT(*) AS ?n) WHERE { ?a a [] . { SELECT ?a WHERE { ?a geo:sfIntersects ?b } } }",
+        ),
+    ] {
+        let want = sorted(&e, apart);
+        assert!(
+            !want.is_empty() && want[0] != "\"0\"^^<http://www.w3.org/2001/XMLSchema#integer>",
+            "{apart}"
+        );
+        assert_eq!(sorted(&e, inline), want, "{inline}");
+    }
+}
