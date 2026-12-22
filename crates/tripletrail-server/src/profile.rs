@@ -66,7 +66,8 @@ pub(crate) const QUIET: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// As [`compute`], for pages (#1539): a profile kept from before a write answers at once, and
 /// the new one is made on a thread once the dataset has been quiet for [`QUIET`]
-/// ([`tripletrail::Engine::dataset_profile_kept`]). Made here when none is kept.
+/// ([`tripletrail::Engine::dataset_profile_kept`]), under the dataset's query timeout from
+/// when it starts. Made here when none is kept.
 pub(crate) fn kept_or_compute(
     state: &State,
     entry: &Entry,
@@ -74,11 +75,14 @@ pub(crate) fn kept_or_compute(
     view: &crate::View,
 ) -> Result<std::sync::Arc<DatasetProfile>, HttpError> {
     let options = options(params)?;
+    // The refresh runs under the dataset's query timeout, as a profile made here does.
+    let timeout = crate::limits::Limits::of(state, &entry.name).timeout(None);
     match entry.engine.dataset_profile_kept(
         options,
         view.graphs.as_ref(),
         view.rows.as_ref(),
         QUIET,
+        timeout,
     ) {
         Some(profile) => Ok(profile),
         None => compute(state, entry, params, view),

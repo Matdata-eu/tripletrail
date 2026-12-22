@@ -792,7 +792,9 @@ until the data changes. A caller sees the profile of a dataset they may read.
 Describe pages (`/{ds}/describe` and the Linked Data pages) do not wait for a new profile
 after a write (#1539): they answer with the one kept from before it, at once, and one new
 profile is made in the background once the dataset has had no write for 2 seconds (or after
-20 seconds of writes that never stop); the pages after it show what the write added. On a
+20 seconds of writes that never stop), under the dataset's query timeout from when it starts;
+the pages after it show what the write added. A dataset closed or deleted meanwhile is let go
+within a fifth of a second. On a
 43-million-triple dataset written to every 10 seconds, describe pages had taken 10 to 16
 seconds each, rebuilding the profile, against about 1 second without writes. This endpoint,
 the shapes endpoint and the readers that keep what they make per data version (the map, the

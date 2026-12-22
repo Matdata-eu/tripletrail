@@ -243,14 +243,18 @@ impl Engine {
     /// otherwise make the whole profile again after every write of a dataset written to often.
     /// One kept from before a write answers at once, and a new one is made on a thread, one
     /// at a time per options and view, once the store has had no write for `quiet` (or after
-    /// ten such periods, under writes that never stop); the callers after it get the new one.
-    /// `None` when none is kept: the caller makes it, with [`Engine::dataset_profile_of`].
+    /// ten such periods, under writes that never stop), within `timeout` from when it starts
+    /// making it; the callers after it get the new one. The thread lets the dataset go when
+    /// it holds the last clone of the engine (the dataset was closed or deleted), checked
+    /// every tenth of `quiet` while it waits. `None` when none is kept: the caller makes it,
+    /// with [`Engine::dataset_profile_of`].
     pub fn dataset_profile_kept(
         &self,
         options: ProfileOptions,
         readable: Option<&ReadableGraphs>,
         rows: Option<&RowRules>,
         quiet: std::time::Duration,
+        timeout: Option<std::time::Duration>,
     ) -> Option<Arc<DatasetProfile>> {
         // Under row rules the profile is of a view, whose generation only making it tells:
         // those callers keep [`Engine::dataset_profile_of`].
@@ -270,38 +274,81 @@ impl Engine {
         if !lock(&self.profile.refreshing).insert(key) {
             return Some(profile);
         }
-        let engine = self.clone();
+        // Without its own cancellation: the request's would stop the refresh with the page.
+        let engine = Self {
+            cancellation: None,
+            ..self.clone()
+        };
         let readable = readable.cloned();
         let spawned = std::thread::Builder::new()
             .name("profile-refresh".to_owned())
-            .spawn(move || {
-                // Done, failed or panicked, the refresh is over: a key left behind would keep
-                // the next write's refresh from starting.
-                struct Over(Arc<Cache>, (ProfileOptions, Option<u64>));
-                impl Drop for Over {
-                    fn drop(&mut self) {
-                        lock(&self.0.refreshing).remove(&self.1);
-                    }
-                }
-                let _over = Over(Arc::clone(&engine.profile), key);
-                let Dataset::TripleTrail(store) = engine.store() else {
-                    return;
-                };
-                let mut seen = store.generation();
-                for _ in 0..QUIET_PERIODS_AT_MOST {
-                    std::thread::sleep(quiet);
-                    let now = store.generation();
-                    if now == seen {
-                        break;
-                    }
-                    seen = now;
-                }
-                let _ = engine.dataset_profile_of(options, readable.as_ref(), None);
-            });
+            .spawn(move || engine.refresh_profile(key, readable.as_ref(), quiet, timeout));
         if spawned.is_err() {
             lock(&self.profile.refreshing).remove(&key);
         }
         Some(profile)
+    }
+
+    /// The thread of [`Engine::dataset_profile_kept`]: waits for the writes to stop, then
+    /// makes the profile under `timeout`.
+    fn refresh_profile(
+        self,
+        key: (ProfileOptions, Option<u64>),
+        readable: Option<&ReadableGraphs>,
+        quiet: std::time::Duration,
+        timeout: Option<std::time::Duration>,
+    ) {
+        // Done, failed or panicked, the refresh is over: a key left behind would keep the next
+        // write's refresh from starting.
+        struct Over(Arc<Cache>, (ProfileOptions, Option<u64>));
+        impl Drop for Over {
+            fn drop(&mut self) {
+                lock(&self.0.refreshing).remove(&self.1);
+            }
+        }
+        let _over = Over(Arc::clone(&self.profile), key);
+        let Dataset::TripleTrail(store) = self.store() else {
+            return;
+        };
+        // This thread holds the last clone of the engine (`_saves` is shared by the clones):
+        // the dataset is closed or deleted, as for the spatial index's retries.
+        let alone = || Arc::strong_count(&self._saves) == 1;
+        let step = (quiet / 10).max(std::time::Duration::from_millis(1));
+        let mut seen = store.generation();
+        'periods: for _ in 0..QUIET_PERIODS_AT_MOST {
+            let mut waited = std::time::Duration::ZERO;
+            while waited < quiet {
+                std::thread::sleep(step);
+                waited += step;
+                if alone() {
+                    return;
+                }
+            }
+            let now = store.generation();
+            if now == seen {
+                break 'periods;
+            }
+            seen = now;
+        }
+        if alone() {
+            return;
+        }
+        let (engine, token) = self.with_child_cancellation();
+        // The timeout runs from here, not from the page that asked: the wait would eat it.
+        let (done, over) = std::sync::mpsc::channel::<()>();
+        if let Some(timeout) = timeout {
+            let token = token.clone();
+            let _ = std::thread::Builder::new()
+                .name("profile-refresh-timeout".to_owned())
+                .spawn(move || {
+                    if over.recv_timeout(timeout) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    {
+                        token.cancel();
+                    }
+                });
+        }
+        let _ = engine.dataset_profile_of(key.0, readable, None);
+        drop(done);
     }
 
     /// The profile of what `rows` lets a caller see (#202) of the `readable` graphs (all
@@ -1128,7 +1175,7 @@ mod tests {
                 .map(|c| c.class.as_str().to_owned())
                 .collect()
         };
-        let kept = || engine.dataset_profile_kept(options, None, None, quiet);
+        let kept = || engine.dataset_profile_kept(options, None, None, quiet, None);
         assert!(kept().is_none(), "none kept yet: the caller makes it");
         engine.dataset_profile(options).unwrap();
         assert_eq!(made(), 1);
@@ -1165,6 +1212,86 @@ mod tests {
         assert!(
             strict.contains(&"http://example.com/Yard".to_owned()),
             "{strict:?}"
+        );
+    }
+
+    /// A refresh waiting for the writes to stop lets the dataset go when the engine is
+    /// dropped (#1539): within a tenth of the quiet period, as the spatial index's retries do.
+    #[test]
+    fn a_waiting_refresh_ends_with_the_engine() {
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                oxigraph::io::RdfFormat::Turtle,
+                "<http://example.com/a> a <http://example.com/Station> .".as_bytes(),
+            )
+            .unwrap();
+        let options = ProfileOptions::default();
+        engine.dataset_profile(options).unwrap();
+        engine
+            .update("INSERT DATA { <http://example.com/d> a <http://example.com/Depot> }")
+            .unwrap();
+        let quiet = std::time::Duration::from_secs(5);
+        assert!(
+            engine
+                .dataset_profile_kept(options, None, None, quiet, None)
+                .is_some()
+        );
+        assert_eq!(lock(&engine.profile.refreshing).len(), 1);
+        let saves = Arc::downgrade(&engine._saves);
+        let start = std::time::Instant::now();
+        drop(engine);
+        while saves.strong_count() > 0 {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(2),
+                "the refresh let the engine go"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// A refresh makes the profile under its timeout, counted from when it starts making
+    /// (#1539): one that runs out keeps nothing, and the kept profile goes on answering.
+    #[test]
+    fn a_refresh_past_its_timeout_keeps_the_old_profile() {
+        let mut ttl = String::from("@prefix ex: <http://example.com/> .\n");
+        for i in 0..40_000 {
+            ttl.push_str(&format!(
+                "ex:i{i} a ex:C{} ; ex:name \"thing {i}\" ; ex:next ex:i{} .\n",
+                i % 40,
+                (i + 1) % 40_000
+            ));
+        }
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(oxigraph::io::RdfFormat::Turtle, ttl.as_bytes())
+            .unwrap();
+        let options = ProfileOptions::default();
+        let old = engine.dataset_profile(options).unwrap();
+        engine
+            .update("INSERT DATA { <http://example.com/d> a <http://example.com/Depot> }")
+            .unwrap();
+        let quiet = std::time::Duration::from_millis(20);
+        let kept = engine
+            .dataset_profile_kept(options, None, None, quiet, Some(std::time::Duration::ZERO))
+            .unwrap();
+        assert!(Arc::ptr_eq(&kept, &old));
+        let start = std::time::Instant::now();
+        while !lock(&engine.profile.refreshing).is_empty() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            engine.dataset_profiles_made(),
+            2,
+            "the refresh started making it"
+        );
+        let after = engine
+            .dataset_profile_kept(options, None, None, quiet, None)
+            .unwrap();
+        assert!(
+            Arc::ptr_eq(&after, &old),
+            "cancelled: the old one is still kept"
         );
     }
 
