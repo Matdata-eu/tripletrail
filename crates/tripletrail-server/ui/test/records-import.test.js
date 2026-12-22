@@ -60,3 +60,14 @@ test("the server's reasons are plain sentences", () => {
     /^from: “BXN” is not a link to a Station/);
   assert.strictEqual(r.plain({ key: "x", message: "Something else" }, null), "x: Something else");
 });
+
+test("a link column is matched by its records' IRIs, or by a key of theirs at first (#1495)", () => {
+  const from = { kind: "reference", target: "Station", match: ["label", "code"] };
+  assert.strictEqual(r.linkBy(["https://e.org/r#BXN", "https://e.org/r#A|https://e.org/r#B"], from), "");
+  assert.strictEqual(r.linkBy(["BXN", "MEC"], from), "code");
+  assert.strictEqual(r.linkBy(["BXN"], { ...from, match: ["label"] }), "label");
+  assert.strictEqual(r.linkBy(["BXN"], { kind: "reference" }), "", "a target without match keys: IRIs");
+  assert.deepStrictEqual(r.columnsBody(["From", "To", "x"], ["from", "to", ""], ["code", "", ""]),
+    { From: { key: "from", match: "code" }, To: "to", x: null });
+  assert.strictEqual(r.plain({ key: "from", value: "XYZ", message: "no Station has code XYZ" }, { key: "from", title: "From" }), "From: no Station has code XYZ.");
+});
