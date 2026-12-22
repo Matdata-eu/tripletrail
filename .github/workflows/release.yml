@@ -483,7 +483,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          branch="release/upgrade-fixture-$VERSION"
+          # Not release/…: the release form lists such branches as a Target (#1566).
+          branch="bot/upgrade-fixture-$VERSION"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
