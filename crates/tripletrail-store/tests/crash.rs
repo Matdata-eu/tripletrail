@@ -200,6 +200,12 @@ fn a_log_replays_in_batches_and_again_after_a_stop() {
     Store::replay_in_batches(7, Some(3));
     assert!(Store::open(&dir).is_err());
     assert_eq!((log(), files()), (logged, before.clone()));
+    // The same stop as a panic inside a batch's commit.
+    Store::replay_in_batches(7, Some(3));
+    Store::replay_stop_panics();
+    let opened = std::panic::catch_unwind(|| Store::open(&dir).map(drop));
+    assert!(opened.is_err(), "the replay panicked");
+    assert_eq!((log(), files()), (logged, before.clone()));
     // A damaged line half way through the log: the open fails the same way.
     let wal = dir.join(before.iter().find(|n| n.starts_with("wal-")).unwrap());
     let text = std::fs::read(&wal).unwrap();

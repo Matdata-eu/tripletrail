@@ -231,6 +231,18 @@ impl Drop for Open {
     }
 }
 
+/// A store opened whose log is not yet all replayed: dropped before the replay finished (an
+/// error or a panic), it takes the store's disk away (#1562).
+struct Partial<'a>(Option<&'a Store>);
+
+impl Drop for Partial<'_> {
+    fn drop(&mut self) {
+        if let Some(store) = self.0 {
+            store.inner.writer.lock_unpoisoned().take();
+        }
+    }
+}
+
 /// A number no other store of this process has had.
 fn next_store_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -728,12 +740,14 @@ impl Store {
             .store(render_wkt, std::sync::atomic::Ordering::Relaxed);
         // A store marked so before checkpoints said whether they hold compact keys.
         store.inner.d().dict_write().note_compact(render_wkt);
-        if let Err(e) = store.replay(log) {
-            // The store holds only part of the log: it must never be checkpointed, which would
-            // retire the log with the rest of its changes. Without its disk, closing it writes
-            // nothing, and the next open replays the whole log again.
-            store.inner.writer.lock_unpoisoned().take();
-            return Err(e);
+        {
+            // Until the replay has finished, the store holds only part of the log: it must
+            // never be checkpointed, which would retire the log with the rest of its changes.
+            // A replay that fails or panics leaves the store without its disk, so that closing
+            // it writes nothing and the next open replays the whole log again.
+            let mut partial = Partial(Some(&store));
+            store.replay(log)?;
+            partial.0 = None;
         }
         // Opens the checkpoint's files first: a checkpoint below replaces its directory.
         store.verify_in_background(checkpoint);
@@ -1091,6 +1105,12 @@ impl Store {
             self.commit(&pending, false, false, writer)?;
             batches += 1;
             if fail_after.is_some_and(|n| batches >= n) {
+                if REPLAY_PANICS.get() {
+                    #[allow(clippy::panic, reason = "a test's stop, set by replay_stop_panics")]
+                    {
+                        panic!("replay stopped (test)");
+                    }
+                }
                 return Err(StoreError::Io(std::io::Error::other(
                     "replay stopped (test)",
                 )));
@@ -1127,6 +1147,13 @@ impl Store {
     pub fn replay_in_batches(changes: usize, fail_after: Option<usize>) {
         REPLAY_BATCH.set(changes);
         REPLAY_FAIL_AFTER.set(fail_after);
+        REPLAY_PANICS.set(false);
+    }
+
+    /// Makes the stop that [`Store::replay_in_batches`] sets a panic (for tests).
+    #[doc(hidden)]
+    pub fn replay_stop_panics() {
+        REPLAY_PANICS.set(true);
     }
 
     /// Sets, for the calling thread, the log size (in bytes) that the stores it opens start
@@ -4254,6 +4281,8 @@ thread_local! {
     static REPLAY_BATCH: std::cell::Cell<usize> = const { std::cell::Cell::new(1 << 18) };
     /// Stops a replay after this many batches, as a crash would (for tests).
     static REPLAY_FAIL_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The stop of [`REPLAY_FAIL_AFTER`] panics rather than returning an error.
+    static REPLAY_PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 thread_local! {
