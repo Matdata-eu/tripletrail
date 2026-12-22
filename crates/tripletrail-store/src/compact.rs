@@ -884,7 +884,7 @@ fn catch_up(
     if load {
         return Err(Ok(GiveUp("a bulk load came in between".into())));
     }
-    caught.replay(changes).map_err(Err)?;
+    caught.replay_changes(changes).map_err(Err)?;
     *pos += read;
     Ok((transactions, read))
 }
