@@ -99,9 +99,18 @@ impl Serving {
     }
 }
 
+/// The `tripletrail` command, on TripleTrail's store: the admin API makes datasets on it
+/// whatever the tests run on (CI runs them again with TRIPLETRAIL_STORE=oxigraph, whose
+/// --location needs rocksdb), and the start flags' datasets go with them.
+fn tripletrail() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tripletrail"));
+    command.env_remove("TRIPLETRAIL_STORE");
+    command
+}
+
 fn serve(location: &Path, flags: &[&str]) -> Serving {
     let started = listening::spawn(
-        Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+        tripletrail()
             .args(["serve", "--bind", "127.0.0.1:0", "--no-warm-up"])
             .arg("--location")
             .arg(location)
@@ -240,7 +249,7 @@ fn datasets_and_aliases_made_through_the_admin_api_come_back_after_a_restart() {
 fn a_server_without_a_location_says_an_attached_dataset_is_not_kept() {
     let dir = tripletrail_testdir::tempdir("kept-none");
     let started = listening::spawn(
-        Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+        tripletrail()
             .args(["serve", "--bind", "127.0.0.1:0", "--no-warm-up"])
             .args(["--admin-token", TOKEN, "--dataset", "ds"])
             .stdout(Stdio::null()),
@@ -279,7 +288,7 @@ fn a_file_this_release_cannot_read_stops_the_start() {
         r#"{"version": 2, "writtenBy": "TripleTrail 9.0.0", "datasets": []}"#,
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+    let out = tripletrail()
         .args(["serve", "--bind", "127.0.0.1:0", "--no-warm-up"])
         .arg("--location")
         .arg(&location)
