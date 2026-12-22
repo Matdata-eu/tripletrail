@@ -5597,7 +5597,9 @@ generated shapes unless the dataset has its own), and writes them with mutations
   takes a text per key, as `?key=` on the REST API; `q` searches the labels and `bbox` (`[minx,
   miny, maxx, maxy]`, WGS 84) the geometry. A key's GraphQL name is its REST key with
   characters outside `[_0-9A-Za-z]` replaced by `_`. Every type has `id` (null for a blank node) and
-  `type`.
+  `type`. An argument that is `null`, written so or from a variable the request leaves out, is
+  no argument (#1498), and so is a `null` key in `filter`: the first page of a query with
+  `$after` needs no `after` variable.
 - **Values.** Numbers and booleans by their datatype (`Int`, `Float`, `Boolean`), language
   strings as a `LangString` map (`{"en": …, "fr": …}`), other literals as `String`; a key with
   `sh:maxCount 1` is one value, others a list. A reference to another dataset's records is an

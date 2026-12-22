@@ -2215,6 +2215,22 @@ curl -s http://localhost:7878/ds/graphql -H 'Content-Type: application/json' \
 {"data":{"stations":{"nodes":[{"label":"Brussels-South","code":"BXS"}]}}}
 ```
 
+To page, a client asks for `pageInfo` and sends its `endCursor` back as `after`. With the cursor
+in a variable, the first page simply leaves the variable out:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/graphql -H 'Content-Type: application/json' \
+  -d '{"query": "query Page($after: String) { stations(first: 2, after: $after) { pageInfo { hasNextPage endCursor } } }", "variables": {}}'
+```
+
+<!-- test: output -->
+```text
+{"data":{"stations":{"pageInfo":{"hasNextPage":true,"endCursor":"1"}}}}
+```
+
+The next page sends `{"after": "1"}` as its variables.
+
 TripleTrail reads only the keys the query asks for, so a list of a hundred records with only
 their labels comes back quickly even when their class has a hundred keys. A reference is an
 object: ask for its keys, and TripleTrail reads the records it refers to, one query per level
