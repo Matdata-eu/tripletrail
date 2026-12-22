@@ -1715,8 +1715,11 @@ struct Context {
     access: Option<auth::Access>,
     /// The graphs the caller may read, when it may read only some (#201).
     readable: Option<tripletrail::ReadableGraphs>,
-    /// The graphs the caller may write, when it may write only some (#201).
+    /// The graphs the caller may write, when it may write only some (#201): add to, with
+    /// `sg:appendGraph` too (#1520).
     writable: Option<tripletrail::ReadableGraphs>,
+    /// The graphs the caller may remove triples from, when it may add to more (#1520).
+    deletable: Option<tripletrail::ReadableGraphs>,
     /// The row rules that apply to the caller (#202), compiled with the query.
     row_rules: Option<tripletrail::RowRules>,
     /// The chosen dataset's limits.
@@ -1961,6 +1964,7 @@ fn ogc_write(
         using: None,
         readable: context.readable.clone(),
         writable: context.writable.clone(),
+        deletable: context.deletable.clone(),
         row_rules: context.row_rules.clone(),
     };
     ogc::write(
@@ -3433,6 +3437,7 @@ fn route(
                     using: None,
                     readable: context.readable.clone(),
                     writable: context.writable.clone(),
+                    deletable: context.deletable.clone(),
                     row_rules: context.row_rules.clone(),
                 };
                 let write = if csv { rest::import } else { rest::batch };
@@ -3463,6 +3468,7 @@ fn route(
                     using: None,
                     readable: context.readable.clone(),
                     writable: context.writable.clone(),
+                    deletable: context.deletable.clone(),
                     row_rules: context.row_rules.clone(),
                 };
                 return rest::write(
@@ -3605,6 +3611,7 @@ fn route(
                             using: None,
                             readable: context.readable.clone(),
                             writable: context.writable.clone(),
+                            deletable: context.deletable.clone(),
                             row_rules: context.row_rules.clone(),
                         },
                     })
@@ -3865,6 +3872,7 @@ fn route(
                 context.limits.max_upload,
                 context.readable.as_ref(),
                 context.writable.as_ref(),
+                context.deletable.as_ref(),
                 row_view(engine, context)?,
                 context.row_rules.as_ref(),
             );
@@ -4019,6 +4027,7 @@ pub(crate) fn protocol(
             .then_some((using_graphs, using_named_graphs)),
         readable: context.readable.clone(),
         writable: context.writable.clone(),
+        deletable: context.deletable.clone(),
         row_rules: context.row_rules.clone(),
     };
     // A request may ask for another timeout, up to the dataset's cap: with `?timeout=`, or
@@ -4469,7 +4478,10 @@ fn check_access(
     };
     let access = auth.access(caller, names);
     let name = names.last().copied().unwrap_or_default();
-    if access.partial {
+    // A caller that appends without reading (#1520) reads only what a policy lets it read:
+    // perhaps nothing.
+    let appends_only = !access.read && !access.partial && access.appends();
+    if access.partial || appends_only {
         if !partial_ok {
             return Err(auth::refuse(
                 caller,
@@ -4486,10 +4498,13 @@ fn check_access(
             &format!("No policy gives you access to {name}"),
         ));
     }
-    // Writes to some graphs only where they are checked graph by graph; elsewhere they are
-    // refused.
-    if access.partial_write && partial_ok {
-        context.writable = Some(auth.writable_graphs(caller, names));
+    // Writes to some graphs only, or appends (#1520), where they are checked graph by graph;
+    // elsewhere they are refused.
+    if access.limited_write() && partial_ok {
+        context.writable = (!access.append).then(|| auth.appendable_graphs(caller, names));
+        if access.appends() {
+            context.deletable = Some(auth.writable_graphs(caller, names));
+        }
     }
     if let Some(rules) = row_rules_of(auth, caller, names, context.readable.as_ref()) {
         if !rows_ok {
@@ -4781,13 +4796,17 @@ fn may_write_by_rights(
     if let Some(caller) = &context.caller {
         // A caller that may write some graphs (#201) is let through where `writable` is set:
         // the engine and the Graph Store Protocol check each graph written.
-        return if context.access.is_some_and(|a| a.write) || context.writable.is_some() {
+        // So is one that appends (#1520), where `deletable` is set.
+        return if context.access.is_some_and(|a| a.write)
+            || context.writable.is_some()
+            || context.deletable.is_some()
+        {
             Ok(())
         } else {
             Err(auth::refuse(
                 caller,
-                "Writing here needs a policy with sg:writeAllGraphs or sg:writeGraph, or the \
-                 group tripletrail:writer",
+                "Writing here needs a policy with sg:writeAllGraphs, sg:writeGraph, \
+                 sg:appendAllGraphs or sg:appendGraph, or the group tripletrail:writer",
             ))
         };
     }
@@ -5792,6 +5811,7 @@ pub(crate) fn graph_store(
     max_upload: Option<usize>,
     readable: Option<&tripletrail::ReadableGraphs>,
     writable: Option<&tripletrail::ReadableGraphs>,
+    deletable: Option<&tripletrail::ReadableGraphs>,
     rows: Option<tripletrail::store::Snapshot>,
     row_rules: Option<&tripletrail::RowRules>,
 ) -> Result<Reply, HttpError> {
@@ -5859,6 +5879,21 @@ pub(crate) fn graph_store(
             match &target {
                 Some(g) => format!("You may not write the graph {g}"),
                 None => "You may write only some graphs: name one with ?graph=".to_owned(),
+            },
+        ));
+    }
+    // Appending (#1520): POST adds to a graph; PUT replaces it and DELETE removes it.
+    if let Some(deletable) = deletable
+        && !matches!(method, Method::Get | Method::Head | Method::Post)
+        && !target
+            .as_ref()
+            .is_some_and(|g| deletable.contains(g.as_ref()))
+    {
+        return Err(HttpError(
+            403,
+            match &target {
+                Some(g) => format!("You may only add to the graph {g}: use POST"),
+                None => "You may only add to this dataset: use POST".to_owned(),
             },
         ));
     }
@@ -5931,6 +5966,13 @@ pub(crate) fn graph_store(
                 Some(g) => !exists(g)?,
                 None => false,
             };
+            // A graph the caller may not read is not said to be new (#1520): that would tell
+            // whether it held anything.
+            let shown = if created && target.as_ref().is_some_and(|g| may_read(g.as_ref())) {
+                201
+            } else {
+                204
+            };
             let small_up_to = match &target {
                 Some(g)
                     if replace
@@ -5990,7 +6032,7 @@ pub(crate) fn graph_store(
                     (None, true) => tripletrail::Replace::All,
                 };
                 engine.write_quads(replace, quads)?;
-                return Ok(Reply::empty(if created { 201 } else { 204 }));
+                return Ok(Reply::empty(shown));
             }
             if replace {
                 match &target {
@@ -6006,7 +6048,7 @@ pub(crate) fn graph_store(
             for (format, part) in parts {
                 engine.load(parser(format)?, &part[..])?;
             }
-            Ok(Reply::empty(if created { 201 } else { 204 }))
+            Ok(Reply::empty(shown))
         }
         Method::Delete => match target {
             Some(GraphName::DefaultGraph) => {

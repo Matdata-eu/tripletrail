@@ -701,6 +701,23 @@ pub(crate) fn may_write_plan(
             ));
         }
     }
+    // A caller that may only add to a graph (#1520) removes nothing from it: a create, or a
+    // change that only adds values, passes; a replace, a changed value or a delete does not.
+    if let Some(deletable) = &options.deletable
+        && let Some((g, _)) = plan
+            .removed
+            .iter()
+            .chain(&plan.dropped)
+            .find(|(g, _)| !deletable.contains(g.as_ref()))
+    {
+        return Err(HttpError(
+            403,
+            format!(
+                "The write removes or replaces values in {g}, to which you may only add: \
+                 create records, or add values"
+            ),
+        ));
+    }
     Ok(())
 }
 

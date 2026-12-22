@@ -182,6 +182,91 @@ Policies go further:
   describes, inside every query, map tile and API answer (next section; TripleTrail Enterprise).
 - Once one dataset has policies, datasets without any are closed to all but admins.
 
+### Keys that may only add
+
+A program that records events, such as readings or inspections, should add to the data and
+never change or remove what is there. `sg:appendAllGraphs true` (or `sg:appendGraph <g>` for
+one graph) allows exactly that: the caller may add triples, and every request that may
+delete or replace some is refused as a whole. Adding does not let a caller read, so a
+program that looks up what it links to gets both grants. Save as `recorder-policies.ttl`:
+
+<!-- test: file recorder-policies.ttl -->
+```turtle
+@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+@prefix ex: <https://example.org/policies/> .
+
+ex:Recorders a sg:Policy ; sg:group "recorders" ;
+  sg:readAllGraphs true ; sg:appendAllGraphs true .
+```
+
+and as `recorder-auth.json`, with a key for the recording program (`tripletrail hash-key
+recorder-secret-4`):
+
+<!-- test: file recorder-auth.json -->
+```json
+{
+  "auth": {
+    "apiKeys": [
+      { "sha256": "1192cd6ed094c3c3b633d1d1e9d368cd599e1870a0d9571b9cf05f7aa4ac8e17",
+        "agent": "https://example.org/programs/recorder", "groups": ["recorders"] }
+    ]
+  },
+  "datasets": {
+    "ds": { "policies": ["recorder-policies.ttl"] }
+  }
+}
+```
+
+<!-- test: serve -->
+```sh
+tripletrail serve --load network.ttl --auth-config recorder-auth.json
+```
+
+The program reads, and adds a reading:
+
+<!-- test: run -->
+```sh
+key=(-H "Authorization: Bearer recorder-secret-4")
+curl -s -o /dev/null -w 'query %{http_code}\n' "${key[@]}" http://localhost:7878/ds/query \
+  --data-urlencode 'query=ASK { ?s ?p ?o }'
+curl -s -o /dev/null -w 'insert %{http_code}\n' "${key[@]}" http://localhost:7878/ds/update \
+  --data-urlencode 'update=INSERT DATA { <urn:example:reading-1> <urn:example:value> 42 }'
+```
+
+<!-- test: output -->
+```text
+query 200
+insert 200
+```
+
+Removing or replacing is refused, and nothing is applied:
+
+<!-- test: run -->
+```sh
+key=(-H "Authorization: Bearer recorder-secret-4")
+curl -s -w ' (%{http_code})\n' "${key[@]}" http://localhost:7878/ds/update \
+  --data-urlencode 'update=DELETE DATA { <urn:example:reading-1> <urn:example:value> 42 }'
+curl -s -o /dev/null -w 'graph store PUT %{http_code}\n' "${key[@]}" -X PUT \
+  -H 'Content-Type: text/turtle' --data '<urn:example:a> <urn:example:b> 1 .' \
+  'http://localhost:7878/ds/data?graph=urn:example:readings'
+curl -s -o /dev/null -w 'graph store POST %{http_code}\n' "${key[@]}" -X POST \
+  -H 'Content-Type: text/turtle' --data '<urn:example:a> <urn:example:b> 1 .' \
+  'http://localhost:7878/ds/data?graph=urn:example:readings'
+```
+
+<!-- test: output -->
+```text
+The update may remove triples from the default graph, to which you may only add (use INSERT DATA or INSERT … WHERE, without DELETE, CLEAR, DROP, COPY or MOVE) (403)
+graph store PUT 403
+graph store POST 201
+```
+
+`INSERT … WHERE`, `CREATE`, `ADD` and `LOAD` add, so they are allowed. `DELETE`, `CLEAR`,
+`DROP`, `COPY` and `MOVE` are refused, and so are a Graph Store `PUT` or `DELETE`, and a REST
+`PATCH`, `PUT` or `DELETE` of a record ([chapter 10](10-maps-and-apis.md)): such a key creates
+records. The policy can mix the grants, for example `sg:writeGraph` on a working graph and
+`sg:appendGraph` on a log.
+
 ## Rows hidden from some callers
 
 Row-level policies are a feature of **TripleTrail Enterprise** (see
@@ -467,6 +552,7 @@ them.
 | --- | --- |
 | `sg:editableIf` | A write rule, proposed for the sparql-guard spec: every write must keep to its shape. |
 | `sg:writeAllGraphs`, `sg:writeGraph` | Write terms, proposed for the spec: the caller may update the dataset or the graph. |
+| `sg:appendAllGraphs`, `sg:appendGraph` | Write terms, proposed for the spec: the caller may add to the dataset or the graph, never remove or replace. |
 
 The **Row rules** section marks *Edit only when* and the rules in force that use it
 **TripleTrail only**. Open a mark (click it, or Enter on it) to read why. The shapes themselves

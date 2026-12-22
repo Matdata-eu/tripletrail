@@ -182,6 +182,25 @@ pub struct Access {
     /// Without `write`: some graphs may be written (`sg:writeGraph`, #201); which ones,
     /// [`Auth::writable_graphs`] tells.
     pub partial_write: bool,
+    /// Without `write`: triples may be added to every graph, and removed from none but those
+    /// of `partial_write` (`sg:appendAllGraphs`, #1520).
+    pub append: bool,
+    /// Without `write` or `append`: triples may be added to some graphs (`sg:appendGraph`,
+    /// #1520); which ones, [`Auth::appendable_graphs`] tells.
+    pub partial_append: bool,
+}
+
+impl Access {
+    /// Whether the caller may add to the dataset without being free to change all of it: it
+    /// writes some graphs only, or appends (#201, #1520). Its writes are checked graph by graph.
+    pub fn limited_write(&self) -> bool {
+        !self.write && (self.partial_write || self.append || self.partial_append)
+    }
+
+    /// Whether some of what the caller may add it may not remove (#1520).
+    pub fn appends(&self) -> bool {
+        !self.write && (self.append || self.partial_append)
+    }
 }
 
 struct Loaded {
@@ -1286,6 +1305,8 @@ impl Auth {
                 admin: true,
                 partial: false,
                 partial_write: false,
+                append: false,
+                partial_append: false,
             };
         }
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
@@ -1303,6 +1324,8 @@ impl Auth {
                 admin: true,
                 partial: false,
                 partial_write: false,
+                append: false,
+                partial_append: false,
             };
         }
         let writer = caller.in_group(WRITER);
@@ -1313,6 +1336,8 @@ impl Auth {
                 admin: false,
                 partial: false,
                 partial_write: false,
+                append: false,
+                partial_append: false,
             };
         }
         let policies = names
@@ -1325,6 +1350,8 @@ impl Auth {
             admin: false,
             partial: false,
             partial_write: false,
+            append: false,
+            partial_append: false,
         };
         for p in policies {
             if p.applies_to(caller.agent.as_deref(), &caller.groups) {
@@ -1332,10 +1359,14 @@ impl Auth {
                 access.write |= p.write;
                 access.partial |= !p.read_graphs.is_empty();
                 access.partial_write |= !p.write_graphs.is_empty();
+                access.append |= p.append;
+                access.partial_append |= !p.append_graphs.is_empty();
             }
         }
         access.partial &= !access.read;
         access.partial_write &= !access.write;
+        access.append &= !access.write;
+        access.partial_append &= !access.write && !access.append;
         access
     }
 
@@ -1404,6 +1435,20 @@ impl Auth {
     /// [`Access::partial_write`]: those of every `sg:writeGraph` of the policies that apply.
     pub(crate) fn writable_graphs(&self, caller: &Caller, names: &[&str]) -> ReadableGraphs {
         self.granted_graphs(caller, names, |p| &p.write_graphs)
+    }
+
+    /// The graphs of the dataset that `caller` may add to (#1520): those it may write, and those
+    /// of every `sg:appendGraph` of the policies that apply.
+    pub(crate) fn appendable_graphs(&self, caller: &Caller, names: &[&str]) -> ReadableGraphs {
+        let mut graphs = self.writable_graphs(caller, names);
+        let more = self.granted_graphs(caller, names, |p| &p.append_graphs);
+        graphs.default_graph |= more.default_graph;
+        for n in more.named {
+            if !graphs.named.contains(&n) {
+                graphs.named.push(n);
+            }
+        }
+        graphs
     }
 
     fn granted_graphs(

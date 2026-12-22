@@ -1399,6 +1399,7 @@ fn serve(
                         None,
                         None,
                         None,
+                        None,
                     );
                 }
                 let path = format!("/$/workspaces/{}/pipeline/{step}/{service}", ws.id);

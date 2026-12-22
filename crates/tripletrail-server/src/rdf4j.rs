@@ -146,6 +146,7 @@ pub(crate) fn route(
             }
             if limited {
                 context.writable = None;
+                context.deletable = None;
             }
             crate::use_dataset(state, context, &entry)?;
             repository(state, request, params, context, &entry, more)

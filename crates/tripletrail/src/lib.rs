@@ -427,6 +427,12 @@ pub struct UpdateOptions {
     /// refused as a whole before it runs. A template with `GRAPH ?g`, `CLEAR`/`DROP` of
     /// `NAMED` or `ALL`, are refused too, since what they change is not known beforehand.
     pub writable: Option<ReadableGraphs>,
+    /// Only these graphs may lose triples (#1520): the others of `writable` may be added to
+    /// only. `DELETE DATA`, a `DELETE` template, `CLEAR` and `DROP` (so `COPY` and `MOVE`,
+    /// which replace their target) of another graph refuse the update as a whole before it
+    /// runs; so do a `GRAPH ?g` in a `DELETE` template and `CLEAR`/`DROP` of `NAMED` or `ALL`.
+    /// `None`: those of `writable`.
+    pub deletable: Option<ReadableGraphs>,
     /// Row rules (#202): the update reads and writes only what they let the caller see (see
     /// [`tripletrail_store::RowGuard`]). Only `INSERT DATA`, `DELETE DATA` and `DELETE`/`INSERT …
     /// WHERE` are taken; only on the tripletrail store.
@@ -446,6 +452,7 @@ fn limit_update(
     update: &mut spargebra::Update,
     readable: Option<&ReadableGraphs>,
     writable: Option<&ReadableGraphs>,
+    deletable: Option<&ReadableGraphs>,
 ) -> Result<Option<QueryDataset>, Error> {
     use spargebra::GraphUpdateOperation as Op;
     use spargebra::algebra::GraphTarget;
@@ -484,6 +491,55 @@ fn limit_update(
             _ => Ok(()),
         }
     };
+    // What may lose triples (#1520): a graph to which the caller may only add does not.
+    let removing = |what: String| {
+        Error::Forbidden(format!(
+            "The update may remove triples from {what}, to which you may only add (use \
+             INSERT DATA or INSERT … WHERE, without DELETE, CLEAR, DROP, COPY or MOVE)"
+        ))
+    };
+    let named_out = |n: &NamedNode| deletable.is_some_and(|d| !d.contains(n.as_ref().into()));
+    let default_out = || deletable.is_some_and(|d| !d.default_graph);
+    let removed = |g: &G| -> Result<(), Error> {
+        match g {
+            G::NamedNode(n) if named_out(n) => Err(removing(format!("the graph {n}"))),
+            G::DefaultGraph if default_out() => Err(removing("the default graph".to_owned())),
+            _ => Ok(()),
+        }
+    };
+    let removed_pattern = |g: &P| -> Result<(), Error> {
+        match g {
+            P::NamedNode(n) if named_out(n) => Err(removing(format!("the graph {n}"))),
+            P::DefaultGraph if default_out() => Err(removing("the default graph".to_owned())),
+            P::Variable(v) if deletable.is_some() => {
+                Err(removing(format!("the graphs of ?{}", v.as_str())))
+            }
+            _ => Ok(()),
+        }
+    };
+    let cleared = |t: &GraphTarget| -> Result<(), Error> {
+        match t {
+            GraphTarget::NamedNode(n) if named_out(n) => Err(removing(format!("the graph {n}"))),
+            GraphTarget::DefaultGraph if default_out() => {
+                Err(removing("the default graph".to_owned()))
+            }
+            GraphTarget::NamedGraphs | GraphTarget::AllGraphs if deletable.is_some() => {
+                Err(removing("every graph".to_owned()))
+            }
+            _ => Ok(()),
+        }
+    };
+    // Checked as a whole first: one operation that removes refuses the update.
+    for operation in &update.operations {
+        match operation {
+            Op::DeleteData { data } => data.iter().try_for_each(|q| removed(&q.graph_name))?,
+            Op::DeleteInsert { delete, .. } => delete
+                .iter()
+                .try_for_each(|q| removed_pattern(&q.graph_name))?,
+            Op::Clear { graph: t, .. } | Op::Drop { graph: t, .. } => cleared(t)?,
+            Op::InsertData { .. } | Op::Load { .. } | Op::Create { .. } => {}
+        }
+    }
     let mut services = None;
     for operation in &mut update.operations {
         match operation {
@@ -3981,7 +4037,8 @@ impl Engine {
             &|iri| self.has_predicate(iri),
         )
         .map_err(Error::Request)?;
-        let limited = options.readable.is_some() || options.writable.is_some();
+        let limited =
+            options.readable.is_some() || options.writable.is_some() || options.deletable.is_some();
         if self.udf.inline_update(&mut update) && (limited || options.row_rules.is_some()) {
             return Err(Error::Forbidden(FUNCTIONS_REFUSED.to_owned()));
         }
@@ -3990,6 +4047,7 @@ impl Engine {
                 &mut update,
                 options.readable.as_ref(),
                 options.writable.as_ref(),
+                options.deletable.as_ref(),
             )?
         } else {
             None

@@ -4330,3 +4330,258 @@ fn the_web_ui_names_only_datasets_the_caller_may_list() {
         assert_eq!(config(Some(bad))["mapViews"], serde_json::json!({}));
     }
 }
+
+/// #1520: `sg:appendAllGraphs` and `sg:appendGraph` let a caller add triples, never remove or
+/// replace them, on every write path; appending reads nothing by itself.
+#[test]
+fn an_append_grant_adds_but_never_removes_or_replaces() {
+    let dir = tripletrail_testdir::tempdir("auth-append");
+    std::fs::write(
+        dir.join("assets.ttl"),
+        format!(
+            "{SG} ex:Recorders a sg:Policy ; sg:group \"recorders\" ;
+               sg:readAllGraphs true ; sg:appendAllGraphs true .
+             ex:Loggers a sg:Policy ; sg:group \"loggers\" ; sg:appendGraph <urn:log> .
+             ex:Editors a sg:Policy ; sg:group \"editors\" ;
+               sg:writeGraph <urn:wip> ; sg:appendGraph <urn:log> ."
+        ),
+    )
+    .unwrap();
+    let key = |k: &str, group: &str| {
+        format!(
+            r#"{{"sha256": "{}", "agent": "https://example.org/people/{k}", "groups": ["{group}"]}}"#,
+            hash(k)
+        )
+    };
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{}, {}, {}]}}, "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            key("recorder", "recorders"),
+            key("logger", "loggers"),
+            key("editor", "editors"),
+        ),
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    engine.set_union_default_graph(true);
+    engine
+        .load(
+            RdfFormat::TriG,
+            &b"@prefix ex: <http://example.com/> .
+               <urn:release> { ex:a a ex:Asset ; ex:name \"first\" . }
+               <urn:wip> { <urn:w> <urn:in> \"wip\" . }
+               <urn:log> { <urn:l> <urn:in> \"log\" . }"[..],
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("assets".to_owned(), engine)],
+        Options {
+            threads: 2,
+            auth_config: Some(dir.join("guard.json")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let answer = |r: Result<ureq::Response, ureq::Error>| match r {
+        Ok(r) => (r.status(), r.into_string().unwrap_or_default()),
+        Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap_or_default()),
+        Err(e) => panic!("{e}"),
+    };
+    let update = |key: &str, text: &str| {
+        answer(
+            ureq::post(&format!("{base}/assets/update"))
+                .set("X-API-Key", key)
+                .set("Content-Type", "application/sparql-update")
+                .send_string(text),
+        )
+    };
+    let ask = |key: &str, query: &str| {
+        let (code, body) = answer(
+            ureq::get(&format!("{base}/assets/query"))
+                .set("X-API-Key", key)
+                .set("Accept", "application/sparql-results+json")
+                .query("query", query)
+                .call(),
+        );
+        assert_eq!(code, 200, "{body}");
+        body.contains("true")
+    };
+    let graph_store = |key: &str, method: &str, target: &str| {
+        answer(
+            ureq::request(method, &format!("{base}/assets/data{target}"))
+                .set("X-API-Key", key)
+                .set("Content-Type", "application/n-triples")
+                .send_string("<urn:g> <urn:in> \"posted\" .\n"),
+        )
+        .0
+    };
+
+    // A caller that reads and appends (the common case) adds through SPARQL Update: data,
+    // INSERT … WHERE, CREATE and ADD (which only adds).
+    for added in [
+        "INSERT DATA { <urn:r1> <urn:in> \"default\" }",
+        "INSERT DATA { GRAPH <urn:release> { <urn:r2> <urn:in> \"release\" } }",
+        "INSERT { GRAPH <urn:log> { ?s <urn:seen> true } } WHERE { GRAPH <urn:wip> { ?s ?p ?o } }",
+        "CREATE GRAPH <urn:new>",
+        "ADD <urn:wip> TO <urn:copy>",
+    ] {
+        assert_eq!(update("recorder", added).0, 200, "{added}");
+    }
+    assert!(ask(
+        "recorder",
+        "ASK { GRAPH <urn:log> { <urn:w> <urn:seen> true } }"
+    ));
+    assert!(ask(
+        "recorder",
+        "ASK { GRAPH <urn:copy> { <urn:w> <urn:in> \"wip\" } }"
+    ));
+    // Inserting a triple that is there already changes nothing and is allowed.
+    assert_eq!(
+        update(
+            "recorder",
+            "INSERT DATA { GRAPH <urn:wip> { <urn:w> <urn:in> \"wip\" } }"
+        )
+        .0,
+        200
+    );
+    // Every update that removes or replaces is refused as a whole, its inserts too.
+    for refused in [
+        "DELETE DATA { GRAPH <urn:wip> { <urn:w> <urn:in> \"wip\" } }",
+        "DELETE WHERE { GRAPH <urn:wip> { ?s ?p ?o } }",
+        "DELETE { GRAPH <urn:wip> { ?s ?p ?o } } INSERT { GRAPH <urn:wip> { ?s ?p \"new\" } } WHERE { GRAPH <urn:wip> { ?s ?p ?o } }",
+        "WITH <urn:wip> DELETE { ?s ?p ?o } WHERE { ?s ?p ?o }",
+        "DELETE { GRAPH ?g { <urn:w> ?p ?o } } WHERE { GRAPH ?g { <urn:w> ?p ?o } }",
+        "CLEAR GRAPH <urn:wip>",
+        "CLEAR ALL",
+        "DROP GRAPH <urn:wip>",
+        "DROP DEFAULT",
+        "COPY <urn:log> TO <urn:wip>",
+        "MOVE <urn:wip> TO <urn:moved>",
+        "INSERT DATA { <urn:x> <urn:y> 1 } ; DELETE DATA { GRAPH <urn:wip> { <urn:w> <urn:in> \"wip\" } }",
+    ] {
+        let (code, body) = update("recorder", refused);
+        assert_eq!(code, 403, "{refused}: {body}");
+        assert!(body.contains("only add"), "{refused}: {body}");
+    }
+    assert!(!ask("recorder", "ASK { <urn:x> <urn:y> 1 }"));
+    assert!(ask(
+        "recorder",
+        "ASK { GRAPH <urn:wip> { <urn:w> <urn:in> \"wip\" } }"
+    ));
+    assert!(!ask("recorder", "ASK { GRAPH <urn:moved> { ?s ?p ?o } }"));
+    // The Graph Store Protocol: POST adds; PUT replaces and DELETE removes, so they are refused.
+    assert_eq!(graph_store("recorder", "POST", "?graph=urn:wip"), 204);
+    assert_eq!(graph_store("recorder", "POST", "?graph=urn:posted"), 201);
+    assert_eq!(graph_store("recorder", "PUT", "?graph=urn:wip"), 403);
+    assert_eq!(graph_store("recorder", "PUT", "?graph=urn:fresh"), 403);
+    assert_eq!(graph_store("recorder", "DELETE", "?graph=urn:wip"), 403);
+    assert_eq!(graph_store("recorder", "PUT", ""), 403);
+    assert!(ask(
+        "recorder",
+        "ASK { GRAPH <urn:wip> { <urn:w> <urn:in> \"wip\" } }"
+    ));
+
+    // The REST API: a new record is created; a changed value, a replace and a delete are not.
+    let batch = |ops: &str| {
+        answer(
+            ureq::post(&format!("{base}/assets/api/batch"))
+                .set("X-API-Key", "recorder")
+                .set("Content-Type", "application/json")
+                .send_string(&format!(r#"{{"operations": [{ops}]}}"#)),
+        )
+    };
+    let (code, body) = batch(
+        r#"{"method": "POST", "dataset": "Asset", "id": "http://example.com/b", "record": {"name": "second"}}"#,
+    );
+    assert_eq!(code, 200, "{body}");
+    for refused in [
+        r#"{"method": "PATCH", "dataset": "Asset", "id": "http://example.com/a", "record": {"name": "changed"}}"#,
+        r#"{"method": "PUT", "dataset": "Asset", "id": "http://example.com/a", "record": {"name": "replaced"}}"#,
+        r#"{"method": "DELETE", "dataset": "Asset", "id": "http://example.com/a"}"#,
+    ] {
+        let (code, body) = batch(refused);
+        assert_eq!(code, 403, "{refused}: {body}");
+        assert!(body.contains("only add"), "{body}");
+    }
+    assert!(ask(
+        "recorder",
+        "ASK { <http://example.com/a> <http://example.com/name> \"first\" }"
+    ));
+    assert!(ask(
+        "recorder",
+        "ASK { <http://example.com/b> <http://example.com/name> \"second\" }"
+    ));
+
+    // A caller that appends to one graph and reads nothing: it adds there only, its WHERE
+    // matches nothing, and a new graph is not told apart from an existing one.
+    assert_eq!(
+        update(
+            "logger",
+            "INSERT DATA { GRAPH <urn:log> { <urn:e1> <urn:at> 1 } }"
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        update("logger", "INSERT DATA { <urn:e2> <urn:at> 2 }").0,
+        403
+    );
+    assert_eq!(
+        update(
+            "logger",
+            "INSERT { GRAPH <urn:log> { ?s <urn:leaked> ?o } } WHERE { ?s ?p ?o }"
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        update(
+            "logger",
+            "DELETE DATA { GRAPH <urn:log> { <urn:e1> <urn:at> 1 } }"
+        )
+        .0,
+        403
+    );
+    assert!(ask(
+        "recorder",
+        "ASK { GRAPH <urn:log> { <urn:e1> <urn:at> 1 } }"
+    ));
+    assert!(!ask("recorder", "ASK { ?s <urn:leaked> ?o }"));
+    assert!(!ask("logger", "ASK { ?s ?p ?o }"));
+    assert!(!ask("logger", "ASK { GRAPH ?g { ?s ?p ?o } }"));
+    assert_eq!(graph_store("logger", "POST", "?graph=urn:log"), 204);
+    assert_eq!(graph_store("logger", "POST", "?graph=urn:wip"), 403);
+    assert_eq!(graph_store("logger", "PUT", "?graph=urn:log"), 403);
+
+    // Writing one graph and appending to another: removes from the first only.
+    assert_eq!(
+        update(
+            "editor",
+            "DELETE DATA { GRAPH <urn:wip> { <urn:g> <urn:in> \"posted\" } }"
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        update(
+            "editor",
+            "DELETE DATA { GRAPH <urn:log> { <urn:e1> <urn:at> 1 } }"
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        update(
+            "editor",
+            "INSERT DATA { GRAPH <urn:log> { <urn:e3> <urn:at> 3 } }"
+        )
+        .0,
+        200
+    );
+    assert_eq!(graph_store("editor", "PUT", "?graph=urn:wip"), 204);
+    assert_eq!(graph_store("editor", "PUT", "?graph=urn:log"), 403);
+}
