@@ -976,7 +976,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     them out, or fix the file and choose it again (the columns you matched are kept). The button
     says what it does: **Import 4 records**.
   - When it is done, **Show them in the grid** keeps the grid to the records just imported (the
-    *Imported just now* chip; × shows them all again), and **Download the skipped rows** gives
+    *Imported just now* chip; × shows them all again. Unlike the other chips it is not kept in
+    the page's link), and **Download the skipped rows** gives
     the skipped lines as a CSV, as they were in the file.
 
   A row whose `id` is a record already changes it, and its empty cells leave those keys as they

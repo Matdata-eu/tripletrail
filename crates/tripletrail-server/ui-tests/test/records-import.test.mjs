@@ -201,3 +201,36 @@ test("a row that needs a fix is explained, can be skipped and downloaded, or hol
   assert.equal(download.suggestedFilename(), "rows-skipped.csv");
   assert.equal(readFileSync(await download.path(), "utf8"), "line,maxSpeed,electrified\nX2,fast,true\nX3,120,maybe\n");
 });
+
+test("hundreds of rows: old values for every changed record, and the grid keeps to them, with short addresses (#1494)", async (t) => {
+  const { base, dir } = await serve();
+  const page = await open(t, base, "Station");
+  const urls = [];
+  page.on("request", (r) => urls.push(r.url()));
+  const n = 300;
+  const id = (i) => "https://example.org/rail#T" + String(i).padStart(3, "0");
+  const rows = (code) => Array.from({ length: n }, (_, i) => `${id(i)},Town ${i},${code}${i}`).join("\n");
+  await importFile(page, dir, "id,label,code\n" + rows("A") + "\n");
+  await page.click("#records-import-next");
+  await page.click("#records-import-next");
+  await page.locator("#records-import-rows").waitFor();
+  assert.equal(await page.textContent("#records-import-next"), "Import 300 records");
+  await page.click("#records-import-next");
+  await page.locator("#records-import-done").waitFor();
+  await page.click("#records-import-show");
+  await page.locator("#records-imported-chip").waitFor();
+  await page.waitForFunction(() => /^300 of 310 records$/.test(document.getElementById("records-count")?.textContent || ""));
+  // The same records again, each with a new code: every row past the first 200 shows its old code.
+  await importFile(page, dir, "id,label,code\n" + rows("B") + "\n");
+  await page.click("#records-import-next");
+  await page.click("#records-import-next");
+  await page.locator("#records-import-rows").waitFor();
+  const chips = await page.getByRole("group", { name: "Show rows" }).getByRole("button").allInnerTexts();
+  assert.equal(chips[2], "Changed 300");
+  for (const line of [2, 250, 301]) {
+    const i = line - 2;
+    assert.match(await page.locator(`#records-import-rows tr[data-line="${line}"]`).innerText(), new RegExp(`Town ${i}\\s+A${i} → B${i}$`));
+  }
+  const long = urls.filter((u) => u.length > 4000);
+  assert.deepEqual(long, [], "no address longer than a proxy takes");
+});

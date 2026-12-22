@@ -4619,6 +4619,9 @@ reader's shapes, and a limited caller sees only what it can read.
 
   `"ids": [iri, …]` (at most 1,000) keeps only those resources; an id that is not an IRI is a
   422. The Records grid's **Show them in the grid**, after a CSV import, uses it (#1494).
+  As 1,000 IRIs make an address longer than most proxies take, `search/results` and
+  `search/sparql` also take their parameters as a form (`POST`, `application/x-www-form-urlencoded`),
+  as `search/similar` does; the Records page sends a model with `ids` that way.
 
   The answer has `count` (all matches), `more`, `columns` (the conditions' properties, then
   the shown ones: `key`, `title`, `kind`), `rows` and the `sparql` it ran. The rows (`limit`:

@@ -294,6 +294,13 @@ window.TripleTrailRecords = (function () {
     return m;
   }
 
+  /** `/search/results` for the model `m`, with `extra` parameters. A model with `ids` (#1494)
+   *  goes as a form in a POST: 1,000 IRIs make an address longer than most proxies take. */
+  function results(m, extra) {
+    const p = { m: JSON.stringify(m), ...extra };
+    return m.ids ? ui.api("POST", base() + "/search/results", { form: p }) : ui.api("GET", base() + "/search/results", { params: p });
+  }
+
   /** A cell's value as text: a resource by its label, several values joined. */
   function cellText(v) {
     if (v == null) return "";
@@ -328,9 +335,10 @@ window.TripleTrailRecords = (function () {
         csv,
         c.writable && window.TripleTrailRecordImport ? item("records-import", "Import CSV…", "Create or change records from a CSV file (#1155)",
           () => window.TripleTrailRecordImport.open(ui, { ds: state.ds, cls: c,
-            imported: () => { if (state.table && state.cls === c) state.table.setData(); },
+            // The class's count changes too: the classes are read again, then the grid.
+            imported: () => { if (state.cls && state.cls.id === c.id) reclass(state.cls); },
             // Show them in the grid (#1494): the grid keeps to the imported records.
-            show: (ids) => { if (state.cls === c) { state.ids = ids; refilter(); } } })) : null,
+            show: (ids) => { if (state.cls && state.cls.id === c.id) { state.ids = ids; refilter(); } } })) : null,
         // A column is a property shape of the class's node shape (#1487): added as the Shapes
         // page adds one, then the classes are read again for the new column.
         c.writable && c.shape && window.TripleTrailRecordColumn ? item("records-add-column", "Add a column…", "Add a property to the class's node shape, as a new column",
@@ -384,7 +392,7 @@ window.TripleTrailRecords = (function () {
     const download = async () => {
       if (!last) return;
       try {
-        const text = await ui.api("GET", base() + "/search/results", { params: { m: JSON.stringify(last), f: "csv", limit: "10000" } });
+        const text = await results(last, { f: "csv", limit: "10000" });
         const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
         const a = el("a", { href: url, download: (c.id || "records") + ".csv" });
         document.body.append(a);
@@ -396,7 +404,7 @@ window.TripleTrailRecords = (function () {
     const openSparql = async () => {
       if (!last) return;
       try {
-        const text = await ui.api("GET", base() + "/search/sparql?m=" + enc(JSON.stringify(last)));
+        const text = last.ids ? await ui.api("POST", base() + "/search/sparql", { form: { m: JSON.stringify(last) } }) : await ui.api("GET", base() + "/search/sparql?m=" + enc(JSON.stringify(last)));
         try { sessionStorage.setItem("tripletrail-open-query", text); } catch (e) { /* the query page opens empty */ }
         ui.go("query/" + enc(state.ds));
       } catch (e) { ui.toast(e.message, "bad"); }
@@ -442,11 +450,11 @@ window.TripleTrailRecords = (function () {
         if (!pages && (params.page || 1) === 1) { const h = holder.querySelector(".tabulator-tableholder"); if (h) h.scrollTop = 0; }
         if (pages) keepPageSize(rows);
         const offset = ((params.page || 1) - 1) * rows;
-        const out = await ui.api("GET", url, { params: { m: JSON.stringify(m), limit: String(rows), offset: String(offset) } });
+        const out = await results(m, { limit: String(rows), offset: String(offset) });
         last = m;
         state.total = out.count;
         // "11 of 12 records" while a search or a chip narrows the class.
-        const all = m.q || m.where.length ? c.count : null;
+        const all = m.q || m.where.length || m.ids ? c.count : null;
         count.textContent = all != null && all !== out.count
           ? ui.fmtNum(out.count) + " of " + ui.fmtNum(all) + (all === 1 ? " record" : " records")
           : ui.fmtNum(out.count) + (out.count === 1 ? " record" : " records");

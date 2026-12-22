@@ -3247,12 +3247,13 @@ fn route(
         }
     };
     let asked = segments.first().copied().unwrap_or_default();
-    // `search/similar` reads as a GET also when its parameters come as a form.
+    // `search/similar`, `search/results` and `search/sparql` read as a GET also when their parameters come as
+    // a form.
     let reads = matches!(method, Method::Get | Method::Head)
         || (service == "ogc" && method == Method::Options)
         || (service == "search"
             && method == Method::Post
-            && segments.get(2..) == Some(&["similar"][..]));
+            && matches!(segments.get(2..), Some([w]) if matches!(*w, "similar" | "results" | "sparql")));
     // A caller that may read only some graphs gets the services that keep to them.
     let partial_ok = matches!(
         service,
@@ -3621,8 +3622,9 @@ fn route(
             match method {
                 Method::Get | Method::Head => {}
                 // A long query vector (768 numbers make 17 KB) does not fit in a URL behind
-                // most proxies: `similar` also takes its parameters as a form.
-                Method::Post if what == "similar" => {
+                // most proxies: `similar` also takes its parameters as a form; so does
+                // `results` and `sparql`, whose model may list up to 1,000 `ids` (#1494).
+                Method::Post if matches!(what, "similar" | "results" | "sparql") => {
                     let kind = request_header(request, "Content-Type")
                         .and_then(|t| t.split(';').next())
                         .map(str::trim);
@@ -6145,6 +6147,7 @@ mod tests {
             (Method::Post, "/ds/graphql", Some("application/json")),
             (Method::Post, "/ds/shacl", Some("text/turtle")),
             (Method::Post, "/ds/search/similar", form),
+            (Method::Post, "/ds/search/results", form),
             (Method::Post, "/ds/mcp", Some("application/json")),
             (Method::Post, "/$/datasets", form),
             (Method::Options, "/ds/update", None),

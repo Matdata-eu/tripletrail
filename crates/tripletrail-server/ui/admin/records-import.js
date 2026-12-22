@@ -364,15 +364,25 @@
         const again = await send(true, good.map((x) => x.row));
         good.forEach((x, i) => { x.r = again.rows.find((y) => y.row === i + 1) || x.r; });
       }
-      // The records rows change: their values now, for old → new and the links' labels.
-      const ids = [...new Set(result.filter((x) => x.r.action === "update").map((x) => x.r.id || idOf(x.row)).filter(Boolean))].slice(0, 200);
-      await Promise.all(ids.filter((id) => !(id in s.olds)).map(async (id) => {
-        try { s.olds[id] = await ui.api("GET", "/" + enc(ctx.ds) + "/api/v1/" + enc(cls.rest) + "/" + enc(id)); } catch (e) { s.olds[id] = {}; }
-      }));
-      for (const o of Object.values(s.olds)) for (const v of Object.values(o || {})) {
-        for (const x of [].concat(v)) if (x && typeof x === "object" && x.id && x.label) s.labels[x.id] = x.label;
+      // The changed records' values now, for old → new and the links' labels: one search of
+      // their ids (at most 1,000, as the file's rows), as a form in a POST. A key it does not
+      // read (past a search's 20 columns, or with more values than it lists) shows its new
+      // value without old → new.
+      const ids = [...new Set(result.filter((x) => x.r.action === "update").map((x) => x.r.id || idOf(x.row)).filter(Boolean))];
+      const read = [...new Set(s.chosen.filter((k) => k && k !== "id"))].slice(0, 20);
+      s.olds = {};
+      if (ids.length && read.length) {
+        try {
+          const out = await ui.api("POST", "/" + enc(ctx.ds) + "/search/results",
+            { form: { m: JSON.stringify({ class: cls.id, ids, show: read }), limit: "1000" } });
+          for (const r of out.rows || []) {
+            const values = r.values || {}, more = r.moreValues || {};
+            s.olds[r.iri] = Object.fromEntries(read.filter((k) => !more[k]).map((k) => [k, values[k] ?? null]));
+            for (const v of Object.values(values)) for (const x of [].concat(v)) if (x && typeof x === "object" && x.iri && x.label) s.labels[x.iri] = x.label;
+          }
+        } catch (e) { /* the changed rows show their new values alone */ }
       }
-      // The links the file sets, by their labels (the first 200 not known yet).
+      // The links the file sets, by their labels (one query, as a form in a POST).
       const links = [];
       p.header.forEach((_, i) => {
         const k = prop(s.chosen[i]);
@@ -382,11 +392,11 @@
           if (/^[a-z][a-z0-9+.-]*:[^\s<>"{}|^`\\]+$/i.test(iri) && !(iri in s.labels)) links.push(iri);
         }
       });
-      const known = [...new Set(links)].slice(0, 200);
+      const known = [...new Set(links)];
       if (known.length) {
         try {
           const q = "SELECT ?s ?l WHERE { VALUES ?s { " + known.map((i) => "<" + i + ">").join(" ") + " } ?s <http://www.w3.org/2000/01/rdf-schema#label>|<http://www.w3.org/2004/02/skos/core#prefLabel> ?l }";
-          const r = await ui.api("GET", "/" + enc(ctx.ds) + "/query?query=" + enc(q));
+          const r = await ui.api("POST", "/" + enc(ctx.ds) + "/query", { form: { query: q } });
           for (const b of (r.results && r.results.bindings) || []) s.labels[b.s.value] = b.l.value;
         } catch (e) { /* the links keep their IRIs' last parts */ }
       }
@@ -425,6 +435,7 @@
         // A new record's IRI is minted when it is written: the review names only an id the row gives.
         const id = k === "chg" ? x.r.id || idOf(x.row) : idOf(x.row);
         const old = (k === "chg" && s.olds[id]) || {};
+        const known = (key) => Object.prototype.hasOwnProperty.call(old, key);
         const wrong = new Map((x.r.errors || []).map((e) => [e.key, e]));
         const skipped = k === "bad" && s.skip;
         const tr = el("tr", { class: "ri-row ri-k-" + k + (skipped ? " ri-skipped" : ""), "data-line": String(x.row.line) },
@@ -434,10 +445,10 @@
           cols.map((c) => {
             const p = prop(c.key), cell = x.row.cells[c.i];
             if (wrong.has(c.key)) return el("td", {}, el("span", { class: "ri-bad" }, cell));
-            if (k === "chg" && changes(cell, old[c.key], p)) {
+            if (k === "chg" && known(c.key) && changes(cell, old[c.key], p)) {
               return el("td", { class: "ri-changed" }, el("s", { class: "muted" }, readable(asCell(old[c.key]), p, s.labels) || "(none)"), " → ", el("b", {}, readable(cell, p, s.labels)));
             }
-            return el("td", {}, readable(cell.trim() ? cell : k === "chg" ? asCell(old[c.key]) : "", p, s.labels));
+            return el("td", {}, readable(cell.trim() ? cell : known(c.key) ? asCell(old[c.key]) : "", p, s.labels));
           }));
         const notes = [];
         if (k === "bad") {
