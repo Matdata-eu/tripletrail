@@ -100,7 +100,16 @@ stations
 ```
 
 To roll back, swap to `rail_v1` again. `release=true` on the swap detaches the old version
-once it is idle. A read-only dataset is memory-mapped, so it opens at once and shares memory
+once it is idle.
+
+The server keeps what the admin API set up, so that it is still there after a restart. A server
+with `--location` records each dataset on disk that `POST /$/datasets` made or attached, and
+every alias as it was last swapped, in `.datasets.json` in that folder. At the next start it
+serves them again after the datasets of its start flags. A flag that names the same dataset
+wins. `--alias` only gives an alias its first target, so a restart doesn't undo the last
+swap. A dataset whose folder is gone is left out with a warning in the log. Datasets in
+memory, and those on a server without `--location`, are not kept, and the answer to
+`POST /$/datasets` says so with `"kept": false`. A read-only dataset is memory-mapped, so it opens at once and shares memory
 with every process that maps it. Pipelines can write such a folder for you with a `publish`
 step ([chapter 8](08-pipelines.md)). See
 [releasing a new version](../server.md#releasing-a-new-version-without-downtime).
@@ -220,6 +229,10 @@ A promotion raises the dataset's epoch (`epoch` in the answer), a number that ne
 A replica that has read from the new leader refuses a leader with a lower epoch: if the old
 leader comes back, the replica does not copy the writes it took, and its `/$/status` says why.
 The old leader's own clients still reach it, so stop it all the same.
+
+A promoted replica keeps serving what its own start flags and `.datasets.json` name. It does
+not take over the datasets and aliases that the old leader's admin API made, because those
+are not replicated: create them on the new leader again, or start it with flags that name them.
 
 To have the servers elect a new leader themselves, without a promotion by hand, run them with
 `--failover` and an etcd: see [chapter 14](14-high-availability.md).
@@ -1187,14 +1200,20 @@ curl -s http://localhost:7878/.well-known/dcat -H 'Accept: application/n-triples
 <https://data.example.org/#catalog> <http://purl.org/dc/terms/title> "Belgian rail network" .
 <https://data.example.org/rail_v1/sparql> <http://purl.org/dc/terms/title> "SPARQL endpoint of rail_v1" .
 <https://data.example.org/rail_v1/sparql> <http://www.w3.org/ns/dcat#endpointURL> <https://data.example.org/rail_v1/sparql> .
-<https://data.example.org/rail_v1/void#dataset> <http://purl.org/dc/terms/title> "Rail network" .
+<https://data.example.org/rail_v1/void#dataset> <http://purl.org/dc/terms/title> "rail_v1" .
 <https://data.example.org/rail_v1/void#dump> <http://purl.org/dc/terms/title> "Dump (N-Quads)" .
 <https://data.example.org/rail_v1/void#sparql> <http://purl.org/dc/terms/title> "SPARQL endpoint" .
+<https://data.example.org/rail_v2/sparql> <http://purl.org/dc/terms/title> "SPARQL endpoint of rail_v2" .
+<https://data.example.org/rail_v2/sparql> <http://www.w3.org/ns/dcat#endpointURL> <https://data.example.org/rail_v2/sparql> .
+<https://data.example.org/rail_v2/void#dataset> <http://purl.org/dc/terms/title> "Rail network" .
+<https://data.example.org/rail_v2/void#dump> <http://purl.org/dc/terms/title> "Dump (N-Quads)" .
+<https://data.example.org/rail_v2/void#sparql> <http://purl.org/dc/terms/title> "SPARQL endpoint" .
 <https://example.org/infrabel> <http://purl.org/dc/terms/title> "Example rail infrastructure manager" .
 ```
 
-The catalog lists the datasets themselves (`rail_v1`), and what the file says about the
-alias `rail` goes to the dataset it names, also after a swap. A dataset with no title or
+The catalog lists the datasets themselves: `rail_v1`, and `rail_v2`, which the swap earlier
+attached and which the server kept across the restart. What the file says about the alias
+`rail` goes to the dataset it names, here `rail_v2`, because the alias stays swapped. A dataset with no title or
 description in the file gets its name and a short sentence, since DCAT-AP requires both. The
 two `X-Forwarded-` headers are what a reverse proxy sends: the IRIs are then the public
 ones, here `https://data.example.org/`. Each caller sees only the datasets it may list.

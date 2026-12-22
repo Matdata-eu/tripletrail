@@ -717,6 +717,40 @@ curl -H "$T" -X POST "http://srv:7878/\$/datasets/network/swap?to=network_202611
 Clients always query `/network/sparql`. The alias is created with
 `POST /$/datasets?name=network&alias-of=network_20261106`, or `--alias network=network_20261106` at start.
 
+### Datasets and aliases kept across restarts
+
+A server with `--location` keeps what the admin API set up in `<location>/.datasets.json`
+(#1570), so that it serves the same datasets and aliases after a restart:
+
+- **What is kept:** every dataset on disk that `POST /$/datasets` made (`type=disk`, also with
+  `from=`) or attached (`location=`), with its mode, its directory when that is not
+  `<location>/<name>`, `unionDefaultGraph` and the kept entailment, and every alias with its
+  target and `previous`. `generatedShapes` stays in the dataset's shapes folder.
+- **What is not kept:**
+  - datasets in memory;
+  - the datasets of `--dataset`, `--attach`, `--follow` and the configuration file, which those
+    flags bring back themselves.
+  - A server without `--location` keeps nothing. Its `POST /$/datasets` answer carries
+    `"kept": false` and a `keptNote` that says why, as it does for a dataset in memory.
+- **At start:**
+  1. The start flags' datasets open first.
+  2. Then the file's datasets open. A start flag wins for a name it gives.
+  3. Then the file's aliases are set. `--alias` only sets an alias that the file doesn't know,
+     so a restart keeps the last swap and logs `kept NAME -> TARGET` when the flag says
+     otherwise.
+  4. A kept entailment is entailed again into the graph the file names, as `--rdfs` does.
+  - A dataset whose directory is gone, or an alias whose target isn't served, is left out with
+    a warning. The start goes on.
+  - A file that doesn't parse, or one from a later format version, stops the start with its
+    path.
+- **Writes:** the file is written whole after every change through the admin API (create,
+  attach, detach, alias, swap, entailment). It goes to a temporary file that is renamed over it,
+  so a crash leaves the old file or the new one. If the write fails, the request answers 500,
+  and the change holds only until the server restarts.
+- **Removals:** a dataset or alias removed through the admin API stays removed. One that a start
+  flag names comes back.
+- **Format:** JSON with `"version": 1` and `writtenBy`. Readers ignore fields they don't know.
+
 ## Admin API
 
 All under `/$/`. Requests that change something (`POST`, `PUT`, `DELETE`) need
@@ -750,7 +784,7 @@ admin token is accepted there too. Queries need no token.
 | `DELETE /$/datasets/{name}` | detach once its running requests finish; `delete-files=true` also removes its directory (only a dataset directory); refused while an alias points at it unless `force=true` |
 | `POST /$/datasets/{alias}/swap?to=` | point an alias elsewhere; `release=true` detaches the old target when idle |
 | `POST /$/datasets/{name}/snapshot?location=` | save the dataset as a new dataset directory |
-| `POST /$/datasets/{name}/entailment?entailment=rdfs\|owl-rl\|none` | start keeping the RDFS or OWL 2 RL entailment (entailing once; `entailmentGraph=` as above) or stop. A graph that holds triples (and is not the one kept now) is refused with 409, because entailing replaces its content; give `replace=true` to replace it, as after a restart when it holds the old entailment. Moving it to another graph empties the old one. Stopping leaves the graph as it is, as data that no longer follows writes (`DROP GRAPH` it if it should go). The setting lasts while the dataset is attached; give `--rdfs` or `--owl-rl` to keep it across restarts |
+| `POST /$/datasets/{name}/entailment?entailment=rdfs\|owl-rl\|none` | start keeping the RDFS or OWL 2 RL entailment (entailing once; `entailmentGraph=` as above) or stop. A graph that holds triples (and is not the one kept now) is refused with 409, because entailing replaces its content; give `replace=true` to replace it, as after a restart when it holds the old entailment. Moving it to another graph empties the old one. Stopping leaves the graph as it is, as data that no longer follows writes (`DROP GRAPH` it if it should go). A dataset on disk made or attached through `POST /$/datasets` keeps the setting across restarts ([in `.datasets.json`](#datasets-and-aliases-kept-across-restarts)); for a dataset of the start flags, give `--rdfs` or `--owl-rl` to keep it |
 | `POST /$/datasets/{name}/generated-shapes?generatedShapes=true\|false` | show every class in the data (`true`, the default) or only the classes that a node shape of the dataset's pack, own set or data targets (`false`; #1481): the generated node shapes of the others are hidden from every reader, as if each were named with `tts:hidesGenerated`. A declared class keeps what its generated shape found (geometry, value lists, counts); SPARQL and the data are unchanged. Readers see the change at their next request. Kept in the dataset's shapes folder (`settings.json`), so a restart, a copy, a snapshot and a store backup (`kind=store`) with its restore keep it, as they keep the own shapes (an N-Quads backup holds the data only); `GET /$/datasets/{name}` shows it as `generatedShapes`, and the `TripleTrail-Shapes` header of `…/shapes` adds `generatedShapes=false` |
 | `POST /$/backup/{name}` | write `<name>_<date>_<time>.nq.gz` to the backup directory in the background; 202 with a task id. The backup holds exactly what was committed when it started. With `kind=store`, write `<name>_<date>_<time>.store` instead: a copy of the dataset's store (see below) |
 | `GET /$/backups-list` | backup files, each with its kind (`nquads` or `store`), dataset, time and size |
