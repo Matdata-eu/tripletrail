@@ -617,3 +617,39 @@ fn a_large_answer_is_read_a_page_at_a_time() {
     );
     assert!(!text.contains("result_rows"), "{text}");
 }
+
+/// #1481: a dataset that shows only the classes with shapes lists no generated shape, says so
+/// in its summary, and list_shapes still answers JSON.
+#[test]
+fn the_summary_says_when_only_classes_with_shapes_are_shown() {
+    let dir = tripletrail_testdir::tempdir("mcp-generated-shapes");
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+    let base = serve(
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            mcp: true,
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    );
+    let url = format!("{base}/kg/mcp");
+    let summary = |url: &str| -> Value {
+        let (text, error) = tool(url, None, "dataset_summary", json!({}));
+        assert!(!error, "{text}");
+        serde_json::from_str(&text).unwrap()
+    };
+    assert!(summary(&url).get("generatedShapes").is_none());
+    ureq::post(&format!("{base}/$/datasets/kg/generated-shapes"))
+        .query("generatedShapes", "false")
+        .call()
+        .unwrap();
+    let (text, error) = tool(&url, None, "list_shapes", json!({}));
+    assert!(!error, "{text}");
+    let shapes: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(shapes, json!([]), "{shapes}");
+    let now = summary(&url);
+    assert_eq!(now["generatedShapes"], false, "{now}");
+    assert!(now["note"].as_str().unwrap().contains("SPARQL"), "{now}");
+}

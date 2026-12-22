@@ -60,6 +60,9 @@ window.TripleTrailShapes = (function () {
     try {
       state.savedOutline = await ui.api("GET", base(state.ds) + "/outline");
       state.outline = state.savedOutline;
+      // Whether the readers show the classes without a shape (#1481).
+      state.shown = await ui.api("GET", "/$/datasets/" + encodeURIComponent(state.ds))
+        .then((d) => d.generatedShapes !== false).catch(() => true);
       if (!state.form) state.form = await ui.api("GET", base(state.ds) + "/form").catch(() => null);
       // Reviewed changes (TripleTrail Enterprise): proposals are pull requests on the bound
       // repository. The open build answers 501, and the page then offers the export only.
@@ -247,7 +250,38 @@ window.TripleTrailShapes = (function () {
         state.review ? el("button", { type: "button", class: "btn small", onclick: proposalList }, `Proposals (${state.review.proposals.length})`) : null,
         el("a", { class: "btn small", href: base(state.ds) + "?format=text/turtle", target: "_blank", rel: "noopener" }, "All shapes as Turtle")),
       ...notes,
+      shownLine(),
     ];
+  }
+
+  /**
+   * Whether the classes that no shape of the pack or the own set targets are shown, and how
+   * many there are (#1481): "Classes without a shape: shown (37)", or not shown, with the
+   * button that switches it.
+   */
+  function shownLine() {
+    const o = state.savedOutline || state.outline;
+    const declared = new Set(o.shapes.filter((s) => s.layer !== "generated").flatMap((s) => s.classes || []));
+    const without = o.shapes.filter((s) => s.layer === "generated" && (s.classes || []).length && !s.classes.some((c) => declared.has(c))).length;
+    const turn = async (shown) => {
+      try {
+        await ui.api("POST", "/$/datasets/" + encodeURIComponent(state.ds) + "/generated-shapes", { params: { generatedShapes: String(shown) } });
+        state.shown = shown;
+        ui.toast(shown ? "Every class in the data is shown." : "Only classes with shapes are shown.", "ok");
+        draw();
+        document.getElementById("shapes-shown-switch")?.focus();
+      } catch (e) {
+        ui.fail(e);
+      }
+    };
+    const can = !!(o.editable || o.bound);
+    return el("p", { class: "shapes-shown small", id: "shapes-shown", role: "status" },
+      "Classes without a shape: ",
+      state.shown ? el("b", {}, `shown (${without})`) : el("b", {}, `not shown (${without} in the data)`),
+      state.shown ? ". " : ". Map, Search, Records and the APIs show only the classes that have a shape; describe pages and SPARQL still have every class. ",
+      el("button", { type: "button", class: "btn small", id: "shapes-shown-switch", disabled: !can, "aria-describedby": can ? null : "shapes-shown-why", onclick: () => turn(!state.shown) },
+        state.shown ? "Show only classes with shapes" : "Show them"),
+      can ? null : el("span", { class: "muted", id: "shapes-shown-why" }, " This dataset can't keep settings of its own (read-only, or in memory without --location)."));
   }
 
   // ---------- Browse: the tree of areas and shapes (#1225) ----------

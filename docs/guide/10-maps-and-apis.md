@@ -2619,7 +2619,8 @@ curl -s -X POST 'http://localhost:7878/$/datasets/ds/generated-shapes?generatedS
 
 `generatedShapes=true` shows every class again at the next request. A new dataset takes
 `generatedShapes=false` when it is created, and `GET /$/datasets/{name}` says which it shows.
-The setting is kept in the dataset's shapes folder, so a backup and its restore carry it.
+The setting is kept in the dataset's shapes folder, so a store backup (`kind=store`) and its
+restore carry it, as they carry the dataset's own shapes.
 
 A pack usually lives in a git repository, released with tags. Give the repository and the tag
 instead of the files: the pack is named after the repository and versioned by the tag (or
@@ -2666,6 +2667,12 @@ with where it comes from (`own`, `pack`) and `overrides` when an own shape repla
 or property, and opens the areas with a match. The arrow keys move through the tree: Right
 opens an area or a shape's property shapes, Left closes it, Enter opens what is picked. On a
 phone a list to pick from takes the tree's place.
+
+A line at the top says whether the classes without a shape are shown, and how many there are:
+"Classes without a shape: shown (12)", or "not shown (12 in the data)" for a dataset that shows
+only the classes with shapes. Its button switches it (`generatedShapes`, above). While they are
+not shown, the Map, Search and Records pages say so when they have nothing to list, with a link
+back here. Describe pages and SPARQL still have every class.
 
 A shape opens on tabs:
 

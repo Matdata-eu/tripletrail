@@ -529,6 +529,15 @@ fn summary(call: &Call<'_>) -> Result<Value, String> {
     for (key, value) in catalog(call) {
         out[key] = Value::String(value);
     }
+    // The dataset shows only the classes with shapes (#1481): list_shapes leaves the others
+    // out, which are still data.
+    if !crate::shapes::shows_generated(call.state, call.entry) {
+        out["generatedShapes"] = false.into();
+        out["note"] = "This dataset shows only the classes that have a shape, so list_shapes \
+                       leaves the others out. They are still in the data: the classes here \
+                       list them, and SPARQL queries them."
+            .into();
+    }
     let (classes, properties, triples) = if call.context.readable.is_none()
         && call.context.row_rules.is_none()
     {

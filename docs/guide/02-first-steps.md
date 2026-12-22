@@ -96,6 +96,14 @@ happen before you press the button. What this server cannot do is greyed out wit
 keeping data on disk needs a server started with `--location`, and restoring needs a backup,
 which **Tasks & backups** makes.
 
+For Start empty, Restore and Open a directory, **More options** asks which **classes are shown
+on the map, in Search and in the APIs**. **Every class in the data**, the default, has
+TripleTrail describe each class it finds, so everything works at once. **Only classes with
+shapes** shows nothing until you add shapes or a pack, which suits a curated model whose APIs
+should stay as they are. A restore and an opened directory start on **As it was**, the choice
+the backup or the directory was made with. The Shapes page switches it later
+([chapter 10](10-maps-and-apis.md#the-shapes-page)).
+
 Wherever a page shows an IRI, such as `https://example.org/rail#BXC` beside the station you
 clicked, the small button after it copies the IRI. **Share** in the top bar copies a link to
 what you see: a colleague who opens it gets the same page, with the same query, map position,

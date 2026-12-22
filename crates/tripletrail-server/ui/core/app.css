@@ -317,6 +317,9 @@ input[type=checkbox], input[type=radio], input[type=range], progress { accent-co
 .nd-card { padding: 10px 12px; }
 .nd-card > span { display: flex; flex-direction: column; gap: 2px; }
 .nd-card b { font-size: 13px; font-weight: 600; }
+.nd-more { margin-top: 14px; }
+.nd-more > summary { cursor: pointer; font-size: 13px; color: var(--text-2); }
+.nd-more > .nd-cards { margin-top: 8px; }
 .nd-summary { margin: 16px 0 0; padding: 10px 14px; border-radius: var(--radius); background: var(--brand-soft); color: var(--text); font-size: 13px; }
 .nd-summary:empty { display: none; }
 @media (max-width: 520px) { .nd-goals, .nd-cards { grid-template-columns: 1fr; } }

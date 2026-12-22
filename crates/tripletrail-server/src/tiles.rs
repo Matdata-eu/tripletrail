@@ -1194,6 +1194,11 @@ pub(crate) fn route(
         // kept.
         let token = tile_version(state, entry).filter(|_| previewed.is_none());
         let mut style = style(&entry.name, &collections, base, basemap, token.as_deref());
+        // The map page tells an empty map of a dataset that shows only the classes with
+        // shapes (#1481) from one without geometry.
+        if !crate::shapes::shows_generated(state, entry) {
+            style["metadata"]["tripletrail:generatedShapes"] = false.into();
+        }
         // The tiles of a profile are drawn with its shapes.
         if !profiles.is_empty() {
             let query: String = profiles

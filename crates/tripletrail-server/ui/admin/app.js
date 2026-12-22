@@ -710,7 +710,10 @@
       open: `Serves ${dir} as ${n}, ${newForm.mode.value === "read-only" ? "read-only" : "read-write"}. Nothing is copied.`,
       alias: `Adds ${n} as another name for ${newForm["alias-of"].value || "a dataset"}. Queries to /${name || "name"}/sparql go to ${newForm["alias-of"].value || "it"}.`,
     }[goal];
-    $("#new-summary").textContent = summary || "";
+    // Only classes with shapes (#1481): said when chosen, as it changes what every reader shows.
+    const classes = goal === "alias" ? "" : newForm.classes.value;
+    const only = classes === "only" ? " Only classes with shapes are shown." : classes === "every" && goal !== "empty" ? " Every class in the data is shown." : "";
+    $("#new-summary").textContent = summary ? summary + only : "";
   }
   /** Turns a tile or card off, with the reason shown in it; returns whether it is on. */
   function offerNew(input, why, reason) {
@@ -722,6 +725,8 @@
   newForm.addEventListener("change", (e) => {
     // A restore suggests <dataset>_restored from its backup, until a name is typed.
     if (e.target === newForm.from) suggestRestoredName();
+    // Restore and Open keep the backup's or directory's choice of classes unless one is made (#1481).
+    if (e.target.name === "goal") newForm.classes.value = ["restore", "open"].includes(newGoal()) ? "keep" : "every";
     if (e.target.name === "goal" && !newNameTyped) {
       newForm.name.value = "";
       if (newGoal() === "restore") suggestRestoredName();
@@ -764,6 +769,10 @@
     const onDisk = offerNew(disk, "#new-why-disk", serverInfo && serverInfo.location ? null : "none");
     newForm.store.value = onDisk ? "disk" : "mem";
     newForm.mode.value = "read-only";
+    newForm.classes.value = "every";
+    $("#new-more").open = false;
+    // An in-memory dataset keeps the setting under --location only.
+    offerNew(newForm.querySelector("input[name=classes][value=only]"), "#new-why-only", serverInfo && serverInfo.location ? null : "none");
     newForm.goal.value = "empty";
     showNewFields();
     $("#new-dialog").showModal();
@@ -779,6 +788,10 @@
       p.type = newForm.store.value;
       if (goal === "restore") p.from = newForm.from.value;
     }
+    // "As it was" sends nothing: a restored backup or an opened directory keeps its own.
+    // A new empty dataset shows every class without being told.
+    const classes = goal === "alias" ? "keep" : newForm.classes.value;
+    if (classes === "only" || (classes === "every" && goal !== "empty")) p.generatedShapes = String(classes === "every");
     $("#new-error").textContent = "";
     $("#new-submit").disabled = true;
     try {
