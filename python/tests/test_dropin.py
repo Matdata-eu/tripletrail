@@ -50,6 +50,21 @@ def test_prefixes_and_substitutions(engine):
     assert [r["x"] for r in rows] == [ox.NamedNode(EX + "c")]
     engine.update("INSERT DATA { ex:d ex:p 4 }", prefixes={"ex": EX})
     assert total(engine) == 5
+    # Any variable of the query, selected or not, and the variables of an update (#1522).
+    rows = list(
+        engine.query(
+            "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?x ex:p ?o } }",
+            prefixes={"ex": EX},
+            substitutions={ox.Variable("g"): ox.NamedNode(EX + "g1")},
+        )
+    )
+    assert rows[0]["n"].value == "1"
+    engine.update(
+        "INSERT { ?x ex:p ?v } WHERE { ?x ex:p 4 }",
+        prefixes={"ex": EX},
+        substitutions={ox.Variable("v"): ox.Literal(10)},
+    )
+    assert total(engine) == 15
 
 
 def test_solution_get(engine):

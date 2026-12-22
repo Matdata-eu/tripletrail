@@ -8,6 +8,7 @@
 
 mod aggregate;
 mod bind;
+mod bindings;
 pub use bind::{ParallelBindStats, parallel_bind_stats};
 mod cache;
 pub mod canon;
@@ -182,7 +183,9 @@ impl PreparedQuery {
 pub struct QueryOptions {
     /// The dataset to evaluate on, replacing the query's own `FROM` and `FROM NAMED`.
     pub dataset: Option<QueryDataset>,
-    /// Variables bound to these values before evaluation.
+    /// Variables bound to these values before evaluation (IRIs and literals): each is
+    /// replaced by its value wherever the query reads it, and a selected one returns it. A
+    /// variable the query does not use, or binds itself, is an error (#1522).
     pub substitutions: Vec<(Variable, Term)>,
     /// The base IRI relative IRIs in the query resolve against (the query's own `BASE` still
     /// wins).
@@ -453,6 +456,10 @@ pub struct UpdateOptions {
     /// [`tripletrail_store::RowGuard`]). Only `INSERT DATA`, `DELETE DATA` and `DELETE`/`INSERT …
     /// WHERE` are taken; only on the tripletrail store.
     pub row_rules: Option<RowRules>,
+    /// Variables of the `DELETE`/`INSERT … WHERE` operations bound to these values (IRIs and
+    /// literals), as [`QueryOptions::substitutions`], in their templates too (#1522). The
+    /// checks of `readable`, `writable` and `deletable` see the values.
+    pub substitutions: Vec<(Variable, Term)>,
 }
 
 /// Why a caller with access to only some graphs may not call a user-defined function whose
@@ -2216,7 +2223,7 @@ impl Engine {
     }
 
     /// Runs a [prepared](Engine::prepare_query) query, with `options.substitutions` bound before
-    /// evaluation (each a variable the query selects). As [`Engine::query_with_options`]; the
+    /// evaluation (each a variable of the query). As [`Engine::query_with_options`]; the
     /// base IRI of `options` is ignored, the query having been parsed already.
     pub fn query_prepared(
         &self,
@@ -2289,6 +2296,9 @@ impl Engine {
         mut query: spargebra::Query,
         mut options: QueryOptions,
     ) -> Result<(QueryResults<'static>, CacheStatus), Error> {
+        // The caller's values in place of their variables (#1522), before the checks and
+        // rewrites below read the query: they see the values, and the shortcuts apply.
+        bindings::bind_query(&mut query, &std::mem::take(&mut options.substitutions))?;
         // A misspelt TripleTrail function or property function is refused, naming the
         // nearest one (#723), rather than matching nothing or failing as unsupported.
         misspelt::check(
@@ -4058,6 +4068,11 @@ impl Engine {
                     });
                 }
             }
+        }
+        // The caller's values in place of their variables (#1522), before the access
+        // checks and rewrites see the update.
+        if !options.substitutions.is_empty() {
+            bindings::bind_update(&mut update, &options.substitutions)?;
         }
         // A misspelt TripleTrail property function in a WHERE matched nothing, so the update
         // wrote nothing; it is refused as in a query (#723).

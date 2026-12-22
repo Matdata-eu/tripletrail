@@ -223,15 +223,17 @@ class TripleTrailStore(Store):
         queryGraph: str,  # noqa: N803
         **kwargs: object,
     ) -> None:
-        if initBindings:
-            raise NotImplementedError("initBindings are not supported by the tripletrail store")
         if queryGraph != DATASET_DEFAULT_GRAPH_ID:
             raise NotImplementedError(f"Only {DATASET_DEFAULT_GRAPH_ID} is supported by the tripletrail store")
         if isinstance(update, Update):
             raise NotImplementedError("Already parsed updates are not supported by the tripletrail store")
         for kwarg in kwargs:
             raise NotImplementedError(f"The parameter {kwarg} is not supported by the tripletrail store")
-        self._inner.update(update, prefixes=dict(self._namespace_for_prefix, **initNs))
+        self._inner.update(
+            update,
+            prefixes=dict(self._namespace_for_prefix, **initNs),
+            substitutions={MgVariable(k): to_tripletrail(v) for k, v in initBindings.items()},
+        )
 
     def commit(self) -> None:
         pass
