@@ -174,7 +174,9 @@ test("the admin API lists, creates and removes datasets", async () => {
   assert.ok(names.includes("/scratch"), JSON.stringify(names));
 
   const scratch = admin.dataset("scratch");
-  await scratch.update("INSERT DATA { <urn:a> <urn:b> <urn:c> }");
+  // An update says what it changed (#1521): once added, the same triple changes nothing.
+  assert.deepEqual(await scratch.update("INSERT DATA { <urn:a> <urn:b> <urn:c> }"), { added: 1, removed: 0 });
+  assert.deepEqual(await scratch.update("INSERT DATA { <urn:a> <urn:b> <urn:c> }"), { added: 0, removed: 0 });
   const rows = await scratch.select("SELECT (COUNT(*) AS ?n) { ?s ?p ?o }");
   assert.equal(toValue(rows.rows[0].n), 1);
   const info = await admin.admin.dataset("scratch");

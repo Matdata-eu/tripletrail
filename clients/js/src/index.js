@@ -185,21 +185,27 @@ export class TripleTrail {
   }
 
   /**
-   * A SPARQL update.
+   * A SPARQL update. Resolves to what it changed, net, over the whole request:
+   * `{added, removed}`, the quads added and removed. `null` when the server does not tell: the
+   * caller may not read the whole dataset, or the dataset is on Oxigraph's store.
    * @param {string} update
    * @param {UpdateOptions} [options]
+   * @returns {Promise<{added: number, removed: number} | null>}
    */
   async update(update, options = {}) {
-    await this.request("POST", `${encodeURIComponent(this.datasetName)}/update`, {
+    const response = await this.request("POST", `${encodeURIComponent(this.datasetName)}/update`, {
       params: {
         "using-graph-uri": options.usingGraphs,
         "using-named-graph-uri": options.usingNamedGraphs,
         timeout: options.timeout,
       },
-      headers: { "Content-Type": "application/sparql-update" },
+      headers: { "Content-Type": "application/sparql-update", Accept: "application/json" },
       body: update,
       signal: options.signal,
     });
+    if (!(response.headers.get("Content-Type") ?? "").startsWith("application/json")) return null;
+    const counts = await response.json().catch(() => ({}));
+    return typeof counts.added === "number" ? { added: counts.added, removed: counts.removed } : null;
   }
 
   /** The admin API (`/$/…`). */
