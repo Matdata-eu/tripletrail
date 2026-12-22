@@ -783,14 +783,16 @@ Above the grid are the class's name and count, **Edit cells**, the **⋯** menu 
 - The search box keeps the records whose name holds the text (their IRI, for a record without
   one), case aside. It searches as you stop typing; Enter searches at once.
 - **+ Filter** adds a filter as a chip: pick a property, an operator and a value. Every
-  property of the class is in the list, not only the grid's columns: the name first, then the
-  columns, then the geometry and nested objects. A number takes `=`, `≠`, `>`, `≥`, `<`, `≤` or
+  property of the class is in the list, not only the grid's columns, each named as the grid heads
+  it: the name first (as the name column, *Station*), then the columns, then *Geometry* and nested
+  objects. A number takes `=`, `≠`, `>`, `≥`, `<`, `≤` or
   *between* (`20..60`), a yes-or-no property *is yes* or *is no*, a date *on*, *before* or
   *after* (`2026-12-21`), text *contains*, *is* (the exact text) or *starts with*, and a
   reference (*from*, *to*) *contains*, which looks in the linked resource's label and IRI. Every
-  property, a geometry too, also takes *has a value* and *has no value*: `hasGeometry has no value`
+  property, a geometry too, also takes *has a value* and *has no value*: `Geometry has no value`
   lists the stations still to be put on the map. Text is found case aside, except with *is*. A
-  value that does not fit the property is refused with a note. Each chip reads like
+  value that does not fit the property is refused with a note that says what fits:
+  *maxSpeed takes a number, such as 120.* Each chip reads like
   `maxSpeed ≥ 120` and its **×** takes it off. While the search or a filter is on, the count
   says how many of the class's records are left (*6 of 12 records*).
 - The **⋯** menu has **Download CSV** (the filtered records, up to 10,000, read with your token
@@ -838,6 +840,9 @@ The link keeps the search and the filters (`q=` and an `f=` per chip, such as
   and Ctrl+Shift+click to open the drawer at the resources that link to it, as the
   Query page's table does; Ctrl+click on a label does the same for the record. With the keys:
   Ctrl+Enter and Ctrl+Shift+Enter on a link, or, while editing cells, on the cell picked.
+  A resource of another class opens as a record of its own class: a station from a section's
+  **from** shows and edits as a station, and the address names its class with `of=Station`
+  beside the grid's `class=Section`.
 
 Click a record and it opens in a drawer that slides over the grid's right side; the grid keeps
 its columns as they were, and the record's row is marked. At the drawer's top, **↑** and **↓**

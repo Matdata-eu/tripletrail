@@ -705,7 +705,7 @@
       : "in memory, gone when the server stops";
     const dir = newForm.location.value.trim() || "the directory";
     const summary = {
-      empty: `Creates an empty, read-write dataset ${n}, ${where}.`,
+      empty: `Creates an empty, read-write dataset${name ? " " + name : ""}, ${where}.`,
       restore: `Creates ${n} from ${newForm.from.value || "the backup"}, ${where}.`,
       open: `Serves ${dir} as ${n}, ${newForm.mode.value === "read-only" ? "read-only" : "read-write"}. Nothing is copied.`,
       alias: `Adds ${n} as another name for ${newForm["alias-of"].value || "a dataset"}. Queries to /${name || "name"}/sparql go to ${newForm["alias-of"].value || "it"}.`,
@@ -742,11 +742,12 @@
     newForm.reset();
     newNameTyped = false;
     $("#new-error").textContent = "";
-    const [info, list] = await Promise.all([
-      serverInfo ? serverInfo : api("GET", "/$/server").catch(() => null),
-      api("GET", "/$/backups-list").catch(() => ({ files: [] })),
-    ]);
+    const info = serverInfo || await api("GET", "/$/server").catch(() => null);
     if (info) serverInfo = info;
+    // Without a backup directory there are no backups to list, nor a way to make one (#1501):
+    // the list is not asked for (it would answer 400).
+    const noDir = !!info && !info.backupDir;
+    const list = noDir ? { files: [] } : await api("GET", "/$/backups-list").catch(() => ({ files: [] }));
     newBackups = (list.files || (list.backups || []).map((name) => ({ name })))
       .slice().sort((a, b) => String(b.modified || b.time || b.name).localeCompare(String(a.modified || a.time || a.name)));
     newForm.from.replaceChildren(...newBackups.map((b) => el("option", { value: b.name }, b.size != null ? `${b.name} (${fmtBytes(b.size)})` : b.name)));
@@ -756,7 +757,9 @@
     const restore = newForm.querySelector("input[name=goal][value=restore]");
     const alias = newForm.querySelector("input[name=goal][value=alias]");
     const disk = newForm.querySelector("input[name=store][value=disk]");
-    offerNew(restore, "#new-why-restore", newBackups.length ? null : "none");
+    $("#new-why-restore-none").hidden = noDir;
+    $("#new-why-restore-dir").hidden = !noDir;
+    offerNew(restore, "#new-why-restore", newBackups.length ? null : noDir ? "no backup directory" : "none");
     offerNew(alias, "#new-why-alias", targets.length ? null : "none");
     const onDisk = offerNew(disk, "#new-why-disk", serverInfo && serverInfo.location ? null : "none");
     newForm.store.value = onDisk ? "disk" : "mem";

@@ -3586,6 +3586,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   /srv/tt/scratch, kept after a restart.") and a button named after it (Create dataset, Restore,
   Open, Add alias). What the server cannot offer is greyed out with the reason: *On disk* without
   `--location`, *Restore a backup* while there are no backups (with a link to Tasks & backups),
+  or, on a server with no backup directory (neither `--location` nor `--backup-dir`), with how to
+  start it to make backups (#1501; the dialog then does not ask `/$/backups-list`),
   *Add an alias* while there is no dataset. Picking a backup suggests the name
   `<dataset>_restored`. The dialog sends the same `POST /$/datasets` parameters as before.
 - **Query**: [MatGUI](https://github.com/Matdata-eu/Matgui) on the chosen dataset, with its
@@ -3624,7 +3626,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   `color.{collection}={key}`. A range facet's numbers show with their unit (`qudt:hasUnit`).
   The search box finds the map's features by the words of their labels; a result goes on the
   map (its layer shown) and opens its page beside it.
-- **Records** (`/$/ui/records/{ds}?class=…&iri=…`): a class's records in a grid over the full
+- **Records** (`/$/ui/records/{ds}?class=…&iri=…`, with `of=…` when the open record is of another
+  class than the grid's, #1500; without it the record's class is found from its types): a class's records in a grid over the full
   width, beside a rail of the classes (`/{ds}/search/classes`, in its order; without `class=`
   the page opens on the first with a count) that collapses to icons (kept in
   `localStorage` as `tripletrail-records-rail`); the grid pages, sorts and filters on the server
