@@ -1,18 +1,24 @@
-// Records' CSV import (#1155): a file's columns are mapped to the class's keys, a check says per
-// row what would be created, changed or rejected and writes nothing, and Import writes them all;
-// a file with a row that cannot be written cannot be imported. `TRIPLETRAIL_BIN` names the
+// Records' CSV import in three steps (#1155, #1494): File shows what was read, Columns maps the
+// file's columns to the class's keys, Review checks every row by itself and writes nothing, and
+// Import writes them in one transaction. Rows that need a fix can be skipped and downloaded;
+// Show them in the grid keeps the grid to the imported records. `TRIPLETRAIL_BIN` names the
 // `tripletrail` binary (`target/debug/tripletrail` by default).
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+// axe-core's rules of WCAG 2.0 and 2.1, levels A and AA (MPL-2.0, test-only, unmodified).
+const axe = require("@axe-core/playwright");
+const AxeBuilder = axe.AxeBuilder ?? axe.default;
+const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 
 const here = dirname(fileURLToPath(import.meta.url));
 const workspace = join(here, "..", "..", "..", "..");
@@ -65,9 +71,8 @@ async function labels(base) {
   return (await r.json()).results.bindings.map((b) => b.l.value);
 }
 
-test("a CSV is checked, then imported into the class shown", async (t) => {
-  const { base, dir } = await serve();
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+async function open(t, base, cls) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
   await context.route("**/*", (route) =>
     route.request().url().startsWith(base) ? route.continue() : route.abort());
@@ -78,40 +83,154 @@ test("a CSV is checked, then imported into the class shown", async (t) => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
   });
-  const before = await labels(base);
-  await page.goto(base + "/$/ui/records/ds?class=Station");
+  await page.goto(base + "/$/ui/records/ds?class=" + cls);
+  return page;
+}
+
+/** Opens Import CSV… with `csv` as the file; the dialog. */
+async function importFile(page, dir, csv) {
   await page.click(".records-more summary");
   await page.click("#records-import");
-  // `Label` and `ID` map by name; `Short` is mapped by hand to code.
-  const file = join(dir, "stations.csv");
-  writeFileSync(file, "ID,Label,Short\nhttps://example.org/rail#LV,,LVN\nhttps://example.org/rail#HAL,Halle,HAL\n,Vilvoorde,VV\n");
+  const file = join(dir, "rows.csv");
+  writeFileSync(file, csv);
   await page.setInputFiles("#records-import-file", file);
-  await page.locator("#records-import-col-0").waitFor();
+  await page.locator("#records-import-read").waitFor();
+  return page.getByRole("dialog", { name: /Import records into/ });
+}
+
+const axeOn = async (page) => {
+  const { violations } = await new AxeBuilder({ page }).include(".records-import").withTags(AXE_TAGS).analyze();
+  assert.deepEqual(violations.map((v) => `${v.id}: ${v.help} ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`), [], "axe on the import");
+};
+
+test("a CSV is read, matched, reviewed by itself, then imported into the class shown (#1494)", async (t) => {
+  const { base, dir } = await serve();
+  const page = await open(t, base, "Station");
+  const before = await labels(base);
+  // `Label` and `ID` match by name; `Short` is matched by hand to code.
+  const dialog = await importFile(page, dir, "ID;Label;Short\nhttps://example.org/rail#LV;;LVN\nhttps://example.org/rail#HAL;Halle;HAL\n;Vilvoorde;VV\n");
+  assert.equal(await page.textContent("#records-import-read"), "3 rows · 3 columns · separated by semicolons · 101 B");
+  assert.equal(await page.locator("#records-import-preview tbody tr").count(), 3);
+  await axeOn(page);
+  await page.click("#records-import-next");
   assert.equal(await page.inputValue("#records-import-col-0"), "id");
   assert.equal(await page.inputValue("#records-import-col-1"), "label");
   assert.equal(await page.inputValue("#records-import-col-2"), "");
+  assert.equal(await page.inputValue("#records-import-by"), "id");
+  const short = page.locator("#records-import-columns tbody tr").nth(2);
+  assert.equal(await short.locator("td").nth(1).innerText(), "LVN, HAL, VV");
+  assert.equal(await short.locator("td").nth(3).innerText(), "No key in the shapes");
   await page.selectOption("#records-import-col-2", "code");
-  assert.ok(await page.isDisabled("#records-import-write"), "Import waits for a check");
-  await page.click("#records-import-check");
-  await page.locator("#records-import-summary").waitFor();
-  assert.equal(await page.textContent("#records-import-summary"), "2 to create, 1 to change, 0 rejected");
-  assert.deepEqual(await labels(base), before, "the check writes nothing");
-  await page.click("#records-import-write");
-  await page.locator(".records-import").waitFor({ state: "detached" });
+  assert.equal(await page.locator("#records-import-columns tbody tr").nth(2).locator("td").nth(3).innerText(), "Chosen by you");
+  assert.match(await page.locator("#records-import-columns tbody tr").nth(2).innerText(), /text/);
+  await axeOn(page);
+  // Review checks by itself: no Check button, nothing written.
+  await page.click("#records-import-next");
+  await page.locator("#records-import-rows").waitFor();
+  assert.deepEqual(await labels(base), before, "the review writes nothing");
+  const chips = await dialog.getByRole("group", { name: "Show rows" }).getByRole("button").allInnerTexts();
+  assert.deepEqual(chips, ["All 3", "New 2", "Changed 1", "Needs a fix 0", "Breaks a shape 0"]);
+  const lv = page.locator('#records-import-rows tr[data-line="2"]');
+  assert.match(await lv.innerText(), /Change\s+LV\s+Leuven\s+LV → LVN/);
+  assert.match(await page.locator('#records-import-rows tr[data-line="4"]').innerText(), /New\s+new\s+Vilvoorde\s+VV/);
+  await dialog.getByRole("button", { name: /^Changed/ }).click();
+  assert.equal(await page.locator("#records-import-rows tr.ri-row").count(), 1);
+  await axeOn(page);
+  assert.equal(await page.textContent("#records-import-next"), "Import 3 records");
+  await page.click("#records-import-next");
+  await page.locator("#records-import-done").waitFor();
+  assert.equal(await page.textContent("#records-import-done"), "3 records imported");
   const after = await labels(base);
   assert.deepEqual(after, [...before, "Halle", "Vilvoorde"].sort());
-  const lv = await (await fetch(base + "/ds/api/v1/Station/" + encodeURIComponent("https://example.org/rail#LV"))).json();
-  assert.equal(lv.code, "LVN");
-  assert.equal(lv.label, "Leuven", "an empty cell leaves the key as it was");
+  const leuven = await (await fetch(base + "/ds/api/v1/Station/" + encodeURIComponent("https://example.org/rail#LV"))).json();
+  assert.equal(leuven.code, "LVN");
+  assert.equal(leuven.label, "Leuven", "an empty cell leaves the key as it was");
+  // Show them in the grid: the grid keeps to the three, until the chip is removed.
+  await page.click("#records-import-show");
+  await page.locator("#records-imported-chip").waitFor();
+  await page.waitForFunction(() => document.querySelectorAll("#records-grid .tabulator-row").length === 3);
+  const shown = (await page.locator("#records-grid .tabulator-row").allInnerTexts()).join("\n");
+  for (const name of ["Leuven", "Halle", "Vilvoorde"]) assert.match(shown, new RegExp(name));
+  await page.click("#records-imported-chip .records-chip-x");
+  await page.waitForFunction(() => document.querySelectorAll("#records-grid .tabulator-row").length > 3);
+});
 
-  // A row that cannot be written: rejected with its reason, and Import stays off.
-  await page.click(".records-more summary");
-  await page.click("#records-import");
-  writeFileSync(file, "id,label\nnot an iri,Mons\n,Aalst\n");
-  await page.setInputFiles("#records-import-file", file);
-  await page.click("#records-import-check");
-  await page.locator("#records-import-summary").waitFor();
-  assert.equal(await page.textContent("#records-import-summary"), "1 to create, 0 to change, 1 rejected");
-  assert.match(await page.textContent(".records-import-reject"), /not an iri|IRI/);
-  assert.ok(await page.isDisabled("#records-import-write"));
+test("a row that needs a fix is explained, can be skipped and downloaded, or holds back the others (#1494)", async (t) => {
+  const { base, dir } = await serve();
+  const page = await open(t, base, "Section");
+  const csv = "line,maxSpeed,electrified\nX1,160,true\nX2,fast,true\nX3,120,maybe\nX4,100,false\n";
+  await importFile(page, dir, csv);
+  await page.click("#records-import-next");
+  // No column goes to the id: every row is new.
+  assert.equal(await page.inputValue("#records-import-by"), "new");
+  await page.click("#records-import-next");
+  await page.locator("#records-import-rows").waitFor();
+  const fast = page.locator('#records-import-rows tr[data-line="3"]');
+  assert.equal(await fast.locator(".ri-bad").innerText(), "fast");
+  const reasons = await page.locator("#records-import-rows .ri-why-bad").allInnerTexts();
+  assert.deepEqual(reasons, [
+    "maxSpeed: “fast” is not a whole number. It takes one such as 120.",
+    "electrified: “maybe” is not yes or no. Write true or false.",
+  ]);
+  // The good rows are not marked: they are new.
+  assert.match(await page.locator('#records-import-rows tr[data-line="2"]').innerText(), /New/);
+  assert.match(await page.locator('#records-import-rows tr[data-line="5"]').innerText(), /New/);
+  // Skipping (the default) imports the others; without it Import waits for a fix.
+  await axeOn(page);
+  assert.equal(await page.isChecked("#records-import-skip"), true);
+  assert.match(await page.textContent("label[for=records-import-skip]"), /Skip the rows that need a fix \(lines 3, 4\)/);
+  assert.equal(await page.textContent("#records-import-next"), "Import 2 records");
+  await page.uncheck("#records-import-skip");
+  assert.equal(await page.textContent("#records-import-next"), "Fix line 3 first");
+  assert.ok(await page.isDisabled("#records-import-next"));
+  assert.match(await page.textContent("#records-import-note"), /holds back the others/);
+  await page.check("#records-import-skip");
+  await page.click("#records-import-next");
+  await page.locator("#records-import-done").waitFor();
+  assert.equal(await page.textContent("#records-import-done"), "2 records imported");
+  await axeOn(page);
+  assert.match(await page.textContent(".ri-done"), /2 new and 0 changed, in one transaction\. Lines 3, 4 were skipped\./);
+  const lines = async () => {
+    const q = "SELECT ?l WHERE { ?s <https://example.org/rail#line> ?l } ORDER BY ?l";
+    const r = await fetch(base + "/ds/query?query=" + encodeURIComponent(q), { headers: { Accept: "application/sparql-results+json" } });
+    return (await r.json()).results.bindings.map((b) => b.l.value);
+  };
+  const written = await lines();
+  assert.ok(written.includes("X1") && written.includes("X4") && !written.includes("X2") && !written.includes("X3"), written.join(","));
+  const [download] = await Promise.all([page.waitForEvent("download"), page.click("#records-import-skipped")]);
+  assert.equal(download.suggestedFilename(), "rows-skipped.csv");
+  assert.equal(readFileSync(await download.path(), "utf8"), "line,maxSpeed,electrified\nX2,fast,true\nX3,120,maybe\n");
+});
+
+test("hundreds of rows: old values for every changed record, and the grid keeps to them, with short addresses (#1494)", async (t) => {
+  const { base, dir } = await serve();
+  const page = await open(t, base, "Station");
+  const urls = [];
+  page.on("request", (r) => urls.push(r.url()));
+  const n = 300;
+  const id = (i) => "https://example.org/rail#T" + String(i).padStart(3, "0");
+  const rows = (code) => Array.from({ length: n }, (_, i) => `${id(i)},Town ${i},${code}${i}`).join("\n");
+  await importFile(page, dir, "id,label,code\n" + rows("A") + "\n");
+  await page.click("#records-import-next");
+  await page.click("#records-import-next");
+  await page.locator("#records-import-rows").waitFor();
+  assert.equal(await page.textContent("#records-import-next"), "Import 300 records");
+  await page.click("#records-import-next");
+  await page.locator("#records-import-done").waitFor();
+  await page.click("#records-import-show");
+  await page.locator("#records-imported-chip").waitFor();
+  await page.waitForFunction(() => /^300 of 310 records$/.test(document.getElementById("records-count")?.textContent || ""));
+  // The same records again, each with a new code: every row past the first 200 shows its old code.
+  await importFile(page, dir, "id,label,code\n" + rows("B") + "\n");
+  await page.click("#records-import-next");
+  await page.click("#records-import-next");
+  await page.locator("#records-import-rows").waitFor();
+  const chips = await page.getByRole("group", { name: "Show rows" }).getByRole("button").allInnerTexts();
+  assert.equal(chips[2], "Changed 300");
+  for (const line of [2, 250, 301]) {
+    const i = line - 2;
+    assert.match(await page.locator(`#records-import-rows tr[data-line="${line}"]`).innerText(), new RegExp(`Town ${i}\\s+A${i} → B${i}$`));
+  }
+  const long = urls.filter((u) => u.length > 4000);
+  assert.deepEqual(long, [], "no address longer than a proxy takes");
 });

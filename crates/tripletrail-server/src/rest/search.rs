@@ -573,6 +573,8 @@ struct Model {
     sort: Option<(String, bool)>,
     /// Words the resource's label holds, case aside (#81).
     q: Option<String>,
+    /// Only these resources (#1494: the records an import wrote), at most [`MAX_ROWS`].
+    ids: Vec<NamedNode>,
 }
 
 /// The most memory a `matches` condition's compiled expression may take.
@@ -680,6 +682,22 @@ fn model(params: &Params) -> Result<Model, HttpError> {
         .and_then(|q| q.as_str())
         .map(|q| q.trim().to_lowercase())
         .filter(|q| !q.is_empty());
+    let ids = match m.get("ids") {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(serde_json::Value::Array(a)) if a.len() <= MAX_ROWS => a
+            .iter()
+            .map(|v| {
+                let t = text_of(Some(v));
+                NamedNode::new(&t).map_err(|_| HttpError(422, format!("ids: {t} is not an IRI")))
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => {
+            return Err(HttpError(
+                422,
+                format!("ids is a list of at most {MAX_ROWS} IRIs"),
+            ));
+        }
+    };
     Ok(Model {
         class,
         conditions,
@@ -687,6 +705,7 @@ fn model(params: &Params) -> Result<Model, HttpError> {
         area,
         sort,
         q,
+        ids,
     })
 }
 
@@ -821,6 +840,10 @@ fn pattern<'a>(
     // Records are resources with an IRI (#1382): a blank node has no address to open, page or
     // link to, so it is neither listed nor counted.
     let mut pattern = vec![set.members("?s"), "FILTER(isIRI(?s))".to_owned()];
+    if !m.ids.is_empty() {
+        let ids: Vec<String> = m.ids.iter().map(ToString::to_string).collect();
+        pattern.insert(0, format!("VALUES ?s {{ {} }}", ids.join(" ")));
+    }
     if let Some(wkt) = &m.area {
         let geometry = set.geometry.as_ref().ok_or_else(|| {
             HttpError(

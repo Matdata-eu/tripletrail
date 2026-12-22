@@ -944,6 +944,45 @@ fn records_are_sorted_paged_filtered_and_downloaded() {
     let answer: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(answer["count"], 3);
     assert_eq!(ids(&answer), ["BXC", "BXN", "BXS"]);
+    // `ids`: only those resources (#1494), with the other conditions too.
+    let only = json!({"class": "Station", "ids": ["https://example.org/rail#BXC", "https://example.org/rail#LV"]});
+    let (_, _, body) = get(&url, &[("m", &only.to_string())]);
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["count"], 2);
+    assert_eq!(ids(&answer), ["BXC", "LV"]);
+    let both = json!({"class": "Station", "q": "brussels", "ids": ["https://example.org/rail#BXC", "https://example.org/rail#LV"]});
+    let (_, _, body) = get(&url, &[("m", &both.to_string())]);
+    assert_eq!(ids(&serde_json::from_str(&body).unwrap()), ["BXC"]);
+    let bad = json!({"class": "Station", "ids": ["not an iri"]});
+    assert_eq!(get(&url, &[("m", &bad.to_string())]).0, 422);
+    // The model as a form in a POST body: 1,000 ids make an address too long for most proxies.
+    let many: Vec<String> = (0..1000)
+        .map(|i| format!("https://example.org/rail#none-{i:04}"))
+        .chain(["https://example.org/rail#BXC".to_owned()])
+        .skip(1)
+        .collect();
+    let model = json!({"class": "Station", "ids": many}).to_string();
+    assert!(model.len() > 30_000);
+    let answer: Value = serde_json::from_str(
+        &ureq::post(&url)
+            .send_form(&[("m", &model), ("limit", "5")])
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(answer["count"], 1);
+    assert_eq!(ids(&answer), ["BXC"]);
+    let too_many = json!({"class": "Station", "ids": (0..1001).map(|i| format!("urn:x:{i}")).collect::<Vec<_>>()});
+    assert_eq!(
+        ureq::post(&url)
+            .send_form(&[("m", &too_many.to_string())])
+            .unwrap_err()
+            .into_response()
+            .unwrap()
+            .status(),
+        422
+    );
     // CSV: the IRI, the label, a column per key.
     let (code, kind, csv) = get(&url, &[("m", &q.to_string()), ("f", "csv")]);
     assert_eq!(code, 200);
