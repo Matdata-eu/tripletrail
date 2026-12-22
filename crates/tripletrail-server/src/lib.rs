@@ -3412,6 +3412,8 @@ fn route(
                 .transpose()?;
             // With `profile=`, the shapes of those profiles (#1367), kept in the links too.
             let _profile = shapes::ProfileScope::of(state, &entry, &params)?;
+            // After a write, the page answers from the profile kept from before it (#1539).
+            let _kept = shapes::KeptProfile::scope();
             let profiles = shapes::asked_profiles(tripletrail::shapes::Reader::Describe);
             let describe_url = |iri: &str| {
                 let mut query = form_urlencoded::Serializer::new(String::new());
@@ -4440,6 +4442,8 @@ fn dereference(
     // With `profile=`, the shapes of those profiles (#1367), kept in the links: through the
     // describe page, as a resource's own address takes no parameters on to the next one.
     let _profile = shapes::ProfileScope::of(state, &entry, params)?;
+    // After a write, the page answers from the profile kept from before it (#1539).
+    let _kept = shapes::KeptProfile::scope();
     let profiles = shapes::asked_profiles(tripletrail::shapes::Reader::Describe);
     let describe_url = |other: &str| {
         let mut query = form_urlencoded::Serializer::new(String::new());
