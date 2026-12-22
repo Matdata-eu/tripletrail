@@ -1214,6 +1214,79 @@ fn a_graph_write_grant_writes_only_its_graphs() {
     );
     assert_eq!(put("team", "?graph=urn:release"), 204);
     assert_eq!(put("team", "?graph=urn:wip"), 403);
+
+    // The RDF4J API answers the team's reads, and refuses its writes, which it could not
+    // keep to the release graph: statements, updates and transactions.
+    let repo = format!("{base}/repositories/assets");
+    let code = |r: Result<ureq::Response, ureq::Error>| match r {
+        Ok(r) => r.status(),
+        Err(ureq::Error::Status(code, _)) => code,
+        Err(e) => panic!("{e}"),
+    };
+    let size = ureq::get(&format!("{repo}/size"))
+        .set("X-API-Key", "team")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    let before = size.trim().to_owned();
+    let nt = "<urn:x> <urn:in> \"rdf4j\" .\n";
+    let release = "context=%3Curn:release%3E";
+    for (method, path, kind, body) in [
+        (
+            "POST",
+            format!("{repo}/statements"),
+            "application/sparql-update",
+            "DELETE DATA { GRAPH <urn:release> { <urn:a> <urn:in> \"release\" } }",
+        ),
+        (
+            "POST",
+            format!("{repo}/statements"),
+            "application/n-triples",
+            nt,
+        ),
+        (
+            "POST",
+            format!("{repo}/statements?{release}"),
+            "application/n-triples",
+            nt,
+        ),
+        (
+            "PUT",
+            format!("{repo}/statements?{release}"),
+            "application/n-triples",
+            nt,
+        ),
+        (
+            "DELETE",
+            format!("{repo}/statements?{release}"),
+            "application/n-triples",
+            "",
+        ),
+        (
+            "POST",
+            format!("{repo}/transactions"),
+            "application/n-triples",
+            "",
+        ),
+    ] {
+        let r = ureq::request(method, &path)
+            .set("X-API-Key", "team")
+            .set("Content-Type", kind);
+        assert_eq!(code(r.send_string(body)), 403, "{method} {path} {body}");
+    }
+    let after = ureq::get(&format!("{repo}/size"))
+        .set("X-API-Key", "team")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert_eq!(after.trim(), before);
+    // The team's Graph Store PUT above left the release graph holding one triple.
+    assert!(ask(
+        "ASK { GRAPH <urn:release> { <urn:b> <urn:in> \"put\" } }"
+    ));
+    assert!(!ask("ASK { <urn:x> ?p ?o }"));
 }
 
 /// A policy swapped while updates run (enterprise #9): each update is judged under one
