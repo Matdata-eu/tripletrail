@@ -452,7 +452,10 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   - The log is folded into a new checkpoint once it reaches 256 MB
     (`Store::set_checkpoint_log_size`). A commit is complete once it is in the log: if that
     checkpoint fails (a full disk, say), the commit still succeeds, the log is kept, and the
-    next commit tries again.
+    next commit tries again. While the files of a large store are still checked after it
+    opened (larger than 1 GiB, see below), no checkpoint is written: a log that grew past its size
+    meanwhile is folded as soon as the check ends, and a store that closes waits for the check
+    and folds it then, so the next open does not replay it (#1560).
   - Locks are taken without poisoning: a panic inside a transaction (caught by the server)
     leaves its writes out and the store usable.
   - A write looks up its terms in the dictionary and checks its quads in the segments in

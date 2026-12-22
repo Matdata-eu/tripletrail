@@ -3120,7 +3120,9 @@ version.
   once (#878), so a server started in its place can listen while the old one finishes, `/$/ready` answers
   503, running requests get `--shutdown-grace` seconds (30 by default) to finish, and read-write
   datasets written to since their last checkpoint are checkpointed, so the next start replays
-  no log (a dataset that was not written to keeps its checkpoint as it is). Read replicas
+  no log (a dataset that was not written to keeps its checkpoint as it is). A dataset whose
+  files are still being checked (see damaged store files below) is checkpointed once the check
+  ends, which the shutdown waits for. Read replicas
   (`--follow`) finish the read of the leader's log they are applying, then apply no other and
   copy no new base, so nothing writes into their folders once the server has stopped.
 - **Damaged store files**: a store whose checkpoint is larger than 1 GiB opens without reading

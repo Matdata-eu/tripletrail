@@ -46,6 +46,20 @@ const MERGE_RUNS: usize = 8;
 /// From how many changes a fold builds the permutations one after another rather than all at
 /// once (#1534): each holds a sorted copy of the changes while it is built.
 const SEQUENTIAL_FOLD_FROM: usize = 1 << 20;
+
+#[cfg(test)]
+thread_local! {
+    /// [`SEQUENTIAL_FOLD_FROM`] for the tests on this thread.
+    static SEQUENTIAL_FOLD_FROM_IN_TESTS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(SEQUENTIAL_FOLD_FROM) };
+}
+
+fn sequential_fold_from() -> usize {
+    #[cfg(test)]
+    return SEQUENTIAL_FOLD_FROM_IN_TESTS.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    SEQUENTIAL_FOLD_FROM
+}
 /// A store idle for a while merges its remaining runs into segments of up to this many
 /// quads (#442): rewriting a larger one takes minutes of I/O that the next writes would wait
 /// on (a billion quads: about 20 minutes per permutation set), so its runs wait for
@@ -1548,10 +1562,28 @@ impl QuadIndex {
 
     /// Folds `delta`, the sorted SPOG changes relative to the segments, into every
     /// permutation, leaving no delta. `self.len` must already count it.
-    fn fold_spog(&mut self, delta: Vec<(Key, i64)>) {
+    fn fold_spog(&mut self, mut delta: Vec<(Key, i64)>) {
         let spill = self.spill.clone();
         let pinned = self.pinned;
-        let fold = |(i, perm): (usize, &mut Perm)| {
+        if delta.len() >= sequential_fold_from() {
+            // A large delta is folded one permutation at a time, in place: each permutation's
+            // keys are the last one's, permuted again and sorted on every core. In parallel,
+            // eight copies of the changes were in memory at once, which for a `MOVE` of 11
+            // million quads was most of its peak (#1534).
+            for (i, perm) in self.perms.iter_mut().enumerate() {
+                if i > 0 {
+                    let back = inverse(&ORDERS[i - 1]);
+                    let order = &ORDERS[i];
+                    delta
+                        .par_iter_mut()
+                        .for_each(|(q, _)| *q = permute(&permute(q, &back), order));
+                    delta.par_sort_unstable();
+                }
+                *perm = perm.folded(&delta, spill.as_deref(), pinned);
+            }
+            return;
+        }
+        self.perms.par_iter_mut().enumerate().for_each(|(i, perm)| {
             *perm = if i == 0 {
                 perm.folded(&delta, spill.as_deref(), pinned)
             } else {
@@ -1562,15 +1594,7 @@ impl QuadIndex {
                 keys.par_sort_unstable();
                 perm.folded(&keys, spill.as_deref(), pinned)
             };
-        };
-        // A large delta is folded one permutation at a time, each sorted on every core: in
-        // parallel, all eight copies of the changes were in memory at once, which for a
-        // `MOVE` of 11 million quads was most of its peak (#1534).
-        if delta.len() >= SEQUENTIAL_FOLD_FROM {
-            self.perms.iter_mut().enumerate().for_each(fold);
-        } else {
-            self.perms.par_iter_mut().enumerate().for_each(fold);
-        }
+        });
     }
 
     /// Whether a quad is in a named graph: one seek.
@@ -2440,6 +2464,81 @@ impl Iterator for Scan {
             }
             return Some(q);
         }
+    }
+}
+
+#[cfg(test)]
+mod fold_in_place {
+    use super::*;
+
+    /// A large fold builds every permutation in place, one after another (#1534): the same
+    /// index as the parallel fold of smaller ones.
+    #[test]
+    fn a_fold_in_place_builds_the_same_permutations() {
+        let base: Vec<Key> = (0..2000u64).map(|i| [i % 97, i % 7, i, i % 4]).collect();
+        let changes: Vec<(Key, bool)> = (0..3000u64)
+            .map(|i| {
+                if i % 3 == 0 {
+                    (base[(i as usize * 7) % base.len()], false)
+                } else {
+                    ([5000 + i % 211, i % 5, i, i % 6], true)
+                }
+            })
+            .collect();
+        let folded = |from: usize| {
+            SEQUENTIAL_FOLD_FROM_IN_TESTS.with(|c| c.set(from));
+            let mut index = QuadIndex::from_quads(base.clone());
+            index.fold_in(&changes);
+            SEQUENTIAL_FOLD_FROM_IN_TESTS.with(|c| c.set(SEQUENTIAL_FOLD_FROM));
+            index
+        };
+        let (parallel, in_place) = (folded(usize::MAX), folded(0));
+        assert_eq!(parallel.len, in_place.len);
+        // Patterns that each read another permutation.
+        let mut patterns = Vec::new();
+        for v in [0u64, 1, 3, 5001, 7] {
+            for (s, p, o, g) in [
+                (Some(v), None, None, None),
+                (None, Some(v % 5), None, None),
+                (None, None, Some(v), None),
+                (None, None, None, Some(v % 6)),
+                (None, Some(v % 5), None, Some(v % 6)),
+                (None, None, Some(v), Some(v % 6)),
+                (Some(v), Some(v % 5), None, None),
+                (Some(v), None, None, Some(v % 6)),
+            ] {
+                patterns.push(Pattern {
+                    s,
+                    p,
+                    o,
+                    g,
+                    all_graphs: g.is_none(),
+                });
+            }
+        }
+        patterns.push(Pattern {
+            s: None,
+            p: None,
+            o: None,
+            g: None,
+            all_graphs: true,
+        });
+        for pattern in patterns {
+            let mut a: Vec<Key> = parallel.scan(pattern).collect();
+            let mut b: Vec<Key> = in_place.scan(pattern).collect();
+            a.sort();
+            b.sort();
+            assert_eq!(a, b, "{pattern:?}");
+        }
+        let all = Pattern {
+            s: None,
+            p: None,
+            o: None,
+            g: None,
+            all_graphs: true,
+        };
+        assert_eq!(parallel.scan(all).count(), parallel.len);
+        assert!(parallel.len >= 2500, "{}", parallel.len);
     }
 }
 
