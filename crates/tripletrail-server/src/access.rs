@@ -526,6 +526,8 @@ fn explain(
         // Appending (#1520): every graph, or those added to without removing.
         "append": access.append,
         "appendableGraphs": (access.partial_append).then(|| graphs(auth.appendable_graphs(&caller, &names))),
+        // The configuration's entry that decided: the dataset's own, or a name pattern (#1535).
+        "entry": auth.deciding_entry(&names),
         "policies": auth.applying_policies(&caller, &names),
         "rowRules": rules.as_ref().map(|(_, r)| r.iter().map(rule_json).collect::<Vec<_>>()).unwrap_or_default(),
     });

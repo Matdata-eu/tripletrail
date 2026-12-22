@@ -88,11 +88,66 @@ impl Caller {
         self.in_group(ADMIN)
     }
 
-    /// Whether the caller may use the dataset (by its name, or an alias's).
+    /// Whether the caller may use the dataset (by its name, or an alias's): one its key or
+    /// user names, or one whose name starts with a `prefix*` pattern there (#1535).
     pub fn may_use(&self, names: &[&str]) -> bool {
         self.datasets
             .as_ref()
-            .is_none_or(|allowed| allowed.iter().any(|a| names.contains(&a.as_str())))
+            .is_none_or(|allowed| allowed.iter().any(|a| names.iter().any(|n| covers(a, n))))
+    }
+}
+
+/// Whether the dataset name `pattern` of a configuration covers the dataset `name`: it is
+/// that name, or `prefix*` with `name` starting with `prefix` (#1535).
+pub fn covers(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => pattern == name,
+    }
+}
+
+/// Refuses a dataset name of a configuration with a `*` anywhere but at its end, or with
+/// nothing before it (#1535).
+fn check_pattern(name: &str) -> Result<(), String> {
+    let prefix = name.strip_suffix('*').unwrap_or(name);
+    if prefix.contains('*') {
+        return Err(format!(
+            "{name}: a dataset pattern has its * at the end only (net-*)"
+        ));
+    }
+    if prefix.is_empty() {
+        return Err(format!(
+            "{name}: a dataset pattern needs a prefix before its *"
+        ));
+    }
+    Ok(())
+}
+
+/// Checks the dataset names of a key's or user's `datasets`.
+fn check_patterns(names: Vec<String>) -> Result<Vec<String>, String> {
+    for n in &names {
+        check_pattern(n)?;
+    }
+    Ok(names)
+}
+
+impl Config {
+    /// The access entry of the dataset `name`: its own (`datasets.<name>`), else that of the
+    /// longest `prefix*` pattern that covers it (#1535); `None` for the file's defaults.
+    fn dataset(&self, name: &str) -> Option<&DatasetAccess> {
+        self.dataset_entry(name).map(|(_, d)| d)
+    }
+
+    /// [`Config::dataset`], with the name of the entry that decided.
+    fn dataset_entry(&self, name: &str) -> Option<(&str, &DatasetAccess)> {
+        if let Some((key, d)) = self.datasets.get_key_value(name) {
+            return Some((key.as_str(), d));
+        }
+        self.datasets
+            .iter()
+            .filter(|(key, _)| key.ends_with('*') && covers(key, name))
+            .max_by_key(|(key, _)| key.len())
+            .map(|(key, d)| (key.as_str(), d))
     }
 }
 
@@ -345,7 +400,7 @@ impl Auth {
         let config = &loaded.config;
         let policies = names
             .iter()
-            .find_map(|n| config.datasets.get(*n)?.policies.as_ref())
+            .find_map(|n| config.dataset(n)?.policies.as_ref())
             .unwrap_or(&config.default_policies);
         let caller = |agent: Option<&str>, groups: Vec<String>, method| Caller {
             agent: agent.map(str::to_owned),
@@ -426,12 +481,19 @@ impl Auth {
         let datasets: Vec<serde_json::Value> = names
             .iter()
             .map(|name| {
-                let own = config.datasets.get(name);
+                let entry = config.dataset_entry(name);
+                let own = entry.map(|(_, d)| d);
                 let policies = own.and_then(|d| d.policies.as_ref());
+                // A `prefix*` entry (#1535) is a row of its own, with how many datasets it
+                // covers; a dataset it covers names it.
+                let pattern = name.ends_with('*');
                 json!({
                     "name": name,
                     "attached": datasets.contains(name),
-                    "ownPolicies": policies.is_some(),
+                    "pattern": pattern,
+                    "covers": pattern.then(|| datasets.iter().filter(|d| covers(name, d)).count()),
+                    "entry": entry.map(|(key, _)| key).filter(|key| *key != name),
+                    "ownPolicies": policies.is_some() && config.datasets.contains_key(name),
                     "files": own.map(|d| shown(&d.files)).unwrap_or_default(),
                     "editable": match policies {
                         Some(_) => own.is_some_and(|d| editable(&d.files)),
@@ -521,6 +583,17 @@ impl Auth {
     }
 
     /// Whether the configuration names the dataset `name`.
+    /// The name of the configuration's `datasets` entry that decides for a dataset asked for
+    /// by `names` (#1535): its own name, or the `prefix*` pattern that covers it; `None` when
+    /// the file's defaults apply.
+    pub(crate) fn deciding_entry(&self, names: &[&str]) -> Option<String> {
+        let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
+        names
+            .iter()
+            .find_map(|n| loaded.config.dataset_entry(n))
+            .map(|(key, _)| key.to_owned())
+    }
+
     pub(crate) fn configures(&self, name: &str) -> bool {
         self.loaded
             .read()
@@ -555,7 +628,7 @@ impl Auth {
         let is_turtle = |f: &PathBuf| f.extension().and_then(|e| e.to_str()) == Some("ttl");
         let read =
             |f: &PathBuf| std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()));
-        match config.datasets.get(name).filter(|d| d.policies.is_some()) {
+        match config.dataset(name).filter(|d| d.policies.is_some()) {
             Some(d) => {
                 let holds = |f: &PathBuf| {
                     policy::read(std::slice::from_ref(f))
@@ -607,7 +680,14 @@ impl Auth {
         let is_turtle = |f: &PathBuf| f.extension().and_then(|e| e.to_str()) == Some("ttl");
         // The policies/ folder, when this edit made it.
         let mut new_dir: Option<PathBuf> = None;
+        // A dataset that a `prefix*` entry covers (#1535) gets its own file, seeded from the
+        // pattern's policies as one on the defaults is from them: an edit on one dataset's page
+        // never changes the others the pattern covers.
         let own = config.datasets.get(name).filter(|d| d.policies.is_some());
+        let seed_files = match config.dataset(name).filter(|d| d.policies.is_some()) {
+            Some(d) => &d.files,
+            None => &config.default_files,
+        };
         // (file, its text before, whether it is new); the configuration's text when changed.
         let (file, before, created, config_before) = match own {
             Some(d) => {
@@ -630,11 +710,12 @@ impl Auth {
                 (file, text, false, None)
             }
             None => {
-                if !config.default_files.iter().all(is_turtle) {
+                if !seed_files.iter().all(is_turtle) {
                     return Err("The default policies are not in Turtle (.ttl) files".to_owned());
                 }
                 let base = self.path.parent().unwrap_or(Path::new("."));
-                let relative = format!("policies/{name}.ttl");
+                // `net-*` is saved as policies/net-all.ttl.
+                let relative = format!("policies/{}.ttl", name.replace('*', "all"));
                 let file = base.join(&relative);
                 if file.exists() {
                     return Err(format!(
@@ -643,7 +724,7 @@ impl Auth {
                     ));
                 }
                 let mut seed = format!("# Access to the dataset {name} (#205).\n");
-                for f in &config.default_files {
+                for f in seed_files {
                     seed.push_str(&format!("\n# From {}:\n", f.display()));
                     seed.push_str(
                         &std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?,
@@ -740,7 +821,8 @@ impl Auth {
         }
         if let Some(datasets) = spec.get("datasets").filter(|d| !d.is_null()) {
             let datasets = strings(&json!({ "d": datasets }), "d")
-                .map_err(|e| bad(format!("datasets {e}")))?;
+                .map_err(|e| bad(format!("datasets {e}")))
+                .and_then(|d| check_patterns(d).map_err(bad))?;
             entry["datasets"] = json!(datasets);
         }
         if let Some(expires) = spec.get("expires").filter(|e| !e.is_null()) {
@@ -1283,7 +1365,7 @@ impl Auth {
         let config = &loaded.config;
         names
             .iter()
-            .find_map(|n| config.datasets.get(*n))
+            .find_map(|n| config.dataset(n))
             .is_some_and(|d| {
                 d.shape_editors.iter().any(|a| {
                     caller.agent.as_deref() == Some(a.as_str()) || caller.groups.contains(a)
@@ -1311,7 +1393,7 @@ impl Auth {
         }
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
         let config = &loaded.config;
-        let dataset = names.iter().find_map(|n| config.datasets.get(*n));
+        let dataset = names.iter().find_map(|n| config.dataset(n));
         let admin = dataset.is_some_and(|d| {
             d.admins
                 .iter()
@@ -1342,7 +1424,7 @@ impl Auth {
         }
         let policies = names
             .iter()
-            .find_map(|n| config.datasets.get(*n)?.policies.as_ref())
+            .find_map(|n| config.dataset(n)?.policies.as_ref())
             .unwrap_or(&config.default_policies);
         let mut access = Access {
             read: writer,
@@ -1394,7 +1476,7 @@ impl Auth {
         }
         let policies = names
             .iter()
-            .find_map(|n| config.datasets.get(*n)?.policies.as_ref())
+            .find_map(|n| config.dataset(n)?.policies.as_ref())
             .unwrap_or(&config.default_policies);
         let mut shapes = None;
         let mut rules: Vec<tripletrail::RowRule> = Vec::new();
@@ -1422,7 +1504,7 @@ impl Auth {
         }
         let policies = names
             .iter()
-            .find_map(|n| config.datasets.get(*n)?.policies.as_ref())
+            .find_map(|n| config.dataset(n)?.policies.as_ref())
             .unwrap_or(&config.default_policies);
         policies
             .iter()
@@ -1461,7 +1543,7 @@ impl Auth {
         let config = &loaded.config;
         let policies = names
             .iter()
-            .find_map(|n| config.datasets.get(*n)?.policies.as_ref())
+            .find_map(|n| config.dataset(n)?.policies.as_ref())
             .unwrap_or(&config.default_policies);
         let mut readable = ReadableGraphs::default();
         for p in policies {
@@ -1730,6 +1812,7 @@ fn parse_config(text: &str, base: &Path) -> Result<Config, String> {
             .as_object()
             .ok_or("datasets must be an object of dataset names")?;
         for (name, d) in datasets {
+            check_pattern(name).map_err(|e| format!("datasets.{e}"))?;
             let (policies, files) = match d.get("policies") {
                 Some(v) => {
                     let (p, f) = load(&format!("datasets.{name}.policies"), v)?;
@@ -1795,7 +1878,9 @@ fn parse_auth(root: &serde_json::Value) -> Result<Config, String> {
                 datasets: match k.get("datasets") {
                     None => None,
                     Some(_) => Some(
-                        strings(k, "datasets").map_err(|e| format!("{}: {e}", at("datasets")))?,
+                        strings(k, "datasets")
+                            .and_then(check_patterns)
+                            .map_err(|e| format!("{}: {e}", at("datasets")))?,
                     ),
                 },
                 label: string(k, "label").map(str::to_owned),
@@ -1841,7 +1926,9 @@ fn parse_auth(root: &serde_json::Value) -> Result<Config, String> {
                 datasets: match u.get("datasets") {
                     None => None,
                     Some(_) => Some(
-                        strings(u, "datasets").map_err(|e| format!("{}: {e}", at("datasets")))?,
+                        strings(u, "datasets")
+                            .and_then(check_patterns)
+                            .map_err(|e| format!("{}: {e}", at("datasets")))?,
                     ),
                 },
                 expires_text: string(u, "expires").map(str::to_owned),
@@ -2187,6 +2274,52 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dataset_patterns_pick_the_exact_name_then_the_longest_prefix() {
+        let config = parse_config(
+            r#"{"datasets": {
+                "net-*": {"admins": ["net"]},
+                "net-geo-*": {"admins": ["net-geo"]},
+                "net-geo-1": {"admins": ["one"]}
+            }}"#,
+            Path::new("."),
+        )
+        .unwrap();
+        let admins = |name: &str| config.dataset(name).map(|d| d.admins[0].as_str());
+        assert_eq!(admins("net-geo-1"), Some("one"));
+        assert_eq!(admins("net-geo-2"), Some("net-geo"));
+        assert_eq!(admins("net-2"), Some("net"));
+        assert_eq!(admins("net"), None);
+        assert_eq!(admins("geo-1"), None);
+        assert_eq!(config.dataset_entry("net-geo-2").unwrap().0, "net-geo-*");
+
+        let caller = Caller {
+            agent: None,
+            groups: Vec::new(),
+            method: Method::Anonymous,
+            datasets: Some(vec!["net-*".to_owned(), "geo".to_owned()]),
+        };
+        assert!(caller.may_use(&["net-1"]));
+        assert!(caller.may_use(&["geo"]));
+        assert!(!caller.may_use(&["geo-1"]));
+        assert!(!caller.may_use(&["ne"]));
+    }
+
+    #[test]
+    fn a_dataset_pattern_has_its_star_at_the_end() {
+        for (bad, config) in [
+            ("ne*t", r#"{"datasets": {"ne*t": {}}}"#),
+            ("*", r#"{"datasets": {"*": {}}}"#),
+            (
+                "n*-*",
+                r#"{"apiKeys": [{"sha256": "0000000000000000000000000000000000000000000000000000000000000000", "agent": "a", "datasets": ["n*-*"]}]}"#,
+            ),
+        ] {
+            let error = parse_config(config, Path::new(".")).err().unwrap();
+            assert!(error.contains(bad) && error.contains('*'), "{error}");
+        }
+    }
 
     #[test]
     fn keys_hash_with_sha256() {
