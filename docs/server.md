@@ -719,11 +719,12 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/datasets/{name}/shapes/diagram` | every node shape as a class diagram, as JSON or Mermaid: see [The shapes editor](#the-shapes-editor) |
 | `GET`/`POST /$/datasets/{name}/shapes/sparql` | a SPARQL query over the shapes: see [Querying the shapes](#querying-the-shapes) |
 | `GET /$/datasets/{name}/shapes/history` | the record of the shapes' changes, newest first: see [The shapes history](#the-shapes-history) |
-| `POST /$/datasets` | `name` (or Fuseki's `dbName`) and one of: `location` + `mode` (attach a directory), `type=mem` or `type=disk` (new empty dataset; `disk` goes to `<location>/<name>`), `alias-of` (an alias), plus `from=<backup file>` to restore into a new dataset; `unionDefaultGraph=true`; `entailment=rdfs` or `entailment=owl-rl` (with `entailmentGraph=`, default `urn:tripletrail:inferred`) keeps the RDFS or OWL 2 RL entailment up to date with every write, like `--rdfs` and `--owl-rl` |
+| `POST /$/datasets` | `name` (or Fuseki's `dbName`) and one of: `location` + `mode` (attach a directory), `type=mem` or `type=disk` (new empty dataset; `disk` goes to `<location>/<name>`), `alias-of` (an alias), plus `from=<backup file>` to restore into a new dataset; `unionDefaultGraph=true`; `entailment=rdfs` or `entailment=owl-rl` (with `entailmentGraph=`, default `urn:tripletrail:inferred`) keeps the RDFS or OWL 2 RL entailment up to date with every write, like `--rdfs` and `--owl-rl`; `generatedShapes=false` shows only the classes that have a shape (see below; needs a disk dataset or `--location`) |
 | `DELETE /$/datasets/{name}` | detach once its running requests finish; `delete-files=true` also removes its directory (only a dataset directory); refused while an alias points at it unless `force=true` |
 | `POST /$/datasets/{alias}/swap?to=` | point an alias elsewhere; `release=true` detaches the old target when idle |
 | `POST /$/datasets/{name}/snapshot?location=` | save the dataset as a new dataset directory |
 | `POST /$/datasets/{name}/entailment?entailment=rdfs\|owl-rl\|none` | start keeping the RDFS or OWL 2 RL entailment (entailing once; `entailmentGraph=` as above) or stop. A graph that holds triples (and is not the one kept now) is refused with 409, because entailing replaces its content; give `replace=true` to replace it, as after a restart when it holds the old entailment. Moving it to another graph empties the old one. Stopping leaves the graph as it is, as data that no longer follows writes (`DROP GRAPH` it if it should go). The setting lasts while the dataset is attached; give `--rdfs` or `--owl-rl` to keep it across restarts |
+| `POST /$/datasets/{name}/generated-shapes?generatedShapes=true\|false` | show every class in the data (`true`, the default) or only the classes that a node shape of the dataset's pack or own set targets (`false`; #1481): the generated node shapes of the others are hidden from every reader, as if each were named with `tts:hidesGenerated`. A declared class keeps what its generated shape found (geometry, value lists, counts); SPARQL and the data are unchanged. Readers see the change at their next request. Kept in the dataset's shapes folder (`settings.json`), so a restart, a copy, a backup and its restore keep it; `GET /$/datasets/{name}` shows it as `generatedShapes`, and the `TripleTrail-Shapes` header of `…/shapes` adds `generatedShapes=false` |
 | `POST /$/backup/{name}` | write `<name>_<date>_<time>.nq.gz` to the backup directory in the background; 202 with a task id. The backup holds exactly what was committed when it started. With `kind=store`, write `<name>_<date>_<time>.store` instead: a copy of the dataset's store (see below) |
 | `GET /$/backups-list` | backup files, each with its kind (`nquads` or `store`), dataset, time and size |
 | `POST /$/backups/{file}/verify` | check a backup in the background; 202 with a task id, whose `quads` is what the backup holds |
@@ -844,8 +845,10 @@ several `tts:qualityReport` graphs, one per validated graph for instance, of all
 (#92), the generated node shapes left
 out when a pack or the dataset's own set names the reader with `tts:hidesGenerated` (on a
 `tts:ShapeSet` node of its own, such as `<urn:my:set> a tts:ShapeSet ; tts:hidesGenerated
-tts:Reader-Map`: the map shows only the set's classes; a generated shape the set overrides or
-refines stays) (#92), the node shapes of a pack or own set that says `tts:mostSpecificOnly true`
+tts:Reader-Map`: the map shows only the set's classes; a generated shape stays when a node
+shape of the set targets its class, whatever that shape's IRI, or overrides it by its IRI), or
+from every reader when the dataset shows only the classes with shapes (`generatedShapes=false`,
+#1481) (#92), the node shapes of a pack or own set that says `tts:mostSpecificOnly true`
 about itself marked with it (#448; see the collections below), the facets of parts rolled up to their parent for the map (a node shape
 with `tts:rollsUpTo [ sh:path P ; sh:class C ]` gives each node shape that targets `C` its
 facets that the parent has no facet of that key for, read through `( [ sh:inversePath P ]

@@ -39,10 +39,18 @@ fn copy_all(
 }
 
 /// `all` (the layers overlaid) with the generated node shapes hidden from the readers that a
-/// higher set names with `tts:hidesGenerated` (#92): a pack or the dataset's own set that
-/// shows only its own classes on the map. A generated shape that a higher set overrides or
-/// refines (by its IRI, or a refining shape for its class) is the higher set's and stays.
-pub fn hide_generated(all: &Graph, generated: &Graph, uppers: &[&Graph]) -> Graph {
+/// higher set names with `tts:hidesGenerated` (#92), and from `also` (the dataset's setting
+/// to show only classes with shapes, #1481, names every reader): a pack or the dataset's own
+/// set that shows only its own classes on the map. A generated shape stays when its class is
+/// declared above it: a higher set overrides it by its IRI, or has a node shape that targets
+/// its class (`sh:targetClass`, or is the class as an `sh:NodeShape`), whatever that shape's
+/// IRI and annotations (DR 0019 point 6).
+pub fn hide_generated(
+    all: &Graph,
+    generated: &Graph,
+    uppers: &[&Graph],
+    also: &[NamedNode],
+) -> Graph {
     let hides = tts("hidesGenerated");
     let mut readers: Vec<NamedNode> = uppers
         .iter()
@@ -51,30 +59,32 @@ pub fn hide_generated(all: &Graph, generated: &Graph, uppers: &[&Graph]) -> Grap
             TermRef::NamedNode(n) => Some(n.into_owned()),
             _ => None,
         })
+        .chain(also.iter().cloned())
         .collect();
     readers.sort_unstable();
     readers.dedup();
     if readers.is_empty() {
         return all.clone();
     }
-    let (target, refines) = (sh("targetClass"), tts("refines"));
-    let refined: HashSet<NamedNode> = uppers
+    let target = sh("targetClass");
+    // The classes declared above the generated layer: the targets of their node shapes, and a
+    // node shape that is a class itself (SHACL's implicit class target).
+    let declared: HashSet<NamedNode> = uppers
         .iter()
         .flat_map(|g| {
-            node_shapes(g)
-                .into_iter()
-                .filter(|n| {
-                    g.object_for_subject_predicate(n, &refines)
-                        .is_some_and(|v| matches!(v, TermRef::Literal(l) if l.value() == "true"))
-                })
-                .flat_map(|n| {
-                    g.objects_for_subject_predicate(&n, &target)
-                        .filter_map(|c| match c {
-                            TermRef::NamedNode(c) => Some(c.into_owned()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                })
+            node_shapes(g).into_iter().flat_map(|n| {
+                let own = match &n {
+                    NamedOrBlankNode::NamedNode(c) => Some(c.clone()),
+                    NamedOrBlankNode::BlankNode(_) => None,
+                };
+                g.objects_for_subject_predicate(&n, &target)
+                    .filter_map(|c| match c {
+                        TermRef::NamedNode(c) => Some(c.into_owned()),
+                        _ => None,
+                    })
+                    .chain(own)
+                    .collect::<Vec<_>>()
+            })
         })
         .collect();
     let mut out = all.clone();
@@ -85,7 +95,7 @@ pub fn hide_generated(all: &Graph, generated: &Graph, uppers: &[&Graph]) -> Grap
             .any(|g| g.triples_for_subject(&node).next().is_some())
             || generated
                 .objects_for_subject_predicate(&node, &target)
-                .any(|c| matches!(c, TermRef::NamedNode(c) if refined.contains(&c.into_owned())));
+                .any(|c| matches!(c, TermRef::NamedNode(c) if declared.contains(&c.into_owned())));
         // Gone when a higher set replaced it by class.
         if touched || all.triples_for_subject(&node).next().is_none() {
             continue;
@@ -1458,4 +1468,59 @@ pub fn files_of(graph: &Graph) -> Vec<SetFile> {
         });
     }
     files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Graph {
+        let mut graph = Graph::new();
+        for quad in RdfParser::from_format(RdfFormat::Turtle).for_slice(text.as_bytes()) {
+            graph.insert(&Triple::from(quad.unwrap()));
+        }
+        graph
+    }
+
+    const GENERATED: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+        @prefix ex: <http://example.org/> .\n\
+        <urn:tripletrail:shape:Signal> a sh:NodeShape ; sh:targetClass ex:Signal .\n\
+        <urn:tripletrail:shape:Track> a sh:NodeShape ; sh:targetClass ex:Track .\n\
+        <urn:tripletrail:shape:Switch> a sh:NodeShape ; sh:targetClass ex:Switch .\n";
+
+    fn hidden(all: &Graph, class: &str) -> bool {
+        let node = NamedNode::new_unchecked(format!("urn:tripletrail:shape:{class}"));
+        all.object_for_subject_predicate(&node, &tts("hiddenFrom"))
+            .is_some()
+    }
+
+    /// DR 0019 point 6: a class is declared by any node shape above that targets it, or that
+    /// is the class, whatever its IRI or annotations; the generated shape of a class nobody
+    /// declares is hidden from every reader the setting names (#1481).
+    #[test]
+    fn a_plain_shape_declares_its_class() {
+        let generated = parse(GENERATED);
+        let own = parse(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             @prefix ex: <http://example.org/> .\n\
+             ex:SignalShape a sh:NodeShape ; sh:targetClass ex:Signal .\n\
+             ex:Track a rdfs:Class , sh:NodeShape .\n",
+        );
+        let all = overlay(&generated, &own);
+        let readers: Vec<NamedNode> = Reader::ALL.iter().map(|r| r.iri()).collect();
+        let out = hide_generated(&all, &generated, &[&own], &readers);
+        assert!(!hidden(&out, "Signal"), "targeted by a plain shape");
+        assert!(!hidden(&out, "Track"), "a class that is its own node shape");
+        assert!(hidden(&out, "Switch"), "no shape declares it");
+        let switch = NamedNode::new_unchecked("urn:tripletrail:shape:Switch");
+        assert_eq!(
+            out.objects_for_subject_predicate(&switch, &tts("hiddenFrom"))
+                .count(),
+            Reader::ALL.len()
+        );
+        // Without the setting and without tts:hidesGenerated, nothing is hidden.
+        let out = hide_generated(&all, &generated, &[&own], &[]);
+        assert!(!hidden(&out, "Switch"));
+    }
 }

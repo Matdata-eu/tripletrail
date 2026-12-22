@@ -5430,3 +5430,124 @@ fn the_shapes_editor_checks_and_types_range_bounds() {
     assert!(text.contains("sh:maxInclusive 200"), "{text}");
     assert!(text.contains("\"1900-01-01\"^^xsd:date"), "{text}");
 }
+
+/// #1481: a dataset that shows only the classes with shapes hides the others from every
+/// reader; a plain SHACL shape declares its class; switching back shows them again at once;
+/// a store backup and its restore carry the setting.
+#[test]
+fn a_dataset_can_show_only_the_classes_with_shapes() {
+    let dir = temp_dir("generated-shapes");
+    let s = start(&dir, Vec::new());
+    let url = |path: &str| format!("{}{path}", s.base);
+    let create = |name: &str, shown: &str| {
+        s.admin("POST", "/$/datasets")
+            .query("name", name)
+            .query("type", "disk")
+            .query("generatedShapes", shown)
+    };
+    assert_eq!(status(create("bad", "maybe").call()), 400);
+    let made: Value =
+        serde_json::from_str(&create("kg", "false").call().unwrap().into_string().unwrap())
+            .unwrap();
+    assert_eq!(made["generatedShapes"], false, "{made}");
+    ureq::post(&url("/kg/data"))
+        .set("Content-Type", "text/turtle")
+        .send_string(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             ex:s1 a ex:Station ; ex:name \"S1\" ; geo:hasGeometry ex:g1 .\n\
+             ex:g1 geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral .\n\
+             ex:o1 a ex:Operator ; ex:name \"O1\" ; geo:hasGeometry ex:g2 .\n\
+             ex:g2 geo:asWKT \"POINT(5 51)\"^^geo:wktLiteral .\n",
+        )
+        .unwrap();
+    let read = |reader: &str| {
+        ureq::get(&url(&format!("/$/datasets/kg/shapes?reader={reader}")))
+            .call()
+            .unwrap()
+    };
+    let shows = |reader: &str, class: &str| {
+        read(reader)
+            .into_string()
+            .unwrap()
+            .contains(&format!("sh:targetClass <http://example.com/{class}>"))
+    };
+    // Nothing declared: no reader shows a class, and the header names the setting.
+    for reader in [
+        "map",
+        "search",
+        "rest-api",
+        "graphql",
+        "ogc-features",
+        "ai",
+        "forms",
+    ] {
+        assert!(!shows(reader, "Station"), "{reader}");
+    }
+    assert_eq!(
+        read("search").header("TripleTrail-Shapes"),
+        Some("generated; generatedShapes=false")
+    );
+    // A plain shape with its own IRI declares Station, which keeps the profile's geometry.
+    s.admin("PUT", "/$/datasets/kg/shapes/files/station.ttl")
+        .send_string(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix ex: <http://example.com/> .\n\
+             ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station .\n",
+        )
+        .unwrap();
+    assert!(shows("map", "Station"));
+    assert!(shows("search", "Station"));
+    assert!(!shows("map", "Operator"));
+    assert!(!shows("search", "Operator"));
+    // SPARQL still answers for the hidden class.
+    let r = ureq::get(&url("/kg/query"))
+        .query("query", "ASK { ?o a <http://example.com/Operator> }")
+        .set("Accept", "application/sparql-results+json")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(r.contains("true"), "{r}");
+    // Switching back shows every class at the next request.
+    assert_eq!(
+        status(
+            s.admin("POST", "/$/datasets/kg/generated-shapes")
+                .query("generatedShapes", "true")
+                .call()
+        ),
+        200
+    );
+    assert!(shows("search", "Operator"));
+    assert_eq!(s.get_json("/$/datasets/kg")["generatedShapes"], true);
+    s.admin("POST", "/$/datasets/kg/generated-shapes")
+        .query("generatedShapes", "false")
+        .call()
+        .unwrap();
+    assert!(!shows("search", "Operator"));
+    assert_eq!(
+        status(s.admin("POST", "/$/datasets/kg/generated-shapes").call()),
+        400
+    );
+    // A store backup carries it into the dataset restored from it.
+    let task = s.task(
+        s.admin("POST", "/$/backup/kg")
+            .query("kind", "store")
+            .call()
+            .unwrap(),
+    );
+    assert_eq!(task["success"], true, "{task}");
+    s.admin("POST", "/$/datasets")
+        .query("name", "copy")
+        .query("type", "disk")
+        .query("from", task["file"].as_str().unwrap())
+        .call()
+        .unwrap();
+    assert_eq!(s.get_json("/$/datasets/copy")["generatedShapes"], false);
+    // A new dataset shows every class, as before.
+    s.admin("POST", "/$/datasets")
+        .query("name", "plain")
+        .call()
+        .unwrap();
+    assert_eq!(s.get_json("/$/datasets/plain")["generatedShapes"], true);
+}
