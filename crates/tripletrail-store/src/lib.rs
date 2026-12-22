@@ -3208,6 +3208,13 @@ impl Changes {
         self.quads.is_empty()
     }
 
+    /// How many quads were added and how many removed, net (#1521): one pass over the ids,
+    /// with nothing decoded.
+    pub fn counts(&self) -> (u64, u64) {
+        let added = self.quads.iter().filter(|(_, added)| *added).count() as u64;
+        (added, self.quads.len() as u64 - added)
+    }
+
     /// The changes, decoded a few thousand at a time (the dictionary is not locked between).
     pub fn iter(&self) -> impl Iterator<Item = (bool, Quad)> + '_ {
         self.quads.chunks(4096).flat_map(move |chunk| {

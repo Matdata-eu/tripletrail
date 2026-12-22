@@ -1185,6 +1185,7 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .shapes-layer { display: inline-block; padding: 0 6px; border-radius: 10px; font-size: 12px; font-weight: normal; background: var(--surface-2); color: var(--text-2); }
 .shapes-layer.own { background: var(--brand-soft); color: var(--brand); }
 .shapes-layer.pack { background: color-mix(in srgb, var(--warn) 15%, var(--surface)); }
+.shapes-layer.data { background: color-mix(in srgb, var(--ok) 15%, var(--surface)); }
 .shapes-layer.overrides { background: var(--surface-3); }
 .shapes-main { min-width: 0; }
 .shapes-main h3 { margin: 0 0 4px; }

@@ -116,6 +116,15 @@ def test_tripletrail_store_on_disk(tmp_path):
         Engine(store="other")
 
 
+def test_update_says_what_it_changed():
+    # Net counts over the whole request (#1521): a guard that no longer holds changes nothing.
+    e = Engine(store="tripletrail")
+    assert e.update("INSERT DATA { <urn:x> <urn:rev> 1 }") == {"added": 1, "removed": 0}
+    guarded = "DELETE { <urn:x> <urn:rev> 1 } INSERT { <urn:x> <urn:rev> 2 } WHERE { <urn:x> <urn:rev> 1 }"
+    assert e.update(guarded) == {"added": 1, "removed": 1}
+    assert e.update(guarded) == {"added": 0, "removed": 0}
+
+
 def test_result_cache():
     e = Engine()
     e.update("INSERT DATA { <http://example.com/a> <http://example.com/p> 1 }")

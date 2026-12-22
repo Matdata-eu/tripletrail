@@ -243,7 +243,10 @@ On benchmark v2 (large set, 4 cores), against the previous `VALUES` path:
 side becomes its geometry literal: its own `geo:asWKT` if it is a geometry, its default geometry's,
 or any geometry's if it has no default geometry. The relation is then a FILTER on those literals,
 which goes through the same planning as a written FILTER. If the store asserts relation triples
-with that predicate, the original pattern is unioned in. The "no default geometry" branch uses
+with that predicate, the original pattern is unioned in. The rewrite ends in a `DISTINCT` (a
+feature with several geometries matches once); the pattern's blank nodes are kept in it as
+variables of their own and dropped after it, so the rows that differ in a blank node alone stay
+apart (#1542). The "no default geometry" branch uses
 `MINUS` when the side is a variable: `FILTER NOT EXISTS` was evaluated once per row and made the
 all-pairs query 100 times slower.
 

@@ -412,6 +412,21 @@ fn scoped_services_only(
     Ok(())
 }
 
+/// What an update changed (#1521): the quads it added and removed, net (a quad removed and
+/// added again by the same request is neither), over all its operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UpdateCounts {
+    pub added: u64,
+    pub removed: u64,
+}
+
+impl UpdateCounts {
+    fn of(changes: &tripletrail_store::Changes) -> Self {
+        let (added, removed) = changes.counts();
+        Self { added, removed }
+    }
+}
+
 /// Options of [`Engine::update_with_options`]: what the SPARQL Protocol adds to an update.
 #[derive(Clone, Debug, Default)]
 pub struct UpdateOptions {
@@ -4016,11 +4031,25 @@ impl Engine {
 
     /// [`Engine::update`] with a base IRI and the SPARQL Protocol's `USING` dataset.
     pub fn update_with_options(&self, update: &str, options: &UpdateOptions) -> Result<(), Error> {
+        self.update_counted(update, options).map(|_| ())
+    }
+
+    /// [`Engine::update_with_options`], saying what the update changed (#1521): `None` on a
+    /// store that does not tell (Oxigraph's).
+    pub fn update_counted(
+        &self,
+        update: &str,
+        options: &UpdateOptions,
+    ) -> Result<Option<UpdateCounts>, Error> {
         let hints = Hints::parse(update).map_err(Error::Request)?;
         self.scope(hints, || self.update_hinted(update, options))
     }
 
-    fn update_hinted(&self, update: &str, options: &UpdateOptions) -> Result<(), Error> {
+    fn update_hinted(
+        &self,
+        update: &str,
+        options: &UpdateOptions,
+    ) -> Result<Option<UpdateCounts>, Error> {
         let mut update = self
             .with_validity(|| Self::parse_update_with_base(update, options.base_iri.as_deref()))?;
         if let Some((default, named)) = &options.using {
@@ -4091,7 +4120,11 @@ impl Engine {
     }
 
     /// An update under row rules (#202), in one transaction of the tripletrail store.
-    fn update_rows(&self, update: spargebra::Update, rules: &RowRules) -> Result<(), Error> {
+    fn update_rows(
+        &self,
+        update: spargebra::Update,
+        rules: &RowRules,
+    ) -> Result<Option<UpdateCounts>, Error> {
         let Dataset::TripleTrail(store) = &self.store else {
             return Err(Error::Request(
                 "Row-level access rules need the tripletrail store".to_owned(),
@@ -4127,6 +4160,7 @@ impl Engine {
                 before,
             )
         })
+        .map(Some)
     }
 
     /// Changes a graph under row rules (#202), as the Graph Store Protocol does: the quads of
@@ -4155,6 +4189,7 @@ impl Engine {
             t.insert_all(add);
             Ok(())
         })
+        .map(|_| ())
     }
 
     /// A write of the tripletrail store under row rules, in one transaction (see
@@ -4167,7 +4202,7 @@ impl Engine {
             &mut tripletrail_store::Transaction<'_>,
             Option<&Arc<tripletrail_store::RowFilter>>,
         ) -> Result<(), tripletrail_store::UpdateError>,
-    ) -> Result<(), Error> {
+    ) -> Result<UpdateCounts, Error> {
         let text = |e: Error| e.to_string();
         // Judged on the data before the write: the store's, since the transaction holds the
         // writer (the filter of that generation is shared with queries).
@@ -4198,7 +4233,7 @@ impl Engine {
                 // generation when the write returns (other callers' are computed in the
                 // background meanwhile, enterprise #110). A failure here is the next read's.
                 let _ = self.row_filter_for(&store.snapshot(), rules);
-                Ok(())
+                Ok(UpdateCounts::of(&changes))
             }
             Err(tripletrail_store::UpdateError::Forbidden(m)) => Err(Error::Forbidden(m)),
             Err(e) => {
@@ -4208,7 +4243,11 @@ impl Engine {
         }
     }
 
-    fn update_scoped(&self, mut update: spargebra::Update, rewrite: bool) -> Result<(), Error> {
+    fn update_scoped(
+        &self,
+        mut update: spargebra::Update,
+        rewrite: bool,
+    ) -> Result<Option<UpdateCounts>, Error> {
         update = self.search_rewrite_update(update, false, true)?;
         if rewrite && self.spatial_rewrite_on() {
             let (rewritten, stats) = tripletrail_spatial::rewrite_update(update, self);
@@ -4250,8 +4289,7 @@ impl Engine {
             Ok(Some(changes)) => self.refresh_changes(changes),
             _ => self.invalidate(),
         }
-        result?;
-        Ok(())
+        Ok(result?.as_ref().map(UpdateCounts::of))
     }
 
     /// [`Engine::refresh`] after a transaction of the tripletrail store. Its changes are net (a

@@ -486,6 +486,8 @@ impl PyEngine {
     /// `base_iri` and `prefixes` are declared before the update, as in pyoxigraph.
     /// `substitutions` (a dict of `Variable` to term) binds variables of its
     /// `DELETE`/`INSERT … WHERE` operations, templates included, as in `query`.
+    /// Returns what it changed, net, as `{"added": n, "removed": m}` (#1521): `None` on the
+    /// Oxigraph store, which does not tell.
     #[pyo3(signature = (update, *, base_iri = None, prefixes = None, timeout = None, substitutions = None))]
     fn update(
         &self,
@@ -495,15 +497,27 @@ impl PyEngine {
         prefixes: Option<&Bound<'_, PyDict>>,
         timeout: Option<f64>,
         substitutions: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
+    ) -> PyResult<Option<Py<PyDict>>> {
         let (engine, _deadline) = deadline(&self.inner, timeout);
         let update = prologue(base_iri, prefixes)? + update;
         let options = tripletrail::UpdateOptions {
-            substitutions: substitutions.map(substitutions_from_py).transpose()?.unwrap_or_default(),
+            substitutions: substitutions
+                .map(substitutions_from_py)
+                .transpose()?
+                .unwrap_or_default(),
             ..Default::default()
         };
-        py.detach(move || engine.update_with_options(&update, &options))
-            .map_err(to_py_err)
+        let counts = py
+            .detach(move || engine.update_counted(&update, &options))
+            .map_err(to_py_err)?;
+        counts
+            .map(|c| {
+                let dict = PyDict::new(py);
+                dict.set_item("added", c.added)?;
+                dict.set_item("removed", c.removed)?;
+                Ok(dict.unbind())
+            })
+            .transpose()
     }
 
     /// Evaluates a query to the end and returns its plan with row counts and timings, and
