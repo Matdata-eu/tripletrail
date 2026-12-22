@@ -366,7 +366,7 @@ fn kept(
     };
     let searched = match (&index, searched) {
         (Some(index), Some((found, undrawn, base, part))) => {
-            match super::kept_in_index(index, &base, &found, &all) {
+            match super::kept_in_index(index, &base, Some(&found), &all) {
                 Some(kept) => {
                     iris.extend(kept.iter().map(|&i| Arc::clone(index.iri(i))));
                     let named: Vec<&String> = undrawn

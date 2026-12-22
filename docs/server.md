@@ -4920,6 +4920,15 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   request, within its own time (`--timeout`, or 60 seconds), and the request holds its worker
   thread until it is ready, also after its client left. Before, a slow request ran to its end
   with no client left, and a few reloads of a slow map page took every worker thread.
+- The queries of map and OGC API requests take turns: at most one per core the process sees (its
+  CPU limit in a container) runs at once in the whole server, and the others wait for their turn,
+  at most until their request's time limit, its client leaving, or their own `--timeout` (then
+  `503`, `The server's map queries are all busy: ask again shortly`, with `Retry-After: 1`). A
+  facet index build or a warm-up does not wait. Such a query can hold memory its `--query-memory`
+  share does not count (the box and path tests of a filter that the facet index cannot answer),
+  and a map panned with a filter asked for over a hundred at once (#1544). Facet filters (values,
+  ranges, `.missing`) with a `bbox`, graphs or neither are tested in the collection's facet index,
+  as tiles test them, so such counts run no query once the index is made.
 - The layers are the collections the `map` reader reads (`?reader=map` on the shapes), as for
   the OGC API but with the map's choices: a collection with `tts:minZoom` is left out of
   tiles below that zoom (generated shapes give 10 from 5,000 instances and 12 from 50,000).

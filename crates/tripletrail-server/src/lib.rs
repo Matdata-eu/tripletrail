@@ -2134,6 +2134,8 @@ fn handle(state: &Arc<State>, mut request: Request) {
     };
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
         context.trip = metrics::Trip::of_error(status, &message);
+        // The map's queries were all busy (#1544): a turn comes soon.
+        let busy = status == 503 && message == ogc::QUERIES_BUSY;
         let mut reply = if problem_json && (400..500).contains(&status) {
             problem_reply(status, &message)
         } else {
@@ -2156,6 +2158,9 @@ fn handle(state: &Arc<State>, mut request: Request) {
         if status == 429 {
             let wait = context.retry_after.unwrap_or(1);
             reply.headers.push(("Retry-After", wait.to_string()));
+        }
+        if busy {
+            reply.headers.push(("Retry-After", "1".to_owned()));
         }
         if context.vary_accept {
             reply.headers.push(("Vary", "Accept".to_owned()));

@@ -11,6 +11,15 @@ Fixes for 0.6.x, backported from `main`. A backport adds its entry here, not as 
 [`changelog.d/`](changelog.d/README.md): while `Cargo.toml` names a released version,
 `.github/scripts/release-notes.sh --check` refuses entries left there.
 
+### Fixed
+
+- A map filtered by facet values (a country, an infrastructure manager) and panned no longer
+  takes the server's memory: those filters, with a box, are tested in the facet index instead
+  of a query per facet that tested the box on every feature again, and the queries of map and
+  OGC API requests take turns, at most one per core at once in the whole server. On RINF,
+  five such requests at once went from over 11 GB (killed) to about 110 MB, and one from a
+  60 s timeout to 0.4 s (#1544).
+
 ## 0.6.1 - 2026-12-22
 
 Five fixes for the tools app, the admin UI, the RDF4J API and the class list. The store format is unchanged: 0.6.1 opens 0.6.0 datasets as they are.
