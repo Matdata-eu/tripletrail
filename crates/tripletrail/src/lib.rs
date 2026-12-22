@@ -5435,6 +5435,15 @@ impl Engine {
         self.refresh(&predicates, changes, generation, geometry);
     }
 
+    /// [`tripletrail_store::Store::store_id`] of the tripletrail store, which a write grant
+    /// names ([`tripletrail_store::grant`]); `None` for other stores.
+    pub fn store_id(&self) -> Option<u64> {
+        match &self.store {
+            Dataset::TripleTrail(store) => Some(store.store_id()),
+            _ => None,
+        }
+    }
+
     /// Bulk-loads quads. Networks whose edge query reads none of the loaded predicates are
     /// kept, and the spatial index is patched with the loaded geometries.
     pub fn load_quads(&self, quads: impl IntoIterator<Item = Quad>) -> Result<(), Error> {

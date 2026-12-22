@@ -23,6 +23,7 @@ pub mod entail;
 mod estimate;
 mod geobin;
 mod geoms;
+pub mod grant;
 mod id;
 mod index;
 mod labels;
@@ -130,6 +131,9 @@ pub enum StoreError {
     Unsupported(String),
     #[error("the dataset is read-only")]
     ReadOnly,
+    /// A commit past the write grant of the request ([`grant`]): nothing was written.
+    #[error("{0}")]
+    Forbidden(String),
     /// Another process has the store open for writing (or, to write, has it open at all).
     #[error("the store {0} is in use by another process")]
     Locked(String),
@@ -1403,6 +1407,7 @@ impl Store {
         // changes returned.
         let fold = txn.fold;
         let pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
+        self.check_grant(&pending)?;
         let changed = start.elapsed();
         // Group commit (#709): the log is synced after the writer lock is let go, so that
         // the transactions queued behind this one share the sync. The transaction is applied
@@ -1480,6 +1485,64 @@ impl Store {
                 generation,
             },
         ))
+    }
+
+    /// Refuses a transaction's changes past the write grant of this thread ([`grant`]): an
+    /// added quad in a graph the caller may not add to, or a removed one in a graph it may
+    /// not remove from. The graph the store keeps its entailment in follows the data and is
+    /// not checked. Without a grant for this store, nothing is looked at.
+    fn check_grant(&self, pending: &[([u64; 4], bool)]) -> Result<(), StoreError> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let Some(grant) = grant::active(self.store_id()) else {
+            return Ok(());
+        };
+        let ids = |set: &grant::GraphSet| -> rustc_hash::FxHashSet<u64> {
+            let mut ids: rustc_hash::FxHashSet<u64> = set
+                .named
+                .iter()
+                .filter_map(|n| self.term_id(n.as_ref().into()))
+                .map(|id| id.0)
+                .collect();
+            if set.default_graph {
+                ids.insert(0);
+            }
+            ids
+        };
+        let insert = grant.insert.as_ref().map(ids);
+        let remove = grant.remove.as_ref().map(ids);
+        let entailed = self
+            .kept_entailment()
+            .and_then(|(into, _)| self.term_id(into.as_ref().into()))
+            .map(|id| id.0);
+        for &(q, added) in pending {
+            let allowed = if added { &insert } else { &remove };
+            if Some(q[3]) == entailed || allowed.as_ref().is_none_or(|a| a.contains(&q[3])) {
+                continue;
+            }
+            let graph = match q[3] {
+                0 => "the default graph".to_owned(),
+                g => format!(
+                    "the graph {}",
+                    decode_term(&self.inner.d().dict.read_unpoisoned(), g)
+                ),
+            };
+            let message = if added {
+                format!("The write adds to {graph}, to which you may not add")
+            } else {
+                format!("The write removes from {graph}, from which you may not remove")
+            };
+            // A route checks its writes before they run: one that did not is a bug, which
+            // shows in the server's tests (here only refused).
+            #[cfg(not(test))]
+            debug_assert!(
+                false,
+                "{message}: a write path did not check the caller's grants"
+            );
+            return Err(StoreError::Forbidden(message));
+        }
+        Ok(())
     }
 
     /// Applies a transaction's writes. The caller holds the writer lock. `fold`: into the
@@ -2117,6 +2180,15 @@ impl Store {
         sorter: Sorter,
         writer: &mut Option<persist::Disk>,
     ) -> Result<usize, StoreError> {
+        // A bulk load is not checked quad by quad: under a write grant that limits adding
+        // ([`grant`]) it is refused whole. No route bulk-loads for such a caller.
+        if grant::active(self.store_id()).is_some_and(|g| g.insert.is_some()) {
+            #[cfg(not(test))]
+            debug_assert!(false, "a bulk load under a limited write grant");
+            return Err(StoreError::Forbidden(
+                "A bulk load needs the right to write every graph".to_owned(),
+            ));
+        }
         let added = sorter.len();
         self.inner.load.set(LoadPhase::Sorting);
         let steps = Arc::clone(&self.inner.load.steps);
@@ -5923,6 +5995,94 @@ impl<'a> QueryableDataset<'a> for Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DR 0020: a commit past the write grant of the thread is refused whole, whichever path
+    /// wrote it; other stores and other threads are not limited by it.
+    #[test]
+    fn a_commit_past_the_write_grant_is_refused_whole() {
+        let store = Store::new();
+        let n = |s: &str| NamedNode::new_unchecked(s);
+        let quad = |s: &str, g: &str| Quad::new(n(s), n("urn:p"), n("urn:o"), n(g));
+        let wip = quad("urn:w", "urn:wip");
+        let log = quad("urn:l", "urn:log");
+        store
+            .transaction(|t| {
+                t.insert(wip.as_ref());
+                t.insert(log.as_ref());
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        let other = Store::new();
+        let set = |names: &[&str]| grant::GraphSet {
+            default_graph: false,
+            named: names.iter().map(|g| n(g)).collect(),
+        };
+        // Writes <urn:wip>, adds to <urn:log> too, and to a graph not made yet.
+        grant::set(grant::WriteGrant {
+            store: store.store_id(),
+            insert: Some(set(&["urn:wip", "urn:log", "urn:new"])),
+            remove: Some(set(&["urn:wip"])),
+        });
+        let write = |inserts: &[&Quad], removes: &[&Quad]| {
+            store.transaction(|t| {
+                for q in inserts {
+                    t.insert(q.as_ref());
+                }
+                for q in removes {
+                    t.remove(q.as_ref());
+                }
+                Ok::<_, StoreError>(())
+            })
+        };
+        let added = quad("urn:a", "urn:log");
+        let fresh = quad("urn:f", "urn:new");
+        assert!(write(&[&added, &fresh], &[&wip]).is_ok());
+        assert!(store.contains(&added) && store.contains(&fresh) && !store.contains(&wip));
+        // A removal from <urn:log>, with an allowed insert beside it: nothing is written.
+        let more = quad("urn:m", "urn:log");
+        let err = write(&[&more], &[&log]).unwrap_err();
+        assert!(matches!(err, StoreError::Forbidden(_)), "{err}");
+        assert!(err.to_string().contains("urn:log"), "{err}");
+        assert!(store.contains(&log) && !store.contains(&more));
+        // An insert into a graph outside, or into the default graph.
+        let outside = quad("urn:x", "urn:other");
+        assert!(matches!(
+            write(&[&outside], &[]),
+            Err(StoreError::Forbidden(_))
+        ));
+        let default = Quad::new(n("urn:x"), n("urn:p"), n("urn:o"), GraphName::DefaultGraph);
+        let err = write(&[&default], &[]).unwrap_err();
+        assert!(err.to_string().contains("the default graph"), "{err}");
+        assert!(!store.contains(&outside) && !store.contains(&default));
+        // A bulk load is refused whole.
+        assert!(matches!(
+            store.bulk_load_quads([added.clone()]),
+            Err(StoreError::Forbidden(_))
+        ));
+        // Another store, and another thread, are not limited.
+        other
+            .transaction(|t| {
+                t.insert(outside.as_ref());
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                assert!(
+                    store
+                        .transaction(|t| {
+                            t.insert(outside.as_ref());
+                            Ok::<_, StoreError>(())
+                        })
+                        .is_ok()
+                );
+            });
+        });
+        // Once cleared, the next request writes as it may.
+        grant::clear();
+        assert!(write(&[&default], &[&log]).is_ok());
+        assert!(store.contains(&default) && !store.contains(&log));
+    }
 
     /// A reader like a pipe: at most 64 KB per read.
     struct Piped<'a> {

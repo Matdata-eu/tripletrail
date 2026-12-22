@@ -1428,12 +1428,23 @@ impl HttpError {
     }
 }
 
+/// Whether the store refused a commit past the request's write grant (DR 0020).
+fn past_the_grant(e: &tripletrail::store::DatasetError) -> bool {
+    use tripletrail::store::{DatasetError, StoreError, UpdateError};
+    matches!(
+        e,
+        DatasetError::Store(StoreError::Forbidden(_))
+            | DatasetError::StoreUpdate(UpdateError::Store(StoreError::Forbidden(_)))
+    )
+}
+
 impl From<tripletrail::Error> for HttpError {
     fn from(e: tripletrail::Error) -> Self {
         let message = e.to_string();
         match e {
             tripletrail::Error::Syntax(_) | tripletrail::Error::Request(_) => Self(400, message),
             tripletrail::Error::Forbidden(_) => Self(403, message),
+            tripletrail::Error::Dataset(ref d) if past_the_grant(d) => Self(403, message),
             _ if e.is_bad_service_request() => Self(400, message),
             _ if message.contains("read-only") => Self(405, "The dataset is read-only".to_owned()),
             _ if message.contains("cancelled") => Self(503, TIMED_OUT.to_owned()),
@@ -1486,6 +1497,7 @@ impl From<tripletrail::store::DatasetError> for HttpError {
                 Self(405, "The dataset is read-only".to_owned())
             }
             tripletrail::store::DatasetError::Loader(_) => Self(400, e.to_string()),
+            _ if past_the_grant(&e) => Self(403, e.to_string()),
             _ if damaged_file(&e.to_string()).is_some() => Self::damaged(&e.to_string()),
             _ => Self(500, e.to_string()),
         }
@@ -2110,7 +2122,11 @@ fn handle(state: &Arc<State>, mut request: Request) {
     // request instead of taking the worker thread down with it.
     let mut answer = || {
         panic::catch_unwind(AssertUnwindSafe(|| {
-            route(state, &mut request, &mut context)
+            // The write grant is the request's (DR 0020): none is left from another.
+            tripletrail::store::grant::clear();
+            let routed = route(state, &mut request, &mut context);
+            tripletrail::store::grant::clear();
+            routed
         }))
         .unwrap_or_else(|payload| Err(HttpError(500, panic_message(&*payload))))
     };
@@ -2986,6 +3002,27 @@ pub(crate) fn use_dataset(
     // Set first, so a refusal counts in the dataset's statistics.
     context.dataset = Some(Arc::clone(entry));
     context.limits = limits;
+    // The store checks every commit of this request against the caller's grants too
+    // (DR 0020), whatever route wrote it.
+    if context.limited_write()
+        && let Some(store) = entry.engine.store_id()
+    {
+        let set = |g: &tripletrail::ReadableGraphs| tripletrail::store::grant::GraphSet {
+            default_graph: g.default_graph,
+            named: g.named.clone(),
+        };
+        tripletrail::store::grant::set(tripletrail::store::grant::WriteGrant {
+            store,
+            insert: context.writable.as_ref().map(set),
+            // A caller that may write only some graphs removes from those; one that may also
+            // only add removes from its writable graphs alone.
+            remove: context
+                .deletable
+                .as_ref()
+                .or(context.writable.as_ref())
+                .map(set),
+        });
+    }
     context.permit = Some(limits::enter(entry, &limits)?);
     // After taking its turn, so a wait counts under the dataset's maxConcurrent.
     #[cfg(feature = "replication")]
