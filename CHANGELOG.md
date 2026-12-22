@@ -27,6 +27,7 @@ Read this first.
   - The admin UI's REST API docs page and the GraphQL playground are replaced by the **API** and **GraphQL** tabs (#1489, #1493); a browser opening `/{ds}/graphql` is sent to the tab.
   - Map and OGC API requests take turns, at most one query per core at once in the whole server (#1544).
   - The store checks each commit against the caller's graph grants (#1520, #1538): a write that reaches a graph the caller may not write, or removes where it may only add, is refused whole with 403 and nothing written, also where a route's own check let it through. Writers of the whole dataset are not checked.
+  - With `--location`, datasets and aliases made through the admin API now come back after a restart, kept in `<location>/.datasets.json` (#1570). A start flag still wins for a dataset it names, and `--alias` no longer undoes the last swap.
 - **Enterprise: a new audit log needs a licence that covers `audit`** (enterprise#228). Before
   upgrading a server that starts a fresh `--audit-log` file (a new install, or a log rotated by
   hand), check that its licence lists `audit` (`tripletrail license inspect`): without one it no
@@ -119,6 +120,9 @@ Read this first.
   its alias and drop the old one, and nothing of anyone else's (#1535).
 - The JavaScript client's `update()` resolves to what the update changed, `{added, removed}`, or to
   `null` when the server doesn't say.
+- A swap with `release=true` takes `delete-files=true` to remove the old target's directory once it
+  is idle, by the rules of `DELETE /$/datasets/{name}?delete-files=true`, so that each release does
+  not leave one behind (#1571). Without `release=true`, `delete-files=true` on a swap is a `400`.
 
 ### Changed
 
@@ -196,6 +200,16 @@ Read this first.
   ids (8 bytes each) instead of being left to the `FILTER`. On a European rail network at
   `64M`, a filtered map query takes 1.9 s instead of 5 s, and 8 concurrent ones add 185 MB
   (#1556). `/explain` counts these as `id_blocks`.
+- Describe pages no longer wait for the whole dataset profile to be made again after every
+  write: they answer with the profile kept from before the write, and one new profile is
+  made in the background once the dataset has had no write for 2 seconds. On a large dataset
+  written to every few seconds, pages had taken 10 to 16 seconds each (#1539).
+  `GET /$/datasets/{name}/profile` still answers the profile of the current data.
+- Opening a store replays its write-ahead log from the file in batches of 262,144 changes, rather
+  than holding the whole log in memory as decoded quads (#1562). A store with a 550 MB log of 10M
+  changes now opens under a 500 MB memory limit, where it needed more than 1.5 GB before; the open
+  takes about 55 s rather than 42 s. A read-write open also folds a log larger than 256 MB, which a
+  crash or a kill can leave, into a new checkpoint, so the next open does not replay it again.
 
 ### Fixed
 
@@ -255,6 +269,12 @@ Read this first.
   11 million changes took 2.5 minutes and 10 GB of memory. The log is now folded into a
   checkpoint as soon as the check ends, and a store that closes or a server that stops waits
   for the check and folds it (#1560).
+- Datasets and aliases made through the admin API came back after a restart only if a start
+  flag named them, so a swap-based release answered 404 on its alias after one. A server with
+  `--location` now keeps them in `<location>/.datasets.json`, with each dataset's mode,
+  union default graph and kept entailment, and serves them again at start. A start flag wins for
+  a dataset it names, and `--alias` no longer undoes the last swap. `POST /$/datasets` answers
+  `"kept": false` for a dataset that can't be kept (#1570).
 
 ## 0.6.1 - 2026-12-22
 
