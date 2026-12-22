@@ -1094,7 +1094,8 @@ opened; the nodes already drawn stay where they are.
 - A node with many links of one kind shows the first 8 and a box such as `has (9,950 more)`;
   click it for 50 more.
 - The panel beside the graph shows the selected node's values and links, with **Collapse**,
-  **Pin** (or drag the node), **Hide**, **Open page** for its describe page, and **Start here**.
+  **Pin** (or drag the node), **Hide**, **Open page** for its describe page (in the tools app,
+  the **Describe** tool in the same tab; in the admin UI, a new tab), and **Start here**.
 - **Filter** hides links by predicate and nodes by class, and **Fit** brings everything into view.
 - **View** sets how the graph is drawn, as the Query page's graph view does: edges straight or
   curved, edge labels as names, as short symbols (`a` for `rdf:type`, `⊂` for

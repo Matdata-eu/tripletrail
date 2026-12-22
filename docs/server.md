@@ -3674,7 +3674,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   around it and settle, while the nodes already drawn stay where they are. A shared link
   reopens its nodes a level at a time, six side by side. The panel
   beside the graph has the selected node's values, its links with how many are shown, and
-  *Collapse*, *Pin* (drag a node to pin it too), *Hide*, *Open page* (its describe page) and
+  *Collapse*, *Pin* (drag a node to pin it too), *Hide*, *Open page* (its describe page: the tools app's Describe tool
+  in the same tab, #1502, or the server's describe page in a new tab in the admin UI) and
   *Start here*. *Filter* hides predicates and classes. At most 1,500 nodes are drawn. A blank
   node is named by its label, or else by the link to it with its class or its geometry's WKT
   type (`hasGeometry · Point`). *SVG* saves the picture, and *CONSTRUCT* the query that gives

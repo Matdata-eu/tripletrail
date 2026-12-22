@@ -154,6 +154,24 @@ test("each tool opens from /~/: describe's cross-links, then the header's tabs",
   assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.tripletrail.eu/guide/10-maps-and-apis#the-tools-app-the-tools-without-the-admin-pages");
 });
 
+test("Explore's Open page opens the Describe tool in the same tab, and Back returns (#1502)", async (t) => {
+  const page = await open(t);
+  const iri = encodeURIComponent(EX + "LV");
+  await page.goto(base + "/~/ds/explore?iri=" + iri);
+  const open_ = page.locator(".ex-panel a", { hasText: "Open page" });
+  await open_.waitFor();
+  assert.equal(await open_.getAttribute("target"), null, "not a new tab");
+  assert.equal(new URL(await open_.getAttribute("href"), base).pathname, "/~/ds/describe");
+  await open_.click();
+  await page.waitForURL(base + "/~/ds/describe?iri=" + iri);
+  await page.frameLocator("#describe-frame").getByText("Leuven").first().waitFor();
+  assert.equal(await page.locator("#tools-tabs a[aria-current=page]").textContent(), "Describe");
+  assert.equal(page.context().pages().length, 1, "one tab");
+  await page.goBack();
+  await page.waitForURL(base + "/~/ds/explore?iri=" + iri);
+  await page.locator(".ex-panel a", { hasText: "Open page" }).waitFor();
+});
+
 test("an unknown dataset, and an unknown tool, show the not-found page", async (t) => {
   const page = await open(t, { allow: ["/~/nope/map", "/~/ds/nothing"] });
   const r = await page.goto(base + "/~/nope/map");
