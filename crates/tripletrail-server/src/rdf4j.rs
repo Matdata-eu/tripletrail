@@ -747,7 +747,7 @@ fn query_reply(
     let limits = Limits::of(state, &entry.name);
     let timeout = timeout(&limits, params)?;
     let budget = crate::RowBudget::of(params, limits.max_rows)?;
-    let mut query = with_prologue(state, entry, params, query);
+    let query = with_prologue(state, entry, params, query);
     // A query with its own FROM keeps it; others read every graph, as on RDF4J.
     let mut options = query_options(
         params,
@@ -765,20 +765,18 @@ fn query_reply(
             budget,
             options.clone(),
         );
-        // The evaluator binds only variables the query selects; RDF4J binds any. Others are
-        // written into the query in place of the variable.
+        // The engine binds any variable of the query (#1522). RDF4J ignores a binding of a
+        // variable the query does not have: so is it here.
         if let Err(HttpError(_, m)) = &result
             && let Some(name) = m
-                .split_once("does not contains variable ?")
-                .and_then(|(_, rest)| rest.split_once(' '))
-                .map(|(name, _)| name.to_owned())
+                .split_once("has no ?")
+                .map(|(_, rest)| rest.trim_end().to_owned())
             && let Some(at) = options
                 .substitutions
                 .iter()
                 .position(|(v, _)| v.as_str() == name)
         {
-            let (variable, value) = options.substitutions.remove(at);
-            query = replace_variable(&query, variable.as_str(), &value.to_string());
+            options.substitutions.remove(at);
             continue;
         }
         return result.map_err(|e| match e {
@@ -787,37 +785,6 @@ fn query_reply(
             other => other,
         });
     }
-}
-
-/// The query with `?name` and `$name` replaced by `value`, outside strings, IRIs and comments.
-fn replace_variable(query: &str, name: &str, value: &str) -> String {
-    let chars: Vec<char> = query.chars().collect();
-    let name: Vec<char> = name.chars().collect();
-    let name_char = |c: char| c.is_alphanumeric() || c == '_' || c == '\u{b7}';
-    let mut out = String::with_capacity(query.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        match c {
-            '#' | '<' | '"' | '\'' => {
-                let end = skip_token(&chars, i);
-                out.extend(&chars[i..end]);
-                i = end;
-            }
-            '?' | '$'
-                if chars[i + 1..].starts_with(&name)
-                    && !chars.get(i + 1 + name.len()).is_some_and(|&c| name_char(c)) =>
-            {
-                out.push_str(value);
-                i += 1 + name.len();
-            }
-            _ => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    out
 }
 
 /// Whether a query has a `FROM` (or `FROM NAMED`) clause.
@@ -1565,14 +1532,6 @@ mod tests {
         assert!(!declares_dataset(
             "SELECT ?from { ?s ex:from ?from . FILTER(?s = \"FROM\") }"
         ));
-        assert_eq!(
-            replace_variable(
-                "SELECT ?p { ?s ?p $name . FILTER(?name2 = \"?name\") }",
-                "name",
-                "\"x\""
-            ),
-            "SELECT ?p { ?s ?p \"x\" . FILTER(?name2 = \"?name\") }"
-        );
     }
 
     fn params(pairs: &[(&str, &str)]) -> Params {

@@ -2215,6 +2215,149 @@ ex:c a ex:Signal ; ex:text "[0, 1]"^^tt:vector ; rdfs:label "c" .
     );
 }
 
+/// `$name=<term>` request parameters (#1522): values for a query's or an update's variables,
+/// each one N-Triples term, by GET, POST form and POST `application/sparql-query` (in the
+/// query string). A value is bound, never written into the text: whatever it holds, it is one
+/// literal. An unused variable, a blank node, a repeated variable or a term that does not parse
+/// is a 400 that names the parameter.
+#[test]
+fn request_parameters_give_values_to_variables() {
+    let engine = Engine::new().unwrap();
+    // The cache must tell two values apart.
+    engine.set_result_cache(1 << 20);
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let r = ureq::post(&format!("{base}/kg/data"))
+        .set("Content-Type", "text/turtle")
+        .send_string(
+            r#"@prefix ex: <http://example.com/> .
+            ex:a ex:name "Ann" ; ex:age 31 .
+            ex:b ex:name "Bob \"the\" builder}\n" ; ex:age 42 ."#,
+        )
+        .unwrap();
+    assert!(r.status() < 300);
+    let csv = |r: Result<ureq::Response, ureq::Error>| -> String {
+        match r {
+            Ok(r) => body(r),
+            Err(ureq::Error::Status(code, r)) => panic!("{code}: {}", body(r)),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let sparql = format!("{base}/kg/sparql");
+    let count = "PREFIX ex: <http://example.com/> \
+                 SELECT (COUNT(*) AS ?n) WHERE { ?s ex:name ?name ; ex:age ?age }";
+    // GET: the variable need not be selected; the cache answers each value on its own.
+    for (value, want) in [
+        (r#""Ann""#, "n\r\n1\r\n"),
+        (r#""Bob \"the\" builder}\n""#, "n\r\n1\r\n"),
+        (r#""Carl""#, "n\r\n0\r\n"),
+        (r#""Ann""#, "n\r\n1\r\n"),
+    ] {
+        let got = csv(ureq::get(&sparql)
+            .query("query", count)
+            .query("$name", value)
+            .set("Accept", "text/csv")
+            .call());
+        assert_eq!(got, want, "{value}");
+    }
+    // A selected variable returns its value; a typed literal compares as its type.
+    let select = "PREFIX ex: <http://example.com/> SELECT ?s ?age WHERE { ?s ex:age ?age }";
+    let got = csv(ureq::post(&sparql).set("Accept", "text/csv").send_form(&[
+        ("query", select),
+        (
+            "$age",
+            r#""42"^^<http://www.w3.org/2001/XMLSchema#integer>"#,
+        ),
+    ]));
+    assert_eq!(got, "s,age\r\nhttp://example.com/b,42\r\n");
+    let got = csv(
+        ureq::post(&format!("{sparql}?%24s=%3Chttp%3A%2F%2Fexample.com%2Fa%3E"))
+            .set("Content-Type", "application/sparql-query")
+            .set("Accept", "text/csv")
+            .send_string(select),
+    );
+    assert_eq!(got, "s,age\r\nhttp://example.com/a,31\r\n");
+    // No value is query text: this one is a literal that matches nothing, and the store
+    // keeps every triple.
+    let injection = r#""} ; DROP ALL ; #""#;
+    let got = csv(ureq::get(&sparql)
+        .query("query", count)
+        .query("$name", injection)
+        .set("Accept", "text/csv")
+        .call());
+    assert_eq!(got, "n\r\n0\r\n");
+    // An update: the value in its template and in its WHERE.
+    let r = ureq::post(&format!("{base}/kg/update")).send_form(&[
+        (
+            "update",
+            "PREFIX ex: <http://example.com/> \
+             INSERT { ?s ex:tag ?tag } WHERE { ?s ex:name ?name }",
+        ),
+        ("$tag", r#""seen""#),
+        ("$name", injection),
+    ]);
+    assert_eq!(status(r), 200);
+    let r = ureq::post(&format!("{base}/kg/update")).send_form(&[
+        (
+            "update",
+            "PREFIX ex: <http://example.com/> \
+             INSERT { ?s ex:tag ?tag } WHERE { ?s ex:name ?name }",
+        ),
+        ("$tag", r#""seen""#),
+        ("$name", r#""Ann""#),
+    ]);
+    assert_eq!(status(r), 200);
+    // One triple more: the tag of ex:a.
+    let all = "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }";
+    let got = csv(ureq::get(&sparql)
+        .query("query", all)
+        .set("Accept", "text/csv")
+        .call());
+    assert_eq!(got, "n\r\n5\r\n");
+    let tagged = "ASK { <http://example.com/a> <http://example.com/tag> \"seen\" }";
+    let got = csv(ureq::get(&sparql)
+        .query("query", tagged)
+        .set("Accept", "application/sparql-results+json")
+        .call());
+    assert!(got.contains("true"), "{got}");
+    // Refused, naming the parameter.
+    for (params, says) in [
+        (vec![("$x", r#""a""#)], "$x: the query has no ?x"),
+        (vec![("$name", "_:b1")], "$name: a blank node"),
+        (vec![("$name", "Ann")], "$name: not one term"),
+        (vec![("$name", r#""a" "b""#)], "$name: not one term"),
+        (
+            vec![("$name", r#""a""#), ("$name", r#""b""#)],
+            "$name: one value per variable",
+        ),
+        (vec![("$1-x", r#""a""#)], "$1-x: not a SPARQL variable name"),
+    ] {
+        let mut form = vec![("query", count)];
+        form.extend(params.iter().copied());
+        match ureq::post(&sparql).send_form(&form) {
+            Err(ureq::Error::Status(400, r)) => {
+                let text = body(r);
+                assert!(text.contains(says), "{params:?}: {text}");
+            }
+            other => panic!("{params:?}: {:?}", other.map(|r| r.status())),
+        }
+    }
+    let r = ureq::post(&format!("{base}/kg/update")).send_form(&[
+        ("update", "INSERT DATA { <urn:a> <urn:b> <urn:c> }"),
+        ("$x", r#""a""#),
+    ]);
+    assert_eq!(status(r), 400);
+}
+
 /// #1521: the answer to an update says what it changed, net, over the whole request: in
 /// headers always, and as JSON when asked. A guarded write can tell whether its guard held.
 #[test]

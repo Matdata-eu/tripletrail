@@ -500,6 +500,61 @@ fn updates_write_only_writable_graphs() {
     assert!(count("urn:g2").starts_with("\"2\""));
 }
 
+/// A graph variable of a template given a value (#1522) is checked as the graph it names: a
+/// graph the caller may not write refuses the update, a writable one takes it. A query's
+/// `GRAPH ?g` given a value reads that graph only if it is readable.
+#[test]
+fn a_graph_variable_given_a_value_is_checked_as_that_graph() {
+    let engine = engine();
+    let with = |g: &str| tripletrail::UpdateOptions {
+        readable: Some(graphs(&["urn:g1", "urn:g2"], false)),
+        writable: Some(graphs(&["urn:g1"], false)),
+        substitutions: vec![(
+            tripletrail::oxigraph::model::Variable::new("g").unwrap(),
+            NamedNode::new(g).unwrap().into(),
+        )],
+        ..Default::default()
+    };
+    let update = "INSERT { GRAPH ?g { <urn:s> <urn:bound> 1 } } WHERE {}";
+    let err = engine
+        .update_with_options(update, &with("urn:g2"))
+        .expect_err("urn:g2 is not writable");
+    assert!(err.to_string().contains("may not write"), "{err}");
+    engine.update_with_options(update, &with("urn:g1")).unwrap();
+    let QueryResults::Boolean(written) = engine
+        .query("ASK { GRAPH <urn:g1> { <urn:s> <urn:bound> 1 } }")
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(written);
+    let QueryResults::Boolean(elsewhere) = engine
+        .query("ASK { GRAPH ?g { <urn:s> <urn:bound> 1 } FILTER(?g != <urn:g1>) }")
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(!elsewhere);
+    // A query: `GRAPH ?g` with a value the caller may not read finds nothing.
+    let options = |g: &str| tripletrail::QueryOptions {
+        readable: Some(graphs(&["urn:g1"], false)),
+        substitutions: vec![(
+            tripletrail::oxigraph::model::Variable::new("g").unwrap(),
+            NamedNode::new(g).unwrap().into(),
+        )],
+        ..Default::default()
+    };
+    for (g, rows) in [("urn:g1", true), ("urn:g2", false)] {
+        let QueryResults::Boolean(found) = engine
+            .query_with_options("ASK { GRAPH ?g { ?s ?p ?o } }", options(g))
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(found, rows, "{g}");
+    }
+}
+
 #[test]
 fn an_update_reads_only_readable_graphs() {
     let engine = engine();

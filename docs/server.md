@@ -79,6 +79,22 @@ for Fuseki or oxigraph-server work unchanged:
   whole dataset gets no headers and `{}`: one who reads some graphs only, appends only, or is under
   row rules. Otherwise a 0 would tell them that a quad they cannot read is there. A dataset on
   Oxigraph's store does not report counts either.
+- Values for variables (#1522): a parameter `$name` of a query or an update, in the query string
+  or the form (`POST` of `application/sparql-query` or `-update` takes it in the query string),
+  binds `?name` to one term in N-Triples syntax: an IRI `<…>` or a literal (`"Ann"`,
+  `"42"^^<http://www.w3.org/2001/XMLSchema#integer>`, `"Gare"@fr`). This is how a client
+  passes a user's text into a query without writing it into the query: the term is parsed,
+  never pasted, so quotes, backslashes, line breaks or `}` in it stay inside the literal. The
+  variable is replaced by its value wherever the query reads it, selected or not (`SELECT
+  (COUNT(*) AS ?n) WHERE { ?s ex:name ?name }` with `$name="Ann"`), and a selected one
+  returns it; a sub-select that does not select it has its own `?name`. In an update the
+  value goes into the `DELETE`/`INSERT` templates and the `WHERE`, before graph access is
+  checked, so `GRAPH ?g` in a template with `$g=<…>` writes that graph only if the caller may.
+  RDF4J and GraphDB take the same parameters. A `400` names the parameter when its variable
+  is not in the query or update (a sub-select's own does not count), when the query binds it
+  itself (`BIND … AS ?name`), when it is given twice, or when its value is not one IRI or
+  literal (a blank node is refused: its label means nothing to the server). `/{ds}/explain`,
+  `/{ds}/why-empty` and RDF Patch take none.
 - `/{ds}/data`: Graph Store Protocol. `?graph=<iri>` or `?default` for one graph, nothing for
   the whole dataset (N-Quads/TriG/TriX/Thrift/Protobuf). Besides Oxigraph's formats it reads
   and writes Jena's RDF/JSON (`application/rdf+json`, one graph), TriX (`application/trix`),
@@ -2382,7 +2398,8 @@ variable; an unset one stops the server from starting.
   "auth": {
     "apiKeys": [
       { "sha256": "9cca4fb4…", "agent": "https://example.org/people/jan", "groups": ["tripletrail:writer"] },
-      { "sha256": "51f2c0e8…", "agent": "urn:example:rinf-portal", "datasets": ["rinf"], "expires": "2027-06-30" }
+      { "sha256": "51f2c0e8…", "agent": "urn:example:rinf-portal", "datasets": ["rinf"], "expires": "2027-06-30" },
+      { "sha256": "e1d70a3b…", "agent": "urn:example:net-builder", "datasets": ["net*"] }
     ],
     "users": [
       { "name": "jan", "password": "$pbkdf2-sha256$600000$…", "groups": ["tripletrail:writer"] }
@@ -2409,8 +2426,10 @@ The methods are tried in order, as in sparql-guard:
    address gets 429 for the rest of that minute. Behind a proxy listed in `trustedProxies`,
    the address counted is the last one in `X-Forwarded-For`, so one bad client does not lock
    out everyone behind the same proxy. TripleTrail adds `datasets` (the datasets the key
-   may use: others are 403, also through their Linked Data IRIs, and the key gets no
-   `/$/` admin or statistics pages), `expires` (a date or date-time) and `label`.
+   may use: others are 403, also through their Linked Data IRIs; a name ending in `*` covers
+   every dataset whose name starts with the rest, #1535. Under `/$/` the key gets the dataset
+   list and, for the datasets it administers, their admin routes, tasks and backups, and no
+   server-wide pages), `expires` (a date or date-time) and `label`.
 2. **Users with passwords**, sent with HTTP Basic (`Authorization: Basic`, as Fuseki's Shiro
    users sign in; a TripleTrail addition to sparql-guard). The file holds a hash of each
    password: `$pbkdf2-sha256$ROUNDS$SALT$HASH` (PBKDF2-HMAC-SHA256, passlib's form), which
@@ -2721,16 +2740,43 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   reach it. Policies named under an alias apply to the alias whatever it points to, so a swap
   does not change who may read.
 - The groups `tripletrail:writer` (write everywhere) and `tripletrail:admin` (everything) still apply.
-  `datasets.<name>.admins` lists agents or groups that may detach or back up that dataset;
-  new datasets, swaps and snapshots stay with `tripletrail:admin`.
+  `datasets.<name>.admins` lists agents or groups that may detach, back up, compact, upgrade
+  and swap that dataset, and create a dataset of that name; snapshots to a server path,
+  opening a directory of the server and everything server-wide stay with `tripletrail:admin`.
+- A key of `datasets` that ends in `*` is a name pattern (#1535): `net*` covers every dataset
+  (and alias) whose name starts with `net`. A dataset's own entry wins, then the longest
+  pattern that covers it, then the top-level `policies`; a `*` anywhere else stops the server
+  from starting. A pattern's `policies`, `admins` and `shapeEditors` apply to every dataset it
+  covers. A pattern is a plain prefix: `net*` also covers `network-of-someone-else`, so
+  prefer `net-*` and give the alias `net` an exact entry with the same admins when other
+  names on the server start with `net`. An alias counts by its own name and by the dataset it
+  points to: its admins need both. So an application on a shared server can build into a
+  fresh dataset, swap its alias and drop the old one, and nothing of anyone else's:
+
+  ```json
+  {
+    "auth": { "apiKeys": [
+      { "sha256": "…", "agent": "urn:example:net-builder", "groups": ["net-builders"], "datasets": ["net*"] }
+    ] },
+    "datasets": { "net*": { "admins": ["net-builders"] } }
+  }
+  ```
+
+  Its admins create `net-2` (`POST /$/datasets?name=net-2`, a restore only from a backup of a
+  dataset in the pattern, an alias only of one), swap `net` to it (the alias and its new
+  target must both be theirs) and detach `net-1`; `geo-1` answers 403 to all of that.
+  `/$/tasks` and `/$/backups-list` show them their own datasets' tasks and backups. The
+  `--admin-token` stays server-wide; keys and users for a pattern are made under `/$/access`.
   `datasets.<name>.shapeEditors` lists agents or groups that may propose changes to the
   dataset's shapes as pull requests (TripleTrail Enterprise, see
   [proposed shape changes](#proposed-shape-changes-tripletrail-enterprise)) without being its
   admins; the forge's review decides who approves.
 - `/$/datasets` and `/$/stats` list only the datasets the caller may read, and
-  `/.well-known/void` describes only those. `/$/server`, `/$/metrics`, `/$/status`, `/$/tasks`
-  and `/$/backups-list` name every dataset, so with policies they need `tripletrail:admin` or
-  `tripletrail:monitor` (give the Prometheus scraper a key in that group).
+  `/.well-known/void` describes only those. `/$/server`, `/$/metrics`, `/$/status` and
+  `/$/limits` name every dataset, so with policies they need `tripletrail:admin` or
+  `tripletrail:monitor` (give the Prometheus scraper a key in that group). With policies,
+  `/$/tasks` and `/$/backups-list` show anyone else only the tasks and backups of the datasets
+  they administer (#1535).
 - `sg:readGraph <g>` (repeatable) lets the caller read only those graphs of the dataset (#201);
   `<urn:x-arq:DefaultGraph>` names the store's default graph, as in Fuseki. Grants of several
   policies add up, and `sg:readAllGraphs` of any of them lifts the limit. A query then sees the
@@ -5040,6 +5086,15 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   request, within its own time (`--timeout`, or 60 seconds), and the request holds its worker
   thread until it is ready, also after its client left. Before, a slow request ran to its end
   with no client left, and a few reloads of a slow map page took every worker thread.
+- The queries of map and OGC API requests take turns: at most one per core the process sees (its
+  CPU limit in a container) runs at once in the whole server, and the others wait for their turn,
+  at most until their request's time limit, its client leaving, or their own `--timeout` (then
+  `503`, `The server's map queries are all busy: ask again shortly`, with `Retry-After: 1`). A
+  facet index build or a warm-up does not wait. Such a query can hold memory its `--query-memory`
+  share does not count (the box and path tests of a filter that the facet index cannot answer),
+  and a map panned with a filter asked for over a hundred at once (#1544). Facet filters (values,
+  ranges, `.missing`) with a `bbox`, graphs or neither are tested in the collection's facet index,
+  as tiles test them, so such counts run no query once the index is made.
 - The layers are the collections the `map` reader reads (`?reader=map` on the shapes), as for
   the OGC API but with the map's choices: a collection with `tts:minZoom` is left out of
   tiles below that zoom (generated shapes give 10 from 5,000 instances and 12 from 50,000).

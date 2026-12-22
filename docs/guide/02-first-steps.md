@@ -319,6 +319,29 @@ BXN,Brussels-North
 `Accept: application/sparql-results+json` (the default) gives JSON for programs, and
 `text/tab-separated-values` TSV.
 
+A program that puts a user's input into a query should not paste it into the text: a quote or
+a `}` in it would change the query. Give the value as a parameter instead. `$code` binds the
+variable `?code` to one term, written as in N-Triples (`"BXC"` for a string, `<…>` for an IRI),
+wherever the query reads it:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/query -H 'Accept: text/csv' \
+  --data-urlencode 'query=PREFIX ex: <https://example.org/rail#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?name WHERE { ?station ex:code ?code ; rdfs:label ?name }' \
+  --data-urlencode '$code="BXC"'
+```
+
+<!-- test: output -->
+```text
+name
+Brussels-Central
+```
+
+A value that is not one IRI or literal, or a variable the query does not have, is answered
+with 400 and names the parameter. Updates take the same parameters.
+
 A query with a mistake is answered with status 400 and a message that says what is wrong and
 where (line and column). Here the prefix `ex:` is used without its `PREFIX` line:
 
@@ -340,6 +363,7 @@ a string, IRI or `{` that is not closed.
 - `tripletrail serve --load FILE` starts a server with a file in an in-memory dataset `ds`.
 - The web UI at <http://localhost:7878/> queries, maps and describes the data.
 - `/ds/query` answers SPARQL from any client, in the format the `Accept` header asks for.
+- `$name` parameters give values to a query's variables without writing them into its text.
 - A query with a mistake is answered with 400 and says what is wrong, with its line and column.
 
 The data is gone when the server stops. Next, [load, change and keep data](03-data.md).

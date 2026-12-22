@@ -262,6 +262,8 @@ See [read replicas](../server.md#read-replicas).
   so a page reloaded while a slow map request runs does not keep a worker thread busy. This
   holds for plain HTTP, for the server's own TLS (`--tls-cert`), and behind a reverse proxy that
   closes its connection when its client leaves (nginx and Caddy do). `0` lifts the limit.
+  The queries of those requests take turns, at most one per core at once, so a map panned
+  with a filter cannot fill the server's memory with hundreds of queries at once.
 - `--tile-max-age 3600` (the default) lets browsers keep a map tile for an hour without asking
   again, and a CDN or proxy in front keep those anonymous callers ask for, when the tile's URL
   names the data it shows (`?v=`, as the Map page asks). A write gives new URLs, so a kept tile

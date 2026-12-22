@@ -1985,6 +1985,7 @@ fn ogc_write(
         writable: context.writable.clone(),
         deletable: context.deletable.clone(),
         row_rules: context.row_rules.clone(),
+        substitutions: Vec::new(),
     };
     ogc::write(
         state,
@@ -2158,6 +2159,8 @@ fn handle(state: &Arc<State>, mut request: Request) {
     };
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
         context.trip = metrics::Trip::of_error(status, &message);
+        // The map's queries were all busy (#1544): a turn comes soon.
+        let busy = status == 503 && message == ogc::QUERIES_BUSY;
         let mut reply = if problem_json && (400..500).contains(&status) {
             problem_reply(status, &message)
         } else {
@@ -2180,6 +2183,9 @@ fn handle(state: &Arc<State>, mut request: Request) {
         if status == 429 {
             let wait = context.retry_after.unwrap_or(1);
             reply.headers.push(("Retry-After", wait.to_string()));
+        }
+        if busy {
+            reply.headers.push(("Retry-After", "1".to_owned()));
         }
         if context.vary_accept {
             reply.headers.push(("Vary", "Accept".to_owned()));
@@ -3459,6 +3465,7 @@ fn route(
                     writable: context.writable.clone(),
                     deletable: context.deletable.clone(),
                     row_rules: context.row_rules.clone(),
+                    substitutions: Vec::new(),
                 };
                 let write = if csv { rest::import } else { rest::batch };
                 return write(
@@ -3490,6 +3497,7 @@ fn route(
                     writable: context.writable.clone(),
                     deletable: context.deletable.clone(),
                     row_rules: context.row_rules.clone(),
+                    substitutions: Vec::new(),
                 };
                 return rest::write(
                     state,
@@ -3633,6 +3641,7 @@ fn route(
                             writable: context.writable.clone(),
                             deletable: context.deletable.clone(),
                             row_rules: context.row_rules.clone(),
+                            substitutions: Vec::new(),
                         },
                     })
                 }
@@ -4012,6 +4021,15 @@ pub(crate) fn protocol(
              default-graph-uri and named-graph-uri",
         ));
     }
+    // Values for the operation's variables (#1522): `$name=<term>`, in the query string or
+    // the form, for queries and updates.
+    let substitutions = request_bindings(params)?;
+    if !substitutions.is_empty() && matches!(service, "explain" | "why-empty" | "patch") {
+        return Err(HttpError::bad_request(format!(
+            "${}: values for variables are for queries and updates, not for {service}",
+            substitutions[0].0.as_str()
+        )));
+    }
     // Relative IRIs resolve against the endpoint's URL.
     let base_iri = format!("{}{path}", origin(state, request));
     let mut query_options = if default_graphs.is_empty() && named_graphs.is_empty() {
@@ -4049,7 +4067,9 @@ pub(crate) fn protocol(
         writable: context.writable.clone(),
         deletable: context.deletable.clone(),
         row_rules: context.row_rules.clone(),
+        substitutions: substitutions.clone(),
     };
+    query_options.substitutions = substitutions;
     // A request may ask for another timeout, up to the dataset's cap: with `?timeout=`, or
     // with `#pragma tt.timeout` in its text (#238; the parameter wins).
     context.hints = query
@@ -4176,6 +4196,57 @@ pub(crate) fn protocol(
             }
         ))),
     }
+}
+
+/// The `$name=<term>` parameters of a SPARQL Protocol request (#1522): values for the
+/// variables of its query or update, each one term in N-Triples syntax, an IRI or a literal.
+/// The term is parsed, never written into the query, so no value can change what the query
+/// does.
+fn request_bindings(
+    params: &Params,
+) -> Result<
+    Vec<(
+        tripletrail::oxigraph::model::Variable,
+        tripletrail::oxigraph::model::Term,
+    )>,
+    HttpError,
+> {
+    use std::str::FromStr;
+    use tripletrail::oxigraph::model::{Term, Variable};
+    let mut out: Vec<(Variable, Term)> = Vec::new();
+    for (name, value) in &params.0 {
+        let Some(name) = name.strip_prefix('$') else {
+            continue;
+        };
+        let variable = Variable::new(name)
+            .map_err(|_| HttpError::bad_request(format!("${name}: not a SPARQL variable name")))?;
+        if out.iter().any(|(v, _)| *v == variable) {
+            return Err(HttpError::bad_request(format!(
+                "${name}: one value per variable"
+            )));
+        }
+        let term = Term::from_str(value.trim()).map_err(|e| {
+            HttpError::bad_request(format!(
+                "${name}: not one term in N-Triples syntax (an IRI <…> or a literal \"…\"): {e}"
+            ))
+        })?;
+        match term {
+            Term::NamedNode(_) | Term::Literal(_) => out.push((variable, term)),
+            Term::BlankNode(_) => {
+                return Err(HttpError::bad_request(format!(
+                    "${name}: a blank node is not a value here (its label means nothing to the \
+                     server); give an IRI or a literal"
+                )));
+            }
+            #[allow(unreachable_patterns)]
+            _ => {
+                return Err(HttpError::bad_request(format!(
+                    "${name}: give an IRI or a literal"
+                )));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The answer to a SPARQL update that succeeded. What it changed (#1521) goes in the

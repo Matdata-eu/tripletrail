@@ -4535,3 +4535,97 @@ fn terms_no_quad_uses_count_as_dead() {
     );
     assert!(dead.geometry_bytes > 0, "{dead:?}");
 }
+
+/// `COPY`, `MOVE` and `ADD` copy by id (#1534): each as Oxigraph does it, on an empty source,
+/// into a graph that holds quads already, onto itself, from and to the default graph, and
+/// from what an earlier operation of the same request wrote.
+#[test]
+fn copy_move_and_add_match_oxigraph() {
+    let cases: &[&[&str]] = &[
+        &["COPY ex:g1 TO ex:g2"],
+        &["ADD ex:g1 TO ex:g2"],
+        &["MOVE ex:g1 TO ex:g2"],
+        &[
+            "COPY ex:g1 TO ex:g1",
+            "MOVE ex:g2 TO ex:g2",
+            "ADD ex:g1 TO ex:g1",
+        ],
+        &["COPY SILENT ex:none TO ex:g1"],
+        &["ADD SILENT ex:none TO ex:g2"],
+        &["MOVE SILENT ex:none TO ex:g2"],
+        &["COPY DEFAULT TO ex:g1"],
+        &["MOVE DEFAULT TO ex:g9"],
+        &["ADD ex:g2 TO DEFAULT"],
+        &["MOVE ex:g1 TO DEFAULT"],
+        &["COPY ex:g2 TO DEFAULT"],
+        &[
+            "INSERT DATA { GRAPH ex:g7 { ex:x ex:y 1 , 2 } }",
+            "MOVE ex:g7 TO ex:g8",
+            "ADD ex:g8 TO ex:g1",
+            "DELETE DATA { GRAPH ex:g1 { ex:x ex:y 1 } }",
+            "COPY ex:g1 TO ex:g7",
+        ],
+    ];
+    for steps in cases {
+        let (reference, store) = load_both();
+        let request = format!("PREFIX ex: <http://example.com/>\n{}", steps.join(" ;\n"));
+        evaluator()
+            .parse_update(&request)
+            .unwrap()
+            .on_store(&reference)
+            .execute()
+            .unwrap();
+        let parsed = spargebra::SparqlParser::new()
+            .parse_update(&request)
+            .unwrap();
+        store.update(&parsed, evaluator).unwrap();
+        // Blank nodes by kind only: each store names its own.
+        let normal = |v: Vec<String>| {
+            let mut v: Vec<String> = v
+                .into_iter()
+                .map(|q| {
+                    q.split(' ')
+                        .map(|w| if w.starts_with("_:") { "_:" } else { w })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        let expected = normal(reference.iter().map(|q| q.unwrap().to_string()).collect());
+        let got = normal(store.iter().map(|q| q.to_string()).collect());
+        assert_eq!(got, expected, "{request}");
+    }
+    // A missing source without SILENT fails, and changes nothing.
+    let (_, store) = load_both();
+    let before = store.len();
+    let missing = spargebra::SparqlParser::new()
+        .parse_update("MOVE <http://example.com/none> TO <http://example.com/g1>")
+        .unwrap();
+    assert!(store.update(&missing, evaluator).is_err());
+    assert_eq!(store.len(), before);
+}
+
+/// On a store whose default graph is the union of all graphs, `COPY DEFAULT` by id reads that
+/// union, as the `INSERT … WHERE` it stands for does (#1534).
+#[test]
+fn copy_of_the_union_default_graph_reads_every_graph() {
+    let run = |u: &str| {
+        let (_, store) = load_both();
+        let parsed = spargebra::SparqlParser::new().parse_update(u).unwrap();
+        store.update_with(&parsed, evaluator, true).unwrap();
+        let mut quads: Vec<String> = store.iter().map(|q| q.to_string()).collect();
+        quads.sort();
+        quads
+    };
+    let by_id = run("COPY DEFAULT TO <http://example.com/u>");
+    let by_query = run("DROP SILENT GRAPH <http://example.com/u> ; \
+         INSERT { GRAPH <http://example.com/u> { ?s ?p ?o } } WHERE { ?s ?p ?o }");
+    assert_eq!(by_id, by_query);
+    assert!(
+        by_id
+            .iter()
+            .any(|q| q.contains("\"30\"") && q.ends_with("<http://example.com/u>"))
+    );
+}
