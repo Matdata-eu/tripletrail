@@ -914,25 +914,30 @@ fn parse(text: &str) -> Result<Graph, String> {
 
 /// The layers together, as the readers read them before projection: generated < pack < own.
 fn layered(a: &Active) -> Graph {
+    match &a.own {
+        Some(own) => shapes::keep_profile(&shapes::overlay(&below_own(a), own), &a.generated),
+        None => below_own(a),
+    }
+}
+
+/// The layers under the own set: generated < pack < the shapes in the data (#1482).
+fn below_own(a: &Active) -> Graph {
     let mut all = a.generated.clone();
     if let Some(pack) = &a.pack {
         all = shapes::overlay(&all, pack);
     }
-    if let Some(own) = &a.own {
-        all = shapes::overlay(&all, own);
+    if let Some(data) = data_layer(a) {
+        all = shapes::overlay(&all, data);
     }
-    if a.pack.is_some() || a.own.is_some() {
+    if a.pack.is_some() || a.data.is_some() {
         all = shapes::keep_profile(&all, &a.generated);
     }
     all
 }
 
-/// The layers under the own set: generated < pack.
-fn below_own(a: &Active) -> Graph {
-    match &a.pack {
-        Some(pack) => shapes::keep_profile(&shapes::overlay(&a.generated, pack), &a.generated),
-        None => a.generated.clone(),
-    }
+/// The shapes the data holds (#1482), when it holds any.
+fn data_layer(a: &Active) -> Option<&Graph> {
+    a.data.as_deref().map(|d| &d.graph)
 }
 
 fn has(graph: Option<&Graph>, node: &NamedOrBlankNode) -> bool {
@@ -945,7 +950,10 @@ const PROFILED: [&str; 3] = ["in", "minCount", "maxCount"];
 
 /// Whether property shape `p` comes from the generated layer alone (no pack or own file has it).
 fn generated_only(a: &Active, p: &NamedOrBlankNode) -> bool {
-    !has(a.own.as_ref(), p) && !has(a.pack.as_ref(), p) && has(Some(&a.generated), p)
+    !has(a.own.as_ref(), p)
+        && !has(a.pack.as_ref(), p)
+        && !has(data_layer(a), p)
+        && has(Some(&a.generated), p)
 }
 
 /// The profiled constraints of property shape `p` that only the generated layer gives it: the
@@ -958,7 +966,10 @@ fn profiled(a: &Active, p: &NamedOrBlankNode) -> Vec<&'static str> {
         .into_iter()
         .filter(|name| {
             let c = sh(name);
-            says(Some(&a.generated), &c) && !says(a.own.as_ref(), &c) && !says(a.pack.as_ref(), &c)
+            says(Some(&a.generated), &c)
+                && !says(a.own.as_ref(), &c)
+                && !says(a.pack.as_ref(), &c)
+                && !says(data_layer(a), &c)
         })
         .collect()
 }
@@ -1017,13 +1028,20 @@ pub(crate) fn outline_and_shapes(
         .map(|n| {
             let layer = if has(a.own.as_ref(), &n) {
                 "own"
+            } else if has(data_layer(&a), &n) {
+                "data"
             } else if has(a.pack.as_ref(), &n) {
                 "pack"
             } else {
                 "generated"
             };
             let below = match layer {
-                "own" => has(a.pack.as_ref(), &n) || has(Some(&a.generated), &n),
+                "own" => {
+                    has(data_layer(&a), &n)
+                        || has(a.pack.as_ref(), &n)
+                        || has(Some(&a.generated), &n)
+                }
+                "data" => has(a.pack.as_ref(), &n) || has(Some(&a.generated), &n),
                 "pack" => has(Some(&a.generated), &n),
                 _ => false,
             };
@@ -1088,6 +1106,16 @@ pub(crate) fn outline_and_shapes(
             v.insert("refines".into(), json!(below && refines));
             if let Some(file) = iri.as_str().and_then(|i| files.get(i)) {
                 v.insert("file".into(), json!(file));
+            }
+            // The graphs of the data that hold it (#1482): `null` is the default graph.
+            if let (Some(data), NamedOrBlankNode::NamedNode(iri)) = (&a.data, &n)
+                && let Some(graphs) = data.homes.get(iri)
+            {
+                let graphs: Vec<Value> = graphs
+                    .iter()
+                    .map(|g| g.as_ref().map_or(Value::Null, |g| json!(g.as_str())))
+                    .collect();
+                v.insert("graphs".into(), json!(graphs));
             }
             if let Some(TermRef::Literal(l)) =
                 all.object_for_subject_predicate(&n, &tts("instances"))
