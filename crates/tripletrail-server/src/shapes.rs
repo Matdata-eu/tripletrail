@@ -1183,14 +1183,23 @@ pub(crate) fn follow_validity(state: &State, entry: &Entry) {
         let written = WRITTEN.load(Ordering::Relaxed);
         // The data's shapes, kept per store generation; none on a store without one, which
         // would read them for each query.
-        let data = engine
-            .data_shapes_of(None, None)
-            .ok()
-            .filter(|d| d.generation.is_some() && !d.is_empty());
+        let data = match engine.store() {
+            tripletrail::store::Dataset::TripleTrail(_) => engine
+                .data_shapes_of(None, None)
+                .ok()
+                .filter(|d| !d.is_empty()),
+            tripletrail::store::Dataset::Oxigraph(_) => None,
+        };
+        // The same layer as kept (no write since) needs no comparison of its triples.
+        let same = |kept: &Option<Arc<DataShapes>>| match (kept, &data) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            (None, None) => true,
+            _ => false,
+        };
         let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(k) = kept.as_mut()
             && k.written == written
-            && k.data.as_deref() == data.as_deref()
+            && same(&k.data)
         {
             if k.checked.elapsed() < VALIDITY_CHECK {
                 return Arc::clone(&k.declarations);
