@@ -518,8 +518,7 @@ fn a_graph_variable_given_a_value_is_checked_as_that_graph() {
     let update = "INSERT { GRAPH ?g { <urn:s> <urn:bound> 1 } } WHERE {}";
     let err = engine
         .update_with_options(update, &with("urn:g2"))
-        .err()
-        .expect("urn:g2 is not writable");
+        .expect_err("urn:g2 is not writable");
     assert!(err.to_string().contains("may not write"), "{err}");
     engine.update_with_options(update, &with("urn:g1")).unwrap();
     let QueryResults::Boolean(written) = engine

@@ -89,6 +89,11 @@ struct Binder {
     variable: Variable,
     value: Value,
     found: bool,
+    /// "query" or "update", for messages.
+    what: &'static str,
+    /// Whether the pattern just rewritten binds the variable itself (a `GROUP BY` key), so
+    /// a `SELECT` above it needs no `BIND` of its own.
+    grouped: bool,
 }
 
 /// `query` with each variable of `substitutions` replaced by its value.
@@ -98,7 +103,7 @@ pub(crate) fn bind_query(
 ) -> Result<(), Error> {
     check_repeats(substitutions)?;
     for (variable, term) in substitutions {
-        let mut b = Binder::new(variable, term)?;
+        let mut b = Binder::new(variable, term, "query")?;
         match query {
             Query::Select { pattern, .. }
             | Query::Describe { pattern, .. }
@@ -115,7 +120,7 @@ pub(crate) fn bind_query(
                 *pattern = b.top(std::mem::replace(pattern, empty()))?;
             }
         }
-        b.used("query")?;
+        b.used()?;
     }
     Ok(())
 }
@@ -128,7 +133,7 @@ pub(crate) fn bind_update(
 ) -> Result<(), Error> {
     check_repeats(substitutions)?;
     for (variable, term) in substitutions {
-        let mut b = Binder::new(variable, term)?;
+        let mut b = Binder::new(variable, term, "update")?;
         for operation in &mut update.operations {
             if let GraphUpdateOperation::DeleteInsert {
                 delete,
@@ -148,7 +153,7 @@ pub(crate) fn bind_update(
                 **pattern = b.top(std::mem::replace(&mut **pattern, empty()))?;
             }
         }
-        b.used("update")?;
+        b.used()?;
     }
     Ok(())
 }
@@ -174,21 +179,24 @@ fn empty() -> GraphPattern {
 }
 
 impl Binder {
-    fn new(variable: &Variable, term: &Term) -> Result<Self, Error> {
+    fn new(variable: &Variable, term: &Term, what: &'static str) -> Result<Self, Error> {
         Ok(Self {
             value: Value::of(variable, term)?,
             variable: variable.clone(),
             found: false,
+            what,
+            grouped: false,
         })
     }
 
-    fn used(&self, what: &str) -> Result<(), Error> {
+    fn used(&self) -> Result<(), Error> {
         if self.found {
             Ok(())
         } else {
             Err(Error::Request(format!(
-                "${0}: the {what} has no ?{0}",
-                self.variable.as_str()
+                "${0}: the {1} has no ?{0}",
+                self.variable.as_str(),
+                self.what
             )))
         }
     }
@@ -201,8 +209,9 @@ impl Binder {
 
     fn binds_itself(&self) -> Error {
         Error::Request(format!(
-            "${0}: the query binds ?{0} itself (BIND or AS), so it can't be given a value",
-            self.variable.as_str()
+            "${0}: the {1} binds ?{0} itself (BIND or AS), so it can't be given a value",
+            self.variable.as_str(),
+            self.what
         ))
     }
 
@@ -241,8 +250,10 @@ impl Binder {
         inner: GraphPattern,
         variables: Vec<Variable>,
     ) -> Result<GraphPattern, Error> {
+        let outer = std::mem::take(&mut self.grouped);
         let mut inner = self.pattern(inner)?;
-        if variables.iter().any(|v| self.is(v)) {
+        let grouped = std::mem::replace(&mut self.grouped, outer);
+        if variables.iter().any(|v| self.is(v)) && !grouped {
             inner = GraphPattern::Extend {
                 inner: Box::new(inner),
                 variable: self.variable.clone(),
@@ -407,9 +418,18 @@ impl Binder {
                 if aggregates.iter().any(|(v, _)| *v == self.variable) {
                     return Err(self.binds_itself());
                 }
-                let inner = self.boxed(*inner)?;
-                // Grouping by a constant: the value is put back by the `SELECT` above.
-                let variables = variables.into_iter().filter(|v| !self.is(v)).collect();
+                let mut inner = self.boxed(*inner)?;
+                // A key given a value keeps its place, so that no rows still make no group
+                // (a group without keys over no rows is one group). The value is bound
+                // under the group, where the pattern no longer binds it.
+                if variables.iter().any(|v| self.is(v)) {
+                    inner = Box::new(GraphPattern::Extend {
+                        inner,
+                        variable: self.variable.clone(),
+                        expression: self.value.expression(),
+                    });
+                    self.grouped = true;
+                }
                 let mut out = Vec::with_capacity(aggregates.len());
                 for (v, a) in aggregates {
                     out.push((v, self.aggregate(a)?));
@@ -654,5 +674,14 @@ mod tests {
                 "{q}"
             );
         }
+        let mut update = SparqlParser::new()
+            .parse_update("INSERT { ?s ?p ?x } WHERE { ?s ?p ?o BIND(1 AS ?x) }")
+            .unwrap();
+        let Err(Error::Request(message)) =
+            bind_update(&mut update, &[(Variable::new_unchecked("x"), lit("a"))])
+        else {
+            panic!()
+        };
+        assert!(message.contains("the update binds ?x"), "{message}");
     }
 }

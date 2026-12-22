@@ -175,4 +175,27 @@ fn any_variable_of_the_query_takes_a_value() {
         triples,
         ["<http://e/a> <http://e/seen> \"true\"^^<http://www.w3.org/2001/XMLSchema#boolean>"]
     );
+    // A value given to a GROUP BY key groups as the value written in: no match, no group.
+    let none: Vec<String> = Vec::new();
+    for (q, one_row) in [
+        (
+            "SELECT ?s (COUNT(*) AS ?n) WHERE { ?s <http://e/name> ?o } GROUP BY ?s",
+            vec![format!("?s=<http://e/a> {}", n(1))],
+        ),
+        (
+            "SELECT (COUNT(*) AS ?n) WHERE { ?s <http://e/name> ?o } GROUP BY ?s",
+            vec![n(1)],
+        ),
+        (
+            "SELECT ?s WHERE { ?s <http://e/name> ?o } GROUP BY ?s",
+            vec!["?s=<http://e/a>".to_owned()],
+        ),
+        (
+            "SELECT (1 AS ?one) WHERE { ?s <http://e/name> ?o } GROUP BY ?s",
+            vec!["?one=\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>".to_owned()],
+        ),
+    ] {
+        assert_eq!(one(q, "s", "http://e/none"), none, "{q}");
+        assert_eq!(one(q, "s", "http://e/a"), one_row, "{q}");
+    }
 }
