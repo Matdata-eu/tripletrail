@@ -381,10 +381,10 @@ fn apply(
             pattern,
         } if delete.is_empty()
             && rows.is_none()
-            && prepare.is_none()
             && plain_copy(insert, using.as_ref(), pattern, union_default_graph).is_some() =>
         {
-            // COPY, MOVE and ADD copy by id, never decoding a term (#1534).
+            // COPY, MOVE and ADD copy by id, never decoding a term (#1534). With `prepare` too:
+            // it rewrites joins and expressions, and a copy has neither (#1602).
             if let Some((from, to)) =
                 plain_copy(insert, using.as_ref(), pattern, union_default_graph)
             {
@@ -705,9 +705,9 @@ fn remove_all(t: &mut Transaction<'_>, graph: Option<GraphNameRef<'_>>, named_on
 
 /// The source and target of the `INSERT` that spargebra writes for `COPY`, `MOVE` and `ADD`
 /// (with [`spargebra::COPY_VARIABLES`]), when it can be copied by id (#1534): the source
-/// graph (`None`: the union of all graphs) and the target. Not when row rules or a `prepare`
-/// read the `WHERE`, nor when a `USING` other than the stored default graph limits it (a
-/// caller who reads only some graphs).
+/// graph (`None`: the union of all graphs) and the target. Not when row rules read the
+/// `WHERE`, nor when a `USING` other than the stored default graph limits it (a caller who
+/// reads only some graphs).
 fn plain_copy(
     insert: &[QuadPattern],
     using: Option<&spargebra::algebra::QueryDataset>,
