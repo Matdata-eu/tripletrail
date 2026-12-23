@@ -2005,14 +2005,20 @@ impl Store {
                 // pipe holds only 64 KB, so its writer would wait for the whole parse (#775).
                 let mut spare = Vec::new();
                 std::thread::scope(|threads_scope| -> Result<(), StoreError> {
-                    let mut parsing: Option<std::thread::ScopedJoinHandle<'_, _>> = None;
+                    // With where the text it parses ends.
+                    let mut parsing: Option<(std::thread::ScopedJoinHandle<'_, _>, usize)> = None;
                     // Takes a parsed block's times, and its text back to read into again, and
                     // whether the dictionary's thread took its batches.
+                    let mut lines = 0;
+                    let whole = parser.clone();
                     let mut finish_parsed =
-                        |parsed: Parsed| -> Result<(Vec<u8>, bool), StoreError> {
+                        |parsed: Parsed, end: usize| -> Result<(Vec<u8>, bool), StoreError> {
                             parse.0 += parsed.parse;
                             handing.0 += parsed.handing;
-                            parsed.result?;
+                            lines += parsed.result.map_err(|e| {
+                                error_with_line(whole.clone(), &parsed.text[..end], lines)
+                                    .unwrap_or(e)
+                            })?;
                             Ok((parsed.text, parsed.sent))
                         };
                     loop {
@@ -2029,12 +2035,12 @@ impl Store {
                             }
                         };
                         // Waits for the block before, so the batches stay in order.
-                        if let Some(before) = parsing.take() {
+                        if let Some((before, end)) = parsing.take() {
                             let parsed = before
                                 .join()
                                 .unwrap_or_else(|e| std::panic::resume_unwind(e));
                             let sent;
-                            (spare, sent) = finish_parsed(parsed)?;
+                            (spare, sent) = finish_parsed(parsed, end)?;
                             if !sent {
                                 return Ok(());
                             }
@@ -2051,14 +2057,15 @@ impl Store {
                             // The last block (and a small body's only one, #702) is parsed on
                             // this thread: there is nothing left to read meanwhile.
                             let parsed = parse_block(parser.clone(), text, end, threads, scope, tx);
-                            finish_parsed(parsed)?;
+                            finish_parsed(parsed, end)?;
                             return Ok(());
                         }
                         let parser = parser.clone();
-                        parsing = Some(
+                        parsing = Some((
                             threads_scope
                                 .spawn(move || parse_block(parser, text, end, threads, scope, tx)),
-                        );
+                            end,
+                        ));
                     }
                 })
             })?
@@ -3022,11 +3029,39 @@ impl Store {
 /// A block of N-Triples or N-Quads parsed on its own thread, with its text to read into again.
 struct Parsed {
     text: Vec<u8>,
-    result: Result<(), RdfParseError>,
+    /// The lines of the text, or the error in it, with its place in the text.
+    result: Result<u64, RdfParseError>,
     /// Whether the dictionary's thread took the batches (it stops on an error).
     sent: bool,
     parse: std::time::Duration,
     handing: std::time::Duration,
+}
+
+/// The line ends in `text`, counted on every core, and in bytes at first: a plain count takes
+/// ten times as long.
+fn line_ends(text: &[u8]) -> u64 {
+    text.par_chunks(1 << 20)
+        .map(|part| {
+            part.chunks(255)
+                .map(|c| u64::from(c.iter().map(|&b| u8::from(b == b'\n')).sum::<u8>()))
+                .sum::<u64>()
+        })
+        .sum()
+}
+
+/// The first syntax error in `text`, a block of N-Triples or N-Quads with `before` lines of
+/// the input before it, with its line in the input: each part of a block is parsed on its own
+/// and counts lines from its start (#1579). For that, the block is read again in one piece
+/// after as many empty lines: an error ends the load, so only a load that fails takes this
+/// time.
+fn error_with_line(parser: RdfParser, text: &[u8], before: u64) -> Option<RdfParseError> {
+    let empty = std::io::repeat(b'\n').take(before);
+    parser
+        .for_reader(std::io::BufReader::with_capacity(
+            1 << 20,
+            empty.chain(text),
+        ))
+        .find_map(Result::err)
 }
 
 /// Parses `text[..end]` on every core into batches of dictionary keys, and hands them to the
@@ -3041,6 +3076,7 @@ fn parse_block(
 ) -> Parsed {
     let started = std::time::Instant::now();
     let batches = parser
+        .clone()
         .split_slice_for_parallel_parsing(&text[..end], threads * 4)
         .into_par_iter()
         .map(|p| {
@@ -3052,10 +3088,12 @@ fn parse_block(
             Ok(batch.complete())
         })
         .collect::<Result<Vec<KeyBatch>, RdfParseError>>();
+    // The next blocks' errors count their lines from here.
+    let lines = batches.is_ok().then(|| line_ends(&text[..end]));
     let parse = started.elapsed();
     let started = std::time::Instant::now();
     let (result, sent) = match batches {
-        Ok(batches) => (Ok(()), tx.send(batches).is_ok()),
+        Ok(batches) => (Ok(lines.unwrap_or(0)), tx.send(batches).is_ok()),
         Err(e) => (Err(e), false),
     };
     Parsed {
@@ -6727,6 +6765,35 @@ mod tests {
                 .is_err()
         );
         assert_eq!(store.len(), 501);
+    }
+
+    /// #1579: an error names the line of the input, in whatever block and part of it.
+    #[test]
+    fn a_syntax_error_has_the_line_of_the_input() {
+        for format in [RdfFormat::NTriples, RdfFormat::NQuads] {
+            for bad in [1, 2, 77, 300] {
+                let mut text = String::new();
+                for line in 1..=300 {
+                    text += &match line {
+                        l if l == bad => "<http://e/s> \"oops\" \"é\" .\n".to_owned(),
+                        l if l % 7 == 0 => "\n".to_owned(),
+                        l if l % 11 == 0 => "# a comment\r\n".to_owned(),
+                        l => format!("<http://e/s{l}> <http://e/p> \"{}\" .\n", "x".repeat(l)),
+                    };
+                }
+                // A later error is not the one named, though its part may be parsed first.
+                text += "<http://e/s> oops .\n";
+                let store = Store::new();
+                let error = store.bulk_load(format, text.as_bytes()).unwrap_err();
+                let StoreError::Parse(RdfParseError::Syntax(error)) = error else {
+                    panic!("{error}");
+                };
+                let at = error.location().unwrap().start;
+                assert_eq!((at.line + 1, at.column), (bad as u64, 13), "{error}");
+                assert!(error.to_string().contains(&format!("at line {bad} ")));
+                assert!(store.is_empty());
+            }
+        }
     }
 
     /// A bulk load numbers the terms in the order the input first has them, as adding them

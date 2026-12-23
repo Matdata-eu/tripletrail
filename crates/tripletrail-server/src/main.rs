@@ -2401,6 +2401,8 @@ fn load_file_with(
     let rete = extension.eq_ignore_ascii_case("rete")
         || (format.is_none() && is_rete_file(path).map_err(|e| file_error(path, e))?);
     let started = std::time::Instant::now();
+    // Of several files, the error says which one is wrong (#1579).
+    let in_file = |e: tripletrail::Error| format!("{}: {e}", path.display());
     match format {
         _ if rete => {
             let rete = tripletrail_server::rete::Rete::open(path)
@@ -2413,10 +2415,12 @@ fn load_file_with(
             }
             let read = nquads.progress();
             with_load_progress(engine, path, size, &read, started, || {
-                engine.load(
-                    parser(RdfFormat::NQuads)?,
-                    std::io::BufReader::with_capacity(1 << 20, nquads),
-                )?;
+                engine
+                    .load(
+                        parser(RdfFormat::NQuads)?,
+                        std::io::BufReader::with_capacity(1 << 20, nquads),
+                    )
+                    .map_err(in_file)?;
                 Ok(())
             })?;
         }
@@ -2437,10 +2441,12 @@ fn load_file_with(
                 read: &read,
             };
             with_load_progress(engine, path, size, &read, started, || {
-                engine.load(
-                    parser(format)?,
-                    std::io::BufReader::with_capacity(1 << 20, reader),
-                )?;
+                engine
+                    .load(
+                        parser(format)?,
+                        std::io::BufReader::with_capacity(1 << 20, reader),
+                    )
+                    .map_err(in_file)?;
                 Ok(())
             })?;
         }
@@ -2449,7 +2455,7 @@ fn load_file_with(
             let bytes = std::fs::read(path).map_err(|e| file_error(path, e))?;
             let (format, nquads) = tripletrail_server::rdf_formats::as_oxigraph(extra, &bytes)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
-            engine.load(parser(format)?, &nquads[..])?;
+            engine.load(parser(format)?, &nquads[..]).map_err(in_file)?;
         }
     }
     eprintln!(
