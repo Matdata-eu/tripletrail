@@ -756,6 +756,9 @@ A server with `--location` keeps what the admin API set up in `<location>/.datas
     back serves it again; `DELETE /$/datasets/{name}` takes it out of the file.
   - The file is read before the server takes requests, so a change made while the datasets
     are still opening keeps the others.
+  - A name that the start flags or the file give is not free while its dataset is still
+    being opened: a request that would create a dataset or an alias under it, point an alias
+    at it, or remove it answers `503` with `Retry-After`. `/$/ready` says when all are open.
   - A file that doesn't parse, or one from a later format version, stops the start with its
     path.
 - **Writes:** the file is written whole after every change through the admin API (create,
