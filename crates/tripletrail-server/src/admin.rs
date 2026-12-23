@@ -32,7 +32,7 @@
 
 use crate::{HttpError, Params, Reply, State, json_reply};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -201,29 +201,61 @@ pub(crate) struct Alias {
     pub(crate) previous: Option<String>,
 }
 
-/// What the answer (503, with `Retry-After`) says of a name in [`Registry::opening`].
-pub(crate) const BEING_OPENED: &str = " is still being opened";
+/// How the answer (503, with `Retry-After`) about a name in [`Registry::opening`] ends.
+pub(crate) const BEING_OPENED: &str = " is still being opened: try again once it is (see /$/ready)";
+
+/// The answer about a dataset or alias in [`Registry::opening`].
+pub(crate) fn being_opened(name: &str) -> HttpError {
+    HttpError(503, format!("{name}{BEING_OPENED}"))
+}
 
 #[derive(Default)]
 pub(crate) struct Registry {
     pub(crate) datasets: BTreeMap<String, Arc<Entry>>,
     pub(crate) aliases: BTreeMap<String, Alias>,
     /// The names of datasets and aliases that the start flags or `.datasets.json` give and
-    /// that are not served yet (#1580): no request may give one to something else meanwhile.
-    pub(crate) opening: BTreeSet<String>,
+    /// that are not served yet (#1580), each with the dataset it means (itself, or an alias's
+    /// target): no request may give one to something else meanwhile.
+    pub(crate) opening: BTreeMap<String, String>,
 }
 
 impl Registry {
     /// Refuses a change under a name that is still being opened: another dataset or alias
     /// there would take its place, and `.datasets.json` would forget it.
     fn check_opened(&self, name: &str) -> Result<(), HttpError> {
-        if self.opening.contains(name) {
-            return Err(HttpError(
-                503,
-                format!("{name}{BEING_OPENED}: try again once it is (see /$/ready)"),
-            ));
+        match self.opening.contains_key(name) {
+            true => Err(being_opened(name)),
+            false => Ok(()),
         }
-        Ok(())
+    }
+
+    /// Why [`Registry::resolve`] finds no dataset `name`: it is still being opened (503), or
+    /// there is none (404). For a caller who may know that the dataset exists.
+    fn missing(&self, name: &str) -> HttpError {
+        match self.check_opened(name) {
+            Err(e) => e,
+            Ok(()) => HttpError(404, format!("No dataset {name}")),
+        }
+    }
+
+    /// The dataset that `name` will mean once it is open, while it is not.
+    pub(crate) fn opening(&self, name: &str) -> Option<&str> {
+        self.opening.get(name).map(String::as_str)
+    }
+
+    /// The names of the datasets that are still being opened, without the aliases.
+    fn opening_datasets(&self) -> impl Iterator<Item = &str> {
+        self.opening
+            .iter()
+            .filter(|(name, dataset)| name == dataset)
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// The only dataset, while it is still being opened (see [`Registry::single`]).
+    pub(crate) fn single_opening(&self) -> Option<&str> {
+        let mut names = self.opening_datasets();
+        let name = names.next()?;
+        (self.datasets.is_empty() && names.next().is_none()).then_some(name)
     }
 
     /// The dataset a name means: an alias's target, or the dataset of that name.
@@ -233,8 +265,9 @@ impl Registry {
     }
 
     /// The only dataset, if there is exactly one: its paths also work without its name.
+    /// Not while another is being opened, as they then stop working (#1580).
     pub(crate) fn single(&self) -> Option<Arc<Entry>> {
-        if self.datasets.len() == 1 {
+        if self.datasets.len() == 1 && self.opening_datasets().next().is_none() {
             self.datasets.values().next().cloned()
         } else {
             None
@@ -646,9 +679,7 @@ fn readable(
 ) -> bool {
     let target = registry.resolve(name).map(|e| e.name.clone());
     let mut names = vec![name];
-    if let Some(t) = &target {
-        names.push(t);
-    }
+    names.extend(target.as_deref().or_else(|| registry.opening(name)));
     crate::may_read(state, caller, &names)
 }
 
@@ -663,9 +694,7 @@ fn listed(
 ) -> Option<bool> {
     let target = registry.resolve(name).map(|e| e.name.clone());
     let mut names = vec![name];
-    if let Some(t) = &target {
-        names.push(t);
-    }
+    names.extend(target.as_deref().or_else(|| registry.opening(name)));
     crate::may_list(state, caller, &names).map(|view| view.is_none())
 }
 
@@ -715,12 +744,10 @@ fn scope<'a>(
     // that a server admin pointed elsewhere leads to another's data (a swap's release of the
     // old target included).
     let dataset_admin = move |name: &str| {
-        let target = state
-            .registry
-            .read_unpoisoned()
-            .aliases
-            .get(name)
-            .map(|a| a.target.clone());
+        let registry = state.registry.read_unpoisoned();
+        let alias = registry.aliases.get(name).map(|a| a.target.as_str());
+        let target = alias.or_else(|| registry.opening(name)).map(str::to_owned);
+        drop(registry);
         state.auth.as_ref().is_some_and(|a| {
             a.access(caller, &[name]).admin
                 && target.is_none_or(|t| a.access(caller, &[t.as_str()]).admin)
@@ -934,7 +961,7 @@ pub(crate) fn route(
             }
             let entry = registry
                 .resolve(name)
-                .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?;
+                .ok_or_else(|| registry.missing(name))?;
             let written = state
                 .limits
                 .as_ref()
@@ -999,7 +1026,7 @@ pub(crate) fn route(
             let mut v = describe(state, &registry, name, all)
                 .map(|v| if all { v } else { limited(v) })
                 .map(|v| Catalog::new(state, request).add(&registry, name, v))
-                .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?;
+                .ok_or_else(|| registry.missing(name))?;
             #[cfg(feature = "replication")]
             if all
                 && let Some(entry) = registry.resolve(name)
@@ -1018,7 +1045,7 @@ pub(crate) fn route(
                 }
                 registry
                     .resolve(name)
-                    .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?
+                    .ok_or_else(|| registry.missing(name))?
             };
             crate::profile::reply(state, &entry, params).map(|v| json_reply(200, &v))
         }
@@ -1031,7 +1058,7 @@ pub(crate) fn route(
                 }
                 registry
                     .resolve(name)
-                    .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?
+                    .ok_or_else(|| registry.missing(name))?
             };
             match more {
                 [] if get => crate::shapes::reply(state, &entry, request, params),
@@ -1084,7 +1111,7 @@ pub(crate) fn route(
                 }
                 registry
                     .resolve(name)
-                    .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?
+                    .ok_or_else(|| registry.missing(name))?
             };
             let shapes = params
                 .get("shapes")
@@ -1177,10 +1204,12 @@ pub(crate) fn route(
         }
         ["stats", name] if get => {
             let registry = state.registry.read_unpoisoned();
+            if !readable(state, caller, &registry, name) {
+                return Err(HttpError(404, format!("No dataset {name}")));
+            }
             let entry = registry
                 .resolve(name)
-                .filter(|_| readable(state, caller, &registry, name))
-                .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?;
+                .ok_or_else(|| registry.missing(name))?;
             let mut datasets = serde_json::Map::new();
             datasets.insert(format!("/{name}"), stats_json(state, &registry, &entry));
             Ok(json_reply(200, &json!({ "datasets": datasets })))
@@ -2181,11 +2210,7 @@ fn entailment(state: &State, name: &str, params: &Params) -> Result<Reply, HttpE
     let kept = entailment_setting(params)?
         .ok_or_else(|| HttpError::bad_request("entailment=rdfs, owl-rl or none is required"))?;
     let into = kept.as_ref().map(|(g, _)| g.clone());
-    let entry = state
-        .registry
-        .read_unpoisoned()
-        .resolve(name)
-        .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?;
+    let entry = resolve(state, name)?;
     if into.is_some() && entry.mode == Mode::ReadOnly {
         return Err(HttpError(
             409,
@@ -2215,11 +2240,7 @@ fn entailment(state: &State, name: &str, params: &Params) -> Result<Reply, HttpE
 
 fn snapshot(state: &State, name: &str, params: &Params) -> Result<Reply, HttpError> {
     let location = require(params, &["location"])?;
-    let entry = state
-        .registry
-        .read_unpoisoned()
-        .resolve(name)
-        .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?;
+    let entry = resolve(state, name)?;
     let started = Instant::now();
     entry.engine.save(location).map_err(|e| match e {
         tripletrail::Error::Dataset(tripletrail::store::DatasetError::Store(
@@ -2257,11 +2278,7 @@ fn backup(state: &State, name: &str, params: &Params) -> Result<Reply, HttpError
         }
     };
     let dir = backup_dir(state)?.to_owned();
-    let entry = state
-        .registry
-        .read_unpoisoned()
-        .resolve(name)
-        .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?;
+    let entry = resolve(state, name)?;
     std::fs::create_dir_all(&dir)?;
     let task = state.tasks.start("Backup", &entry.name);
     let stamp = rfc3339(task.started)
@@ -2661,11 +2678,8 @@ fn diff(state: &State, name: &str, params: &Params) -> Result<Reply, HttpError> 
 }
 
 fn resolve(state: &State, name: &str) -> Result<Arc<Entry>, HttpError> {
-    state
-        .registry
-        .read_unpoisoned()
-        .resolve(name)
-        .ok_or_else(|| HttpError(404, format!("No dataset {name}")))
+    let registry = state.registry.read_unpoisoned();
+    registry.resolve(name).ok_or_else(|| registry.missing(name))
 }
 
 fn canonical(

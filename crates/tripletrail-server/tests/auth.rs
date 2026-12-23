@@ -617,6 +617,99 @@ fn policy_server(dir: &Path) -> String {
     base
 }
 
+/// #1580: while a dataset is still being opened, a caller without access to it gets the
+/// answer it gets once the dataset is open, and not that it is on its way.
+#[test]
+fn a_dataset_that_is_still_being_opened_is_refused_as_an_open_one() {
+    let dir = tripletrail_testdir::tempdir("auth-opening");
+    std::fs::write(
+        dir.join("kg.ttl"),
+        format!("{SG} ex:Readers a sg:Policy ; sg:group \"asset-team\" ; sg:readAllGraphs true ."),
+    )
+    .unwrap();
+    let key = |k: &str, more: &str| {
+        let agent = format!("https://example.org/people/{k}");
+        format!(r#"{{"sha256": "{}", "agent": "{agent}"{more}}}"#, hash(k))
+    };
+    let config = format!(
+        r#"{{"auth": {{"anonymous": true, "apiKeys": [{}, {}, {}, {}]}},
+            "datasets": {{"kg": {{"policies": "kg.ttl"}}, "live": {{"policies": "kg.ttl"}}}}}}"#,
+        key("stranger", ""),
+        key("assets", r#", "groups": ["asset-team"]"#),
+        key(
+            "elsewhere",
+            r#", "groups": ["asset-team"], "datasets": ["other"]"#
+        ),
+        key(
+            "alias",
+            r#", "groups": ["asset-team"], "datasets": ["live"]"#
+        ),
+    );
+    let path = dir.join("guard.json");
+    std::fs::write(&path, config).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("other".to_owned(), Engine::new_tripletrail())],
+        Options {
+            auth_config: Some(path),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let handle = server.handle();
+    handle.set_opening(["kg", "live"].map(|name| (name.to_owned(), "kg".to_owned())));
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let ask = |who: &str, path: &str| {
+        let mut r = ureq::get(&format!("{base}{path}"));
+        if !who.is_empty() {
+            r = r.set("X-API-Key", who);
+        }
+        match r.call() {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let paths = [
+        "/kg/query?query=ASK%7B%7D",
+        "/live/query?query=ASK%7B%7D",
+        "/kg/data?default",
+        "/kg/api/classes",
+        "/kg/nothing",
+        "/rdf4j-server/repositories/kg/size",
+        "/$/datasets/kg",
+        "/$/stats/kg",
+        "/$/datasets/live",
+        "/$/stats/live",
+    ];
+    let refused = || {
+        let mut all = Vec::new();
+        for who in ["", "stranger", "elsewhere"] {
+            for path in paths {
+                let (code, said) = ask(who, path);
+                all.push((who, path, code, said));
+            }
+        }
+        all
+    };
+    let before = refused();
+    assert!(
+        before
+            .iter()
+            .all(|(.., code, _)| matches!(code, 401 | 403 | 404))
+    );
+    // Who may read it is told to wait, also when only the alias is theirs.
+    assert_eq!(ask("assets", paths[0]).0, 503);
+    assert_eq!(ask("assets", "/$/stats/kg").0, 503);
+    assert_eq!(ask("alias", paths[1]).0, 503);
+    handle.attach("kg", Engine::new_tripletrail(), None);
+    handle.alias("live", "kg");
+    assert_eq!(refused(), before);
+    assert_eq!(ask("assets", paths[0]).0, 200);
+    assert_eq!(ask("assets", "/$/stats/kg").0, 200);
+    assert_eq!(ask("alias", paths[1]).0, 200);
+}
+
 #[test]
 fn policies_open_rinf_to_anyone_and_assets_to_keys() {
     let dir = tripletrail_testdir::tempdir("auth-policies");

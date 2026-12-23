@@ -458,7 +458,9 @@ the data, so the page stays fast on a large store. For alerts and history, scrap
 below instead.
 
 - `/$/ping` answers while the process lives (liveness); `/$/ready` answers `200` once every
-  dataset is open and indexed (readiness), and `503` before. After a bulk load the server
+  dataset is open and indexed (readiness), and `503` before. A request for a dataset that isn't
+  open yet also answers `503`, with `Retry-After`, so a client that gets it can try again; `404`
+  means that there is no such dataset. After a bulk load the server
   builds the spatial index again by itself, so `/$/ready` turns `200` without a spatial query
   asking for it. A script or dashboard that shows
   the state rather than routing traffic asks `/$/ready?report`, which answers `200` either

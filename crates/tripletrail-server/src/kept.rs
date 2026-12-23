@@ -73,11 +73,14 @@ impl Book {
         })
     }
 
-    /// The names of the entries not served.
-    pub(crate) fn names(&self) -> std::collections::BTreeSet<String> {
-        let datasets = self.unserved.datasets.iter().map(|d| &d.name);
-        let aliases = self.unserved.aliases.iter().map(|a| &a.name);
-        datasets.chain(aliases).cloned().collect()
+    /// The names of the entries not served, each with the dataset it means.
+    pub(crate) fn names(&self) -> std::collections::BTreeMap<String, String> {
+        let datasets = self.unserved.datasets.iter().map(|d| (&d.name, &d.name));
+        let aliases = self.unserved.aliases.iter().map(|a| (&a.name, &a.target));
+        datasets
+            .chain(aliases)
+            .map(|(name, dataset)| (name.clone(), dataset.clone()))
+            .collect()
     }
 }
 
@@ -442,7 +445,7 @@ pub(crate) fn restore(handle: &crate::Handle) -> Result<Vec<String>, String> {
     }
     // What was left out, with a warning, is no longer on its way: its name is free.
     // A replica's is still on its way, whatever the file says.
-    for name in names.iter().filter(|name| !followed(name)) {
+    for name in names.keys().filter(|name| !followed(name)) {
         registry.opening.remove(name);
     }
     drop(registry);
