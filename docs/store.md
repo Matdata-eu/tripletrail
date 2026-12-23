@@ -47,7 +47,11 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   delta goes back to the shared blocks. Writes go to a sorted delta of added and removed quads, kept in a
   persistent ordered set (`imbl::OrdSet`): a snapshot (an open iterator) keeps its version for
   a reference count, and a write next to it copies only the path it changes. Once the delta
-  holds 65,536 quads it is folded into new segments.
+  holds 65,536 quads it is folded into new segments. From 16.8 million quads, a fold writes the
+  changes as a sorted run beside the segment instead, and a merge in the background folds the runs
+  in once they hold a 64th of its quads. A change that undoes one of a run meanwhile (a graph
+  added and deleted again) rewrites that run, not the segment: what changed since the merge began
+  is worked out when it ends (#1576).
 - **Counts.** Each segment keeps counts of its quads, built with it: how many there are, how
   many distinct values each key prefix has, and how many quads and distinct values each term
   kind has in the first column. It also keeps the same counts per value of the first column
