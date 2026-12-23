@@ -3227,11 +3227,14 @@ version.
   (the current one less what the dead terms take); it is tried again ten minutes later, as
   after a compaction that gave up (its task then ends with `"success": false` and the
   reason). `--auto-compact false` turns it off.
-  A dataset that is written to all the time may never be compacted: without a minute free of
-  writes the automatic compaction doesn't start, and one asked for may give up because the
-  writes outrun it. Its answers stay right; only the dead terms keep their disk space.
-  Pause the writes and call `POST /$/compact/{ds}`, or stop the server and run
-  `tripletrail store compact`. `/$/stats/{name}`
+  A dataset that is written to all the time is not compacted by itself: without a minute free
+  of writes the dead terms are never counted, and `deadTerms` in `/$/stats/{name}` stays
+  `null` (or keeps its last count). Its answers stay right; only the dead terms keep their
+  disk space. Call `POST /$/compact/{ds}` on a schedule for such a dataset, every night, say,
+  and check `success` in its task: it works beside a steady stream of small updates. It may
+  give up while several clients write without a pause, or while very large updates follow
+  each other. If it keeps giving up, pause the writes while it runs, or stop the server and
+  run `tripletrail store compact`. `/$/stats/{name}`
   shows the last count (`deadTerms`: `terms`, `dead`, `share`, `bytes`, `counted`) and the
   compactions (`compactions`: `runs`, `gaveUp`, `skipped`, `bytesFreed`). A compaction,
   automatic or asked for, sorts the data within a quarter of the dataset's `maxMemory` or of
@@ -5504,7 +5507,8 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   geometry, not only the page's (`null` when none has one). The kept features of each
   collection and their boxes are read once for the data version and the filters, and kept
   (the boxes the warm-up read for the facets, #483, when it read them): the next page then
-  looks up only its labels. The lists kept hold at most 2 million features in all; a
+  looks up only its labels. With a `bbox`, the facet filters and `graph` are then tested in the
+  same facet index, however many features the box holds (#1619). The lists kept hold at most 2 million features in all; a
   collection that keeps more under its filters is not kept, and is read again for each page. The order stays the same for one version of the data; after a
   write, pages may shift. The kept features are read on the data as it is; after a write and
   until the map is warmed again, their boxes come from the facet index of the data before it,
