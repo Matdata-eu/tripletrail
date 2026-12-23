@@ -5854,7 +5854,9 @@ generated shapes unless the dataset has its own), and writes them with mutations
   strings as a `LangString` map (`{"en": …, "fr": …}`), other literals as `String`; a key with
   `sh:maxCount 1` is one value, others a list. A reference to another dataset's records is an
   object of that type, and an embedded object (a blank node, or a value with a node shape and
-  no dataset) a nested type (`StationAddress`) or its class's type. References are read one
+  no dataset) a nested type (`StationAddress`) or its class's type. `hasGeometry` is the IRI of
+  the geometry, `null` when that is a blank node (its description in the schema says so, #1582);
+  its coordinates come from OGC API Features or SPARQL. References are read one
   batch per level the query follows, not one query per record. Only the keys the query selects
   are read, of a list's records and of the records it refers to (#883): `runningTracks(first:
   1000) { nodes { id label } }` on RINF takes 0.06 s instead of 10 s.

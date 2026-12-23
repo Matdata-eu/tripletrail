@@ -89,10 +89,11 @@ function single(s, record) {
   return q ? Object.values(q.getFields()).find((f) => named(f.type) === record && f.args.some((a) => a.name === "id")) : null;
 }
 
-/** A selection of a record type's keys: its values, and a reference's id and label, one level. */
-function selection(type, indent, depth = 0) {
+/** A selection of a record type's keys but those in `skip`: its values, and a reference's id and
+ *  label, one level. */
+function selection(type, indent, depth = 0, skip = []) {
   const pad = "  ".repeat(indent + 1);
-  const lines = Object.values(type.getFields()).flatMap((f) => {
+  const lines = Object.values(type.getFields()).filter((f) => !skip.includes(f.name)).flatMap((f) => {
     if (isLeaf(f.type)) return [pad + f.name];
     if (depth > 0) return [];
     const inner = named(f.type);
@@ -136,17 +137,18 @@ function examplesOf(s, first) {
   const name = list.field.name;
   const record = list.record;
   const record1 = first && first.list === name ? first.node : null;
+  const skip = (record1 && first.empty) || [];
   const out = [];
   out.push({
     title: `The first 10 records of ${name}`,
-    query: `# The first 10 records of ${name}, with their keys.\n# Ctrl+Space lists the keys you can ask for, Ctrl+Enter runs.\n{\n  ${name}(first: 10) {\n    nodes ${selection(record, 2)}\n  }\n}\n`,
+    query: `# The first 10 records of ${name}, with the keys they have.\n# Ctrl+Space lists the keys you can ask for, Ctrl+Enter runs.\n{\n  ${name}(first: 10) {\n    nodes ${selection(record, 2, 0, skip)}\n  }\n}\n`,
     vars: "{}",
   });
   const one = single(s, record);
   if (one) {
     out.push({
       title: `One record by id (${one.name})`,
-      query: `# One record by its IRI, given as a variable (see Variables).\nquery One($id: ID!) {\n  ${one.name}(id: $id) ${selection(record, 1)}\n}\n`,
+      query: `# One record by its IRI, given as a variable (see Variables).\nquery One($id: ID!) {\n  ${one.name}(id: $id) ${selection(record, 1, 0, skip)}\n}\n`,
       vars: JSON.stringify({ id: record1 && record1.id ? record1.id : "https://…" }, null, 2),
     });
   }
@@ -204,6 +206,16 @@ async function firstRecord(ds, s) {
     found = found || { list: l.field.name, node };
   }
   return found;
+}
+
+/** The keys that none of the first 10 records of `list` has a value for, such as a geometry that
+ *  is a blank node (#1582): the examples leave them out. */
+async function emptyKeys(ds, s, list) {
+  const l = lists(s).find((x) => x.field.name === list);
+  const answer = await post(ds, { query: `{ ${list}(first: 10) { nodes ${selection(l.record, 0)} } }` });
+  const nodes = (answer.data && answer.data[list] && answer.data[list].nodes) || [];
+  const empty = (v) => v == null || (Array.isArray(v) && !v.length);
+  return nodes.length ? Object.keys(nodes[0]).filter((k) => nodes.every((n) => empty(n[k]))) : [];
 }
 
 // ---------- the editor ----------
@@ -354,6 +366,8 @@ async function render(shared, args) {
     return;
   }
   const first = await firstRecord(ds, schema).catch(() => null);
+  if (stale()) return;
+  if (first) first.empty = await emptyKeys(ds, schema, first.list).catch(() => []);
   if (stale()) return;
   examples = examplesOf(schema, first);
   const use = (ex) => {

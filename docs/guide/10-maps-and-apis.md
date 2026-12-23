@@ -2344,7 +2344,7 @@ The page has three panes:
 
 On a first visit the editor holds the first example. **Examples** has more, written from the
 dataset's own schema and first records, so each runs as it is: the first ten records of a
-class, one record by its IRI (as a variable), a filter on a key, a text search, pages with
+class with the keys they have, one record by its IRI (as a variable), a filter on a key, a text search, pages with
 `first` and `after`, a reference followed to the record it refers to, and the schema's own
 types. On the sample network, the filter example is the query above:
 `stations(filter: { code: "BXS" })`. The editor keeps your query and variables per dataset in

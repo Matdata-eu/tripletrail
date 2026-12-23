@@ -866,13 +866,30 @@ fn record_type(
         } else {
             TypeRef::named_nn_list(&inner)
         };
+        let geometry = matches!(k, Kind::Scalar(_)) && is_geometry_node(field);
         let mut f = json_field(&n, ty, &field.key, k, single);
         if let Some(d) = field.schema.get("description").and_then(Value::as_str) {
             f = f.description(d);
+        } else if geometry {
+            f = f.description(GEOMETRY_NODE);
         }
         object = object.field(f);
     }
     object
+}
+
+/// What a key that leads to a geometry node holds, when its shape doesn't describe it (#1582).
+const GEOMETRY_NODE: &str = "The IRI of the record's geometry, not its coordinates. A geometry \
+    that is a blank node has no IRI, so it is not given here. Read the coordinates with OGC API \
+    Features, or in SPARQL with geo:hasGeometry/geo:asWKT.";
+
+/// Whether the values of `field` are GeoSPARQL geometry nodes.
+fn is_geometry_node(field: &Field) -> bool {
+    matches!(&field.predicate, Some((p, false)) if matches!(
+        p.as_str(),
+        "http://www.opengis.net/ont/geosparql#hasGeometry"
+            | "http://www.opengis.net/ont/geosparql#hasDefaultGeometry"
+    ))
 }
 
 /// A field that reads `key` of its parent's JSON.
