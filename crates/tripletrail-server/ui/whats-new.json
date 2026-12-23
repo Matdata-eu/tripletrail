@@ -1,7 +1,7 @@
 [
   {
     "version": "0.7.0",
-    "date": "2026-12-22",
+    "date": "2026-12-23",
     "new": [
       "Add-only access: a key or user may add data to the dataset or a graph but never remove or replace any (\"add only\" and \"read, add only\" on the Access page).",
       "Admins of a group of datasets by name pattern, such as net*: an application can build a fresh dataset, swap its alias and drop the old one.",

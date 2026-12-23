@@ -11,7 +11,7 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
 [`changelog.d/`](changelog.d/README.md): while `Cargo.toml` names a released version,
 `.github/scripts/release-notes.sh --check` refuses entries left there.
 
-## 0.7.0 - 2026-12-22
+## 0.7.0 - 2026-12-23
 
 Finer access for applications that share a server, and updates that say what they changed: keys that may only add data, never remove it; admins of a group of datasets by name pattern; `$name` request parameters that give values to a query's variables; and an update's answer that counts what it added and removed. Shapes held in the data are read in place, and a dataset can show only the classes with shapes. The admin UI and the tools app get API and GraphQL tabs, Records imports CSV in three steps with links by key and geometry, and spatial joins, value joins and filtered maps are much faster and lighter. Read the upgrade notes first.
 
@@ -275,6 +275,11 @@ Read this first.
   union default graph and kept entailment, and serves them again at start. A start flag wins for
   a dataset it names, and `--alias` no longer undoes the last swap. `POST /$/datasets` answers
   `"kept": false` for a dataset that can't be kept (#1570).
+- After a restart, a dataset or alias created through the admin API under the name of a dataset
+  that was still being opened took its place: writes went to the new one, and
+  `.datasets.json` forgot the one on disk, whose files stayed as they were. Such a request, a
+  swap to that name and its removal now answer `503` with `Retry-After` until the dataset is
+  open (#1580).
 
 ## 0.6.1 - 2026-12-22
 
