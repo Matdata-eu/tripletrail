@@ -62,6 +62,10 @@ version by name. No change to the store format is planned between this candidate
 - `COPY`, `MOVE` and `ADD` sent to the server copy the graph by term id again, as #1534 meant
   them to: only updates limited to some graphs did. A commit of more than 65,000 changes also
   writes them to the write-ahead log in the order of the dictionary (#1602).
+- The map's feature list (`/{ds}/tiles/features`) of a large area with a facet filter or a named
+  graph no longer runs a query over the area's features once the map is warmed up: the filters are
+  tested in the map's facet index, as its facets do (#1619). Since 0.7.0 such a list could take
+  several times longer, once that query passed its share of the query memory.
 
 ### Fixed
 
