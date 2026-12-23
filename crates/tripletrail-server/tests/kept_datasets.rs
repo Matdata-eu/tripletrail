@@ -353,3 +353,91 @@ fn a_change_made_before_the_kept_datasets_are_served_keeps_them() {
     assert!(!file.contains("\"lost\""), "{file}");
     assert!(file.contains("\"other\""), "{file}");
 }
+
+/// A name that the start flags or the file give is not free while its dataset is still being
+/// opened (#1580): whatever took it would hide the dataset, and the file would forget it.
+#[test]
+fn nothing_takes_the_name_of_a_dataset_that_is_still_being_opened() {
+    use tripletrail_server::{Mode, Options, Server, open_dataset};
+    for from_a_flag in [false, true] {
+        let dir = tripletrail_testdir::tempdir("kept-opening");
+        let location = dir.join("data");
+        let open = |name: &str| open_dataset(&location.join(name), Mode::ReadWrite).unwrap();
+        for name in ["ds", "other"] {
+            open(name)
+                .update("INSERT DATA { <http://ex/a> <http://ex/p> 1, 2, 3 }")
+                .unwrap();
+        }
+        let file = location.join(".datasets.json");
+        if !from_a_flag {
+            std::fs::write(
+                &file,
+                r#"{"version": 1, "datasets": [{"name": "ds"}, {"name": "lost"}],
+                    "aliases": [{"name": "live", "target": "ds"}]}"#,
+            )
+            .unwrap();
+        }
+        let server = Server::bind(
+            "127.0.0.1:0",
+            [("other".to_owned(), open("other"))],
+            Options {
+                admin_token: Some(TOKEN.to_owned()),
+                location: Some(location.clone()),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let handle = server.handle();
+        let flags = ["ds".to_owned(), "live".to_owned()];
+        handle.set_opening(flags.into_iter().filter(|_| from_a_flag));
+        let s = Serving {
+            child: None,
+            base: format!("http://{}", server.address()),
+            lines: std::sync::mpsc::channel().1,
+        };
+        server.spawn();
+        for (method, path) in [
+            ("POST", "/$/datasets?name=ds"),
+            ("POST", "/$/datasets?name=/ds"),
+            ("POST", "/$/datasets?name=ds&type=disk"),
+            ("POST", "/$/datasets?name=ds&alias-of=other"),
+            ("POST", "/$/datasets?name=new&alias-of=ds"),
+            ("POST", "/$/datasets?name=live"),
+            ("POST", "/$/datasets/ds/swap?to=other"),
+            ("POST", "/$/datasets/live/swap?to=other"),
+            ("DELETE", "/$/datasets/ds?delete-files=true&force=true"),
+            ("DELETE", "/$/datasets/live"),
+        ] {
+            match s.admin(method, path).call() {
+                Err(ureq::Error::Status(503, r)) => {
+                    assert_eq!(r.header("Retry-After"), Some("1"), "{method} {path}");
+                    let said = r.into_string().unwrap();
+                    assert!(said.contains("still being opened"), "{path}: {said}");
+                }
+                other => panic!("{method} {path}: {other:?}"),
+            }
+        }
+        // Other names are free, and a change under one keeps the file's entries.
+        s.post("/$/datasets", &[("name", "free"), ("type", "disk")]);
+        assert_eq!(s.names(), ["free", "other"]);
+
+        if from_a_flag {
+            handle.attach("ds", open("ds"), Some(location.join("ds")));
+            handle.alias("live", "ds");
+        } else {
+            assert_eq!(handle.restore_kept().unwrap(), ["ds"]);
+            // One that was left out, its directory gone, is no longer on its way.
+            s.post("/$/datasets", &[("name", "lost")]);
+            s.admin("DELETE", "/$/datasets/lost").call().unwrap();
+        }
+        assert_eq!(s.names(), ["ds", "free", "live -> ds", "other"]);
+        assert_eq!(s.count("live", "?s ?p ?o"), 3);
+        // Once open, the names answer as those of any dataset.
+        let taken = s.admin("POST", "/$/datasets?name=ds").call();
+        assert!(matches!(taken, Err(ureq::Error::Status(409, _))));
+        s.post("/$/datasets/live/swap", &[("to", "other")]);
+        s.admin("DELETE", "/$/datasets/live").call().unwrap();
+        s.admin("DELETE", "/$/datasets/ds").call().unwrap();
+        assert_eq!(s.names(), ["free", "other"]);
+    }
+}
