@@ -4,12 +4,19 @@
 //! node in the pattern, quads in a named graph (not counted) and writes not yet compacted.
 
 use oxigraph::io::RdfFormat;
+use oxigraph::model::NamedNode;
 use oxigraph::sparql::QueryResults;
 use std::fmt::Write;
-use tripletrail::Engine;
+use std::sync::Arc;
+use tripletrail::{Engine, QueryOptions};
 
 fn sorted(engine: &Engine, query: &str) -> Vec<String> {
-    let QueryResults::Solutions(solutions) = engine.query(query).unwrap() else {
+    sorted_with(engine, query, QueryOptions::default())
+}
+
+fn sorted_with(engine: &Engine, query: &str, options: QueryOptions) -> Vec<String> {
+    let QueryResults::Solutions(solutions) = engine.query_with_options(query, options).unwrap()
+    else {
         panic!("not a SELECT")
     };
     let mut v: Vec<String> = solutions
@@ -88,6 +95,91 @@ fn star_group_counts_match_the_rows() {
         .update(
             "PREFIX ex: <http://example.org/> INSERT DATA { ex:new a ex:C0, ex:C9 ; ex:f ex:f0 ; ex:t \"t1\" ; ex:rare ex:r3 } ;
              DELETE DATA { ex:s0 a ex:C0 . ex:s1 ex:f ex:f3 . ex:s2 ex:t \"t2\" . ex:s20 ex:rare ex:r6 . ex:s40 ex:f ex:f0 }",
+        )
+        .unwrap();
+    check(&engine);
+}
+
+/// A property that many classes share, grouped for one of them (a facet, #1596): the scan of the
+/// property passes over the other classes' subjects, whether the class's lie together or apart,
+/// and a large class is shared out over the cores. The counts are the rows' under both executors,
+/// in the default graph, a named graph and all graphs, with row rules and uncompacted writes.
+#[test]
+fn a_facet_over_one_of_many_classes_matches_the_rows() {
+    let mut d = String::from("@prefix ex: <http://example.org/> .\n");
+    let subject = |d: &mut String, i: usize| {
+        // `Big` past the rows the cores share; `Together` in one block, `Apart` 1 in 11.
+        let class = match i {
+            70_000..72_000 => "Together",
+            _ if i.is_multiple_of(11) => "Apart",
+            _ => "Big",
+        };
+        write!(
+            d,
+            "ex:s{i} a ex:{class} ; ex:in ex:c{} ; ex:v {}",
+            i % 3,
+            i % 701
+        )
+        .unwrap();
+        if i.is_multiple_of(7) {
+            write!(d, " ; ex:in ex:c{}", (i + 1) % 3).unwrap();
+        }
+        d.push_str(" .\n");
+    };
+    for i in 0..80_000 {
+        subject(&mut d, i);
+    }
+    d.push_str("GRAPH ex:g {\n");
+    for i in 69_000..90_000 {
+        subject(&mut d, i);
+    }
+    d.push_str("}\n");
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::TriG, d.as_bytes()).unwrap();
+    let hidden: Vec<_> = (0..80_000)
+        .step_by(5)
+        .map(|i| NamedNode::new_unchecked(format!("http://example.org/s{i}")).into())
+        .collect();
+    let check = |engine: &Engine| {
+        let rules = Arc::new(engine.row_filter(&hidden, true, &[], &[]).unwrap());
+        for rows in [None, Some(rules)] {
+            let options = QueryOptions {
+                rows,
+                ..QueryOptions::default()
+            };
+            for (class, property) in [
+                ("Big", "in"),
+                ("Big", "v"),
+                ("Together", "in"),
+                ("Together", "v"),
+                ("Apart", "in"),
+                ("Apart", "v"),
+            ] {
+                let star = format!("?x a ex:{class} ; ex:{property} ?v");
+                for (open, close) in [("", ""), ("GRAPH ex:g {", "}")] {
+                    let query = |executor: &str, filter: &str| {
+                        let q = format!(
+                            "#pragma tt.executor {executor}\nPREFIX ex: <http://example.org/> \
+                             SELECT ?v (COUNT(?x) AS ?n) {{ {open} {star} {filter} {close} }} GROUP BY ?v"
+                        );
+                        sorted_with(engine, &q, options.clone())
+                    };
+                    let want = query("ids", "FILTER(true)");
+                    assert!(!want.is_empty(), "{star}");
+                    assert_eq!(query("ids", ""), want, "{open} {star}");
+                    assert_eq!(query("spareval", ""), want, "{open} {star}");
+                }
+            }
+        }
+    };
+    for union in [false, true] {
+        engine.set_union_default_graph(union);
+        check(&engine);
+    }
+    engine
+        .update(
+            "PREFIX ex: <http://example.org/> INSERT DATA { ex:new a ex:Together ; ex:in ex:c9 . ex:s5 a ex:Together } ;
+             DELETE DATA { ex:s70001 ex:in ex:c2 . ex:s11 a ex:Apart }",
         )
         .unwrap();
     check(&engine);
