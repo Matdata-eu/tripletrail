@@ -653,10 +653,14 @@ written to. Set `--auto-compact-window 01:00-05:00` to keep that to the night, o
 
 The task in `/$/tasks` says how it ended: `"success": true`, with the number of terms it
 dropped in its `message`, or `"success": false` when it gave up, with the reason. It then
-changed nothing, and a script can ask again later. A dataset that is written to all the time
-may never be compacted: the server waits for a minute without writes before it starts by
-itself, and one you ask for may give up because the writes outrun it. Pause the writes and
-call `/$/compact/kg`, or stop the server and run `tripletrail store compact` (below).
+changed nothing, and a script can ask again later.
+
+Keep the cron job for a dataset that is written to all the time. The server waits for a
+minute without writes before it counts the dead terms and compacts by itself, so there it
+never starts, and `deadTerms` stays `null`. Call `/$/compact/kg` every night, say, and check
+`success`: it works beside a steady stream of small updates. If it keeps giving up, because
+several clients write without a pause or very large updates follow each other, pause the
+writes while it runs, or stop the server and run `tripletrail store compact` (below).
 
 The syntax checks the Fuseki UI calls are there too, under `/$/validate/` (`query`, `update`,
 `data`, `iri` and `langtag`):
