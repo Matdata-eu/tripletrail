@@ -3703,6 +3703,22 @@ fn serve(args: ServeArgs) -> Result<()> {
     watch_license(&server);
     let handle = server.handle();
     handle.set_starting(true);
+    // Before any request is answered: the names served below are not free meanwhile (#1580).
+    handle.set_opening(
+        datasets
+            .iter()
+            .chain(attached.iter().map(|(name, ..)| name))
+            .chain(alias_pairs.iter().map(|(alias, _)| alias))
+            .cloned(),
+    );
+    #[cfg(feature = "replication")]
+    handle.set_opening(
+        follows.iter().map(|f| f.name.clone()).chain(
+            location
+                .iter()
+                .flat_map(|dir| tripletrail_server::promoted_replicas(dir)),
+        ),
+    );
     // Under --failover, a dataset takes no writes until it is in its cluster (#781).
     #[cfg(feature = "replication")]
     if cluster.is_some() {

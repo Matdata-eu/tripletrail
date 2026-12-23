@@ -131,7 +131,6 @@ pub use admin::{Mode, open_dataset};
 #[cfg(feature = "replication")]
 pub use replication::{Follow, follow, promoted_replicas, rejoined_replicas, serve_promoted};
 pub use shapes::{folder_files, pack_check};
-#[cfg(feature = "replication")]
 use tripletrail::geo::sync::LockUnpoisoned;
 use tripletrail::geo::sync::RwLockUnpoisoned;
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
@@ -962,11 +961,26 @@ impl Handle {
         ));
         warm_row_rules(&self.state, &entry);
         crate::shapes::follow_validity(&self.state, &entry);
-        self.state
-            .registry
-            .write_unpoisoned()
-            .datasets
-            .insert(name.to_owned(), entry);
+        let mut registry = self.state.registry.write_unpoisoned();
+        registry.opening.remove(name);
+        registry.datasets.insert(name.to_owned(), entry);
+    }
+
+    /// Names the datasets and aliases that the program will serve but has not opened yet, for
+    /// a server that opens them after it starts listening. Until [`Handle::attach`] or
+    /// [`Handle::alias`] serves such a name, the admin API answers 503 to a request that
+    /// would create, point or remove something under it (#1580). The names that
+    /// `.datasets.json` keeps are added, until [`Handle::restore_kept`], which the program
+    /// must call then, is done with them.
+    pub fn set_opening(&self, names: impl IntoIterator<Item = String>) {
+        let kept = self.state.kept.lock_unpoisoned().names();
+        let mut registry = self.state.registry.write_unpoisoned();
+        registry.opening.extend(names);
+        let free: Vec<String> = kept
+            .into_iter()
+            .filter(|n| !registry.datasets.contains_key(n) && !registry.aliases.contains_key(n))
+            .collect();
+        registry.opening.extend(free);
     }
 
     /// Serves the datasets and aliases made through the admin API that the server's
@@ -990,7 +1004,9 @@ impl Handle {
 
     /// Points the alias `alias` at the dataset `target`.
     pub fn alias(&self, alias: &str, target: &str) {
-        self.state.registry.write_unpoisoned().aliases.insert(
+        let mut registry = self.state.registry.write_unpoisoned();
+        registry.opening.remove(alias);
+        registry.aliases.insert(
             alias.to_owned(),
             admin::Alias {
                 target: target.to_owned(),
@@ -2222,8 +2238,10 @@ fn handle(state: &Arc<State>, mut request: Request) {
     };
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
         context.trip = metrics::Trip::of_error(status, &message);
-        // The map's queries were all busy (#1544): a turn comes soon.
-        let busy = status == 503 && message == ogc::QUERIES_BUSY;
+        // The map's queries were all busy (#1544), or a dataset is still being opened
+        // (#1580): a turn comes soon.
+        let busy = status == 503
+            && (message == ogc::QUERIES_BUSY || message.contains(admin::BEING_OPENED));
         let mut reply = if problem_json && (400..500).contains(&status) {
             problem_reply(status, &message)
         } else {
