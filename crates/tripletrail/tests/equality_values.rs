@@ -291,3 +291,51 @@ SELECT * {
     rows(&e, &format!("{PREFIXES}{q}"));
     assert_eq!(e.last_spatial_stats().joins, 1);
 }
+
+/// #1591: a `FILTER(?a = ?b)` in an update is judged on the data the update runs on, not on
+/// what the store held when the update came and had to wait for another write. Here only IRIs
+/// are values of the two predicates when it comes, and that write gives them numbers.
+#[test]
+fn an_update_that_waited_joins_on_the_data_it_runs_on() {
+    let e = Engine::new_tripletrail();
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{ ex:a ex:p ex:x . ex:b ex:q ex:x }}"
+    ))
+    .unwrap();
+    let tripletrail::store::Dataset::TripleTrail(store) = e.store() else {
+        panic!("the tripletrail store");
+    };
+    let numbers = [("c", "p", "1"), ("d", "q", "01")].map(|(s, p, value)| {
+        use tripletrail::oxigraph::model::{GraphName, Literal, NamedNode, Quad, vocab::xsd};
+        let iri = |name: &str| NamedNode::new_unchecked(format!("http://example.com/{name}"));
+        let value = Literal::new_typed_literal(value, xsd::INTEGER);
+        Quad::new(iri(s), iri(p), value, GraphName::DefaultGraph)
+    });
+    std::thread::scope(|scope| {
+        let waiting = store
+            .transaction(|t| {
+                for quad in &numbers {
+                    t.insert(quad.as_ref());
+                }
+                let waiting = scope.spawn(|| {
+                    e.update(&format!(
+                        "{PREFIXES} INSERT {{ ?s ex:same ?t }}
+                         WHERE {{ ?s ex:p ?a . ?t ex:q ?b FILTER(?a = ?b) }}"
+                    ))
+                });
+                // Long enough for the update to come as far as the writer lock.
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                assert!(!waiting.is_finished());
+                Ok::<_, tripletrail::store::StoreError>(waiting)
+            })
+            .unwrap();
+        waiting.join().unwrap().unwrap();
+    });
+    for (s, t) in [("a", "b"), ("c", "d")] {
+        let ask = format!("{PREFIXES} ASK {{ ex:{s} ex:same ex:{t} }}");
+        let Ok(QueryResults::Boolean(found)) = e.query(&ask) else {
+            panic!("{ask}");
+        };
+        assert!(found, "ex:{s} ex:same ex:{t}");
+    }
+}
