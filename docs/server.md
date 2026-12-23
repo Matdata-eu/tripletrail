@@ -1089,7 +1089,7 @@ where **Save** also sends a `note`.
 #### Shapes in the data
 
 SHACL shapes that the data itself holds (a model delivered with its shapes, or the shapes our
-[schema tools](schema-tools.md) write) are read in place, as a layer of their own (#1482): no
+[schema tools](rml.md#schema-files) write) are read in place, as a layer of their own (#1482): no
 import or copy step. Their node shapes (typed `sh:NodeShape`, or the subject of
 `sh:targetClass` or `sh:property`) are read from the default graph and every named graph,
 whatever `unionDefaultGraph` says, with what they reach through blank nodes, RDF lists and the
