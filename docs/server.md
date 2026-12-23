@@ -538,14 +538,18 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   pages off for the whole process, but it no longer saves memory per connection and makes
   routing 13 to 22% slower (#1045), so leave it unset. `--keep-alive-timeout` (above) bounds
   how many connections the server holds.
-- `--threads` (4 by default) is the number of worker threads that answer requests, and also
+- `--threads` (`TRIPLETRAIL_THREADS`; by default as many as cores, and at least 8, so that a
+  long request on a small machine doesn't hold up the others) is the number of worker threads
+  that answer requests, and also
   the number of write threads that the requests taking a dataset's writer lock are handed to,
   where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to `…/sparql` or the
   dataset with `Content-Type: application/sparql-update`), an RDF Patch, a Graph Store write
   (`…/data`) and a REST API write. Writes to a dataset wait for one another, and a few slow
   ones (with a kept entailment, say) would otherwise hold every worker while reads queue
   behind them. However many writes wait, they hold no more than `--threads` threads; other
-  requests, POSTs that only read included, run on the workers.
+  requests, POSTs that only read included, run on the workers. Each of those threads holds the
+  update it is waiting with in memory: many clients that send updates of tens of thousands of
+  triples at once take less memory with a lower `--threads`.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
   `MINUS`, `EXISTS`, `FILTER`, `GROUP BY` and the aggregates of its groups run on, for one

@@ -1236,8 +1236,8 @@ struct ServeQueryArgs {
     /// may ask for less, not more).
     #[arg(long, env = "TRIPLETRAIL_TIMEOUT", value_parser = parse_seconds)]
     timeout: Option<Duration>,
-    /// Worker threads.
-    #[arg(long, env = "TRIPLETRAIL_THREADS", default_value_t = default_threads())]
+    /// Worker threads, which answer the requests (by default as many as cores, and at least 8).
+    #[arg(long, env = "TRIPLETRAIL_THREADS", default_value_t = serve_threads(default_threads()))]
     threads: usize,
     /// Close a connection that sends nothing for this many seconds, between requests or within
     /// one (0: keep it open until the client closes it). Each open connection holds a thread.
@@ -2044,8 +2044,16 @@ enum StoreKind {
     TripleTrail,
 }
 
+/// As many as cores, or 4 when their number can't be read.
 fn default_threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+/// The workers of `serve` by default. At least 8, whatever the cores: a long request holds a
+/// worker until it is done, and with one or two workers every other request waits behind it.
+/// The system shares the cores among the workers that have something to do (#1575).
+fn serve_threads(cores: usize) -> usize {
+    cores.max(8)
 }
 
 /// A number of seconds: finite, not negative and small enough for a [`Duration`].
@@ -5706,9 +5714,25 @@ fn audit_report_text(report: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Cli, Command, grouped, load_progress_line, lookup_joins_from_env, parse_size, read_basemaps,
+        Cli, Command, default_threads, grouped, load_progress_line, lookup_joins_from_env,
+        parse_size, read_basemaps, serve_threads,
     };
     use clap::Parser;
+
+    /// #1575: `serve` starts at least 8 workers, so that one long request doesn't hold up the
+    /// others on a small machine. Only `serve`: `--jobs` stays the number of cores.
+    #[test]
+    fn serve_starts_at_least_8_workers() {
+        assert_eq!(serve_threads(1), 8);
+        assert_eq!(serve_threads(4), 8); // also when the number of cores is unknown
+        assert_eq!(serve_threads(64), 64);
+        if std::env::var_os("TRIPLETRAIL_THREADS").is_none() {
+            let Command::Serve(args) = Cli::parse_from(["tripletrail", "serve"]).command else {
+                panic!("serve");
+            };
+            assert_eq!(args.query.threads, default_threads().max(8));
+        }
+    }
 
     /// The option set is mimalloc's purge delay: its default (v3: 1 s) before, 100 ms after
     /// (#241). A mimalloc with other option numbers fails here rather than setting another.
