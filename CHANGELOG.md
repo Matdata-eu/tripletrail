@@ -7,9 +7,289 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
-Changes after 0.6.0. Fixes that also ship in 0.6.x are backported to `release/0.6.x`. Until the
+Changes after 0.7.0. Fixes that also ship in 0.7.x are backported to `release/0.7.x`. Until the
 release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
+
+## 0.7.0 - 2026-12-23
+
+Finer access for applications that share a server, and updates that say what they changed: keys that may only add data, never remove it; admins of a group of datasets by name pattern; `$name` request parameters that give values to a query's variables; and an update's answer that counts what it added and removed. Shapes held in the data are read in place, and a dataset can show only the classes with shapes. The admin UI and the tools app get API and GraphQL tabs, Records imports CSV in three steps with links by key and geometry, and spatial joins, value joins and filtered maps are much faster and lighter. Read the upgrade notes first.
+
+### Upgrading from 0.6.x
+
+Read this first.
+
+- **Store format.** Unchanged: 0.7.0 opens 0.6.x datasets as they are, with no upgrade step.
+- **Answers that change.** Check your pages, clients and shapes for these:
+  - SHACL shapes and OWL or RDFS ontologies loaded as data are no longer records (#1499): their classes (`sh:NodeShape`, `owl:Class`, `rdfs:Class`…) leave the map, the OGC API collections, the REST API, the GraphQL schema, the Records page and the AI assistant. Search, the describe pages and SPARQL still show them.
+  - An update's answer carries `TripleTrail-Added` and `TripleTrail-Removed` headers, and a JSON body `{"added": n, "removed": m}` when the request asks for `Accept: application/json` (#1521).
+  - A `$name` request parameter on `/{ds}/sparql`, `/{ds}/query` or `/{ds}/update` now binds the variable `?name`; one the query has no variable for, or a value that does not parse as an N-Triples term, is a 400 (#1522). The RDF4J API keeps ignoring unused bindings, as RDF4J does.
+  - The admin UI's REST API docs page and the GraphQL playground are replaced by the **API** and **GraphQL** tabs (#1489, #1493); a browser opening `/{ds}/graphql` is sent to the tab.
+  - Map and OGC API requests take turns, at most one query per core at once in the whole server (#1544).
+  - The store checks each commit against the caller's graph grants (#1520, #1538): a write that reaches a graph the caller may not write, or removes where it may only add, is refused whole with 403 and nothing written, also where a route's own check let it through. Writers of the whole dataset are not checked.
+  - With `--location`, datasets and aliases made through the admin API now come back after a restart, kept in `<location>/.datasets.json` (#1570). A start flag still wins for a dataset it names, and `--alias` no longer undoes the last swap.
+- **Enterprise: a new audit log needs a licence that covers `audit`** (enterprise#228). Before
+  upgrading a server that starts a fresh `--audit-log` file (a new install, or a log rotated by
+  hand), check that its licence lists `audit` (`tripletrail license inspect`): without one it no
+  longer starts. A log that is already running goes on as before, with a warning while the
+  licence does not cover it. See [TripleTrail Enterprise](docs/enterprise.md#audit-log).
+
+### What you can do now
+
+- **Let an application add data but never remove it**: `sg:appendAllGraphs` and `sg:appendGraph`, "add only" and "read, add only" on the Access page (#1520). See [Keys that may only add](docs/guide/12-access-control.md#keys-that-may-only-add).
+- **Give an application the admin of its own datasets** on a shared server, by name pattern (`net*`), so it can build a fresh dataset, swap its alias and drop the old one (#1535). See [Admins of a group of datasets](docs/guide/12-access-control.md#admins-of-a-group-of-datasets).
+- **Pass values without writing them into the query** with `$name` request parameters (#1522). See [The same from the command line](docs/guide/02-first-steps.md#the-same-from-the-command-line).
+- **Know whether an update changed anything**: the added and removed counts, also from the Python and JavaScript clients (#1521). See [Know whether an update changed anything](docs/guide/03-data.md#know-whether-an-update-changed-anything).
+- **Use the shapes that come with the data** where they are, and show only the classes with shapes (#1481, #1482). See [Shapes that come with the data](docs/guide/10-maps-and-apis.md#shapes-that-come-with-the-data).
+- **Try the REST API and GraphQL in the UI**: the API and GraphQL tabs (#1489, #1493). See [The API page](docs/guide/10-maps-and-apis.md#the-api-page) and [The GraphQL page](docs/guide/10-maps-and-apis.md#the-graphql-page).
+- **Import a CSV in Records** in three steps, linking records by a key such as a code and making geometry from Lat/Lon, X/Y with an EPSG code, or WKT (#1494-#1496), and **add a column** to a class from the grid (#1487).
+
+### Added
+
+- A dataset can show only the classes that have a shape: `generatedShapes=false` on
+  `POST /$/datasets`, or later with `POST /$/datasets/{name}/generated-shapes`, hides the
+  classes that no node shape of its pack or own set targets from the map, Search, Records, the
+  OGC API, REST, GraphQL and the AI. SPARQL and the data are unchanged, and a store backup carries
+  the setting. A plain SHACL shape with its own IRI now counts as declaring its class where a
+  set hides the generated shapes with `tts:hidesGenerated` (#1481).
+- The New dataset dialog's More options and a line at the top of the Shapes page choose
+  whether a dataset shows every class in the data or only the classes with shapes. When it
+  shows only those, Map, Search and Records explain an empty list and link to the Shapes page,
+  and the MCP `list_shapes` tool says that the other classes are still in the data (#1481).
+- **Shapes in the data are read in place** (#1482): SHACL node shapes in any graph of a dataset
+  (a model delivered with its shapes) are a layer of their own, between a pack and the own set,
+  with no import step. An update that changes one changes what the readers read at once, a
+  caller reads only the shapes of graphs they may read, and with only the classes with shapes
+  shown a dataset can run on its data's shapes alone. See
+  [shapes in the data](docs/server.md#shapes-in-the-data).
+- **The Shapes page lists the shapes in the data** (#1482): under **From the data**, each with
+  the graphs that hold it and a note that it is changed by writing the data; the outline gives
+  `layer: "data"` and `graphs`. See [shapes in the data](docs/server.md#shapes-in-the-data).
+- The Records page adds a column from its **⋯** menu (#1487): **Add a column…** adds a property
+  shape (name, property IRI made from the name, its values, one value per record) to the class's
+  node shape through the Shapes page's own edit (`…/shapes/edit`), so the Shapes page and its
+  History show the same change. `/{ds}/search/classes` names each class's node shape (`shape`).
+- An **API** tab in the admin UI (`/$/ui/api/{ds}`) and the tools app (`/~/{ds}/api`) shows the
+  dataset's REST API in Swagger UI, with the other tools' dataset picker (#1489). **Try it out**
+  sends the page's own credentials (the admin token and **View as**, or the tools app's key and
+  shapes profile), and Swagger UI follows the dark theme. It replaces the stand-alone docs page
+  at the same admin address; `/{ds}/api/v1` names it as `docs`, the tools app's page when the
+  server has no admin UI. `--tools-config` takes `api` in a dataset's `tools`.
+- A **GraphQL** tab in the admin UI (`/$/ui/graphql/{ds}`) and the tools app (`/~/{ds}/graphql`)
+  replaces the stand-alone GraphQL playground (#1493). Its editor (CodeMirror with cm6-graphql,
+  MIT) completes fields, arguments and types from the dataset's schema (Ctrl+Space), marks what
+  the schema lacks before you run, and Ctrl+click opens a field in the schema pane. **Examples**
+  are written from the schema and the dataset's first record, so each runs as it is, and
+  **Prettify** lays a query out. A browser opening `/{ds}/graphql` is sent to the page (the tools
+  app's when the server has no admin UI), and `--tools-config` takes `graphql` in a dataset's
+  `tools`.
+- `/{ds}/search/results` takes `ids` in its model: only those resources (at most 1,000). It and
+  `search/sparql` also take their parameters as a form in a `POST`, for models too long for an
+  address (#1494).
+- A CSV import's link column can name its records by a key of theirs, such as a station's code or
+  label (`{"key": "from", "match": "code"}` in `/{ds}/api/import`, and "matched by the Station's
+  code" in Records' Import CSV…). A value no record has, or several have, rejects its row with a
+  plain reason; `/{ds}/search/classes` lists each link key's `match` keys (#1495).
+- The CSV import makes the records' geometry from a latitude and a longitude, from X and Y in a
+  coordinate system given by its EPSG code (such as Belgian Lambert 72), or from WKT: `geometry`
+  in `POST /{ds}/api/import`, and a Geometry section in the Records import's Columns step, with
+  each row's point in the review (#1496).
+- Add-only access: the policy terms `sg:appendAllGraphs` and `sg:appendGraph` let a caller add
+  triples to the dataset or a graph but never remove or replace any. SPARQL updates that may
+  delete (`DELETE`, `CLEAR`, `DROP`, `COPY`, `MOVE`), Graph Store `PUT`/`DELETE` and REST
+  writes that remove or replace a value are refused as a whole. Adding grants no reading, so
+  give `sg:readAllGraphs` or `sg:readGraph` as well to a caller that must read. The Access
+  page offers "add only" and "read, add only" per graph (#1520).
+- An update says what it changed: the `TripleTrail-Added` and `TripleTrail-Removed` headers, and
+  `{"added": n, "removed": m}` with `Accept: application/json`. The counts are net, over the whole
+  request, so a guarded write can tell whether its guard held. Callers who can't read the whole
+  dataset aren't told. In Python, `Engine.update` and `RemoteDataset.update` return the counts.
+- `$name` request parameters on `/{ds}/sparql`, `/{ds}/query` and `/{ds}/update` give values
+  to a query's or an update's variables, each one N-Triples term (an IRI or a literal), as on
+  RDF4J and GraphDB: a client passes a user's text without writing it into the query. An
+  unused variable, a blank node, a repeated variable or a term that does not parse is a 400
+  naming the parameter. `substitutions` (also in the Python `RemoteDataset.query`/`update`,
+  `Engine.update` and the rdflib store's update `initBindings`) may now bind any variable of the
+  query, not only the selected ones.
+- The auth configuration's `datasets` takes name patterns such as `net*`, which cover every
+  dataset and alias whose name starts with the rest; an exact entry wins, then the longest
+  pattern. Keys and users may be limited to patterns too. A dataset's admins may now also
+  create datasets of names they administer, swap their aliases (the alias and its new target
+  both theirs) and upgrade or change entailment, and `/$/tasks` and `/$/backups-list` show
+  them their own. So one application on a shared server can build into a fresh dataset, swap
+  its alias and drop the old one, and nothing of anyone else's (#1535).
+- The JavaScript client's `update()` resolves to what the update changed, `{added, removed}`, or to
+  `null` when the server doesn't say.
+- A swap with `release=true` takes `delete-files=true` to remove the old target's directory once it
+  is idle, by the rules of `DELETE /$/datasets/{name}?delete-files=true`, so that each release does
+  not leave one behind (#1571). Without `release=true`, `delete-files=true` on a swap is a `400`.
+
+### Changed
+
+- TripleTrail now builds on Oxigraph 0.5.14, with its SPARQL parser, optimizer, evaluator, results
+  formats and RDF/XML and Turtle parsers on their latest releases (spargebra 0.4.9, sparopt 0.3.10,
+  spareval 0.2.10, sparesults 0.3.6, oxrdfxml 0.2.6, oxttl 0.2.6). TripleTrail's own changes to
+  them are kept (#1444).
+- What the REST API, GraphQL and the Search page keep of a dataset (its collections per reader,
+  the GraphQL schemas and the class counts), and the shapes history read so far, now belong to
+  the dataset (#1445): deleting or replacing it frees them, `/$/stats` and `/$/metrics` show
+  them as `readerCaches`, and a dataset over its memory quota drops them after the map's caches
+  and before its indexes. Queries on the shapes history no longer wait on each other.
+- The **New dataset** dialog asks first what you want to do (start empty, restore a backup, open a
+  directory on the server, add an alias), then shows only the fields it needs, a sentence that
+  says what will happen and a button named after it. Options the server cannot offer are greyed
+  out with the reason (#1480).
+- The Records grid's **+ Filter** offers every property of the class, the name, the geometry
+  and nested objects included, not only the grid's columns, with the operators of its kind:
+  text takes *is* and *starts with* besides *contains*, dates *before* and *after* besides
+  *on*, and every property *has a value* and *has no value* (#1486).
+- Records' **Import CSV…** works in three steps: File (what was read and the first rows, an empty
+  CSV for the class to download), Columns (sample values, each key's type, unit and whether it is
+  required, how a column was matched) and Review, which checks every row by itself and shows it as
+  it will be written, with plain reasons for a cell that cannot be written. Rows that need a fix
+  no longer mark the others as rejected and can be skipped and downloaded; **Show them in the
+  grid** keeps the grid to the imported records (#1494).
+- SHACL shapes and OWL or RDFS ontologies loaded as data are no longer records (#1499). SHACL's
+  own classes (`sh:NodeShape`, `sh:PropertyShape`…) get no generated shape, and the classes of
+  OWL, RDF and RDFS (`owl:Class`, `owl:ObjectProperty`, `owl:NamedIndividual`, `rdfs:Class`,
+  `rdf:Property`…) are shown by Search and the describe pages only. **API change:** they leave
+  the map, the OGC API collections, the REST API's datasets, the GraphQL schema, the Records
+  page and the AI assistant's classes. Their triples stay data for SPARQL.
+- The store checks each commit of a request against the caller's graph grants
+  (`sg:writeGraph`, `sg:appendAllGraphs`, `sg:appendGraph`), after the route's own check: a
+  write past them is refused whole with 403 and nothing written. Writers of the whole dataset
+  are not checked (#1520).
+- **Enterprise: the audit log's start lines name the licence** (enterprise#228): each `start`
+  line has `licence` (`id`, `kid`, `customer`, `expires`, `standing`, never the licence itself,
+  or `null`), and `GET /$/license` has `auditLog` (`running`, `licensed`) while a log runs. See
+  [TripleTrail Enterprise](docs/enterprise.md#audit-log).
+
+### Performance
+
+- The dataset profile is made once per data version and options, also when several requests ask
+  for it at once (#1468): after a start, the first class list in Search or Explore waits for the
+  map warm-up's profile instead of making a second one beside it. On a store of eight countries'
+  RINF data the first class list takes 29 s (was 33 s); the profile alone takes 26 s.
+- A spatial join after another join, or a cycle of spatial relations, uses the index (#1478):
+  each relation of a FILTER, or of relation triples (`?a geo:sfIntersects ?b . ?b
+  geo:sfIntersects ?c`), gets its own block, probed with the geometries an earlier block binds,
+  and the relation closing a cycle is joined on both its variables. On 5,000 squares, a chain of
+  two `sfIntersects` takes 0.45 s and the triangle 0.7 s (both timed out at 30 s), and the chain
+  from 10 seed features 10 ms (was 2.6 s).
+- `FILTER(?a = ?b)` between parts of a pattern that share no variable is a join on the
+  values, not a cross product, for literals too (strings, numbers of any type, dates in any
+  time zone), after a `BIND`, between sub-selects, and for an `||` of such equalities: a
+  join of 300,000 rows with 20,000 that timed out at 20 s takes about 70 ms, and its `||` form
+  0.23 s (#1479). `#pragma tt.equality-rewrite off` evaluates the filter as written.
+- Relation triples (`?a geo:sfIntersects ?b`) are planned with the `VALUES` and other triples of
+  their group, as the FILTER form is: from 10 seed features on 5,000 squares, a single relation
+  takes 10 ms (was 1.2 s) and a chain of two 22 ms (was 5.9 s).
+- Shapes held in the data are read once after a write, however many requests ask for them at the same
+  time. Before, each request read them itself. With 2,000 shapes, eight requests at once now take 19%
+  less time.
+- `DROP` and `CLEAR`, and the drop in a `MOVE` or `COPY`, work on term ids instead of decoding
+  every quad of the graph, and a commit of more than about a million changes builds its
+  indexes one after another. A `MOVE` of a 3-million-quad graph took 11 s and 0.9 GB more than
+  the idle store, down from 71 s and 2.6 GB. Building the indexes one at a time makes the
+  apply step of such a commit slower (1.4 s to 3.1 s for a `COPY` of 3 million quads) (#1534).
+- A commit of more than about a million changes builds its indexes from one copy of the
+  changes, permuted and sorted in place for each index in turn. A `MOVE` of an 11-million-quad
+  graph peaked at 3.5 GB rather than 4.1 GB (#1534).
+- A spatial test against a large constant box under `--query-memory` keeps the index: when
+  its candidates' literals would pass the query's memory, they join as a table of their term
+  ids (8 bytes each) instead of being left to the `FILTER`. On a European rail network at
+  `64M`, a filtered map query takes 1.9 s instead of 5 s, and 8 concurrent ones add 185 MB
+  (#1556). `/explain` counts these as `id_blocks`.
+- Describe pages no longer wait for the whole dataset profile to be made again after every
+  write: they answer with the profile kept from before the write, and one new profile is
+  made in the background once the dataset has had no write for 2 seconds. On a large dataset
+  written to every few seconds, pages had taken 10 to 16 seconds each (#1539).
+  `GET /$/datasets/{name}/profile` still answers the profile of the current data.
+- Opening a store replays its write-ahead log from the file in batches of 262,144 changes, rather
+  than holding the whole log in memory as decoded quads (#1562). A store with a 550 MB log of 10M
+  changes now opens under a 500 MB memory limit, where it needed more than 1.5 GB before; the open
+  takes about 55 s rather than 42 s. A read-write open also folds a log larger than 256 MB, which a
+  crash or a kill can leave, into a new checkpoint, so the next open does not replay it again.
+
+### Fixed
+
+- A misspelt routing function answers `unknown function pgr:pgr_dijkstr; did you mean
+  pgr:pgr_dijkstra?` instead of `unsupported function`, as a misspelt parameter does, and a
+  pgRouting function TripleTrail does not run is named as one (#1440).
+- A literal in SPARQL XML results keeps the whitespace at its ends (#1455): a `SERVICE` answer,
+  or an XML results file read by a client, with `<literal> a </literal>` now gives `" a "`
+  rather than `"a"`, so joins and `FILTER`s on it see the value the endpoint sent.
+- A `FILTER(?a = ?b)` next to a spatial join, on values the join's table holds (`?a` and `?b`
+  both read with the joined features), compared terms instead of values: `1` and `1.0` did
+  not meet (#1479).
+- Web UI: buttons line up across the pages. In Records, Edit, Map, Open in ▾, ⋯ and + Filter
+  have their text centred, the items of the Open in and ⋯ menus are all full width with their
+  text on the left, and the filter form's fields are as tall as Add filter. In the Workbench, ←
+  is as tall as the bar beside it, and small selects match small buttons (#1484).
+- GraphQL reads a `null` argument, written so or from a variable the request leaves out, as no
+  argument, and a `null` key in `filter` as no filter (#1498). These failed with "not a string":
+  the first page of a Relay-style query with `$after` (`stations(after: $after)` with no `after`
+  variable) answers its records now.
+- Records: a reference opened with Ctrl+click (or from Linked from) shows and edits as a record of
+  its own class (#1500), not of the grid's: Edit saves it to its class, no request fails while
+  it opens, and the address names its class with `of=`, so it opens the same record again.
+- New dataset: on a server with no backup directory, *Restore a backup* is greyed out with how to
+  start the server to make backups (`--location` or `--backup-dir`), not a link to Tasks &
+  backups, and the dialog no longer asks `/$/backups-list`, which answered 400 (#1501). With no
+  name typed yet, its sentence reads "Creates an empty, read-write dataset, …".
+- Explore's **Open page** in the tools app opens the node in the app's **Describe** tool, in the
+  same tab, so Back returns to Explore (#1502); it opened the server's bare describe page in a new
+  tab. The admin UI still opens the describe page in a new tab.
+- Records: **+ Filter**'s list and its chips name each property as the grid heads it (#1503): the
+  name as the name column (the class's name), the geometry as *Geometry*, a column by its title.
+  A value that does not fit is refused with what fits, such as *maxSpeed takes a number, such as
+  120.*
+- `/$/stats` no longer shows a finished compaction (`compactions.runs`) next to the dead-term
+  count from before it: the fresh count is stored before the run is counted, and read after it.
+- Records: a record that finishes loading in the drawer after you have moved on (clicked or typed in the
+  grid) no longer takes the focus away from where you put it.
+- A blank node in the same basic graph pattern as a relation triple (`?a a [] . ?a
+  geo:sfIntersects ?b`) no longer merges the rows that differ in it alone: the query gives one
+  row per match, as SPARQL asks.
+- A map filtered by facet values (a country, an infrastructure manager) and panned no longer
+  takes the server's memory: those filters, with a box, are tested in the facet index instead
+  of a query per facet that tested the box on every feature again, and the queries of map and
+  OGC API requests take turns, at most one per core at once in the whole server. On RINF,
+  five such requests at once went from over 11 GB (killed) to about 110 MB, and one from a
+  60 s timeout to 0.4 s (#1544).
+- A spatial test against a large constant box (a map filtered by country, say) no longer holds
+  several times `--query-memory` outside the limit: when the index's candidates, put in the
+  query as a `VALUES` block of their literals, would pass the query's memory, the test is left
+  to the `FILTER` instead, with the same answer. `/explain` counts these as
+  `values_over_memory`. Eight concurrent such queries at `64M` took 1.8 GB above idle memory
+  before and 260 MB now (#1551).
+- A dataset written right after it opened, while the files of a checkpoint larger than 1 GiB
+  were still being checked, kept its write-ahead log however large it grew, and a server
+  stopped then left it too: every later open replayed the whole log, which for one write of
+  11 million changes took 2.5 minutes and 10 GB of memory. The log is now folded into a
+  checkpoint as soon as the check ends, and a store that closes or a server that stops waits
+  for the check and folds it (#1560).
+- Datasets and aliases made through the admin API came back after a restart only if a start
+  flag named them, so a swap-based release answered 404 on its alias after one. A server with
+  `--location` now keeps them in `<location>/.datasets.json`, with each dataset's mode,
+  union default graph and kept entailment, and serves them again at start. A start flag wins for
+  a dataset it names, and `--alias` no longer undoes the last swap. `POST /$/datasets` answers
+  `"kept": false` for a dataset that can't be kept (#1570).
+- An update with `FILTER(?a = ?b)` that had to wait for another write could miss matches, and so
+  add or remove too few triples: when that write gave the first numbers or other literals to a
+  property that had only IRIs until then. The filter is now judged on the data the update runs
+  on, not on what the store held before it waited (#1591).
+- An update that waits for another write to finish no longer keeps an old copy of the recent
+  changes in memory for every commit meanwhile, so many large updates at once take less memory
+  (#1591).
+- After a restart, a dataset or alias created through the admin API under the name of a dataset
+  that was still being opened took its place: writes went to the new one, and
+  `.datasets.json` forgot the one on disk, whose files stayed as they were. Such a request, a
+  swap to that name and its removal now answer `503` with `Retry-After` until the dataset is
+  open (#1580).
+- A read replica whose copy of a new base failed after the leader bulk loaded data asks for the
+  base again. It went on reading the log after the load, and so served the dataset without the
+  loaded data, with no error (#1594).
 
 ## 0.6.1 - 2026-12-22
 
