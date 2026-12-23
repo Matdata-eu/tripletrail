@@ -915,11 +915,67 @@ fn log_proxy(
     target: String,
     format: Option<u64>,
 ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = reads.clone();
+    let base = proxy(target.clone(), move |path| {
+        path.contains("/log?").then(|| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let format = format?;
+            let read = read_log(&target, path);
+            Some(LogAnswer { format, ..read })
+        })
+    });
+    (base, reads)
+}
+
+/// What a leader answers to a read of its log.
+struct LogAnswer {
+    end: u64,
+    retired: String,
+    format: u64,
+    body: Vec<u8>,
+    /// Waited before each third of the body.
+    pause: Duration,
+}
+
+/// The leader's own answer to the log read `path`.
+fn read_log(target: &str, path: &str) -> LogAnswer {
+    let r = admin("GET", &format!("{target}{path}")).call().unwrap();
+    let number = |name: &str| r.header(name).unwrap().parse().unwrap();
+    let (end, format) = (
+        number("X-TripleTrail-Log-End"),
+        number("X-TripleTrail-Store-Format"),
+    );
+    let retired = r.header("X-TripleTrail-Log-Retired").unwrap().to_owned();
+    let mut body = Vec::new();
+    std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+    LogAnswer {
+        end,
+        retired,
+        format,
+        body,
+        pause: Duration::ZERO,
+    }
+}
+
+/// The parameter `name` of the request path `path`, a number.
+fn path_number(path: &str, name: &str) -> u64 {
+    path.split(['?', '&'])
+        .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// A proxy in front of `target` (GETs only) that asks `answer` about each path: `None` passes
+/// it on, `Some(None)` is a 500, and `Some(Some(…))` a read of the log.
+fn proxy(
+    target: String,
+    answer: impl Fn(&str) -> Option<Option<LogAnswer>> + Send + 'static,
+) -> String {
     use std::io::{BufRead, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let refused = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = refused.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
@@ -933,29 +989,29 @@ fn log_proxy(
                 }
             }
             let mut out = stream;
-            if path.contains("/log?")
-                && let Some(format) = format
-            {
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let r = admin("GET", &format!("{target}{path}")).call().unwrap();
-                let end = r.header("X-TripleTrail-Log-End").unwrap().to_owned();
-                let retired = r.header("X-TripleTrail-Log-Retired").unwrap().to_owned();
-                let mut body = Vec::new();
-                std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
-                let _ = write!(
-                    out,
-                    "HTTP/1.1 200 OK\r\nX-TripleTrail-Log-End: {end}\r\nX-TripleTrail-Log-Retired: {retired}\r\nX-TripleTrail-Store-Format: {format}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = out.write_all(&body);
-                continue;
-            }
-            if path.contains("/log?") {
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let _ = out.write_all(
-                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail",
-                );
-                continue;
+            match answer(&path) {
+                Some(Some(log)) => {
+                    let _ = write!(
+                        out,
+                        "HTTP/1.1 200 OK\r\nX-TripleTrail-Log-End: {}\r\nX-TripleTrail-Log-Retired: {}\r\nX-TripleTrail-Store-Format: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        log.end,
+                        log.retired,
+                        log.format,
+                        log.body.len()
+                    );
+                    for part in log.body.chunks(log.body.len().div_ceil(3).max(1)) {
+                        std::thread::sleep(log.pause);
+                        let _ = out.write_all(part);
+                    }
+                    continue;
+                }
+                Some(None) => {
+                    let _ = out.write_all(
+                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail",
+                    );
+                    continue;
+                }
+                None => {}
             }
             let mut body = Vec::new();
             let (status, kind) = match admin("GET", &format!("{target}{path}")).call() {
@@ -979,7 +1035,323 @@ fn log_proxy(
             let _ = out.write_all(&body);
         }
     });
-    (base, refused)
+    base
+}
+
+/// Follows `leader`'s dataset `ds` as `rep`, reading at most `max_read` bytes of the log at a
+/// time.
+fn follow_with_reads_of(handle: &Running, dir: &Path, leader: &str, max_read: usize) {
+    let mut follow = Follow::parse(
+        &format!("rep={leader}/ds"),
+        Some(TOKEN.to_owned()),
+        Duration::from_millis(200),
+    )
+    .unwrap();
+    follow.max_read = max_read;
+    tripletrail_server::follow(handle, dir, follow).unwrap();
+}
+
+/// The length of the leader's log of `ds`.
+fn log_length(leader: &str) -> u64 {
+    let r = admin("GET", &format!("{leader}/$/replication/ds"))
+        .call()
+        .unwrap();
+    let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+    v["length"].as_u64().unwrap()
+}
+
+/// The changes of each transaction in the logs of the store at `dir`, in order.
+fn transactions(dir: &Path) -> Vec<usize> {
+    let mut logs: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "log"))
+        .collect();
+    logs.sort();
+    let (mut all, mut changes) = (Vec::new(), 0);
+    for log in logs {
+        for line in std::fs::read_to_string(log).unwrap().lines() {
+            match line.as_bytes()[0] {
+                b'C' => all.push(std::mem::take(&mut changes)),
+                b'+' | b'-' => changes += 1,
+                _ => {}
+            }
+        }
+    }
+    all
+}
+
+/// The `replica` object of `rep` in the follower's status.
+fn replica(follower: &str) -> Value {
+    status(follower)["datasets"]["rep"]["replica"].clone()
+}
+
+/// Waits until `done` says so of the follower's `replica` object.
+fn wait_for_replica(follower: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let r = replica(follower);
+        if done(&r) {
+            return r;
+        }
+        assert!(Instant::now() < deadline, "{r}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// #1594: a transaction many times longer than a read of the log is collected over several
+/// reads and applied in one commit; the replica then follows as before.
+#[test]
+fn a_follower_applies_a_transaction_much_longer_than_its_reads() {
+    let dir = temp_dir("long-transaction");
+    let (leader, _leader_handle) = start(&dir.join("leader"));
+    create(&leader, "ds");
+    insert(&leader, "ds", 0, 30);
+    let (follower, handle) = start(&dir.join("follower"));
+    follow_with_reads_of(&handle, &dir.join("follower"), &leader, 1000);
+    wait_for(&follower, "rep", 30);
+    let before = transactions(&dir.join("follower/rep.r1")).len();
+
+    // Removals too: 30 triples out, 3,000 in.
+    let triples: String = (0..3000)
+        .map(|i| format!("<http://example.com/t{i}> <http://example.com/p> {i} .\n"))
+        .collect();
+    let q = format!("DELETE {{ ?s ?p ?o }} INSERT {{ {triples} }} WHERE {{ ?s ?p ?o }}");
+    assert_eq!(update(&leader, "ds", &q), 200);
+    wait_for(&follower, "rep", 3000);
+    assert_eq!(
+        transactions(&dir.join("follower/rep.r1"))[before..],
+        [3030],
+        "one commit"
+    );
+    insert(&leader, "ds", 0, 5);
+    wait_for(&follower, "rep", 3005);
+    let r = wait_for_replica(&follower, |r| r["behindBytes"] == 0);
+    assert_eq!(r["state"], "following", "{r}");
+    assert_eq!(r["bases"], 1, "{r}");
+    assert_eq!(r["collectedBytes"], 0, "{r}");
+    assert!(!dir.join("follower/rep.replica-log").exists());
+}
+
+/// #1594: a replica that stops halfway through collecting a long transaction, the leader out
+/// of reach or the replica killed, ends with the leader's quads.
+#[test]
+fn a_follower_killed_while_collecting_a_transaction_reads_it_again() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let dir = temp_dir("killed-collecting");
+    let (leader, _leader_handle) = start(&dir.join("leader"));
+    create(&leader, "ds");
+    insert(&leader, "ds", 0, 30);
+    // Reads of the log from past `until` fail.
+    let until = Arc::new(AtomicU64::new(u64::MAX));
+    let (limit, target) = (until.clone(), leader.clone());
+    let through = proxy(leader.clone(), move |path| {
+        path.contains("/log?").then(|| {
+            (path_number(path, "offset") < limit.load(Ordering::SeqCst))
+                .then(|| read_log(&target, path))
+        })
+    });
+    let (follower, handle) = start(&dir.join("follower"));
+    follow_with_reads_of(&handle, &dir.join("follower"), &through, 1000);
+    wait_for(&follower, "rep", 30);
+    until.store(log_length(&leader) + 20_000, Ordering::SeqCst);
+    insert(&leader, "ds", 30, 3000);
+    let r = wait_for_replica(&follower, |r| r["state"] == "error");
+    assert!(r["collectedBytes"].as_u64().unwrap() >= 20_000, "{r}");
+    // Nothing of it shows.
+    assert_eq!(count(&follower, "rep"), 30);
+
+    // What a kill -9 leaves now: the files as they are.
+    let killed = dir.join("killed");
+    copy_all(&dir.join("follower"), &killed);
+    assert!(killed.join("rep.replica-log").metadata().unwrap().len() >= 20_000);
+    let (again, again_handle) = start(&killed);
+    follow_with_reads_of(&again_handle, &killed, &leader, 1000);
+    wait_for(&again, "rep", 3000);
+    // The commit shows a moment before the file goes.
+    let r = wait_for_replica(&again, |r| r["behindBytes"] == 0);
+    assert_eq!(r["bases"], 0, "{r}");
+    assert!(!killed.join("rep.replica-log").exists());
+
+    // The one still running goes on once it reaches the leader again.
+    until.store(u64::MAX, Ordering::SeqCst);
+    wait_for(&follower, "rep", 3000);
+}
+
+/// #1594: when applying a collected transaction fails, the next read starts at the
+/// transaction again. Asking from past its end would tell the leader that this replica holds
+/// it, which --sync-replicas counts on.
+#[test]
+fn a_follower_that_fails_to_apply_a_transaction_does_not_claim_it() {
+    use std::sync::{Arc, Mutex};
+    let dir = temp_dir("failed-apply");
+    let (leader, _leader_handle) = start(&dir.join("leader"));
+    create(&leader, "ds");
+    insert(&leader, "ds", 0, 30);
+    let from = log_length(&leader);
+    let offsets = Arc::new(Mutex::new(Vec::new()));
+    let (asked, target) = (offsets.clone(), leader.clone());
+    let through = proxy(leader.clone(), move |path| {
+        path.contains("/log?").then(|| {
+            let mut read = read_log(&target, path);
+            let offset = path_number(path, "offset");
+            // The second transaction; the replica may still be reading the first.
+            if read.end > from && offset >= from {
+                let mut asked = asked.lock().unwrap();
+                // The first time, its first quad does not parse.
+                if asked.is_empty() {
+                    read.body[2] = b'(';
+                }
+                asked.push(offset);
+            }
+            Some(read)
+        })
+    });
+    let (follower, handle) = start(&dir.join("follower"));
+    follow_with_reads_of(&handle, &dir.join("follower"), &through, 1000);
+    wait_for(&follower, "rep", 30);
+    insert(&leader, "ds", 30, 100);
+    let end = log_length(&leader);
+    wait_for(&follower, "rep", 100);
+    let r = wait_for_replica(&follower, |r| r["behindBytes"] == 0);
+    assert_eq!(r["bases"], 1, "{r}");
+    let offsets = offsets.lock().unwrap().clone();
+    let starts: Vec<usize> = (0..offsets.len()).filter(|&i| offsets[i] == from).collect();
+    assert_eq!(starts.len(), 2, "read twice: {offsets:?}");
+    assert!(starts[1] > 1, "{offsets:?}");
+    assert!(offsets[..starts[1]].iter().all(|&o| o < end), "{offsets:?}");
+}
+
+fn copy_all(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_all(&e.path(), &target);
+        } else {
+            std::fs::copy(e.path(), target).unwrap();
+        }
+    }
+}
+
+/// #1594: a replica that reads to the end of the leader's log and finds no end of the
+/// transaction there says so and backs off, instead of asking again at once.
+#[test]
+fn a_follower_that_makes_no_progress_says_so() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = temp_dir("no-progress");
+    let (leader, _leader_handle) = start(&dir.join("leader"));
+    create(&leader, "ds");
+    insert(&leader, "ds", 0, 30);
+    let from = log_length(&leader);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (counted, target) = (reads.clone(), leader.clone());
+    // The log ends inside the second transaction, before its `C` line.
+    let through = proxy(leader.clone(), move |path| {
+        path.contains("/log?").then(|| {
+            let mut read = read_log(&target, path);
+            if read.end > from {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let offset = path_number(path, "offset");
+                read.end -= 40;
+                read.body.truncate(read.end.saturating_sub(offset) as usize);
+            }
+            Some(read)
+        })
+    });
+    let (follower, handle) = start(&dir.join("follower"));
+    follow_with_reads_of(&handle, &dir.join("follower"), &through, 1000);
+    wait_for(&follower, "rep", 30);
+    insert(&leader, "ds", 30, 100);
+    let r = wait_for_replica(&follower, |r| r["state"] == "error");
+    let error = r["error"].as_str().unwrap();
+    assert!(error.contains("ends inside a transaction"), "{error}");
+    let before = reads.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_secs(2));
+    let more = reads.load(Ordering::SeqCst) - before;
+    // About 10 reads a try, and a few tries.
+    assert!(more < 60, "{more} log reads in 2 s");
+    assert_eq!(count(&follower, "rep"), 30);
+}
+
+/// #1594: a read of the log over a slow link may take longer than the wait and 5 seconds, as
+/// long as bytes keep coming.
+#[test]
+fn a_slow_read_of_the_log_is_not_given_up() {
+    let dir = temp_dir("slow-read");
+    let (leader, _leader_handle) = start(&dir.join("leader"));
+    create(&leader, "ds");
+    insert(&leader, "ds", 0, 30);
+    let from = log_length(&leader);
+    let target = leader.clone();
+    let through = proxy(leader.clone(), move |path| {
+        path.contains("/log?").then(|| {
+            let mut read = read_log(&target, path);
+            if read.end > from {
+                read.pause = Duration::from_secs(2);
+            }
+            Some(read)
+        })
+    });
+    let (follower, handle) = start(&dir.join("follower"));
+    follow_with_reads_of(&handle, &dir.join("follower"), &through, 1 << 20);
+    wait_for(&follower, "rep", 30);
+    insert(&leader, "ds", 30, 100);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while count(&follower, "rep") != 100 {
+        assert_eq!(replica(&follower)["error"], Value::Null);
+        assert!(Instant::now() < deadline, "the read never came through");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A base that could not be copied after the leader bulk loaded is asked for again: the
+/// follower does not read on past the load, which the log does not hold.
+#[test]
+fn a_follower_that_fails_to_copy_a_base_after_a_load_does_not_skip_the_load() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let dir = temp_dir("load-base-fails");
+    let (leader, _leader_handle) = start(&dir.join("leader"));
+    create(&leader, "ds");
+    let (refuse, refused) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (refusing, counted, target) = (refuse.clone(), refused.clone(), leader.clone());
+    let through = proxy(leader.clone(), move |path| {
+        if path.contains("/log?") {
+            return Some(Some(read_log(&target, path)));
+        }
+        (path.ends_with("/base") && refusing.load(Ordering::SeqCst)).then(|| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            None
+        })
+    });
+    let (follower, handle) = start(&dir.join("follower"));
+    follow_with_reads_of(&handle, &dir.join("follower"), &through, 1000);
+    wait_for(&follower, "rep", 0);
+    refuse.store(true, Ordering::SeqCst);
+    // More than 100,000 triples: a bulk load, not in the log.
+    let triples: String = (0..100_050)
+        .map(|i| format!("<http://example.com/l{i}> <http://example.com/p> {i} .\n"))
+        .collect();
+    let r = ureq::post(&format!("{leader}/ds/data?default"))
+        .set("Content-Type", "text/turtle")
+        .send_string(&triples)
+        .unwrap();
+    assert!(r.status() < 300);
+    insert(&leader, "ds", 0, 7);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while refused.load(Ordering::SeqCst) < 2 {
+        assert!(Instant::now() < deadline, "no second try of the base");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    refuse.store(false, Ordering::SeqCst);
+    wait_for(&follower, "rep", 100_057);
 }
 
 #[test]

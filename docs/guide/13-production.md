@@ -222,7 +222,9 @@ applies each of its transactions, in order:
 tripletrail serve --location /replica --follow rail=http://leader:7878/rail --follow-token "$ADMIN_TOKEN"
 ```
 
-A replica answers queries only. `/$/status` shows how far behind it is.
+A replica answers queries only. `/$/status` shows how far behind it is. Leave room in its
+`--location` for the largest transaction the leader commits: the replica collects a long one in a
+file there before it applies it.
 
 A replica lags its leader by a moment, a few milliseconds even while the leader takes thousands of writes a second. To read your own write from a replica, take the
 `TripleTrail-Version` header from the leader's answer to the write and send it with the read. The

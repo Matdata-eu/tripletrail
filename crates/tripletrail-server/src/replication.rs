@@ -18,7 +18,9 @@
 //! [`crate::failover`]): a follower refuses a leader of a lower epoch than it has seen.
 //!
 //! A follower's read of the log names the follower (`follower=…`) and the position it has
-//! applied, so the leader knows how far each follower is. With `--sync-replicas N`, a write
+//! applied, so the leader knows how far each follower is. While it collects a transaction
+//! longer than one read, it reads on from inside that transaction: past every write it has
+//! applied, and short of the end of the one it has not. With `--sync-replicas N`, a write
 //! answers once N followers have read past it (see [`Acks`]).
 //!
 //! A follower (`tripletrail serve --follow NAME=URL`) copies a base, then reads the log and
@@ -41,10 +43,11 @@ use ureq3 as ureq;
 
 /// A GET to the leader, not sent yet.
 type Get = ureq::RequestBuilder<ureq::typestate::WithoutBody>;
-use tripletrail::store::{Dataset, LogEntry, LogRead, Store};
+use tripletrail::oxigraph::model::Quad;
+use tripletrail::store::{Dataset, LogRead, LogScan, Store, StoreError, log_changes};
 
-/// What a read of the log returns at most, unless asked for less (or for more, to get a
-/// transaction larger than that whole).
+/// What a read of the log returns at most, unless asked for less or more. A follower always
+/// asks for this much, and collects a longer transaction over several reads ([`Collected`]).
 const MAX_READ: usize = 16 << 20;
 
 /// The longest a log read waits for a commit.
@@ -1125,6 +1128,9 @@ pub struct Follow {
     pub token: Option<String>,
     /// How long a read of the leader's log waits for a commit before the follower asks again.
     pub wait: Duration,
+    /// How much of the leader's log one read asks for; lowered in tests.
+    #[doc(hidden)]
+    pub max_read: usize,
 }
 
 impl Follow {
@@ -1140,6 +1146,7 @@ impl Follow {
             current: 0,
             token,
             wait,
+            max_read: MAX_READ,
         };
         follow.add_url(url)?;
         Ok(follow)
@@ -1217,6 +1224,8 @@ struct StatusInner {
     /// When the follower last had everything the leader had on disk.
     caught_up: Option<SystemTime>,
     error: Option<String>,
+    /// How much of a transaction longer than one read is collected so far (#1594).
+    collected: u64,
     /// Whether a copy is served (none until the first base is in place).
     serving: bool,
     /// The highest epoch of a leader seen (#778).
@@ -1255,6 +1264,7 @@ impl Status {
             "leaderLength": s.end,
             "behindBytes": if s.retired { None } else { Some(s.end.saturating_sub(s.offset)) },
             "lagSeconds": if behind { seconds(s.caught_up) } else { Some(0.0) },
+            "collectedBytes": s.collected,
             "applied": s.applied,
             "bases": s.bases,
             "lastCommit": s.last_commit,
@@ -1334,6 +1344,69 @@ impl Position {
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// The start of a transaction longer than one read of the log (#1594), kept in
+/// `<location>/<name>.replica-log` until its end is there: then it is applied from the file,
+/// in one commit. The follower's position stays at its start until that commit, so after a
+/// crash the transaction is read again. The file is deleted when this is dropped.
+struct Collected {
+    path: PathBuf,
+    file: std::fs::File,
+    /// How much of the file is the log's: a failed write may leave more.
+    len: u64,
+    scan: LogScan,
+}
+
+impl Collected {
+    fn file(location: &Path, name: &str) -> PathBuf {
+        location.join(format!("{name}.replica-log"))
+    }
+
+    fn new(location: &Path, name: &str) -> std::io::Result<Self> {
+        let path = Self::file(location, name);
+        Ok(Self {
+            file: std::fs::File::create(&path)?,
+            path,
+            len: 0,
+            scan: LogScan::default(),
+        })
+    }
+
+    fn add(&mut self, bytes: &[u8]) -> Result<(), BoxError> {
+        use std::io::{Seek, Write};
+        self.file
+            .seek(std::io::SeekFrom::Start(self.len))
+            .and_then(|_| self.file.write_all(bytes))
+            .map_err(|e| {
+                format!(
+                    "collecting a long transaction in {}: {e}",
+                    self.path.display()
+                )
+            })?;
+        // Only as a whole: bytes that are no log leave what is collected as it was.
+        let mut scan = self.scan.clone();
+        scan.feed(bytes)?;
+        self.scan = scan;
+        self.len += bytes.len() as u64;
+        Ok(())
+    }
+
+    /// Reads the complete entries.
+    fn read(&self) -> std::io::Result<impl std::io::BufRead + use<>> {
+        use std::io::Read;
+        let file = std::fs::File::open(&self.path)?;
+        Ok(std::io::BufReader::with_capacity(
+            1 << 20,
+            file.take(self.scan.complete()),
+        ))
+    }
+}
+
+impl Drop for Collected {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// The epoch a leader's answer gives (`X-TripleTrail-Epoch`); 0 from a leader that gives none
 /// (an older build, or a dataset never promoted).
 fn leader_epoch<B>(response: &ureq::http::Response<B>) -> Epoch {
@@ -1366,7 +1439,8 @@ struct Follower {
     status: Arc<Status>,
     position: Position,
     engine: Engine,
-    max: usize,
+    /// The transaction being collected, from the position on.
+    collected: Option<Collected>,
     /// Names this follower to the leader, which counts it for `--sync-replicas`.
     id: String,
     /// The failures logged so far (#842).
@@ -1483,6 +1557,8 @@ fn start_following(
         .timeout_connect(Some(Duration::from_secs(10)))
         .build()
         .into();
+    // What a crash left of a transaction being collected: it is read again.
+    let _ = std::fs::remove_file(Collected::file(location, &follow.name));
     let handle = handle.clone();
     let location = location.to_owned();
     // On a thread of its own: the leader may be down, or still opening its datasets, when
@@ -1548,7 +1624,7 @@ fn start_following(
                 status,
                 position,
                 engine,
-                max: MAX_READ,
+                collected: None,
                 id: follower_id(),
                 log: RetryLog::default(),
             }
@@ -1589,6 +1665,7 @@ pub fn serve_promoted(
     let Some(p) = Position::read(location, name).filter(|p| p.promoted) else {
         return Ok(false);
     };
+    let _ = std::fs::remove_file(Collected::file(location, name));
     let dir = location.join(&p.dir);
     let engine = crate::admin::open_dataset(&dir, mode)?;
     engine.warm_up();
@@ -1768,6 +1845,18 @@ fn remove_other_copies(location: &Path, name: &str, keep: &str) {
     }
 }
 
+/// Applies `changes` to the copy in one commit; none makes no commit.
+fn apply(
+    engine: &Engine,
+    changes: impl Iterator<Item = Result<(bool, Quad), StoreError>>,
+) -> Result<(), tripletrail::Error> {
+    let mut changes = changes.peekable();
+    if changes.peek().is_none() {
+        return Ok(());
+    }
+    engine.apply_logged(changes)
+}
+
 /// What the follower must do after a read.
 enum Next {
     /// Read again at once: there is more.
@@ -1920,6 +2009,7 @@ impl Follower {
         let status = Arc::clone(&self.status);
         let _applying = status.applying.lock_unpoisoned();
         self.follow.current = i;
+        self.drop_collected();
         if let Some((timeline, generation, offset)) = at {
             self.position.timeline = timeline;
             self.position.generation = generation;
@@ -1943,6 +2033,13 @@ impl Follower {
         Ok(())
     }
 
+    /// Forgets the transaction being collected: it is read again from its start.
+    fn drop_collected(&mut self) {
+        if self.collected.take().is_some() {
+            self.status.set(|s| s.collected = 0);
+        }
+    }
+
     fn failed(&mut self, error: &str, backoff: &mut Duration) {
         fail(&self.follow, &self.status, error, backoff, &mut self.log);
     }
@@ -1962,20 +2059,26 @@ impl Follower {
 
     fn step(&mut self) -> Result<Next, BoxError> {
         let p = &self.position;
+        let from = p.offset + self.collected.as_ref().map_or(0, |c| c.len);
         let wait = self.follow.wait.as_millis().to_string();
+        // A leader that went away without closing the connection (its machine down) is given
+        // up on soon after its wait, so that another of its URLs can be tried. That holds for
+        // the time without a byte from it, not for the whole read: over a slow link a read
+        // takes as long as it takes (#1594).
+        let silence = self.follow.wait + Duration::from_secs(5);
         let request = self
             .follow
             .get(&self.agent, "/log")
             .query("timeline", &p.timeline)
             .query("generation", p.generation.to_string())
-            .query("offset", p.offset.to_string())
-            .query("max", self.max.to_string())
+            .query("offset", from.to_string())
+            .query("max", self.follow.max_read.to_string())
             .query("wait", &wait)
             .query("follower", &self.id)
             .config()
-            // A leader that went away without closing the connection (its machine down) is
-            // given up on soon after its wait, so that another of its URLs can be tried.
-            .timeout_global(Some(self.follow.wait + Duration::from_secs(5)))
+            .timeout_connect(Some(silence.min(Duration::from_secs(10))))
+            .timeout_recv_response(Some(silence))
+            .timeout_per_read(Some(silence))
             // 409 and 410 are answered below, with the leader's reason.
             .http_status_as_error(false)
             .build();
@@ -2038,49 +2141,78 @@ impl Follower {
             .is_some_and(|v| v == "true");
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut response.into_body().into_reader(), &mut bytes)?;
-        let read_whole = bytes.len() >= self.max;
-        let _applying = self.status.applying.lock_unpoisoned();
+        let applying = Arc::clone(&self.status);
+        let _applying = applying.applying.lock_unpoisoned();
         if self.status.stop.load(Ordering::SeqCst) {
             return Ok(Next::Stopped);
+        }
+        let mut scan = LogScan::default();
+        let scanned = match &mut self.collected {
+            Some(collected) => {
+                collected.add(&bytes)?;
+                scan = collected.scan.clone();
+                collected.len
+            }
+            None => {
+                scan.feed(&bytes)?;
+                bytes.len() as u64
+            }
+        };
+        let entries = scan.complete() > 0 || scan.load();
+        if !entries && scanned > 0 {
+            if from + bytes.len() as u64 >= end || bytes.is_empty() {
+                // A log ends with a complete entry: asking again at once would not help.
+                self.drop_collected();
+                return Err(format!(
+                    "the leader's log of generation {} ends inside a transaction: none is complete between {} and {end}",
+                    self.position.generation, self.position.offset
+                )
+                .into());
+            }
+            // A transaction longer than this read: its next part follows.
+            if self.collected.is_none() {
+                let mut collected = Collected::new(&self.location, &self.follow.name)?;
+                collected.add(&bytes)?;
+                self.collected = Some(collected);
+            }
+            self.status.set(|s| {
+                s.state = "following";
+                s.error = None;
+                s.collected = scanned;
+                s.end = end;
+                s.retired = retired;
+                s.last_contact = Some(SystemTime::now());
+            });
+            return Ok(Next::More);
         }
         // Applies every complete transaction of the read, in order, in one commit (#217): one
         // commit per transaction kept the follower far behind a leader taking a few thousand
         // small writes a second. The commit holds what the transactions one after the other
         // do, and nothing of it is applied if it fails, so the position stays where it was.
-        let mut changes = Vec::new();
-        let mut load = None;
-        let mut applied = 0;
-        let mut last_commit = None;
-        let mut skip = self.position.skip;
-        let consumed = tripletrail::store::scan_log(&bytes, |entry| match entry {
-            LogEntry::Transaction(time, quads) => {
-                if skip > 0 {
-                    skip -= 1;
-                } else {
-                    changes.extend(quads);
-                }
-                applied += 1;
-                last_commit = time.or(last_commit);
-                true
+        let skip = self.position.skip;
+        let applied = match &self.collected {
+            Some(collected) => collected
+                .read()
+                .map_err(BoxError::from)
+                .and_then(|log| Ok(apply(&self.engine, log_changes(log, skip))?)),
+            None => {
+                let complete = &bytes[..scan.complete() as usize];
+                apply(&self.engine, log_changes(complete, skip)).map_err(BoxError::from)
             }
-            LogEntry::Load(time) => {
-                load = Some(time);
-                false
-            }
-        })?;
-        if !changes.is_empty() {
-            self.engine
-                .apply_logged(&changes)
-                .map_err(|e| format!("applying transactions of the leader: {e}"))?;
-        }
-        self.position.offset += consumed;
-        self.position.skip = skip;
-        let moved = consumed > 0;
-        if load.is_some() {
+        };
+        // Dropped also when applying it failed: a read from past its end would tell the leader
+        // that this replica holds it (see [`Acks`]).
+        self.drop_collected();
+        applied.map_err(|e| format!("applying transactions of the leader: {e}"))?;
+        // Short of a bulk load: if copying the new base fails, the next read finds it again.
+        self.position.offset += scan.complete();
+        self.position.skip = skip.saturating_sub(scan.transactions());
+        if scan.load() {
             return Ok(Next::Rebase(
                 "the leader bulk loaded data, which its log does not hold".to_owned(),
             ));
         }
+        let moved = scan.complete() > 0;
         let at_end = self.position.offset >= end;
         let next_log = retired && at_end;
         if next_log {
@@ -2094,12 +2226,6 @@ impl Follower {
         if moved || next_log || applied_changed {
             self.position.write(&self.location, &self.follow.name)?;
         }
-        // A transaction larger than a whole read: read more at once.
-        if !moved && read_whole {
-            self.max = self.max.saturating_mul(2).min(1 << 30);
-        } else if moved {
-            self.max = MAX_READ.max(self.max / 2);
-        }
         let now = SystemTime::now();
         let position = self.position.clone();
         self.status.set(|s| {
@@ -2111,14 +2237,14 @@ impl Follower {
             s.applied_epoch = position.applied;
             s.end = if next_log { 0 } else { end };
             s.retired = retired && !next_log;
-            s.applied += applied;
-            s.last_commit = last_commit.or(s.last_commit);
+            s.applied += scan.transactions();
+            s.last_commit = scan.last_commit().or(s.last_commit);
             s.last_contact = Some(now);
             if at_end && !retired {
                 s.caught_up = Some(now);
             }
         });
-        Ok(if moved || next_log || read_whole {
+        Ok(if moved || next_log {
             Next::More
         } else {
             Next::Wait
@@ -2137,6 +2263,7 @@ impl Follower {
         )?;
         let old = std::mem::replace(&mut self.position, position);
         self.engine = engine.clone();
+        self.drop_collected();
         engine.warm_up();
         self.handle.attach_as(
             &self.follow.name,
@@ -2144,7 +2271,6 @@ impl Follower {
             Some(self.location.join(&self.position.dir)),
             Mode::ReadOnly,
         );
-        self.max = MAX_READ;
         let position = self.position.clone();
         self.status.set(|s| {
             s.state = "following";

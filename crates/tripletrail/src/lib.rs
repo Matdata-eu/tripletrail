@@ -4328,12 +4328,16 @@ impl Engine {
     }
 
     /// Applies a transaction another store logged (#217: a follower replaying its leader's
-    /// write-ahead log, read with [`tripletrail_store::scan_log`]) in one commit, and brings
-    /// the caches up to date. The changes are applied in order, each as it is: an insert of
+    /// write-ahead log, read with [`tripletrail_store::log_changes`]) in one commit, and brings
+    /// the caches up to date. The changes are taken one at a time and kept as ids, so a long
+    /// transaction is never in memory as text (#1594); an error among them commits nothing. The changes are applied in order, each as it is: an insert of
     /// a quad present or a removal of one absent does nothing, so applying a run of
     /// transactions again onto a store that has them leaves it as it is. Only on the tripletrail
     /// store.
-    pub fn apply_logged(&self, changes: &[(bool, Quad)]) -> Result<(), Error> {
+    pub fn apply_logged(
+        &self,
+        changes: impl IntoIterator<Item = Result<(bool, Quad), tripletrail_store::StoreError>>,
+    ) -> Result<(), Error> {
         let Dataset::TripleTrail(store) = &self.store else {
             return Err(Error::Request(
                 "Following a write-ahead log needs the tripletrail store".to_owned(),
@@ -4341,8 +4345,9 @@ impl Engine {
         };
         let ((), applied) = store
             .transaction_from_leader(|t| {
-                for (insert, quad) in changes {
-                    if *insert {
+                for change in changes {
+                    let (insert, quad) = change?;
+                    if insert {
                         t.insert(quad.as_ref());
                     } else {
                         t.remove(quad.as_ref());
