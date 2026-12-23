@@ -165,9 +165,8 @@ const SLOW_COMMIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// What [`Store::commit`] did, for the log of slow commits.
 #[derive(Default)]
 struct Applied {
-    /// The delta was folded into the segments (runs written): the time its lookups in the
-    /// stored quads took.
-    folded: Option<std::time::Duration>,
+    /// The delta was folded into the segments (runs written).
+    folded: Option<index::Folded>,
     /// Time spent writing a checkpoint, zero without one.
     checkpoint: std::time::Duration,
     /// The [`Store::generation`] the commit made; `None` when it changed nothing.
@@ -1585,10 +1584,7 @@ impl Store {
                 (applied_at - logged - applied.checkpoint).as_millis(),
                 (total - applied_at).as_millis(),
                 match applied.folded {
-                    Some(looked_up) => format!(
-                        " folding the delta in, of which {} ms looking its changes up",
-                        looked_up.as_millis()
-                    ),
+                    Some(folded) => format!(" {folded}"),
                     None => String::new(),
                 },
                 if applied.checkpoint.is_zero() {

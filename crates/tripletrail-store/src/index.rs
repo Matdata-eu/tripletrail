@@ -522,12 +522,14 @@ impl Perm {
     ///
     /// With `pinned`, the segment is never rewritten: the changes go to runs, which take
     /// memory in proportion to them.
+    ///
+    /// Also returns why the permutation was written again in full, when it was.
     fn folded(
         &self,
         delta: &[(Key, i64)],
         spill: Option<&crate::persist::Spill>,
         pinned: bool,
-    ) -> Perm {
+    ) -> (Perm, Option<Rewrite>) {
         let rewrite = !pinned;
         let keep = |runs: Arc<[Run]>, runs_stats| Perm {
             segment: Arc::clone(&self.segment),
@@ -538,14 +540,19 @@ impl Perm {
             ..Perm::default()
         };
         if delta.is_empty() {
-            return keep(Arc::clone(&self.runs), Arc::clone(&self.runs_stats));
+            return (
+                keep(Arc::clone(&self.runs), Arc::clone(&self.runs_stats)),
+                None,
+            );
         }
         if rewrite && self.runs.is_empty() && self.segment.len < RUNS_FROM.load(Ordering::Relaxed) {
-            return Perm {
-                segment: fold(&self.segment, delta, spill),
+            let (segment, why) = fold(&self.segment, delta, spill);
+            let perm = Perm {
+                segment,
                 base_id: new_id(),
                 ..Perm::default()
             };
+            return (perm, why);
         }
         // A change that undoes one of a run (a removed quad added back, an added one
         // removed) takes that run out: merging all of them is simplest, and rare.
@@ -568,7 +575,14 @@ impl Perm {
         } else {
             RUNS_RATIO
         };
-        if rewrite && (in_runs * ratio >= self.segment.len || (undoes && self.frozen > 0)) {
+        let why = if in_runs * ratio >= self.segment.len {
+            Some(Rewrite::Runs)
+        } else if undoes && self.frozen > 0 {
+            Some(Rewrite::Undo)
+        } else {
+            None
+        };
+        if rewrite && why.is_some() {
             // Everything into a new segment, counted as it is written.
             let mut counts = crate::stats::StatsBuilder::default();
             let segment = Segment::from_sorted_in(
@@ -580,11 +594,12 @@ impl Perm {
                 spill,
             );
             let _ = segment.stats.set(Arc::new(counts.finish()));
-            return Perm {
+            let perm = Perm {
                 segment: Arc::new(segment),
                 base_id: new_id(),
                 ..Perm::default()
             };
+            return (perm, why);
         }
         let stats = Arc::new(
             self.stored_stats()
@@ -630,7 +645,7 @@ impl Perm {
         if !runs.is_empty() {
             let _ = runs_stats.set(stats);
         }
-        keep(runs.into(), runs_stats)
+        (keep(runs.into(), runs_stats), None)
     }
 
     /// The segment with the runs folded in, and its counts, for a merge in the background:
@@ -1499,7 +1514,9 @@ impl QuadIndex {
         let spill = self.spill.clone();
         let pinned = self.pinned;
         self.perms.par_iter_mut().for_each(|perm| {
-            *perm = perm.folded(&perm.flat().merged(), spill.as_deref(), pinned);
+            *perm = perm
+                .folded(&perm.flat().merged(), spill.as_deref(), pinned)
+                .0;
         });
     }
 
@@ -1521,9 +1538,9 @@ impl QuadIndex {
     /// Applies `changes` (`true`: insert, `false`: remove; each quad at most once) and
     /// folds them with the deltas into new segments, in one pass over each permutation:
     /// for a write that would fill the delta anyway, cheaper than inserting it into the
-    /// persistent sets and compacting after. Returns the time the lookups of the changes in
-    /// the stored quads took, for the slow-commit log (#437).
-    pub(crate) fn fold_in(&mut self, changes: &[(Key, bool)]) -> std::time::Duration {
+    /// persistent sets and compacting after. Returns what it did, for the slow-commit log
+    /// (#437).
+    pub(crate) fn fold_in(&mut self, changes: &[(Key, bool)]) -> Folded {
         let start = std::time::Instant::now();
         let current = self.perms[0].flat().merged();
         // Which changes change anything, looked up in parallel: a large write is mostly
@@ -1556,13 +1573,16 @@ impl QuadIndex {
             delta.into_iter().collect()
         };
         delta.par_sort_unstable();
-        self.fold_spog(delta);
-        looked_up
+        Folded {
+            looked_up,
+            rewritten: self.fold_spog(delta),
+        }
     }
 
     /// Folds `delta`, the sorted SPOG changes relative to the segments, into every
-    /// permutation, leaving no delta. `self.len` must already count it.
-    fn fold_spog(&mut self, mut delta: Vec<(Key, i64)>) {
+    /// permutation, leaving no delta. `self.len` must already count it. Returns why, for each
+    /// permutation written again in full.
+    fn fold_spog(&mut self, mut delta: Vec<(Key, i64)>) -> Vec<Rewrite> {
         let spill = self.spill.clone();
         let pinned = self.pinned;
         if delta.len() >= sequential_fold_from() {
@@ -1570,6 +1590,7 @@ impl QuadIndex {
             // keys are the last one's, permuted again and sorted on every core. In parallel,
             // eight copies of the changes were in memory at once, which for a `MOVE` of 11
             // million quads was most of its peak (#1534).
+            let mut rewritten = Vec::new();
             for (i, perm) in self.perms.iter_mut().enumerate() {
                 if i > 0 {
                     let back = inverse(&ORDERS[i - 1]);
@@ -1579,12 +1600,14 @@ impl QuadIndex {
                         .for_each(|(q, _)| *q = permute(&permute(q, &back), order));
                     delta.par_sort_unstable();
                 }
-                *perm = perm.folded(&delta, spill.as_deref(), pinned);
+                let (folded, why) = perm.folded(&delta, spill.as_deref(), pinned);
+                *perm = folded;
+                rewritten.extend(why);
             }
-            return;
+            return rewritten;
         }
-        self.perms.par_iter_mut().enumerate().for_each(|(i, perm)| {
-            *perm = if i == 0 {
+        let fold = |(i, perm): (usize, &mut Perm)| {
+            let (folded, why) = if i == 0 {
                 perm.folded(&delta, spill.as_deref(), pinned)
             } else {
                 let mut keys: Vec<(Key, i64)> = delta
@@ -1594,7 +1617,12 @@ impl QuadIndex {
                 keys.par_sort_unstable();
                 perm.folded(&keys, spill.as_deref(), pinned)
             };
-        });
+            *perm = folded;
+            why
+        };
+        let rewritten: Vec<Option<Rewrite>> =
+            self.perms.par_iter_mut().enumerate().map(fold).collect();
+        rewritten.into_iter().flatten().collect()
     }
 
     /// Whether a quad is in a named graph: one seek.
@@ -1837,18 +1865,22 @@ impl QuadIndex {
 
 /// `segment` with `delta` (its sorted changes: `1` added, `-1` removed) folded in. A delta
 /// small next to the segment touches few blocks, so only those are rewritten (#213); a
-/// segment left with many part-full blocks, or a large delta, is rebuilt in full.
+/// segment left with many part-full blocks, or a large delta, is rebuilt in full: then also
+/// why.
 fn fold(
     segment: &Arc<Segment>,
     delta: &[(Key, i64)],
     spill: Option<&crate::persist::Spill>,
-) -> Arc<Segment> {
+) -> (Arc<Segment>, Option<Rewrite>) {
     if delta.len() * PARTIAL_RATIO <= segment.len {
         let merged = Arc::new(segment.merged(delta, spill));
         return if merged.is_fragmented() {
-            Arc::new(Segment::from_sorted_in(merged.iter(), spill))
+            (
+                Arc::new(Segment::from_sorted_in(merged.iter(), spill)),
+                Some(Rewrite::Fragmented),
+            )
         } else {
-            merged
+            (merged, None)
         };
     }
     let mut counts = crate::stats::StatsBuilder::default();
@@ -1861,7 +1893,7 @@ fn fold(
         spill,
     );
     let _ = rebuilt.stats.set(Arc::new(counts.finish()));
-    Arc::new(rebuilt)
+    (Arc::new(rebuilt), Some(Rewrite::Changes))
 }
 
 /// The changes of `runs` and `delta` together, in order, as one sorted list of changes to
@@ -1960,6 +1992,58 @@ impl RunCursor {
             self.range.seek(&self.segment, key);
             self.head = self.range.next(&self.segment);
         }
+    }
+}
+
+/// Why a fold wrote a whole permutation again, rather than a run or the blocks its changes
+/// touch: what takes the time of a slow commit on a large store (#1576).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rewrite {
+    /// The changes and the runs together were too many for the segment ([`RUNS_RATIO`]).
+    Runs,
+    /// A change undid one of a run while a merge in the background was folding the runs in.
+    Undo,
+    /// The changes were too many for the segment ([`PARTIAL_RATIO`]).
+    Changes,
+    /// Earlier folds had left the segment with too many part-full blocks.
+    Fragmented,
+}
+
+/// What a fold did, for the log of slow commits.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Folded {
+    /// The time the lookups of the changes in the stored quads took.
+    pub(crate) looked_up: std::time::Duration,
+    /// The permutations written again in full, each with why.
+    pub(crate) rewritten: Vec<Rewrite>,
+}
+
+impl std::fmt::Display for Folded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "folding the delta in, of which {} ms looking its changes up",
+            self.looked_up.as_millis()
+        )?;
+        if self.rewritten.is_empty() {
+            return Ok(());
+        }
+        let n = self.rewritten.len();
+        write!(f, ", {n} of {PERMS} permutations rewritten in full (")?;
+        let mut first = true;
+        for (why, text) in [
+            (Rewrite::Runs, "many changes in runs"),
+            (Rewrite::Undo, "a change undone during a merge"),
+            (Rewrite::Changes, "many changes at once"),
+            (Rewrite::Fragmented, "part-full blocks"),
+        ] {
+            let n = self.rewritten.iter().filter(|w| **w == why).count();
+            if n > 0 {
+                write!(f, "{}{text}: {n}", if first { "" } else { ", " })?;
+                first = false;
+            }
+        }
+        f.write_str(")")
     }
 }
 
