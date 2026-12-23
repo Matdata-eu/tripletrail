@@ -400,21 +400,38 @@ fn kept(
                     iris.extend(met.iter().map(|&i| Arc::clone(index.iri(i))));
                     true
                 }
-                Some(met) if met.len() <= KEPT_INDEXED_WINDOW => {
-                    let rest = all.sparql.replacen(part.as_str(), "", 1);
-                    for chunk in met.chunks(NAMED_CHUNK) {
-                        let names: Vec<String> = chunk.iter().map(|&i| index.name(i)).collect();
-                        read_iris(
-                            &format!(
-                                "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{rest} }}",
-                                names.join(" ")
-                            ),
-                            &mut iris,
-                        )?;
+                Some(met) => {
+                    // Filters the index holds the values of are tested there, however many
+                    // features the box holds, as the facets test them (#1544): past
+                    // [`KEPT_INDEXED_WINDOW`] one query tested the box again on every feature,
+                    // and took seconds once its candidates passed the query memory (#1619).
+                    // Not on a stale index: the filters are tested on the data as it is now.
+                    let tested = if stale || all.search.is_some() {
+                        None
+                    } else {
+                        super::kept_in_index(index, &met, None, &all)
+                    };
+                    if let Some(kept) = tested {
+                        iris.extend(kept.iter().map(|&i| Arc::clone(index.iri(i))));
+                        true
+                    } else if met.len() > KEPT_INDEXED_WINDOW {
+                        false
+                    } else {
+                        let rest = all.sparql.replacen(part.as_str(), "", 1);
+                        for chunk in met.chunks(NAMED_CHUNK) {
+                            let names: Vec<String> = chunk.iter().map(|&i| index.name(i)).collect();
+                            read_iris(
+                                &format!(
+                                    "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{rest} }}",
+                                    names.join(" ")
+                                ),
+                                &mut iris,
+                            )?;
+                        }
+                        true
                     }
-                    true
                 }
-                _ => false,
+                None => false,
             },
             _ => false,
         };
