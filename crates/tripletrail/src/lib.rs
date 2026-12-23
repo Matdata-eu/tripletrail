@@ -4262,13 +4262,16 @@ impl Engine {
         // Joins written as filters (#185), from what the store held before the update and
         // only for predicates no operation of it may write.
         let written = equality::written_predicates(&update);
-        let snapshot = match &self.store {
-            Dataset::TripleTrail(store) => Some(store.snapshot()),
-            _ => None,
-        };
+        // Taken when a WHERE asks, inside the transaction: an update that waits for its turn
+        // would keep the store as it was when it came, a copy of its recent changes for every
+        // commit meanwhile (#1591). No commit comes between the operations.
+        let snapshot = std::cell::OnceCell::new();
         let resource = |p: &NamedNode| -> bool {
+            let Dataset::TripleTrail(store) = &self.store else {
+                return false;
+            };
             written.as_ref().is_some_and(|w| !w.contains(p))
-                && snapshot.as_ref().is_some_and(|s| resources(s)(p))
+                && resources(snapshot.get_or_init(|| store.snapshot()))(p)
         };
         // BINDs computed on every core (#292).
         let prepare = |pattern: spargebra::algebra::GraphPattern,

@@ -545,7 +545,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (`…/data`) and a REST API write. Writes to a dataset wait for one another, and a few slow
   ones (with a kept entailment, say) would otherwise hold every worker while reads queue
   behind them. However many writes wait, they hold no more than `--threads` threads; other
-  requests, POSTs that only read included, run on the workers.
+  requests, POSTs that only read included, run on the workers. Each of those threads holds the
+  update it is waiting with in memory, a few times the size of its text.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
   `MINUS`, `EXISTS`, `FILTER`, `GROUP BY` and the aggregates of its groups run on, for one
