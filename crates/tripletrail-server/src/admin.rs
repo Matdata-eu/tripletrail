@@ -32,7 +32,7 @@
 
 use crate::{HttpError, Params, Reply, State, json_reply};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -201,13 +201,31 @@ pub(crate) struct Alias {
     pub(crate) previous: Option<String>,
 }
 
+/// What the answer (503, with `Retry-After`) says of a name in [`Registry::opening`].
+pub(crate) const BEING_OPENED: &str = " is still being opened";
+
 #[derive(Default)]
 pub(crate) struct Registry {
     pub(crate) datasets: BTreeMap<String, Arc<Entry>>,
     pub(crate) aliases: BTreeMap<String, Alias>,
+    /// The names of datasets and aliases that the start flags or `.datasets.json` give and
+    /// that are not served yet (#1580): no request may give one to something else meanwhile.
+    pub(crate) opening: BTreeSet<String>,
 }
 
 impl Registry {
+    /// Refuses a change under a name that is still being opened: another dataset or alias
+    /// there would take its place, and `.datasets.json` would forget it.
+    fn check_opened(&self, name: &str) -> Result<(), HttpError> {
+        if self.opening.contains(name) {
+            return Err(HttpError(
+                503,
+                format!("{name}{BEING_OPENED}: try again once it is (see /$/ready)"),
+            ));
+        }
+        Ok(())
+    }
+
     /// The dataset a name means: an alias's target, or the dataset of that name.
     pub(crate) fn resolve(&self, name: &str) -> Option<Arc<Entry>> {
         let name = self.aliases.get(name).map_or(name, |a| a.target.as_str());
@@ -1408,6 +1426,7 @@ fn add_dataset(state: &State, params: &Params) -> Result<Reply, HttpError> {
     }
     {
         let registry = state.registry.read_unpoisoned();
+        registry.check_opened(&name)?;
         if registry.datasets.contains_key(&name) || registry.aliases.contains_key(&name) {
             return Err(HttpError(
                 409,
@@ -1823,6 +1842,8 @@ fn restore(state: &State, engine: &Engine, file: &str) -> Result<(), HttpError> 
 fn set_alias(state: &State, alias: &str, target: &str, replace: bool) -> Result<Reply, HttpError> {
     let target = target.strip_prefix('/').unwrap_or(target);
     let mut registry = state.registry.write_unpoisoned();
+    registry.check_opened(alias)?;
+    registry.check_opened(target)?;
     if registry.datasets.contains_key(alias) {
         return Err(HttpError(
             409,
@@ -1954,6 +1975,7 @@ const DETACH_WAIT: Duration = Duration::from_secs(3600);
 fn detach(state: &Arc<State>, name: &str, params: &Params) -> Result<Reply, HttpError> {
     {
         let mut registry = state.registry.write_unpoisoned();
+        registry.check_opened(name)?;
         if registry.aliases.remove(name).is_some() {
             drop(registry);
             crate::kept::save_or_500(state)?;

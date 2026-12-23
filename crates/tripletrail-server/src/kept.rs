@@ -72,6 +72,13 @@ impl Book {
             unserved: read(location)?,
         })
     }
+
+    /// The names of the entries not served.
+    pub(crate) fn names(&self) -> std::collections::BTreeSet<String> {
+        let datasets = self.unserved.datasets.iter().map(|d| &d.name);
+        let aliases = self.unserved.aliases.iter().map(|a| &a.name);
+        datasets.chain(aliases).cloned().collect()
+    }
 }
 
 /// Takes the entry `name` (a dataset or an alias) out of the entries read but not served:
@@ -320,10 +327,18 @@ pub(crate) fn restore(handle: &crate::Handle) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     };
     // Read when the server was built; what is not served here stays in it, and in the file.
-    let kept = state.kept.lock_unpoisoned().unserved.clone();
+    let (kept, names) = {
+        let book = state.kept.lock_unpoisoned();
+        (book.unserved.clone(), book.names())
+    };
+    // --follow opens its datasets on threads of their own, perhaps after this.
+    #[cfg(feature = "replication")]
+    let followed = |name: &str| state.replicas.lock_unpoisoned().contains_key(name);
+    #[cfg(not(feature = "replication"))]
+    let followed = |_: &str| false;
     let mut served = Vec::new();
     for d in kept.datasets {
-        let taken = {
+        let taken = followed(&d.name) || {
             let registry = state.registry.read_unpoisoned();
             registry.datasets.contains_key(&d.name) || registry.aliases.contains_key(&d.name)
         };
@@ -424,6 +439,11 @@ pub(crate) fn restore(handle: &crate::Handle) -> Result<Vec<String>, String> {
                 previous: a.previous,
             },
         );
+    }
+    // What was left out, with a warning, is no longer on its way: its name is free.
+    // A replica's is still on its way, whatever the file says.
+    for name in names.iter().filter(|name| !followed(name)) {
+        registry.opening.remove(name);
     }
     drop(registry);
     // The entries served now are the registry's; those left out stay as they were.
