@@ -7,7 +7,9 @@
 //! own while the updates go on. A round ends when the child has run its updates, or in a
 //! `SIGKILL`: some time after an update was acknowledged, or after a compaction got to some step.
 //! After every round the store is opened again and must hold exactly what a simple model holds
-//! after the acknowledged updates, or after one more: the update that was running. The spatial
+//! after the acknowledged updates, or after one more: the update that was running, in each of its
+//! eight quad indexes. (A graph without quads is no graph to the model, so `CLEAR` and `DROP` are
+//! the same to it.) The spatial
 //! index must then answer box and nearest queries as a scan of the model does, and hold as many
 //! geometries as an index built from scratch. The child checks the same between its updates, on
 //! the index that those updates changed.
@@ -42,16 +44,20 @@ use oxigraph::model::{GraphName, Literal, NamedNode, Quad, Term};
 use oxigraph::sparql::QueryResults;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 use tripletrail::Engine;
 use tripletrail::spatial::SpatialIndex;
 use tripletrail::store::Dataset;
-use tripletrail_store::{OnlineCompaction, OnlineOutcome, Store};
+use tripletrail_store::{GraphSelector, OnlineCompaction, OnlineOutcome, Snapshot, Store, TermId};
 
 const EX: &str = "http://example.com/";
+const SIGKILL: i32 = 9;
 const GEO: &str = "http://www.opengis.net/ont/geosparql#";
 const PREFIXES: &str = "PREFIX ex: <http://example.com/>
 PREFIX geo: <http://www.opengis.net/ont/geosparql#>
@@ -118,6 +124,14 @@ impl Size {
             Self::Fold => 8_000,
             Self::Big => 250_000,
         }
+    }
+
+    /// How long a round may take before its child counts as hung.
+    fn limit(self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Small | Self::Fold => 300,
+            Self::Big => 3600,
+        })
     }
 
     /// The rounds of one store's life.
@@ -292,9 +306,12 @@ fn number(q: &Quad) -> (usize, Id) {
 struct Model([BTreeSet<Id>; GRAPHS]);
 
 impl Model {
+    /// What the store holds, after checking that its eight quad indexes hold the same.
     fn read(store: &Store) -> Self {
+        let snapshot = store.snapshot();
+        check_permutations(&snapshot);
         let mut graphs: [Vec<Id>; GRAPHS] = Default::default();
-        for q in store.iter() {
+        for q in snapshot.quads_for_pattern(None, None, None, None) {
             let (g, t) = number(&q);
             graphs[g].push(t);
         }
@@ -325,6 +342,75 @@ impl Model {
             }
         }
         text
+    }
+}
+
+/// Checks that every quad index holds the quads of the first one (SPOG), each once and in its
+/// own order: a merge, a compaction or a replay writes each of them apart, and a query reads
+/// one of them.
+fn check_permutations(snapshot: &Snapshot) {
+    use GraphSelector::{All, Default, Graph};
+    const SPOG: [usize; 4] = [0, 1, 2, 3];
+    // The terms may be gone from the dictionary, and then no quad has them.
+    let predicates: Vec<TermId> = (PREDICATES.iter())
+        .filter_map(|p| snapshot.term_id(NamedNode::new_unchecked(*p).as_ref().into()))
+        .collect();
+    let graphs: Vec<GraphSelector> = std::iter::once(Default)
+        .chain((1..GRAPHS).filter_map(|g| {
+            let g = iri(format_args!("g{g}"));
+            snapshot.term_id(g.as_ref().into()).map(Graph)
+        }))
+        .collect();
+    // The quads of an index, read in parts that are each in its order.
+    let read = |name: &str,
+                order: [usize; 4],
+                graphs: &[GraphSelector],
+                predicates: &[Option<TermId>],
+                by: usize| {
+        let mut quads: Vec<[TermId; 4]> = Vec::new();
+        for &graph in graphs {
+            for &p in predicates {
+                let from = quads.len();
+                quads.extend(snapshot.quad_ids_sorted(None, p, None, graph, by));
+                assert!(
+                    quads[from..].is_sorted_by_key(|q| order.map(|i| q[i])),
+                    "{name} is not in its order: another index was read, or this one is damaged"
+                );
+            }
+        }
+        quads.sort_unstable();
+        quads
+    };
+    let each: Vec<Option<TermId>> = predicates.into_iter().map(Some).collect();
+    let spog = read("SPOG", SPOG, &[All], &[None], 0);
+    for (name, order, graphs, predicates, by) in [
+        ("POSG", [1, 2, 0, 3], &[All][..], &[None][..], 1),
+        ("OSPG", [2, 0, 1, 3], &[All], &[None], 2),
+        ("PSOG", [1, 0, 2, 3], &[All], &each, 0),
+        ("GSPO", [3, 0, 1, 2], &graphs, &[None], 0),
+        ("GPOS", [3, 1, 2, 0], &graphs, &[None], 1),
+        ("GOSP", [3, 2, 0, 1], &graphs, &[None], 2),
+        ("GPSO", [3, 1, 0, 2], &graphs, &each, 0),
+    ] {
+        let quads = read(name, order, graphs, predicates, by);
+        if quads != spog {
+            let (held, all): (BTreeSet<_>, BTreeSet<_>) = (
+                quads.iter().copied().collect(),
+                spog.iter().copied().collect(),
+            );
+            let some = |a: &BTreeSet<[TermId; 4]>, b: &BTreeSet<[TermId; 4]>| {
+                let terms = |q: &[TermId; 4]| q.map(|t| snapshot.term(t));
+                let first: Vec<_> = a.difference(b).take(3).map(terms).collect();
+                format!("{}: {first:?}", a.difference(b).count())
+            };
+            panic!(
+                "{name} holds {} quads and SPOG {}; it lacks {}\nand has too many {}",
+                quads.len(),
+                spog.len(),
+                some(&all, &held),
+                some(&held, &all)
+            );
+        }
     }
 }
 
@@ -790,6 +876,18 @@ fn round(
     if let End::AfterUpdates(0, after) = end {
         kill(&mut child, after);
     }
+    // A child that hangs is killed, which ends the loop below.
+    let hung = Arc::new(AtomicBool::new(false));
+    let (finished, wait) = std::sync::mpsc::channel::<()>();
+    let watch = std::thread::spawn({
+        let (hung, pid) = (Arc::clone(&hung), child.id().to_string());
+        move || {
+            if wait.recv_timeout(size.limit()) == Err(RecvTimeoutError::Timeout) {
+                hung.store(true, Ordering::SeqCst);
+                let _ = Command::new("kill").args(["-9", &pid]).status();
+            }
+        }
+    });
     let lines = BufReader::new(child.stdout.take().unwrap()).lines();
     // To the end, also after a kill: what the child wrote before it counts.
     for line in lines.map_while(Result::ok) {
@@ -820,15 +918,25 @@ fn round(
             ended = true;
         }
     }
+    // Before the child is waited for: until then no other process can have its number.
+    drop(finished);
+    watch.join().unwrap();
     let status = child.wait().unwrap();
     // A panic of a thread in the background fails the round too.
     let errors = std::fs::read_to_string(&errors).unwrap_or_default();
     assert!(
-        (status.success() && ended || killed) && !errors.contains("panicked at"),
-        "the child failed after update {done} ({status}):\n{errors}"
+        (status.success() && ended || killed && status.signal() == Some(SIGKILL))
+            && !hung.load(Ordering::SeqCst)
+            && !errors.contains("panicked at"),
+        "the child failed{} after update {done} ({status}):\n{errors}",
+        if hung.load(Ordering::SeqCst) {
+            " to end in time"
+        } else {
+            ""
+        }
     );
     // It may have ended before the kill.
-    let killed = killed && !status.success();
+    let killed = killed && status.signal() == Some(SIGKILL);
     if killed {
         *counts.entry("kills".into()).or_default() += 1;
         if last_step.is_some() {
@@ -963,7 +1071,10 @@ fn graph_operations_and_kills_match_a_model() {
             "compactions",
             "box queries by the index",
         ] {
-            assert!(counts.contains_key(what), "no {what} in {counts:?}");
+            assert!(
+                counts.get(what).is_some_and(|n| *n > 0),
+                "no {what} in {counts:?}"
+            );
         }
     }
 }
