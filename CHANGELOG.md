@@ -11,6 +11,19 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
 [`changelog.d/`](changelog.d/README.md): while `Cargo.toml` names a released version,
 `.github/scripts/release-notes.sh --check` refuses entries left there.
 
+### Fixed
+
+- The map's feature list (`/{ds}/tiles/features`) of a large area with a facet filter or a named
+  graph no longer runs a query over the area's features once the map is warmed up: the filters are
+  tested in the map's facet index, as its facets do (#1619). In 0.7.0 such a list could take
+  several times longer than in 0.6.1, once that query passed its share of the query memory.
+- An online compaction waits for a build of the spatial index and for the end of a write, as it
+  does for queries. Before, a build in the background could panic when the compaction replaced
+  the data under it (#1611).
+- A read replica no longer says that it is caught up (`behindBytes` and `lagSeconds` 0) before its
+  leader has told it how long the log is that it reads next: after a new base, a checkpoint of the
+  leader, or a restart. `behindBytes` is null until then (#1610).
+
 ## 0.7.0 - 2026-12-23
 
 Finer access for applications that share a server, and updates that say what they changed: keys that may only add data, never remove it; admins of a group of datasets by name pattern; `$name` request parameters that give values to a query's variables; and an update's answer that counts what it added and removed. Shapes held in the data are read in place, and a dataset can show only the classes with shapes. The admin UI and the tools app get API and GraphQL tabs, Records imports CSV in three steps with links by key and geometry, and spatial joins, value joins and filtered maps are much faster and lighter. Read the upgrade notes first.

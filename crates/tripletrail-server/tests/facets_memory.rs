@@ -117,3 +117,50 @@ fn a_collection_too_large_for_its_share_is_counted_alone_or_marked() {
         );
     }
 }
+
+/// The feature list of a box with a filter tests both in the facet index, without a query over
+/// the box's features (#1619): a query memory too small for that query does not matter to it.
+/// Without the index the query runs, and fails.
+#[test]
+fn a_filtered_box_is_listed_from_the_facet_index() {
+    let dir = tripletrail_testdir::tempdir("list-memory");
+    let limits = dir.join("limits.json");
+    std::fs::write(
+        &limits,
+        r#"{ "datasets": { "tight": { "queryMemory": "16KiB" }, "cold": { "queryMemory": "16KiB" } } }"#,
+    )
+    .unwrap();
+    let ttl = data();
+    let engines = ["roomy", "tight", "cold"].map(|name| {
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        (name.to_owned(), engine)
+    });
+    let server = Server::bind(
+        "127.0.0.1:0",
+        engines,
+        Options {
+            threads: 4,
+            limits: Some(limits),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    handle.warm_map("tight").unwrap();
+    let list = |ds: &str| {
+        facets(&format!(
+            "{base}/{ds}/tiles/features?collection=Class0&kind=k3&bbox=4.2,49.8,5.05,60&limit=5"
+        ))
+    };
+    let (status, tight) = list("tight");
+    assert_eq!(status, 200, "{tight}");
+    let (status, roomy) = list("roomy");
+    assert_eq!(status, 200, "{roomy}");
+    assert!(roomy["total"].as_u64().unwrap() > 200, "{roomy}");
+    assert_eq!(tight, roomy);
+    assert_eq!(list("cold").0, 503);
+}

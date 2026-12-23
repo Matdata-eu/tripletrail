@@ -2138,6 +2138,12 @@ impl Engine {
     /// A read of the store that an online compaction waits for (see
     /// [`tripletrail_store::Store::reading`]): a query looks ids of its view up in what the
     /// engine derived from the data (the spatial index, say), which a compaction drops.
+    ///
+    /// A write brings that up to date from the ids its commit changed, so it holds one from
+    /// before the commit until then (#1611). It takes it in its transaction: a compaction
+    /// replaces the data under the writer lock, so there it never has to wait, and a write
+    /// that waits for the lock holds up no compaction. Only an update takes it before, since
+    /// its rewrite reads the index too.
     fn reading(&self) -> Option<tripletrail_store::Reading> {
         match &self.store {
             Dataset::TripleTrail(store) => Some(store.reading()),
@@ -4227,6 +4233,12 @@ impl Engine {
             after: &after,
             editable: has_editable.then_some(&editable as &tripletrail_store::RowsOn<'_>),
         };
+        let mut _reading = None;
+        let write = |t: &mut tripletrail_store::Transaction<'_>,
+                     filter: Option<&Arc<tripletrail_store::RowFilter>>| {
+            _reading = self.reading();
+            write(t, filter)
+        };
         let result = tripletrail_store::table_scope(|| store.write_guarded(Some(guard), write));
         match result {
             Ok(changes) => {
@@ -4250,6 +4262,7 @@ impl Engine {
         mut update: spargebra::Update,
         rewrite: bool,
     ) -> Result<Option<UpdateCounts>, Error> {
+        let _reading = self.reading();
         update = self.search_rewrite_update(update, false, true)?;
         if rewrite && self.spatial_rewrite_on() {
             let (rewritten, stats) = tripletrail_spatial::rewrite_update(update, self);
@@ -4333,8 +4346,10 @@ impl Engine {
                 "Following a write-ahead log needs the tripletrail store".to_owned(),
             ));
         };
+        let mut _reading = None;
         let ((), applied) = store
             .transaction_from_leader(|t| {
+                _reading = self.reading();
                 for (insert, quad) in changes {
                     if *insert {
                         t.insert(quad.as_ref());
@@ -4383,8 +4398,10 @@ impl Engine {
         }
         // The engine's cancellation (a pipeline step's timeout, say) stops it (#647): the
         // graph then stays as it was.
+        let mut _reading = None;
         let (count, changes) = store
             .transaction_with_changes(|t| {
+                _reading = self.reading();
                 Ok::<_, tripletrail_store::StoreError>(
                     t.entail_until(into, regime, &|| self.is_cancelled()),
                 )
@@ -4454,8 +4471,10 @@ impl Engine {
             let quads: Vec<Quad> = store
                 .quads_for_pattern(None, None, None, Some(old.as_ref().into()))
                 .collect();
+            let mut _reading = None;
             let ((), changes) = store
                 .transaction_with_changes(|t| {
+                    _reading = self.reading();
                     t.remove_all(&quads);
                     Ok::<_, tripletrail_store::StoreError>(())
                 })
@@ -4567,6 +4586,8 @@ impl Engine {
         if let Some(i) = &*self.spatial.index.lock_unpoisoned() {
             return Ok(Arc::clone(i));
         }
+        // A build looks the ids of a snapshot up in the store.
+        let _reading = self.reading();
         let _building = self.spatial.build.lock_unpoisoned();
         const ATTEMPTS: usize = 3;
         for attempt in 1..=ATTEMPTS {
@@ -5399,8 +5420,10 @@ impl Engine {
                 return Ok(());
             }
         };
+        let mut _reading = None;
         let ((), changes) = store
             .transaction_with_changes(|t| {
+                _reading = self.reading();
                 let graph = match replace {
                     Replace::Nothing => None,
                     Replace::Graph(g) => Some(Some(g)),
@@ -5435,6 +5458,8 @@ impl Engine {
     /// Adds a quad, keeping the spatial index and the networks it doesn't affect.
     pub fn insert(&self, quad: &Quad) -> Result<(), Error> {
         let (changed, generation) = self.write_quad(true, quad)?;
+        // Brought up to date from the quad: its ids are looked up now.
+        let _reading = self.reading();
         self.refresh_quad(true, quad, changed, generation);
         Ok(())
     }
@@ -5442,6 +5467,7 @@ impl Engine {
     /// Removes a quad, keeping the spatial index and the networks it doesn't affect.
     pub fn remove(&self, quad: &Quad) -> Result<(), Error> {
         let (changed, generation) = self.write_quad(false, quad)?;
+        let _reading = self.reading();
         self.refresh_quad(false, quad, changed, generation);
         Ok(())
     }
@@ -5520,6 +5546,7 @@ impl Engine {
             self.invalidate();
             return Ok(result?);
         }
+        let _reading = self.reading();
         let predicates = predicates.iter().map(|p| p.as_str()).collect();
         self.refresh(
             &predicates,
