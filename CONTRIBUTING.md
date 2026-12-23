@@ -172,7 +172,9 @@ file names. Use one pull request per crate family (decision record 0018).
 3. Add the release's entry at the top of `crates/tripletrail-server/ui/whats-new.json` (the web
    UI's "What's new"; a test checks that its newest entry is the crate version), and set the
    same version in `python/Cargo.toml` (then `cargo update --manifest-path python/Cargo.toml -w`)
-   and `clients/js/package.json`.
+   and `clients/js/package.json`. Set both `version` and `appVersion` to it in
+   `deploy/helm/tripletrail/Chart.yaml`: `appVersion` is the image that the chart installs
+   (#1631).
 4. Check with `.github/scripts/release-notes.sh --check 1.2.3`, merge, wait until main's CI
    run passes (the release pull request itself skips `test` when it only bumps versions), then
    tag `v1.2.3` on main and push the tag. The tag is `v` and the version exactly as `Cargo.toml` has it: a
@@ -196,7 +198,8 @@ file names. Use one pull request per crate family (decision record 0018).
    towards, `1.3.0-dev` (after `release/0.6.x`, which ships 0.6.0 and its patches, main says
    `1.0.0-dev`: 1.0 is released from main): in `[workspace.package]` of `Cargo.toml`, `python/Cargo.toml` and
    `clients/js/package.json`, then `cargo update -w` for `Cargo.lock`, `python/Cargo.lock` and
-   `fuzz/Cargo.lock`. A build from main then says it is newer than every release, and a test
+   `fuzz/Cargo.lock`. In `deploy/helm/tripletrail/Chart.yaml`, set `version` to it and put
+   `appVersion` back to `"main"`. A build from main then says it is newer than every release, and a test
    fails when it says an older one (#900). Patch releases (`1.2.1`) are cut from the
    `release/1.2.x` branch and leave main's version as it is. A fix for such a release lands on
    main first, then goes to `release/1.2.x` in a backport pull request. `release-notes.sh --check` asks a
