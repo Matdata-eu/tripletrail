@@ -978,46 +978,107 @@ impl Snapshot {
         if let Some(pairs) = pairs {
             return pair_groups(&pairs, &product, max_groups).map(Some);
         }
-        // Each match of the key's triple adds the product of its centre value.
-        let t = &triples[h];
+        self.product_groups(
+            &product,
+            &triples[h],
+            centre,
+            key,
+            graph,
+            max_groups,
+            cancelled,
+        )
+    }
+
+    /// The solutions per value of `key` when each match of `t` adds those of its centre value
+    /// in `product` (centre value, solutions; sorted by value). A scan of `t` in the order of
+    /// the centre passes over the blocks between the values (#1596), and many values are
+    /// shared out over the cores. Groups in the order of their ids; `None` past `max_groups`,
+    /// `Some(None)` once cancelled.
+    #[expect(clippy::too_many_arguments)]
+    fn product_groups(
+        &self,
+        product: &[(u64, u64)],
+        t: &IdTriple,
+        centre: usize,
+        key: usize,
+        graph: GraphSelector,
+        max_groups: usize,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Option<Vec<(TermId, u64)>>> {
         let (ci, ki) = (centre_at(t, centre), centre_at(t, key));
         let c = |s: IdSlot| match s {
             IdSlot::Const(id) => Some(id),
             IdSlot::Var(_) => None,
         };
-        let mut scan = self
-            .quads
-            .scan_sorted(
-                crate::Pattern::of_ids(c(t.s), c(t.p), c(t.o), graph),
-                Some(ci),
-            )
-            .with_rows(self.rows_for(t, graph));
-        let mut groups = SmallGroups::default();
-        let mut chunk = Vec::new();
-        // The scan comes in the order of the centre (when a permutation gives it): each value
-        // is found from where the last one was, not by a search of all of them (#298).
-        let mut at = 0;
-        let mut last = 0;
-        loop {
-            chunk.clear();
-            if !scan.next_chunk(&mut chunk) {
-                break;
+        let pattern = crate::Pattern::of_ids(c(t.s), c(t.p), c(t.o), graph);
+        let open = || {
+            self.quads
+                .scan_sorted(pattern, Some(ci))
+                .with_rows(self.rows_for(t, graph))
+        };
+        let sorted = open().sorted_by() == Some(ci);
+        let part = |product: &[(u64, u64)]| -> Option<Option<SmallGroups>> {
+            let mut groups = SmallGroups::default();
+            let mut scan = open();
+            let mut chunk = Vec::new();
+            let mut at = 0;
+            if sorted && let Some(&(first, _)) = product.first() {
+                scan.seek(first);
             }
-            if cancelled() {
-                return Some(None);
-            }
-            for q in &chunk {
-                let v = q[ci];
-                if v < last {
+            loop {
+                chunk.clear();
+                if at == product.len() || !scan.next_chunk(&mut chunk) {
+                    break;
+                }
+                if cancelled() {
+                    return Some(None);
+                }
+                let mut last = 0;
+                for q in &chunk {
+                    let v = q[ci];
+                    if v < last {
+                        at = 0;
+                    }
+                    last = v;
+                    // Each value is found from where the last one was, not by a search of all
+                    // of them (#298).
+                    at = seek(product, at, v);
+                    match product.get(at) {
+                        Some(&(x, n)) if x == v => groups.add(q[ki], n),
+                        Some(_) => {}
+                        None if sorted => break,
+                        None => {}
+                    }
+                }
+                if groups.len() > max_groups {
+                    return None;
+                }
+                if !sorted {
                     at = 0;
-                }
-                last = v;
-                at = seek(&product, at, v);
-                if let Some(&(x, n)) = product.get(at)
-                    && x == v
+                } else if let Some(&(next, _)) = product.get(at)
+                    && next > last
                 {
-                    groups.add(q[ki], n);
+                    scan.seek(next);
                 }
+            }
+            Some(Some(groups))
+        };
+        let parts = if sorted {
+            crate::par::chunks(product.len(), |range| part(&product[range]))
+        } else {
+            vec![part(product)]
+        };
+        let mut groups = SmallGroups::default();
+        for part in parts {
+            let Some(part) = part? else {
+                return Some(None);
+            };
+            if groups.len() == 0 {
+                groups = part;
+                continue;
+            }
+            for (v, n) in part.into_pairs() {
+                groups.add(v, n);
             }
             if groups.len() > max_groups {
                 return None;
@@ -1131,40 +1192,15 @@ impl Snapshot {
         if let Some(pairs) = pairs {
             return pair_groups(&pairs, &product, max_groups).map(Some);
         }
-        let t = &triples[h];
-        let ki = centre_at(t, key);
-        let c = |s: IdSlot| match s {
-            IdSlot::Const(id) => Some(id),
-            IdSlot::Var(_) => None,
-        };
-        let mut groups: FxHashMap<u64, u64> = FxHashMap::default();
-        let mut chunk = Vec::new();
-        for &(v, n) in &product {
-            if cancelled() {
-                return Some(None);
-            }
-            let b = bind(t, v);
-            let mut scan = self
-                .quads
-                .scan_sorted(crate::Pattern::of_ids(c(b.s), c(b.p), c(b.o), graph), None)
-                .with_rows(self.rows_for(&b, graph));
-            loop {
-                chunk.clear();
-                if !scan.next_chunk(&mut chunk) {
-                    break;
-                }
-                for q in &chunk {
-                    let g = groups.entry(q[ki]).or_insert(0);
-                    *g = g.saturating_add(n);
-                }
-            }
-            if groups.len() > max_groups {
-                return None;
-            }
-        }
-        let mut out: Vec<(TermId, u64)> = groups.into_iter().map(|(v, n)| (TermId(v), n)).collect();
-        out.sort_unstable();
-        Some(Some(out))
+        self.product_groups(
+            &product,
+            &triples[h],
+            centre,
+            key,
+            graph,
+            max_groups,
+            cancelled,
+        )
     }
 
     fn join(
