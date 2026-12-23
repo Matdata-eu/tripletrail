@@ -1206,3 +1206,53 @@ fn tests_across_crss_match_full_scan_and_an_explicit_transform() {
         assert!(crss("/p", "/s") && crss("/q", "/t"), "{q}: {fast:?}");
     }
 }
+
+/// Whole graphs moved, copied and dropped leave the index as one built after the write: a
+/// literal stays while some graph has it, and what only changes graph isn't touched (#1595).
+#[test]
+fn index_follows_graph_updates() {
+    use std::sync::Arc;
+    use tripletrail::spatial::SpatialIndex;
+    let e = Engine::new_tripletrail();
+    e.set_union_default_graph(true);
+    let mut trig = data().replace("ex:p0_0 geo", "GRAPH ex:g {\nex:p0_0 geo");
+    // Not in the trees: a `geo:asWKT` that is no literal, one that is no geometry, and an
+    // empty geometry. Then a graph with some of the same literals, and one of its own.
+    trig += "ex:n1 geo:asWKT ex:iri . ex:n2 geo:asWKT \"text\" . \
+             ex:n3 geo:asWKT \"POINT EMPTY\"^^geo:wktLiteral .\n}\nGRAPH ex:some {\n\
+             ex:s1 geo:asWKT \"POINT(10 60)\"^^geo:wktLiteral , \"POINT(10.055 60.021)\"^^geo:wktLiteral , \"NOT WKT\"^^geo:wktLiteral .\n\
+             ex:s2 geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/25833> POINT(100 100)\"^^geo:wktLiteral , ex:iri .\n}\n";
+    e.load(RdfFormat::TriG, trig.as_bytes()).unwrap();
+    let q = format!("SELECT ?g WHERE {{ ?g ?p ?w FILTER(geof:sfWithin(?w, {AREA})) }}");
+    let mut index = e.spatial_index().unwrap();
+    assert_eq!(index.stats().geometries, 1201);
+    for (update, kept) in [
+        ("MOVE ex:g TO DEFAULT", true),
+        ("MOVE DEFAULT TO ex:g", true),
+        ("COPY ex:some TO ex:c", false),
+        // Literals of both graphs stay with one, those of `ex:some` alone go.
+        ("DROP GRAPH ex:c", false),
+        ("DROP GRAPH ex:some", false),
+        ("ADD ex:g TO ex:h", false),
+        ("DROP GRAPH ex:g", false),
+        ("MOVE ex:h TO ex:g", true),
+        (
+            "DELETE { GRAPH ex:g { ?s geo:asWKT ?w } } INSERT { GRAPH ex:i { ?s ex:shape ?w } } \
+             WHERE { GRAPH ex:g { ?s geo:asWKT ?w FILTER(isLiteral(?w)) } }",
+            false,
+        ),
+        ("DROP ALL", false),
+    ] {
+        e.update(&format!("{PREFIXES}{update}")).unwrap();
+        let after = e.spatial_index().unwrap();
+        assert_eq!(Arc::ptr_eq(&index, &after), kept, "{update}");
+        let fresh = SpatialIndex::build(e.store()).unwrap();
+        let count = |i: &SpatialIndex| (i.stats().geometries, i.stats().skipped);
+        assert_eq!(count(&after), count(&fresh), "{update}");
+        if after.stats().geometries > 0 {
+            assert!(check(&e, &q, true) > 0, "{update}");
+        }
+        index = after;
+    }
+    assert_eq!(index.stats().geometries, 0);
+}

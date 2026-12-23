@@ -1,12 +1,12 @@
 use geo::BoundingRect;
-use oxigraph::model::{Literal, NamedNodeRef, Term};
+use oxigraph::model::{Literal, NamedNode, NamedNodeRef, Term};
 use rstar::{AABB, RTreeObject};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::{Crs, Geom, parse_wkt_literal};
-use tripletrail_store::{Dataset, DatasetError, TermId};
+use tripletrail_store::{Dataset, DatasetError, Kind, TermId};
 
 mod mapped;
 mod saved;
@@ -725,46 +725,234 @@ impl SpatialIndex {
             match parsed {
                 Some((envelope, geom, id, framed, present)) => {
                     if wanted && present.is_none() {
-                        let (tree, tag, envelope) =
-                            match placing(&mut self.crss, &geom.crs, envelope, framed) {
-                                Place::Frame(tag, envelope) => {
-                                    let t = usize::from(tag);
-                                    self.counts.resize(self.counts.len().max(t + 1), 0);
-                                    self.counts[t] += 1;
-                                    (None, tag, envelope)
-                                }
-                                Place::Own(iri, envelope) => (Some(iri), OWN, envelope),
-                            };
-                        let slot = self.slots.push(id, tag, Some((literal, geom)));
-                        new.push((tree, Entry::new(widen(&envelope), slot)));
-                        self.stats.geometries += 1;
-                    } else if let Some((e, tree)) = present.filter(|_| !wanted) {
-                        if tree.is_none() {
-                            self.counts[usize::from(self.slots.tags[e.slot as usize])] -= 1;
-                        }
-                        self.tree_mut(tree.as_deref()).remove(&e);
-                        self.stats.geometries -= 1;
+                        let crs = geom.crs.clone();
+                        new.push(self.new_entry(&crs, envelope, framed, id, Some((literal, geom))));
+                    } else if let Some(present) = present.filter(|_| !wanted) {
+                        self.remove_entry(present);
                     }
                 }
-                None => {
-                    let position = self.unindexed.iter().position(|l| l == literal);
-                    match (wanted, position) {
-                        (true, None) => self.unindexed.push(literal.clone()),
-                        (false, Some(p)) => {
-                            self.unindexed.swap_remove(p);
-                        }
-                        _ => {}
-                    }
+                None => self.set_unindexed(literal, wanted),
+            }
+        }
+        self.finish_apply(new, start);
+        Ok(())
+    }
+
+    /// What a commit of the tripletrail store changes in this index, from the objects it added
+    /// (`true`) or removed by predicate, as term ids: nothing is read or decoded (#1595). A
+    /// literal that some quads lost and others gained is in the index before and after, so
+    /// moving a graph changes nothing.
+    pub fn net_changes(&self, changes: &[(NamedNode, Vec<(bool, TermId)>)]) -> NetChanges {
+        let mut net = NetChanges::default();
+        let mut objects: Vec<(u64, bool)> = Vec::new();
+        for (predicate, of) in changes {
+            if !self.predicates.covers(predicate.as_str()) {
+                continue;
+            }
+            for &(added, object) in of {
+                if object.kind() == Kind::Geometry {
+                    objects.push((object.0, added));
+                } else if predicate.as_ref() == AS_WKT {
+                    // Each change is one quad, so this keeps the count of other objects.
+                    net.non_literals += if added { 1 } else { -1 };
                 }
             }
         }
+        tripletrail_store::par::sort_unstable(&mut objects);
+        for of in objects.chunk_by(|a, b| a.0 == b.0) {
+            // Sorted: the removed ones first.
+            let (removed, added) = (!of[0].1, of[of.len() - 1].1);
+            if removed != added {
+                net.literals.push((TermId(of[0].0), added));
+            }
+        }
+        net
+    }
+
+    /// Brings the index up to date with [`SpatialIndex::net_changes`]; `store` is the store
+    /// after the writes. Boxes are read by term id, a part of the literals at a time, so no
+    /// text of a valid geometry is held.
+    pub fn apply_net(
+        &mut self,
+        store: &tripletrail_store::Store,
+        net: &NetChanges,
+    ) -> Result<(), DatasetError> {
+        let start = Instant::now();
+        // Dropped first, so that a change failing halfway leaves none of them stale.
+        self.tested = Tested::default();
+        self.non_literals = self.non_literals.saturating_add_signed(net.non_literals);
+        let snapshot = store.snapshot();
+        let mut new: Vec<(Option<String>, Entry)> = Vec::new();
+        for part in net.literals.chunks(NET_PART) {
+            // Read-only, so spread over the cores, as in `apply`.
+            let this = &*self;
+            let chunk = part.len().div_ceil(tripletrail_store::par::cores());
+            let looked_up: Vec<Vec<Result<LookedId, DatasetError>>> = std::thread::scope(|scope| {
+                let workers: Vec<_> = part
+                    .chunks(chunk.max(4096))
+                    .map(|part| {
+                        let snapshot = &snapshot;
+                        scope.spawn(move || {
+                            part.iter()
+                                .map(|&(id, added)| this.look_up_id(store, snapshot, id, added))
+                                .collect()
+                        })
+                    })
+                    .collect();
+                workers
+                    .into_iter()
+                    .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                    .collect()
+            });
+            for looked in looked_up.into_iter().flatten() {
+                let (id, wanted, boxed) = looked?;
+                let Some((crs, envelope, framed, present)) = boxed else {
+                    if let Some(Term::Literal(l)) = store.dictionary_term(id) {
+                        self.set_unindexed(&l, wanted);
+                    }
+                    continue;
+                };
+                if wanted && present.is_none() {
+                    new.push(self.new_entry(&crs, envelope, framed, Some(id), None));
+                } else if let Some(present) = present.filter(|_| !wanted) {
+                    self.remove_entry(present);
+                }
+            }
+        }
+        self.finish_apply(new, start);
+        Ok(())
+    }
+
+    /// [`SpatialIndex::look_up`] by term id: whether the literal is wanted, and unless it is
+    /// invalid or empty, its CRS, box, frame box and entry in the index, if it has one.
+    fn look_up_id(
+        &self,
+        store: &tripletrail_store::Store,
+        snapshot: &tripletrail_store::Snapshot,
+        id: TermId,
+        added: bool,
+    ) -> Result<LookedId, DatasetError> {
+        let mut wanted = added;
+        if !wanted {
+            let all = tripletrail_store::GraphSelector::All;
+            for [_, p, _, _] in snapshot.quad_ids_for_pattern(None, None, Some(id), all) {
+                if matches!(snapshot.term(p)?, Term::NamedNode(p) if self.predicates.covers(p.as_str()))
+                {
+                    wanted = true;
+                    break;
+                }
+            }
+        }
+        let boxed = match store.geometry_bbox(id) {
+            Some((crs, Some(b))) => {
+                let envelope = AABB::from_corners([b[0], b[1]], [b[2], b[3]]);
+                let framed = if crs.is_geographic() {
+                    None
+                } else {
+                    store.geometry_frame_box(id).map(frame_envelope)
+                };
+                let present = self.present(&crs, envelope, framed, |slot| {
+                    self.slots.id(slot) == Some(id)
+                });
+                Some((crs, envelope, framed, present))
+            }
+            _ => None,
+        };
+        Ok((id, wanted, boxed))
+    }
+
+    /// The entry of a geometry, and its tree (`None`: the frame tree), if the index has it:
+    /// the one whose slot `is` it among those that meet its box.
+    fn present(
+        &self,
+        crs: &Crs,
+        envelope: AABB<[f64; 2]>,
+        framed: Option<AABB<[f64; 2]>>,
+        is: impl Fn(u32) -> bool,
+    ) -> Option<(Entry, Option<String>)> {
+        // In the frame tree, or the tree of its CRS.
+        let in_frame = match crs {
+            Crs::Other(_) => framed.map(|f| (None, f)),
+            _ => Some((None, envelope)),
+        };
+        let own = match crs {
+            Crs::Other(iri) => Some((Some(iri.clone()), envelope)),
+            _ => None,
+        };
+        in_frame
+            .into_iter()
+            .chain(own)
+            .find_map(|(tree, envelope)| {
+                let found = match &tree {
+                    None => self.frame.locate_in_envelope_intersecting(widen(&envelope)),
+                    Some(iri) => self
+                        .projected
+                        .iter()
+                        .find(|(i, _)| i == iri)?
+                        .1
+                        .locate_in_envelope_intersecting(widen(&envelope)),
+                };
+                found
+                    .filter(|e| is(e.slot))
+                    .copied()
+                    .next()
+                    .map(|e| (e, tree))
+            })
+    }
+
+    /// A slot and an entry for a geometry the index does not have, to be put in the tree
+    /// given with it by [`SpatialIndex::finish_apply`].
+    fn new_entry(
+        &mut self,
+        crs: &Crs,
+        envelope: AABB<[f64; 2]>,
+        framed: Option<AABB<[f64; 2]>>,
+        id: Option<TermId>,
+        known: Option<(&Literal, Arc<Geom>)>,
+    ) -> (Option<String>, Entry) {
+        let (tree, tag, envelope) = match placing(&mut self.crss, crs, envelope, framed) {
+            Place::Frame(tag, envelope) => {
+                let t = usize::from(tag);
+                self.counts.resize(self.counts.len().max(t + 1), 0);
+                self.counts[t] += 1;
+                (None, tag, envelope)
+            }
+            Place::Own(iri, envelope) => (Some(iri), OWN, envelope),
+        };
+        let slot = self.slots.push(id, tag, known);
+        self.stats.geometries += 1;
+        (tree, Entry::new(widen(&envelope), slot))
+    }
+
+    fn remove_entry(&mut self, (e, tree): (Entry, Option<String>)) {
+        if tree.is_none() {
+            self.counts[usize::from(self.slots.tags[e.slot as usize])] -= 1;
+        }
+        self.tree_mut(tree.as_deref()).remove(&e);
+        self.stats.geometries -= 1;
+    }
+
+    /// Keeps a literal that is invalid or empty among the ones not in a tree, or drops it.
+    fn set_unindexed(&mut self, literal: &Literal, wanted: bool) {
+        let position = self.unindexed.iter().position(|l| l == literal);
+        match (wanted, position) {
+            (true, None) => self.unindexed.push(literal.clone()),
+            (false, Some(p)) => {
+                self.unindexed.swap_remove(p);
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts the new entries in their trees, in bulk when they are many, and drops what was
+    /// made from the index as it was.
+    fn finish_apply(&mut self, new: Vec<(Option<String>, Entry)>, start: Instant) {
         self.insert_all(new);
         self.projected.retain(|(_, t)| t.size() > 0);
         self.histograms = OnceLock::new();
         self.tested = Tested::default();
         self.stats.skipped = self.unindexed.len() + self.non_literals;
         self.stats.build += start.elapsed();
-        Ok(())
     }
 
     /// The predicates whose geometry literals are indexed.
@@ -802,34 +990,9 @@ impl SpatialIndex {
                 (Dataset::TripleTrail(s), Some(id)) => s.geometry_frame_box(id).map(frame_envelope),
                 _ => framed_box(&geom),
             };
-            // In the frame tree, or the tree of its CRS.
-            let in_frame = match &geom.crs {
-                Crs::Other(_) => framed.map(|f| (None, f)),
-                _ => Some((None, envelope)),
-            };
-            let own = match &geom.crs {
-                Crs::Other(iri) => Some((Some(iri.clone()), envelope)),
-                _ => None,
-            };
-            let present = in_frame
-                .into_iter()
-                .chain(own)
-                .find_map(|(tree, envelope)| {
-                    let found = match &tree {
-                        None => self.frame.locate_in_envelope_intersecting(widen(&envelope)),
-                        Some(iri) => self
-                            .projected
-                            .iter()
-                            .find(|(i, _)| i == iri)?
-                            .1
-                            .locate_in_envelope_intersecting(widen(&envelope)),
-                    };
-                    found
-                        .filter(|e| self.slots.is(e.slot, id, literal))
-                        .copied()
-                        .next()
-                        .map(|e| (e, tree))
-                });
+            let present = self.present(&geom.crs, envelope, framed, |slot| {
+                self.slots.is(slot, id, literal)
+            });
             (envelope, geom, id, framed, present)
         });
         Ok((literal, wanted, parsed))
@@ -1291,6 +1454,37 @@ type Looked<'l> = (
         Option<(Entry, Option<String>)>,
     )>,
 );
+
+/// [`Looked`] by term id: the CRS and box instead of the geometry.
+type LookedId = (
+    TermId,
+    bool,
+    Option<(
+        Crs,
+        AABB<[f64; 2]>,
+        Option<AABB<[f64; 2]>>,
+        Option<(Entry, Option<String>)>,
+    )>,
+);
+
+/// The literals [`SpatialIndex::apply_net`] looks up before it puts them in the index.
+const NET_PART: usize = 1 << 16;
+
+/// See [`SpatialIndex::net_changes`].
+#[derive(Debug, Default)]
+pub struct NetChanges {
+    /// Each geometry literal once, with whether quads with it were added (else removed).
+    literals: Vec<(TermId, bool)>,
+    /// By how many the `geo:asWKT` objects that are not geometry literals changed.
+    non_literals: isize,
+}
+
+impl NetChanges {
+    /// Whether the index stays as it is.
+    pub fn is_empty(&self) -> bool {
+        self.literals.is_empty() && self.non_literals == 0
+    }
+}
 
 /// The bounding box and parsed geometry of a literal (`stored`: parsed by the store already);
 /// `None` if it is not a valid geometry, or empty.

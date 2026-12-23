@@ -3517,35 +3517,27 @@ impl Changes {
         self.predicate_terms().into_values().collect()
     }
 
-    /// The changes that `keep` selects, decoded, in order: `keep` sees the predicate (decoded
-    /// once per distinct predicate) and the object's id, so the other changes are never
-    /// decoded. An update that writes a million quads but few geometries reads its
-    /// geometries this way in milliseconds instead of decoding every quad (#292).
-    pub fn decoded_where(
+    /// The objects of the changes that `keep` selects, by predicate, as term ids with whether
+    /// their quad was added: `keep` sees the predicate and the object's id, and nothing is
+    /// decoded but the predicates, each once (#292, #1595).
+    pub fn objects_where(
         &self,
-        keep: impl Fn(&NamedNode, TermId) -> bool + Sync,
-    ) -> Vec<(bool, Quad)> {
-        let Some(inner) = &self.inner else {
-            return Vec::new();
-        };
-        let predicates = self.predicate_terms();
-        let selected: Vec<&([u64; 4], bool)> = self
-            .quads
-            .par_iter()
-            .filter(|(q, _)| predicates.get(&q[1]).is_some_and(|p| keep(p, TermId(q[2]))))
+        keep: impl Fn(&NamedNode, TermId) -> bool,
+    ) -> Vec<(NamedNode, Vec<(bool, TermId)>)> {
+        let mut objects: FxHashMap<u64, (NamedNode, Vec<(bool, TermId)>)> = self
+            .predicate_terms()
+            .into_iter()
+            .map(|(id, p)| (id, (p, Vec::new())))
             .collect();
-        // A few thousand at a time: the dictionary is not locked between.
-        selected
-            .chunks(4096)
-            .flat_map(|chunk| {
-                let data = inner.d();
-                let dict = data.dict.read_unpoisoned();
-                chunk
-                    .iter()
-                    .map(|(q, added)| (*added, decode_quad(&dict, *q)))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+        for (q, added) in &self.quads {
+            if let Some((p, of)) = objects.get_mut(&q[1])
+                && keep(p, TermId(q[2]))
+            {
+                of.push((*added, TermId(q[2])));
+            }
+        }
+        objects.retain(|_, (_, of)| !of.is_empty());
+        objects.into_values().collect()
     }
 
     /// How many quads each graph gained and lost, in graph order (the default graph first):
