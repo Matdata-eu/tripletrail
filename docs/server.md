@@ -2165,8 +2165,9 @@ the transaction again from its start. A read is given up when the leader sends n
 `state` (`copying`, `following`, `error`, or `stopped` once the dataset served under the name
 is no longer the copy, as after it was replaced through the admin API; the last two with
 `error`), the leader's timeline,
-`generation` and `offset` in its log, `behindBytes`, `collectedBytes` (of a transaction longer
-than one read, so far; 0 otherwise), `lagSeconds` (0 when the replica has
+`generation` and `offset` in its log, `behindBytes` (null while the replica does not know it:
+until its first read of a log, and while it reads one that a checkpoint retired),
+`collectedBytes` (of a transaction longer than one read, so far; 0 otherwise), `lagSeconds` (0 when the replica has
 everything the leader has on disk, otherwise the seconds since it last had), `applied`
 transactions, `bases` copied and `lastCommit` (the leader's time of the last transaction
 applied, in milliseconds since 1970). Both lag figures are as of the replica's last read
