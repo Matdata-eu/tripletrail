@@ -915,6 +915,16 @@ fn log_proxy(
     target: String,
     format: Option<u64>,
 ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    log_proxy_without_base(target, format, Default::default())
+}
+
+/// [`log_proxy`], which also answers a base with a 500 while `no_base` says so, and counts
+/// those answers too.
+fn log_proxy_without_base(
+    target: String,
+    format: Option<u64>,
+    no_base: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     use std::io::{BufRead, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -936,7 +946,9 @@ fn log_proxy(
             if path.contains("/log?")
                 && let Some(format) = format
             {
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if !no_base.load(std::sync::atomic::Ordering::SeqCst) {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 let r = admin("GET", &format!("{target}{path}")).call().unwrap();
                 let end = r.header("X-TripleTrail-Log-End").unwrap().to_owned();
                 let retired = r.header("X-TripleTrail-Log-Retired").unwrap().to_owned();
@@ -950,7 +962,9 @@ fn log_proxy(
                 let _ = out.write_all(&body);
                 continue;
             }
-            if path.contains("/log?") {
+            let no_base =
+                path.ends_with("/base") && no_base.load(std::sync::atomic::Ordering::SeqCst);
+            if path.contains("/log?") || no_base {
                 counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let _ = out.write_all(
                     b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail",
@@ -1044,6 +1058,48 @@ fn a_replica_does_not_apply_the_log_of_a_leader_of_a_newer_store_format() {
         error.contains("store format 99") && error.contains("newer TripleTrail"),
         "{error}"
     );
+}
+
+/// A base that could not be copied after the leader bulk loaded is asked for again: the
+/// follower does not read on past the load, which the log does not hold (#1594).
+#[test]
+fn a_follower_that_fails_to_copy_a_base_after_a_load_does_not_skip_the_load() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = temp_dir("load-base-fails");
+    let (leader, _leader_handle) = start(&dir.join("leader"));
+    create(&leader, "ds");
+    let no_base = std::sync::Arc::new(AtomicBool::new(false));
+    let format = u64::from(tripletrail::store::STORE_FORMAT);
+    let (proxy, refused) = log_proxy_without_base(leader.clone(), Some(format), no_base.clone());
+    let (follower, handle) = start(&dir.join("follower"));
+    let follow = Follow::parse(
+        &format!("rep={proxy}/ds"),
+        Some(TOKEN.to_owned()),
+        Duration::from_millis(200),
+    )
+    .unwrap();
+    tripletrail_server::follow(&handle, &dir.join("follower"), follow).unwrap();
+    wait_for(&follower, "rep", 0);
+    no_base.store(true, Ordering::SeqCst);
+    let before = refused.load(Ordering::SeqCst);
+    // More than 100,000 triples: a bulk load, not in the log.
+    let triples: String = (0..100_050)
+        .map(|i| format!("<http://example.com/l{i}> <http://example.com/p> {i} .\n"))
+        .collect();
+    let r = ureq::post(&format!("{leader}/ds/data?default"))
+        .set("Content-Type", "text/turtle")
+        .send_string(&triples)
+        .unwrap();
+    assert!(r.status() < 300);
+    insert(&leader, "ds", 0, 7);
+    // While no base is given, only the refused ones count.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while refused.load(Ordering::SeqCst) < before + 2 {
+        assert!(Instant::now() < deadline, "no second try of the base");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    no_base.store(false, Ordering::SeqCst);
+    wait_for(&follower, "rep", 100_057);
 }
 
 /// The value of the sample `name{dataset="…"}` in `/$/metrics` of `base`.
