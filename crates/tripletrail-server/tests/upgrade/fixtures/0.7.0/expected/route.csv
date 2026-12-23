@@ -1,0 +1,12 @@
+seq,node,agg_cost
+1,http://example.org/up/s0_0,0
+2,http://example.org/up/s1_0,1000
+3,http://example.org/up/s2_0,2001
+4,http://example.org/up/s3_0,3003
+5,http://example.org/up/s4_0,4006
+6,http://example.org/up/s4_1,5010
+7,http://example.org/up/s4_2,6024
+8,http://example.org/up/s4_3,7048
+9,http://example.org/up/s4_4,8082
+10,http://example.org/up/s4_5,9126
+11,http://example.org/up/s4_6,10180
