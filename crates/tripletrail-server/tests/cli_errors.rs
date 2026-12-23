@@ -29,6 +29,41 @@ fn load_names_a_missing_file() {
     );
 }
 
+/// #1579: a large N-Triples or N-Quads file is parsed in parts, but its error has the line of
+/// the file, and names the file.
+#[test]
+fn a_syntax_error_names_the_file_and_its_line() {
+    let dir = tripletrail_testdir::tempdir("cli-errors-line");
+    std::fs::write(dir.join("good.nt"), "<urn:s> <urn:p> <urn:o> .\n").unwrap();
+    let mut text = String::new();
+    for i in 0..200_000 {
+        text += &if i == 150_000 {
+            format!("<https://e.org/f{i}> \"oops\" \"name\" .\n")
+        } else {
+            format!("<https://e.org/f{i}> <https://e.org/a> \"name {i}\" .\n")
+        };
+    }
+    for file in ["bad.nt", "bad.nq", "bad.ttl"] {
+        std::fs::write(dir.join(file), &text).unwrap();
+        let expected = format!(": {file}: Parser error at line 150001 ");
+        let stderr = tripletrail(&dir, &["load", "--location", "db", "good.nt", file]);
+        assert!(stderr.contains(&expected), "{stderr}");
+        let stderr = tripletrail(
+            &dir,
+            &[
+                "serve",
+                "--bind",
+                "127.0.0.1:0",
+                "--load",
+                "good.nt",
+                "--load",
+                file,
+            ],
+        );
+        assert!(stderr.contains(&expected), "{stderr}");
+    }
+}
+
 #[test]
 fn validate_names_a_missing_file() {
     let dir = tripletrail_testdir::tempdir("cli-errors-validate");
