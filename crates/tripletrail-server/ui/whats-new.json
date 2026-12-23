@@ -1,5 +1,22 @@
 [
   {
+    "version": "1.0.0-rc.1",
+    "date": "2026-12-23",
+    "improved": [
+      "The first release candidate of 1.0: fixes and speed, no new features.",
+      "Moving, copying and dropping large graphs is faster and needs less memory, also with a spatial index.",
+      "Facets over a small class are 3 to 6 times faster where many classes share a property.",
+      "A server on a small machine keeps answering while a long request runs: at least 8 worker threads by default.",
+      "A syntax error in a large N-Triples or N-Quads file names its line in the file."
+    ],
+    "fixed": [
+      "While a server starts, a dataset that is not open yet answers \"try again\" (503) instead of \"not found\".",
+      "A read replica gets past a transaction of any length, and no longer says too early that it is caught up.",
+      "An online compaction waits for index builds and writes, and says so when it gave up.",
+      "The CSV import, + Filter and the row of tabs work on a phone."
+    ]
+  },
+  {
     "version": "0.7.0",
     "date": "2026-12-23",
     "new": [
