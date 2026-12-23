@@ -3714,16 +3714,20 @@ fn serve(args: ServeArgs) -> Result<()> {
         datasets
             .iter()
             .chain(attached.iter().map(|(name, ..)| name))
-            .chain(alias_pairs.iter().map(|(alias, _)| alias))
-            .cloned(),
+            .map(|name| (name.clone(), name.clone()))
+            .chain(alias_pairs.iter().cloned()),
     );
     #[cfg(feature = "replication")]
     handle.set_opening(
-        follows.iter().map(|f| f.name.clone()).chain(
-            location
-                .iter()
-                .flat_map(|dir| tripletrail_server::promoted_replicas(dir)),
-        ),
+        follows
+            .iter()
+            .map(|f| f.name.clone())
+            .chain(
+                location
+                    .iter()
+                    .flat_map(|dir| tripletrail_server::promoted_replicas(dir)),
+            )
+            .map(|name| (name.clone(), name)),
     );
     // Under --failover, a dataset takes no writes until it is in its cluster (#781).
     #[cfg(feature = "replication")]

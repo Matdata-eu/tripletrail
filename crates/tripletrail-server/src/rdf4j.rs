@@ -110,11 +110,7 @@ pub(crate) fn route(
         ["repositories"] if get => repositories(state, request, params, context),
         ["repositories", id, more @ ..] => {
             let id = *id;
-            let entry = state
-                .registry
-                .read_unpoisoned()
-                .resolve(id)
-                .ok_or_else(|| HttpError(404, format!("Unknown repository: {id}")))?;
+            let entry = crate::find(state, context, id, "Unknown repository: ")?;
             // Under row rules (#202) the reads answer from a view without the hidden rows, and
             // statement writes and transactions go through the checks of updates under row
             // rules.
