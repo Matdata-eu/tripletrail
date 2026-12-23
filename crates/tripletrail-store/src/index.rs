@@ -186,11 +186,12 @@ pub(crate) struct Perm {
     pub(crate) runs: Arc<[Run]>,
     /// The counts of `segment` with the runs applied, once known (with runs only).
     pub(crate) runs_stats: Arc<OnceLock<Arc<crate::stats::SegStats>>>,
-    /// Which segment this is ([`new_id`]; 0 for one built whole, which has no runs), so a
+    /// Which segment this is ([`new_id`]; 0 for one without runs since it was built), so a
     /// merge in the background knows whether its result still applies.
     base_id: u64,
-    /// How many of the first runs a merge in the background is folding into the segment:
-    /// compactions leave them as they are.
+    /// How many of the first runs hold what a merge in the background is folding into the
+    /// segment: compactions leave them as they are, unless a change undoes one of theirs
+    /// ([`QuadIndex::finish_merge`]).
     frozen: usize,
     added: Set,
     removed: Set,
@@ -226,6 +227,40 @@ impl Run {
             id,
             filter: Arc::default(),
         }
+    }
+
+    /// A run of `changes` to `segment` (sorted, `1` added, `-1` removed), at most `most` of
+    /// them; `None` without any.
+    fn from_changes(
+        changes: impl Iterator<Item = (Key, i64)>,
+        most: usize,
+        segment: &Segment,
+        spill: Option<&crate::persist::Spill>,
+    ) -> Option<Self> {
+        let mut removed = Vec::new();
+        let mut filter = FilterBuilder::new(most);
+        let added = Segment::from_sorted_in(
+            changes
+                .inspect(|(k, _)| filter.push(k))
+                .filter_map(|(k, sign)| {
+                    if sign < 0 {
+                        removed.push(k);
+                        None
+                    } else {
+                        Some(k)
+                    }
+                }),
+            spill,
+        );
+        let removed = Segment::from_sorted_in(removed, spill);
+        (added.len + removed.len > 0).then(|| {
+            let run = Self::new(Arc::new(added), Arc::new(removed), new_id());
+            // Built as the run was written, rather than by the first read.
+            let _ = run
+                .filter
+                .set(filter.finish(segment.stats.get().map(|s| s.distinct)));
+            run
+        })
     }
 
     fn len(&self) -> usize {
@@ -535,7 +570,12 @@ impl Perm {
             segment: Arc::clone(&self.segment),
             runs,
             runs_stats,
-            base_id: self.base_id,
+            // A segment that gets its first runs gets its number, too.
+            base_id: if self.base_id == 0 {
+                new_id()
+            } else {
+                self.base_id
+            },
             frozen: self.frozen,
             ..Perm::default()
         };
@@ -555,10 +595,11 @@ impl Perm {
             return (perm, why);
         }
         // A change that undoes one of a run (a removed quad added back, an added one
-        // removed) takes that run out: merging all of them is simplest, and rare.
-        let undoes = !self.runs.is_empty()
-            && delta.par_iter().any(|(k, sign)| {
-                self.runs.iter().any(|r| {
+        // removed) takes that run out: the first such run is merged with those after it.
+        let undone = delta
+            .par_iter()
+            .filter_map(|(k, sign)| {
+                self.runs.iter().position(|r| {
                     r.filter(&self.segment).may_hold(k, 4)
                         && if *sign > 0 {
                             r.removed.contains(k)
@@ -566,7 +607,8 @@ impl Perm {
                             r.added.contains(k)
                         }
                 })
-            });
+            })
+            .min();
         let in_runs = self.runs.iter().map(Run::len).sum::<usize>() + delta.len();
         // While a merge in the background folds the first runs in, the runs may grow to a
         // quarter of the segment before the permutation is rewritten here.
@@ -575,14 +617,7 @@ impl Perm {
         } else {
             RUNS_RATIO
         };
-        let why = if in_runs * ratio >= self.segment.len {
-            Some(Rewrite::Runs)
-        } else if undoes && self.frozen > 0 {
-            Some(Rewrite::Undo)
-        } else {
-            None
-        };
-        if rewrite && why.is_some() {
+        if rewrite && in_runs * ratio >= self.segment.len {
             // Everything into a new segment, counted as it is written.
             let mut counts = crate::stats::StatsBuilder::default();
             let segment = Segment::from_sorted_in(
@@ -599,53 +634,43 @@ impl Perm {
                 base_id: new_id(),
                 ..Perm::default()
             };
-            return (perm, why);
+            return (perm, Some(Rewrite::Runs));
         }
         let stats = Arc::new(
             self.stored_stats()
                 .with_delta(&|low, high| self.stored_count(low, high), delta),
         );
         let mut from = self.runs.len();
-        if undoes {
-            from = 0;
-        } else {
-            let mut size = delta.len();
-            while from > self.frozen && self.runs[from - 1].len() <= RUN_TIER * size {
-                from -= 1;
-                size += self.runs[from].len();
-            }
+        let mut size = delta.len();
+        while from > self.frozen && self.runs[from - 1].len() <= RUN_TIER * size {
+            from -= 1;
+            size += self.runs[from].len();
         }
-        let mut removed = Vec::new();
-        let mut filter =
-            FilterBuilder::new(delta.len() + self.runs[from..].iter().map(Run::len).sum::<usize>());
-        let added = Segment::from_sorted_in(
-            signed_merge(&self.runs[from..], delta)
-                .inspect(|(k, _)| filter.push(k))
-                .filter_map(|(k, sign)| {
-                    if sign < 0 {
-                        removed.push(k);
-                        None
-                    } else {
-                        Some(k)
-                    }
-                }),
-            spill,
-        );
-        let removed = Segment::from_sorted_in(removed, spill);
+        // Also when a merge in the background is folding that run in: writing the segment
+        // again here instead took 20 s and more (#1576). The merge goes on, and what changed
+        // meanwhile is worked out when it ends.
+        from = undone.map_or(from, |run| from.min(run));
         let mut runs: Vec<Run> = self.runs[..from].to_vec();
-        if added.len + removed.len > 0 {
-            let run = Run::new(Arc::new(added), Arc::new(removed), new_id());
-            // Built as the run was written, rather than by the first read.
-            let _ = run
-                .filter
-                .set(filter.finish(self.segment.stats.get().map(|s| s.distinct)));
-            runs.push(run);
-        }
+        runs.extend(Run::from_changes(
+            signed_merge(&self.runs[from..], delta),
+            delta.len() + self.runs[from..].iter().map(Run::len).sum::<usize>(),
+            &self.segment,
+            spill,
+        ));
+        let frozen = if from < self.frozen {
+            runs.len()
+        } else {
+            self.frozen
+        };
         let runs_stats: Arc<OnceLock<_>> = Arc::default();
         if !runs.is_empty() {
             let _ = runs_stats.set(stats);
         }
-        (keep(runs.into(), runs_stats), None)
+        let perm = Perm {
+            frozen,
+            ..keep(runs.into(), runs_stats)
+        };
+        (perm, None)
     }
 
     /// The segment with the runs folded in, and its counts, for a merge in the background:
@@ -680,7 +705,7 @@ impl Perm {
         let _ = segment.stats.set(Arc::new(counts.finish()));
         Some(MergedPerm {
             base_id: self.base_id,
-            runs: self.runs.iter().map(|r| r.id).collect(),
+            runs: Arc::clone(&self.runs),
             segment: Arc::new(segment),
         })
     }
@@ -1261,34 +1286,53 @@ impl QuadIndex {
     }
 
     /// Puts the segments of a finished merge in place of the segments and runs they were
-    /// built from, in each permutation whose segment and first runs are still those (the
-    /// runs that came after stay); the others are left as they are. The quads don't change.
+    /// built from, in each permutation whose segment is still that one; the others are left
+    /// as they are. The quads don't change.
+    ///
+    /// The runs that came after the merged ones stay. When a compaction merged some of those
+    /// with later changes, because one of these undid a change of theirs, the runs are
+    /// replaced by one with what differs from the new segment: that takes time in proportion
+    /// to the runs, not to the segment.
     pub(crate) fn finish_merge(&mut self, merged: Vec<MergedPerm>) {
+        let spill = self.spill.clone();
         for perm in &mut self.perms {
             perm.frozen = 0;
         }
-        for (perm, merged) in self.perms.iter_mut().zip(merged) {
-            let same = !merged.runs.is_empty()
-                && perm.base_id == merged.base_id
-                && perm.runs.len() >= merged.runs.len()
-                && perm
+        self.perms
+            .par_iter_mut()
+            .zip(merged)
+            .for_each(|(perm, merged)| {
+                if merged.runs.is_empty() || perm.base_id != merged.base_id {
+                    return;
+                }
+                let kept = perm
                     .runs
                     .iter()
-                    .zip(&merged.runs)
-                    .all(|(r, id)| r.id == *id);
-            if !same {
-                continue;
-            }
-            let rest: Arc<[Run]> = perm.runs[merged.runs.len()..].into();
-            perm.segment = merged.segment;
-            perm.base_id = new_id();
-            perm.runs = rest;
-            // With runs left, their counts stay those of the same quads; without, the new
-            // segment has its own.
-            if perm.runs.is_empty() {
-                perm.runs_stats = Arc::default();
-            }
-        }
+                    .zip(merged.runs.iter())
+                    .take_while(|(a, b)| a.id == b.id)
+                    .count();
+                let rest: Arc<[Run]> = if kept == merged.runs.len() {
+                    perm.runs[kept..].into()
+                } else {
+                    let (now, then) = (&perm.runs[kept..], &merged.runs[kept..]);
+                    Run::from_changes(
+                        changes_since(now, then),
+                        now.iter().chain(then).map(Run::len).sum(),
+                        &merged.segment,
+                        spill.as_deref(),
+                    )
+                    .into_iter()
+                    .collect()
+                };
+                perm.segment = merged.segment;
+                perm.base_id = new_id();
+                perm.runs = rest;
+                // With runs left, their counts stay those of the same quads; without, the new
+                // segment has its own.
+                if perm.runs.is_empty() {
+                    perm.runs_stats = Arc::default();
+                }
+            });
     }
 
     /// Every quad, `[s, p, o, g]`, in order.
@@ -1903,12 +1947,35 @@ fn signed_merge<'a>(
     runs: &[Run],
     delta: &'a [(Key, i64)],
 ) -> impl Iterator<Item = (Key, i64)> + 'a {
-    let mut parts: Vec<Box<dyn Iterator<Item = (Key, i64)> + 'a>> = Vec::new();
-    for run in runs {
-        parts.push(Box::new(run.added.iter().map(|k| (k, 1))));
-        parts.push(Box::new(run.removed.iter().map(|k| (k, -1))));
-    }
+    let mut parts = Vec::new();
+    push_changes(&mut parts, runs, 1);
     parts.push(Box::new(delta.iter().copied()));
+    sum_changes(parts)
+}
+
+/// The changes that `now` makes to a segment into which `then` is folded, in order: both are
+/// runs of the segment before that. A change of both leaves none, one of `then` alone was
+/// undone.
+fn changes_since(now: &[Run], then: &[Run]) -> impl Iterator<Item = (Key, i64)> + use<> {
+    let mut parts = Vec::new();
+    push_changes(&mut parts, now, 1);
+    push_changes(&mut parts, then, -1);
+    sum_changes(parts)
+}
+
+type SortedChanges<'a> = Box<dyn Iterator<Item = (Key, i64)> + 'a>;
+
+/// Adds the changes of `runs` to `parts`: `sign` for an added quad, `-sign` for a removed one.
+fn push_changes(parts: &mut Vec<SortedChanges<'_>>, runs: &[Run], sign: i64) {
+    for run in runs {
+        parts.push(Box::new(run.added.iter().map(move |k| (k, sign))));
+        parts.push(Box::new(run.removed.iter().map(move |k| (k, -sign))));
+    }
+}
+
+/// Sorted lists of changes as one: the changes of a quad are added up, and none is left where
+/// they cancel out.
+fn sum_changes<'a>(mut parts: Vec<SortedChanges<'a>>) -> impl Iterator<Item = (Key, i64)> + 'a {
     let mut heads: Vec<Option<(Key, i64)>> = parts.iter_mut().map(Iterator::next).collect();
     std::iter::from_fn(move || {
         loop {
@@ -2001,8 +2068,6 @@ impl RunCursor {
 pub(crate) enum Rewrite {
     /// The changes and the runs together were too many for the segment ([`RUNS_RATIO`]).
     Runs,
-    /// A change undid one of a run while a merge in the background was folding the runs in.
-    Undo,
     /// The changes were too many for the segment ([`PARTIAL_RATIO`]).
     Changes,
     /// Earlier folds had left the segment with too many part-full blocks.
@@ -2033,7 +2098,6 @@ impl std::fmt::Display for Folded {
         let mut first = true;
         for (why, text) in [
             (Rewrite::Runs, "many changes in runs"),
-            (Rewrite::Undo, "a change undone during a merge"),
             (Rewrite::Changes, "many changes at once"),
             (Rewrite::Fragmented, "part-full blocks"),
         ] {
@@ -2226,7 +2290,7 @@ fn lower_priority() {
 #[derive(Default)]
 pub(crate) struct MergedPerm {
     base_id: u64,
-    runs: Vec<u64>,
+    runs: Arc<[Run]>,
     segment: Arc<Segment>,
 }
 
@@ -2703,6 +2767,134 @@ mod tests {
         index.finish_merge(merged);
         assert!(index.perms.iter().all(|p| p.runs.is_empty()));
         assert_eq!(index.len(), 65_100);
+    }
+
+    /// Whether `index` is that of `model`: the same quads and counts in every permutation, and
+    /// runs that never overlap.
+    fn assert_same(index: &QuadIndex, model: &std::collections::BTreeSet<Key>, at: &str) {
+        assert_eq!(index.len(), model.len(), "{at}");
+        let rebuilt = QuadIndex::from_quads(model.iter().copied().collect());
+        for (perm, (a, b)) in index.perms.iter().zip(&rebuilt.perms).enumerate() {
+            assert!(consistent(a), "perm {perm} {at}");
+            assert!(stored(a).eq(stored(b)), "perm {perm} {at}");
+            assert_eq!(index.stats(perm), rebuilt.stats(perm), "perm {perm} {at}");
+            let mut changed = std::collections::BTreeSet::new();
+            for run in a.runs.iter() {
+                for k in run.added.iter() {
+                    assert!(!a.segment.contains(&k), "perm {perm} {at}");
+                    assert!(changed.insert(k), "perm {perm} {at}");
+                }
+                for k in run.removed.iter() {
+                    assert!(a.segment.contains(&k), "perm {perm} {at}");
+                    assert!(changed.insert(k), "perm {perm} {at}");
+                }
+            }
+        }
+    }
+
+    /// #1576: deleting quads that a merge in the background is folding in never writes a
+    /// permutation again in full, and the merge is not lost.
+    #[test]
+    fn a_graph_deleted_during_a_merge_rewrites_no_permutation() {
+        let base = |i: u64| [i / 8, i % 8, i * 7 % 1001, 1];
+        let graph = |i: u64| [i / 8, i % 8, i * 11 % 503, 2];
+        let mut model: std::collections::BTreeSet<Key> = (0..24_000).map(base).collect();
+        let mut index = QuadIndex::from_quads(model.iter().copied().collect());
+        let write = |index: &mut QuadIndex,
+                     model: &mut std::collections::BTreeSet<Key>,
+                     changes: Vec<(Key, bool)>| {
+            for (q, present) in &changes {
+                if *present {
+                    model.insert(*q);
+                } else {
+                    model.remove(q);
+                }
+            }
+            index.fold_in(&changes).rewritten
+        };
+        for from in (0..1_500).step_by(500) {
+            let mut changes: Vec<_> = (from..from + 500).map(|i| (graph(i), true)).collect();
+            changes.extend((from..from + 50).map(|i| (base(i), false)));
+            write(&mut index, &mut model, changes);
+        }
+        assert!(index.has_unmerged_runs());
+        assert_same(&index, &model, "before the merge");
+        let merge = index.start_merge();
+        let segment = Arc::clone(&index.perms[SPOG].segment);
+        for from in (0..1_500).step_by(250) {
+            let mut changes: Vec<_> = (from..from + 250).map(|i| (graph(i), false)).collect();
+            // Quads removed before the merge come back, and others are new.
+            changes.extend((from..from + 50).map(|i| (base(i), true)));
+            changes.extend((from..from + 20).map(|i| ([i, 9, i, 3], true)));
+            let rewritten = write(&mut index, &mut model, changes);
+            assert_eq!(rewritten, [], "at {from}");
+            assert_same(&index, &model, &format!("during the merge, at {from}"));
+        }
+        assert!(Arc::ptr_eq(&segment, &index.perms[SPOG].segment));
+        index.finish_merge(merge.merge_runs(&AtomicBool::new(false)).unwrap());
+        for perm in &index.perms {
+            assert!(!Arc::ptr_eq(&segment, &perm.segment), "the merge was used");
+            assert_eq!(perm.runs.len(), 1);
+            assert_eq!(perm.frozen, 0);
+        }
+        assert_same(&index, &model, "after the merge");
+        // Everything undone since the merge began leaves no run.
+        let merge = index.start_merge();
+        let since: Vec<_> = (0..1_500)
+            .step_by(250)
+            .flat_map(|from| (from..from + 20).map(|i| ([i, 9, i, 3], false)))
+            .collect();
+        write(&mut index, &mut model, since);
+        index.finish_merge(merge.merge_runs(&AtomicBool::new(false)).unwrap());
+        assert_same(&index, &model, "after the second merge");
+    }
+
+    /// Merges that start and end at any moment between random changes.
+    #[test]
+    fn merges_between_random_changes_keep_every_quad() {
+        let mut x: u64 = 11;
+        let mut next = |m: u64| {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (x >> 33) % m
+        };
+        let mut model: std::collections::BTreeSet<Key> = (0..12_000u64)
+            .map(|i| [i * 7 % 101, i % 9, i * 13 % 211, i % 4])
+            .collect();
+        let mut index = QuadIndex::from_quads(model.iter().copied().collect());
+        let mut merge: Option<QuadIndex> = None;
+        let mut merges = 0;
+        for round in 0..80 {
+            let mut changes = std::collections::BTreeMap::new();
+            // From few quads, so that changes often undo earlier ones.
+            for _ in 0..next(120) {
+                let q = [next(12), next(9), next(40), next(3)];
+                changes.insert(q, next(2) == 0);
+            }
+            for (q, present) in &changes {
+                if *present {
+                    model.insert(*q);
+                } else {
+                    model.remove(q);
+                }
+            }
+            let changes: Vec<(Key, bool)> = changes.into_iter().collect();
+            index.fold_in(&changes);
+            assert_same(&index, &model, &format!("round {round}"));
+            match merge.take() {
+                None if next(3) == 0 && index.has_unmerged_runs() => {
+                    merge = Some(index.start_merge());
+                }
+                Some(started) if next(4) == 0 => {
+                    index.finish_merge(started.merge_runs(&AtomicBool::new(false)).unwrap());
+                    merges += 1;
+                    assert_same(&index, &model, &format!("merged in round {round}"));
+                }
+                other => merge = other,
+            }
+        }
+        assert!(merges > 5, "{merges}");
     }
 
     #[test]

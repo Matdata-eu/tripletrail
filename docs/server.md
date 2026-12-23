@@ -3228,7 +3228,8 @@ version.
   `tripletrail_wal_bytes` and `tripletrail_wal_generation` (the write-ahead log being written, as
   far as it is synced; writable stores), `tripletrail_commits_total`,
   `tripletrail_commit_seconds_total` (until durable) and `tripletrail_slow_commits_total` (a
-  second or more, each also logged), `tripletrail_checkpoints_total`,
+  second or more, each also logged, with where its time went and how many of the eight index
+  permutations it rewrote in full, and why), `tripletrail_checkpoints_total`,
   `tripletrail_checkpoint_seconds_total` and `tripletrail_last_checkpoint_seconds`, `tripletrail_runs`
   (sorted runs not merged yet) and `tripletrail_merge_running`, the dictionary's compactions
   (#760): `tripletrail_compactions_total`, `tripletrail_compactions_given_up_total`,
