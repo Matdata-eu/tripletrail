@@ -242,6 +242,28 @@ fn records_are_queried_with_graphql() {
     }
 }
 
+/// The schema says what a geometry key holds, since a geometry that is a blank node leaves it
+/// null (#1582).
+#[test]
+fn the_geometry_key_is_described() {
+    let answer = post(
+        &start(),
+        "{ __type(name: \"Station\") { fields { name description } } }",
+        json!({}),
+    );
+    let fields = answer["data"]["__type"]["fields"].as_array().unwrap();
+    let described = |name: &str| {
+        let f = fields.iter().find(|f| f["name"] == name).unwrap();
+        f["description"].as_str().unwrap_or("").to_owned()
+    };
+    let geometry = described("hasGeometry");
+    assert!(
+        geometry.starts_with("The IRI of the record's geometry") && geometry.contains("blank node"),
+        "{answer}"
+    );
+    assert_eq!(described("country"), "", "{answer}");
+}
+
 #[test]
 fn class_names_never_clash_with_graphql_types() {
     // Classes named like built-in scalars, fixed types and another class's generated types.

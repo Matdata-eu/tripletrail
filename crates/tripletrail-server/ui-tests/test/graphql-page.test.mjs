@@ -107,6 +107,12 @@ test("the admin UI's GraphQL tab: examples that run, completion and error marks"
   assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.tripletrail.eu/guide/10-maps-and-apis#graphql");
   // A first visit starts from the first example; every example answers without errors.
   assert.match(await page.locator(".cm-content").innerText(), /stations\(first: 10\)/);
+  // Its answer has a value for every key it asks for: the geometry, a blank node, is left out (#1582).
+  const { nodes } = (await run(page)).data.stations;
+  assert.equal(nodes.length, 10);
+  assert.deepEqual(Object.keys(nodes[0]).filter((k) => nodes.every((n) => n[k] === null)), [], "keys that are always null");
+  assert.ok("label" in nodes[0] && "code" in nodes[0], JSON.stringify(nodes[0]));
+  assert.match(await page.locator('.gq-type[data-field="stations"] [data-key="hasGeometry"]').textContent(), /IRI of the record's geometry/);
   const titles = await page.locator("#gq-examples option").allTextContents();
   assert.ok(titles.includes("Filter stations on code"), titles.join(" | "));
   for (let i = 0; i < titles.length - 1; i++) {
