@@ -2390,7 +2390,7 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// `POST /$/compact/{name}` (#831, #760), Fuseki's TDB2 compaction, in a task: the
 /// write-ahead log is folded now, and a dataset on disk then has its dictionary compacted
 /// online (`Engine::compact`): the terms no quad uses any more are dropped while it serves.
-/// The task's message says what it did. Fuseki's `deleteOld` has nothing to do: neither
+/// The task's message says what it did; one that gave up ends as failed (#1618). Fuseki's `deleteOld` has nothing to do: neither
 /// leaves an old generation behind.
 fn compact(state: &State, name: &str) -> Result<Reply, HttpError> {
     let entry = resolve(state, name)?;
@@ -2400,28 +2400,26 @@ fn compact(state: &State, name: &str) -> Result<Reply, HttpError> {
     let sort_memory =
         crate::auto_compact::sort_memory(crate::limits::Limits::of(state, &entry.name).max_memory);
     thread::spawn(move || {
-        let mut message = None;
+        let (mut success, mut message) = (true, None);
         let done: Result<u64, BoxError> = (|| {
             if let Dataset::TripleTrail(store) = entry.engine.store() {
                 store.checkpoint_if_changed()?;
                 if store.is_persistent() && !store.is_read_only() {
                     // One compaction per server at a time (decision record 0013 §5).
-                    message = Some(match running.take() {
-                        Some(_turn) => compact_message(
-                            &entry.name,
-                            crate::auto_compact::run(&entry, sort_memory)?,
+                    let outcome = match running.take() {
+                        Some(_turn) => crate::auto_compact::run(&entry, sort_memory)?,
+                        None => tripletrail::store::OnlineOutcome::GaveUp(
+                            "another compaction is running on this server".to_owned(),
                         ),
-                        None => format!(
-                            "compaction of dataset {} gave up: another compaction is running on this server",
-                            entry.name
-                        ),
-                    });
+                    };
+                    let (done, line) = compact_outcome(&entry.name, outcome);
+                    (success, message) = (done, Some(line));
                 }
             }
             Ok(entry.engine.store().len()? as u64)
         })();
         match done {
-            Ok(n) => finish_task(&worker, true, message, Some(n)),
+            Ok(n) => finish_task(&worker, success, message, Some(n)),
             Err(e) => finish_task(&worker, false, Some(e.to_string()), None),
         }
     });
@@ -2447,10 +2445,15 @@ pub(crate) fn finish_task(
     s.finished = Some(SystemTime::now());
 }
 
-/// What an online compaction of dataset `name` did, in a line.
-pub(crate) fn compact_message(name: &str, outcome: tripletrail::store::OnlineOutcome) -> String {
+/// How the task of an online compaction of dataset `name` ends: whether it succeeded, which one
+/// that gave up did not (#1618), and what it did, in a line.
+pub(crate) fn compact_outcome(
+    name: &str,
+    outcome: tripletrail::store::OnlineOutcome,
+) -> (bool, String) {
     use tripletrail::store::OnlineOutcome;
-    match outcome {
+    let success = !matches!(outcome, OnlineOutcome::GaveUp(_));
+    let line = match outcome {
         OnlineOutcome::Compacted(c) => format!(
             "dataset {name} compacted: {} of {} terms dropped, checkpoint {} instead of {}",
             c.dropped(),
@@ -2460,7 +2463,8 @@ pub(crate) fn compact_message(name: &str, outcome: tripletrail::store::OnlineOut
         ),
         OnlineOutcome::NothingToDo(_) => format!("dataset {name} has no dead terms"),
         OnlineOutcome::GaveUp(why) => format!("compaction of dataset {name} gave up: {why}"),
-    }
+    };
+    (success, line)
 }
 
 /// What `tripletrail store info --json` and `GET /$/datasets/{name}/upgrade` answer (#516).
