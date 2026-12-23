@@ -1551,7 +1551,11 @@ impl Store {
         // As a list, without the map's spare capacity: it is the log, the commit and the
         // changes returned.
         let fold = txn.fold;
-        let pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
+        let mut pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
+        if pending.len() >= SORT_CHANGES_FROM {
+            use rayon::prelude::*;
+            pending.par_sort_unstable_by_key(|(q, _)| (q[2], q[0]));
+        }
         let changed = start.elapsed();
         // Group commit (#709): the log is synced after the writer lock is let go, so that
         // the transactions queued behind this one share the sync. The transaction is applied
@@ -4179,6 +4183,11 @@ fn term_id(dict: &Dictionary, term: TermRef<'_>) -> Option<TermId> {
         Encoded::Key(kind) => dict.get(&key).map(|o| TermId::new(kind, u64::from(o))),
     }
 }
+
+/// From this many changes on, a transaction's changes are put in the order of their objects
+/// before they are written to the log: the hash map's order reads the dictionary all over the
+/// place, once per term (#1602).
+const SORT_CHANGES_FROM: usize = 1 << 16;
 
 /// Quads a lookup task takes at a time: few, so that a commit of 10,000 quads keeps every
 /// thread of [`lookup_pool`] busy.

@@ -4618,6 +4618,53 @@ fn copy_move_and_add_match_oxigraph() {
     assert_eq!(store.len(), before);
 }
 
+/// An engine passes a `prepare` with every update (#1602): `COPY`, `MOVE` and `ADD` still copy
+/// by id, so it is never asked, while the same copy written as an `INSERT … WHERE` is prepared.
+#[test]
+fn copies_go_by_id_with_a_prepare() {
+    let run = |request: &str| {
+        let (_, store) = load_both();
+        let asked = std::cell::Cell::new(0);
+        let parsed = spargebra::SparqlParser::new()
+            .parse_update(request)
+            .unwrap();
+        store
+            .update_prepared(
+                &parsed,
+                evaluator,
+                false,
+                Some(&|pattern, _, _| {
+                    asked.set(asked.get() + 1);
+                    Ok(pattern)
+                }),
+            )
+            .unwrap();
+        let mut quads: Vec<String> = store.iter().map(|q| q.to_string()).collect();
+        quads.sort();
+        (quads, asked.get())
+    };
+    let (g1, g2) = ("<http://example.com/g1>", "<http://example.com/g2>");
+    let insert =
+        format!("INSERT {{ GRAPH {g2} {{ ?s ?p ?o }} }} WHERE {{ GRAPH {g1} {{ ?s ?p ?o }} }}");
+    for (copy, written) in [
+        (format!("ADD {g1} TO {g2}"), insert.clone()),
+        (
+            format!("COPY {g1} TO {g2}"),
+            format!("DROP SILENT GRAPH {g2} ; {insert}"),
+        ),
+        (
+            format!("MOVE {g1} TO {g2}"),
+            format!("DROP SILENT GRAPH {g2} ; {insert} ; DROP GRAPH {g1}"),
+        ),
+    ] {
+        let (by_id, asked) = run(&copy);
+        assert_eq!(asked, 0, "{copy}");
+        let (by_query, asked) = run(&written);
+        assert_eq!(asked, 1, "{written}");
+        assert_eq!(by_id, by_query, "{copy}");
+    }
+}
+
 /// On a store whose default graph is the union of all graphs, `COPY DEFAULT` by id reads that
 /// union, as the `INSERT … WHERE` it stands for does (#1534).
 #[test]

@@ -850,6 +850,57 @@ fn graph_management_keeps_to_the_grants() {
     }
 }
 
+/// A caller who may read and write both graphs of a `MOVE`, `COPY` or `ADD` gets what a caller
+/// without grants gets, and the spatial index finds the geometries where they went (#1602).
+#[test]
+fn granted_copies_match_ungranted_ones() {
+    let granted = tripletrail::UpdateOptions {
+        readable: Some(graphs(&["urn:a", "urn:b"], false)),
+        writable: Some(graphs(&["urn:a", "urn:b"], false)),
+        ..Default::default()
+    };
+    let near = "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+        PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+        SELECT ?g ?s { GRAPH ?g { ?s geo:asWKT ?w
+          FILTER(geof:sfWithin(?w, \"POLYGON((0 0, 3 0, 3 3, 0 3, 0 0))\"^^geo:wktLiteral)) } }";
+    let run = |update: &str, options: &tripletrail::UpdateOptions| {
+        let e = Engine::new_tripletrail();
+        e.load(
+            RdfFormat::TriG,
+            r#"@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+               <urn:a> { <urn:s1> geo:asWKT "POINT(1 1)"^^geo:wktLiteral . <urn:s1> <urn:p> 1, _:b . }
+               <urn:b> { <urn:s2> geo:asWKT "POINT(2 2)"^^geo:wktLiteral . <urn:s1> <urn:p> 1 . }"#
+                .as_bytes(),
+        )
+        .unwrap();
+        // Built before the update, so that the update has to change it.
+        e.spatial_index().unwrap();
+        e.update_with_options(update, options).unwrap();
+        let all = "SELECT ?g ?s ?p ?o { GRAPH ?g { ?s ?p ?o FILTER(!isBlank(?o)) } }";
+        let count = "SELECT ?g (COUNT(*) AS ?n) { GRAPH ?g { ?s ?p ?o } } GROUP BY ?g";
+        [all, count, near].map(|q| rows(&e, q, QueryOptions::default()))
+    };
+    for (update, found) in [
+        ("MOVE <urn:a> TO <urn:b>", vec!["?g=<urn:b> ?s=<urn:s1>"]),
+        (
+            "COPY <urn:a> TO <urn:b>",
+            vec!["?g=<urn:a> ?s=<urn:s1>", "?g=<urn:b> ?s=<urn:s1>"],
+        ),
+        (
+            "ADD <urn:a> TO <urn:b>",
+            vec![
+                "?g=<urn:a> ?s=<urn:s1>",
+                "?g=<urn:b> ?s=<urn:s1>",
+                "?g=<urn:b> ?s=<urn:s2>",
+            ],
+        ),
+    ] {
+        let got = run(update, &granted);
+        assert_eq!(got, run(update, &Default::default()), "{update}");
+        assert_eq!(got[2], found, "{update}");
+    }
+}
+
 /// A GeoSPARQL relation in a service's sub-select (#857) is rewritten from the caller's
 /// graphs: a zone in a hidden graph contains nothing.
 #[test]
