@@ -4299,25 +4299,31 @@ impl Engine {
 
     /// [`Engine::refresh`] after a transaction of the tripletrail store. Its changes are net (a
     /// quad removed and inserted again by the same update is not among them), as term ids
-    /// decoded here: one pass for the predicates and the geometries, another for the range
-    /// columns if there are any, without holding all the quads (#382). Only the quads that can
-    /// touch the spatial index are decoded (#292): a geometry literal, or a `geo:asWKT`.
+    /// decoded here for the range columns, if there are any, without holding all the quads
+    /// (#382). The spatial index takes the objects that can touch it (#292), geometry literals
+    /// and those of `geo:asWKT`, as ids (#1595).
     fn refresh_changes(&self, changes: &tripletrail_store::Changes) {
         count_changes(changes);
         let predicates = changes.predicates();
-        let geometries: Vec<(bool, NamedNode, Term)> = changes
-            .decoded_where(|p, o| {
-                p.as_ref() == AS_WKT || o.kind() == tripletrail_store::Kind::Geometry
-            })
-            .into_iter()
-            .map(|(added, q)| (added, q.predicate, q.object))
-            .collect();
+        let geometries = changes.objects_where(|p, o| {
+            p.as_ref() == AS_WKT || o.kind() == tripletrail_store::Kind::Geometry
+        });
+        let patch = |index: &mut Arc<SpatialIndex>| {
+            let net = index.net_changes(&geometries);
+            match &self.store {
+                // Copied only for a change, when a query still reads it.
+                Dataset::TripleTrail(store) if !net.is_empty() => {
+                    Arc::make_mut(index).apply_net(store, &net)
+                }
+                _ => Ok(()),
+            }
+        };
         let predicates = predicates.iter().map(NamedNode::as_str).collect();
         self.refresh(
             &predicates,
             Some(changes.iter()),
             changes.generation(),
-            geometries.iter().map(|(a, p, o)| (*a, p.as_ref(), o)),
+            (!geometries.is_empty()).then_some(&patch as &PatchIndex<'_>),
         );
     }
 
@@ -4486,17 +4492,17 @@ impl Engine {
 
     /// Brings what is derived from the data up to date after writes of quads with the given
     /// predicates: networks whose edge query reads none of them are kept, and the spatial index
-    /// is patched with the geometry literals (and other `geo:asWKT` objects) added (`true`) or
-    /// removed (`false`), given with their predicate, rather than dropped. With `changes`, the
+    /// is patched by `geometries` rather than dropped (`None`: the write touched no geometry
+    /// literal and no `geo:asWKT` object). With `changes`, the
     /// quads the write added and removed (each once), the numeric range columns are patched
     /// too; without, those of the predicates are dropped. `generation`: the store generation
     /// the write's commit made, if known (the range columns are tied to it, #328).
-    fn refresh<'a>(
+    fn refresh(
         &self,
         predicates: &HashSet<&str>,
         changes: Option<impl IntoIterator<Item = (bool, Quad)>>,
         generation: Option<u64>,
-        geometries: impl IntoIterator<Item = (bool, NamedNodeRef<'a>, &'a Term)>,
+        geometries: Option<&PatchIndex<'_>>,
     ) {
         self.patch(predicates, changes, generation, geometries);
         // Only now, with the index patched: the index holds the commit's quads if it held the
@@ -4509,12 +4515,12 @@ impl Engine {
     }
 
     /// See [`Engine::refresh`].
-    fn patch<'a>(
+    fn patch(
         &self,
         predicates: &HashSet<&str>,
         changes: Option<impl IntoIterator<Item = (bool, Quad)>>,
         generation: Option<u64>,
-        geometries: impl IntoIterator<Item = (bool, NamedNodeRef<'a>, &'a Term)>,
+        geometries: Option<&PatchIndex<'_>>,
     ) {
         if predicates.is_empty() {
             return;
@@ -4536,15 +4542,14 @@ impl Engine {
             non_geometry.retain(|p, _| !predicates.contains(p.as_str()));
         }
         self.networks.invalidate_for(predicates);
-        let mut geometries = geometries.into_iter().peekable();
-        if geometries.peek().is_none() {
+        let Some(geometries) = geometries else {
             return;
-        }
+        };
         let mut index = self.spatial.index.lock_unpoisoned();
         self.spatial.generation.fetch_add(1, Ordering::SeqCst);
         let mut dropped = false;
         if let Some(i) = index.as_mut()
-            && Arc::make_mut(i).apply(&self.store, geometries).is_err()
+            && geometries(i).is_err()
         {
             *index = None;
             dropped = true;
@@ -5484,11 +5489,14 @@ impl Engine {
             return self.invalidate();
         }
         let predicates = HashSet::from([quad.predicate.as_str()]);
-        let geometry = touches_index(quad.predicate.as_ref(), &quad.object).then_some((
-            added,
-            quad.predicate.as_ref(),
-            &quad.object,
-        ));
+        let patch = |index: &mut Arc<SpatialIndex>| {
+            Arc::make_mut(index).apply(
+                &self.store,
+                [(added, quad.predicate.as_ref(), &quad.object)],
+            )
+        };
+        let geometry = touches_index(quad.predicate.as_ref(), &quad.object)
+            .then_some(&patch as &PatchIndex<'_>);
         let changes = changed.map(|c| c.then(|| (added, quad.clone())));
         self.refresh(&predicates, changes, generation, geometry);
     }
@@ -5521,15 +5529,22 @@ impl Engine {
             return Ok(result?);
         }
         let predicates = predicates.iter().map(|p| p.as_str()).collect();
+        let patch = |index: &mut Arc<SpatialIndex>| {
+            let added = geometries.iter().map(|(p, o)| (true, p.as_ref(), o));
+            Arc::make_mut(index).apply(&self.store, added)
+        };
         self.refresh(
             &predicates,
             None::<[(bool, Quad); 0]>,
             None,
-            geometries.iter().map(|(p, o)| (true, p.as_ref(), o)),
+            (!geometries.is_empty()).then_some(&patch as &PatchIndex<'_>),
         );
         Ok(())
     }
 }
+
+/// Brings the spatial index up to date with a write, for [`Engine::refresh`].
+type PatchIndex<'a> = dyn Fn(&mut Arc<SpatialIndex>) -> Result<(), DatasetError> + 'a;
 
 /// Whether a quad can change the spatial index: its object is a geometry literal, or it is a
 /// `geo:asWKT` triple (whose other objects the index counts).

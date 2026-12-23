@@ -3029,10 +3029,10 @@ fn fork_of_a_million_quads_and_one_change() {
     assert_eq!((a.len(), r.len()), (1, 0));
 }
 
-/// `Changes::decoded_where` decodes only the changes it selects, in order, and
+/// `Changes::objects_where` gives the objects of the changes it selects, as ids, and
 /// `Changes::predicates` names each predicate once (#292).
 #[test]
-fn changes_decode_only_what_is_selected() {
+fn changes_give_the_selected_objects() {
     let store = Store::new();
     store.bulk_load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
     let update = spargebra::SparqlParser::new()
@@ -3058,18 +3058,29 @@ fn changes_decode_only_what_is_selected() {
             "http://www.opengis.net/ont/geosparql#asWKT"
         ]
     );
-    let geometries = changes.decoded_where(|_, o| o.kind() == Kind::Geometry);
-    assert_eq!(geometries.len(), 4);
-    assert_eq!(geometries.iter().filter(|(added, _)| !added).count(), 1);
-    let all: Vec<_> = changes.iter().collect();
-    let in_order: Vec<_> = all
+    let mut geometries: Vec<(String, bool, Term)> = changes
+        .objects_where(|_, o| o.kind() == Kind::Geometry)
         .into_iter()
-        .filter(|(_, q)| matches!(&q.object, Term::Literal(l) if l.datatype().as_str().ends_with("wktLiteral")))
+        .flat_map(|(p, objects)| {
+            objects
+                .into_iter()
+                .map(move |(added, o)| (p.as_str().to_owned(), added, o))
+        })
+        .map(|(p, added, o)| (p, added, store.dictionary_term(o).unwrap()))
         .collect();
-    assert_eq!(geometries, in_order);
+    let mut expected: Vec<(String, bool, Term)> = changes
+        .iter()
+        .filter(|(_, q)| matches!(&q.object, Term::Literal(l) if l.datatype().as_str().ends_with("wktLiteral")))
+        .map(|(added, q)| (q.predicate.into_string(), added, q.object))
+        .collect();
+    assert_eq!(geometries.len(), 4);
+    assert_eq!(geometries.iter().filter(|(_, added, _)| !added).count(), 1);
+    geometries.sort_by_key(|g| format!("{g:?}"));
+    expected.sort_by_key(|g| format!("{g:?}"));
+    assert_eq!(geometries, expected);
     assert!(
         changes
-            .decoded_where(|p, _| p.as_str().ends_with("nothing"))
+            .objects_where(|p, _| p.as_str().ends_with("nothing"))
             .is_empty()
     );
 }
