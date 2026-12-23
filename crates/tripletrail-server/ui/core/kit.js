@@ -162,4 +162,15 @@ function serverPath(u, base) {
 /** `fetch` for the tools: every request to a dataset carries its profile (#1401). */
 const fetcher = (profileOf, base = "") => (url, opts) => fetch(profiled(url, profileOf, base), opts);
 
-export { store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };
+/** Scrolls a row of tabs that is wider than the window (a phone's) to its current tab, when
+ *  that is not wholly in view (#1583): the row alone, at once. */
+function showCurrentTab(nav) {
+  const tab = nav?.querySelector(':scope > a[aria-current="page"]');
+  if (!tab || nav.scrollWidth <= nav.clientWidth) return;
+  const n = nav.getBoundingClientRect(), t = tab.getBoundingClientRect();
+  if (t.left >= n.left && t.right <= n.right) return;
+  // In the middle, so that the tabs on both sides say that there are more.
+  nav.scrollLeft += t.left - n.left - (n.width - t.width) / 2;
+}
+
+export { showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };

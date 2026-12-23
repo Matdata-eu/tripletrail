@@ -127,3 +127,34 @@ test("narrow screens keep a row of tabs that scrolls, without the menu", async (
   assert.equal(await page.locator(".topbar .tabs > a.in-more").count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 });
+
+/** Where the current tab is in its row, which spans the window. */
+const currentTab = (page) => page.evaluate(() => {
+  const nav = document.querySelector(".topbar .tabs");
+  const tab = nav.querySelector('a[aria-current="page"]').getBoundingClientRect(), row = nav.getBoundingClientRect();
+  return { inside: tab.left >= Math.max(0, row.left) - 0.5 && tab.right <= Math.min(innerWidth, row.right) + 0.5, left: tab.left, right: tab.right, scrollY, scrollX };
+});
+
+for (const [app, root] of [["admin", "/$/ui/"], ["tools", "/~/ds/"]]) {
+  test(`on a phone the current tab is in the window on every page of the ${app} app (#1583)`, async (t) => {
+    const { context, page } = await open(390, app === "admin" ? root + "datasets" : root + "search");
+    t.after(() => context.close());
+    const attr = app === "admin" ? "page" : "tool";
+    const pages = await page.$$eval(".topbar .tabs > a", (as, attr) => as.filter((a) => !a.hidden).map((a) => a.dataset[attr]), attr);
+    assert.ok(pages.length >= 6, `the pages: ${pages.join(", ")}`);
+    const seen = async (name, how) => {
+      await page.locator(`.topbar .tabs a[data-${attr}="${name}"][aria-current="page"]`).waitFor({ state: "attached" });
+      await page.evaluate(() => document.fonts.ready);
+      const at = await currentTab(page);
+      assert.ok(at.inside, `${name} ${how}: its tab is at ${at.left}..${at.right} px`);
+      assert.deepEqual([at.scrollX, at.scrollY], [0, 0], `${name} ${how}: only the row scrolls`);
+    };
+    for (const name of pages) {
+      await page.goto(base + root + name);
+      await seen(name, "loaded");
+    }
+    // And going back to the first page from the last one.
+    await page.evaluate((sel) => document.querySelector(sel).click(), `.topbar .tabs a[data-${attr}="${pages[0]}"]`);
+    await seen(pages[0], "by its link");
+  });
+}

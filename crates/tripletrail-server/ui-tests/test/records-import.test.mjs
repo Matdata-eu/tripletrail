@@ -71,8 +71,8 @@ async function labels(base) {
   return (await r.json()).results.bindings.map((b) => b.l.value);
 }
 
-async function open(t, base, cls) {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+async function open(t, base, cls, viewport = { width: 1440, height: 900 }) {
+  const context = await browser.newContext({ viewport, acceptDownloads: true });
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
   await context.route("**/*", (route) =>
     route.request().url().startsWith(base) ? route.continue() : route.abort());
@@ -314,3 +314,57 @@ test("the geometry comes from Lat/Lon, X/Y in a coordinate system, or WKT column
   assert.equal(await where("BXS"), "POINT(4.336 50.836)");
   assert.equal(await where("BXC"), "POINT(4.3571 50.8456)");
 });
+
+// On a phone the dialog's body scrolls as a whole: the table of columns keeps its height, and the
+// footer's sentence has a line of its own above the buttons (#1577).
+for (const [width, height] of [[390, 844], [360, 640]]) {
+  test(`at ${width} × ${height} every column is matched and the file imported (#1577)`, async (t) => {
+    const { base, dir } = await serve();
+    const page = await open(t, base, "Station", { width, height });
+    const shot = (name) => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `${width}-${name}.png`) });
+    const inWindow = (sel) => page.locator(sel).evaluate((e) => {
+      const b = e.getBoundingClientRect(), at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      return b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight && (e.contains(at) || at?.contains(e));
+    });
+    const dialog = await importFile(page, dir, "Name,Code,X,Y\nPalace,PAL,149000,170000\nNowhere,NWH,abc,170000\n");
+    await shot("1-file");
+    await page.click("#records-import-next");
+    await page.locator("#records-import-columns").waitFor();
+    await shot("2-columns");
+    // The geometry is made from X and Y, also before the coordinate system is known.
+    assert.equal(await page.inputValue("#records-import-geo-form"), "xy");
+    assert.doesNotMatch(await dialog.innerText(), /Not in the file:[^.]*hasGeometry/);
+    const note = page.locator(".ri-foot .ri-note");
+    assert.match(await note.innerText(), /^3 of 4 columns/);
+    const foot = await page.evaluate(() => {
+      const box = (e) => e.getBoundingClientRect();
+      const n = box(document.querySelector(".ri-foot .ri-note"));
+      return { left: n.left, right: n.right, bottom: n.bottom, buttons: Math.min(...[...document.querySelectorAll(".ri-foot button")].map((b) => box(b).top)), width: innerWidth };
+    });
+    assert.ok(foot.left >= 0 && foot.right <= foot.width && foot.right - foot.left > foot.width * 0.7, `the sentence has its own line: ${JSON.stringify(foot)}`);
+    assert.ok(foot.bottom <= foot.buttons + 0.5, `the sentence ends above the buttons: ${JSON.stringify(foot)}`);
+    // Every list is reached by keyboard focus, in view.
+    for (const i of [0, 1]) {
+      await page.locator(`#records-import-col-${i}`).focus();
+      assert.ok(await inWindow(`#records-import-col-${i}`), `the list of column ${i} is in view`);
+    }
+    await page.selectOption("#records-import-col-0", "label");
+    await page.selectOption("#records-import-col-1", "code");
+    await page.fill("#records-import-geo-crs", "EPSG:31370");
+    await page.locator("#records-import-geo-crs").dispatchEvent("change");
+    await page.locator("#records-import-geo-missing").waitFor({ state: "detached" });
+    await shot("3-matched");
+    await axeOn(page);
+    await page.click("#records-import-next");
+    await page.locator("#records-import-rows").waitFor();
+    await shot("4-review");
+    await dialog.getByText(/^Skip the row/).scrollIntoViewIfNeeded();
+    await shot("5-skip");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "the page doesn't scroll sideways");
+    assert.ok(await inWindow("#records-import-next"), "the import button is in view");
+    await page.click("#records-import-next");
+    await page.locator("#records-import-done").waitFor();
+    await shot("6-done");
+    assert.ok((await labels(base)).includes("Palace"));
+  });
+}
