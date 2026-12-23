@@ -114,6 +114,12 @@ approach; to work on an open issue, say so in a comment on it.
   which must agree. A failure names the seed; `ID_DIFF_SEED=n` reruns it alone, and
   `ID_DIFF_SEEDS=200` runs more seeds than CI's 24. A query shape the executor gains is worth
   adding to its generator.
+- A change to replication (`crates/tripletrail-server/src/replication.rs`), to the store's log or
+  to its checkpoints passes `cargo test -p tripletrail-server --test replica_equality` (#1608): a
+  leader takes random writes, loads and compactions, its replica is cut off, and both are
+  stopped and killed, after which the replica must hold every quad its leader does. A failure
+  names the seed; `REPLICA_EQUALITY_SEED=n` runs it alone, and `REPLICA_EQUALITY_SECONDS=3600` goes
+  on with new seeds for an hour. The top of the test file gives the other settings.
 - A test or bench that needs a folder on disk makes it with
   `tripletrail_testdir::tempdir("name")` (crate `tripletrail-testdir`, a dev-dependency), not
   with `std::env::temp_dir().join(...)`: the folder is named `tripletrail-name-<random>` and is
