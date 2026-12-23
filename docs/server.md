@@ -3227,11 +3227,14 @@ version.
   (the current one less what the dead terms take); it is tried again ten minutes later, as
   after a compaction that gave up (its task then ends with `"success": false` and the
   reason). `--auto-compact false` turns it off.
-  A dataset that is written to all the time may never be compacted: without a minute free of
-  writes the automatic compaction doesn't start, and one asked for may give up because the
-  writes outrun it. Its answers stay right; only the dead terms keep their disk space.
-  Pause the writes and call `POST /$/compact/{ds}`, or stop the server and run
-  `tripletrail store compact`. `/$/stats/{name}`
+  A dataset that is written to all the time is not compacted by itself: without a minute free
+  of writes the dead terms are never counted, and `deadTerms` in `/$/stats/{name}` stays
+  `null` (or keeps its last count). Its answers stay right; only the dead terms keep their
+  disk space. Call `POST /$/compact/{ds}` on a schedule for such a dataset, every night, say,
+  and check `success` in its task: it works beside a steady stream of small updates. It may
+  give up while several clients write without a pause, or while very large updates follow
+  each other. If it keeps giving up, pause the writes while it runs, or stop the server and
+  run `tripletrail store compact`. `/$/stats/{name}`
   shows the last count (`deadTerms`: `terms`, `dead`, `share`, `bytes`, `counted`) and the
   compactions (`compactions`: `runs`, `gaveUp`, `skipped`, `bytesFreed`). A compaction,
   automatic or asked for, sorts the data within a quarter of the dataset's `maxMemory` or of
