@@ -2348,9 +2348,9 @@ pub(crate) fn read_scratch(
     Ok((dict, quads, geoms))
 }
 
-/// The bytes of log `n` of the store in `dir` from byte `from` on; `None` when there is no
-/// such log, or it is shorter.
-pub(crate) fn log_bytes_from(dir: &Path, n: u64, from: u64) -> io::Result<Option<Vec<u8>>> {
+/// Log `n` of the store in `dir`, to read from byte `from` on; `None` when there is no such
+/// log, or it is shorter.
+pub(crate) fn log_from(dir: &Path, n: u64, from: u64) -> io::Result<Option<File>> {
     let mut file = match File::open(wal_path(dir, n)) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -2360,9 +2360,7 @@ pub(crate) fn log_bytes_from(dir: &Path, n: u64, from: u64) -> io::Result<Option
         return Ok(None);
     }
     io::Seek::seek(&mut file, io::SeekFrom::Start(from))?;
-    let mut bytes = Vec::new();
-    io::Read::read_to_end(&mut file, &mut bytes)?;
-    Ok(Some(bytes))
+    Ok(Some(file))
 }
 
 /// What a new checkpoint takes over of the files the data was read from.

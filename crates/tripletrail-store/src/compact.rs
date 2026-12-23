@@ -856,37 +856,43 @@ impl Store {
 /// Applies to `caught` the transactions of log `generation` of the store in `dir` from byte
 /// `pos` on, moving `pos` past them: how many, and their bytes. A bulk load in the log, or
 /// a log gone, gives up.
+///
+/// The log is read twice, a piece at a time: for where its complete transactions end, then
+/// for their changes, applied in batches (#1597). Held in memory as decoded quads they took
+/// about ten times their size in the log.
 fn catch_up(
     caught: &Store,
     dir: &Path,
     generation: u64,
     pos: &mut u64,
 ) -> Result<(u64, u64), Result<GiveUp, StoreError>> {
-    let Some(bytes) = persist::log_bytes_from(dir, generation, *pos).map_err(|e| Err(e.into()))?
-    else {
+    use std::io::{BufReader, Read, Seek, SeekFrom};
+    let failed = |e: std::io::Error| Err(StoreError::from(e));
+    let Some(mut log) = persist::log_from(dir, generation, *pos).map_err(failed)? else {
         return Err(Ok(GiveUp("the log was retired meanwhile".into())));
     };
-    let mut changes = Vec::new();
-    let mut transactions = 0;
-    let mut load = false;
-    let read = crate::scan_log(&bytes, |entry| match entry {
-        persist::LogEntry::Transaction(_, mut c) => {
-            changes.append(&mut c);
-            transactions += 1;
-            true
+    let mut scan = persist::LogScan::default();
+    let mut piece = Vec::with_capacity(1 << 20);
+    loop {
+        piece.clear();
+        let part = &mut log.by_ref().take(1 << 20);
+        if part.read_to_end(&mut piece).map_err(failed)? == 0 {
+            break;
         }
-        persist::LogEntry::Load(_) => {
-            load = true;
-            false
+        scan.feed(&piece).map_err(Err)?;
+        if scan.load() {
+            return Err(Ok(GiveUp("a bulk load came in between".into())));
         }
-    })
-    .map_err(Err)?;
-    if load {
-        return Err(Ok(GiveUp("a bulk load came in between".into())));
     }
+    drop(piece);
+    log.seek(SeekFrom::Start(*pos)).map_err(failed)?;
+    let changes = crate::log_changes(
+        BufReader::with_capacity(1 << 20, log.take(scan.complete())),
+        0,
+    );
     caught.replay_changes(changes).map_err(Err)?;
-    *pos += read;
-    Ok((transactions, read))
+    *pos += scan.complete();
+    Ok((scan.transactions(), scan.complete()))
 }
 
 #[cfg(test)]

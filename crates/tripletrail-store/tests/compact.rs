@@ -470,6 +470,100 @@ fn an_open_store_is_compacted_while_it_serves() {
     );
 }
 
+/// A compaction of a churned store that calls `meanwhile` once, after it copied the quads and
+/// before it catches up with the log: what came of it.
+fn compact_with_a_write_meanwhile(
+    store: &Store,
+    meanwhile: impl FnOnce(),
+) -> tripletrail_store::OnlineOutcome {
+    let mut meanwhile = Some(meanwhile);
+    store
+        .compact_online(
+            &tripletrail_store::OnlineCompaction::default(),
+            &mut |line| {
+                if line == "writing the compacted data"
+                    && let Some(write) = meanwhile.take()
+                {
+                    write();
+                }
+            },
+            &mut || {},
+        )
+        .unwrap()
+}
+
+/// A large commit made while an online compaction copies the store is caught up with in many
+/// batches (#1597): the quads after it are the store's, and so they are once it opens again.
+#[test]
+fn a_large_commit_during_an_online_compaction_is_kept() {
+    use tripletrail_store::OnlineOutcome;
+    let dir = tripletrail_testdir::tempdir("compact-online-large");
+    let generation = churned(&dir, 5_000, 3);
+    let store = Store::open(&dir).unwrap();
+    // 700 changes a batch: a quad's removal and insertion fall in different ones.
+    Store::replay_in_batches(700, None);
+    let mut expected = BTreeSet::new();
+    let outcome = compact_with_a_write_meanwhile(&store, || {
+        store
+            .transaction(|txn| {
+                for (i, &g) in generation.iter().enumerate() {
+                    if i % 2 == 0 {
+                        txn.remove(quad(i, g).as_ref());
+                    }
+                }
+                for i in 10_000..20_000 {
+                    txn.insert(quad(i, 0).as_ref());
+                }
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        // Each back or gone again in a transaction of its own.
+        for (i, &g) in generation.iter().enumerate().take(100) {
+            store.insert(&quad(i, g)).unwrap();
+            store.remove(&quad(10_000 + i, 0)).unwrap();
+        }
+        expected = answers(&store);
+    });
+    Store::replay_in_batches(1 << 18, None);
+    assert!(
+        matches!(outcome, OnlineOutcome::Compacted(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(expected.len(), 2_500 + 50 + 9_900);
+    assert_eq!(answers(&store), expected);
+    drop(store);
+    assert_eq!(answers(&Store::open(&dir).unwrap()), expected);
+}
+
+/// A bulk load, which the log does not hold, and a log no longer there give an online
+/// compaction up, and leave the store as it is.
+#[test]
+fn an_online_compaction_gives_up_when_the_log_cannot_be_followed() {
+    use tripletrail_store::OnlineOutcome;
+    // More than 100,000 quads: fewer go through the log.
+    // With the retired log kept, its entry of the load is read; without, the log is gone.
+    for (kept, reason) in [
+        (1, "a bulk load came in between"),
+        (0, "the log was retired"),
+    ] {
+        let dir = tripletrail_testdir::tempdir("compact-online-load");
+        churned(&dir, 2_000, 3);
+        let store = Store::open(&dir).unwrap();
+        store.set_log_retention(kept);
+        let outcome = compact_with_a_write_meanwhile(&store, || {
+            store.insert(&quad(5_000, 0)).unwrap();
+            store
+                .bulk_load_quads((10_000..110_001).map(|i| quad(i, 0)))
+                .unwrap();
+        });
+        assert!(
+            matches!(&outcome, OnlineOutcome::GaveUp(why) if why.contains(reason)),
+            "{outcome:?}"
+        );
+        assert_eq!(store.len(), 2_000 + 1 + 100_001);
+    }
+}
+
 /// Writes committed while an online compaction runs are all in the result (caught up from
 /// the log), and reads answer throughout.
 #[test]

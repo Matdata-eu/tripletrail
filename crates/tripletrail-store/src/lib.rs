@@ -1091,10 +1091,19 @@ impl Store {
         self.apply_in_batches(|f| persist::replay_log(&log, f))
     }
 
-    /// Applies logged `changes` held in memory (an online compaction's catch-up), as
-    /// [`Store::replay`] does.
-    pub(crate) fn replay_changes(&self, changes: Vec<(bool, Quad)>) -> Result<(), StoreError> {
-        self.apply_in_batches(|f| changes.into_iter().try_for_each(|(i, q)| f(i, q)))
+    /// Applies logged `changes`, read from a log as they are taken (an online compaction's
+    /// catch-up), as [`Store::replay`] does.
+    pub(crate) fn replay_changes(
+        &self,
+        changes: impl Iterator<Item = Result<(bool, Quad), StoreError>>,
+    ) -> Result<(), StoreError> {
+        self.apply_in_batches(|f| {
+            for change in changes {
+                let (insert, quad) = change?;
+                f(insert, quad)?;
+            }
+            Ok(())
+        })
     }
 
     /// Applies the changes that `feed` gives its argument, in order, committed in batches.
