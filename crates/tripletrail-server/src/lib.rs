@@ -967,20 +967,25 @@ impl Handle {
     }
 
     /// Names the datasets and aliases that the program will serve but has not opened yet, for
-    /// a server that opens them after it starts listening. Until [`Handle::attach`] or
-    /// [`Handle::alias`] serves such a name, the admin API answers 503 to a request that
-    /// would create, point or remove something under it (#1580). The names that
+    /// a server that opens them after it starts listening: each name with the dataset it
+    /// means, itself for a dataset and its target for an alias. Until [`Handle::attach`] or
+    /// [`Handle::alias`] serves such a name, requests for it answer 503, and so does the
+    /// admin API when asked to create, point or remove something under it (#1580). The names that
     /// `.datasets.json` keeps are added, until [`Handle::restore_kept`], which the program
     /// must call then, is done with them.
-    pub fn set_opening(&self, names: impl IntoIterator<Item = String>) {
+    pub fn set_opening(&self, names: impl IntoIterator<Item = (String, String)>) {
         let kept = self.state.kept.lock_unpoisoned().names();
         let mut registry = self.state.registry.write_unpoisoned();
         registry.opening.extend(names);
-        let free: Vec<String> = kept
-            .into_iter()
-            .filter(|n| !registry.datasets.contains_key(n) && !registry.aliases.contains_key(n))
-            .collect();
-        registry.opening.extend(free);
+        for (name, dataset) in kept {
+            if !registry.datasets.contains_key(&name) && !registry.aliases.contains_key(&name) {
+                // As `restore_kept` serves them: a dataset of the start flags comes before the
+                // file's entry, and the file's alias before one of the flags.
+                if registry.opening(&name) != Some(name.as_str()) {
+                    registry.opening.insert(name, dataset);
+                }
+            }
+        }
     }
 
     /// Serves the datasets and aliases made through the admin API that the server's
@@ -2241,7 +2246,7 @@ fn handle(state: &Arc<State>, mut request: Request) {
         // The map's queries were all busy (#1544), or a dataset is still being opened
         // (#1580): a turn comes soon.
         let busy = status == 503
-            && (message == ogc::QUERIES_BUSY || message.contains(admin::BEING_OPENED));
+            && (message == ogc::QUERIES_BUSY || message.ends_with(admin::BEING_OPENED));
         let mut reply = if problem_json && (400..500).contains(&status) {
             problem_reply(status, &message)
         } else {
@@ -3263,7 +3268,9 @@ fn route(
     }
     {
         let registry = state.registry.read_unpoisoned();
-        let rdf4j = rdf4j::matches(&segments, |name| registry.resolve(name).is_some());
+        let rdf4j = rdf4j::matches(&segments, |name| {
+            registry.resolve(name).is_some() || registry.opening(name).is_some()
+        });
         drop(registry);
         if let Some(rest) = rdf4j {
             return rdf4j::route(state, request, rest, &mut params, context);
@@ -3366,7 +3373,24 @@ fn route(
                     }
                     ([service], None, Some(entry)) => (entry, *service),
                     _ => {
+                        // The name asked for, and the dataset it will mean (#1580).
+                        let named = |name: &str| {
+                            let dataset = registry.opening(name)?;
+                            Some((name.to_owned(), dataset.to_owned()))
+                        };
+                        let opening = match segments.as_slice() {
+                            [service] if SERVICES.contains(service) => {
+                                named(service).or_else(|| named(registry.single_opening()?))
+                            }
+                            [name] => named(name),
+                            [name, tree, ..] if DATASET_TREES.contains(tree) => named(name),
+                            [name, service] if SERVICES.contains(service) => named(name),
+                            _ => None,
+                        };
                         drop(registry);
+                        if let Some((name, dataset)) = opening {
+                            return Err(still_opening(state, context, &name, &dataset));
+                        }
                         return dereference(state, request, &params, &method, path, context);
                     }
                 }
@@ -4424,11 +4448,7 @@ fn dereference(
     if !matches!(method, Method::Get | Method::Head) {
         return Err(HttpError(405, format!("{method} is not allowed here")));
     }
-    let entry = state
-        .registry
-        .read_unpoisoned()
-        .resolve(dataset)
-        .ok_or_else(|| HttpError(404, format!("No dataset {dataset}")))?;
+    let entry = find(state, context, dataset, "No dataset ")?;
     warm_row_rules(state, &entry);
     check_access(
         state,
@@ -4686,6 +4706,35 @@ pub(crate) fn origin(state: &State, request: &Request) -> String {
 /// URLs the server's answers link to. IRIs (a base IRI, Linked Data) keep to [`origin`].
 pub(crate) fn public_origin(state: &State, request: &Request) -> String {
     origin(state, request) + &state.options.base_path
+}
+
+/// The answer to a request for `name` while the dataset it means is still being opened
+/// (#1580): 503, or what a caller without access to it gets once it is open.
+fn still_opening(state: &State, context: &mut Context, name: &str, dataset: &str) -> HttpError {
+    match check_access(state, context, &[name, dataset], true, true) {
+        Ok(()) => admin::being_opened(name),
+        Err(e) => e,
+    }
+}
+
+/// The dataset a name means, or the error for one that is still being opened or does not
+/// exist (`unknown` and the name).
+fn find(
+    state: &State,
+    context: &mut Context,
+    name: &str,
+    unknown: &str,
+) -> Result<Arc<Entry>, HttpError> {
+    let registry = state.registry.read_unpoisoned();
+    if let Some(entry) = registry.resolve(name) {
+        return Ok(entry);
+    }
+    let opening = registry.opening(name).map(str::to_owned);
+    drop(registry);
+    Err(match opening {
+        Some(dataset) => still_opening(state, context, name, &dataset),
+        None => HttpError(404, format!("{unknown}{name}")),
+    })
 }
 
 /// Refuses the request unless its caller may read the dataset (`names`: the name asked for,

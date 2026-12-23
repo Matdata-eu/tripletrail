@@ -758,7 +758,13 @@ A server with `--location` keeps what the admin API set up in `<location>/.datas
     are still opening keeps the others.
   - A name that the start flags or the file give is not free while its dataset is still
     being opened: a request that would create a dataset or an alias under it, point an alias
-    at it, or remove it answers `503` with `Retry-After`. `/$/ready` says when all are open.
+    at it, or remove it answers `503` with `Retry-After`. So does any other request for it: a
+    query, an update, the Graph Store Protocol, the APIs under `/{ds}/`, the RDF4J API, and
+    `/$/datasets/{name}`. A name that the server doesn't know answers `404` all along.
+    `/$/ready` says when all are open. A replica (`--follow`) counts as being opened until it
+    has its first copy, so its name answers `503` for as long as its leader can't be reached.
+  - The paths without a dataset name (`/query`, `/update`), which work while there is only one
+    dataset, count the datasets still being opened too.
   - A file that doesn't parse, or one from a later format version, stops the start with its
     path.
 - **Writes:** the file is written whole after every change through the admin API (create,
@@ -784,7 +790,7 @@ admin token is accepted there too. Queries need no token.
 |---|---|
 | `GET /$/ping` | `ok`: the process answers |
 | `GET /$/role/{name}` | 200 `leader` when the server takes writes to the dataset; 503 `follower` (a read replica), `read-only` or `lease-expired` (a leader past its lease's deadline); open without a token, for load balancers ([promotion](#read-replicas)) |
-| `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
+| `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. While the datasets open, a request for one that isn't open yet answers 503 with `Retry-After`, not 404. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
 | `GET /$/status` | readiness per dataset |
 | `GET /$/server` | version, uptime, settings, datasets, and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live) |
 | `GET /$/datasets` | datasets and aliases, with Fuseki's `ds.name`, `ds.state`, `ds.services` and ours (mode, location, aliases...), and the `title` and `description` the `--catalog` file gives them (on the name, or the alias that names it), which the Datasets page shows |

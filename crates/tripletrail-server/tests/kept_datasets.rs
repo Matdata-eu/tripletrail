@@ -388,7 +388,7 @@ fn nothing_takes_the_name_of_a_dataset_that_is_still_being_opened() {
         )
         .unwrap();
         let handle = server.handle();
-        let flags = ["ds".to_owned(), "live".to_owned()];
+        let flags = ["ds", "live"].map(|name| (name.to_owned(), "ds".to_owned()));
         handle.set_opening(flags.into_iter().filter(|_| from_a_flag));
         let s = Serving {
             child: None,
@@ -440,4 +440,129 @@ fn nothing_takes_the_name_of_a_dataset_that_is_still_being_opened() {
         s.admin("DELETE", "/$/datasets/ds").call().unwrap();
         assert_eq!(s.names(), ["free", "other"]);
     }
+}
+
+/// The status and the text of an answer, and that a 503 says when to try again.
+fn answer(r: Result<ureq::Response, ureq::Error>) -> (u16, String) {
+    let r = match r {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("{e}"),
+    };
+    let (status, retry) = (r.status(), r.header("Retry-After").map(str::to_owned));
+    let said = r.into_string().unwrap();
+    assert_eq!(status == 503, retry.as_deref() == Some("1"), "{said}");
+    (status, said)
+}
+
+/// #1580: a request for a dataset or alias that is still being opened answers 503 with
+/// `Retry-After`, not the 404 of one that does not exist.
+#[test]
+fn a_request_for_a_dataset_that_is_still_being_opened_answers_503() {
+    use tripletrail_server::{Mode, Options, Server, open_dataset};
+    let dir = tripletrail_testdir::tempdir("kept-opening-503");
+    let location = dir.join("data");
+    let open = |name: &str| open_dataset(&location.join(name), Mode::ReadWrite).unwrap();
+    open("ds")
+        .update("INSERT DATA { <http://data.example/id/a> <http://ex/p> 1, 2, 3 }")
+        .unwrap();
+    std::fs::write(
+        location.join(".datasets.json"),
+        r#"{"version": 1, "datasets": [{"name": "ds"}],
+            "aliases": [{"name": "live", "target": "ds"}]}"#,
+    )
+    .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        Vec::new(),
+        Options {
+            location: Some(location.clone()),
+            base_iris: vec![("http://data.example/id/".to_owned(), "ds".to_owned())],
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let handle = server.handle();
+    let own = |name: &str| (name.to_owned(), name.to_owned());
+    handle.set_opening([own("first")]);
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let get = |path: &str| answer(ureq::get(&format!("{base}{path}")).call());
+    let post = |path: &str, kind: &str, body: &str| {
+        let r = ureq::post(&format!("{base}{path}")).set("Content-Type", kind);
+        answer(r.send_string(body))
+    };
+    let insert = "INSERT DATA { <http://data.example/id/a> <http://ex/p> 4 }";
+    let update = "application/sparql-update";
+    let iri = || {
+        let r = ureq::get(&format!("{base}/id/a")).set("X-Forwarded-Host", "data.example");
+        answer(r.call())
+    };
+
+    for name in ["ds", "live"] {
+        for path in [
+            "?query=ASK%7B%7D",
+            "/query?query=ASK%7B%7D",
+            "/sparql?query=ASK%7B%7D",
+            "/data?default",
+            "/api/classes",
+            "/ogc/collections",
+            "/tiles/x/0/0/0",
+        ] {
+            let (status, said) = get(&format!("/{name}{path}"));
+            assert_eq!(status, 503, "/{name}{path}: {said}");
+            assert!(
+                said.contains(&format!("{name} is still being opened")),
+                "{said}"
+            );
+        }
+        assert_eq!(post(&format!("/{name}/update"), update, insert).0, 503);
+        assert_eq!(post(&format!("/{name}/data"), "text/turtle", "").0, 503);
+        for path in [
+            format!("/rdf4j-server/repositories/{name}?query=ASK%7B%7D"),
+            format!("/repositories/{name}/size"),
+            format!("/$/datasets/{name}"),
+            format!("/$/stats/{name}"),
+        ] {
+            assert_eq!(get(&path).0, 503, "{path}");
+        }
+        // What will not be there once the dataset is open is not there now.
+        assert_eq!(get(&format!("/{name}/nothing")).0, 404);
+    }
+    assert_eq!(iri().0, 503);
+    // A name the server does not know, and the paths without a name, as there are two.
+    for path in [
+        "/none/query?query=ASK%7B%7D",
+        "/query?query=ASK%7B%7D",
+        "/rdf4j-server/repositories/none/size",
+        "/$/datasets/none",
+        "/$/stats/none",
+    ] {
+        assert_eq!(get(path).0, 404, "{path}");
+    }
+
+    // One is open, the other is not yet: a path without a name does not go to the first.
+    handle.attach("first", open("first"), None);
+    assert_eq!(post("/update", update, insert).0, 404);
+    assert_eq!(get("/first/query?query=ASK%7B%7D").0, 200);
+    assert_eq!(get("/ds/query?query=ASK%7B%7D").0, 503);
+
+    assert_eq!(handle.restore_kept().unwrap(), ["ds"]);
+    for name in ["ds", "live"] {
+        assert_eq!(get(&format!("/{name}/query?query=ASK%7B%7D")).0, 200);
+        assert_eq!(get(&format!("/$/datasets/{name}")).0, 200);
+    }
+    assert_eq!(iri().0, 200);
+
+    // The only dataset, while it is being opened.
+    let server = Server::bind("127.0.0.1:0", Vec::new(), Options::default()).unwrap();
+    let handle = server.handle();
+    handle.set_opening([own("only"), ("alias".to_owned(), "only".to_owned())]);
+    let url = format!("http://{}/query?query=ASK%7B%7D", server.address());
+    server.spawn();
+    let (status, said) = answer(ureq::get(&url).call());
+    assert_eq!(status, 503, "{said}");
+    assert!(said.contains("only is still being opened"), "{said}");
+    handle.attach("only", tripletrail::Engine::new_tripletrail(), None);
+    handle.alias("alias", "only");
+    assert_eq!(answer(ureq::get(&url).call()).0, 200);
 }
