@@ -749,7 +749,7 @@ pub(crate) fn commit(
             );
         }
         if !changes.is_empty() {
-            entry.engine.apply_logged(&changes)?;
+            entry.engine.apply_logged(changes.into_iter().map(Ok))?;
         }
     } else {
         let updates: Vec<String> = plans

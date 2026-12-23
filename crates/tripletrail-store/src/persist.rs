@@ -1685,21 +1685,128 @@ pub(crate) fn replay_log(
     log: &LogTail,
     mut f: impl FnMut(bool, Quad) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
-    use io::{BufRead as _, Read as _};
+    use io::Read as _;
     if log.len == 0 {
         return Ok(());
     }
     let file = File::open(&log.path)?;
-    let mut r = io::BufReader::with_capacity(1 << 20, file.take(log.len));
+    let r = io::BufReader::with_capacity(1 << 20, file.take(log.len));
+    for change in log_changes(r, 0, log.path.clone()) {
+        let (insert, quad) = change?;
+        f(insert, quad)?;
+    }
+    Ok(())
+}
+
+/// The changes of the log `r` reads, past its first `skip` transactions, in order; only the
+/// line being decoded is in memory. `path` names the log in errors.
+pub(crate) fn log_changes(
+    mut r: impl io::BufRead,
+    mut skip: u64,
+    path: PathBuf,
+) -> impl Iterator<Item = Result<(bool, Quad), StoreError>> {
     let mut line = Vec::new();
-    loop {
-        line.clear();
-        if r.read_until(b'\n', &mut line)? == 0 {
-            return Ok(());
+    std::iter::from_fn(move || {
+        loop {
+            line.clear();
+            match r.read_until(b'\n', &mut line) {
+                Ok(0) => return None,
+                Ok(_) => {}
+                Err(e) => return Some(Err(e.into())),
+            }
+            match line.first() {
+                Some(b'C') => skip = skip.saturating_sub(1),
+                Some(&op @ (b'+' | b'-')) if skip == 0 => {
+                    return Some(log_quad(&line, &path).map(|q| (op == b'+', q)));
+                }
+                _ => {}
+            }
         }
-        if let Some(&op @ (b'+' | b'-')) = line.first() {
-            f(op == b'+', log_quad(&line, &log.path)?)?;
+    })
+}
+
+/// Finds the complete entries of a log whose bytes come in pieces, cut anywhere (#1594),
+/// without decoding a quad: a follower collects a transaction longer than one read of its
+/// leader's log this way. Entries are as [`scan_log`] describes them.
+#[derive(Debug, Clone, Default)]
+pub struct LogScan {
+    /// The start of a line whose end has not come in yet.
+    cut: Vec<u8>,
+    /// How far the complete lines go.
+    pos: u64,
+    /// Changes since the last complete entry.
+    pending: bool,
+    complete: u64,
+    transactions: u64,
+    last_commit: Option<u64>,
+    load: bool,
+}
+
+impl LogScan {
+    /// Goes on with the next bytes of the log. Nothing after a bulk load's entry counts.
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        for piece in bytes.split_inclusive(|&b| b == b'\n') {
+            if self.load {
+                return Ok(());
+            }
+            if piece.last() != Some(&b'\n') {
+                self.cut.extend_from_slice(piece);
+            } else if self.cut.is_empty() {
+                self.line(piece)?;
+            } else {
+                let mut line = std::mem::take(&mut self.cut);
+                line.extend_from_slice(piece);
+                self.line(&line)?;
+            }
         }
+        Ok(())
+    }
+
+    /// A whole line, its newline included.
+    fn line(&mut self, line: &[u8]) -> Result<(), StoreError> {
+        let path = Path::new("a write-ahead log");
+        self.pos += line.len() as u64;
+        let line = &line[..line.len() - 1];
+        match line.first() {
+            Some(b'C') => {
+                self.last_commit = log_time(line, path)?.or(self.last_commit);
+                self.transactions += 1;
+                self.complete = self.pos;
+                self.pending = false;
+            }
+            Some(b'L') => {
+                log_time(line, path)?;
+                self.load = true;
+            }
+            Some(b'+' | b'-') => self.pending = true,
+            Some(b'X') => {
+                if !self.pending {
+                    self.complete = self.pos;
+                }
+            }
+            _ => return Err(corrupt(path)),
+        }
+        Ok(())
+    }
+
+    /// How many bytes the complete entries take, up to a bulk load's.
+    pub fn complete(&self) -> u64 {
+        self.complete
+    }
+
+    /// The complete transactions among them.
+    pub fn transactions(&self) -> u64 {
+        self.transactions
+    }
+
+    /// The commit time of the last of them that has one (milliseconds since 1970).
+    pub fn last_commit(&self) -> Option<u64> {
+        self.last_commit
+    }
+
+    /// Whether a bulk load follows them, whose data the log does not hold.
+    pub fn load(&self) -> bool {
+        self.load
     }
 }
 
@@ -4474,6 +4581,58 @@ mod tests {
     use super::*;
     use crate::id::{Kind, TermId};
     use crate::index::Pattern;
+
+    /// A log fed in pieces cut anywhere has the complete entries [`scan_log_bytes`] finds in
+    /// it whole, and [`log_changes`] reads the same changes (#1594).
+    #[test]
+    fn a_log_in_pieces_scans_as_it_does_whole() {
+        let log = "X note\n+ <x:a> <x:p> \"1\" .\nX in\n- <x:b> <x:p> \"2\" .\nC 5\nX\n\
+                   + <x:c> <x:p> \"3\" .\nC\n+ <x:d> <x:p> \"4\" .\n";
+        let path = Path::new("log");
+        for size in 1..=log.len() {
+            for end in 0..=log.len() {
+                let log = &log.as_bytes()[..end];
+                let mut scan = LogScan::default();
+                for piece in log.chunks(size) {
+                    scan.feed(piece).unwrap();
+                }
+                let mut whole = Vec::new();
+                let mut times = Vec::new();
+                let complete = scan_log_bytes(log, path, |entry| {
+                    if let LogEntry::Transaction(time, changes) = entry {
+                        times.push(time);
+                        whole.push(changes);
+                    }
+                    true
+                })
+                .unwrap();
+                assert_eq!(scan.complete(), complete);
+                assert_eq!(scan.transactions(), times.len() as u64);
+                assert_eq!(scan.last_commit(), times.iter().flatten().last().copied());
+                assert!(!scan.load());
+                for skip in 0..3 {
+                    let read: Vec<_> =
+                        log_changes(&log[..complete as usize], skip, path.to_owned())
+                            .collect::<Result<_, _>>()
+                            .unwrap();
+                    let rest: Vec<_> = whole
+                        .iter()
+                        .skip(skip as usize)
+                        .flatten()
+                        .cloned()
+                        .collect();
+                    assert_eq!(read, rest);
+                }
+            }
+        }
+        // A bulk load ends what counts; a line of another kind is damage.
+        let mut scan = LogScan::default();
+        scan.feed(b"+ <x:a> <x:p> \"1\" .\nC 5\nL 6\n+ <x:b> <x:p> \"2\" .\nC 7\n")
+            .unwrap();
+        assert!(scan.load());
+        assert_eq!((scan.transactions(), scan.last_commit()), (1, Some(5)));
+        assert!(LogScan::default().feed(b"nonsense\n").is_err());
+    }
 
     /// A written file is flushed, and so is one that is read-only, as a file copied from a
     /// read-only backup is (#1100).

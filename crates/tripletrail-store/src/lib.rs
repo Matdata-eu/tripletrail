@@ -49,7 +49,7 @@ pub use compact::{Compacted, OnlineCompaction, OnlineOutcome, Reading};
 pub use dataset::{Dataset, DatasetError, QuadIter, RowView};
 pub use dict::KindUsage;
 pub use labels::BlankNodes;
-pub use persist::{LogEntry, STORE_FORMAT, Version, transform_stamps};
+pub use persist::{LogEntry, LogScan, STORE_FORMAT, Version, transform_stamps};
 pub use restore::{RestorePoint, Rollback};
 pub use upgrade::{
     FORMAT_STEPS, FileVersion, FormatStep, PlannedStep, StepKind, StoreInfo, UpgradePolicy,
@@ -90,6 +90,16 @@ pub enum LogRead {
 /// the next read starts. An entry cut short at the end is left for the next read.
 pub fn scan_log(bytes: &[u8], f: impl FnMut(LogEntry) -> bool) -> Result<u64, StoreError> {
     persist::scan_log_bytes(bytes, std::path::Path::new("a write-ahead log"), f)
+}
+
+/// The changes (added, or removed) of the write-ahead log bytes `log` reads, past the first
+/// `skip` transactions, in order, decoded one at a time (#1594). `log` ends with a complete
+/// entry ([`LogScan::complete`] says where the last one ends).
+pub fn log_changes(
+    log: impl std::io::BufRead,
+    skip: u64,
+) -> impl Iterator<Item = Result<(bool, Quad), StoreError>> {
+    persist::log_changes(log, skip, "a write-ahead log".into())
 }
 pub use id::{DateTimeValue, Kind, Numeric, TermId};
 pub use ranks::StringRanks;
@@ -2627,7 +2637,7 @@ impl Store {
     }
 
     /// Up to `max` bytes of the write-ahead log of `generation` from `offset` (#217), for a
-    /// follower to apply with [`scan_log`]: the log being written only as far as it is on
+    /// follower to apply with [`LogScan`] and [`log_changes`]: the log being written only as far as it is on
     /// disk, a retired one (left in the store directory by [`Store::set_log_retention`], or
     /// archived by [`Store::set_wal_archive`]) whole. The bytes may end inside an entry when
     /// cut by `max`.

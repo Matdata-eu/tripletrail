@@ -2145,11 +2145,19 @@ leader's write-ahead log from where the base starts, waiting up to `--follow-wai
 it is in the leader's log is kept in `NAME.replica`, so a restart goes on from there. A
 transaction applied again after a crash changes nothing.
 
+A read of the log asks for 16 MiB at most. The replica collects a longer transaction, over as
+many reads as it takes, in `NAME.replica-log` in its `--location`, then applies it from there in
+one commit and deletes the file: leave room there for the largest transaction the leader
+commits. Queries see nothing of it until that commit, and a replica stopped before it reads
+the transaction again from its start. A read is given up when the leader sends nothing for
+`--follow-wait` and 5 seconds more, not for taking long over a slow link.
+
 `/$/status` and `GET /$/datasets/{name}` show a `replica` object for a followed dataset:
 `state` (`copying`, `following`, `error`, or `stopped` once the dataset served under the name
 is no longer the copy, as after it was replaced through the admin API; the last two with
 `error`), the leader's timeline,
-`generation` and `offset` in its log, `behindBytes`, `lagSeconds` (0 when the replica has
+`generation` and `offset` in its log, `behindBytes`, `collectedBytes` (of a transaction longer
+than one read, so far; 0 otherwise), `lagSeconds` (0 when the replica has
 everything the leader has on disk, otherwise the seconds since it last had), `applied`
 transactions, `bases` copied and `lastCommit` (the leader's time of the last transaction
 applied, in milliseconds since 1970). Both lag figures are as of the replica's last read
