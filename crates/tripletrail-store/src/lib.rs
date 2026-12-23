@@ -165,9 +165,8 @@ const SLOW_COMMIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// What [`Store::commit`] did, for the log of slow commits.
 #[derive(Default)]
 struct Applied {
-    /// The delta was folded into the segments (runs written): the time its lookups in the
-    /// stored quads took.
-    folded: Option<std::time::Duration>,
+    /// The delta was folded into the segments (runs written).
+    folded: Option<index::Folded>,
     /// Time spent writing a checkpoint, zero without one.
     checkpoint: std::time::Duration,
     /// The [`Store::generation`] the commit made; `None` when it changed nothing.
@@ -1585,10 +1584,7 @@ impl Store {
                 (applied_at - logged - applied.checkpoint).as_millis(),
                 (total - applied_at).as_millis(),
                 match applied.folded {
-                    Some(looked_up) => format!(
-                        " folding the delta in, of which {} ms looking its changes up",
-                        looked_up.as_millis()
-                    ),
+                    Some(folded) => format!(" {folded}"),
                     None => String::new(),
                 },
                 if applied.checkpoint.is_zero() {
@@ -3161,9 +3157,12 @@ fn merge_in_background(inner: &Arc<Inner>, writer: &Option<persist::Disk>, idle:
             // A compaction that replaced the data meanwhile retired the data merged: the
             // merge is dropped with it (#760, decision record 0013 I2).
             if Arc::ptr_eq(&inner.d(), &data) {
-                data.quads
-                    .write_unpoisoned()
-                    .finish_merge(merged.unwrap_or_default());
+                // On a copy, so that reads go on: only the holder of the writer lock changes
+                // the quads.
+                let mut quads = data.quads.read_unpoisoned().clone();
+                quads.finish_merge(merged.unwrap_or_default());
+                let old = std::mem::replace(&mut *data.quads.write_unpoisoned(), quads);
+                drop(old);
             }
             inner.merging.store(false, SeqCst);
             merge_in_background(&inner, &writer, false);
@@ -6294,6 +6293,79 @@ impl<'a> QueryableDataset<'a> for Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1576: a store killed while a merge in the background is folding in quads that were
+    /// deleted meanwhile opens with the right quads, and so does one closed after the merge.
+    #[test]
+    fn a_store_killed_during_a_merge_and_a_delete_reopens() {
+        let quad = |i: usize, graph: &str| {
+            Quad::new(
+                NamedNode::new_unchecked(format!("urn:s{}", i / 4)),
+                NamedNode::new_unchecked(format!("urn:p{}", i % 4)),
+                oxigraph::model::Literal::from(i as i64),
+                NamedNode::new_unchecked(graph),
+            )
+        };
+        let dir = tripletrail_testdir::tempdir("killed-merge");
+        let copy = tripletrail_testdir::tempdir("killed-merge-copy");
+        let store = Store::open(dir.path()).unwrap();
+        let model = Store::new();
+        for s in [&store, &model] {
+            s.bulk_load_quads((0..40_000).map(|i| quad(i, "urn:base")))
+                .unwrap();
+        }
+        // The test merges by itself, at the moments it chooses.
+        store.set_background_merges(false);
+        let write = |from: usize, present: bool| {
+            for s in [&store, &model] {
+                s.transaction(|t| {
+                    for i in from..from + 500 {
+                        let q = quad(i, "urn:graph");
+                        if present {
+                            t.insert(&q);
+                        } else {
+                            t.remove(&q);
+                        }
+                    }
+                    Ok::<_, StoreError>(())
+                })
+                .unwrap();
+            }
+        };
+        let quads = |s: &Store| {
+            let mut quads: Vec<String> = s.iter().map(|q| q.to_string()).collect();
+            quads.sort_unstable();
+            quads
+        };
+        for from in (0..2_000).step_by(500) {
+            write(from, true);
+            store.checkpoint().unwrap();
+        }
+        let data = store.inner.d();
+        let mut merge = data.quads.write_unpoisoned().start_merge();
+        merge.spill = data.quads.read_unpoisoned().spill.clone();
+        assert!(!merge.perms[0].runs.is_empty());
+        write(0, false);
+        store.checkpoint().unwrap();
+        // This one is in the log only.
+        write(500, false);
+        persist::copy_store_dir(dir.path(), copy.path()).unwrap();
+        let killed = Store::open(copy.path()).unwrap();
+        assert_eq!(quads(&killed), quads(&model));
+        drop(killed);
+        let merged = merge
+            .merge_runs(&std::sync::atomic::AtomicBool::new(false))
+            .unwrap();
+        drop(merge);
+        data.quads.write_unpoisoned().finish_merge(merged);
+        assert_eq!(quads(&store), quads(&model));
+        write(1_000, false);
+        store.checkpoint().unwrap();
+        drop(data);
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(quads(&store), quads(&model));
+    }
 
     /// DR 0020: a commit past the write grant of the thread is refused whole, whichever path
     /// wrote it; other stores and other threads are not limited by it.

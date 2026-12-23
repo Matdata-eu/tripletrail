@@ -1146,6 +1146,7 @@
       copy.classList.remove("in-more");
       return copy;
     }));
+    if (narrow.matches) Kit.showCurrentTab(nav);
   }
   moreBtn?.addEventListener("click", () => {
     if (!moreList.hidden) return closeMore();

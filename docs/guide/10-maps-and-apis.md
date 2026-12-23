@@ -4034,7 +4034,8 @@ curl -s 'http://localhost:7878/ds/search/classes' | grep -o '"class":"[^"]*owl#C
 ```
 
 The REST API has no `Class` or `NodeShape` among its types, and Search lists the ontology's classes after the records.
-To read shapes in the data as the dataset's shapes, put them in the dataset's own set.
+The server reads the shape where it is, as one of the dataset's shapes: see
+[shapes that come with the data](#shapes-that-come-with-the-data).
 
 ## What you learnt
 

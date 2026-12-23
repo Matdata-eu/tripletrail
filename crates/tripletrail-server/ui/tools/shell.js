@@ -320,7 +320,10 @@ function header(ds, tool) {
     if (t === tool) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     if (shown) a.removeAttribute("aria-disabled"); else a.setAttribute("aria-disabled", "true");
   }
+  Kit.showCurrentTab($("#tools-tabs"));
 }
+// The tabs' widths change once the page's font is there.
+document.fonts?.ready.then(() => Kit.showCurrentTab($("#tools-tabs")));
 $("#tools-ds").addEventListener("change", (e) => {
   const tool = document.body.dataset.page;
   store.set(DS_KEY, e.target.value);

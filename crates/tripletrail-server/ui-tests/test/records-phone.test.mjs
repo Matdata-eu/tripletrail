@@ -154,3 +154,49 @@ for (const width of [390, 1024, 1440]) {
     assert.ok(scroll[0] <= scroll[1], `the page is ${scroll[0]} px wide at ${scroll[1]}`);
   });
 }
+
+// The + Filter form is inside the window, on more lines when it must be, wherever its button is
+// on the toolbar (#1578).
+for (const width of [360, 390]) {
+  test(`Records at ${width} px: the whole + Filter form is in the window, and it filters`, async (t) => {
+    const { context, page, errors } = await open(width, "/$/ui/records/ds?class=Section");
+    t.after(async () => {
+      await context.close();
+      assert.deepEqual(errors, [], "errors on the page");
+    });
+    const form = page.locator(".records-add-filter-form");
+    const fits = async (what) => {
+      const boxes = await form.evaluate((f) => [f, ...f.querySelectorAll("select, input, button")]
+        .filter((e) => e.offsetParent).map((e) => ({ what: e.id || e.className, left: e.getBoundingClientRect().left, right: e.getBoundingClientRect().right })));
+      for (const b of boxes) assert.ok(b.left >= 0 && b.right <= width, `${what}: ${b.what} is at ${b.left}..${b.right} px of ${width}`);
+    };
+    await page.locator(".tabulator-row").first().waitFor();
+    await page.click("#records-add-filter-btn");
+    for (const key of ["line", "from", "maxSpeed"]) { // a text, a link and a number
+      await page.selectOption("#records-filter-key", key);
+      await fits(key);
+    }
+    await page.fill("#records-filter-value", "fast");
+    await page.click("#records-filter-add");
+    assert.match(await form.innerText(), /maxSpeed takes/);
+    await fits("the message");
+    await page.selectOption("#records-filter-op", { label: "≥" });
+    await page.fill("#records-filter-value", "120");
+    // Tab goes on in the order of reading.
+    await page.focus("#records-filter-key");
+    const order = [];
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press("Tab");
+      order.push(await page.evaluate(() => document.activeElement.id));
+    }
+    assert.deepEqual(order, ["records-filter-op", "records-filter-value", "records-filter-add"]);
+    if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${width}-filter.png`) });
+    await page.click("#records-filter-add");
+    await page.locator("#records-chips .records-chip").waitFor();
+    assert.match(await page.locator("#records-chips .records-chip").innerText(), /maxSpeed ≥ 120/);
+    // With a chip in front of it the button is elsewhere, and the form still fits.
+    await page.click("#records-add-filter-btn");
+    await page.selectOption("#records-filter-key", "maxSpeed");
+    await fits("after a chip");
+  });
+}

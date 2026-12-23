@@ -71,8 +71,8 @@ sideways in its own box.
 
 A click on a row opens the dataset's dialog. Its top shows the name, the mode, the title and
 the description. Below that, **Open in** opens the dataset in Query, Map, Search, Records,
-Explore or Shapes, and **Copy SPARQL endpoint** copies its address. A menu on the left switches
-between the sections, one at a time:
+Explore, API, GraphQL or Shapes, and **Copy SPARQL endpoint** copies its address. A menu on the
+left switches between the sections, one at a time:
 
 - **Overview**: the counts (triples, graphs, size on disk, queries, updates, failed requests),
   where it is stored, and whether its spatial index is ready.
