@@ -2073,14 +2073,16 @@ impl Follower {
                 .apply_logged(&changes)
                 .map_err(|e| format!("applying transactions of the leader: {e}"))?;
         }
-        self.position.offset += consumed;
-        self.position.skip = skip;
-        let moved = consumed > 0;
+        // The position stays before the load until the new base is in place: if copying it
+        // fails, the next read finds the load again (#1594).
         if load.is_some() {
             return Ok(Next::Rebase(
                 "the leader bulk loaded data, which its log does not hold".to_owned(),
             ));
         }
+        self.position.offset += consumed;
+        self.position.skip = skip;
+        let moved = consumed > 0;
         let at_end = self.position.offset >= end;
         let next_log = retired && at_end;
         if next_log {

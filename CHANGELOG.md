@@ -280,6 +280,9 @@ Read this first.
   `.datasets.json` forgot the one on disk, whose files stayed as they were. Such a request, a
   swap to that name and its removal now answer `503` with `Retry-After` until the dataset is
   open (#1580).
+- A read replica whose copy of a new base failed after the leader bulk loaded data asks for the
+  base again. It went on reading the log after the load, and so served the dataset without the
+  loaded data, with no error (#1594).
 
 ## 0.6.1 - 2026-12-22
 
