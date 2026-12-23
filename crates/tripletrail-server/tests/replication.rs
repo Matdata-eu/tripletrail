@@ -1180,6 +1180,50 @@ fn a_follower_killed_while_collecting_a_transaction_reads_it_again() {
     wait_for(&follower, "rep", 3000);
 }
 
+/// #1594: when applying a collected transaction fails, the next read starts at the
+/// transaction again. Asking from past its end would tell the leader that this replica holds
+/// it, which --sync-replicas counts on.
+#[test]
+fn a_follower_that_fails_to_apply_a_transaction_does_not_claim_it() {
+    use std::sync::{Arc, Mutex};
+    let dir = temp_dir("failed-apply");
+    let (leader, _leader_handle) = start(&dir.join("leader"));
+    create(&leader, "ds");
+    insert(&leader, "ds", 0, 30);
+    let from = log_length(&leader);
+    let offsets = Arc::new(Mutex::new(Vec::new()));
+    let (asked, target) = (offsets.clone(), leader.clone());
+    let through = proxy(leader.clone(), move |path| {
+        path.contains("/log?").then(|| {
+            let mut read = read_log(&target, path);
+            let offset = path_number(path, "offset");
+            // The second transaction; the replica may still be reading the first.
+            if read.end > from && offset >= from {
+                let mut asked = asked.lock().unwrap();
+                // The first time, its first quad does not parse.
+                if asked.is_empty() {
+                    read.body[2] = b'(';
+                }
+                asked.push(offset);
+            }
+            Some(read)
+        })
+    });
+    let (follower, handle) = start(&dir.join("follower"));
+    follow_with_reads_of(&handle, &dir.join("follower"), &through, 1000);
+    wait_for(&follower, "rep", 30);
+    insert(&leader, "ds", 30, 100);
+    let end = log_length(&leader);
+    wait_for(&follower, "rep", 100);
+    let r = wait_for_replica(&follower, |r| r["behindBytes"] == 0);
+    assert_eq!(r["bases"], 1, "{r}");
+    let offsets = offsets.lock().unwrap().clone();
+    let starts: Vec<usize> = (0..offsets.len()).filter(|&i| offsets[i] == from).collect();
+    assert_eq!(starts.len(), 2, "read twice: {offsets:?}");
+    assert!(starts[1] > 1, "{offsets:?}");
+    assert!(offsets[..starts[1]].iter().all(|&o| o < end), "{offsets:?}");
+}
+
 fn copy_all(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap().flatten() {

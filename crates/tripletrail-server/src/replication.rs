@@ -2191,14 +2191,19 @@ impl Follower {
         // do, and nothing of it is applied if it fails, so the position stays where it was.
         let skip = self.position.skip;
         let applied = match &self.collected {
-            Some(collected) => apply(&self.engine, log_changes(collected.read()?, skip)),
+            Some(collected) => collected
+                .read()
+                .map_err(BoxError::from)
+                .and_then(|log| Ok(apply(&self.engine, log_changes(log, skip))?)),
             None => {
                 let complete = &bytes[..scan.complete() as usize];
-                apply(&self.engine, log_changes(complete, skip))
+                apply(&self.engine, log_changes(complete, skip)).map_err(BoxError::from)
             }
         };
-        applied.map_err(|e| format!("applying transactions of the leader: {e}"))?;
+        // Dropped also when applying it failed: a read from past its end would tell the leader
+        // that this replica holds it (see [`Acks`]).
         self.drop_collected();
+        applied.map_err(|e| format!("applying transactions of the leader: {e}"))?;
         // Short of a bulk load: if copying the new base fails, the next read finds it again.
         self.position.offset += scan.complete();
         self.position.skip = skip.saturating_sub(scan.transactions());
