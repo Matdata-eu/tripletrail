@@ -399,8 +399,10 @@
             k && k.kind === "reference" && (k.match || []).length ? linkPicker(i, h, k) : null),
           el("td", { class: "small ri-how ri-how-" + (s.chosen[i] ? s.how[i] : "out") }, s.chosen[i] ? HOW[s.how[i]] : s.how[i] === "none" ? HOW.none : HOW.out));
       });
-      const missing = props.filter((k) => !s.chosen.includes(k.key) && (k.required || (k.kind === "geometry" && !geoSet())));
-      const used = s.chosen.filter(Boolean).length + geoUsed().length * (geoSet() ? 1 : 0);
+      const missing = props.filter((k) => !s.chosen.includes(k.key) && (k.required || (k.kind === "geometry" && !geoUsed().length)));
+      // The geometry's columns count before its coordinate system is given too: the Geometry
+      // section asks for it, and Next waits (#1577).
+      const used = s.chosen.filter(Boolean).length + geoUsed().length;
       body.replaceChildren(
         el("div", { class: "ri-by" }, el("label", { for: "records-import-by" }, "Rows find their record by"), by,
           el("span", { class: "muted small" }, hasId ? "A row with an empty or unknown id becomes a new record." : "No column goes to the id, so every row is a new record.")),
