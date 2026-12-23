@@ -4305,6 +4305,57 @@ fn compact_drops_dead_terms_of_a_served_dataset() {
     let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
     let task = s.finished(v["taskId"].as_str().unwrap());
     assert_eq!(task["message"], "dataset kg has no dead terms", "{task}");
+    assert_eq!(task["success"], true, "{task}");
+}
+
+/// A compaction that gave up changed nothing, and its task says that it failed, with the
+/// reason (#1618). Here because another one runs, which is held halfway.
+#[test]
+fn a_compaction_that_gave_up_is_no_success() {
+    let dir = temp_dir("compact-gave-up");
+    let engine = Engine::open_tripletrail(dir.join("kg")).unwrap();
+    engine.load(RdfFormat::Turtle, TTL.as_bytes()).unwrap();
+    engine
+        .update("DELETE WHERE { <http://example.com/a> ?p ?o . ?o ?q ?w }")
+        .unwrap();
+    let tripletrail::store::Dataset::TripleTrail(store) = engine.store() else {
+        panic!("not the tripletrail store");
+    };
+    let store = store.clone();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let compact = || {
+        let r = s.admin("POST", "/$/compact/kg").call().unwrap();
+        let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+        s.finished(v["taskId"].as_str().unwrap())
+    };
+
+    let mut task = None;
+    let outcome = store
+        .compact_online(
+            &Default::default(),
+            // At its first step, before it reads the data it catches up from.
+            &mut |_| {
+                task.get_or_insert_with(compact);
+            },
+            &mut || (),
+        )
+        .unwrap();
+    let task = task.expect("no step of the compaction was told");
+    assert_eq!(task["success"], false, "{task}");
+    assert_eq!(
+        task["message"], "compaction of dataset kg gave up: another compaction is running",
+        "{task}"
+    );
+    let stats = s.get_json("/$/stats/kg")["datasets"]["/kg"].clone();
+    assert_eq!(stats["compactions"]["gaveUp"], 1, "{stats}");
+
+    // The one that held it up was not disturbed, and a later one succeeds.
+    assert!(
+        matches!(outcome, tripletrail::store::OnlineOutcome::Compacted(_)),
+        "{outcome:?}"
+    );
+    let task = compact();
+    assert_eq!(task["success"], true, "{task}");
 }
 
 /// A dataset on disk whose deletes leave a third of its terms dead: 300 subjects with a

@@ -400,16 +400,19 @@ fn look_at(state: &State, entry: &Entry) {
     let task = state.tasks.start("Compact", &entry.name);
     let quota = crate::limits::Limits::of(state, &entry.name).max_memory;
     let done = run(entry, sort_memory(quota));
-    let line = match &done {
-        Ok(outcome) => crate::admin::compact_message(&entry.name, outcome.clone()),
-        Err(e) => format!("compaction of dataset {} failed: {e}", entry.name),
+    let (success, line) = match &done {
+        Ok(outcome) => crate::admin::compact_outcome(&entry.name, outcome.clone()),
+        Err(e) => (
+            false,
+            format!("compaction of dataset {} failed: {e}", entry.name),
+        ),
     };
     eprintln!("automatic {line}");
     if !matches!(done, Ok(tripletrail::store::OnlineOutcome::Compacted(_))) {
         retry_later();
     }
     let quads = entry.engine.store().len().ok().map(|n| n as u64);
-    crate::admin::finish_task(&task, done.is_ok(), line, quads);
+    crate::admin::finish_task(&task, success, line, quads);
 }
 
 #[cfg(feature = "replication")]

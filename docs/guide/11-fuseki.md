@@ -649,9 +649,16 @@ You don't have to call it from cron at all: the server also compacts a dataset b
 once a quarter of its terms are dead and they take 64 MB or more, at a moment it is not being
 written to. Set `--auto-compact-window 01:00-05:00` to keep that to the night, or
 `--auto-compact false` to leave it to your script. `/$/stats/kg` shows the last count under
-`deadTerms`. The
-task's `message` in `/$/tasks` says how many terms it dropped. The
-syntax checks the Fuseki UI calls are there too, under `/$/validate/` (`query`, `update`,
+`deadTerms`.
+
+The task in `/$/tasks` says how it ended: `"success": true`, with the number of terms it
+dropped in its `message`, or `"success": false` when it gave up, with the reason. It then
+changed nothing, and a script can ask again later. A dataset that is written to all the time
+may never be compacted: the server waits for a minute without writes before it starts by
+itself, and one you ask for may give up because the writes outrun it. Pause the writes and
+call `/$/compact/kg`, or stop the server and run `tripletrail store compact` (below).
+
+The syntax checks the Fuseki UI calls are there too, under `/$/validate/` (`query`, `update`,
 `data`, `iri` and `langtag`):
 
 <!-- test: run -->
