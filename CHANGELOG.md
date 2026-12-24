@@ -28,6 +28,14 @@ version by name. No change to the store format is planned between this candidate
     (#1618). A script that compacts should read `message` and ask again later.
   - While a server opens its datasets after a start, a request for one that isn't open yet answers
     `503` with `Retry-After`, where it answered `404` (#1580).
+  - `/{ds}/search/results?f=csv` without a `limit` gives up to 10,000 rows, where it gave 100
+    (#1789). In `/{ds}/search/classes`, the `kind` of a year is `year` and that of a month `date`,
+    where both were `text`, and a search that compares a text, date or boolean key with a number
+    answers `422`, where it found nothing (#1777).
+  - Facets, `/search/values` and the tiles' values write a number the shortest way: `400` for
+    `400.0` (#1751).
+  - The REST API answers `422` to a write that changes or removes a value that is only inferred,
+    where it added a second one (#1774).
   - A read replica's `behindBytes` is null until its leader has told it how long the log is, where
     it was 0 (#1610).
 
@@ -69,6 +77,26 @@ version by name. No change to the store format is planned between this candidate
 
 ### Fixed
 
+- In Records, a date and time with whole minutes, as the browser's picker gives it, can be saved, in
+  the form and in the grid, and an edited value keeps its time zone, which the field now shows and
+  lets you change. Before, the first was refused and the second lost its `Z` or offset (#1716).
+- Search's **Download CSV** has all matching rows, up to 10,000, and the page says so when more
+  match. It had the first 100 without a word. `/{ds}/search/results?f=csv` without a `limit` gives
+  up to 10,000 rows as well (#1789).
+- Search and Records compare years (`xsd:gYear`) as numbers: "greater than" and "between" find
+  them, and a year has a range with a bar chart instead of a list of single years. Months
+  (`xsd:gYearMonth`) are filtered as dates. In `/{ds}/search/classes` their `kind` is `year` and
+  `date`; both were `text`. A comparison with a number on a key that holds text, dates or
+  booleans answers a 422 that says what to use; it found nothing without a word (#1777).
+- A number is found and counted however it is written: `rating=400` in the OGC API, the REST API
+  and the map's filters finds `400`, `400.0` and `400e0`, as `filter=rating=400` did, and a
+  facet lists that number once with all its features. Facets, `/search/values` and the tiles'
+  `value` and `prop.` give a number the shortest way (`400` for `400.0`) (#1751).
+- A value that only the dataset's kept RDFS or OWL entailment infers can no longer be edited by
+  accident, which left the record with two values. The Records form shows it as derived, with the
+  key it follows from, and the REST API (single writes, batches and CSV import) refuses to
+  change or remove it with a 422 that names that key. New values are never written into the
+  inferred graph, and `?dry=true` lists the `inferred` values (#1774).
 - On a phone, Records' **Import CSV…** shows the table that matches columns to keys, and the
   sentence above its buttons is readable. With X and Y chosen, the step no longer says that the
   geometry is missing from the file until the coordinate system is filled in (#1577).
