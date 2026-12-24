@@ -358,7 +358,7 @@ impl<'a> Validator<'a> {
             }
             let mut passing: FxHashSet<(Term, Term)> = FxHashSet::default();
             let mut failed: FxHashSet<Term> = FxHashSet::default();
-            for chunk in pairs.chunks(SPARQL_BATCH) {
+            for chunk in pairs.chunks(if check.batch { SPARQL_BATCH } else { 1 }) {
                 let mut b = Bindings::new(vec![var("this"), var("value")]);
                 b.rows = chunk
                     .iter()
@@ -455,6 +455,7 @@ impl<'a> Validator<'a> {
                         let shape = self.shapes.get(check.shape);
                         let mut violating: FxHashSet<Term> = FxHashSet::default();
                         let mut rows = self.sparql_results.borrow_mut();
+                        let mut seen: FxHashMap<&Term, usize> = FxHashMap::default();
                         for s in &solutions {
                             let focus = match s.get("this") {
                                 Some(t) if check.batch => t,
@@ -462,6 +463,13 @@ impl<'a> Validator<'a> {
                             };
                             if whole && !among.contains(focus) {
                                 continue;
+                            }
+                            if let Some((skip, keep)) = check.slice {
+                                let n = seen.entry(focus).or_default();
+                                *n += 1;
+                                if *n <= skip || keep.is_some_and(|keep| *n - skip > keep) {
+                                    continue;
+                                }
                             }
                             let value = s
                                 .get("value")
