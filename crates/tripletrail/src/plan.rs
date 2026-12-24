@@ -1093,7 +1093,7 @@ fn collect(p: &GraphPattern, out: &mut HashSet<Name>) {
 
 /// `GROUP BY ?component` with `COUNT(?node)` (or `COUNT(*)`) over the rows of
 /// `pgr:pgr_connectedComponents` or `pgr:pgr_strongComponents`: the routing SERVICE gives the
-/// sizes itself with `pgr:size`, one row per component, rather than one row per vertex to be
+/// sizes itself with `tt:size`, one row per component, rather than one row per vertex to be
 /// grouped here.
 fn component_sizes(p: GraphPattern) -> GraphPattern {
     use spargebra::algebra::{AggregateExpression, AggregateFunction};
