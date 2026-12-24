@@ -36,6 +36,8 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
   `timeout` seconds, `TimeoutError`. With a dataset option, the query is evaluated as written,
   without the spatial rewrite. `substitutions` keep it: a bound variable still has its
   GeoSPARQL relations (`geo:sfWithin`, …) and computed properties (`geo:hasMetricLength`, …).
+  Its values are terms, `Literal("NL:1234")` or `NamedNode("http://…")`: a plain `str` is a
+  `TypeError`, as it could mean either.
 - `prepare(q, *, base_iri=None, prefixes=None)`: a `PreparedQuery`, parsed once, that
   `query(prepared, substitutions={...})` runs with new values for the variables in its
   `variables` (the ones it selects), without writing them into the query's text.
@@ -231,6 +233,8 @@ ds.parse("kg.ttl")
 ```
 
 `tripletrail.rdflib.to_tripletrail` and `from_tripletrail` convert terms between the two libraries.
+A string comes back as `Literal("oak")`, as from rdflib's own stores, also when it was written with
+the datatype `xsd:string`.
 
 The GIL is released during updates, loads and `explain`.
 
