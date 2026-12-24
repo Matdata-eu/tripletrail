@@ -6221,6 +6221,12 @@ Queries and updates are read as RDF4J's server reads them:
   its default graph, as on RDF4J and GraphDB. Such queries take the general evaluation path,
   without the spatial index rewrite; spatial queries are faster on `/{ds}/sparql`, or with
   `--union-default-graph`.
+- **Inferred statements.** In a dataset that keeps its entailment (`--rdfs`, `--owl-rl`),
+  queries and `statements` include the inferred statements. `infer=false` leaves them out: the
+  graph they are kept in (`urn:tripletrail:inferred`) is then not read, not even when the
+  request names it. `FROM <http://www.ontotext.com/explicit>` and
+  `FROM <http://www.ontotext.com/implicit>`, GraphDB's names, read only the asserted or only
+  the inferred statements. `size` and `contexts` count and list both.
 - **Prefixes.** `rdf`, `rdfs`, `owl`, `xsd`, `fn`, `sesame` and the repository's namespaces
   may be used without a `PREFIX` declaration.
 - **Requests.** `baseURI`, `$name` bindings, `default-graph-uri` and `named-graph-uri` are
