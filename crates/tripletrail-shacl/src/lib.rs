@@ -43,6 +43,7 @@
 //! one vehicle's values into plain SHACL shapes.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod added;
 mod affected;
 pub mod compat;
 mod delta;
@@ -56,6 +57,7 @@ mod sparql;
 mod validate;
 mod value;
 
+pub use added::AddedViolations;
 pub use affected::Foci;
 pub use graph::{DataGraph, Edited, IdGraph, StoreGraph, Triple3, Union};
 pub use inferred::Inferred;
@@ -83,6 +85,9 @@ pub enum ShaclError {
     /// A SHACL-SPARQL query failed.
     #[error("shacl: query failed: {0}")]
     Query(String),
+    /// Stopped by its caller, at a time limit say.
+    #[error("shacl: validation was cancelled")]
+    Cancelled,
 }
 
 /// Vocabulary.
