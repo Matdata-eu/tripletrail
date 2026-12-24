@@ -502,7 +502,8 @@ store's directory, named by the checkpoint the checkpoint's own `spatial.key` gi
 opened again maps that file instead of building the index: the trees' entries and levels and the
 slots' term ids and CRS tags stay in the page cache, not on the heap, and the first query reads
 only the pages it needs. Only the literals left out of the trees (invalid and empty geometries,
-about none) are read back from the dictionary at open.
+about none) are read back from the dictionary at open. A join on `sfEquals` pairs the empty ones
+apart from the boxes, since two empty geometries are equal (#1712).
 
 - **When it is saved.** Each checkpoint takes the index the engine holds, while the writer's
   lock keeps the quads as the checkpoint wrote them, when the index holds exactly those quads:

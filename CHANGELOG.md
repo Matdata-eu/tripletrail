@@ -102,6 +102,9 @@ version by name. No change to the store format is planned between this candidate
   the Records page checked nothing without saying so. When shapes can't be used for another
   reason, a write's `violations` now hold one `notChecked` item with the reason, never an empty
   list, and the Records page shows it (#1723).
+- A join on `geof:sfEquals`, `st:ST_Equals` or `geo:sfEquals` between two variables returns the
+  pairs in which both geometries are empty (`POINT EMPTY`), as the function counts them equal.
+  The spatial index holds no empty geometries, so these rows were missing (#1712).
 
 ## 0.7.0 - 2026-12-23
 
