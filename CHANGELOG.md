@@ -39,6 +39,9 @@ version by name. No change to the store format is planned between this candidate
 - A compaction that gave up no longer reports success (#1618): its task in `/$/tasks` ends with
   `"success": false`, and its `message` says why. It changed nothing; ask again later. See
   [the server](docs/server.md#operations), also for datasets that are written to all the time.
+- Loading a shapefile whose text can't be decoded is now an error that names the `charset`
+  option, which gives the encoding (`charset=ISO-8859-1`). Before, the file loaded with `�` for
+  every such character (#1754). See [Shapefiles](docs/facade-x.md#shapefiles).
 
 ### Performance
 
@@ -105,6 +108,13 @@ version by name. No change to the store format is planned between this candidate
 - A join on `geof:sfEquals`, `st:ST_Equals` or `geo:sfEquals` between two variables returns the
   pairs in which both geometries are empty (`POINT EMPTY`), as the function counts them equal.
   The spatial index holds no empty geometries, so these rows were missing (#1712).
+- Shapefiles keep their accents, heights and whole numbers:
+  - Text is decoded with the encoding that the `.cpg` file or the `.dbf` names, or the new
+    `charset` option. Before, it was always read as UTF-8, and other text came out with `�`
+    (#1754).
+  - Geometries with heights are written with them, as `POINT Z(…)`; they were dropped (#1752).
+  - Numeric fields without decimals give `xsd:integer`, with all their digits, instead of
+    `xsd:double` (#1756). A query that matches the double literal itself needs a change.
 
 ## 0.7.0 - 2026-12-23
 

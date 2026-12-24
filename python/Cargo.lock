@@ -2815,6 +2815,7 @@ dependencies = [
  "calamine",
  "crabz2",
  "csv",
+ "encoding_rs",
  "flate2",
  "html5ever",
  "markup5ever_rcdom",
