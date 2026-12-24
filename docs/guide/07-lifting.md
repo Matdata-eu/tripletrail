@@ -309,7 +309,8 @@ column or key, links from records to the records inside them, values typed by wh
 like (`10` as an `xsd:integer`, `3.2170` as an `xsd:decimal`, dates as `xsd:date`), and
 `prov:wasDerivedFrom` the file. A record's IRI comes from its key column, found when one is
 unique and named like an id (`code` here), or chosen under the kind; without one, from its row
-number. Nothing is interpreted or dropped: mapping it to your own classes is the next step.
+number. The draft looks at the first 1,000 records of a long file, and a comment in the query
+then says so. Nothing is interpreted or dropped: mapping it to your own classes is the next step.
 Edit the query, **Preview** the triples it makes, and **Add to the graph** puts them in the
 named graph you give.
 

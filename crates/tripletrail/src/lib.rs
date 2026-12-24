@@ -1640,6 +1640,21 @@ impl Engine {
         })
     }
 
+    /// Samples of the Facade-X graph that `SERVICE <iri>` reads, one of each size: whole
+    /// records, from the root down. The source is read once.
+    pub fn sample_fx(
+        &self,
+        iri: &str,
+        sizes: &[tripletrail_fx::SampleSize],
+    ) -> Result<Vec<tripletrail_fx::Sample>, Error> {
+        let fx = self
+            .fx
+            .as_ref()
+            .ok_or_else(|| Error::Request("This engine reads no Facade-X sources".to_owned()))?;
+        fx.sample(iri, sizes)
+            .map_err(|e| Error::Request(e.to_string()))
+    }
+
     /// The same engine, reading `GRAPH <iri>` as `SERVICE <service>` for each `(iri, service)`
     /// of `graphs` (named virtual graphs, #216): a query names a Facade-X source as a graph,
     /// without writing the SERVICE. Not for callers with access to only some graphs, who may

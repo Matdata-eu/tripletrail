@@ -131,6 +131,9 @@ version by name. No change to the store format is planned between this candidate
   ignored: the geometry was read as longitude and latitude, so a distance query copied from PostGIS
   found nothing. It also keeps Z and M now, and an SRID of 0 means none in every `*FromText`
   function (#1744).
+- The Import page drafts a query with every column for a long file too. It looked at the first
+  2,000 triples, which for a table of 2,000 rows are only the links to its rows, so the draft
+  lost columns and then came out empty. It now looks at the first 1,000 records, whole. ([#1758](https://github.com/Matdata-eu/tripletrail/issues/1758))
 
 ## 0.7.0 - 2026-12-23
 
