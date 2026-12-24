@@ -39,6 +39,10 @@ version by name. No change to the store format is planned between this candidate
 - A compaction that gave up no longer reports success (#1618): its task in `/$/tasks` ends with
   `"success": false`, and its `message` says why. It changed nothing; ask again later. See
   [the server](docs/server.md#operations), also for datasets that are written to all the time.
+- Python: a plain `str` as a value of `substitutions` is a `TypeError` that names the variable and
+  asks for `Literal('…')` or `NamedNode('…')`, as in pyoxigraph, in the engine and the remote
+  client. The engine read it as an IRI, so a text with a colon found nothing, without an error
+  (#1721).
 
 ### Performance
 
@@ -97,6 +101,9 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- Python: the rdflib store gives a string back as `Literal("oak")`, as rdflib's own stores do. It
+  gave `Literal("oak", datatype=XSD.string)`, which rdflib does not treat as equal, so a
+  comparison or a lookup in a set found nothing (#1783).
 
 ## 0.7.0 - 2026-12-23
 
