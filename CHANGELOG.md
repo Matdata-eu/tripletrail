@@ -97,6 +97,9 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- `GROUP_CONCAT` over numbers, dates, booleans, IRIs or a mix of them gives their text joined, as
+  Fuseki does (`1 2.5 "abc"` gives `1|2.5|abc`). It gave no value as soon as a group held anything but
+  strings. A group with an unbound value still has none, as in Fuseki (#1794).
 
 ## 0.7.0 - 2026-12-23
 
