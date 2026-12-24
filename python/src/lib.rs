@@ -920,7 +920,10 @@ impl PyEngine {
             _ => return Err(PyValueError::new_err("give either input or path")),
         };
         let mut triples = Vec::new();
-        for quad in RdfParser::from_format(format).for_slice(&data) {
+        for quad in RdfParser::from_format(format)
+            .for_slice(&data)
+            .with_document_loader(tripletrail::store::no_remote_context)
+        {
             let q = quad.map_err(|e| PyValueError::new_err(e.to_string()))?;
             triples.push(Triple::new(q.subject, q.predicate, q.object));
         }

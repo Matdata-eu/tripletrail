@@ -101,6 +101,11 @@ for Fuseki or oxigraph-server work unchanged:
   RDF Thrift (`application/rdf+thrift`) and RDF Protobuf (`application/rdf+protobuf`), the
   last three for a graph or the dataset, by `Content-Type`, `Accept` or
   `?format=rdfjson|trix|thrift|protobuf`. Such a document is read whole before it is loaded.
+  A JSON-LD document must hold its `@context`: one that names a remote context (`"@context":
+  "https://schema.org/"`) is answered `400` with the context's address, as TripleTrail does not
+  fetch it (#1768). Put the context in the document, or convert it to Turtle or N-Triples first.
+  The same holds for every other place that reads JSON-LD, such as `tripletrail load` and
+  `convert`.
   The binary formats are read in every form Jena writes (prefix names, the value forms of
   numbers, repeated terms) and written in full terms, one row a triple as it comes: triple
   rows for the default graph, quad rows for a named one. TriX is written as it comes too, a

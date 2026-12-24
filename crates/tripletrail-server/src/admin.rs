@@ -2915,7 +2915,10 @@ fn verify_backup(state: &State, file: &str) -> Result<Reply, HttpError> {
                 Box::new(input)
             };
             let mut n = 0u64;
-            for quad in RdfParser::from_format(format).for_reader(input) {
+            for quad in RdfParser::from_format(format)
+                .for_reader(input)
+                .with_document_loader(tripletrail::store::no_remote_context)
+            {
                 quad?;
                 n += 1;
             }
