@@ -3249,10 +3249,15 @@ fn route(
         }
         context.caller = Some(caller);
     }
-    if !matches!(
-        segments.as_slice(),
-        ["$", "ping" | "ready"] | ["$", "role", _]
-    ) {
+    // Health checks are never limited, nor are the web UIs' own files: one page is some fifty of
+    // them at once, which a limit meant for the API would leave half loaded (#1805).
+    let unlimited = match segments.as_slice() {
+        ["$", "ping" | "ready"] | ["$", "role", _] => true,
+        ["$", "ui", ..] => matches!(method, Method::Get | Method::Head),
+        ["~", ..] => state.options.tools && matches!(method, Method::Get | Method::Head),
+        _ => false,
+    };
+    if !unlimited {
         let caller = context.caller.as_ref();
         match limits::admit_caller(
             state,

@@ -130,8 +130,8 @@
         text: "Back up a dataset to a compressed N-Quads file, or snapshot it as a new dataset directory. Tasks & backups shows how they went." },
     ] },
     { title: "Run the server", items: [
-      { art: ART.token, title: "Admin token",
-        text: "Changes need the server's admin token. You are asked for it when needed, and it is kept in this browser only." },
+      { art: ART.token, title: document.documentElement.dataset.auth === "keys" ? "API key" : "Admin token",
+        text: (document.documentElement.dataset.auth === "keys" ? "Changes need an API key that may make them." : "Changes need the server's admin token.") + " You are asked for it when needed, and it is kept in this browser only." },
       { art: ART.ready, title: "Readiness",
         text: "The dot in the top bar shows whether every dataset is open and indexed. Load balancers ask the same at /$/ready." },
       { art: ART.server, title: "Server",

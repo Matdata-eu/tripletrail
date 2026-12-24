@@ -56,11 +56,16 @@
     target.replaceChildren(...items.filter(([, v]) => v != null && v !== "").flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
   }
   // ---------- API ----------
+  /** Whether the server knows its callers by key (--auth-config), and what a change needs. */
+  const KEYS = document.documentElement.dataset.auth === "keys";
+  const credential = KEYS ? "an API key" : "the admin token";
   // The kit's client with the admin token; a 401 asks for the token.
-  const api = Kit.client({
-    headers: () => { const token = store.get(TOKEN_KEY); return token ? { Authorization: "Bearer " + token } : {}; },
-    unauthorized: () => openToken("That needs the admin token."),
-  });
+  const authorization = () => { const token = store.get(TOKEN_KEY); return token ? { Authorization: "Bearer " + token } : {}; };
+  const api = Kit.client({ headers: authorization, unauthorized: () => openToken(`That needs ${credential}.`) });
+  // For what a page only shows: a refusal opens no dialog, as the caller asked for no change (#1806).
+  const look = Kit.client({ headers: authorization });
+  /** What a page can do without: null when the caller may not read it. */
+  const ifAllowed = (path) => look("GET", path).catch((e) => { if (e.status === 401 || e.status === 403) return null; throw e; });
   const fail = (e) => toast(e.message || String(e), "bad");
 
   // ---------- theme: auto, light or dark, shared with MatGUI's data-theme ----------
@@ -119,7 +124,9 @@
   function openToken(why) {
     const d = $("#token-dialog");
     if (d.open) return;
-    $("#token-why").textContent = (why ? why + " " : "") + "Changes to datasets need the server's admin token. It is kept in this browser only.";
+    $("#token-why").textContent = (why ? why + " " : "") + (KEYS ? "What you may read and change depends on your API key." : "Changes to datasets need the server's admin token.") + " It is kept in this browser only.";
+    $("#token-title").textContent = KEYS ? "API key" : "Admin token";
+    $("#token-label").textContent = KEYS ? "API key" : "Token";
     $("#token-form").token.value = store.get(TOKEN_KEY) || "";
     d.showModal();
   }
@@ -128,15 +135,23 @@
     const signedIn = sso && sso.signedIn;
     const b = $("#token-btn");
     b.classList.toggle("on", has || !!signedIn);
-    b.title = signedIn ? "Signed in as " + signedIn.agent : serverInfo && !serverInfo.adminToken ? "No admin token is configured on this server" : has ? "Admin token saved" : "Admin token";
+    b.title = signedIn ? "Signed in as " + signedIn.agent : serverInfo && !serverInfo.adminToken ? "No admin token is configured on this server" : has ? (KEYS ? "API key saved" : "Admin token saved") : KEYS ? "API key" : "Admin token";
+    b.setAttribute("aria-label", b.title);
   }
   $("#token-btn").addEventListener("click", () => openToken());
   $("#token-form").addEventListener("submit", () => {
     store.set(TOKEN_KEY, $("#token-form").token.value.trim() || null);
     tokenState();
     loadDefaults();
+    showAgain();
   });
-  $("#token-clear").addEventListener("click", () => { store.set(TOKEN_KEY, null); tokenState(); $("#token-dialog").close(); loadDefaults(); });
+  $("#token-clear").addEventListener("click", () => { store.set(TOKEN_KEY, null); tokenState(); $("#token-dialog").close(); loadDefaults(); showAgain(); });
+  /** The pages that show what the caller may read, read again as another caller. */
+  function showAgain() {
+    if (page === "datasets") renderDatasets();
+    else if (page === "tasks") renderTasks();
+    else if (page === "server") renderServer();
+  }
   // The default dataset and the per-dataset map views (--default-dataset, --map-view): with
   // authentication, the server names only datasets the caller may list. A page load carries no
   // token, so they are asked for again with it, and again once it changes.
@@ -207,13 +222,15 @@
   // ---------- datasets ----------
   let datasets = [];
   let allStats = {};
+  let statsShown = false; // whether the caller may read /$/stats
   const byName = (n) => datasets.find((d) => d.name === n);
   const realDatasets = () => datasets.filter((d) => !d.alias);
 
   async function loadDatasets() {
-    const [list, s, info] = await Promise.all([api("GET", "/$/datasets"), api("GET", "/$/stats"), api("GET", "/$/server")]);
+    const [list, s, info] = await Promise.all([api("GET", "/$/datasets"), ifAllowed("/$/stats"), ifAllowed("/$/server")]);
     datasets = list.datasets;
-    allStats = s.datasets || {};
+    allStats = (s && s.datasets) || {};
+    statsShown = !!s;
     serverInfo = info;
     tokenState();
   }
@@ -233,11 +250,13 @@
     const total = (k) => real.reduce((a, d) => a + ((allStats["/" + d.name] || {})[k] || 0), 0);
     stats($("#overview"), [
       ["Datasets", fmtNum(real.length), datasets.length > real.length ? `+ ${datasets.length - real.length} aliases` : null],
-      ["Triples", fmtNum(total("triples"))],
-      ["On disk", fmtBytes(total("sizeOnDisk"))],
-      ["Memory-mapped", fmtBytes(total("mappedBytes"))],
-      ["Requests", fmtNum(total("Requests")), total("RequestsBad") ? `${fmtNum(total("RequestsBad"))} failed` : null],
-      ["Uptime", fmtDuration(serverInfo.uptime)],
+      ...(statsShown ? [
+        ["Triples", fmtNum(total("triples"))],
+        ["On disk", fmtBytes(total("sizeOnDisk"))],
+        ["Memory-mapped", fmtBytes(total("mappedBytes"))],
+        ["Requests", fmtNum(total("Requests")), total("RequestsBad") ? `${fmtNum(total("RequestsBad"))} failed` : null],
+      ] : []),
+      ...(serverInfo ? [["Uptime", fmtDuration(serverInfo.uptime)]] : []),
     ]);
     datasetsTools();
     drawDatasets();
@@ -433,7 +452,9 @@
       $("#rollback-btn").title = ds.previous ? "Swap back to " + ds.previous : "Nothing to roll back to";
       $("#ds-actions").replaceChildren(card("Remove alias", `Requests to /${ds.name} will answer 404. ${ds.target} stays attached.`, btn("Remove alias…", () => detach(ds), "danger"), true));
     } else {
-      const s = await api("GET", "/$/stats/" + encodeURIComponent(ds.name)).then((j) => j.datasets["/" + ds.name]).catch(() => ({}));
+      // Who may not read the figures still gets the dataset's own description (#1806).
+      const s = await look("GET", "/$/stats/" + encodeURIComponent(ds.name)).then((j) => j.datasets["/" + ds.name])
+        .catch(() => look("GET", "/$/datasets/" + encodeURIComponent(ds.name)).catch(() => ds));
       if (!current || current.name !== ds.name) return;
       stats($("#ds-stats"), [
         ["Triples", fmtNum(s.triples)],
@@ -481,7 +502,7 @@
     form.hidden = true;
     let mine;
     try {
-      mine = await api("GET", "/$/limits/" + encodeURIComponent(ds.name));
+      mine = await look("GET", "/$/limits/" + encodeURIComponent(ds.name));
     } catch (e) {
       // The section always shows now (#1211): never leave another dataset's limits in the form.
       if (current && current.name === ds.name) { form.hidden = true; note.textContent = "The limits could not be read: " + e.message; }
@@ -747,12 +768,12 @@
     newForm.reset();
     newNameTyped = false;
     $("#new-error").textContent = "";
-    const info = serverInfo || await api("GET", "/$/server").catch(() => null);
+    const info = serverInfo || await ifAllowed("/$/server").catch(() => null);
     if (info) serverInfo = info;
     // Without a backup directory there are no backups to list, nor a way to make one (#1501):
     // the list is not asked for (it would answer 400).
     const noDir = !!info && !info.backupDir;
-    const list = noDir ? { files: [] } : await api("GET", "/$/backups-list").catch(() => ({ files: [] }));
+    const list = noDir ? { files: [] } : await look("GET", "/$/backups-list").catch(() => ({ files: [] }));
     newBackups = (list.files || (list.backups || []).map((name) => ({ name })))
       .slice().sort((a, b) => String(b.modified || b.time || b.name).localeCompare(String(a.modified || a.time || a.name)));
     newForm.from.replaceChildren(...newBackups.map((b) => el("option", { value: b.name }, b.size != null ? `${b.name} (${fmtBytes(b.size)})` : b.name)));
@@ -766,13 +787,13 @@
     $("#new-why-restore-dir").hidden = !noDir;
     offerNew(restore, "#new-why-restore", newBackups.length ? null : noDir ? "no backup directory" : "none");
     offerNew(alias, "#new-why-alias", targets.length ? null : "none");
-    const onDisk = offerNew(disk, "#new-why-disk", serverInfo && serverInfo.location ? null : "none");
+    const onDisk = offerNew(disk, "#new-why-disk", !serverInfo || serverInfo.location ? null : "none");
     newForm.store.value = onDisk ? "disk" : "mem";
     newForm.mode.value = "read-only";
     newForm.classes.value = "every";
     $("#new-more").open = false;
     // An in-memory dataset keeps the setting under --location only.
-    offerNew(newForm.querySelector("input[name=classes][value=only]"), "#new-why-only", serverInfo && serverInfo.location ? null : "none");
+    offerNew(newForm.querySelector("input[name=classes][value=only]"), "#new-why-only", !serverInfo || serverInfo.location ? null : "none");
     newForm.goal.value = "empty";
     showNewFields();
     $("#new-dialog").showModal();
@@ -859,7 +880,7 @@
   // ---------- tasks and backups ----------
   async function renderTasks() {
     try {
-      const [tasks, backups, info] = await Promise.all([api("GET", "/$/tasks"), api("GET", "/$/backups-list").catch(() => ({ files: [] })), api("GET", "/$/server")]);
+      const [tasks, backups, info] = await Promise.all([api("GET", "/$/tasks"), look("GET", "/$/backups-list").catch(() => ({ files: [] })), ifAllowed("/$/server")]);
       const list = (Array.isArray(tasks) ? tasks : tasks.tasks || []).slice().reverse();
       $("#tasks-table tbody").replaceChildren(...list.map((t) => el("tr", {},
         el("td", {}, t.task), el("td", {}, t.dataset), el("td", {}, fmtTime(t.started)), el("td", {}, t.finished ? fmtTime(t.finished) : el("span", { class: "chip" }, "running")),
@@ -871,7 +892,7 @@
         el("td", { class: "path" }, f.name), el("td", { class: "num" }, fmtBytes(f.size)), el("td", {}, fmtTime(f.modified)),
         el("td", { class: "row-actions" }, el("button", { class: "btn small", type: "button", onclick: () => restore(f.name) }, "Restore…")))));
       $("#backups-empty").hidden = files.length > 0;
-      $("#backup-dir").textContent = info.backupDir ? "in " + info.backupDir : "";
+      $("#backup-dir").textContent = info && info.backupDir ? "in " + info.backupDir : "";
     } catch (e) { fail(e); }
   }
   $("#tasks-refresh").addEventListener("click", renderTasks);
@@ -905,10 +926,17 @@
     serverView.busy = true;
     try {
       const [info, ready, st] = await Promise.all([
-        api("GET", "/$/server"),
+        ifAllowed("/$/server"),
         fetch("/$/ready?report").then((r) => r.json()).catch(() => ({})),
-        api("GET", "/$/stats").catch(() => ({ datasets: {} })),
+        look("GET", "/$/stats").catch(() => ({ datasets: {} })),
       ]);
+      $("#server-body").hidden = !info;
+      $("#server-refused").hidden = !!info;
+      if (!info) {
+        $("#server-refused").textContent = KEYS ? "This page needs an API key of the group tripletrail:admin or tripletrail:monitor." : "This page needs the admin token.";
+        $("#server-updated").textContent = "";
+        return;
+      }
       // A server without a backup folder (no --location) has no list to ask for.
       const backups = !info.backupDir ? { files: [] }
         : opts.tick && serverView.backups ? serverView.backups
@@ -1109,7 +1137,7 @@
     if (url == null) return false;
     try { return new URL(String(url), location.href).origin === location.origin; } catch (e) { return false; }
   }
-  const shared = { ctx, listDatasets, fetch: (url, opts) => fetch(url, opts), profiled: (url) => url, requestHeaders: (url) => (ownAddress(url) ? viewAs.headers() : {}), applyTheme, preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
+  const shared = { ctx, listDatasets, fetch: (url, opts) => fetch(url, opts), profiled: (url) => url, requestHeaders: (url) => (ownAddress(url) ? viewAs.headers() : {}), applyTheme, preferred, docs, credential, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
   window.addEventListener("popstate", route);
   // Tabs that do not fit the top bar go into a More menu at the end of the row (#549), last tab
   // first, so none runs under the search box. On narrow screens (the CSS puts the tabs on a row of

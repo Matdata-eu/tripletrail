@@ -36,6 +36,8 @@ version by name. No change to the store format is planned between this candidate
     `400.0` (#1751).
   - The REST API answers `422` to a write that changes or removes a value that is only inferred,
     where it added a second one (#1774).
+  - A `LIMIT` or `OFFSET` in the SPARQL of a SHACL constraint or rule counts for each focus node
+    (#1860), so validation reports violations, and rules infer triples, that it left out.
   - A read replica's `behindBytes` is null until its leader has told it how long the log is, where
     it was 0 (#1610).
 
@@ -97,6 +99,22 @@ version by name. No change to the store format is planned between this candidate
   key it follows from, and the REST API (single writes, batches and CSV import) refuses to
   change or remove it with a 422 that names that key. New values are never written into the
   inferred graph, and `?dry=true` lists the `inferred` values (#1774).
+- A `LIMIT` or `OFFSET` in a SPARQL-based SHACL constraint, a SPARQL validator or a SHACL-AF rule
+  counts the rows of each focus node. It counted those of up to 4,096 focus nodes together, so
+  validation missed violations, rules inferred too little, and an `ASK` validator with a limit
+  reported values that conform (#1860).
+- On a server with `--auth-config`, the web UI's **Datasets** page lists the datasets a caller may
+  read for every caller, with the figures they may see. It was empty for all but the
+  `tripletrail:admin` and `tripletrail:monitor` groups, and asked an anonymous visitor for the
+  admin token at once. The dialog now asks for an API key there, and only when one is needed; the
+  **Server** page says which key it needs (#1806).
+- The files of the web UI and of the tools app no longer count for a caller's `requestsPerMinute`,
+  `burst` and `maxConcurrent`: a limit on anonymous callers left the pages half loaded, as one page
+  is some fifty files. Requests for data count as before. The example in the reference now has
+  limits under which the Map and Search pages load (#1805).
+- Search's **Download** and **SPARQL** menus open inside the results when their button is the
+  first of a line. They opened under the facet panel, so **CSV** could not be seen or clicked at
+  common window widths (#1788).
 - On a phone, Records' **Import CSV…** shows the table that matches columns to keys, and the
   sentence above its buttons is readable. With X and Y chosen, the step no longer says that the
   geometry is missing from the file until the coordinate system is filled in (#1577).
