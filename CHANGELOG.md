@@ -62,6 +62,9 @@ version by name. No change to the store format is planned between this candidate
   trusting them to sign users in. List your ingress there, so that failed sign-ins and the limits
   of anonymous callers are counted per client. See
   [behind a reverse proxy](docs/server.md#behind-a-reverse-proxy).
+- A read replica says in its log when it lets more people read a dataset than its leader does. A
+  replica takes over the data, not the leader's `--auth-config`, policies and `--limits`: the
+  [reference](docs/server.md#read-replicas) and the guide now say so, with an example.
 
 ### Performance
 

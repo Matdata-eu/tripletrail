@@ -70,6 +70,9 @@ docker compose up -d
 
 `--sync-replicas 1` (`TRIPLETRAIL_SYNC_REPLICAS`) is required: a write answers only once a
 replica holds it too, so the leader's disk is never the only place an answered write lives.
+Reads are public in this example. To limit who may read, give every member the same
+`--auth-config` (`TRIPLETRAIL_AUTH_CONFIG`), with its policy files, and the same `--limits`: the
+members copy each other's data, never these files, and each answers queries by its own.
 Keep etcd on a network that only the members reach: TripleTrail talks to it without
 credentials for now.
 

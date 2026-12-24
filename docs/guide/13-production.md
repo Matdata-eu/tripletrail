@@ -224,6 +224,17 @@ applies each of its transactions, in order:
 tripletrail serve --location /replica --follow rail=http://leader:7878/rail --follow-token "$ADMIN_TOKEN"
 ```
 
+A replica takes over the data, not the leader's configuration. If the leader has an
+`--auth-config` with policies ([chapter 12](12-access-control.md)) or `--limits`, start the
+replica with the same files, or it lets everyone read the whole copy:
+
+```sh
+tripletrail serve --location /replica --follow rail=http://leader:7878/rail --follow-token "$ADMIN_TOKEN" \
+  --auth-config auth.json --limits limits.json
+```
+
+The replica's log has a warning when it lets more people read than its leader does.
+
 A replica answers queries only. `/$/status` shows how far behind it is. Leave room in its
 `--location` for the largest transaction the leader commits: the replica collects a long one in a
 file there before it applies it.
