@@ -2306,6 +2306,10 @@ curl -s http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.org%2Frail
 {"detail":"No record https://example.org/rail#NOPE in Station","status":404,"title":"Not Found","type":"about:blank"}
 ```
 
+A key that holds whole numbers and decimals side by side (`12` and `3.5`) is a number too: `18` is
+stored as a whole number and `3.5` as a decimal, also when they are sent as text, and `"heavy"` is
+refused.
+
 The generated shapes describe the data as it is, so they only decide how values are read. Once
 the dataset has shapes of its own, every write is checked against the record's shape:
 `sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s. A record
