@@ -97,6 +97,9 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- A dataset named by `--dataset` or `--attach` that a swap or a `DELETE` removed with its files
+  (`delete-files=true`) is no longer made again, empty, by a restart with the same command line.
+  The log says why it is not served, and `POST /$/datasets` can make one of that name again (#1818).
 
 ## 0.7.0 - 2026-12-23
 
