@@ -702,7 +702,9 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
   describe page. **Open on the Map page** opens the class's layer alone there with the filters
   that page can say (ticked values, number ranges, words in a text, the map area); what it
   cannot say, such as the name search, is named beside the link: "The Map page can't filter by
-  this, so it shows more: the name search "S0"". In the table, **Open in** has
+  this, so it shows more: the name search "S0"". When the map draws the features under narrower
+  classes only (each road is also a motorway or a local road), it opens the layers of those classes
+  and says so. In the table, **Open in** has
   a **Map** link that opens each result on the Map page.
 - The results come 50 at a time, "1–50 of 120", and **Show 50 more** adds the next ones below.
   The search pages up to its millionth result; narrow it to see past that.

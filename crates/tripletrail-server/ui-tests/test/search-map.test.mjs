@@ -25,7 +25,10 @@ writeFileSync(network, readFileSync(join(workspace, "docs", "guide", "data", "ne
   Array.from({ length: 120 }, (_, i) => `ex:P${String(i).padStart(3, "0")} a ex:Pole ; rdfs:label "Pole ${String(i).padStart(3, "0")}" ; ex:height ${i % 7} .`).join("\n") +
   // Two buoys on both sides of the antimeridian, and one far away.
   [["West", 179.99], ["East", -179.99], ["Far", 170]].map(([n, x]) => `\nex:B${n} a ex:Buoy ; rdfs:label "${n} buoy" ;
-    geo:hasGeometry [ geo:asWKT "POINT(${x} -17)"^^geo:wktLiteral ] .`).join("") + "\n");
+    geo:hasGeometry [ geo:asWKT "POINT(${x} -17)"^^geo:wktLiteral ] .`).join("") +
+  // Roads that each also have a narrower class: the map draws those, not Road (#1728).
+  Array.from({ length: 12 }, (_, i) => `\nex:road${i} a ex:Road, ex:${i % 2 ? "Motorway" : "LocalRoad"} ; rdfs:label "Road ${i}" ; ex:lanes ${1 + (i % 4)} ;
+    geo:hasGeometry [ geo:asWKT "LINESTRING(${4 + i / 100} 50.8, ${4 + i / 100} 50.9)"^^geo:wktLiteral ] .`).join("") + "\n");
 const EX = "https://example.org/rail#";
 
 let server;
@@ -139,7 +142,7 @@ test("Map view: the same rows as the table, and Open on the Map page carries the
   assert.deepEqual(q.getAll("Section.maxSpeed"), ["160", "120"]);
   assert.equal(q.get("Section.lengthKm.min"), "20");
   assert.equal(q.get("Section.lengthKm.max"), "60");
-  assert.equal(q.get("hide"), "Buoy,Station");
+  assert.equal(q.get("hide"), "Buoy,LocalRoad,Motorway,Station");
   assert.equal(await page.locator(".sb-map-left").innerText(), "");
   // The Map page opens with those filters: the same 9 sections.
   await to.click();
@@ -158,6 +161,23 @@ test("Map view: the same rows as the table, and Open on the Map page carries the
   await note.waitFor();
   assert.equal(await note.innerText(), "The Map page can't filter by this, so it shows more: from is Brussels-South or from is Mechelen");
   assert.equal(await page.locator("#sb-map-page").getAttribute("aria-describedby"), await note.getAttribute("id"));
+});
+
+test("Open on the Map page: a class drawn under its narrower classes shows their layers (#1728)", async (t) => {
+  const page = await open(t);
+  const refused = [];
+  page.on("response", (r) => { if (r.status() >= 400) refused.push(r.status() + " " + new URL(r.url()).pathname); });
+  await page.goto(link({ class: "Road", where: [{ key: "lanes", op: "is", value: "2" }] }));
+  await count(page).filter({ hasText: "3 of 12 Road" }).waitFor();
+  const note = page.locator(".sb-map-left", { hasText: "The Map page shows Road as" });
+  await note.waitFor();
+  assert.equal(await note.innerText(), "The Map page shows Road as LocalRoad and Motorway.");
+  assert.deepEqual(refused, []);
+  await page.click("#sb-map-page");
+  await page.waitForURL(/\/map\/ds\?/);
+  const q = new URL(page.url()).searchParams;
+  assert.equal(q.get("hide"), "Buoy,Section,Station");
+  assert.deepEqual([q.get("LocalRoad.lanes"), q.get("Motorway.lanes")], ["2", "2"]);
 });
 
 /** The Map view of a class once its map is ready to draw on, and the map's box on the page. */

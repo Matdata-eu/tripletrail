@@ -29,18 +29,19 @@ function viewBox([w, s, e, n]) {
 
 /** The Map page's link filters for a search: `{collection}.{key}=value` (repeated for any of
  *  several), `.min`/`.max` for a range, `.text` for words, `area=` for the map area, and the
- *  other layers hidden. `facets` is the collection's facets (/tiles/facets/{collection}),
- *  `others` the other collections' ids. Gives `{query, left}`: the link's query, and the
- *  conditions it cannot say, as text, to tell the reader. */
-function mapQuery(model, collection, facets, others) {
+ *  other layers hidden. `layers` are the layers that show the results, `[{id, facets}]` with
+ *  the facets of /tiles/facets/{id}: the class's own, or those of its narrower classes
+ *  (#1728). `others` are the ids of all layers. Gives `{query, left}`: the link's query, and
+ *  the conditions that it cannot say for each of `layers`, as text, to tell the reader. */
+function mapQuery(model, layers, others) {
   const q = new URLSearchParams();
   const left = [];
-  const facet = (key) => (facets || []).find((f) => f.key === key);
   const say = (w) => [String(w.key).replace(/^@/, ""), w.op, w.label || w.value].filter((x) => x != null && x !== "").join(" ");
-  const put = (w) => {
-    const f = facet(w.key);
+  const facetOf = (layer, key) => (layer.facets || []).find((f) => f.key === key);
+  const put = (layer, w) => {
+    const f = facetOf(layer, w.key);
     if (!f) return false;
-    const at = collection + "." + w.key;
+    const at = layer.id + "." + w.key;
     if (f.range) {
       const n = (v) => v !== "" && Number.isFinite(Number(v));
       if (w.op === "eq" && n(w.value)) { q.append(at + ".min", w.value); q.append(at + ".max", w.value); return true; }
@@ -64,14 +65,20 @@ function mapQuery(model, collection, facets, others) {
     if (w.op === "true" || w.op === "false") { q.append(at, w.op); return true; }
     return false;
   };
+  /** Any of several values of one property: the Map page's repeated values. */
+  const putAny = (layer, any) => {
+    const same = any.length && any.every((x) => x.key === any[0].key && (x.op === "is" || x.op === "true" || x.op === "false"));
+    const f = same && facetOf(layer, any[0].key);
+    if (!f || f.range || f.text) return false;
+    any.forEach((x) => put(layer, x));
+    return true;
+  };
   for (const w of model.where || []) {
-    if (w && Array.isArray(w.any)) {
-      // Any of several values of one property: the Map page's repeated values.
-      const same = w.any.length && w.any.every((x) => x.key === w.any[0].key && (x.op === "is" || x.op === "true" || x.op === "false"));
-      const f = same && facet(w.any[0].key);
-      if (f && !f.range && !f.text) w.any.forEach(put);
-      else left.push(w.any.map(say).join(" or "));
-    } else if (w && !put(w)) left.push(say(w));
+    if (!w) continue;
+    const any = Array.isArray(w.any);
+    // Each layer that can filter by it does, also when another cannot.
+    const said = layers.map((l) => (any ? putAny(l, w.any) : put(l, w)));
+    if (!said.every(Boolean)) left.push(any ? w.any.map(say).join(" or ") : say(w));
   }
   if (model.q) left.push(`the name search "${model.q}"`);
   // The area: a box (as a polygon), or a geometry with its relation and distance (#1669).
@@ -86,10 +93,14 @@ function mapQuery(model, collection, facets, others) {
   if (q.has("area") && rel === "dwithin") q.set("dist", String(dist));
   // The place's name, which the Map page shows and gives back (#1671).
   if (q.has("area") && model.areaLabel) q.set("area-label", model.areaLabel);
-  const hide = (others || []).filter((id) => id !== collection);
+  const hide = (others || []).filter((id) => !layers.some((l) => l.id === id));
   if (hide.length) q.set("hide", hide.join(","));
   return { query: q.toString(), left };
 }
+
+/** The query for the types of a class's instances, which tells the layers that draw them when
+ *  the class has none of its own (#1728); null for an IRI that SPARQL cannot write. */
+const typesQuery = (iri) => (/[\s<>"{}|^`\\]/.test(iri) ? null : `SELECT DISTINCT ?type WHERE { ?s a <${iri}> ; a ?type }`);
 
 /** The OGC API path of a feature: its IRI with `%`, `#` and `?` escaped, then URL-encoded, as
  *  the server names features. */
@@ -111,6 +122,14 @@ function loadLibrary(vendor) {
 function leftNote(left) {
   if (!left || !left.length) return "";
   return `The Map page can't filter by ${left.length === 1 ? "this" : "these"}, so it shows more: ${left.join("; ")}`;
+}
+
+/** What it says for a class without a layer of its own: the `titles` of the layers that show its
+ *  features, at most three by name (#1728). */
+function layersNote(title, titles) {
+  if (!titles.length) return `The Map page has no layer for ${title}.`;
+  const shown = titles.length > 3 ? [...titles.slice(0, 2), `${titles.length - 2} more`] : titles;
+  return `The Map page shows ${title} as ${shown.length > 1 ? shown.slice(0, -1).join(", ") + " and " : ""}${shown[shown.length - 1]}.`;
 }
 
 /** Geometries already fetched, by dataset, collection and IRI. */
@@ -239,4 +258,4 @@ async function show(element, { get = fetch, base, vendor, ds, collection, rows, 
     refresh: () => { if (tools && ready) tools.refresh(); }, view: () => viewBox(map.getBounds().toArray().flat()) };
 }
 
-export { mapQuery, boxWkt, boxOf, viewBox, leftNote, featureId, show };
+export { mapQuery, boxWkt, boxOf, viewBox, leftNote, layersNote, typesQuery, featureId, show };
