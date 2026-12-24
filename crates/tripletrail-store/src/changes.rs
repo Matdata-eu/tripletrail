@@ -16,6 +16,11 @@ impl NetChanges {
         Self(quads.into_iter().map(|q| (q, 1)).collect())
     }
 
+    /// `changes`, each quad once: `1` for an added one, `-1` for a removed one.
+    pub(crate) fn from_signed(changes: Vec<(Key, i64)>) -> Self {
+        Self(changes)
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
