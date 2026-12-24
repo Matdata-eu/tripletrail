@@ -837,7 +837,9 @@ instances first:
   `minCount` and `maxCount` per instance (`minCount` 0 when some have none), `maxCountAll`
   (the most on any instance of the whole class, when known; see below), how many IRIs,
   blank nodes and literals, the `datatypes`, `languages` and target `classes` of the values,
-  and `distinctValues` for a code list (at most 20 values, each used twice on average);
+  `distinctValues` for a code list (at most 20 values, each used twice on average), and
+  `inferred: true` when every value read is only in the graph of the dataset's kept entailment
+  (`--rdfs`, `--owl-rl`);
 - `geometries`: the property paths by which instances reach a geometry literal (direct
   `geo:asWKT`, `geo:hasGeometry/geo:asWKT`, or up to four links such as
   `era:netReference/geo:hasGeometry/geo:asWKT`), with the datatype, how many of the
@@ -916,7 +918,10 @@ percent-encoded, so a customised set can override it by IRI) with:
   place of the facet's path; it is joined where the feature is bound, its other variables
   renamed apart, and the map reads it; the OGC API's items carry it by default (#356), but it is
   no property shape: not under `properties=*`, nor a filter there) and
-  `sh:group` for describe pages. A class
+  `sh:group` for describe pages. A link's `sh:class` is a class that all the values read have; of
+  several, the most specific by `rdfs:subClassOf` in the data, then the one with the most
+  instances, then the first by IRI (#1729). `tts:inferred true` marks a property whose every value
+  follows from other triples under a kept entailment (#1773). A class
   without a geometry is `tts:hiddenFrom` the map and OGC API Features. Two kinds of classes
   with a geometry are hidden from the map only (#139), as it would draw their features twice:
   GeoSPARQL and Simple Features classes (`geo:Geometry`, `sf:Point`…), whose instances are
@@ -958,7 +963,9 @@ with the part; when two parts have a facet of the same key, the part whose shape
 first gives it, on every start (#503); `import-atlas` writes it for RINF Atlas's running tracks
 and tracks to the section of line) (#248), and, for all readers but
 validation, the property shapes of the superclasses' node shapes added to each node shape that
-has none for that path (or key). A superclass's node shape hidden from the reader still lends its
+has none for that path (or key). A generated property shape is not lent to a node shape that has
+generated ones: those are the properties the class's own instances use, and the superclass's
+are of its other classes (#1773). A superclass's node shape hidden from the reader still lends its
 property shapes: an abstract `ex:AssetShape` `tts:hiddenFrom tts:Reader-Map` gives no asset
 layer, and the signal layer still has its owner facet. A property shape hidden from the reader
 itself is not lent (`import-atlas --hidden-from` hides the facets as well as the node shape, so
@@ -4794,7 +4801,8 @@ reader's shapes, and a limited caller sees only what it can read.
   `onSection`, whose section the mast is drawn with, stays a `reference`, #1378), and `required`
   (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
   its pack's, which a write is checked against and flagged by; a generated shape's
-  `sh:minCount` asks nothing of a write, so it makes no key required), and `unit` when the
+  `sh:minCount` asks nothing of a write, so it makes no key required), `inferred`: true when every
+  value follows from other triples under a kept entailment (#1773), and `unit` when the
   property shape gives one (#1262: `rd:unit` as written, else `qudt:hasUnit` as a symbol such
   as `km/h`). `map` (#1378) is the OGC API collection of the class, the Map page's layer of
   it, for every caller; the Search page draws the results on a map from it. When the caller

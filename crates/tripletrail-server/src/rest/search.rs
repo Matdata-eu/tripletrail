@@ -204,6 +204,9 @@ pub(crate) fn classes(
                             .iter()
                             .any(|k| k.key == f.key && k.predicate.is_some())),
                     });
+                    if f.inferred {
+                        p["inferred"] = true.into();
+                    }
                     if let Some(t) = target {
                         // The target's keys a CSV import can match its records by (#1495).
                         let by: Vec<&str> = sets
