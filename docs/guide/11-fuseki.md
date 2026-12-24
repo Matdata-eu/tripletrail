@@ -659,8 +659,9 @@ A dataset that is written to all the time needs no cron job either. When it has 
 without writes for a day, the server compacts it beside the writes; with a window, half of the
 window without such a minute is enough. `compactionWaits` in `/$/stats/kg` says what a dataset
 that is due waits for, and until when at the latest. Very large updates that follow each other
-without a pause can make a compaction give up. The server then tries again later. If it keeps giving up, pause the writes for a while, or stop the server and run
-`tripletrail store compact` (below).
+without a pause can make a compaction give up. The server then tries again later. If it keeps
+giving up, pause the writes for a while, or stop the server and run `tripletrail store compact`
+(below).
 
 The syntax checks the Fuseki UI calls are there too, under `/$/validate/` (`query`, `update`,
 `data`, `iri` and `langtag`):
