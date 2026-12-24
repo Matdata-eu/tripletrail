@@ -15,7 +15,8 @@
 //! the user changed, and the values a feature shows in another form (a language-tagged text as
 //! its text) are kept. The geometry is written through the collection's first geometry way
 //! when it is one predicate or two (`geo:hasGeometry/geo:asWKT`), in the CRS of the literal it
-//! replaces. A geometry the same as the feature's, to the centimetre, is not written again.
+//! replaces, or of the class's geometries ([`crate::class_crs`]). A geometry the same
+//! as the feature's, to the centimetre, is not written again.
 //!
 //! A feature's `ETag` is made from its properties and geometry; `If-Match` with an older one
 //! is refused (412).

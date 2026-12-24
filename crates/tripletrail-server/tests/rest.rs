@@ -2396,3 +2396,58 @@ fn whole_numbers_beside_decimals_are_numbers() {
         "http://www.w3.org/2001/XMLSchema#integer"
     );
 }
+
+/// #1747: the records a CSV import adds are kept in the coordinate system of the class's other
+/// geometries, and a row whose point that system cannot hold is named.
+#[test]
+fn a_csv_import_adds_geometry_in_the_coordinate_system_of_the_class() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             ex:s1 a ex:Station ; ex:code \"HAL\" ;\n\
+               geo:hasGeometry [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(140000 160000)\"^^geo:wktLiteral ] .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let base = start(engine.clone());
+    let import = format!("{base}/kg/api/import");
+    let stored = || -> usize {
+        let QueryResults::Solutions(rows) = engine
+            .query(
+                "SELECT ?w WHERE { ?s <http://www.opengis.net/ont/geosparql#asWKT> ?w \
+                 FILTER(STRSTARTS(STR(?w), \"<http://www.opengis.net/def/crs/EPSG/0/31370> \")) }",
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        rows.count()
+    };
+    let body = |csv: &str| json!({ "dataset": "Station", "csv": csv, "geometry": { "lat": "Lat", "lon": "Lon" } });
+    let (status, _, report) = write(
+        "POST",
+        &import,
+        &body("code,Lat,Lon\nGNT,51.0357,3.7106\nPOL,-90,4.35\n"),
+    );
+    assert_eq!(status, 422, "{report}");
+    assert_eq!(report["rows"][0]["status"], 424, "{report}");
+    let row = &report["rows"][1];
+    assert_eq!((&row["row"], &row["action"]), (&json!(2), &json!("reject")));
+    let message = row["message"].as_str().unwrap();
+    assert!(
+        message.contains("EPSG:31370 (BD72 / Belgian Lambert 72)"),
+        "{report}"
+    );
+    assert_eq!(stored(), 1);
+    let (status, _, report) = write(
+        "POST",
+        &import,
+        &body("code,Lat,Lon\nGNT,51.0357,3.7106\nBXN,50.86,4.36\n"),
+    );
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["rows"][0]["geometry"], "POINT(3.7106 51.0357)");
+    assert_eq!(stored(), 3);
+}

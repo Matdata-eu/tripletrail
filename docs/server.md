@@ -5279,8 +5279,11 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
 - **Coordinate systems** (Part 2, CRS): `crs` gives the geometries of items and features in
   CRS84 (the default), EPSG:4326 (latitude first, as EPSG defines it) or EPSG:3857 (Web
   Mercator metres), named by their IRI (`http://www.opengis.net/def/crs/EPSG/0/3857`), and the
-  answer says which in `Content-Crs`. `bbox-crs` does the same for `bbox`. The data is kept in
-  CRS84 (`storageCrs`); other CRSs are refused with `400`.
+  answer says which in `Content-Crs`. `bbox-crs` does the same for `bbox`. Other CRSs are
+  refused with `400`. `storageCrs` names the system the collection's geometries are kept in when
+  they are all in one of these three; it is left out when they are in another (Part 2 allows
+  only the CRSs of `crs` there) or in several, and until the geometries were read (as
+  `extent`).
 - **Extents.** A collection gives `extent.spatial` (the box around its geometries in CRS84, so
   literals in different CRSs add up; a projected geometry's box holds its edges, which are arcs
   in longitude and latitude, and is a little wider, by about 10 cm; empty geometries and ones
@@ -5360,7 +5363,11 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   has texts in several languages, which the REST API writes by language. The geometry is written
   through the collection's first geometry way when it is one predicate or two (`P1/P2`, such as
   `geo:hasGeometry/geo:asWKT`): into the feature's existing geometry node, else a new blank
-  node, as a `geo:wktLiteral` in the CRS of the literal it replaces (CRS84 when there is none).
+  node, as a `geo:wktLiteral` in the CRS of the literal it replaces. A feature
+  without one gets the CRS that all the geometries of its class are in (those the caller may
+  read, on this way), or CRS84 when they are in several or there are none. A geometry that CRS
+  cannot hold, or a CRS that TripleTrail cannot convert to, is refused with 422 and the CRS's
+  name.
   A geometry the same as the feature's to 1.5e-7 degrees is not written again. `Content-Crs`
   gives the body's CRS: CRS84 (default), EPSG:4326 or EPSG:3857. A write answers the feature as
   it is now, in that CRS, with its `ETag`.
@@ -6006,7 +6013,9 @@ curl http://localhost:7878/kg/api/openapi.json
     and EPSG:4258 too; a WKT cell that starts with its own `<CRS IRI>` is a `geo:wktLiteral`
     and keeps that CRS's axis order (latitude first in EPSG:4326). A number may have a decimal comma. It is written as the OGC API writes a
     feature's geometry: through the dataset's `tts:geometry` path of one or two properties, in the
-    CRS of the geometry it replaces (WGS 84 for a record without one). Each row's geometry is
+    CRS of the geometry it replaces, or for a record without one in the CRS the class's geometries
+    are all in (WGS 84 when they are in several, or there are none); a row whose geometry that CRS
+    cannot hold is rejected (422). Each row's geometry is
     reported as `geometry`, WKT in WGS 84 to 7 decimals, and its columns as key `geometry`.
     Empty cells leave a changed record's geometry as it is; one of two cells empty, a value that is
     no number or no WKT, a latitude past ±90 or a longitude past ±180, or a point outside the

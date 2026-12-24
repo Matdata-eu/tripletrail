@@ -636,7 +636,23 @@ pub(crate) fn plan(
         }
     }
     if let Some(edit) = geometry {
-        geometry_change(store, &named, edit, &readable, &mut removed, &mut added)?;
+        let class_crs = || {
+            crate::class_crs::Geometries {
+                class: &set.class,
+                members: set.members("?f"),
+                steps: &edit.steps,
+            }
+            .crs(entry, timeout, view)
+        };
+        geometry_change(
+            store,
+            &named,
+            edit,
+            &readable,
+            &class_crs,
+            &mut removed,
+            &mut added,
+        )?;
     }
     // An embedded blank node goes with its link when nothing else links to it: its triples,
     // and those of the blank nodes below it that go too.
@@ -786,18 +802,19 @@ pub(crate) fn referenced_by(
 }
 
 /// What writing `edit` takes away from the record `named` and adds (#1087). The new literal
-/// is in the CRS of the one it replaces (CRS84 when there is none), so data kept in a projected
-/// CRS stays in it. Through `P1/P2` the record's existing geometry node keeps its other
+/// is in the CRS of the one it replaces, and `class_crs` when there is none (#1747), so data
+/// kept in a projected CRS stays in it. Through `P1/P2` the record's existing geometry node keeps its other
 /// triples; a record without one gets a new blank node.
 fn geometry_change(
     store: &tripletrail::store::Dataset,
     named: &NamedNode,
     edit: &GeometryEdit,
     readable: &dyn Fn(GraphNameRef<'_>) -> bool,
+    class_crs: &dyn Fn() -> Result<tripletrail::geo::Crs, HttpError>,
     removed: &mut Vec<(GraphName, Triple)>,
     added: &mut Vec<Triple>,
 ) -> Result<(), HttpError> {
-    use tripletrail::geo::{Crs, geom_literal, parse_wkt_literal_uncached, transform_geom};
+    use tripletrail::geo::{geom_literal, parse_wkt_literal_uncached};
     let read = |s: NamedOrBlankNodeRef<'_>, p: &NamedNode| -> Result<Vec<Quad>, HttpError> {
         let mut out = Vec::new();
         for q in store.quads_for_pattern(Some(s), Some(p.as_ref()), None, None) {
@@ -829,23 +846,61 @@ fn geometry_change(
         _ => return Err(crate::internal("a geometry way of more than two steps")),
     };
     let old = read(holder.as_ref(), last)?;
-    let crs = old
+    let own = old
         .iter()
         .find_map(|q| parse_wkt_literal_uncached(&q.object))
-        .map_or(Crs::Crs84, |g| g.crs.clone());
+        .map(|g| g.crs.clone());
     for q in old {
         removed.push((q.graph_name, Triple::new(q.subject, q.predicate, q.object)));
     }
     if let Some(g) = &edit.geometry {
-        let moved = transform_geom(g, &crs).ok_or_else(|| {
+        let (crs, whose) = match own {
+            Some(crs) => (crs, "the coordinate system of the geometry it replaces"),
+            None => (
+                class_crs()?,
+                "the coordinate system of the class's geometries",
+            ),
+        };
+        let moved = brought_to(g, &crs).map_err(|why| {
             HttpError(
                 422,
-                format!("The geometry cannot be written in {}", crs.iri()),
+                format!(
+                    "The geometry cannot be written in {}, {whose}: {why}",
+                    super::import_geometry::crs_name(&crs)
+                ),
             )
         })?;
         added.push(Triple::new(holder, last.clone(), geom_literal(&moved)));
     }
     Ok(())
+}
+
+/// `g` in `crs`, or why it cannot be. A projection has an answer far outside its area too, one
+/// that does not lead back to where the geometry is: that is refused.
+fn brought_to(
+    g: &tripletrail::geo::Geom,
+    crs: &tripletrail::geo::Crs,
+) -> Result<tripletrail::geo::Geom, &'static str> {
+    use geo::CoordsIter;
+    use tripletrail::geo::{Crs, transform_geom};
+    /// Degrees, about 10 cm.
+    const NEAR: f64 = 1e-6;
+    if g.crs == *crs {
+        return Ok(g.clone());
+    }
+    if !tripletrail::geo::is_supported_crs(crs) {
+        return Err("TripleTrail cannot convert to that system");
+    }
+    const OUTSIDE: &str = "it lies outside the area that system can hold";
+    let moved = transform_geom(g, crs).ok_or(OUTSIDE)?;
+    let there = transform_geom(g, &Crs::Crs84).ok_or(OUTSIDE)?;
+    let back = transform_geom(&moved, &Crs::Crs84).ok_or(OUTSIDE)?;
+    let same = there
+        .geometry
+        .coords_iter()
+        .zip(back.geometry.coords_iter())
+        .all(|(a, b)| (a.x - b.x).abs() < NEAR && (a.y - b.y).abs() < NEAR);
+    if same { Ok(moved) } else { Err(OUTSIDE) }
 }
 
 /// A new record's IRI (#82): `template` with `{uuid}` a random UUID and `{key}` the body's

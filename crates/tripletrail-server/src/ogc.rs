@@ -13,6 +13,7 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
+use tripletrail::geo::Crs;
 use tripletrail::oxigraph::model::vocab::{rdf, rdfs, xsd};
 use tripletrail::oxigraph::model::{
     Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
@@ -1046,7 +1047,6 @@ fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Val
         "title": collection.title,
         "itemType": "feature",
         "crs": OutCrs::ALL.map(OutCrs::iri),
-        "storageCrs": CRS84,
         "links": [
             link(&url, "self", JSON, "This collection"),
             link(&html::with_format(&url, "html"), "alternate", html::LINK_TYPE, "This collection as HTML"),
@@ -1059,6 +1059,12 @@ fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Val
         out["description"] = description.clone().into();
     }
     if let Some(extent) = extent {
+        // Part 2 lets it name only one of `crs`: left out for data in another system, or in
+        // several, and as long as the geometries were not read (#1747).
+        let stored = extent.crs.as_ref().map(Crs::iri);
+        if let Some(crs) = OutCrs::ALL.iter().find(|c| Some(c.iri()) == stored) {
+            out["storageCrs"] = crs.iri().into();
+        }
         let mut value = Map::new();
         if let Some(bbox) = extent.bbox {
             value.insert("spatial".into(), json!({ "bbox": [bbox], "crs": CRS84 }));
@@ -1085,6 +1091,8 @@ fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Val
 pub(crate) struct Extent {
     bbox: Option<[f64; 4]>,
     interval: Option<(Option<String>, Option<String>)>,
+    /// The coordinate system all the geometries are in, when it is one.
+    crs: Option<Crs>,
 }
 
 /// The extents of a dataset's collections at one data version, filled in the background.
@@ -1144,6 +1152,8 @@ pub(crate) struct OgcCaches {
     /// The last properties of the map's `tts:Facet-Text` paths that the dataset's full-text
     /// index covers for the map's search (#820), as last set.
     text_facets: Mutex<Vec<NamedNode>>,
+    /// The coordinate system each class keeps its geometries in (#1747).
+    pub(crate) class_crss: crate::class_crs::ClassCrss,
 }
 
 /// Extents and the data version they were made for.
@@ -1260,7 +1270,7 @@ fn extent_of(
         Some(variables.iter().map(|v| row.get(v).cloned()).collect())
     };
     let members = collection.members("?f");
-    let bbox = bbox_of(engine, collection, stale, view)?;
+    let (bbox, crs) = bbox_of(engine, collection, stale, view)?;
     let time = &collection.time;
     let interval = if time.is_empty() {
         None
@@ -1320,7 +1330,11 @@ fn extent_of(
         };
         (first.is_some() || last.is_some()).then_some((first, last))
     };
-    (!stale.load(Ordering::Acquire)).then_some(Extent { bbox, interval })
+    (!stale.load(Ordering::Acquire)).then_some(Extent {
+        bbox,
+        interval,
+        crs,
+    })
 }
 
 /// The box around a collection's geometries in CRS84 (GeoJSON is CRS84), so literals in
@@ -1328,13 +1342,14 @@ fn extent_of(
 /// where it can be ([`crate::lon_lat::lon_lat_box`]); an empty geometry, one that does not
 /// parse, or one in a CRS that cannot be converted is left out. Literals are parsed without
 /// the geometry cache, so a fill over many features does not fill it. The
-/// outer `None` is a fill stopped by `stale`; the inner one a box that cannot be told.
+/// outer `None` is a fill stopped by `stale`; the inner one a box that cannot be told. With it,
+/// the coordinate system the geometries are in, when it is one.
 fn bbox_of(
     engine: &tripletrail::Engine,
     collection: &Collection,
     stale: &AtomicBool,
     view: &View,
-) -> Option<Option<[f64; 4]>> {
+) -> Option<(Option<[f64; 4]>, Option<Crs>)> {
     let (engine, _deadline) = crate::with_deadline(engine, Some(EXTENT_TIMEOUT));
     let query = format!(
         "SELECT ?w WHERE {{ {} {} }}",
@@ -1342,16 +1357,20 @@ fn bbox_of(
         collection.geometry.pattern("?f", "?w")
     );
     let Ok(QueryResults::Solutions(rows)) = query_in(&engine, &query, view) else {
-        return Some(None);
+        return Some((None, None));
     };
     let mut bbox: Option<[f64; 4]> = None;
+    let mut seen = crate::class_crs::Seen::default();
     for row in rows {
         if stale.load(Ordering::Relaxed) {
             return None;
         }
         // A failed row (a timeout) leaves the box unknown rather than too small.
-        let Ok(row) = row else { return Some(None) };
+        let Ok(row) = row else {
+            return Some((None, None));
+        };
         let Some(term) = row.get("w") else { continue };
+        seen.add(term);
         // A projected geometry's box holds its edges and is padded (about 10 cm): a `bbox`
         // of the extent is transformed back into that CRS to be compared (#525), and a feature
         // on the extent's edge must stay in it whatever the round trip rounds (#521; Lambert
@@ -1364,7 +1383,7 @@ fn bbox_of(
             Some([a, b, c, d]) => [a.min(x1), b.min(y1), c.max(x2), d.max(y2)],
         });
     }
-    Some(bbox)
+    Some((bbox, seen.one()))
 }
 
 /// The classes the OGC API serves as collections (that `view` sees), with their collection's
