@@ -49,6 +49,42 @@ fn labels(answer: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// `geometry=true` keeps the resources an `area` can name, before the 5 of a class are taken (#1669).
+#[test]
+fn labels_of_resources_with_a_geometry() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:z a ex:Stop ; rdfs:label \"Stop far\" ; geo:hasGeometry [ geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral ] .\n\
+         ex:direct a ex:Zone ; rdfs:label \"Stop zone\" ; geo:asWKT \"POINT(4 51)\"^^geo:wktLiteral .\n",
+    );
+    for i in 0..10 {
+        ttl.push_str(&format!("ex:a{i} a ex:Stop ; rdfs:label \"Stop {i}\" .\n"));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let placed = search(&base, "q=stop&geometry=true");
+    let mut found = labels(&placed);
+    found.sort_unstable();
+    assert_eq!(found, ["Stop far", "Stop zone"], "{placed}");
+    assert_eq!(labels(&search(&base, "q=stop&geometry=false")).len(), 6);
+    assert!(labels(&search(&base, "q=nothing&geometry=true")).is_empty());
+    match ureq::get(&format!("{base}/kg/search/labels?q=stop&geometry=yes")).call() {
+        Err(ureq::Error::Status(400, r)) => {
+            assert!(r.into_string().unwrap().contains("true or false"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn resources_are_found_by_their_labels() {
     let base = start();

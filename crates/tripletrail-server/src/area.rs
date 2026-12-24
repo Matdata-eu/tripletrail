@@ -20,6 +20,7 @@ use crate::geometry_ways::Ways;
 use crate::ogc::{Collection, run};
 use crate::{HttpError, Params, View};
 use geo::BoundingRect;
+use std::collections::HashSet;
 use std::time::Duration;
 use tripletrail::geo::{Crs, wkt_literal};
 use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
@@ -866,6 +867,36 @@ fn area_geometry(entry: &Entry, view: &View, area: &str) -> Result<geo::Geometry
             parts,
         ))),
     }
+}
+
+/// The resources of `iris` with a geometry of their own that `view` reads, as [`area_geometry`]
+/// looks for it: those an `area` can name.
+pub(crate) fn with_geometry(
+    entry: &Entry,
+    view: &View,
+    iris: &[&NamedNode],
+    timeout: Option<Duration>,
+) -> Result<HashSet<NamedNode>, HttpError> {
+    if iris.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let values: String = iris.iter().map(|iri| format!("{iri} ")).collect();
+    let rows = run(
+        entry,
+        &format!(
+            "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {values}}} \
+             {{ ?f <{GEO}asWKT> ?w }} UNION {{ ?f <{GEO}hasGeometry>/<{GEO}asWKT> ?w }} }}"
+        ),
+        timeout,
+        view,
+    )?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| match row.into_iter().next().flatten() {
+            Some(Term::NamedNode(f)) => Some(f),
+            _ => None,
+        })
+        .collect())
 }
 
 /// The box of `g` widened by `metres` on every side, as CRS84 WKT: a little wider than the

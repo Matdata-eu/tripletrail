@@ -69,7 +69,21 @@ pub(crate) fn labels(
         PER_CLASS
     };
     let classes: Vec<NamedNode> = chosen.iter().map(|s| s.class.clone()).collect();
-    let found = crate::tiles::label_matches(entry, &classes, q, timeout, view)?;
+    let mut found = crate::tiles::label_matches(entry, &classes, q, timeout, view)?;
+    // Only those an `area` can name (#1669): with a geometry of their own the caller may read.
+    match params.get("geometry").map(str::trim) {
+        None | Some("" | "false") => {}
+        Some("true") => {
+            let iris: Vec<&NamedNode> = found.iter().map(|(iri, ..)| iri).collect();
+            let placed = crate::area::with_geometry(entry, view, &iris, timeout)?;
+            found.retain(|(iri, ..)| placed.contains(iri));
+        }
+        Some(other) => {
+            return Err(HttpError::bad_request(format!(
+                "geometry={other}: true or false"
+            )));
+        }
+    }
     let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let mut results = Vec::new();
     let mut counts: HashMap<NamedNode, usize> = HashMap::new();

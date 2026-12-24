@@ -570,15 +570,47 @@ The **filter panel** left of the results has a facet for each property of the cl
   other filters leave: click a bar, or drag over several, to set the range to them (an end at
   the lowest or highest value leaves that side open). The bars of the chosen range are
   highlighted.
+- **Where**, the first facet of a class with geometries, keeps the results by where they are:
+  see [below](#searching-by-place).
 - **Filter properties** finds a facet by its name. The first four facets are open; the others
   open with a click, and only then ask the server for their values.
 - On a narrow screen the panel folds into a **Filters (n)** button above the results.
+
+#### Searching by place
+
+Open **Where** and type a name under **Place**: it lists the resources of any class that have a
+geometry you may read. Pick one with a click, or with the arrow keys and Enter; a resource
+without a name can be given by its IRI. **A result** says how the results lie to it: they meet
+it (the default), are inside it, within a distance of it in metres, contain it, touch its edge,
+cross it, partly overlap it, or are outside it. The count, the other facets, the table, the
+cards and the map follow, and the chip reads as a sentence, such as "within 20 km of Mechelen".
+**Search anywhere**, or × on the chip, takes the place away.
+
+The place is found with the search by name, where `geometry=true` keeps the resources that have
+a geometry:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/search/labels?q=mech&geometry=true' | grep -o '"label":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"label":"Mechelen"
+```
+
+When the place of a link was deleted, or you may not read it, the page says so and offers to
+search anywhere.
+
+#### Other conditions
 
 **Other conditions**, at the bottom of the panel, holds the conditions no facet shows, such as
 "line contains 2" or "from is Brussels-South *or* maxSpeed = 300". **+ Condition** adds one:
 each property offers the operators that fit it (comparisons and ranges for numbers and dates,
 contains and starts with for text, yes or no for booleans, and a list to pick from for links to
 other resources), and a value box suggests the values the property takes.
+
+#### The results
 
 Above the results, **Table**, **Cards** and **Map** switch how they show:
 
@@ -601,8 +633,8 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
   The search pages up to its millionth result; narrow it to see past that.
 
 - **Search this area**, in a layer's **Filter** panel on the Map page, opens the Search page
-  on that class within the area the map shows, as an "In the map area" chip. Its × searches
-  everywhere again.
+  on that class within the area the map shows, as an "In the map area" chip and in the **Where**
+  facet. Its × searches everywhere again.
 - **Save search** keeps the search under a name, in your browser, for the dataset: the class,
   text, conditions, columns, sort and view. **Saved (n)**, beside the class tabs, lists them:
   click one to open it again, or **Rename** or **Remove** it. They stay in this browser only;

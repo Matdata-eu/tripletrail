@@ -12,6 +12,7 @@
 // its describe page; /{ds}/search/sparql gives the query to open on the Query page.
 import * as Facets from "./search-facets.js";
 import * as SearchMap from "./search-map.js";
+import * as Where from "./search-where.js";
 import * as AI from "./ai.js";
 
 
@@ -47,7 +48,7 @@ function readModel() {
   try {
     const m = JSON.parse(new URLSearchParams(location.search).get("m") || "null");
     if (m && typeof m.class === "string") {
-      const area = Array.isArray(m.area) && m.area.length === 4 && m.area.every(Number.isFinite) ? m.area : undefined;
+      const area = Where.read(m.area);
       return { class: m.class, where: Array.isArray(m.where) ? m.where : [], show: Array.isArray(m.show) ? m.show : [], area,
         q: typeof m.q === "string" && m.q ? m.q : undefined, sort: m.sort && typeof m.sort.key === "string" ? m.sort : undefined,
         view: typeof m.view === "string" ? m.view : undefined, mode: m.mode === "meaning" ? "meaning" : undefined };
@@ -252,8 +253,8 @@ const complete = (x) => Array.isArray(x.any) ? x.any.some(complete) : NO_VALUE.h
 /** The model as the server is asked it: conditions still being typed are left out. */
 function sentModel() {
   const where = model.where.map((w) => Array.isArray(w.any) ? { any: w.any.filter(complete) } : w).filter(complete);
-  const { view, mode, ...rest } = model;
-  return { ...rest, where };
+  const { view, mode, area, ...rest } = model;
+  return { ...rest, where, area: Where.sent(area) };
 }
 
 /** The active conditions as chips, each with ×, and Clear all. */
@@ -266,7 +267,7 @@ function chips() {
   const list = [];
   if (model.q && model.q.trim()) list.push(chip("Name: “" + model.q.trim() + "”", "the search text", () => { model.q = undefined; document.getElementById("sb-q").value = ""; }));
   model.where.forEach((w, i) => { if (complete(w)) { const t = said(c, w); list.push(chip(t, t, () => model.where.splice(i, 1))); } });
-  if (model.area) list.push(chip("In the map area", "the map area", () => { model.area = undefined; }));
+  if (model.area) list.push(chip(Where.sentence(model.area), Where.isBox(model.area) ? "the map area" : Where.sentence(model.area), () => { model.area = undefined; }));
   if (list.length > 1) {
     list.push(el("button", { type: "button", class: "btn-link small sb-clear", onclick: () => {
       model = { class: model.class, where: [], show: model.show };
@@ -322,15 +323,30 @@ function facets() {
   if (!openFacets) {
     openFacets = new Set(props.slice(0, OPEN_FACETS).map((p) => p.key));
     for (const p of props) if (Facets.owned(model, p).length) openFacets.add(p.key);
+    if (model.area) openFacets.add(WHERE);
   }
   const found = props.filter((p) => !facetFind || p.title.toLowerCase().includes(facetFind) || p.key.toLowerCase().includes(facetFind));
-  const area = model.area ? el("div", { class: "sb-facet sb-facet-area" },
-    el("p", { class: "sb-facet-head" }, "Area"),
-    el("span", { class: "chip sb-chip", title: "West, south, east, north (longitude and latitude)" }, model.area.map((x) => x.toFixed(3)).join(", "),
-      el("button", { class: "sb-x", type: "button", "aria-label": "Search everywhere", onclick: () => { model.area = undefined; draw(); changed(); } }, "×"))) : null;
-  list.replaceChildren(...found.map(facet), ...(area ? [area] : []),
-    ...(found.length ? [] : [el("p", { class: "muted small" }, props.length ? "No property matches." : "This class has no properties to filter by.")]));
+  // Where comes first, for a class with geometries.
+  const where = c.geometry && (!facetFind || "where".includes(facetFind)) ? [whereFacet()] : [];
+  list.replaceChildren(...where, ...found.map(facet),
+    ...(found.length || where.length ? [] : [el("p", { class: "muted small" }, props.length ? "No property matches." : "This class has no properties to filter by.")]));
   facetsCount();
+}
+
+/** The Where facet's place among the open facets: no property has this key. */
+const WHERE = "\u0000where";
+/** The Where facet (#1669): the area the results are in, or in another relation to. */
+function whereFacet() {
+  const on = () => (model.area ? el("span", { class: "sb-facet-on", "aria-label": "filtered" }, " •") : "");
+  const head = el("summary", { class: "sb-facet-head" }, "Where", on());
+  const ds = encodeURIComponent(shown.ds);
+  return el("details", { class: "sb-facet", id: "sb-facet-where", open: openFacets.has(WHERE) || null,
+    ontoggle: (e) => { if (e.target.open) openFacets.add(WHERE); else openFacets.delete(WHERE); } },
+    head,
+    el("div", { class: "sb-facet-body" }, Where.body({ el,
+      find: async (q) => (await ui.api("GET", "/" + ds + "/search/labels", { params: { q, geometry: "true" } })).results,
+      get: () => model.area,
+      set: (area) => { model.area = area; head.replaceChildren("Where", on()); facetsCount(); changed(); } })));
 }
 
 function facet(p) {
@@ -591,7 +607,7 @@ function picker(p, w, at, changed, ref) {
     // The other complete conditions narrow the list; this one (`at`) is left out.
     const done = (x) => Array.isArray(x.any) ? x.any.every(done) : NO_VALUE.has(x.op) || String(x.value || "").trim() !== "";
     const kept = model.where.map((x, k) => [x, k]).filter(([x, k]) => k === at || done(x));
-    const others = { class: model.class, where: kept.map(([x]) => x), show: [], area: model.area };
+    const others = { class: model.class, where: kept.map(([x]) => x), show: [], area: Where.sent(model.area) };
     const url = "/" + encodeURIComponent(shown.ds) + "/search/values?m=" + encodeURIComponent(JSON.stringify(others)) + withPreview();
     try {
       const r = await ui.api("GET", url, { params: { key: p.key, at: kept.findIndex(([, k]) => k === at), q, limit: 12 } });
@@ -663,7 +679,10 @@ async function run(more) {
     if (more) { ui.toast(e.message, "bad"); return; }
     count.textContent = "";
     found = null;
-    box.replaceChildren(el("p", { class: "error sb-none", role: "alert" }, e.message, " ",
+    const gone = Where.gone(e, model.area);
+    box.replaceChildren(el("p", { class: "error sb-none", role: "alert" },
+      gone ? `${Where.place(model.area)} has no geometry to search by: it may be gone, or you may not read it.` : e.message, " ",
+      gone ? [el("button", { class: "btn small", type: "button", onclick: () => { model.area = undefined; draw(); changed(); } }, "Search anywhere"), " "] : null,
       el("button", { class: "btn small", type: "button", onclick: () => run() }, "Retry")));
   }
 }
@@ -1049,7 +1068,7 @@ function openSaved(x) {
   const c = classOf(x.m.class);
   if (!c) { ui.toast(`"${x.name}" searches ${x.m.class}, which this dataset has no more.`, "bad"); return; }
   model = { class: c.id, where: Array.isArray(x.m.where) ? x.m.where : [], show: Array.isArray(x.m.show) ? x.m.show : [],
-    area: x.m.area, q: x.m.q, sort: x.m.sort, view: x.m.view };
+    area: Where.read(x.m.area), q: x.m.q, sort: x.m.sort, view: x.m.view };
   openFacets = null;
   document.getElementById("sb-q").value = model.q || "";
   writeModel();
