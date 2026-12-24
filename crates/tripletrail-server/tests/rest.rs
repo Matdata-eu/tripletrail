@@ -2362,3 +2362,108 @@ fn inferred_values_outside_the_default_graph_are_not_doubled() {
     let (code, out) = patch("p2", &json!({"label": "Evening"}));
     assert_eq!(code, 200, "{out}");
 }
+
+/// #1715: a property with whole numbers and decimals, as Turtle's `12` and `3.5` are, is a
+/// number to every reader, and a write of it stores one.
+#[test]
+fn whole_numbers_beside_decimals_are_numbers() {
+    let engine = Engine::new_tripletrail();
+    let mut trucks = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         ex:t1 a ex:Truck ; ex:weightT 12 .\nex:t2 a ex:Truck ; ex:weightT 3.5 .\n",
+    );
+    for i in 3..60 {
+        trucks.push_str(&format!("ex:t{i} a ex:Truck ; ex:weightT {} .\n", i + 20));
+    }
+    engine.load(RdfFormat::Turtle, trucks.as_bytes()).unwrap();
+    let base = start(engine);
+
+    // The shape says both datatypes, so the data conforms to it.
+    let shapes = ureq::get(&format!("{base}/$/datasets/kg/shapes"))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(
+        shapes.contains("sh:datatype ( xsd:integer xsd:decimal )"),
+        "{shapes}"
+    );
+    let (_, _, api) = get(&format!("{base}/kg/api/openapi.json"));
+    let types: Vec<&Value> = api["components"]["schemas"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|s| s["properties"]["weightT"].get("type"))
+        .collect();
+    assert!(!types.is_empty() && types.iter().all(|t| *t == "number"));
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let key = classes["classes"][0]["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "weightT")
+        .unwrap()
+        .clone();
+    assert_eq!(key["kind"], "number", "{key}");
+    assert_eq!(key["datatype"], "http://www.w3.org/2001/XMLSchema#decimal");
+    let model: String =
+        form_urlencoded::byte_serialize(json!({ "class": "Truck" }).to_string().as_bytes())
+            .collect();
+    let (code, _, body) = get(&format!(
+        "{base}/kg/search/values?m={model}&key=weightT&buckets=5"
+    ));
+    assert_eq!((code, &body["min"]), (200, &json!(3.5)), "{body}");
+    let (_, body) = send(
+        "POST",
+        &format!("{base}/kg/graphql"),
+        Some(&json!({ "query": "{ __type(name: \"Truck\") { fields { name type { name } } } }" })),
+    );
+    assert!(body.to_string().contains("\"Float\""), "{body}");
+
+    // Text and numbers alike are stored as numbers: whole ones stay whole.
+    let query = |filter: &str| {
+        let q = format!(
+            "SELECT ?w (DATATYPE(?w) AS ?d) WHERE {{ <http://example.com/t1> <http://example.com/weightT> ?w {filter} }}"
+        );
+        let (_, _, r) = get(&format!(
+            "{base}/kg/query?query={}",
+            form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>()
+        ));
+        r["results"]["bindings"][0].clone()
+    };
+    let t1 = format!("{base}/kg/api/v1/Truck/http%3A%2F%2Fexample.com%2Ft1");
+    for (written, value, datatype) in [
+        (json!("18"), "18", "integer"),
+        (json!(17), "17", "integer"),
+        (json!("16.5"), "16.5", "decimal"),
+        (json!(15.25), "15.25", "decimal"),
+    ] {
+        let (code, _, body) = write("PATCH", &t1, &json!({ "weightT": written }));
+        assert_eq!(code, 200, "{body}");
+        let row = query("FILTER(?w < 20)");
+        assert_eq!(row["w"]["value"], value);
+        assert_eq!(
+            row["d"]["value"],
+            format!("http://www.w3.org/2001/XMLSchema#{datatype}")
+        );
+    }
+    let (code, _, body) = write("PATCH", &t1, &json!({ "weightT": "heavy" }));
+    assert_eq!(code, 422);
+    assert!(
+        body.to_string()
+            .contains("heavy is not a valid http://www.w3.org/2001/XMLSchema#decimal"),
+        "{body}"
+    );
+    assert_eq!(query("")["w"]["value"], "15.25");
+
+    // A CSV import too.
+    let body = json!({ "dataset": "Truck", "csv": "id,weightT\nhttp://example.com/t1,14\n" });
+    let (code, _, body) = write("POST", &format!("{base}/kg/api/import"), &body);
+    assert_eq!(code, 200, "{body}");
+    let row = query("FILTER(?w < 20)");
+    assert_eq!(row["w"]["value"], "14");
+    assert_eq!(
+        row["d"]["value"],
+        "http://www.w3.org/2001/XMLSchema#integer"
+    );
+}

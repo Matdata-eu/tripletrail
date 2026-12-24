@@ -40,6 +40,11 @@ version by name. No change to the store format is planned between this candidate
     (#1860), so validation reports violations, and rules infer triples, that it left out.
   - A read replica's `behindBytes` is null until its leader has told it how long the log is, where
     it was 0 (#1610).
+  - A routing parameter that takes one value answers `400` when it gets a second, different one
+    (#1717), and a true-or-false one, such as `pgr:directed`, for anything but `true`, `false`, `1`
+    and `0` (#1718). Such calls answered before, with a value ignored or taken as false.
+  - Validating, or inferring from, a graph that does not exist answers `404`, where it answered
+    that the data conforms (#1709).
 
 ### Changed
 
@@ -152,6 +157,20 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- `/$/datasets/{name}/validate` and `…/infer` answer `404` with the graph's name when the shapes
+  graph or the data graph does not exist (#1709). They answered that the data conforms, or that
+  nothing is inferred, so a misspelt name looked like valid data. See
+  [validation](docs/server.md#validation-and-inference).
+- A property that holds both whole numbers and decimals (`12` and `3.5`) is a number in the REST and
+  GraphQL APIs, OpenAPI, Records, Search and the Map. Before, it was taken as text, so an edit
+  stored `"18"` as a string, which number filters and routing then left out or refused. The
+  generated shape lists both datatypes: `sh:datatype ( xsd:integer xsd:decimal )` (#1715).
+- A routing parameter that takes one value, such as `pgr:constraint` or `pgr:distance`, answers 400
+  when it is given a second, different one. Before, only the last value counted, so of two
+  `pgr:constraint` conditions one was ignored without an error. Join them with `&&` (#1717).
+- `pgr:directed` and the other true-or-false routing parameters answer 400 for any value but `true`,
+  `false`, `1` and `0`. Before, `"yes"` or `"True"` meant false, so a route could go against a
+  one-way street (#1718).
 
 ## 0.7.0 - 2026-12-23
 
