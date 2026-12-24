@@ -152,6 +152,22 @@ def test_prepared_query_runs_with_new_values(engine):
         engine.query(q, base_iri="http://example.com/")
 
 
+def test_a_str_in_substitutions_is_a_type_error(engine):
+    # A text and an IRI are both a str: as an IRI, a text with a colon found nothing (#1721).
+    engine.update('INSERT DATA { <urn:t1> <urn:plate> "NL:1234" }')
+    q = "SELECT ?s WHERE { ?s <urn:plate> $plate }"
+    assert len(list(engine.query(q, substitutions={"plate": ox.Literal("NL:1234")}))) == 1
+    says = r"substitutions\['plate'\] is a str: .*Literal.*NamedNode"
+    for plate in ("NL:1234", "1-ABC-003"):
+        for name in ("plate", "$plate", ox.Variable("plate")):
+            with pytest.raises(TypeError, match=says):
+                engine.query(q, substitutions={name: plate})
+        with pytest.raises(TypeError, match=says):
+            engine.query(engine.prepare(q), substitutions={"plate": plate})
+        with pytest.raises(TypeError, match=says):
+            engine.update("DELETE WHERE { ?s <urn:plate> ?plate }", substitutions={"plate": plate})
+
+
 def test_deeply_nested_triple_terms_are_a_syntax_error(engine):
     # Far deeper than 128 levels overflowed the stack and killed the interpreter.
     depth = 20_000

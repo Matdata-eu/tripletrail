@@ -134,6 +134,16 @@ fn substitutions_from_py(substitutions: &Bound<'_, PyDict>) -> PyResult<Vec<(Var
         };
         let variable = Variable::new(name.trim_start_matches(['?', '$']))
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        // As in pyoxigraph: whether a string is a text or an IRI is the caller's to say (#1721).
+        // The remote client's `_substitutions` gives the same message.
+        if value.cast::<PyString>().is_ok() {
+            return Err(PyTypeError::new_err(format!(
+                "substitutions['{}'] is a {}: pass Literal('…') for a text or NamedNode('…') \
+                 for an IRI",
+                variable.as_str(),
+                class_name(&value)?
+            )));
+        }
         out.push((variable, term_from_py(&value)?));
     }
     Ok(out)

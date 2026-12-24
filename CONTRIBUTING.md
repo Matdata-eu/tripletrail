@@ -41,7 +41,16 @@ approach; to work on an open issue, say so in a comment on it.
     the guide's sample data, and a guide chapter whose tested examples (`<!-- test: … -->`)
     change.
 
-  After a merge, main runs everything (except for documentation alone).
+  After a merge, main and the release branches (`release/1.0.x`) run everything (except for
+  documentation alone). A run there is never cancelled by the next merge: it finishes, and then
+  the newest commit is tested (#1897). A push to a pull request does cancel its older run.
+
+  A pull request with the label `do-not-merge` isn't tested (#1897): its `test` check fails and
+  says so, and the other test jobs are skipped. Take the label off and the "Test when no longer
+  held" workflow starts the CI run of the last commit again (on a pull request from a fork, start
+  it by hand). That run tests the merge with the base branch as it was at the last push, so merge
+  the base in first when it has moved. To have CI test a held pull request, take the label off
+  until the run has started.
 
   The required `test` check is two jobs side by side (#586): `test-main` (format, clippy,
   `cargo test --all`, conformance, browser, client and Python tests) and `test-oxigraph` (the
@@ -114,6 +123,12 @@ approach; to work on an open issue, say so in a comment on it.
   which must agree. A failure names the seed; `ID_DIFF_SEED=n` reruns it alone, and
   `ID_DIFF_SEEDS=200` runs more seeds than CI's 24. A query shape the executor gains is worth
   adding to its generator.
+- A change to a query rewrite (`crates/tripletrail-spatial/src/`, `equality.rs`, `range.rs`)
+  passes `cargo test -p tripletrail --test rewrite_diff` (#1703): random spatial joins and joins
+  on values, each answered as usual and with the rewrites off, which must agree. A failure names
+  the seed and prints a smaller query; `REWRITE_DIFF_SEED=n` runs that seed alone, and
+  `REWRITE_DIFF_SECONDS=3600` with `--release` goes on with new seeds for an hour. The top of the
+  test file gives the other settings.
 - A change to replication (`crates/tripletrail-server/src/replication.rs`), to the store's log or
   to its checkpoints passes `cargo test -p tripletrail-server --test replica_equality` (#1608): a
   leader takes random writes, loads and compactions, its replica is cut off, and both are
@@ -244,7 +259,9 @@ the publisher on pypi.org and npmjs.com names `Matdata-eu/tripletrail`, the work
 project exists. npm does not, so the client's first version is published once by hand, by a
 member of the `matdata` npm organisation (`cd clients/js && cp ../../LICENSE ../../NOTICE . &&
 npm publish --access public`), and its trusted publisher is added after that. The Rust crates are not published to crates.io: they
-build on the patched Oxigraph crates in `vendor/`, which a published crate cannot use.
+build on the patched Oxigraph crates in `vendor/`, which a published crate cannot use. A Rust
+project takes them from Git, as [docs/library.md](docs/library.md#add-it-to-your-project) says;
+`.github/scripts/library-project.py` builds that page's project against the checkout, in CI too.
 
 ## Security issues
 

@@ -267,6 +267,72 @@ fn is_range_datatype(datatype: NamedNodeRef<'_>) -> bool {
     .contains(&datatype)
 }
 
+fn all_numeric(datatypes: &[NamedNode]) -> bool {
+    !datatypes.is_empty()
+        && datatypes
+            .iter()
+            .all(|d| crate::idtree::is_numeric_datatype(d.as_ref()))
+}
+
+/// Orders numeric datatypes from the narrowest a number is read as: whole numbers, decimals,
+/// then floating point.
+fn number_width(datatype: &NamedNode) -> (u8, String) {
+    let width = match datatype.as_ref() {
+        xsd::INTEGER => 0,
+        xsd::DECIMAL => 2,
+        xsd::DOUBLE => 3,
+        xsd::FLOAT => 4,
+        _ => 1,
+    };
+    (width, datatype.as_str().to_owned())
+}
+
+/// The datatypes a property shape gives its values: its `sh:datatype`, or the numeric ones of
+/// a list (#1715), the narrowest first. Empty for none, and for a list of others.
+pub fn datatypes_of(shapes: &Graph, property: NamedOrBlankNodeRef<'_>) -> Vec<NamedNode> {
+    let mut cell = match shapes.object_for_subject_predicate(property, &sh("datatype")) {
+        Some(TermRef::NamedNode(n)) if n != rdf::NIL => return vec![n.into_owned()],
+        Some(TermRef::BlankNode(b)) => b,
+        _ => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    // The bound ends a list that runs in a circle.
+    for _ in 0..64 {
+        match shapes.object_for_subject_predicate(cell, rdf::FIRST) {
+            Some(TermRef::NamedNode(n)) => out.push(n.into_owned()),
+            _ => return Vec::new(),
+        }
+        match shapes.object_for_subject_predicate(cell, rdf::REST) {
+            Some(TermRef::BlankNode(b)) => cell = b,
+            _ => break,
+        }
+    }
+    if out.len() > 1 && !all_numeric(&out) {
+        return Vec::new();
+    }
+    out.sort_by_key(number_width);
+    out.dedup();
+    out
+}
+
+/// The one datatype that says what kind of values `datatypes` ([`datatypes_of`]) are: the
+/// only one, or for several numeric ones the type that holds them all.
+pub fn common_datatype(datatypes: &[NamedNode]) -> Option<NamedNode> {
+    let widest = match datatypes {
+        [] => return None,
+        [one] => return Some(one.clone()),
+        many => many.iter().map(|d| number_width(d).0).max()?,
+    };
+    Some(
+        match widest {
+            0 | 1 => xsd::INTEGER,
+            2 => xsd::DECIMAL,
+            _ => xsd::DOUBLE,
+        }
+        .into_owned(),
+    )
+}
+
 /// Datatypes of text a map searches in (`tts:Facet-Text`).
 fn is_text_datatype(datatype: NamedNodeRef<'_>) -> bool {
     [xsd::STRING, rdf::LANG_STRING].contains(&datatype)
@@ -483,12 +549,18 @@ fn property_shape_of(
     if let Some(kind) = kind {
         add(graph, sh("nodeKind"), sh(kind).into());
     }
-    if literals > 0 && iris + blanks == 0 && property.datatypes.len() == 1 {
-        add(
-            graph,
-            sh("datatype"),
-            property.datatypes[0].0.clone().into(),
-        );
+    if literals > 0 && iris + blanks == 0 {
+        let mut datatypes: Vec<NamedNode> =
+            property.datatypes.iter().map(|(d, _)| d.clone()).collect();
+        if let [one] = datatypes.as_slice() {
+            add(graph, sh("datatype"), one.clone().into());
+        } else if all_numeric(&datatypes) {
+            // Whole numbers and decimals side by side, as Turtle's `12` and `3.5` are: still
+            // numbers (#1715), as SHACL 1.2's list of datatypes.
+            datatypes.sort_by_key(number_width);
+            let head = list(graph, datatypes.into_iter().map(Term::from));
+            add(graph, sh("datatype"), head);
+        }
     }
     let looked_up = (iris + blanks).min(CLASS_LOOKUPS as u64);
     if literals == 0 && property.classes.len() == 1 && property.classes[0].1 >= looked_up {
@@ -913,6 +985,36 @@ fn copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_numeric_datatypes_have_a_common_one() {
+        let turtle = "@prefix sh: <http://www.w3.org/ns/shacl#> .
+            @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            <urn:one> sh:datatype xsd:date .
+            <urn:mixed> sh:datatype ( xsd:decimal xsd:integer ) .
+            <urn:whole> sh:datatype ( xsd:int xsd:integer ) .
+            <urn:floating> sh:datatype ( xsd:float xsd:integer ) .
+            <urn:text> sh:datatype ( xsd:string xsd:integer ) .
+            <urn:none> sh:minCount 1 .";
+        let mut graph = Graph::new();
+        for quad in oxigraph::io::RdfParser::from_format(oxigraph::io::RdfFormat::Turtle)
+            .for_slice(turtle.as_bytes())
+        {
+            graph.insert(&Triple::from(quad.unwrap()));
+        }
+        let of = |shape: &str| {
+            let shape = NamedNode::new_unchecked(shape);
+            let datatypes = datatypes_of(&graph, shape.as_ref().into());
+            (datatypes.first().cloned(), common_datatype(&datatypes))
+        };
+        let is = |d: NamedNodeRef<'_>| Some(d.into_owned());
+        assert_eq!(of("urn:one"), (is(xsd::DATE), is(xsd::DATE)));
+        assert_eq!(of("urn:mixed"), (is(xsd::INTEGER), is(xsd::DECIMAL)));
+        assert_eq!(of("urn:whole"), (is(xsd::INTEGER), is(xsd::INTEGER)));
+        assert_eq!(of("urn:floating"), (is(xsd::INTEGER), is(xsd::DOUBLE)));
+        assert_eq!(of("urn:text"), (None, None));
+        assert_eq!(of("urn:none"), (None, None));
+    }
 
     #[test]
     fn keys_and_names() {

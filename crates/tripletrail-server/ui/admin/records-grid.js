@@ -271,7 +271,7 @@
         const commit = () => {
           if (done) return;
           // The form's boxes take their value on "change", which comes after Enter: asked now.
-          const box = control.matches && control.matches("input, select") ? control : null;
+          const box = control.matches && control.matches("input, select") ? control : control.querySelector("input");
           if (box) box.dispatchEvent(new Event("change"));
           done = true;
           success(now);
