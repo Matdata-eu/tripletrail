@@ -65,6 +65,8 @@ version by name. No change to the store format is planned between this candidate
 - A read replica says in its log when it lets more people read a dataset than its leader does. A
   replica takes over the data, not the leader's `--auth-config`, policies and `--limits`: the
   [reference](docs/server.md#read-replicas) and the guide now say so, with an example.
+- The Rust function `tripletrail::text::fold` is gone. `tripletrail::text::folded` takes its place;
+  it folds a whole text at once, as an accent can be a character of its own (#1769).
 
 ### Performance
 
@@ -138,6 +140,11 @@ version by name. No change to the store format is planned between this candidate
   its column, such as `unknown` among numbers, was left out without a word. It now keeps its
   text, and the page and the query say how many do. The type is also chosen from the whole
   column rather than from the first records. ([#1759](https://github.com/Matdata-eu/tripletrail/issues/1759))
+- Full-text search finds text whose accents are stored as characters of their own (decomposed
+  text, as macOS file names and many export tools write it), and folds more letters: `å`, `ø`,
+  `ł`, `ß` (`ss`), `æ` (`ae`), `œ` (`oe`) and Greek accents, so `strasse` finds "Straße" and
+  `μαρμαρο` finds "μάρμαρο". The label search of the map, the Search page and the REST API do the
+  same. The index is made in memory, so there is nothing to rebuild (#1769).
 
 ## 0.7.0 - 2026-12-23
 

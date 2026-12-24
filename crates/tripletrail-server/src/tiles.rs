@@ -3020,7 +3020,7 @@ const SCOPE_GRAPHS: usize = 100;
 ///   box, read through the spatial index, as `bbox` of the OGC API's items;
 /// - `graph=IRI`, repeated for several: the features with triples in one of those graphs;
 /// - `q=words`: the features with an indexed literal holding every word (full-text, as the
-///   map's search box: case and Latin accents aside, the last word as a prefix);
+///   map's search box: case and accents aside, the last word as a prefix);
 /// - `area`, `rel` and `dist`: the features with a geometry in a relation to an area (#33,
 ///   [`crate::area`]).
 /// - `datetime=instant` or `start/end` (`..` for an open end): the features whose `tts:time`
@@ -3127,9 +3127,7 @@ fn scope_filter(
         // Words only, as the search box takes them: the index's own syntax stays out. In
         // lower case, as the index finds them: one search, kept and shared, for `Line` and
         // `line` (#935).
-        let words: Vec<String> = q
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
+        let words: Vec<String> = tripletrail::text::words_as_written(q)
             .take(SCOPE_WORDS)
             .map(str::to_lowercase)
             .collect();
@@ -3244,7 +3242,7 @@ const SEARCH_PER_CLASS: usize = 5;
 const SEARCH_LOOKUPS: usize = 200;
 
 /// The resources of `classes` with a label that holds every word of `q` (full-text,
-/// `tt:search`; the last word as a prefix, for typing; case and Latin accents aside), each
+/// `tt:search`; the last word as a prefix, for typing; case and accents aside), each
 /// once with its class and that label: those with the fewest other words first ("Paris Nord"
 /// before "Paris Nord Poste 3"), then by score. From the index's best 2,000 labels.
 pub(crate) fn label_matches(
@@ -3255,12 +3253,7 @@ pub(crate) fn label_matches(
     view: &View,
 ) -> Result<Vec<(NamedNode, NamedNode, String)>, HttpError> {
     // Words only: the search's own syntax and SPARQL's quotes stay out.
-    let words: Vec<String> = q
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .take(8)
-        .map(str::to_owned)
-        .collect();
+    let words: Vec<&str> = tripletrail::text::words_as_written(q).take(8).collect();
     // The index matches any word; a search wants all of them, the last as a prefix.
     let wanted: Vec<String> = tripletrail::text::words(q).take(8).collect();
     if words.is_empty() || wanted.is_empty() || classes.is_empty() {
