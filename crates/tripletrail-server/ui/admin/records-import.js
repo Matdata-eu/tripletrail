@@ -552,7 +552,8 @@
     const idOf = (row) => { const i = s.chosen.indexOf("id"); return i >= 0 && s.by === "id" ? row.cells[i].trim() : ""; };
 
     const kind = (x) => (x.r.action === "reject" ? "bad" : x.r.action === "update" ? "chg" : "new");
-    const breaks = (x) => (x.r.violations || []).length > 0;
+    const notChecked = (r) => window.TripleTrailRecordEdit.notChecked(r.violations);
+    const breaks = (x) => (x.r.violations || []).length > 0 && !notChecked(x.r);
     const FILTERS = [["all", "All", () => true], ["new", "New", (x) => kind(x) === "new"], ["chg", "Changed", (x) => kind(x) === "chg"],
       ["bad", "Needs a fix", (x) => kind(x) === "bad"], ["warn", "Breaks a shape", breaks]];
 
@@ -573,10 +574,11 @@
       const cols = s.parsed.header.map((h, i) => ({ i, key: s.chosen[i] })).filter((c) => c.key && c.key !== "id");
       const geo = geoSet();
       const shown = all.filter(FILTERS.find((f) => f[0] === s.filter)[2]);
+      const unchecked = all.map((x) => notChecked(x.r)).find(Boolean);
       const chips = el("div", { class: "ri-chips", role: "group", "aria-label": "Show rows" },
         FILTERS.map(([id, label, keep]) => el("button", { type: "button", class: "ri-filter", "aria-pressed": String(s.filter === id),
           onclick: () => { s.filter = id; drawReview(); } }, label + " ", el("b", {}, String(all.filter(keep).length)))),
-        el("span", { class: "muted small ri-checked" }, "Checked against the shapes · nothing written yet"));
+        el("span", { class: "muted small ri-checked" }, unchecked ? "Nothing written yet" : "Checked against the shapes · nothing written yet"));
       const PILL = { new: "New", chg: "Change", bad: "Needs a fix" };
       const rows = shown.flatMap((x) => {
         const k = kind(x);
@@ -617,6 +619,7 @@
           geo ? el("th", {}, "Geometry") : null)),
         el("tbody", {}, rows.length ? rows : el("tr", {}, el("td", { colspan: String(cols.length + 3 + (geo ? 1 : 0)), class: "muted" }, "No row here.")))));
       const out = [chips, table];
+      if (unchecked) out.unshift(el("p", { class: "warn", role: "status", id: "records-import-unchecked" }, unchecked));
       if (bad.length) {
         const box = el("input", { type: "checkbox", id: "records-import-skip", checked: s.skip ? "" : null,
           onchange: () => { s.skip = box.checked; drawReview(); } });
@@ -652,7 +655,7 @@
       try { r = await send(false, keep.map((x) => x.row)); } catch (e) { note.textContent = "Nothing was written: " + e.message; next.disabled = false; return; }
       if (!r.written) { note.textContent = "Nothing was written: " + (r.detail || "a row cannot be written"); s.report = null; drawReview(); return; }
       const ids = r.rows.map((x, i) => x.id || idOf(keep[i].row)).filter(Boolean);
-      s.done = { created: r.created || 0, updated: r.updated || 0, flagged: r.rows.filter((x) => (x.violations || []).length).length, skipped, ids };
+      s.done = { created: r.created || 0, updated: r.updated || 0, flagged: r.rows.filter((x) => (x.violations || []).length && !notChecked(x)).length, unchecked: r.rows.map(notChecked).find(Boolean), skipped, ids };
       if (ctx.imported) ctx.imported(null);
       go(4);
     }
@@ -667,6 +670,7 @@
       const out = [el("span", { class: "ri-tick", "aria-hidden": "true" }, "✓"),
         el("h3", { id: "records-import-done" }, plural(n, "record") + " imported"),
         el("p", { class: "muted" }, parts.join(" ")),
+        x.unchecked ? el("p", { class: "warn" }, x.unchecked) : null,
         x.flagged ? el("p", { class: "muted" }, plural(x.flagged, "record") + ` ${x.flagged === 1 ? "breaks" : "break"} a shape: listed under Validation too.`) : null,
         el("div", { class: "row ri-done-actions" },
           x.ids.length && ctx.show ? el("button", { type: "button", class: "btn primary", id: "records-import-show", onclick: () => { d.close(); ctx.show(x.ids); } }, "Show them in the grid") : null,
