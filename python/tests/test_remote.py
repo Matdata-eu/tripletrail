@@ -171,6 +171,10 @@ def test_substitutions(server):
     assert len(list(ds.query("SELECT * { ?s <http://e/seen> \"yes\" }"))) == 2
     with pytest.raises(remote.RemoteError):
         ds.query(count, substitutions={"unused": station})
+    # A str is a text or an IRI: refused before anything is sent (#1721).
+    for run in (ds.query, ds.update):
+        with pytest.raises(TypeError, match=r"substitutions\['class'\] is a str: .*Literal.*NamedNode"):
+            run(count, substitutions={"?class": E + "Station"})
 
 
 def _fuseki_step(base_url, dataset, graph):

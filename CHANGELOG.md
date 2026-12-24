@@ -42,6 +42,10 @@ version by name. No change to the store format is planned between this candidate
 - Loading a shapefile whose text can't be decoded is now an error that names the `charset`
   option, which gives the encoding (`charset=ISO-8859-1`). Before, the file loaded with `�` for
   every such character (#1754). See [Shapefiles](docs/facade-x.md#shapefiles).
+- Python: a plain `str` as a value of `substitutions` is a `TypeError` that names the variable and
+  asks for `Literal('…')` or `NamedNode('…')`, as in pyoxigraph, in the engine and the remote
+  client. The engine read it as an IRI, so a text with a colon found nothing, without an error
+  (#1721).
 
 ### Performance
 
@@ -141,6 +145,9 @@ version by name. No change to the store format is planned between this candidate
 - A dataset named by `--dataset` or `--attach` that a swap or a `DELETE` removed with its files
   (`delete-files=true`) is no longer made again, empty, by a restart with the same command line.
   The log says why it is not served, and `POST /$/datasets` can make one of that name again (#1818).
+- Python: the rdflib store gives a string back as `Literal("oak")`, as rdflib's own stores do. It
+  gave `Literal("oak", datatype=XSD.string)`, which rdflib does not treat as equal, so a
+  comparison or a lookup in a set found nothing (#1783).
 
 ## 0.7.0 - 2026-12-23
 
