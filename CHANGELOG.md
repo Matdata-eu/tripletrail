@@ -114,6 +114,10 @@ version by name. No change to the store format is planned between this candidate
   `?f geo:hasGeometry/geo:hasMetricLength ?l` or `?f geo:hasGeometry [ geo:hasMetricArea ?a ]`,
   gives each feature its own value. It gave every feature the values of all geometries; the form
   with a variable for the geometry was right (#1743).
+- `st:ST_GeomFromText(wkt, srid)` keeps the SRID, as `st:ST_GeometryFromText` does. It was
+  ignored: the geometry was read as longitude and latitude, so a distance query copied from PostGIS
+  found nothing. It also keeps Z and M now, and an SRID of 0 means none in every `*FromText`
+  function (#1744).
 
 ## 0.7.0 - 2026-12-23
 
