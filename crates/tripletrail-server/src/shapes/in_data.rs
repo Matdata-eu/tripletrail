@@ -1,7 +1,7 @@
 //! `/{ds}/data-shape?shape=IRI` (#1512): one node shape that a graph of the data holds, changed
 //! where it is. `GET` says which graph holds it, whether the caller may change it, and what of
 //! it other shapes share, with an `ETag`; without `shape`, it says so of every shape. `PATCH`
-//! takes `{"changes": [...]}` as `POST …/shapes/edit` does and writes what they change to that
+//! takes `{"changes": [...], "properties": [...]}` as `POST …/shapes/edit` does and writes what they change to that
 //! graph, in one commit. It is a write of the dataset, so graph access, quotas and the audit
 //! log apply as to any other.
 

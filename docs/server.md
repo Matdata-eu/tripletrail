@@ -1142,6 +1142,10 @@ apply; the dataset's own set is not touched.
   shape's graph in one commit and answers `{"shape", "graph", "removed", "added"}`, the numbers
   of triples. The readers use the changed shape at their next request. Every other triple of
   the shape stays, those the editor doesn't show too.
+- `"properties": [{"shape", "path", "datatype" | "class" | "node", "name"?, "lang"?}]`, beside
+  `changes` or alone, adds property shapes to the shape in the same commit (#1647), before the
+  changes, which can then set what they hold. A path the shape has a property shape for already
+  is a 409. Property shapes are not deleted here.
 - `If-Match` with the `ETag` refuses the change (412) when the shape changed since it was read.
 - A 409 names what can't be changed here: a shape in several graphs, a property shape that
   another shape has too (the change would be the other shape's as well), or a path the shape
