@@ -169,6 +169,52 @@ seq,station,minutes
 6,Liège-Guillemins,40
 ```
 
+## Routes to choose from
+
+`rail:alternativeRoutes` returns up to `pgr:K` routes that differ from each other, cheapest
+first, numbered by `pgr:path_id`. From Brussels-South to Liège:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?route ?station ?km WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] pgr:function rail:alternativeRoutes ; pgr:K 3 ;
+       pgr:start_vid ex:BXS ; pgr:end_vid ex:LG ; pgr:directed false ;
+       pgr:path_id ?route ; pgr:path_seq ?step ; pgr:node ?node ; pgr:agg_cost ?km .
+    { SELECT ?id ?source ?target ?cost WHERE {
+        ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost .
+    } }
+  }
+  ?node rdfs:label ?station .
+}
+ORDER BY ?route ?step
+```
+
+<!-- test: output -->
+```text
+route,station,km
+1,Brussels-South,0
+1,Brussels-Central,2
+1,Brussels-North,4
+1,Leuven,34
+1,Liège-Guillemins,98
+2,Brussels-South,0
+2,Ottignies,30
+2,Namur,63
+2,Liège-Guillemins,123
+```
+
+Two routes come back, not three. The one over Mechelen, 112 km, runs with the first for 68 km:
+61% of it, and at most 60% may be shared. `pgr:max_shared 0.7` lets it in. No route is more
+than 1.5 times as long as the best one, unless `pgr:max_stretch` says otherwise. On a network of
+tracks, `pgr:group_by "c_line"` makes all tracks of one line count as the same, so that the
+second track of a line is not another route; see
+[alternative routes](../routing.md#alternative-routes).
+
 ## Only where the train may go
 
 An electric train cannot use the section from Ghent to Antwerp, which has no overhead line.
@@ -734,6 +780,7 @@ named once in the data and used by its IRI (`pgr:network`); see
   on an edge sub-select projecting `?id ?source ?target ?cost`.
 - The cost decides what "best" means: length, time, or anything you can compute.
 - `pgr_dijkstraCostMatrix` with one set of `pgr:start_vid`s gives the cost between every pair.
+- `rail:alternativeRoutes` returns several routes that differ from each other.
 - `pgr:constraint` on `?c_…` columns keeps a route to the edges a train may use.
 - `pgr:start_vid ?s` with `?s` bound by the pattern before routes from every vertex it finds,
   in one search.

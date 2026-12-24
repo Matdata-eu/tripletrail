@@ -108,11 +108,17 @@ pub enum PgrFunction {
     NetworkInfo,
     /// `rail:paretoRoutes`: the Pareto-optimal paths under several cost columns.
     ParetoRoutes,
+    /// [`ALTERNATIVE_ROUTES`]: up to K routes that differ from each other (#946).
+    AlternativeRoutes,
     /// `rail:shaclRules`: the triples the SHACL-AF rules of a shapes graph infer.
     ShaclRules,
     /// `rail:compatibilityReport`: which edge fails which rule of the filter, and why (#952).
     CompatibilityReport,
 }
+
+/// The local name of the function that finds alternative routes. Only here, as its prefix is
+/// not settled yet (decision record 0021).
+const ALTERNATIVE_ROUTES: &str = "alternativeRoutes";
 
 impl PgrFunction {
     /// Functions on edge geometries, which read the edge sub-select's rows as they are
@@ -415,6 +421,7 @@ impl PgrFunction {
             "compatibilityShapes" => Self::CompatibilityShapes,
             "networkInfo" => Self::NetworkInfo,
             "paretoRoutes" => Self::ParetoRoutes,
+            ALTERNATIVE_ROUTES => Self::AlternativeRoutes,
             "shaclRules" => Self::ShaclRules,
             "compatibilityReport" => Self::CompatibilityReport,
             _ => return None,
@@ -477,8 +484,17 @@ pub struct Request {
     pub distance: Option<f64>,
     /// `max_depth` of the traversals.
     pub max_depth: u64,
-    /// `K` of pgr_KSP.
+    /// `K` of pgr_KSP and of the alternative routes.
     pub k: usize,
+    /// `pgr:max_shared` of the alternative routes: the largest share of a route's cost on
+    /// edges of any one cheaper route.
+    pub max_shared: f64,
+    /// `pgr:max_stretch` of the alternative routes: the most a route may cost, as a multiple of
+    /// the best one's cost.
+    pub max_stretch: f64,
+    /// `pgr:group_by` of the alternative routes: the `?c_*` column whose value says which edges
+    /// count as the same.
+    pub group_by: Option<String>,
     /// `heap_paths` of pgr_KSP.
     pub heap_paths: bool,
     /// `stop_on_first` of pgr_turnRestrictedPath.
@@ -569,6 +585,9 @@ impl Request {
         let mut distance = None;
         let mut max_depth = None;
         let mut k = None;
+        let mut max_shared = None;
+        let mut max_stretch = None;
+        let mut group_by = None;
         let mut heap_paths = false;
         let mut stop_on_first = true;
         let mut cap = 1.0;
@@ -710,6 +729,9 @@ impl Request {
                         "concavity" => concavity = number()?,
                         "max_depth" => max_depth = Some(number()?),
                         "K" | "k" => k = Some(number()?),
+                        "max_shared" => max_shared = Some(number()?),
+                        "max_stretch" => max_stretch = Some(number()?),
+                        "group_by" => group_by = Some(value.trim_start_matches('?').to_owned()),
                         "heap_paths" => heap_paths = flag,
                         "stop_on_first" => stop_on_first = flag,
                         "focus" => focus = Some(value.trim_start_matches('?').to_owned()),
@@ -963,6 +985,11 @@ impl Request {
                     "pgr_turnRestrictedPath needs pgr:K".into(),
                 ));
             }
+            (PgrFunction::AlternativeRoutes, None) => {
+                return Err(PgrError::Request(format!(
+                    "{ALTERNATIVE_ROUTES} needs pgr:K, the most routes to return"
+                )));
+            }
             (_, Some(k)) if k < 1.0 => {
                 return Err(PgrError::Request("pgr:K must be at least 1".into()));
             }
@@ -1115,6 +1142,32 @@ impl Request {
                 "pgr:criteria is only for rail:paretoRoutes".into(),
             ));
         }
+        if function == PgrFunction::AlternativeRoutes {
+            if contracted {
+                return Err(PgrError::Request(format!(
+                    "{ALTERNATIVE_ROUTES} does not run on a contraction hierarchy"
+                )));
+            }
+            if max_shared.is_some_and(|m| !(0.0..=1.0).contains(&m)) {
+                return Err(PgrError::Request(
+                    "pgr:max_shared is a share between 0 and 1".into(),
+                ));
+            }
+            if max_stretch.is_some_and(|m: f64| !(m >= 1.0 && m.is_finite())) {
+                return Err(PgrError::Request(
+                    "pgr:max_stretch is a multiple of the best route's cost, at least 1".into(),
+                ));
+            }
+            if let Some(c) = group_by.as_ref().filter(|c| !c.starts_with("c_")) {
+                return Err(PgrError::Request(format!(
+                    "pgr:group_by names a ?c_* column, not {c}"
+                )));
+            }
+        } else if max_shared.is_some() || max_stretch.is_some() || group_by.is_some() {
+            return Err(PgrError::Request(format!(
+                "pgr:max_shared, pgr:max_stretch and pgr:group_by are only for {ALTERNATIVE_ROUTES}"
+            )));
+        }
         if function == PgrFunction::CompatibilityShapes {
             if vehicle.is_none() || rules.is_none() || shape_nodes.len() > 1 {
                 return Err(PgrError::Request(
@@ -1188,6 +1241,9 @@ impl Request {
             max_paths: max_paths as usize,
             function,
             k,
+            max_shared: max_shared.unwrap_or(0.6),
+            max_stretch: max_stretch.unwrap_or(1.5),
+            group_by,
             heap_paths,
             stop_on_first,
             cap: cap as usize,
@@ -1268,7 +1324,7 @@ fn projected(pattern: &GraphPattern) -> Vec<Variable> {
 }
 
 /// The names of the parameters a routing call takes (`pgr:name value`), any function's.
-pub(crate) const PARAMETERS: [&str; 52] = [
+pub(crate) const PARAMETERS: [&str; 55] = [
     "K",
     "U_turn_on_edge",
     "cap",
@@ -1296,6 +1352,7 @@ pub(crate) const PARAMETERS: [&str; 52] = [
     "forbidden",
     "forbidden_vertices",
     "function",
+    "group_by",
     "heap_paths",
     "heuristic",
     "initial_sol",
@@ -1304,6 +1361,8 @@ pub(crate) const PARAMETERS: [&str; 52] = [
     "max_cycles",
     "max_depth",
     "max_paths",
+    "max_shared",
+    "max_stretch",
     "methods",
     "network",
     "point",
@@ -1420,6 +1479,7 @@ const PGROUTING_FUNCTIONS: &[&str] = &[
 
 /// TripleTrail's own functions, beyond pgRouting (written `rail:route`).
 const OWN_FUNCTIONS: &[&str] = &[
+    ALTERNATIVE_ROUTES,
     "analyzeGraph",
     "buildTopology",
     "checkTopology",

@@ -750,3 +750,89 @@ fn network_info() {
     );
     assert_eq!(strs(&r), [["true"]]);
 }
+
+/// `rail:alternativeRoutes` (#946) from a to d: t1-t2-t3 costs 3, t1-t4-t5 costs 5 and t6 10.
+#[test]
+fn alternative_routes_differ() {
+    let e = engine();
+    let ask = |from: &str, extra: &str, edges: &str| {
+        format!(
+            r#"{PREFIXES} SELECT ?path ?edges ?cost WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] pgr:function rail:alternativeRoutes ; pgr:start_vid ex:{from} ; pgr:end_vid ex:d ;
+               {extra} pgr:path_id ?path ; pgr:route_list ?edges ; pgr:edge ?last ;
+               pgr:agg_cost ?cost .
+            {edges} }} FILTER(!BOUND(?last)) }} ORDER BY ?path"#
+        )
+    };
+    let find = |from: &str, extra: &str, edges: &str| -> Vec<String> {
+        rows(&e, ask(from, extra, edges).trim_start_matches(PREFIXES))
+            .iter()
+            .map(|r| {
+                let r: Vec<&str> = r.iter().map(|c| c.as_deref().unwrap_or("-")).collect();
+                r.join(" ").replace("http://example.com/", "")
+            })
+            .collect()
+    };
+    let (one, two, three) = ("1 t1 t2 t3 3", "2 t1 t4 t5 5", "3 t6 10");
+    // By default no route costs more than 1.5 times the best.
+    assert_eq!(find("a", "pgr:K 3 ;", TRACKS), [one]);
+    assert_eq!(
+        find("a", "pgr:K 3 ; pgr:max_stretch 2 ;", TRACKS),
+        [one, two]
+    );
+    let all = "pgr:K 9 ; pgr:max_stretch 4 ;";
+    assert_eq!(find("a", all, TRACKS), [one, two, three]);
+    assert_eq!(find("a", "pgr:K 2 ; pgr:max_stretch 4 ;", TRACKS).len(), 2);
+    // t1 is a fifth of the second route.
+    let apart = format!("{all} pgr:max_shared 0.1 ;");
+    assert_eq!(find("a", &apart, TRACKS), [one, "2 t6 10"]);
+    // The tracks of one gauge count as one line; an edge without a value is a line of its own:
+    // t3, a third of the first route, does not make the second another line.
+    let gauge = format!("{all} pgr:group_by \"c_gauge\" ;");
+    assert_eq!(find("a", &gauge, TRACKS), [one, "2 t6 10"]);
+    let electrified = format!("{all} pgr:group_by \"?c_electrified\" ;");
+    assert_eq!(find("a", &electrified, TRACKS), [one]);
+    // A constraint leaves t3 out.
+    let wired = format!("{all} pgr:constraint \"?c_electrified\" ;");
+    assert_eq!(find("a", &wired, TRACKS), ["1 t1 t4 t5 5", "2 t6 10"]);
+    // From a point halfway along t2, both ways.
+    let points = format!(
+        "{TRACKS} {{ SELECT ?pid ?edge ?fraction WHERE {{ VALUES (?pid ?edge ?fraction) {{ (ex:halt ex:t2 0.5) }} }} }}"
+    );
+    assert_eq!(
+        find("halt", all, &points),
+        ["1 t2 t3 1.5", "2 t2 t4 t5 4.5"]
+    );
+
+    // What it refuses, and what other functions refuse.
+    let refused = |q: &str, why: &str| {
+        let error = match e.query(q) {
+            Err(e) => e.to_string(),
+            Ok(QueryResults::Solutions(mut s)) => s
+                .find_map(|r| r.err().map(|e| e.to_string()))
+                .unwrap_or_default(),
+            Ok(_) => String::new(),
+        };
+        assert!(error.contains(why), "{error:?} for {q}");
+    };
+    for (extra, why) in [
+        ("", "needs pgr:K"),
+        ("pgr:K 0 ;", "pgr:K must be at least 1"),
+        ("pgr:K 3 ; pgr:max_shared 1.5 ;", "between 0 and 1"),
+        ("pgr:K 3 ; pgr:max_stretch 0.9 ;", "at least 1"),
+        ("pgr:K 3 ; pgr:group_by \"gauge\" ;", "?c_* column"),
+        (
+            "pgr:K 3 ; pgr:group_by \"c_line\" ;",
+            "does not project ?c_line",
+        ),
+        ("pgr:K 3 ; pgr:engine \"ch\" ;", "contraction hierarchy"),
+    ] {
+        refused(&ask("a", extra, TRACKS), why);
+    }
+    let ksp = ask("a", "pgr:K 3 ; pgr:max_shared 0.5 ;", TRACKS)
+        .replace("rail:alternativeRoutes", "pgr:pgr_KSP");
+    refused(
+        &ksp,
+        "pgr:max_shared, pgr:max_stretch and pgr:group_by are only for",
+    );
+}

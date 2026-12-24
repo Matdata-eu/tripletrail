@@ -689,6 +689,39 @@ Its rows add `pgr:coarse_edge` (the coarse edge a fine edge belongs to) and `pgr
 sub-select of `?coarse_edge` rows (ordered by `?seq` when projected), with the fine network as
 the edge set. `pgr:constraint` applies to the fine network.
 
+### Alternative routes
+
+`rail:alternativeRoutes` (#946) returns up to `pgr:K` routes from `pgr:start_vid` to
+`pgr:end_vid` that differ from each other, cheapest first. `pgr_KSP` returns the K cheapest
+paths, which on a network with parallel tracks are copies of one route with another track or
+crossover in it.
+
+```sparql
+[] pgr:function rail:alternativeRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+   pgr:K 3 ; pgr:max_shared 0.6 ; pgr:max_stretch 1.5 ; pgr:group_by "c_line" ;
+   pgr:path_id ?route ; pgr:path_seq ?step ; pgr:edge ?edge ; pgr:agg_cost ?cost .
+{ SELECT ?id ?source ?target ?cost ?c_line WHERE { ... } }
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `pgr:K` | needed | The most routes to return, the best one included. |
+| `pgr:max_shared` | 0.6 | The largest share (0 to 1) of a route's cost on edges of any one cheaper route in the answer. |
+| `pgr:max_stretch` | 1.5 | The most a route may cost, as a multiple (at least 1) of the best one's cost. |
+| `pgr:group_by` | each edge is its own | A `?c_*` column of the edge set. Edges with the same value count as the same for `pgr:max_shared`, such as all tracks of one line. An edge without a value is only the same as itself. |
+
+The first route is a shortest path. Fewer than `pgr:K` routes is a normal answer: the network
+has no more that differ enough, or none turned up. The search is the penalty method. It finds
+the cheapest route, makes the edges (or groups) of that route 1.4 times dearer, and searches
+again, at most 10 times `pgr:K`; it stops after ten searches in a row without a new route. The
+raised costs only steer the search, and the costs in the answer are the edges' own. It finds
+good alternatives rather than provably the cheapest set, and the same request on the same data
+gives the same answer.
+
+The result columns are those of `pgr_KSP`, with the route's number in `pgr:path_id`, per start
+and end. `pgr:constraint`, `pgr:shapes`, `pgr:vehicle` and a points sub-select work as for the
+other path functions. `pgr:engine "ch"` is refused, as the costs change with every search.
+
 ### Multi-criteria routes
 
 `rail:paretoRoutes` returns the Pareto-optimal paths from
