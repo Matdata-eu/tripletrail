@@ -153,6 +153,8 @@ version by name. No change to the store format is planned between this candidate
   same. The index is made in memory, so there is nothing to rebuild (#1769).
 - CONSTRUCT, DESCRIBE and a Graph Store GET of one graph answer JSON-LD (`Accept:
   application/ld+json` or `format=jsonld`), as the documentation said. They answered 406 (#1767).
+- Python: `validate` on a dataset of a server (`tripletrail.connect`) no longer fails with a
+  `TypeError` when a result has a `sh:message` (#1725).
 
 ## 0.7.0 - 2026-12-23
 
