@@ -312,7 +312,10 @@ test("Sign out goes by the provider when the server says so, and comes back (ent
     const back = anonymous ? "/~/ds/search" : "/~/?signed-out&return=%2F~%2Fds%2Fsearch";
     await page.locator("#tools-sign-in", { hasText: "Sign in" }).waitFor();
     assert.equal(page.url(), base + back);
-    assert.equal(await page.getByRole("heading", { name: "You are signed out" }).isVisible(), !anonymous);
+    const heading = page.getByRole("heading", { name: "You are signed out" });
+    // The page shows it a moment after the button.
+    if (anonymous) assert.equal(await heading.isVisible(), false);
+    else await heading.waitFor();
     assert.deepEqual(visits, [back]);
     // Nothing left to do at the provider, so the page does not ask for it.
     if (!anonymous) assert.equal(await page.locator("#signed-out-elsewhere").isVisible(), false);
