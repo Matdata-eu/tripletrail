@@ -2056,6 +2056,10 @@ fn detach_now(
             .remove(name)
             .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?
     };
+    // Before the files go: a restart meanwhile still finds them, and serves the dataset.
+    if delete_files && entry.location.is_some() {
+        crate::kept::note_removed(state, name);
+    }
     let kept = crate::kept::save_or_500(state);
     // Running requests hold the entry; wait for them.
     let started = Instant::now();
