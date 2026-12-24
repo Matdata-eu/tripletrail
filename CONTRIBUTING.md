@@ -193,8 +193,7 @@ file names. Use one pull request per crate family (decision record 0018).
    [docs/store.md](docs/store.md) ("Upgrades in place").
 6. When a minor release (`1.2.0`) is tagged on main, or its branch `release/1.2.x` is cut from
    main before the tag, move main to the development version of the next release it works
-   towards, `1.3.0-dev` (after `release/0.6.x`, which ships 0.6.0 and its patches, main says
-   `1.0.0-dev`: 1.0 is released from main): in `[workspace.package]` of `Cargo.toml`, `python/Cargo.toml` and
+   towards, `1.3.0-dev`: in `[workspace.package]` of `Cargo.toml`, `python/Cargo.toml` and
    `clients/js/package.json`, then `cargo update -w` for `Cargo.lock`, `python/Cargo.lock` and
    `fuzz/Cargo.lock`. A build from main then says it is newer than every release, and a test
    fails when it says an older one (#900). Patch releases (`1.2.1`) are cut from the
@@ -204,10 +203,12 @@ file names. Use one pull request per crate family (decision record 0018).
    refuses a `-dev` tag: a release sets its own version first (step 1).
 7. A release candidate (`1.0.0-rc.1`) is cut from main in the same way, steps 1 to 4, with its own
    CHANGELOG section and What's new entry. It gets no upgrade fixture. The docs keep naming the
-   last release in their examples. The workflow marks it as a pre-release. While main carries the
-   candidate's version, CI refuses new `changelog.d/` files, so move main back to `1.0.0-dev`
-   in a pull request right after the candidate's merge, and tag the merge commit itself, not the
-   tip of main. The release's own section later takes in its candidates' sections.
+   last release in their examples. The workflow marks it as a pre-release. Cut the release's branch
+   (`release/1.0.x`) at the merge commit and tag the candidate there. While main carries the
+   candidate's version, CI refuses new `changelog.d/` files, so move main to the next `-dev`
+   version right after (step 6). Fixes land on main first and are backported to the branch, from
+   which the next candidate and the release are tagged. The release's own section takes in its
+   candidates' sections.
 
 The "Release" workflow then builds `tripletrail` for Linux (x86_64, aarch64), macOS (x86_64,
 arm64) and Windows (x86_64). Each archive holds `LICENSE`, `NOTICE` and
