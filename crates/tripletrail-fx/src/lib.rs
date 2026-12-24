@@ -28,6 +28,7 @@ mod archive;
 mod correlate;
 mod csv;
 pub mod database;
+mod dbf;
 mod features;
 mod functions;
 mod geo;
@@ -620,6 +621,10 @@ impl FxService {
             }
             (format, _) => format?,
         };
+        // The text of a Shapefile's attributes can be in any encoding.
+        if !matches!(format, Format::Shapefile) {
+            sources::only_utf8(options)?;
+        }
         let common = self.common(options, location)?;
         if let Format::Spreadsheet = format {
             return spreadsheet::triplify(bytes, options, &common, needs);
@@ -639,9 +644,9 @@ impl FxService {
                         && !source.remote
                         && !location.starts_with(sources::UPLOAD) =>
                 {
-                    // The .shx and .dbf next to it are read under the same rules: a link
-                    // there to a file outside the allowed directories is denied.
-                    for ext in ["shx", "dbf"] {
+                    // The files next to it are read under the same rules: a link there to a
+                    // file outside the allowed directories is denied.
+                    for ext in dbf::SIBLINGS {
                         let sibling = path.with_extension(ext);
                         if sibling.symlink_metadata().is_ok() {
                             sources::resolve(&self.config, &sibling.to_string_lossy())?;
