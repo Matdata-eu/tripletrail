@@ -7,8 +7,8 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
-Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `release/0.7.x`. Until
-the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
+Changes after 1.0.0-rc.1, for 1.1.0. Fixes that also ship in 1.0.0 are backported to
+`release/1.0.x`. Until the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
 
 ## 1.0.0-rc.1 - 2026-12-24
