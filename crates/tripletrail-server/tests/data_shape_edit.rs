@@ -86,7 +86,13 @@ fn patch(
     if let Some(key) = key {
         r = r.set("X-API-Key", key);
     }
-    let (status, _, body) = answer(r.send_string(&json!({ "changes": changes }).to_string()));
+    // An object is the whole body; a list, its changes.
+    let body = if changes.is_object() {
+        changes
+    } else {
+        json!({ "changes": changes })
+    };
+    let (status, _, body) = answer(r.send_string(&body.to_string()));
     (status, body)
 }
 
@@ -354,4 +360,76 @@ fn a_caller_changes_only_what_its_grants_let_it() {
         Some("writers"),
     );
     assert_eq!(status, 200, "{body}");
+}
+
+#[test]
+fn a_property_shape_is_added_to_the_shape_s_graph() {
+    let dir = tripletrail_testdir::tempdir("data-shape-property");
+    let base = start(&dir, None);
+    let before = graph(&base, "urn:model");
+    let height = "http://example.com/height";
+    let decimal = "http://www.w3.org/2001/XMLSchema#decimal";
+    // Added, and set further in the same commit (#1647).
+    let (_, tag, _) = get(&base, SHAPE, None);
+    let body = json!({
+        "properties": [{ "shape": SHAPE, "path": height, "datatype": decimal, "name": "Height" }],
+        "changes": [{ "shape": SHAPE, "path": height, "constraint": "maxCount", "value": 1 }],
+    });
+    let (status, text) = patch(&base, SHAPE, body.clone(), tag.as_deref(), None);
+    assert_eq!(status, 200, "{text}");
+    let answer: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        (&answer["removed"], &answer["added"]),
+        (&json!(0), &json!(5))
+    );
+    let now = graph(&base, "urn:model");
+    assert_eq!(now.lines().count(), before.lines().count() + 5);
+    assert!(now.contains(height) && now.contains(decimal) && now.contains("\"Height\""));
+    // The readers have it, and the own set was not made.
+    let outline: Value = ureq::get(&format!("{base}/$/datasets/kg/shapes/outline"))
+        .call()
+        .unwrap()
+        .into_string()
+        .map(|t| serde_json::from_str(&t).unwrap())
+        .unwrap();
+    let shape = outline["shapes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["iri"] == SHAPE)
+        .unwrap();
+    assert_eq!(shape["layer"], "data");
+    let paths = shape["properties"].as_array().unwrap();
+    assert!(paths.iter().any(|p| p["path"] == height), "{shape}");
+
+    // Refused: twice, after someone else's change, on another shape, a deletion, two kinds of
+    // value, a shape in several graphs. Nothing is written.
+    let property = |more: Value| {
+        let mut p = json!({ "shape": SHAPE, "path": "http://example.com/new" });
+        p.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        json!({ "properties": [p] })
+    };
+    let twice = "http://example.com/Twice";
+    for (shape, body, tag, wanted) in [
+        (SHAPE, body, None, 409),
+        (SHAPE, property(json!({})), tag.as_deref(), 412),
+        (SHAPE, property(json!({ "shape": twice })), None, 400),
+        (SHAPE, property(json!({ "delete": true })), None, 400),
+        (
+            SHAPE,
+            property(json!({ "class": height, "datatype": decimal })),
+            None,
+            400,
+        ),
+        (SHAPE, property(json!({ "path": null })), None, 400),
+        (SHAPE, json!({ "properties": [] }), None, 400),
+        (SHAPE, json!({ "properties": "x" }), None, 400),
+        (twice, property(json!({ "shape": twice })), None, 409),
+    ] {
+        let (status, text) = patch(&base, shape, body.clone(), tag, None);
+        assert_eq!(status, wanted, "{body}: {text}");
+    }
+    assert_eq!(graph(&base, "urn:model"), now);
 }

@@ -2653,6 +2653,10 @@ it, and so is a property that another shape shares. If someone changed the shape
 read it, nothing is written and your changes stay on the page: **Read the shape again** shows it
 as it is now with your changes over it, and you can save then.
 
+A property you add to such a shape on the [Diagram](#the-shapes-page) is saved to the same graph. When
+the shape can't be changed there, or you chose the own set for it, the form says that the
+property goes to the own set instead.
+
 A script does the same with a `PATCH`:
 
 <!-- test: run -->
