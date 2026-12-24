@@ -319,4 +319,4 @@ function placeBox(el, find, shown, pick) {
   return { input, element: el("div", { class: "sb-pick sb-where-pick" }, input, list, status), reset: () => { input.value = shown(); } };
 }
 
-export { RELATIONS, isBox, isPlace, read, make, parts, sent, sentence, place, wayOf, pointWkt, pasted, gone, body, next, toTools, fromTools };
+export { metres, distance, BAD_DISTANCE, DEFAULT_DIST, RELATIONS, isBox, isPlace, read, make, parts, sent, sentence, place, wayOf, pointWkt, pasted, gone, body, next, toTools, fromTools };

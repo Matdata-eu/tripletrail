@@ -77,6 +77,7 @@ function mapQuery(model, collection, facets, others) {
   }
   if (q.has("area") && rel && rel !== "intersects") q.set("rel", rel);
   if (q.has("area") && rel === "dwithin") q.set("dist", String(dist));
+  if (model.nearSaid) left.push(model.nearSaid);
   const hide = (others || []).filter((id) => id !== collection);
   if (hide.length) q.set("hide", hide.join(","));
   return { query: q.toString(), left };

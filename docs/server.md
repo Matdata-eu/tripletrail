@@ -4816,7 +4816,8 @@ and `after` and `before` for dates. A number's pair has a bar chart above it (#1
 call only leaves the chart out. Four facets are open at first; a folded one asks nothing
 until it is opened. A class with `geometry` has a **Where** facet first (#1669): a place found
 with `/search/labels?geometry=true`, a typed point with a radius (`dwithin` of a `POINT`), or
-pasted WKT or GeoJSON (sent as WKT), with a relation and a distance, which set `area` below. Next
+pasted WKT or GeoJSON (sent as WKT), with a relation and a distance, which set `area` below. Its **Near another class** (#1678) sets `near`: a class with `geometry`, a
+distance, and the facets of that class, which are asked as a search of it alone. Next
 is a folded **Geometry** facet (#1680): the types of `@geometry`, with **no geometry** (`missing`)
 first, and inside it **Length (m)** and **Area (m²)** when the class has lines or polygons. A
 model of more than 6,000 characters in an address is asked for with `POST` forms, and the page's
