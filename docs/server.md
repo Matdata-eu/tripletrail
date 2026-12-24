@@ -4811,8 +4811,10 @@ and `after` and `before` for dates. A number's pair has a bar chart above it (#1
 `/search/values?buckets=12` with `at`): a click or a drag over bars sets the pair, and a failed
 call only leaves the chart out. Four facets are open at first; a folded one asks nothing
 until it is opened. A class with `geometry` has a **Where** facet first (#1669): a place found
-with `/search/labels?geometry=true`, a relation and a distance, which set `area` below. In the
-page's link the area also keeps the place's name as `label`, which the page does not send. Other conditions ("Section where line contains 2") are edited under
+with `/search/labels?geometry=true`, a typed point with a radius (`dwithin` of a `POINT`), or
+pasted WKT or GeoJSON (sent as WKT), with a relation and a distance, which set `area` below. A
+model of more than 6,000 characters in an address is asked for with `POST` forms, and the page's
+link holds it behind its `#` (`#m=`). In the page's link the area also keeps the place's name as `label`, which the page does not send. Other conditions ("Section where line contains 2") are edited under
 **Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
 the link (`?m=`, the JSON below), so links made before keep working. The results (#1267) show
