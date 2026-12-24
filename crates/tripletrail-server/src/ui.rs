@@ -39,6 +39,7 @@ const AI_JS: &str = include_str!("../ui/tools/ai.js");
 const BUILDER_JS: &str = include_str!("../ui/tools/builder.js");
 const SEARCH_FACETS_JS: &str = include_str!("../ui/tools/search-facets.js");
 const SEARCH_MAP_JS: &str = include_str!("../ui/tools/search-map.js");
+const SEARCH_WHERE_JS: &str = include_str!("../ui/tools/search-where.js");
 const IMPORT_JS: &str = include_str!("../ui/admin/import.js");
 const RECORDS_JS: &str = include_str!("../ui/admin/records.js");
 const RECORDS_EDIT_JS: &str = include_str!("../ui/admin/records-edit.js");
@@ -79,6 +80,7 @@ const MODULES: &[(&str, &str, &str)] = &[
     ("tools", "builder.js", BUILDER_JS),
     ("tools", "search-facets.js", SEARCH_FACETS_JS),
     ("tools", "search-map.js", SEARCH_MAP_JS),
+    ("tools", "search-where.js", SEARCH_WHERE_JS),
     ("tools", "explore.js", EXPLORE_JS),
     ("tools", "api.js", API_JS),
     ("tools", "graphql.js", GRAPHQL_JS),
@@ -1165,6 +1167,7 @@ mod tests {
             ("builder.js", super::BUILDER_JS),
             ("search-facets.js", super::SEARCH_FACETS_JS),
             ("search-map.js", super::SEARCH_MAP_JS),
+            ("search-where.js", super::SEARCH_WHERE_JS),
             ("import.js", super::IMPORT_JS),
             ("records.js", super::RECORDS_JS),
             ("records-edit.js", super::RECORDS_EDIT_JS),

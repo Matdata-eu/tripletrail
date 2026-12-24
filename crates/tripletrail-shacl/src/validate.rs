@@ -23,7 +23,7 @@ use tripletrail_store::TermId;
 
 /// How deep shapes may refer to shapes (through `sh:node`, `sh:property`, ...) for one focus
 /// node; deeper (recursive shapes) does not conform.
-const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_DEPTH: usize = 64;
 
 #[path = "validate_ids.rs"]
 mod ids;
@@ -654,7 +654,7 @@ impl<'a> Validator<'a> {
     /// for a property shape whose path is a predicate or its inverse, `sh:minCount` of 1 or
     /// more or `sh:hasValue` (the subjects, or objects, of that predicate). Returns `false`
     /// (and appends nothing) otherwise.
-    fn narrow_where(
+    pub(crate) fn narrow_where(
         &self,
         w: ShapeId,
         g: &dyn DataGraph,

@@ -1758,7 +1758,9 @@ fn change_in(g: &mut Graph, c: &Change, layers: &mut Layers<'_>) -> Result<(), H
 }
 
 /// `held`, the triples of `shape` in a graph of the data, with the changes of `body` made
-/// (`{"changes": [...]}`, as [`edit`] takes them, all of this shape) (#1512).
+/// (`{"changes": [...], "properties": [...]}`, as [`edit`] takes them, all of this shape)
+/// (#1512). `properties` only adds property shapes (#1647), before the changes, which can then set
+/// what they hold.
 pub(super) fn changed(
     state: &State,
     entry: &Entry,
@@ -1769,18 +1771,21 @@ pub(super) fn changed(
 ) -> Result<Graph, HttpError> {
     let usage = || {
         HttpError::bad_request(
-            "A shape in the data takes {\"changes\": [{shape, path?, setting or constraint, value, lang?}]}, each of this shape",
+            "A shape in the data takes {\"changes\"?: [{shape, path?, setting or constraint, value, lang?}], \"properties\"?: [{shape, path, datatype? or class? or node?, name?, lang?}]}, each of this shape",
         )
     };
     let body = body.as_object().ok_or_else(usage)?;
-    let changes = body
-        .get("changes")
-        .and_then(Value::as_array)
-        .filter(|c| !c.is_empty() && body.len() == 1)
-        .ok_or_else(usage)?
-        .iter()
-        .map(change)
-        .collect::<Result<Vec<_>, _>>()?;
+    let list = |key: &str| match body.get(key) {
+        None => Ok([].as_slice()),
+        Some(v) => v.as_array().map(Vec::as_slice).ok_or_else(usage),
+    };
+    let (changes, properties) = (list("changes")?, list("properties")?);
+    if (changes.is_empty() && properties.is_empty())
+        || body.keys().any(|k| k != "changes" && k != "properties")
+    {
+        return Err(usage());
+    }
+    let changes = changes.iter().map(change).collect::<Result<Vec<_>, _>>()?;
     if changes.iter().any(|c| c.shape != *shape) {
         return Err(usage());
     }
@@ -1794,6 +1799,9 @@ pub(super) fn changed(
         read: None,
     };
     let mut g = held.clone();
+    for p in properties {
+        super::structure::add_in(&mut g, shape, p)?;
+    }
     for c in &changes {
         change_in(&mut g, c, &mut layers)?;
     }
