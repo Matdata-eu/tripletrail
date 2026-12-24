@@ -97,6 +97,9 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- The documentation says how a Rust project depends on the `tripletrail` crate: from Git at a
+  release's tag, with six `[patch.crates-io]` lines. Without those it does not compile (#1724, see
+  [the library](docs/library.md#add-it-to-your-project)).
 
 ## 0.7.0 - 2026-12-23
 
