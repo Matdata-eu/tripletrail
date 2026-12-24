@@ -3,6 +3,7 @@
     "version": "0.7.1",
     "date": "2026-12-24",
     "fixed": [
+      "A query that binds a distance and filters on it gives that distance in every row again, also with a sub-select in the join.",
       "The map's feature list answers quickly again for a large area with a filter or a named graph.",
       "An online compaction no longer crashes in rare cases while the spatial index is being built.",
       "A read replica says it is caught up only once its leader has told it how long the log is."
