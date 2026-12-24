@@ -2,6 +2,21 @@
 // the link that opens the same search on the Map page. Plain JavaScript like builder.js, which
 // calls TripleTrailSearchMap; the link's part has no browser in it, so node tests it.
 
+const ring = (w, s, e, n) => `(${w} ${s}, ${e} ${s}, ${e} ${n}, ${w} ${n}, ${w} ${s})`;
+/** A box as the polygon the map draws: across the antimeridian its east lies past 180. */
+const boxWkt = ([w, s, e, n]) => `POLYGON(${ring(w, s, w > e ? e + 360 : e, n)})`;
+
+/** What a map shows, `[west, south, east, north]` as MapLibre gives it (past 180 where the view
+ *  crosses the antimeridian), as the box a search takes: its west is then more than its east. */
+function viewBox([w, s, e, n]) {
+  const at = (x) => Math.round(x * 1e5) / 1e5;
+  const lat = (y) => at(Math.min(90, Math.max(-90, y)));
+  const lon = (x) => at(x - 360 * Math.floor((x + 180) / 360));
+  if (e - w >= 360) return [-180, lat(s), 180, lat(n)];
+  // An edge on the antimeridian is 180 to the east, and -180 to the west.
+  return [lon(w), lat(s), lon(e) === -180 ? 180 : lon(e), lat(n)];
+}
+
 /** The Map page's link filters for a search: `{collection}.{key}=value` (repeated for any of
  *  several), `.min`/`.max` for a range, `.text` for words, `area=` for the map area, and the
  *  other layers hidden. `facets` is the collection's facets (/tiles/facets/{collection}),
@@ -53,7 +68,8 @@ function mapQuery(model, collection, facets, others) {
   const { geometry, rel, dist } = Array.isArray(model.area) ? { geometry: model.area } : model.area || {};
   if (Array.isArray(geometry) && geometry.length === 4) {
     const [w, s, e, n] = geometry;
-    q.set("area", `POLYGON((${w} ${s}, ${e} ${s}, ${e} ${n}, ${w} ${n}, ${w} ${s}))`);
+    // One across the antimeridian is two.
+    q.set("area", w > e ? `MULTIPOLYGON((${ring(w, s, 180, n)}), (${ring(-180, s, e, n)}))` : boxWkt(geometry));
   } else if (typeof geometry === "string") {
     // The Map page keeps its filters in its address, which a long geometry does not fit.
     if (geometry.length > 4000) left.push("the geometry given, which is too long for its link");
@@ -113,17 +129,20 @@ async function geometriesOf(get, base, ds, collection, rows) {
 }
 
 /** Draws `rows` of `collection` on a map in `element`. `hover(i)` is told the row under the
- *  pointer (or -1), `open(i)` a click on one. Gives `{highlight(i), missing}`, or null when
- *  MapLibre cannot run. */
-async function show(element, { get = fetch, base, vendor, ds, collection, rows, hover, open, accent }) {
-  const [maplibre, geoms, style] = await Promise.all([
+ *  pointer (or -1), `open(i)` a click on one, `moving()` and `moved()` the reader's own moves of
+ *  the map, and `tools(map)` gives the drawing tools (map-tools.js). Gives `{map, highlight(i),
+ *  update(rows, fit), missing(), view()}`, or null when MapLibre cannot run. */
+async function show(element, { get = fetch, base, vendor, ds, collection, rows, hover, open, accent, tools: makeTools, moving, moved }) {
+  let geoms;
+  const [maplibre, first, style] = await Promise.all([
     loadLibrary(vendor).catch(() => null),
     geometriesOf(get, base, ds, collection, rows),
     styles.get(ds) || styles.set(ds, get(base + "/" + encodeURIComponent(ds) + "/tiles/style.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}))).get(ds),
   ]);
   if (!maplibre || !maplibre.Map || !element.isConnected) return null;
-  const features = [];
-  geoms.forEach((g, i) => { if (g) features.push({ type: "Feature", id: i, geometry: g, properties: { i, label: rows[i].label || rows[i].iri } }); });
+  geoms = first;
+  const collected = () => geoms.flatMap((g, i) => (g ? [{ type: "Feature", id: i, geometry: g, properties: { i } }] : []));
+  let features = collected();
   const b = ((style.metadata && style.metadata["tripletrail:basemaps"]) || []).find((x) => x && x.tiles);
   const colour = accent || "#1f5fbf";
   const on = ["boolean", ["feature-state", "hover"], false];
@@ -150,11 +169,20 @@ async function show(element, { get = fetch, base, vendor, ds, collection, rows, 
   });
   map.addControl(new maplibre.NavigationControl({ showCompass: false }), "top-right");
   // The rows' extent, or Europe when none has a geometry.
-  const box = [180, 90, -180, -90];
-  const walk = (c) => { if (typeof c[0] === "number") { box[0] = Math.min(box[0], c[0]); box[1] = Math.min(box[1], c[1]); box[2] = Math.max(box[2], c[0]); box[3] = Math.max(box[3], c[1]); } else c.forEach(walk); };
-  for (const f of features) if (f.geometry.coordinates) walk(f.geometry.coordinates);
-  if (box[0] <= box[2]) map.fitBounds([[box[0], box[1]], [box[2], box[3]]], { padding: 40, maxZoom: 15, duration: 0 });
-  else map.jumpTo({ center: [8, 50], zoom: 3 });
+  const fit = () => {
+    const box = [180, 90, -180, -90];
+    const walk = (c) => { if (typeof c[0] === "number") { box[0] = Math.min(box[0], c[0]); box[1] = Math.min(box[1], c[1]); box[2] = Math.max(box[2], c[0]); box[3] = Math.max(box[3], c[1]); } else c.forEach(walk); };
+    for (const f of features) if (f.geometry.coordinates) walk(f.geometry.coordinates);
+    if (box[0] > box[2]) return false;
+    map.fitBounds([[box[0], box[1]], [box[2], box[3]]], { padding: 40, maxZoom: 15, duration: 0 });
+    return true;
+  };
+  if (!fit()) map.jumpTo({ center: [8, 50], zoom: 3 });
+  const tools = makeTools ? makeTools(map) : null;
+  if (tools) map.addControl(tools.control, "top-right");
+  // Only the reader's own moves have the event that made them.
+  map.on("movestart", (e) => { if (e.originalEvent && moving) moving(); });
+  map.on("moveend", (e) => { if (e.originalEvent && moved) moved(); });
   let lit = -1;
   const highlight = (i) => {
     if (lit >= 0) map.setFeatureState({ source: "rows", id: lit }, { hover: false });
@@ -167,14 +195,39 @@ async function show(element, { get = fetch, base, vendor, ds, collection, rows, 
   let wanted = -1;
   map.on("load", () => {
     ready = true;
+    map.getSource("rows").setData({ type: "FeatureCollection", features });
     if (wanted >= 0) highlight(wanted);
+    if (tools) tools.attach();
+    element.dataset.ready = "true";
+    // A click belongs to the tool that is on, else to the result under it.
+    map.on("click", (e) => {
+      if (tools && tools.click(e)) return;
+      const [hit] = map.queryRenderedFeatures(e.point, { layers });
+      if (hit && open) open(hit.properties.i);
+    });
     for (const l of layers) {
-      map.on("mousemove", l, (e) => { map.getCanvas().style.cursor = "pointer"; const i = e.features[0].properties.i; highlight(i); hover && hover(i); });
-      map.on("mouseleave", l, () => { map.getCanvas().style.cursor = ""; highlight(-1); hover && hover(-1); });
-      map.on("click", l, (e) => open && open(e.features[0].properties.i));
+      map.on("mousemove", l, (e) => { if (tools && tools.busy()) return; map.getCanvas().style.cursor = "pointer"; const i = e.features[0].properties.i; highlight(i); hover && hover(i); });
+      map.on("mouseleave", l, () => { if (tools && tools.busy()) return; map.getCanvas().style.cursor = ""; highlight(-1); hover && hover(-1); });
     }
   });
-  return { map, highlight: (i) => { wanted = i; if (ready) highlight(i); }, missing: geoms.filter((g) => !g).length, drawn: features.length };
+  /** Draws other rows on the same map, which goes to them when `go` is set; the last call wins.
+   *  Gives whether it drew them. */
+  let asked = 0;
+  async function update(next, go) {
+    const mine = ++asked;
+    const found = await geometriesOf(get, base, ds, collection, next);
+    if (mine !== asked || !element.isConnected) return false;
+    if (ready) highlight(-1);
+    wanted = -1;
+    geoms = found;
+    features = collected();
+    if (ready) map.getSource("rows").setData({ type: "FeatureCollection", features });
+    if (go) fit();
+    if (tools && ready) tools.refresh();
+    return true;
+  }
+  return { map, update, highlight: (i) => { wanted = i; if (ready) highlight(i); }, missing: () => geoms.filter((g) => !g).length, drawn: () => features.length,
+    refresh: () => { if (tools && ready) tools.refresh(); }, view: () => viewBox(map.getBounds().toArray().flat()) };
 }
 
-export { mapQuery, leftNote, featureId, show };
+export { mapQuery, boxWkt, viewBox, leftNote, featureId, show };
