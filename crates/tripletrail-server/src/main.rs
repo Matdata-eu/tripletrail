@@ -2482,6 +2482,16 @@ fn load_file_with(
     Ok(())
 }
 
+/// The graph an option names. One that `files` were loaded into may be empty; any other must be
+/// in the dataset, or a misspelt name reads as a graph with nothing to report (#1714).
+fn given_graph(engine: &Engine, option: &str, name: &str, files: &[PathBuf]) -> Result<NamedNode> {
+    let graph = NamedNode::new(name).map_err(|e| format!("{option} {name:?}: {e}"))?;
+    if files.is_empty() && !engine.store().contains_named_graph(graph.as_ref())? {
+        return Err(format!("{option}: the dataset has no graph {graph}").into());
+    }
+    Ok(graph)
+}
+
 /// The graph shapes files are loaded into for `validate`.
 const SHAPES_GRAPH: &str = "urn:x-tripletrail:shapes";
 
@@ -2516,13 +2526,16 @@ fn validate(
     }
     let mut lookups = lookup_graphs
         .iter()
-        .map(|g| NamedNode::new(g.as_str()))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+        .map(|g| given_graph(&engine, "--lookup-graph", g, &[]))
+        .collect::<Result<Vec<_>>>()?;
     if !lookup.is_empty() {
         lookups.push(NamedNode::new_unchecked(LOOKUP_GRAPH));
     }
-    let shapes = NamedNode::new(shapes_graph.unwrap_or(SHAPES_GRAPH))?;
-    let data = data_graph.map(NamedNode::new).transpose()?;
+    let given = shapes_graph.unwrap_or(SHAPES_GRAPH);
+    let shapes = given_graph(&engine, "--shapes-graph", given, shapes)?;
+    let data = data_graph
+        .map(|g| given_graph(&engine, "--data-graph", g, data))
+        .transpose()?;
     let data = data
         .as_ref()
         .map_or(GraphNameRef::DefaultGraph, |g| g.as_ref().into());
@@ -2693,8 +2706,11 @@ fn infer(
     for file in shapes {
         load_file(&engine, file, Some(shapes_graph.unwrap_or(SHAPES_GRAPH)))?;
     }
-    let shapes = NamedNode::new(shapes_graph.unwrap_or(SHAPES_GRAPH))?;
-    let data = data_graph.map(NamedNode::new).transpose()?;
+    let given = shapes_graph.unwrap_or(SHAPES_GRAPH);
+    let shapes = given_graph(&engine, "--shapes-graph", given, shapes)?;
+    let data = data_graph
+        .map(|g| given_graph(&engine, "--data-graph", g, data))
+        .transpose()?;
     let data = data
         .as_ref()
         .map_or(GraphNameRef::DefaultGraph, |g| g.as_ref().into());
@@ -4875,10 +4891,11 @@ fn run() -> Result<()> {
                     r.status.label(),
                     r.seconds,
                     r.quads_after,
-                    r.error
-                        .as_ref()
-                        .map(|e| format!(": {e}"))
-                        .unwrap_or_default()
+                    match (&r.error, &r.warning) {
+                        (Some(e), _) => format!(": {e}"),
+                        (None, Some(w)) => format!(" (warning: {w})"),
+                        (None, None) => String::new(),
+                    }
                 ),
             });
             let json = serde_json::to_string_pretty(&result.to_json())?;

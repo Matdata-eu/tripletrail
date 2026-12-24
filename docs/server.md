@@ -2062,8 +2062,9 @@ on what earlier runs left in the dataset. It prints each step as it goes on stan
 writes a JSON report to `--report FILE` (standard output by default): per step its `status`
 (`ok`, `failed`, `stopped` by its gate, or `skipped` after one of those), `seconds`,
 `peakMemory` (bytes, Linux), `quadsBefore` and `quadsAfter`, its `files` with their times
-(and triples, for lift), `triples` inferred or exported, and for validate the `results` by
-severity, and for infer its `rules`: each rule run in order with its `pass`, `seconds`,
+(and triples, for lift), `triples` inferred or exported, for validate the `results` by
+severity and a `warning` when the graph it validates (`data:`) does not exist (an earlier step
+may have had nothing to put there, so the pipeline goes on), and for infer its `rules`: each rule run in order with its `pass`, `seconds`,
 `focusNodes`, `constructed` and `new` triples, to find the slow ones. It stops at the first step that fails or whose gate stops it, and then exits with
 status 1. `peakMemory` is the process's, so it is the step's only when nothing else runs in
 it. An export or a validation report is written as `NAME.partial` and renamed when
@@ -6038,7 +6039,11 @@ curl http://localhost:7878/kg/api/openapi.json
   the same, with `f` and `timeout` (#1305). A write lists the parameters it takes (`dry` and
   `timeout`, and `graph` for a `POST`), its `If-Match`, and its answers: the dry run's `200`,
   `400` for an unknown parameter or a bad body, `403` for a graph the caller may not write or
-  row-level rules, and the write's own (#1430).
+  row-level rules, and the write's own (#1430). On a server with tokens, keys or users,
+  `components.securitySchemes` has `bearerAuth` (and `basicAuth` with password users), each
+  operation that takes credentials lists them in `security`, and its answers have the `401`
+  (#1734): with only an update token, the writes; where anyone may read, credentials are
+  optional for the reads (`{}` in the list). The definition of OGC API Features says the same.
 - **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457, the `Problem` schema):
   `type` (`about:blank`), `title`, `status` and `detail`, such as `No class Nope` or
   `No record https://example.org/rail#NOPE in Station` (the id decoded). A refused write's
