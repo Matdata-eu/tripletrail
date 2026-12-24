@@ -284,8 +284,9 @@ As in the plan: the core sees only pgRouting-shaped edge sets (`?id ?source ?tar
 [?reverse_cost] [?x1 ?y1 ?x2 ?y2] [?geom] [?c_*]`), restriction sets and points sets, from a
 sub-select (cached by its algebra until the data changes) or a named network (`pgr:Network`
 with `pgr:edgeQuery`). The plan's `CREATE NETWORK` Update syntax was replaced by the RDF
-description ⬜. Profiles shipped: `era-micro`, `era-micro-reversing`, `era-sol`,
-`era-sol-tracks`, `generic-triples`, `rinf-compatibility.ttl`; RTM, OSM railway and OpenTNF ⬜.
+description ⬜. Profiles shipped: `era-micro`, `era-micro-reversing`,
+`era-micro-stations`, `era-sol`, `era-sol-tracks`, `generic-triples`,
+`rinf-compatibility.ttl`; RTM, OSM railway and OpenTNF ⬜.
 
 ### 6.3 Graph build ✅
 Terms to dense `u32`, pgRouting cost rules, CSR (+ reverse), parallel UNION-branch build (#31).

@@ -761,15 +761,16 @@ Which one suits depends on what the data publishes:
 |---|---|---|---|
 | `era-sol.rq` | RINF sections of line | a section between two operational points | all of RINF 17 %, Norway 48 %, Lithuania 100 % |
 | `era-sol-tracks.rq` | RINF sections of line with running tracks | a running track of a section | the same as `era-sol.rq` |
-| `era-micro.rq` | RINF micro topology | a move from one track element to the next, as the switches allow it (never from one diverging leg to the other) | Norway 16 %, Lithuania 1 % |
-| `era-micro-reversing.rq` | RINF micro topology | the same, and a reversal on every element | Norway 89 %, Lithuania 12 % |
+| `era-micro.rq` | RINF micro topology | a move from one track element to the next, as the switches allow it (never from one diverging leg to the other) | Norway 60 % |
+| `era-micro-reversing.rq` | RINF micro topology | the same, and a reversal on every element | Norway 91 % |
+| `era-micro-stations.rq` | RINF micro topology whose tracks name their elements | the same, and a reversal on the elements inside an operational point | Norway 89 % |
 | `generic-triples.rq` | edges written with the `pgr:` vocabulary | what the data says | depends on the data |
 
 The last column is the share of pairs of places (operational points, or track elements for the
-micro topology) with a route between them, in the public RINF data: of all pairs for the
-sections (December 2026), of 100 random pairs for the micro topology (which only Norway and
-Lithuania publish). National networks are mostly not joined at the borders, so few
-pairs over all of RINF connect.
+micro topology, leaving and arriving in either direction) with a route between them, over all
+pairs in the public RINF data of December 2026. Only Norway publishes a micro topology with
+links between its elements there. National networks are mostly not joined at the borders, so
+few pairs over all of RINF connect.
 
 With `era-sol-tracks.rq` parallel tracks are parallel edges, so a route names the track it uses,
 and a rule (`pgr:focus "c_track"`) or a constraint refuses one track and leaves the other. With
@@ -784,6 +785,8 @@ BIND(IRI(STRBEFORE(?edge, " ")) AS ?section)
 BIND(IRI(STRAFTER(?edge, " ")) AS ?track)
 ```
 
+For a section without a track, `STRAFTER(?edge, " ")` is the empty string.
+
 The cost is the section's length in metres, the same for each of its tracks. To prefer the
 faster track of two, change the cost to the running time in seconds, here with 50 km/h where no
 speed is published:
@@ -791,6 +794,15 @@ speed is published:
 ```sparql
 BIND(?km * 3600 / IF(COALESCE(?c_speed, 0) > 0, ?c_speed, 50) AS ?cost)
 ```
+
+Without reversals many places cannot be reached, because a train cannot change between branches
+that meet at a junction pointing away from each other. With `era-micro-reversing.rq` it may
+reverse anywhere, also in the middle of a line. With `era-micro-stations.rq` it reverses only
+on an element inside an operational point: one that a running track or siding of the point
+names (`era:netReference`, `era:hasSequence`), and no track of a section of line. A reversal
+costs the element's length plus 1000 m, which is how far a train would rather detour than
+reverse once. To change that, change the one line `VALUES ?reversal { 1000 }`. The length of
+the train is not checked against the element's.
 
 Other models (RailTopoModel, OSM, OpenTNF) are just other queries; the routing core does not
 change.
