@@ -1205,10 +1205,10 @@ fn list(
         let Some(field) = set.fields.iter().find(|f| &f.key == name) else {
             continue;
         };
-        let text = crate::json_string(wanted);
         filter.push_str(&format!(
-            " ?f {} ?q{i} . FILTER(STR(?q{i}) = {text})",
-            field.path
+            " ?f {} ?q{i} . FILTER({})",
+            field.path,
+            crate::numbers::one_of(&format!("?q{i}"), &[wanted.as_str()])
         ));
     }
     if let Some(q) = params.get("q").filter(|q| !q.trim().is_empty()) {
