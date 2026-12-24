@@ -4488,15 +4488,18 @@ name that holds them. A feature's geometry (Shapefile, KML, GPX) becomes `geo:ha
 its `geo:asWKT`, named `{record}/geometry`. All are named in `namespace` (`https://data.example.org/src/{file}/`
 when none is given; one that ends in neither `/` nor `#` gets a `/`), the odd name
 percent-encoded. Values the file gives only as text (CSV cells, XML attributes) are typed by
-what they all look like: `xsd:integer` (not with a leading zero), `xsd:decimal`,
-`xsd:double`, `xsd:boolean`, `xsd:date` or `xsd:dateTime`; JSON keeps its own types. A
+what all those of the column look like: `xsd:integer` (not with a leading zero), `xsd:decimal`,
+`xsd:double`, `xsd:boolean`, `xsd:date` or `xsd:dateTime`; JSON keeps its own types. When no type
+fits the whole column, it gets the one that fits the first records, if that takes more than half
+of the file's values, and a value it does not take keeps its text. `kept` in each of the
+`kinds` counts those, as `{"column", "datatype", "values"}`, and so does a comment in the query. A
 record's IRI is `{namespace}{kind}/{key}` from its key column (`fx:entity`): one on every
 record sampled, with a value of its own each, and named as an id is (`id`, `code`, `key`,
 `…id`, `…code`), unless `keys` says otherwise; without one, a row's number, the namespace's
 `{file}` for the document, or the record's blank node. Every record gets
 `prov:wasDerivedFrom <{namespace}{NAME}>`. `kinds` lists them, each with `name`, `class`,
 `records` (`rows`, `elements`, `objects` or `document`), `sampled`, `columns` (those that can
-name a record) and `key`. `schema` is the schema the file names, for generating an ontology and
+name a record), `key` and `kept`. `schema` is the schema the file names, for generating an ontology and
 shapes from it: `{"kind": "xsd", "location"}` for `xsi:schemaLocation` or
 `xsi:noNamespaceSchemaLocation`, `{"kind": "json-schema", "location"}` for `"$schema"`,
 `{"kind": "openapi"}` for an OpenAPI or Swagger document, else `null`.
