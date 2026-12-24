@@ -5156,10 +5156,8 @@ fn shacl_service(
         Some("union") => (None, true),
         Some(g) => (Some(iri("graph", g)?), false),
     };
-    if let Some(g) = &graph
-        && !engine.store().contains_named_graph(g.as_ref())?
-    {
-        return Err(HttpError(404, format!("No graph {g}")));
+    if let Some(g) = &graph {
+        graph_exists(engine, g)?;
     }
     let focus = params
         .get("target")
@@ -5183,6 +5181,19 @@ fn shacl_service(
         })
         .map_err(crate::reason::shacl_error)?;
     crate::reason::rdf_reply(out, &triples)
+}
+
+/// A `404` naming the graph when the store does not have it: a misspelt name must not read as a
+/// graph without anything to report (#1709).
+pub(crate) fn graph_exists(
+    engine: &Engine,
+    graph: &tripletrail::oxigraph::model::NamedNode,
+) -> Result<(), HttpError> {
+    if engine.store().contains_named_graph(graph.as_ref())? {
+        Ok(())
+    } else {
+        Err(HttpError(404, format!("No graph {graph}")))
+    }
 }
 
 pub(crate) fn read_body(request: &mut Request, limit: Option<usize>) -> Result<String, HttpError> {

@@ -884,7 +884,9 @@ The generated set has a node shape per class, but for SHACL's own (see below) (`
 percent-encoded, so a customised set can override it by IRI) with:
 
 - per property a property shape: `sh:path`, `sh:name` (the property's label, else its local
-  name), `sh:nodeKind`, `sh:datatype` or `sh:class` when the values agree, `sh:in` for a code
+  name), `sh:nodeKind`, `sh:datatype` or `sh:class` when the values agree (numbers of several
+  datatypes, such as `12` and `3.5` in Turtle, give SHACL 1.2's list, `sh:datatype ( xsd:integer
+  xsd:decimal )`, and every reader takes the property as a number, #1715), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -1872,8 +1874,13 @@ scratch store (#401):
 
 The same requests on a dataset, reading only: `/$/datasets/{name}/validate?shapes=<graph>` and
 `…/infer?shapes=<graph>`, with `graph=<iri>` for a data graph other than the default one, all
-parameters in the URL. They take a turn on the dataset like a query (its concurrency limit and
-queue, then `429`), run under its query timeout, count in its statistics and never write to it;
+parameters in the URL. A shapes or data graph that the dataset does not have is a `404` that
+names it (#1709), so that a misspelt name does not read as valid data. A graph is missing when it
+holds no triples, because the store keeps no empty graphs; only a dataset on Oxigraph's store can
+have one (`CREATE GRAPH`), which is validated as it is. Both requests need read access to the
+whole dataset: for a caller limited to some graphs the dataset itself is a `404`, whatever graph
+the request names. They take a turn on the dataset like a query (its concurrency limit and queue,
+then `429`), run under its query timeout, count in its statistics and never write to it;
 provenance is for workspaces.
 
 #### Tests
@@ -5792,7 +5799,9 @@ curl http://localhost:7878/kg/api/openapi.json
   `tts:geometry`) meets the box. `limit` (100 by default, at most 10,000) and `offset` page,
   and a page has `next` and `prev` URLs. An unknown parameter is a 400.
 - **Writes.** Records are written as they are read (a reference as `{"id": …}` or its IRI, a
-  language map, JSON numbers, booleans and strings as literals of the key's `sh:datatype`, an
+  language map, JSON numbers, booleans and strings as literals of the key's `sh:datatype` (of a
+  list of numeric ones the first that fits, whole numbers before decimals: `18` or `"18"` is an
+  `xsd:integer`, `3.5` an `xsd:decimal`, and `"heavy"` a 422), an
   embedded object without `id` as a new blank node with its keys' values, of the key's
   `sh:class` when it gives no `type`):
   - `POST /{ds}/api/v1/{dataset}` makes a record, its IRI in `id`: 201 with the record and its
