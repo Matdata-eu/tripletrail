@@ -97,6 +97,9 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- A join on `geof:sfEquals`, `st:ST_Equals` or `geo:sfEquals` between two variables returns the
+  pairs in which both geometries are empty (`POINT EMPTY`), as the function counts them equal.
+  The spatial index holds no empty geometries, so these rows were missing (#1712).
 
 ## 0.7.0 - 2026-12-23
 
