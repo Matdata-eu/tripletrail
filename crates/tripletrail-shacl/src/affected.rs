@@ -40,7 +40,8 @@ impl Shapes {
     /// that rules infer, when the data graph has them).
     ///
     /// The set can hold nodes whose results stay the same. It never misses one whose results
-    /// differ, except through a SPARQL query that reads other graphs than the data graph.
+    /// differ, except through a SPARQL query that reads something else than the data graph:
+    /// another graph (`GRAPH`), or an endpoint (`SERVICE`).
     pub fn affected<'t>(
         &self,
         before: &dyn DataGraph,
@@ -75,7 +76,9 @@ impl Shapes {
         };
         let mut out = walk.round(&targeted);
         // Shapes that refer to themselves: until nothing is added, or as deep as validation
-        // follows them.
+        // follows them. Each round follows every reference once more, so after `MAX_DEPTH`
+        // rounds (and the one for the shape itself, and the one that finds nothing new) no node
+        // is missed whose result validation can reach.
         for _ in 0..MAX_DEPTH + 2 {
             if !walk.recursive || walk.settled() {
                 break;

@@ -296,6 +296,14 @@ fn queries_of_shapes_read_the_data_with_and_without_the_write() {
         "ex:l ex:limit 100 . ex:t a ex:Train ; ex:line ex:l ; ex:speed 120 .
         ex:u a ex:Train ; ex:line ex:l ; ex:speed 80 .",
     );
+    // A write of only what the function reads.
+    assert_eq!(
+        violations(update(
+            &e,
+            "DELETE DATA { ex:l ex:limit 100 } ; INSERT DATA { ex:l ex:limit 70 }"
+        )),
+        ["u: SPARQL"]
+    );
     // `ex:t` was too fast already.
     update(&e, "INSERT DATA { ex:t ex:note 1 }").unwrap();
     assert_eq!(
