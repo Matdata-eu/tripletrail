@@ -877,7 +877,7 @@ fn answer(
             only_params(&allowed)?;
             json_only(&["json", "geojson", "jsonfg"])?;
             let version = data_version(state, entry);
-            items(
+            let mut reply = items(
                 entry,
                 &collection,
                 &layers,
@@ -888,7 +888,13 @@ fn answer(
                 view,
                 version,
                 lang,
-            )
+            )?;
+            // Part 1 has `datetime` match every feature without a time, so the answer is right,
+            // but a client can't see that nothing was filtered (#1792).
+            if params.get("datetime").is_some() && !collection.has_time() {
+                reply.headers.push((IGNORED, "datetime".to_owned()));
+            }
+            Ok(reply)
         }
         // The id is the percent-encoded IRI; a client that leaves its slashes unencoded
         // (the OGC test suite) sends it over several segments.
@@ -1042,6 +1048,13 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
     Value::Object(out)
 }
 
+/// The header of an items answer that names a parameter which had no effect (#1792).
+const IGNORED: &str = "TripleTrail-Ignored";
+
+/// What the description of a collection without a time ends with (#1792).
+const NO_TIME: &str = "No property is marked as the features' time (tts:time), so datetime \
+                       keeps all of them.";
+
 fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Value {
     let url = format!("{base}/collections/{}", collection.id);
     let mut out = json!({
@@ -1058,8 +1071,15 @@ fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Val
             link(&format!("{url}/queryables"), "http://www.opengis.net/def/rel/ogc/1.0/queryables", SCHEMA, "What the features can be filtered on"),
         ],
     });
-    if let Some(description) = &collection.description {
-        out["description"] = description.clone().into();
+    let own = collection.description.as_deref().map(str::trim_end);
+    let description = match own {
+        _ if collection.has_time() => collection.description.clone(),
+        Some(own) if own.ends_with(['.', '!', '?']) => Some(format!("{own} {NO_TIME}")),
+        Some(own) if !own.is_empty() => Some(format!("{own}. {NO_TIME}")),
+        _ => Some(NO_TIME.to_owned()),
+    };
+    if let Some(description) = description {
+        out["description"] = description.into();
     }
     if let Some(extent) = extent {
         let mut value = Map::new();
@@ -4072,10 +4092,10 @@ fn openapi(
                 "datetime",
                 "query",
                 json!({ "type": "string" }),
-                if c.time.is_empty() {
-                    "Ignored: the collection's shapes mark no time (tts:time)"
-                } else {
+                if c.has_time() {
                     "An RFC 3339 instant or interval (start/end, .. for an open end) the features' time must meet"
+                } else {
+                    "Keeps every feature: the collection's shapes mark no time (tts:time or tts:validity). The answer says so in the header TripleTrail-Ignored"
                 }
             ),
             param(

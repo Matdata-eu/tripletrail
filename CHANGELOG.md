@@ -58,6 +58,9 @@ version by name. No change to the store format is planned between this candidate
   `load step` lines only for a file that took 10 seconds or more, or with the new `--verbose`.
 - Every command but `lift` takes several files after one `--data`, `--shapes` or `--lookup`, as
   `query` and `update` did: `tripletrail validate --data a.ttl b.ttl --shapes s.ttl` (#1799).
+- OGC API: a collection whose shapes mark no time says so in its `description`, and its items
+  answer a `datetime` with the header `TripleTrail-Ignored: datetime`, as every feature is kept
+  (#1792).
 
 ### Performance
 

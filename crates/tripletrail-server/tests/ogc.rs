@@ -1662,8 +1662,21 @@ fn datetime_filters_on_the_time_shapes() {
         ids.sort();
         ids
     };
-    // Without tts:time in the shapes, datetime is ignored.
+    // Without tts:time in the shapes, datetime keeps every feature, as Part 1 asks, and the
+    // collection and the answer say so (#1792).
     assert_eq!(ids("Work", "2020-01-01"), ["w1", "w2", "w3", "w4"]);
+    let no_time = "No property is marked as the features' time (tts:time), so datetime keeps \
+                   all of them.";
+    let description = |c: &str| get(&format!("{ogc}/collections/{c}")).2["description"].clone();
+    assert_eq!(description("Work"), no_time);
+    let ignored = |query: &str| {
+        let page = ureq::get(&format!("{ogc}/collections/Work/items?{query}")).call();
+        page.unwrap()
+            .header("TripleTrail-Ignored")
+            .map(str::to_owned)
+    };
+    assert_eq!(ignored("datetime=2020-01-01").as_deref(), Some("datetime"));
+    assert_eq!(ignored("limit=1"), None);
 
     let shape = |class: &str, property: &str| {
         format!(
@@ -1683,6 +1696,9 @@ fn datetime_filters_on_the_time_shapes() {
     };
     shapes("POST", "/customise").call().unwrap();
     shapes("PUT", "/files/time.ttl").send_string(&time).unwrap();
+
+    assert_eq!(description("Work"), Value::Null);
+    assert_eq!(ignored("datetime=2020-01-01"), None);
 
     // The time span: the earliest start, and an open end while a work has none.
     let work = with_extent(&format!("{ogc}/collections/Work"));
