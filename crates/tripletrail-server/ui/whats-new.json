@@ -1,7 +1,7 @@
 [
   {
     "version": "1.0.0-rc.1",
-    "date": "2026-12-23",
+    "date": "2026-12-24",
     "improved": [
       "The first release candidate of 1.0: fixes and speed, no new features.",
       "Moving, copying and dropping large graphs is faster and needs less memory, also with a spatial index.",
