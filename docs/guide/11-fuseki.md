@@ -518,6 +518,20 @@ kg.nq: 146 triples
 network.nt: valid, 158 triples
 ```
 
+The server answers a CONSTRUCT, a DESCRIBE or a graph of the Graph Store in the format that
+`Accept` or `?format=` names, Turtle without one. JSON-LD for a web developer:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/query -H 'Accept: application/ld+json' \
+  --data-urlencode 'query=CONSTRUCT { ?s ?p ?o } WHERE { VALUES (?s ?p) { (<https://example.org/rail#ANT> <https://example.org/rail#code>) } ?s ?p ?o }'
+```
+
+<!-- test: output -->
+```text
+[{"@id":"https://example.org/rail#ANT","https://example.org/rail#code":[{"@value":"ANT"}]}]
+```
+
 Jena's RDF/JSON (`.rj`, `application/rdf+json`), TriX (`.trix`, `application/trix`), RDF
 Thrift (`.trdf`) and RDF Protobuf (`.prdf`) are read and written too, by these commands, by
 `tripletrail load` and by the server's Graph Store and CONSTRUCT answers; SELECT answers come as
