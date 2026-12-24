@@ -4954,8 +4954,33 @@ reader's shapes, and a limited caller sees only what it can read.
 
   The count, the facet counts of `/search/values` and the SPARQL of `/search/sparql`, where an IRI
   stands as the WKT it had, follow the area. The Map page's **Search this area** (in a layer's
-  Filter panel) opens the Search page with the box the map shows. `"near"` is kept for a later
-  release and is a 422 until then.
+  Filter panel) opens the Search page with the box the map shows.
+
+  `"near"` (#1677) keeps the resources with a geometry at most `dist` metres (0 to 1,000,000)
+  from a geometry of another resource: one of the class `class` that meets the conditions of
+  `where`, which are those of an ordinary search on that class (none by default). For
+  instance, the signals at most 50 m from an open level crossing:
+
+  ```json
+  {"class": "Signal",
+   "near": {"class": "LevelCrossing", "dist": 50,
+            "where": [{"key": "status", "op": "is", "value": "open"}]}}
+  ```
+
+  Distances are those of `geof:distance`, between any two geometries of the two resources. A
+  resource is never near itself, also when both classes are the same. `near` goes together with
+  `area` (which is about the resources found, not those they are near), `where`, `q` and `ids`,
+  and the count and the facet counts of `/search/values` follow it. A class without a geometry,
+  on either side, is a 422, as is a condition the class does not take; an unknown class or
+  member of `near`, or a `dist` that is missing or out of range, is a 400. The caller's access
+  rules hold for both classes: a resource the caller may not read brings none near it.
+
+  The resources near another are listed once and the list is kept until the data changes, so the
+  rows, the count and every facet of a search share it. What is held meanwhile stays within the
+  dataset's query memory (**Query memory** above); a list that does not fit in a quarter of it, or in
+  64 MiB, is a 503, and a smaller `dist` or an `area` helps. The SPARQL that `/search/sparql` and
+  the answer show is plain GeoSPARQL that gives the same resources. On a store that joins every
+  pair, it can take much longer for a long distance.
 
   `"ids": [iri, …]` (at most 1,000) keeps only those resources; an id that is not an IRI is a
   422. The Records grid's **Show them in the grid**, after a CSV import, uses it (#1494).

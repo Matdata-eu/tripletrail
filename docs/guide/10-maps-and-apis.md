@@ -783,6 +783,27 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 "label":"Mechelen"
 ```
 
+`near` keeps the resources that lie within a distance of those of another class, or of others of
+the same class. It takes that class, a distance in metres and, in its own `where`, the
+conditions the others meet. These are the stations with another station named after Brussels
+at most 3 km away:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
+  "class": "Station",
+  "near": {"class": "Station", "dist": 3000,
+           "where": [{"key": "label", "op": "starts", "value": "Brussels"}]}}' \
+  | grep -o '"label":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"label":"Brussels-Central"
+"label":"Brussels-North"
+"label":"Brussels-South"
+```
+
 A long polygon does not fit in an address: send the same parameters as a form instead, with
 `--data-urlencode` and no `-G`.
 

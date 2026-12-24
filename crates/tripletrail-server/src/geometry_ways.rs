@@ -104,6 +104,12 @@ impl Ways {
         Some(out)
     }
 
+    /// The ways of these paths (SPARQL), in order.
+    #[cfg(test)]
+    pub(crate) fn of_paths(paths: &[&str]) -> Self {
+        Self(paths.iter().map(|p| Way::Path((*p).to_owned())).collect())
+    }
+
     /// The ways of `node`: `None` when it has none the readers can read.
     pub(crate) fn of(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> Option<Self> {
         let iri = |ns: &str, local: &str| NamedNode::new_unchecked(format!("{ns}{local}"));
