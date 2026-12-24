@@ -110,7 +110,9 @@ Brussels-North,4072
 
 The point may be in another coordinate system than the stations. `geof:distance` transforms the
 second geometry into the first's system and measures there, so the Atomium given in Belgian
-Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. The `st:` functions refuse two systems instead,
+Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. Only Web Mercator
+(EPSG:3857), the system of web maps, has no true metres to measure in: a distance in metres from
+a geometry in it is taken on the ground. The `st:` functions refuse two systems instead,
 as PostGIS does, and `tripletrail serve --strict-crs` makes the `geof:` ones refuse them too:
 
 <!-- test: query -->
