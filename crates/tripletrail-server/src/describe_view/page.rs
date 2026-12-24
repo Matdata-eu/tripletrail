@@ -296,7 +296,8 @@ pub(super) fn model(
                     associations.push(m);
                     continue;
                 }
-                m.kind = if let Some(d) = named(p, "datatype") {
+                let datatypes = tripletrail::shapes::datatypes_of(ctx.shapes, p);
+                m.kind = if let Some(d) = tripletrail::shapes::common_datatype(&datatypes) {
                     local_name(d.as_str()).to_owned()
                 } else if ctx
                     .shapes
