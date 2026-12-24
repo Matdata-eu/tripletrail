@@ -831,7 +831,7 @@ function results() {
     el("button", { class: "btn small", type: "button", onclick: copyLink }, "Copy link"),
     menu("sb-download", "Download",
       el("button", { type: "button", role: "menuitem", onclick: downloadCsv,
-        title: `The matching ${c.title} with the shown columns, up to the server's limit for a download` }, "CSV")),
+        title: `The matching ${c.title} with the shown columns, up to ${ui.fmtNum(CSV_ROWS)} rows` }, "CSV")),
     menu("sb-sparql-menu", "SPARQL",
       el("button", { type: "button", role: "menuitem", onclick: openInQuery, title: "Open the SPARQL on the Query page" }, "Open in Query"),
       el("div", { class: "sb-sparql" },
@@ -1308,16 +1308,21 @@ function savedMenu() {
   box.replaceChildren(d);
 }
 
-/** The search as CSV: the matching rows with the shown columns (`f=csv`). */
+/** The most rows the server puts in a CSV. */
+const CSV_ROWS = 10000;
+/** The search as CSV: the matching rows with the shown columns (`f=csv`), and a word when there
+ *  are more than a file holds (#1789). */
 async function downloadCsv() {
   let text;
-  try { text = await ask("results", sentModel(), { f: "csv" }); } catch (e) { ui.toast(e.message, "bad"); return; }
+  const matches = found ? found.r.count : 0;
+  try { text = await ask("results", sentModel(), { f: "csv", limit: CSV_ROWS }); } catch (e) { ui.toast(e.message, "bad"); return; }
   const c = classOf(model.class);
   const a = el("a", { href: URL.createObjectURL(new Blob([typeof text === "string" ? text : JSON.stringify(text)], { type: "text/csv" })),
     download: (c.title || "search").replace(/[^\w.-]+/g, "-") + ".csv" });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   document.getElementById("sb-download").open = false;
+  if (matches > CSV_ROWS) ui.toast(`The file has the first ${ui.fmtNum(CSV_ROWS)} of ${ui.fmtNum(matches)} rows. Narrow the search to download the others.`, "bad");
 }
 
 async function copyLink() {

@@ -729,7 +729,7 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
 - **Copy link** gives a link that opens the same search, the class, text, conditions,
   columns, sort and view included.
 - **Download ▾ CSV** downloads the matching results with the shown columns, up to 10,000 rows
-  (the `f=csv` answer below).
+  (the `f=csv` answer below). When more match, the page says how many of them the file has.
 - **SPARQL ▾** shows the SPARQL of the search, with a button to copy it, and **Open in Query**
   puts it in a new tab of the Query page, to refine it there.
 
