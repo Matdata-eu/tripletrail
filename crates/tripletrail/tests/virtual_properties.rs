@@ -231,3 +231,123 @@ ex:zone geo:asWKT "POLYGON((4.3 50.8, 4.4 50.8, 4.4 50.9, 4.3 50.9, 4.3 50.8))"^
         [["<http://example.org/square>"]]
     );
 }
+
+/// A path or a blank node from a feature to a computed property of its geometry gives what
+/// the form with a named geometry gives (#1743): not every geometry's value for each feature.
+#[test]
+fn paths_and_blank_nodes_link_the_geometry() {
+    const FEATURES: &str = r#"
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+@prefix ex: <http://example.org/> .
+ex:p1 a ex:Pipe ; ex:in ex:zone ; geo:hasGeometry ex:g1 .
+ex:g1 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> LINESTRING(172000 173000, 172100 173000)"^^geo:wktLiteral .
+ex:p2 a ex:Pipe ; ex:in ex:zone ; geo:hasGeometry ex:g2 .
+ex:g2 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> LINESTRING(172000 173000, 172000 173250)"^^geo:wktLiteral .
+ex:p3 a ex:Tank ; ex:in ex:zone ; geo:hasGeometry ex:g3 , [
+    geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(172050 173000)"^^geo:wktLiteral ] .
+ex:g3 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POLYGON((172000 173000, 172010 173000, 172010 173020, 172000 173000))"^^geo:wktLiteral .
+"#;
+    // One property the data gives for a geometry, so that the asserted values are read too.
+    const ASSERTED: &str = r#"
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+@prefix ex: <http://example.org/> .
+ex:g1 geo:hasMetricLength 7.0 ; geo:dimension 9 .
+"#;
+    let properties = [
+        "hasMetricLength",
+        "hasLength",
+        "hasMetricArea",
+        "hasArea",
+        "hasMetricPerimeterLength",
+        "hasPerimeterLength",
+        "hasMetricSize",
+        "hasSize",
+        "dimension",
+        "coordinateDimension",
+        "spatialDimension",
+        "isEmpty",
+        "isSimple",
+    ];
+    // Each form with a named variable, then those that must give the same rows.
+    let forms: [(&str, &[&str]); 9] = [
+        (
+            "SELECT ?f ?m { ?f geo:hasGeometry ?g . ?g @ ?m }",
+            &[
+                "SELECT ?f ?m { ?f geo:hasGeometry/@ ?m }",
+                "SELECT ?f ?m { ?f geo:hasGeometry [ @ ?m ] }",
+                "SELECT * { ?f geo:hasGeometry/@ ?m }",
+                "SELECT ?f ?m { ?f geo:hasGeometry _:g . _:g @ ?m }",
+            ],
+        ),
+        (
+            "SELECT ?m { ex:p1 geo:hasGeometry ?g . ?g @ ?m }",
+            &["SELECT ?m { ex:p1 geo:hasGeometry/@ ?m }"],
+        ),
+        (
+            "SELECT ?m { ?f ex:in ex:zone . ?f geo:hasGeometry ?g . ?g @ ?m }",
+            &[
+                "SELECT ?m { ex:zone ^ex:in/geo:hasGeometry/@ ?m }",
+                "SELECT ?m { [ ex:in ex:zone ; geo:hasGeometry [ @ ?m ] ] }",
+            ],
+        ),
+        (
+            "SELECT ?f (COUNT(?m) AS ?n) { ?f a ?c ; geo:hasGeometry ?g . ?g @ ?m } GROUP BY ?f",
+            &["SELECT ?f (COUNT(?m) AS ?n) { ?f a ?c ; geo:hasGeometry/@ ?m } GROUP BY ?f"],
+        ),
+        (
+            "SELECT ?f ?m { ?f a ?c OPTIONAL { ?f geo:hasGeometry ?g . ?g @ ?m } }",
+            &["SELECT ?f ?m { ?f a ?c OPTIONAL { ?f geo:hasGeometry/@ ?m } }"],
+        ),
+        (
+            "SELECT ?f { ?f a ?c FILTER EXISTS { ?f geo:hasGeometry ?g . ?g @ ?m FILTER(?m = 1 || ?m = false) } }",
+            &[
+                "SELECT ?f { ?f a ?c FILTER EXISTS { ?f geo:hasGeometry/@ ?m FILTER(?m = 1 || ?m = false) } }",
+            ],
+        ),
+        (
+            "SELECT ?f { ?f a ?c MINUS { ?f geo:hasGeometry ?g . ?g @ ?m FILTER(?m = 1 || ?m = false) } }",
+            &[
+                "SELECT ?f { ?f a ?c MINUS { ?f geo:hasGeometry/@ ?m FILTER(?m = 1 || ?m = false) } }",
+            ],
+        ),
+        // With a relation triple, whose rewrite is a DISTINCT of its own.
+        (
+            "SELECT ?f ?h ?m { ?f geo:sfIntersects ?h ; geo:hasGeometry ?g . ?g @ ?m . ?h a ex:Tank }",
+            &["SELECT ?f ?h ?m { ?f geo:sfIntersects ?h ; geo:hasGeometry/@ ?m . ?h a ex:Tank }"],
+        ),
+        // The value is not asked for.
+        (
+            "SELECT ?f { ?f geo:hasGeometry ?g . ?g @ ?m }",
+            &["SELECT ?f { ?f geo:hasGeometry/@ [] }"],
+        ),
+    ];
+    for (e, asserted) in [
+        (Engine::new().unwrap(), false),
+        (Engine::new().unwrap(), true),
+        (Engine::new_tripletrail(), false),
+        (Engine::new_tripletrail(), true),
+    ] {
+        e.load(RdfFormat::Turtle, FEATURES.as_bytes()).unwrap();
+        if asserted {
+            e.load(RdfFormat::Turtle, ASSERTED.as_bytes()).unwrap();
+        }
+        assert_eq!(
+            rows(
+                &e,
+                "SELECT ?m { ex:p2 geo:hasGeometry/geo:hasMetricLength ?m }"
+            )
+            .len(),
+            1
+        );
+        for property in properties {
+            let property = format!("geo:{property}");
+            for (named, others) in &forms {
+                let expected = rows(&e, &named.replace('@', &property));
+                for other in *others {
+                    let other = other.replace('@', &property);
+                    assert_eq!(rows(&e, &other), expected, "{other}, asserted: {asserted}");
+                }
+            }
+        }
+    }
+}

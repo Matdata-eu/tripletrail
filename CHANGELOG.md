@@ -110,6 +110,10 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- A path or a blank node from a feature to a computed property of its geometry, as
+  `?f geo:hasGeometry/geo:hasMetricLength ?l` or `?f geo:hasGeometry [ geo:hasMetricArea ?a ]`,
+  gives each feature its own value. It gave every feature the values of all geometries; the form
+  with a variable for the geometry was right (#1743).
 
 ## 0.7.0 - 2026-12-23
 
