@@ -89,7 +89,8 @@ More PostGIS functions:
   `ST_GeometryN`, `ST_Dimension`, `ST_CoordDim`, `ST_NDims`, `ST_ZMin`, `ST_ZMax`,
   `ST_IsClosed`, `ST_IsRing`, `ST_IsSimple`, `ST_IsEmpty`, `ST_IsValid`, `ST_IsValidReason`,
   `ST_IsCollection`, `ST_OrderingEquals`.
-- Constructors: `ST_Point`, `ST_MakeLine` (two geometries, or as an aggregate: see below),
+- Constructors: `ST_Point` (`x, y` and an optional SRID; for a height use `ST_MakePoint` or
+  `ST_PointZ`), `ST_MakeLine` (two geometries, or as an aggregate: see below),
   `ST_LineFromMultiPoint`, `ST_MakePolygon`,
   `ST_MakeEnvelope`, `ST_Collect`, `ST_Multi`, `ST_CollectionExtract`, `ST_Points`,
   `ST_GeomFromGeoJSON`, `ST_GeomFromGML`, `ST_GeomFromKML`, `ST_AsGeoJSON`, `ST_AsGML`,
@@ -139,7 +140,8 @@ More PostGIS functions:
   two-argument functions).
 
 - Z and M: `ST_MakePoint` with 3 or 4 ordinates, `ST_MakePointM`, `ST_PointZ`, `ST_PointM`,
-  `ST_PointZM`, `ST_HasZ`, `ST_HasM`, `ST_Force3D`/`ST_Force3DZ`/`ST_Force3DM`/`ST_Force4D`,
+  `ST_PointZM` (these three take an optional SRID last), `ST_HasZ`, `ST_HasM`,
+  `ST_Force3D`/`ST_Force3DZ`/`ST_Force3DM`/`ST_Force4D`,
   `ST_RotateX`/`ST_RotateY`/`ST_RotateZ`, `ST_FilterByM`, `ST_SetEffectiveArea` (the
   Visvalingam-Whyatt area as M).
 - Measures along lines: `ST_AddMeasure`, `ST_InterpolatePoint`, `ST_LocateAlong`,
