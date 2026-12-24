@@ -14,7 +14,7 @@ fullnameOverride: ""
 # Several replicas only make sense with read-only datasets on a ReadOnlyMany volume.
 replicaCount: 1
 
-# Automatic failover (#780): with enabled, `members` pods in a StatefulSet replace the
+# Automatic failover: with enabled, `members` pods in a StatefulSet replace the
 # Deployment (replicaCount is then not used). Each member keeps a copy of every dataset in
 # `datasets`; one leads each dataset and takes its writes, the others follow it, and when the
 # leader goes away the member with the newest data takes over within seconds. The members keep
@@ -46,7 +46,7 @@ readOnly: false
 
 # Bearer token for admin changes (/$/datasets, backups, swaps, /$/limits). Set value, or name
 # an existing Secret and its key. The chart installs only with both tokens, with authConfig,
-# or with open: true (#401).
+# or with open: true.
 adminToken:
   value: ""
   existingSecret: ""

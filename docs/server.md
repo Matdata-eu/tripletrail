@@ -463,12 +463,12 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (#232): the store's step (`reading`, `sorting`, `writing`, `entailing`), the triples read so
   far, and how much of the file has been read. `Store::load_progress()` gives the same step
   and count to code that loads through the store.
-- When a file is loaded, `tripletrail load` writes a `load step` line for each step of the
+- With `--verbose`, or for a file that took 10 s or more, `tripletrail load` writes a `load step` line for each step of the
   load (`read`, `sort`, `write`, `entail`) with its wall time and the process's peak memory so
   far, each followed by the time its parts kept a thread busy (`read/parse`,
   `read/add terms`, `sort/posg`, `write/dict-0.bin`...) (#730). The other commands that load
-  files (`serve --load`, `validate --data`, ...) write them only for a file that took 10 s or
-  more (#898).
+  files (`serve --load`, `validate --data`, ...) write them for a file that took 10 s or
+  more (#898). Its last line says how many quads the dataset has.
   `Store::load_steps()` gives them to code that loads through the store. See
   [store.md](store.md#where-a-bulk-load-spends-its-time-730).
 - `tripletrail load` (and every command that loads files: `serve --load`, `query --data`,

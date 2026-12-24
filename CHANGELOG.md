@@ -46,6 +46,11 @@ version by name. No change to the store format is planned between this candidate
   asks for `Literal('…')` or `NamedNode('…')`, as in pyoxigraph, in the engine and the remote
   client. The engine read it as an IRI, so a text with a colon found nothing, without an error
   (#1721).
+- The Python package's README and the guide show `Engine.export_geoparquet` and
+  `Engine.load_geoparquet`, with an example for GeoPandas (#1801).
+- `tripletrail --help` has one short line per command; `tripletrail COMMAND --help` keeps the long
+  text (#1819). `tripletrail load` ends with the number of quads in the dataset, and writes its
+  `load step` lines only for a file that took 10 seconds or more, or with the new `--verbose`.
 
 ### Performance
 
@@ -191,6 +196,9 @@ version by name. No change to the store format is planned between this candidate
   token, and list the `401` answer (#1734): a generated client has a place for the token, and
   Swagger UI shows **Authorize**. A server without tokens says nothing. See
   [the REST API](docs/server.md#rest-api-json-ld).
+- The Helm chart's ServiceMonitor scrapes each pod once with `failover.enabled` (#1809). It matched
+  all three Services, so figures summed over the pods counted double or triple. Each Service has an
+  `app.kubernetes.io/component` label now.
 
 ## 0.7.0 - 2026-12-23
 
