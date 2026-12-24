@@ -5730,7 +5730,8 @@ curl http://localhost:7878/kg/api/openapi.json
   case (`id`, `type`, `truncated` and the list parameters get a `_` after them). With `sh:maxCount 1` a key
   has one value, otherwise a list. Numbers and booleans are JSON's own; an IRI whose
   `sh:class` is another dataset's class is a reference `{id, type, label}` (the label from that
-  dataset's `tts:labelPath`); `rdf:langString` values are a language map (`{"en": …, "fr": …}`).
+  dataset's `tts:labelPath`; of labels in several languages, the one in the first language of
+  `Accept-Language`, else in English, then one without a language, then any, #1775); `rdf:langString` values are a language map (`{"en": …, "fr": …}`).
   A key whose values have a node shape (its `sh:node`, else the node shape of its
   `sh:class`) embeds them: a blank node, or an IRI that is no dataset's record, is an object
   with its `type`, the IRI as `id`, and a key per property shape of that node shape
@@ -5852,7 +5853,9 @@ curl http://localhost:7878/kg/api/openapi.json
     unknown code, a column the file lacks, a column in `columns` too, or a dataset whose geometry
     is missing or not written through one or two properties is a 400.
 
-  A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. `PUT`, `PATCH` and
+  A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. The tag
+  tells the reader's labels of its references apart, but `If-Match` leaves them aside, so a tag read in one
+  language is good for a write in another (#1775). `PUT`, `PATCH` and
   `DELETE` with `If-Match` (that tag, or `*` for any existing record) are refused with 412
   when the record has changed since: a client that reads, edits and writes back keeps others'
   changes.
