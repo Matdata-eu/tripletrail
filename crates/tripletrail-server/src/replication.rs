@@ -1205,8 +1205,9 @@ struct StatusInner {
     timeline: String,
     generation: u64,
     offset: u64,
-    /// The length of the log being read, as the leader last said.
-    end: u64,
+    /// The length of the log being read, as the leader last said; none until it has (at a
+    /// start, and after a new base or a move to the next log).
+    end: Option<u64>,
     retired: bool,
     /// Transactions applied since the server started, and bases copied.
     applied: u64,
@@ -1237,7 +1238,11 @@ impl Status {
 
     pub(crate) fn json(&self) -> Value {
         let s = self.inner.lock_unpoisoned();
-        let behind = !(s.offset >= s.end && !s.retired);
+        // Not known: not caught up (#1610).
+        let left = s
+            .end
+            .filter(|_| !s.retired)
+            .map(|end| end.saturating_sub(s.offset));
         let seconds = |t: Option<SystemTime>| {
             t.and_then(|t| SystemTime::now().duration_since(t).ok())
                 .map(|d| d.as_secs_f64())
@@ -1253,8 +1258,8 @@ impl Status {
             "generation": s.generation,
             "offset": s.offset,
             "leaderLength": s.end,
-            "behindBytes": if s.retired { None } else { Some(s.end.saturating_sub(s.offset)) },
-            "lagSeconds": if behind { seconds(s.caught_up) } else { Some(0.0) },
+            "behindBytes": left,
+            "lagSeconds": if left == Some(0) { Some(0.0) } else { seconds(s.caught_up) },
             "applied": s.applied,
             "bases": s.bases,
             "lastCommit": s.last_commit,
@@ -1937,7 +1942,7 @@ impl Follower {
             s.timeline = p.timeline;
             s.generation = p.generation;
             s.offset = p.offset;
-            s.end = 0;
+            s.end = None;
             s.retired = false;
         });
         Ok(())
@@ -2111,7 +2116,7 @@ impl Follower {
             s.generation = position.generation;
             s.offset = position.offset;
             s.applied_epoch = position.applied;
-            s.end = if next_log { 0 } else { end };
+            s.end = (!next_log).then_some(end);
             s.retired = retired && !next_log;
             s.applied += applied;
             s.last_commit = last_commit.or(s.last_commit);
@@ -2154,7 +2159,7 @@ impl Follower {
             s.timeline = position.timeline.clone();
             s.generation = position.generation;
             s.offset = 0;
-            s.end = 0;
+            s.end = None;
             s.retired = false;
             s.epoch = position.epoch;
             s.applied_epoch = position.applied;
@@ -2174,6 +2179,26 @@ impl Follower {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replica_is_not_caught_up_before_the_leader_said_how_long_its_log_is() {
+        let status = Status {
+            inner: Mutex::default(),
+            location: PathBuf::new(),
+            stop: Default::default(),
+            applying: Mutex::new(()),
+        };
+        status.set(|s| s.caught_up = Some(SystemTime::now() - Duration::from_secs(5)));
+        let v = status.json();
+        assert_eq!(v["behindBytes"], Value::Null, "{v}");
+        assert!(v["lagSeconds"].as_f64().unwrap() >= 5.0, "{v}");
+        status.set(|s| (s.offset, s.end) = (10, Some(10)));
+        let v = status.json();
+        assert_eq!(
+            (&v["behindBytes"], &v["lagSeconds"]),
+            (&json!(0), &json!(0.0))
+        );
+    }
 
     #[test]
     fn a_follower_logs_the_same_failure_at_most_every_30_s() {

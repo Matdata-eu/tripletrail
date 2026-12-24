@@ -175,6 +175,7 @@ fn the_list_pages_what_the_facets_count() {
             "status=http%3A%2F%2Fexample.com%2Fopen",
             "Station.status=http%3A%2F%2Fexample.com%2Fclosed",
             "status=http%3A%2F%2Fexample.com%2Fopen&bbox=4.15,50.15,4.55,50.55",
+            "graph=http://example.com/g2&bbox=4.15,50.15,4.75,50.75",
             "q=Station",
         ] {
             let query = format!("{both}&{filter}&limit=500");
@@ -201,6 +202,14 @@ fn the_list_pages_what_the_facets_count() {
             "{both}&status=http%3A%2F%2Fexample.com%2Fopen&bbox=4.15,50.15,4.55,50.55"
         ));
         assert_eq!(iris(&open), ["Station:s2", "Station:s4"], "warmed {warmed}");
+        let in_graph = list(&format!(
+            "{both}&graph=http://example.com/g2&bbox=4.15,50.15,4.75,50.75"
+        ));
+        assert_eq!(
+            iris(&in_graph),
+            ["Station:s6", "Station:s7"],
+            "warmed {warmed}"
+        );
         // None kept: no box.
         let none = list("collection=Station&bbox=10,10,11,11");
         assert_eq!(
