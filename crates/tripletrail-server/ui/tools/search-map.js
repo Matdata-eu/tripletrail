@@ -26,7 +26,7 @@ function mapQuery(model, collection, facets, others) {
   const q = new URLSearchParams();
   const left = [];
   const facet = (key) => (facets || []).find((f) => f.key === key);
-  const say = (w) => [w.key, w.op, w.label || w.value].filter((x) => x != null && x !== "").join(" ");
+  const say = (w) => [String(w.key).replace(/^@/, ""), w.op, w.label || w.value].filter((x) => x != null && x !== "").join(" ");
   const put = (w) => {
     const f = facet(w.key);
     if (!f) return false;

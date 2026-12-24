@@ -4816,7 +4816,9 @@ and `after` and `before` for dates. A number's pair has a bar chart above it (#1
 call only leaves the chart out. Four facets are open at first; a folded one asks nothing
 until it is opened. A class with `geometry` has a **Where** facet first (#1669): a place found
 with `/search/labels?geometry=true`, a typed point with a radius (`dwithin` of a `POINT`), or
-pasted WKT or GeoJSON (sent as WKT), with a relation and a distance, which set `area` below. A
+pasted WKT or GeoJSON (sent as WKT), with a relation and a distance, which set `area` below. Next
+is a folded **Geometry** facet (#1680): the types of `@geometry`, with **no geometry** (`missing`)
+first, and inside it **Length (m)** and **Area (m²)** when the class has lines or polygons. A
 model of more than 6,000 characters in an address is asked for with `POST` forms, and the page's
 link holds it behind its `#` (`#m=`). On the results' map
 (#1670) the Map page's tools draw the area, and its view gives a box: once, or with **Search as I
@@ -4919,6 +4921,19 @@ reader's shapes, and a limited caller sees only what it can read.
   - `before`, `after`, `on`: dates and times, compared as text, `on` by prefix (`2026-11`);
   - `true`, `false`: booleans.
 
+  A class with a geometry has three more keys (#1680), with the operators of a text or a number:
+
+  | Key | The value, of each geometry of the resource |
+  |---|---|
+  | `@geometry` | its type: `Point`, `LineString`, `MultiPolygon`, …; `missing` finds the resources without a geometry |
+  | `@length` | the length of a line, in metres; other geometries have none |
+  | `@area` | the area of a polygon, in square metres; other geometries have none |
+
+  Both measures are on the ellipsoid, whatever the coordinate system of the data. These keys are
+  for `where` and for `/search/values`, not for `show` or `sort`, and give no column. On a class
+  without a geometry they are a 422. For instance, the lines longer than a kilometre:
+  `{"class": "Section", "where": [{"key": "@length", "op": "gt", "value": 1000}]}`.
+
   `"area"` keeps the resources whose geometry (the class's `tts:geometry` ways, as the map draws
   it) is in a relation to an area:
 
@@ -4941,8 +4956,33 @@ reader's shapes, and a limited caller sees only what it can read.
 
   The count, the facet counts of `/search/values` and the SPARQL of `/search/sparql`, where an IRI
   stands as the WKT it had, follow the area. The Map page's **Search this area** (in a layer's
-  Filter panel) opens the Search page with the box the map shows. `"near"` is kept for a later
-  release and is a 422 until then.
+  Filter panel) opens the Search page with the box the map shows.
+
+  `"near"` (#1677) keeps the resources with a geometry at most `dist` metres (0 to 1,000,000)
+  from a geometry of another resource: one of the class `class` that meets the conditions of
+  `where`, which are those of an ordinary search on that class (none by default). For
+  instance, the signals at most 50 m from an open level crossing:
+
+  ```json
+  {"class": "Signal",
+   "near": {"class": "LevelCrossing", "dist": 50,
+            "where": [{"key": "status", "op": "is", "value": "open"}]}}
+  ```
+
+  Distances are those of `geof:distance`, between any two geometries of the two resources. A
+  resource is never near itself, also when both classes are the same. `near` goes together with
+  `area` (which is about the resources found, not those they are near), `where`, `q` and `ids`,
+  and the count and the facet counts of `/search/values` follow it. A class without a geometry,
+  on either side, is a 422, as is a condition the class does not take; an unknown class or
+  member of `near`, or a `dist` that is missing or out of range, is a 400. The caller's access
+  rules hold for both classes: a resource the caller may not read brings none near it.
+
+  The resources near another are listed once and the list is kept until the data changes, so the
+  rows, the count and every facet of a search share it. What is held meanwhile stays within the
+  dataset's query memory (**Query memory** above); a list that does not fit in a quarter of it, or in
+  64 MiB, is a 503, and a smaller `dist` or an `area` helps. The SPARQL that `/search/sparql` and
+  the answer show is plain GeoSPARQL that gives the same resources. On a store that joins every
+  pair, it can take much longer for a long distance.
 
   `"ids": [iri, …]` (at most 1,000) keeps only those resources; an id that is not an IRI is a
   422. The Records grid's **Show them in the grid**, after a CSV import, uses it (#1494).
@@ -4995,6 +5035,8 @@ reader's shapes, and a limited caller sees only what it can read.
   than `N`, a bucket per value (`from` = `to`); one value, one bucket; none, `min` and `max`
   null and no buckets. `at` works as above; `q` or `limit` with it is a 400, and a key that is
   not a number a 422. Two aggregate queries, under the request's timeout.
+  `@geometry` lists the types of the geometries; `@length` and `@area` take `buckets`, and the
+  answer then has their `unit`, `m` or `m2`. A resource with several geometries counts for each.
 
 ## OGC API – Features
 

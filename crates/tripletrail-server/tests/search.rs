@@ -1653,21 +1653,13 @@ fn a_bad_area_of_a_search_is_refused() {
             assert!(body.contains(reason), "{what}, {reason}: {body}");
         }
     }
-    // A class without a geometry, before its area is looked at; and what is to come.
+    // A class without a geometry, before its area is looked at.
     let (status, _, body) = find(
         &base,
         &json!({ "class": "Operator", "area": { "geometry": "http://example.com/nowhere" } }),
         None,
     );
     assert_eq!(status, 422, "{body}");
-    let near = json!({ "class": "Place", "near": { "class": "Zone", "dist": 50 } });
-    let (status, _, body) = find(&base, &near, None);
-    assert_eq!(status, 422, "{body}");
-    assert!(body.contains("near"), "{body}");
-    assert_eq!(
-        find(&base, &json!({ "class": "Place", "near": null }), None).0,
-        200
-    );
 }
 
 /// #1645: the facet counts take a long area as a form too, as the results do.
@@ -1693,4 +1685,425 @@ fn a_long_area_goes_in_a_form() {
     assert_eq!(names(&found), ["both", "equal", "inside", "line-inside"]);
     let sum: u64 = pairs(&post("values")).iter().map(|(_, n)| n).sum();
     assert_eq!(sum, 4);
+}
+
+/// A server on random points, lines and polygons of two classes around Brussels, some with two
+/// geometries and some with none.
+fn signals_and_crossings() -> String {
+    let mut seed = 7u64;
+    let mut random = move |below: u64| {
+        // An xorshift generator: the same data in every run.
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         ex:rail a ex:Operator ; rdfs:label \"Rail\" .\n",
+    );
+    for (class, name, count) in [("Signal", "s", 150), ("Crossing", "c", 60)] {
+        for i in 0..count {
+            let kind = ["open", "closed", "planned"][random(3) as usize];
+            ttl.push_str(&format!(
+                "ex:{name}{i} a ex:{class} ; rdfs:label \"{name} {i}\" ; ex:kind \"{kind}\" .\n"
+            ));
+            let geometries = match i % 10 {
+                0 => 0,
+                1 => 2,
+                _ => 1,
+            };
+            for _ in 0..geometries {
+                let x = 4.0 + random(20_000) as f64 / 100_000.0;
+                let y = 50.0 + random(20_000) as f64 / 100_000.0;
+                let (dx, dy) = (
+                    random(800) as f64 / 100_000.0,
+                    random(800) as f64 / 100_000.0 + 0.0001,
+                );
+                let wkt = match random(3) {
+                    0 => format!("POINT({x:.5} {y:.5})"),
+                    1 => format!("LINESTRING({x:.5} {y:.5}, {:.5} {:.5})", x + dx, y + dy),
+                    _ => format!(
+                        "POLYGON(({x:.5} {y:.5}, {:.5} {y:.5}, {x:.5} {:.5}, {x:.5} {y:.5}))",
+                        x + dx + 0.0001,
+                        y + dy
+                    ),
+                };
+                ttl.push_str(&format!(
+                    "ex:{name}{i} geo:hasGeometry [ geo:asWKT \"{wkt}\"^^geo:wktLiteral ] .\n"
+                ));
+            }
+        }
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    base
+}
+
+/// The names of the `?s` a SPARQL query answers, sorted.
+fn asked(base: &str, sparql: &str) -> Vec<String> {
+    let (status, _, answer) = get(&format!("{base}/net/query"), &[("query", sparql)]);
+    assert_eq!(status, 200, "{sparql}: {answer}");
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    let mut names: Vec<String> = answer["results"]["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let iri = r["s"]["value"].as_str().unwrap();
+            iri.trim_start_matches("http://example.com/").to_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// #1677: the resources near those of another class are those that a plain GeoSPARQL query
+/// finds by testing every pair, and the count, facet counts and SPARQL agree with them.
+#[test]
+fn a_search_keeps_the_resources_near_another_class() {
+    let base = signals_and_crossings();
+    let area = "POLYGON((4 50, 4.12 50, 4.12 50.12, 4 50.12, 4 50))";
+    let mut kept = Vec::new();
+    for dist in [0.0, 50.0, 400.0, 1_500.5] {
+        for (class, other) in [("Signal", "Crossing"), ("Signal", "Signal")] {
+            for (theirs, own, within) in [
+                (None, None, false),
+                (Some("open"), None, false),
+                (Some("open"), Some("closed"), false),
+                (None, None, true),
+                (Some("closed"), Some("planned"), true),
+            ] {
+                let is = |kind: &str| json!([{ "key": "kind", "op": "is", "value": kind }]);
+                let mut model = json!({ "class": class, "near": { "class": other, "dist": dist } });
+                let mut test = String::new();
+                if let Some(kind) = theirs {
+                    model["near"]["where"] = is(kind);
+                    test.push_str(&format!("?n ex:kind \"{kind}\" . "));
+                }
+                if let Some(kind) = own {
+                    model["where"] = is(kind);
+                    test.push_str(&format!("?s ex:kind \"{kind}\" . "));
+                }
+                if within {
+                    model["area"] = json!({ "geometry": area, "rel": "within" });
+                    test.push_str(&format!(
+                        "?s geo:hasGeometry/geo:asWKT ?w . \
+                         FILTER(geof:sfWithin(?w, \"{area}\"^^geo:wktLiteral)) "
+                    ));
+                }
+                let expected = asked(
+                    &base,
+                    &format!(
+                        "#pragma tt.spatial-rewrite off\n\
+                         PREFIX ex: <http://example.com/>\n\
+                         PREFIX geo: <http://www.opengis.net/ont/geosparql#>\n\
+                         PREFIX geof: <http://www.opengis.net/def/function/geosparql/>\n\
+                         SELECT DISTINCT ?s WHERE {{ \
+                           ?s a ex:{class} ; geo:hasGeometry/geo:asWKT ?a . \
+                           ?n a ex:{other} ; geo:hasGeometry/geo:asWKT ?b . {test} \
+                           FILTER(?s != ?n) \
+                           FILTER(geof:distance(?a, ?b, \
+                             <http://www.opengis.net/def/uom/OGC/1.0/metre>) <= {dist:?}) }}"
+                    ),
+                );
+                kept.push(expected.len());
+                let (status, found, body) = find(&base, &model, Some("200"));
+                assert_eq!(status, 200, "{model}: {body}");
+                assert_eq!(names(&found), expected, "{model}");
+                assert_eq!(found["count"], expected.len(), "{model}");
+                // Every signal has one kind; the facet leaves out no condition here.
+                let kinds = suggest(&base, &model, &[("key", "kind")]);
+                let sum: u64 = pairs(&kinds).iter().map(|(_, n)| n).sum();
+                assert_eq!(sum, expected.len() as u64, "{model}: {kinds}");
+                let (status, _, sparql) = get(
+                    &format!("{base}/net/search/sparql"),
+                    &[("m", &model.to_string()), ("limit", "200")],
+                );
+                assert_eq!(status, 200, "{sparql}");
+                assert_eq!(asked(&base, &sparql), expected, "{sparql}");
+                assert!(!sparql.contains("tripletrail"), "{sparql}");
+            }
+        }
+    }
+    // The cases hold something, and not everything (135 signals have a geometry).
+    assert!(
+        kept.iter().filter(|n| (1..135).contains(*n)).count() > 20,
+        "{kept:?}"
+    );
+}
+
+/// #1677: a mistake in `near` is refused with the map's words, never ignored.
+#[test]
+fn a_bad_near_of_a_search_is_refused() {
+    let base = signals_and_crossings();
+    let open = json!([{ "key": "kind", "op": "is", "value": "open" }]);
+    for (class, near, expected, reason) in [
+        ("Signal", json!(5), 400, "near is an object"),
+        ("Signal", json!({ "dist": 50 }), 400, "near needs a class"),
+        (
+            "Signal",
+            json!({ "class": "Crossing" }),
+            400,
+            "near needs a dist",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Crossing", "dist": -1 }),
+            400,
+            "metres, from 0 to",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Crossing", "dist": 1_000_001 }),
+            400,
+            "metres, from 0 to",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Crossing", "dist": "5 km" }),
+            400,
+            "metres, from 0 to",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Bridge", "dist": 50 }),
+            400,
+            "no class Bridge",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Crossing", "distance": 50 }),
+            400,
+            "Unknown member distance",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Crossing", "dist": 50, "where": open[0] }),
+            400,
+            "list of conditions",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Crossing", "dist": 50,
+                "where": [{ "key": "colour", "op": "is", "value": "red" }] }),
+            422,
+            "Crossing has no key colour",
+        ),
+        // A class without a geometry, on either side.
+        (
+            "Signal",
+            json!({ "class": "Operator", "dist": 50 }),
+            422,
+            "Operator has no geometry",
+        ),
+        (
+            "Operator",
+            json!({ "class": "Signal", "dist": 50 }),
+            422,
+            "Operator has no geometry",
+        ),
+    ] {
+        let model = json!({ "class": class, "near": near }).to_string();
+        for what in ["results", "values", "sparql"] {
+            let (status, _, body) = get(
+                &format!("{base}/net/search/{what}"),
+                &[("m", &model), ("key", "kind")],
+            );
+            assert_eq!(status, expected, "{what}, {model}: {body}");
+            assert!(body.contains(reason), "{what}, {model}: {body}");
+        }
+    }
+    let none = json!({ "class": "Signal", "near": null });
+    assert_eq!(find(&base, &none, None).0, 200);
+}
+
+/// Places of every kind of geometry: two lines of about 1 and 5 km in Belgium's Lambert 72, one
+/// of about 111 km in degrees, a square of 1 km² in Lambert 72, points, one resource with a
+/// point and a line, and two without a geometry.
+fn places_to_measure() -> String {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         ex:none1 a ex:Place ; rdfs:label \"none1\" ; ex:colour \"red\" .\n\
+         ex:none2 a ex:Place ; rdfs:label \"none2\" ; ex:colour \"blue\" .\n\
+         ex:rail a ex:Operator ; rdfs:label \"Rail\" .\n",
+    );
+    let lambert = "<http://www.opengis.net/def/crs/EPSG/0/31370> ";
+    for (name, colour, geometries) in [
+        ("p1", "red", vec!["POINT(4.4 50.8)".to_owned()]),
+        ("p2", "blue", vec!["POINT(4.5 50.9)".to_owned()]),
+        (
+            "km1",
+            "red",
+            vec![format!("{lambert}LINESTRING(150000 170000, 150000 171000)")],
+        ),
+        (
+            "km5",
+            "blue",
+            vec![format!(
+                "{lambert}MULTILINESTRING((150000 170000, 150000 172000), (151000 170000, 151000 173000))"
+            )],
+        ),
+        ("km111", "red", vec!["LINESTRING(4 50, 4 51)".to_owned()]),
+        (
+            "square",
+            "red",
+            vec![format!(
+                "{lambert}POLYGON((150000 170000, 151000 170000, 151000 171000, 150000 171000, 150000 170000))"
+            )],
+        ),
+        (
+            "both",
+            "blue",
+            vec![
+                "POINT(4.4 50.8)".to_owned(),
+                format!("{lambert}LINESTRING(150000 170000, 150000 171000)"),
+            ],
+        ),
+    ] {
+        let geometries: Vec<String> = geometries
+            .iter()
+            .map(|w| format!("[ geo:asWKT \"{w}\"^^geo:wktLiteral ]"))
+            .collect();
+        ttl.push_str(&format!(
+            "ex:{name} a ex:Place ; rdfs:label \"{name}\" ; ex:colour \"{colour}\" ; \
+             geo:hasGeometry {} .\n",
+            geometries.join(", ")
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    base
+}
+
+/// #1680: a geometry's type, and whether there is one, are conditions and have counts.
+#[test]
+fn a_search_filters_on_the_type_of_the_geometry() {
+    let base = places_to_measure();
+    let of = |conditions: Value| {
+        let (status, found, body) =
+            find(&base, &json!({"class": "Place", "where": conditions}), None);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(found["count"], names(&found).len(), "{body}");
+        names(&found)
+    };
+    let is = |kind: &str| json!({"key": "@geometry", "op": "is", "value": kind});
+    assert_eq!(of(json!([is("Point")])), ["both", "p1", "p2"]);
+    // A resource with two geometries is found by the type of each.
+    assert_eq!(of(json!([is("LineString")])), ["both", "km1", "km111"]);
+    let none = json!({"key": "@geometry", "op": "missing"});
+    assert_eq!(of(json!([none])), ["none1", "none2"]);
+    let some = json!({"key": "@geometry", "op": "exists"});
+    assert_eq!(of(json!([some])).len(), 7);
+    // Several types, or none, as the facet's ticks ask it; and beside another condition.
+    let any = json!({"any": [is("Polygon"), none]});
+    assert_eq!(of(json!([any])), ["none1", "none2", "square"]);
+    let red = json!({"key": "colour", "op": "is", "value": "red"});
+    assert_eq!(of(json!([any, red])), ["none1", "square"]);
+
+    let types = |model: Value| pairs(&suggest(&base, &model, &[("key", "@geometry")]));
+    let expected = |v: &[(&str, u64)]| -> Vec<(String, u64)> {
+        v.iter().map(|(k, n)| ((*k).to_owned(), *n)).collect()
+    };
+    let all = types(json!({"class": "Place"}));
+    assert_eq!(
+        all,
+        expected(&[
+            ("LineString", 3),
+            ("Point", 3),
+            ("MultiLineString", 1),
+            ("Polygon", 1)
+        ])
+    );
+    // Each count is what the condition finds.
+    for (kind, n) in &all {
+        assert_eq!(of(json!([is(kind)])).len() as u64, *n, "{kind}");
+    }
+    assert_eq!(
+        types(json!({"class": "Place", "where": [red]})),
+        expected(&[("LineString", 2), ("Point", 1), ("Polygon", 1)])
+    );
+    // Beside an area, which the point and the lines in Brussels meet.
+    let brussels =
+        json!({"class": "Place", "area": [4.39, 50.79, 4.41, 50.81], "where": [is("Point")]});
+    let (_, found, _) = find(&base, &brussels, None);
+    assert_eq!(names(&found), ["both", "p1"]);
+}
+
+/// #1680: lines have a length and polygons an area, in metres whatever the data's CRS.
+#[test]
+fn a_search_filters_on_length_and_area_in_metres() {
+    let base = places_to_measure();
+    let of = |key: &str, op: &str, value: &str| {
+        let model = json!({"class": "Place", "where": [{"key": key, "op": op, "value": value}]});
+        let (status, found, body) = find(&base, &model, None);
+        assert_eq!(status, 200, "{body}");
+        names(&found)
+    };
+    assert_eq!(of("@length", "between", "990..1010"), ["both", "km1"]);
+    assert_eq!(of("@length", "between", "4990..5010"), ["km5"]);
+    assert_eq!(of("@length", "gt", "100000"), ["km111"]);
+    assert_eq!(of("@area", "between", "990000..1010000"), ["square"]);
+    // A polygon has no length and a line no area.
+    assert_eq!(of("@length", "ge", "0"), ["both", "km1", "km111", "km5"]);
+    assert_eq!(of("@area", "ge", "0"), ["square"]);
+    assert_eq!(of("@length", "missing", "").len(), 5);
+
+    let model = json!({"class": "Place"});
+    let answer = suggest(&base, &model, &[("key", "@length"), ("buckets", "4")]);
+    assert_eq!(answer["unit"], "m");
+    assert_eq!(answer["kind"], "number");
+    assert_eq!(answer["total"], 4);
+    let buckets = answer["buckets"].as_array().unwrap();
+    let counts: Vec<u64> = buckets
+        .iter()
+        .map(|b| b["count"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, [3, 0, 0, 1]);
+    // The first bucket's bounds, as the facet sets them, find what it counts.
+    let range = format!("{}..{}", buckets[0]["from"], buckets[0]["to"]);
+    assert_eq!(of("@length", "between", &range).len(), 3);
+    let answer = suggest(&base, &model, &[("key", "@area"), ("buckets", "4")]);
+    assert_eq!(
+        (&answer["unit"], &answer["total"]),
+        (&json!("m2"), &json!(1))
+    );
+    // Narrowed to points, nothing is left to measure.
+    let points = json!({"class": "Place", "where": [{"key": "colour", "op": "is", "value": "blue"},
+        {"key": "@geometry", "op": "is", "value": "Polygon"}]});
+    let answer = suggest(&base, &points, &[("key", "@length"), ("buckets", "4")]);
+    assert_eq!(answer["total"], 0);
+}
+
+#[test]
+fn a_class_without_a_geometry_has_no_geometry_facets() {
+    let base = places_to_measure();
+    for key in ["@geometry", "@length", "@area"] {
+        let model = json!({"class": "Operator", "where": [{"key": key, "op": "exists"}]});
+        let (status, _, body) = find(&base, &model, None);
+        assert_eq!(status, 422, "{body}");
+        assert!(body.contains("has no geometry"), "{body}");
+    }
+    let wrong = json!({"class": "Place", "where": [{"key": "@volume", "op": "exists"}]});
+    assert_eq!(find(&base, &wrong, None).0, 422);
 }

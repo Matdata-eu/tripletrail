@@ -631,10 +631,22 @@ fn paths() -> Vec<String> {
         r#"{"class":"Feature","area":{"geometry":"urn:x:wip0"}}"#,
         r#"{"class":"Feature","area":{"geometry":"urn:x:rel1","rel":"dwithin","dist":500000}}"#,
         r#"{"class":"Feature","area":{"geometry":[2,2,7,7],"rel":"disjoint"}}"#,
+        // Near another (#1677): a hidden resource lets none through.
+        r#"{"class":"Feature","near":{"class":"Feature","dist":200000}}"#,
+        r#"{"class":"Feature","near":{"class":"Feature","dist":1000000,"where":[{"key":"kind","op":"is","value":"wip"}]}}"#,
     ] {
         paths.push(format!("/ds/search/results?limit=1000&m={}", encode(m)));
         paths.push(format!("/ds/search/sparql?m={}", encode(m)));
-        for key in ["kind", "n", "label", "sfWithin", "part"] {
+        for key in [
+            "kind",
+            "n",
+            "label",
+            "sfWithin",
+            "part",
+            "%40geometry",
+            "%40length",
+            "%40area",
+        ] {
             paths.push(format!(
                 "/ds/search/values?limit=100&key={key}&m={}",
                 encode(m)
