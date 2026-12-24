@@ -19,7 +19,7 @@ use tripletrail::oxigraph::model::{
     Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
 };
 use tripletrail::oxigraph::sparql::{CancellationToken, QueryResults};
-use tripletrail::shapes::Reader;
+use tripletrail::shapes::{Reader, common_datatype, datatypes_of};
 
 mod cql2;
 mod html;
@@ -995,10 +995,8 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
     if let Some(TermRef::Literal(l)) = shapes.object_for_subject_predicate(p, &sh("description")) {
         out.insert("description".into(), l.value().into());
     }
-    let xsd_type = match shapes.object_for_subject_predicate(p, &sh("datatype")) {
-        Some(TermRef::NamedNode(n)) => n.as_str().strip_prefix(XSD).map(str::to_owned),
-        _ => None,
-    };
+    let xsd_type = common_datatype(&datatypes_of(shapes, p))
+        .and_then(|n| n.as_str().strip_prefix(XSD).map(str::to_owned));
     let (kind, format) = match xsd_type.as_deref() {
         Some("boolean") => ("boolean", None),
         Some(
@@ -2173,10 +2171,8 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
                         path: path.clone(),
                         range: kind == TermRef::from(tts("Facet-Range").as_ref()),
                         text: kind == TermRef::from(tts("Facet-Text").as_ref()),
-                        datatype: match shapes.object_for_subject_predicate(p, &sh("datatype")) {
-                            Some(TermRef::NamedNode(d)) => Some(d.as_str().to_owned()),
-                            _ => None,
-                        },
+                        datatype: common_datatype(&datatypes_of(shapes, p))
+                            .map(|d| d.as_str().to_owned()),
                         unit: match shapes.object_for_subject_predicate(
                             p,
                             &NamedNode::new_unchecked("http://qudt.org/schema/qudt/hasUnit"),

@@ -278,6 +278,33 @@ fn validate_and_infer_on_a_dataset_read_only() {
             .unwrap(),
     );
     assert_eq!(v["conforms"], true);
+    // A graph that does not exist is named, not valid or without rules (#1709).
+    for op in ["validate", "infer"] {
+        for (shapes, graph, missing) in [
+            ("urn:nope", "default", "urn:nope"),
+            ("urn:shapes", "urn:nada", "urn:nada"),
+            ("urn:nope", "urn:shapes", "urn:nope"),
+        ] {
+            for accept in ["application/json", "text/turtle"] {
+                let r = ureq::get(&format!("{base}/$/datasets/kg/{op}"))
+                    .query("shapes", shapes)
+                    .query("graph", graph)
+                    .set("Accept", accept)
+                    .call();
+                let Err(ureq::Error::Status(404, r)) = r else {
+                    panic!("{op} of {shapes} on {graph}: {r:?}");
+                };
+                let body = r.into_string().unwrap();
+                assert!(body.contains(&format!("No graph <{missing}>")), "{body}");
+            }
+        }
+        // Both named and there: an answer.
+        let r = ureq::get(&format!("{base}/$/datasets/kg/{op}"))
+            .query("shapes", "urn:shapes")
+            .query("graph", "urn:shapes")
+            .call();
+        assert_eq!(status(r), 200, "{op}");
+    }
     assert_eq!(count(), before);
     assert_eq!(
         status(

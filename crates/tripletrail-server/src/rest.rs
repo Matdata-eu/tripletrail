@@ -44,7 +44,7 @@ use std::time::Duration;
 use tripletrail::oxigraph::model::{
     Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
 };
-use tripletrail::shapes::Reader;
+use tripletrail::shapes::{Reader, common_datatype, datatypes_of};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 const TTS: &str = "http://w3id.org/tripletrail/shapes#";
@@ -131,6 +131,9 @@ struct Field {
     iri: bool,
     /// `sh:class`.
     class: Option<NamedNode>,
+    /// The datatypes of a number whose values are of several (#1715), the narrowest first;
+    /// `datatype` is then the one that holds them all. Empty for any other key.
+    numbers: Vec<NamedNode>,
     /// The JSON Schema of one value.
     schema: Value,
     /// The keys of the values' node shape: blank nodes, and IRIs that are no dataset's
@@ -1002,6 +1005,7 @@ fn fields_of(
             Some(TermRef::NamedNode(n)) => Some(n.into_owned()),
             _ => None,
         };
+        let datatypes = datatypes_of(shapes, p);
         let class = named("class");
         let iri = class.is_some() || named("nodeKind").is_some_and(|k| k == sh("IRI"));
         // The shape of the values: `sh:node` when it has keys, else their class's.
@@ -1045,7 +1049,12 @@ fn fields_of(
             single: text(p, &sh("maxCount")).is_some_and(|n| n.trim() == "1"),
             required,
             inferred: text(p, &tts("inferred")).is_some_and(|b| b == "true"),
-            datatype: named("datatype"),
+            datatype: common_datatype(&datatypes),
+            numbers: if datatypes.len() > 1 {
+                datatypes
+            } else {
+                Vec::new()
+            },
             iri,
             class,
             embed,
@@ -1163,9 +1172,11 @@ fn key_terms(sets: &[ApiSet], fields: &[Field], ctx: &mut Map<String, Value>) {
             }
         } else if let Some(d) = &field.datatype {
             // JSON's own numbers and booleans, and plain strings, need no type.
-            let native = ["string", "boolean", "integer", "double"]
-                .iter()
-                .any(|t| d.as_str() == format!("{XSD}{t}"));
+            // Numbers of several datatypes have no one type to give.
+            let native = !field.numbers.is_empty()
+                || ["string", "boolean", "integer", "double"]
+                    .iter()
+                    .any(|t| d.as_str() == format!("{XSD}{t}"));
             if !native {
                 term.insert("@type".into(), d.as_str().into());
             }
