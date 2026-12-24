@@ -415,6 +415,12 @@ HarbourMarket,"Nominal track gauge: the vehicle needs 1435, the edge has 1668"
 A rule with its own `sh:message` gives that instead. See [compatibility](../routing.md#compatibility-shacl) for
 how rules are written and what the profile covers.
 
+In RINF data a section often has several tracks, and the queries above leave a section out when
+one of its tracks fails. The edge query
+[`profiles/era-sol-tracks.rq`](../../profiles/era-sol-tracks.rq) makes an edge of every track
+instead, so a route takes the track that fits and names it:
+[Network profiles](../routing.md#network-profiles) says which query suits which data.
+
 ## How far can you get
 
 `pgr_drivingDistance` gives every station reachable within a cost, here 30 km of
