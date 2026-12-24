@@ -1,9 +1,10 @@
 use crate::service::PgrError;
 use crate::{PGR, RAIL};
-use oxigraph::model::{NamedNode, Term};
+use oxigraph::model::{Literal, NamedNode, Term};
 use oxigraph::sparql::Variable;
 use spargebra::algebra::GraphPattern;
 use spargebra::term::{NamedNodePattern, TermPattern};
+use std::collections::HashMap;
 
 /// The pgRouting functions implemented so far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -598,6 +599,7 @@ impl Request {
         let mut criteria: Vec<String> = Vec::new();
         let mut max_paths = 100.0;
         let mut outputs = Vec::new();
+        let mut single = HashMap::new();
         for (predicate, object) in triples {
             let name = predicate
                 .strip_prefix(PGR)
@@ -611,6 +613,7 @@ impl Request {
                 _ => None,
             };
             if let Some(v) = vertex.clone() {
+                given_once(&mut single, &name, &v)?;
                 match name.as_str() {
                     "start_vid" | "root_vid" | "root_vertex" => {
                         start_vids.push(v);
@@ -697,21 +700,21 @@ impl Request {
                             .parse::<f64>()
                             .map_err(|_| PgrError::Request(format!("pgr:{name} must be numeric")))
                     };
-                    let flag = matches!(value, "true" | "1");
+                    let flag = || boolean(value).ok_or_else(|| not_boolean(&name, value));
                     match name.as_str() {
-                        "strict" => strict = flag,
-                        "U_turn_on_edge" | "u_turn_on_edge" => u_turn_on_edge = flag,
-                        "directed" => directed = flag,
+                        "strict" => strict = flag()?,
+                        "U_turn_on_edge" | "u_turn_on_edge" => u_turn_on_edge = flag()?,
+                        "directed" => directed = flag()?,
                         "heuristic" => heuristic = number()? as i64,
                         "factor" => factor = number()?,
                         "distance" | "max_cost" => distance = Some(number()?),
-                        "wait" => wait = flag,
+                        "wait" => wait = flag()?,
                         "tolerance" => tolerance = Some(number()?),
                         "concavity" => concavity = number()?,
                         "max_depth" => max_depth = Some(number()?),
                         "K" | "k" => k = Some(number()?),
-                        "heap_paths" => heap_paths = flag,
-                        "stop_on_first" => stop_on_first = flag,
+                        "heap_paths" => heap_paths = flag()?,
+                        "stop_on_first" => stop_on_first = flag()?,
                         "focus" => focus = Some(value.trim_start_matches('?').to_owned()),
                         "cap" => cap = number()?,
                         "max_paths" => max_paths = number()?,
@@ -1219,6 +1222,91 @@ impl Request {
             outputs,
         })
     }
+}
+
+/// The parameters that may be given several times: each value adds to the ones before it.
+const REPEATED: [&str; 15] = [
+    "contraction_order",
+    "criteria",
+    "criterion",
+    "end_vid",
+    "fine_end_vid",
+    "fine_start_vid",
+    "forbidden",
+    "forbidden_vertices",
+    "methods",
+    "point",
+    "root_vertex",
+    "root_vid",
+    "shape",
+    "start_vid",
+    "via",
+];
+
+/// Refuses a second, different value of a parameter that takes one (#1717): keeping either
+/// would answer another question than the one asked. `seen` holds the values so far.
+fn given_once(
+    seen: &mut HashMap<&'static str, Term>,
+    name: &str,
+    value: &Term,
+) -> Result<(), PgrError> {
+    // Two names of one parameter.
+    let one = match name {
+        "max_cost" => "distance",
+        "k" => "K",
+        "u_turn_on_edge" => "U_turn_on_edge",
+        "max_cycles" => "cycles",
+        "depot" => "depot_id",
+        "departure_time" => "departure",
+        name => name,
+    };
+    if REPEATED.contains(&one) {
+        return Ok(());
+    }
+    // An unknown name is refused where the parameters are read.
+    let Some(key) = PARAMETERS.iter().find(|p| **p == one) else {
+        return Ok(());
+    };
+    let Some(first) = seen.insert(key, value.clone()) else {
+        return Ok(());
+    };
+    if same_value(&first, value) {
+        return Ok(());
+    }
+    let advice = if one == "constraint" {
+        "join the conditions with && in one string"
+    } else {
+        "it takes one"
+    };
+    Err(PgrError::Request(format!(
+        "pgr:{name} is given two different values, {first} and {value}: {advice}"
+    )))
+}
+
+/// Whether two values of a parameter say the same: `2` and `2.0`, `true` and `"1"`.
+fn same_value(a: &Term, b: &Term) -> bool {
+    let (Term::Literal(x), Term::Literal(y)) = (a, b) else {
+        return a == b;
+    };
+    let number = |l: &Literal| l.value().parse::<f64>().ok();
+    x.value() == y.value()
+        || boolean(x.value()).is_some_and(|v| boolean(y.value()) == Some(v))
+        || number(x).is_some_and(|v| number(y) == Some(v))
+}
+
+/// The value of a boolean parameter, as `xsd:boolean` writes it.
+fn boolean(value: &str) -> Option<bool> {
+    match value {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// The error of a boolean parameter with another value (#1718), which would otherwise be taken
+/// as false: `pgr:directed "yes"` would send a route against a one-way street.
+fn not_boolean(name: &str, value: &str) -> PgrError {
+    PgrError::Request(format!("pgr:{name} must be true or false, not \"{value}\""))
 }
 
 fn collect(

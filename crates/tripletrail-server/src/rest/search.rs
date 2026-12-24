@@ -606,13 +606,42 @@ struct Model {
     area: Option<AreaSpec>,
     /// Another class whose resources the search's lie near (#1677).
     near: Option<Near>,
-    /// The key the rows are sorted by (`label` by default) and whether descending (#81).
-    sort: Option<(String, bool)>,
+    /// What the rows are sorted by (their label by default).
+    sort: Option<Sort>,
     /// Words the resource's label holds, case aside (#81).
     q: Option<String>,
     /// Only these resources (#1494: the records an import wrote), at most [`MAX_ROWS`].
     ids: Vec<NamedNode>,
 }
+
+/// The order of a search's rows.
+struct Sort {
+    by: By,
+    desc: bool,
+}
+
+#[derive(PartialEq)]
+enum By {
+    /// `label`, or a condition's or shown property (#81).
+    Key(String),
+    /// The distance to the search's area (#1679).
+    Area,
+    /// The distance to the nearest resource of the search's `near` (#1679).
+    Near,
+}
+
+impl Model {
+    /// The side whose distance the rows are sorted by, and show.
+    fn distance(&self) -> Option<&By> {
+        self.sort
+            .as_ref()
+            .map(|s| &s.by)
+            .filter(|by| matches!(by, By::Area | By::Near))
+    }
+}
+
+/// The variable of a row's distance.
+const DISTANCE: &str = "?distance";
 
 /// The `near` of a search (#1677): the resources with a geometry at most `dist` metres from one
 /// of another resource, of a class of its own (or the same) and under conditions of its own.
@@ -719,14 +748,14 @@ fn model(params: &Params) -> Result<Model, HttpError> {
     };
     let sort = match m.get("sort") {
         None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(key)) => Some((key.clone(), false)),
-        Some(o) => Some((
-            o.get("key")
-                .and_then(|k| k.as_str())
-                .ok_or_else(|| HttpError(422, "sort has no key".to_owned()))?
-                .to_owned(),
-            o.get("desc").and_then(|d| d.as_bool()).unwrap_or(false),
-        )),
+        Some(serde_json::Value::String(key)) => Some(Sort {
+            by: By::Key(key.clone()),
+            desc: false,
+        }),
+        Some(o) => Some(Sort {
+            by: sort_by(o, area.is_some(), near.is_some())?,
+            desc: o.get("desc").and_then(|d| d.as_bool()).unwrap_or(false),
+        }),
     };
     let q = m
         .get("q")
@@ -759,6 +788,26 @@ fn model(params: &Params) -> Result<Model, HttpError> {
         q,
         ids,
     })
+}
+
+/// What the `sort` object of a search names: a `key`, or the side of a `distance` (#1679) the
+/// search must have.
+fn sort_by(sort: &Value, area: bool, near: bool) -> Result<By, HttpError> {
+    let bad = |message: &str| Err(HttpError(422, message.to_owned()));
+    match (sort.get("key"), sort.get("distance")) {
+        (Some(_), Some(_)) => bad("sort takes a key or a distance, not both"),
+        (None, Some(side)) => match side.as_str() {
+            Some("area") if area => Ok(By::Area),
+            Some("near") if near => Ok(By::Near),
+            Some("area") => bad("Sort by the distance to the area: the search has no area"),
+            Some("near") => bad("Sort by the distance to the nearest: the search has no near"),
+            _ => bad("The distance of sort is \"area\" or \"near\""),
+        },
+        (key, None) => match key.and_then(Value::as_str) {
+            Some(key) => Ok(By::Key(key.to_owned())),
+            None => bad("sort has no key"),
+        },
+    }
 }
 
 /// The `near` of a search (#1677): `{"class", "where", "dist"}`.
@@ -1120,7 +1169,8 @@ fn pattern<'a>(
             None => set.members("?s"),
         };
         let narrow = m.area.is_some() || !m.ids.is_empty();
-        pattern.push(near_pattern(sets, set, of, mine, narrow, run)?);
+        let nearest = m.distance() == Some(&By::Near);
+        pattern.push(near_pattern(sets, set, of, mine, narrow, nearest, run)?);
     }
     let (kept, columns) = condition_patterns(sets, set, &m.conditions, skip)?;
     pattern.extend(kept);
@@ -1177,6 +1227,7 @@ fn near_pattern(
     of: &Near,
     mine: String,
     narrow: bool,
+    nearest: bool,
     run: Option<Run<'_>>,
 ) -> Result<String, HttpError> {
     let other = sets
@@ -1206,6 +1257,7 @@ fn near_pattern(
         },
         dist: of.dist,
         narrow,
+        nearest,
     };
     match run {
         Some(run) => Ok(near.values(run.entry, run.view, run.left())?.to_string()),
@@ -1298,12 +1350,43 @@ fn sparql<'a>(
             _ => select.push(format!("(MIN({0}) AS {0}_)", c.var)),
         }
     }
+    // The distance to sort by, last, so that the columns keep their places: the least of the
+    // resource's geometries, or the nearest resource's.
+    match (m.distance(), area, &set.geometry) {
+        (Some(By::Area), Some(area), Some(ways)) => {
+            pattern.push(format!(
+                "{} BIND({} AS ?areaD)",
+                ways.pattern("?s", "?areaDW"),
+                area.distance_from("?areaDW")
+            ));
+            select.push(format!("(MIN(?areaD) AS {DISTANCE})"));
+        }
+        (Some(By::Near), ..) => {
+            select.push(format!(
+                "(MIN({}) AS {DISTANCE})",
+                crate::near::DISTANCE_VAR
+            ));
+        }
+        _ => {}
+    }
     // By label, or by a column with one value per row (#81), then by label and IRI so that
     // pages follow each other.
     let by = match &m.sort {
         None => String::new(),
-        Some((key, _)) if key == "label" => String::new(),
-        Some((key, desc)) => {
+        Some(Sort {
+            by: By::Area | By::Near,
+            desc,
+        }) => match desc {
+            true => format!("DESC({DISTANCE}) "),
+            false => format!("{DISTANCE} "),
+        },
+        Some(Sort {
+            by: By::Key(key), ..
+        }) if key == "label" => String::new(),
+        Some(Sort {
+            by: By::Key(key),
+            desc,
+        }) => {
             let Some(c) = columns.iter().find(|c| &c.field.key == key) else {
                 return Err(bad(format!(
                     "Sort by {key}: it is no condition's or shown property"
@@ -1325,7 +1408,7 @@ fn sparql<'a>(
             }
         }
     };
-    let label_desc = matches!(&m.sort, Some((k, true)) if k == "label");
+    let label_desc = matches!(&m.sort, Some(Sort { by: By::Key(k), desc: true }) if k == "label");
     let label_order = if label_desc {
         "DESC(LCASE(STR(?l))) ?s"
     } else {
@@ -1948,6 +2031,13 @@ pub(crate) fn results(
                 "describe": describe_link(origin, ds, s.as_str()),
                 "values": values,
             });
+            // In metres, the last column when the rows are sorted by it.
+            if m.distance().is_some()
+                && let Some(Some(Term::Literal(l))) = r.last()
+                && let Ok(metres) = l.value().parse::<f64>()
+            {
+                row["distance"] = metres.into();
+            }
             if !left_out.is_empty() {
                 row["moreValues"] = left_out.into();
             }
@@ -1965,7 +2055,8 @@ pub(crate) fn results(
         })
         .collect();
     if csv {
-        return Ok(csv_reply(&set.slug, &columns, &rows));
+        let distance = m.distance().is_some();
+        return Ok(csv_reply(&set.slug, &columns, &rows, distance));
     }
     let body = json!({
         "class": set.slug,
@@ -1990,8 +2081,9 @@ pub(crate) fn results(
 
 /// The rows of a search as CSV (#81): `iri`, `label`, then a column per key; a resource is its
 /// IRI, several values are joined with ` | `, and a cell that a spreadsheet would run as a
-/// formula gets a `'` before it, as the REST API's CSV does.
-fn csv_reply(class: &str, columns: &[serde_json::Value], rows: &[serde_json::Value]) -> Reply {
+/// formula gets a `'` before it, as the REST API's CSV does. With `distance`, the metres the
+/// rows are sorted by come last.
+fn csv_reply(class: &str, columns: &[Value], rows: &[Value], distance: bool) -> Reply {
     fn cell(v: &serde_json::Value) -> String {
         match v {
             serde_json::Value::Null => String::new(),
@@ -2024,6 +2116,7 @@ fn csv_reply(class: &str, columns: &[serde_json::Value], rows: &[serde_json::Val
     let header: Vec<String> = ["iri", "label"]
         .into_iter()
         .chain(keys.iter().copied())
+        .chain(distance.then_some("distance (m)"))
         .map(quote)
         .collect();
     out.push_str(&header.join(","));
@@ -2032,6 +2125,9 @@ fn csv_reply(class: &str, columns: &[serde_json::Value], rows: &[serde_json::Val
         let mut line = vec![quote(&cell(&row["iri"])), quote(&cell(&row["label"]))];
         for k in &keys {
             line.push(quote(&cell(&row["values"][*k])));
+        }
+        if distance {
+            line.push(quote(&cell(&row["distance"])));
         }
         out.push_str(&line.join(","));
         out.push_str("\r\n");

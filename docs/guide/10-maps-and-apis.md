@@ -818,6 +818,35 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 "label":"Brussels-South"
 ```
 
+With an `area` or a `near`, the results can come nearest first: `sort` by the `distance` to the
+`area`, or to the nearest resource of `near`. Each row then has its `distance` in metres. These
+are the stations by their distance from Mechelen, up to 30 km:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
+  "class": "Station",
+  "area": {"geometry": "https://example.org/rail#MEC", "rel": "dwithin", "dist": 30000},
+  "sort": {"distance": "area"}}' \
+  | grep -o '"distance":[0-9]*\|"label":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"distance":0
+"label":"Mechelen"
+"distance":19503
+"label":"Brussels-North"
+"distance":21086
+"label":"Brussels-Central"
+"distance":22323
+"label":"Leuven"
+"distance":22611
+"label":"Antwerp-Central"
+"distance":22755
+"label":"Brussels-South"
+```
+
 A long polygon does not fit in an address: send the same parameters as a form instead, with
 `--data-urlencode` and no `-G`.
 
@@ -2277,12 +2306,18 @@ curl -s http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.org%2Frail
 {"detail":"No record https://example.org/rail#NOPE in Station","status":404,"title":"Not Found","type":"about:blank"}
 ```
 
+A key that holds whole numbers and decimals side by side (`12` and `3.5`) is a number too: `18` is
+stored as a whole number and `3.5` as a decimal, also when they are sent as text, and `"heavy"` is
+refused.
+
 The generated shapes describe the data as it is, so they only decide how values are read. Once
 the dataset has shapes of its own, every write is checked against the record's shape:
 `sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s. A record
 that breaks its shape is written all the same, and flagged: the answer has a
 `TripleTrail-Violations` header with how many violations it has, and a dry run (below) lists
-them. GraphQL mutations return the record with the violations as an error beside it. A record
+them. If the shapes themselves have a mistake and can't be used, that list holds one item with
+the constraint `notChecked` and the reason. GraphQL mutations return the record with the
+violations as an error beside it. A record
 comes with an `ETag`: send it back as `If-Match`, and the write is refused (412) if someone
 changed the record since you read it. A tag that is no longer the record's is refused:
 
