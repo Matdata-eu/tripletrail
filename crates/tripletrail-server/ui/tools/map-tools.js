@@ -218,7 +218,10 @@ const narrow = () => typeof matchMedia === "function" && matchMedia(NARROW).matc
 const OPEN_ENDED = new Set(["polygon", "corridor", "distance", "measure-area"]);
 
 /** The tools' map control and panel. `ctx`: {map, ui, icon(name), getArea(), setArea(area
- *  or null), layers: [{id, title}], sparql(query): the dataset's answer as SPARQL JSON}, the area being {area, rel, dist}. Returns {control, attach(), click(e),
+ *  or null), layers: [{id, title}], sparql(query): the dataset's answer as SPARQL JSON}, the area being {area, rel, dist}.
+ *  The Search page (#1670) also gives `areaOnly` (no measuring or coordinates), `id` (the panel's), and
+ *  `pref` ({rel, dist}, what the next area is drawn with), and its area may have a `label`, and be
+ *  `hidden` on the map. Returns {control, attach(), click(e),
  *  busy(), useFeature(iri, label), refresh()}. */
 function panel(ctx) {
   const { map, ui } = ctx;
@@ -228,7 +231,8 @@ function panel(ctx) {
   /** The last measurement, shown until another starts or it is cleared: {kind, pts}. */
   let measured = null;
   /** The relation and distance the next area is drawn with. */
-  const pref = { rel: "intersects", dist: DEFAULT_DIST };
+  const pref = ctx.pref || { rel: "intersects", dist: DEFAULT_DIST };
+  const id = ctx.id || "map-tools";
   /** The label of the feature whose geometry is the area. */
   let areaLabel = null;
   let pointer = null;
@@ -244,9 +248,9 @@ function panel(ctx) {
   let folded = false;
 
   const wrap = el("div", { class: "maplibregl-ctrl maplibregl-ctrl-group map-ctrl map-tools-wrap" });
-  const box = el("div", { class: "map-tools card", id: "map-tools", role: "region", "aria-label": "Map tools", hidden: true });
-  const toggle = el("button", { type: "button", class: "map-ctrl-btn", title: "Tools: filter by an area, measure, coordinates", "aria-label": "Map tools",
-    "aria-expanded": "false", "aria-controls": "map-tools", onclick: () => show(box.hidden) }, ctx.icon("tools"));
+  const box = el("div", { class: "map-tools card", id, role: "region", "aria-label": "Map tools", hidden: true });
+  const toggle = el("button", { type: "button", class: "map-ctrl-btn", title: ctx.areaOnly ? "Tools: draw an area to search in" : "Tools: filter by an area, measure, coordinates", "aria-label": "Map tools",
+    "aria-expanded": "false", "aria-controls": id, onclick: () => show(box.hidden) }, ctx.icon("tools"));
   wrap.append(toggle, box);
   const show = (on) => {
     box.hidden = !on;
@@ -341,7 +345,7 @@ function panel(ctx) {
     const add = (role, g, props = {}) => features.push({ type: "Feature", properties: { role, ...props }, geometry: g });
     const vertices = (pts) => pts.forEach((p) => add("vertex", { type: "Point", coordinates: p }));
     const a = ctx.getArea();
-    const g = a && !IS_IRI.test(a.area) && !LAYER.test(a.area) ? geometry.fromWkt(a.area) : null;
+    const g = a && !a.hidden && !IS_IRI.test(a.area) && !LAYER.test(a.area) ? geometry.fromWkt(a.area) : null;
     if (g) {
       const dist = a.rel === "dwithin" ? Number(a.dist) || 0 : 0;
       if (g.type === "Point" && dist > 0) add("area", { type: "Polygon", coordinates: [geometry.circle(g.coordinates, dist)] });
@@ -469,7 +473,7 @@ function panel(ctx) {
   /** What the area is, in words. */
   function describe(a) {
     if (!a) return "No area: draw one, or open a feature and filter by it.";
-    if (IS_IRI.test(a.area)) return "The geometry of " + (areaLabel || a.area) + ".";
+    if (IS_IRI.test(a.area)) return "The geometry of " + (areaLabel || a.label || a.area) + ".";
     const layer = LAYER.exec(a.area);
     if (layer) return "The features of " + layerTitle(layer[1]) + ", with its filters (a feature is not its own area).";
     const g = geometry.fromWkt(a.area);
@@ -483,7 +487,7 @@ function panel(ctx) {
    *  stop or open the whole panel again (#1381). */
   function fillFolded() {
     const close = el("button", { type: "button", class: "icon-btn close", title: "Close the tools", "aria-label": "Close the tools", onclick: () => { show(false); toggle.focus(); } }, "✕");
-    const unfold = el("button", { type: "button", class: "btn small", id: "map-tools-unfold", "aria-expanded": "false", "aria-controls": "map-tools",
+    const unfold = el("button", { type: "button", class: "btn small", id: id + "-unfold", "aria-expanded": "false", "aria-controls": id,
       title: "Show the whole Tools panel", onclick: () => { folded = false; fill(); box.querySelector("button[aria-pressed=true]")?.focus(); } }, "Show tools");
     liveResults = el("div", { class: "map-tools-results", "aria-live": "polite" });
     liveCoords = null;
@@ -546,7 +550,7 @@ function panel(ctx) {
       else ctx.setArea(pref.rel === "dwithin" ? { area: "layer:" + id, rel: "dwithin", dist: pref.dist } : { area: "layer:" + id, rel: pref.rel });
       refresh();
     } }, el("option", { value: "" }, "—"), layers.map((l) => el("option", { value: l.id, selected: !!(inLayer && inLayer[1] === l.id) }, l.title))) : null;
-    box.replaceChildren(
+    box.replaceChildren(...[
       el("div", { class: "map-tools-head" }, el("strong", {}, "Tools"), close),
       el("section", {},
         el("h4", {}, "Filter by an area"),
@@ -562,14 +566,14 @@ function panel(ctx) {
         a ? el("div", { class: "map-tools-row" },
           wkt ? el("button", { type: "button", class: "btn small", title: "Copy the area as WKT", onclick: () => ui.copyText(wkt, "WKT") }, "Copy WKT") : null,
           el("button", { type: "button", class: "btn small", title: "Show every feature again", onclick: () => { areaLabel = null; ctx.setArea(null); refresh(); } }, "Clear area")) : null),
-      el("section", {},
+      ctx.areaOnly ? null : el("section", {},
         el("h4", {}, "Measure"),
         el("div", { class: "map-tools-row" },
           tool("distance", "Distance", "Measure a length, leg by leg"),
           tool("measure-area", "Area", "Measure an area and its perimeter"),
           measured ? el("button", { type: "button", class: "btn small", onclick: () => { measured = null; draw(); fill(); } }, "Clear") : null),
         liveResults),
-      el("section", {},
+      ctx.areaOnly ? null : el("section", {},
         el("h4", {}, "Coordinates"),
         el("p", { class: "small" }, "Pointer ", liveCoords, el("span", { class: "muted" }, " (latitude, longitude)")),
         ctx.sparql ? el("label", { class: "map-tools-rel small" }, "Also in EPSG ", el("input", { type: "text", inputmode: "numeric", class: "map-tools-dist", value: epsg,
@@ -582,7 +586,7 @@ function panel(ctx) {
           } })) : "",
         geometry.epsgIri(epsg) ? el("p", { class: "small" }, "EPSG:" + epsg.replace(/^EPSG:/i, "") + " ", liveProjected, el("span", { class: "muted" }, " (x, y)")) : "",
         el("div", { class: "map-tools-row" }, tool("point", "Copy a point", "Click the map to copy that point as WKT" + (geometry.epsgIri(epsg) ? ", in the EPSG code" : "")))),
-      mode ? el("p", { class: "map-tools-hint small", role: "status" }, HINTS[mode.kind] + (mode.kind === "point" || mode.kind === "rect" || mode.kind === "circle" ? " Esc stops." : " " + END)) : "");
+      mode ? el("p", { class: "map-tools-hint small", role: "status" }, HINTS[mode.kind] + (mode.kind === "point" || mode.kind === "rect" || mode.kind === "circle" ? " Esc stops." : " " + END)) : ""].filter(Boolean));
     live();
   }
   const layerTitle = (id) => ((ctx.layers || []).find((l) => l.id === id) || { title: id }).title;

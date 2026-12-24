@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const W = require("../tools/search-where.js");
-const { mapQuery } = require("../tools/search-map.js");
+const { mapQuery, boxWkt } = require("../tools/search-map.js");
 
 const BXS = "https://example.org/rail#BXS";
 const BOX = [4.3, 50.8, 4.4, 50.9];
@@ -80,4 +80,15 @@ test("pasted: WKT as it is, GeoJSON as WKT, and what is wrong with neither", () 
   says("POINT EMPTY", /empty/);
   says("CIRCLE(1 2)", /CIRCLE is no geometry type/);
   says("LINESTRING(" + Array.from({ length: 30000 }, (_, i) => "4." + i + " 50").join(", ") + ")", /too long: at most 200,000 bytes/);
+});
+
+test("the map's tools: another relation keeps the box or the place, a drawing replaces it", () => {
+  const box = W.toTools(BOX, boxWkt);
+  assert.equal(box.area, "POLYGON((4.3 50.8, 4.4 50.8, 4.4 50.9, 4.3 50.9, 4.3 50.8))");
+  assert.deepEqual(W.fromTools({ area: box.area, rel: "within" }, BOX, boxWkt), { geometry: BOX, rel: "within" });
+  const place = { geometry: BXS, rel: "within", label: "Brussels-South" };
+  assert.deepEqual(W.fromTools({ area: BXS, rel: "dwithin", dist: 50 }, place, boxWkt), { geometry: BXS, rel: "dwithin", dist: 50, label: "Brussels-South" });
+  assert.deepEqual(W.fromTools({ area: "POINT(4 50)", rel: "dwithin", dist: 9 }, place, boxWkt), { geometry: "POINT(4 50)", rel: "dwithin", dist: 9 });
+  assert.equal(W.fromTools(null, place, boxWkt), undefined);
+  assert.equal(W.toTools(undefined, boxWkt), null);
 });

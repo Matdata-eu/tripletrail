@@ -2083,3 +2083,183 @@ fn a_search_is_sorted_by_distance() {
         assert!(body.contains(reason), "{model}: {body}");
     }
 }
+
+/// Places of every kind of geometry: two lines of about 1 and 5 km in Belgium's Lambert 72, one
+/// of about 111 km in degrees, a square of 1 km² in Lambert 72, points, one resource with a
+/// point and a line, and two without a geometry.
+fn places_to_measure() -> String {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         ex:none1 a ex:Place ; rdfs:label \"none1\" ; ex:colour \"red\" .\n\
+         ex:none2 a ex:Place ; rdfs:label \"none2\" ; ex:colour \"blue\" .\n\
+         ex:rail a ex:Operator ; rdfs:label \"Rail\" .\n",
+    );
+    let lambert = "<http://www.opengis.net/def/crs/EPSG/0/31370> ";
+    for (name, colour, geometries) in [
+        ("p1", "red", vec!["POINT(4.4 50.8)".to_owned()]),
+        ("p2", "blue", vec!["POINT(4.5 50.9)".to_owned()]),
+        (
+            "km1",
+            "red",
+            vec![format!("{lambert}LINESTRING(150000 170000, 150000 171000)")],
+        ),
+        (
+            "km5",
+            "blue",
+            vec![format!(
+                "{lambert}MULTILINESTRING((150000 170000, 150000 172000), (151000 170000, 151000 173000))"
+            )],
+        ),
+        ("km111", "red", vec!["LINESTRING(4 50, 4 51)".to_owned()]),
+        (
+            "square",
+            "red",
+            vec![format!(
+                "{lambert}POLYGON((150000 170000, 151000 170000, 151000 171000, 150000 171000, 150000 170000))"
+            )],
+        ),
+        (
+            "both",
+            "blue",
+            vec![
+                "POINT(4.4 50.8)".to_owned(),
+                format!("{lambert}LINESTRING(150000 170000, 150000 171000)"),
+            ],
+        ),
+    ] {
+        let geometries: Vec<String> = geometries
+            .iter()
+            .map(|w| format!("[ geo:asWKT \"{w}\"^^geo:wktLiteral ]"))
+            .collect();
+        ttl.push_str(&format!(
+            "ex:{name} a ex:Place ; rdfs:label \"{name}\" ; ex:colour \"{colour}\" ; \
+             geo:hasGeometry {} .\n",
+            geometries.join(", ")
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    base
+}
+
+/// #1680: a geometry's type, and whether there is one, are conditions and have counts.
+#[test]
+fn a_search_filters_on_the_type_of_the_geometry() {
+    let base = places_to_measure();
+    let of = |conditions: Value| {
+        let (status, found, body) =
+            find(&base, &json!({"class": "Place", "where": conditions}), None);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(found["count"], names(&found).len(), "{body}");
+        names(&found)
+    };
+    let is = |kind: &str| json!({"key": "@geometry", "op": "is", "value": kind});
+    assert_eq!(of(json!([is("Point")])), ["both", "p1", "p2"]);
+    // A resource with two geometries is found by the type of each.
+    assert_eq!(of(json!([is("LineString")])), ["both", "km1", "km111"]);
+    let none = json!({"key": "@geometry", "op": "missing"});
+    assert_eq!(of(json!([none])), ["none1", "none2"]);
+    let some = json!({"key": "@geometry", "op": "exists"});
+    assert_eq!(of(json!([some])).len(), 7);
+    // Several types, or none, as the facet's ticks ask it; and beside another condition.
+    let any = json!({"any": [is("Polygon"), none]});
+    assert_eq!(of(json!([any])), ["none1", "none2", "square"]);
+    let red = json!({"key": "colour", "op": "is", "value": "red"});
+    assert_eq!(of(json!([any, red])), ["none1", "square"]);
+
+    let types = |model: Value| pairs(&suggest(&base, &model, &[("key", "@geometry")]));
+    let expected = |v: &[(&str, u64)]| -> Vec<(String, u64)> {
+        v.iter().map(|(k, n)| ((*k).to_owned(), *n)).collect()
+    };
+    let all = types(json!({"class": "Place"}));
+    assert_eq!(
+        all,
+        expected(&[
+            ("LineString", 3),
+            ("Point", 3),
+            ("MultiLineString", 1),
+            ("Polygon", 1)
+        ])
+    );
+    // Each count is what the condition finds.
+    for (kind, n) in &all {
+        assert_eq!(of(json!([is(kind)])).len() as u64, *n, "{kind}");
+    }
+    assert_eq!(
+        types(json!({"class": "Place", "where": [red]})),
+        expected(&[("LineString", 2), ("Point", 1), ("Polygon", 1)])
+    );
+    // Beside an area, which the point and the lines in Brussels meet.
+    let brussels =
+        json!({"class": "Place", "area": [4.39, 50.79, 4.41, 50.81], "where": [is("Point")]});
+    let (_, found, _) = find(&base, &brussels, None);
+    assert_eq!(names(&found), ["both", "p1"]);
+}
+
+/// #1680: lines have a length and polygons an area, in metres whatever the data's CRS.
+#[test]
+fn a_search_filters_on_length_and_area_in_metres() {
+    let base = places_to_measure();
+    let of = |key: &str, op: &str, value: &str| {
+        let model = json!({"class": "Place", "where": [{"key": key, "op": op, "value": value}]});
+        let (status, found, body) = find(&base, &model, None);
+        assert_eq!(status, 200, "{body}");
+        names(&found)
+    };
+    assert_eq!(of("@length", "between", "990..1010"), ["both", "km1"]);
+    assert_eq!(of("@length", "between", "4990..5010"), ["km5"]);
+    assert_eq!(of("@length", "gt", "100000"), ["km111"]);
+    assert_eq!(of("@area", "between", "990000..1010000"), ["square"]);
+    // A polygon has no length and a line no area.
+    assert_eq!(of("@length", "ge", "0"), ["both", "km1", "km111", "km5"]);
+    assert_eq!(of("@area", "ge", "0"), ["square"]);
+    assert_eq!(of("@length", "missing", "").len(), 5);
+
+    let model = json!({"class": "Place"});
+    let answer = suggest(&base, &model, &[("key", "@length"), ("buckets", "4")]);
+    assert_eq!(answer["unit"], "m");
+    assert_eq!(answer["kind"], "number");
+    assert_eq!(answer["total"], 4);
+    let buckets = answer["buckets"].as_array().unwrap();
+    let counts: Vec<u64> = buckets
+        .iter()
+        .map(|b| b["count"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, [3, 0, 0, 1]);
+    // The first bucket's bounds, as the facet sets them, find what it counts.
+    let range = format!("{}..{}", buckets[0]["from"], buckets[0]["to"]);
+    assert_eq!(of("@length", "between", &range).len(), 3);
+    let answer = suggest(&base, &model, &[("key", "@area"), ("buckets", "4")]);
+    assert_eq!(
+        (&answer["unit"], &answer["total"]),
+        (&json!("m2"), &json!(1))
+    );
+    // Narrowed to points, nothing is left to measure.
+    let points = json!({"class": "Place", "where": [{"key": "colour", "op": "is", "value": "blue"},
+        {"key": "@geometry", "op": "is", "value": "Polygon"}]});
+    let answer = suggest(&base, &points, &[("key", "@length"), ("buckets", "4")]);
+    assert_eq!(answer["total"], 0);
+}
+
+#[test]
+fn a_class_without_a_geometry_has_no_geometry_facets() {
+    let base = places_to_measure();
+    for key in ["@geometry", "@length", "@area"] {
+        let model = json!({"class": "Operator", "where": [{"key": key, "op": "exists"}]});
+        let (status, _, body) = find(&base, &model, None);
+        assert_eq!(status, 422, "{body}");
+        assert!(body.contains("has no geometry"), "{body}");
+    }
+    let wrong = json!({"class": "Place", "where": [{"key": "@volume", "op": "exists"}]});
+    assert_eq!(find(&base, &wrong, None).0, 422);
+}

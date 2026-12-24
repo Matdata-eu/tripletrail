@@ -3476,6 +3476,11 @@ version.
   with 503 like a hash join (#811). Beyond the limit it holds, while it reads a part, the
   values of the part's key (8 bytes each), and the geometries of the candidates it tests,
   parsed (#811).
+  A side may hold a sub-select among its triples (`{ SELECT DISTINCT ?x { … } }`): it is
+  evaluated on its own, and its rows join as term ids. A side of another shape (a `UNION`, an
+  `OPTIONAL`), or a sub-select far smaller than the other side, gives the join's pairs as a
+  `VALUES` block. When that block, counted four times, would pass the limit, the join is made
+  on term ids where that is possible, else the query fails with 503 (#1688).
   A test against a constant geometry (`geof:sfIntersects(?w, "POLYGON(…)")`) puts its index
   candidates in the query as a `VALUES` block of their literals. When that block, about four
   times its literals' text on its way to the evaluator, would pass the limit (#1551), the
@@ -4818,7 +4823,9 @@ until it is opened. A class with `geometry` has a **Where** facet first (#1669):
 with `/search/labels?geometry=true`, a typed point with a radius (`dwithin` of a `POINT`), or
 pasted WKT or GeoJSON (sent as WKT), with a relation and a distance, which set `area` below. A
 model of more than 6,000 characters in an address is asked for with `POST` forms, and the page's
-link holds it behind its `#` (`#m=`). In the page's link the area also keeps the place's name as `label`, which the page does not send. Other conditions ("Section where line contains 2") are edited under
+link holds it behind its `#` (`#m=`). On the results' map
+(#1670) the Map page's tools draw the area, and its view gives a box: once, or with **Search as I
+move the map** when each movement stops. In the page's link the area also keeps the place's name as `label`, which the page does not send. Other conditions ("Section where line contains 2") are edited under
 **Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
 the link (`?m=`, the JSON below), so links made before keep working. The results (#1267) show
@@ -4916,6 +4923,19 @@ reader's shapes, and a limited caller sees only what it can read.
     **Find and replace** counts what it would change with these;
   - `before`, `after`, `on`: dates and times, compared as text, `on` by prefix (`2026-11`);
   - `true`, `false`: booleans.
+
+  A class with a geometry has three more keys (#1680), with the operators of a text or a number:
+
+  | Key | The value, of each geometry of the resource |
+  |---|---|
+  | `@geometry` | its type: `Point`, `LineString`, `MultiPolygon`, …; `missing` finds the resources without a geometry |
+  | `@length` | the length of a line, in metres; other geometries have none |
+  | `@area` | the area of a polygon, in square metres; other geometries have none |
+
+  Both measures are on the ellipsoid, whatever the coordinate system of the data. These keys are
+  for `where` and for `/search/values`, not for `show` or `sort`, and give no column. On a class
+  without a geometry they are a 422. For instance, the lines longer than a kilometre:
+  `{"class": "Section", "where": [{"key": "@length", "op": "gt", "value": 1000}]}`.
 
   `"area"` keeps the resources whose geometry (the class's `tts:geometry` ways, as the map draws
   it) is in a relation to an area:
@@ -5025,6 +5045,8 @@ reader's shapes, and a limited caller sees only what it can read.
   than `N`, a bucket per value (`from` = `to`); one value, one bucket; none, `min` and `max`
   null and no buckets. `at` works as above; `q` or `limit` with it is a 400, and a key that is
   not a number a 422. Two aggregate queries, under the request's timeout.
+  `@geometry` lists the types of the geometries; `@length` and `@area` take `buckets`, and the
+  answer then has their `unit`, `m` or `m2`. A resource with several geometries counts for each.
 
 ## OGC API – Features
 
