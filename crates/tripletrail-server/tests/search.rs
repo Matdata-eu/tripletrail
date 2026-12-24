@@ -12,7 +12,8 @@ fn start() -> String {
          ex:pn a ex:Station ; rdfs:label \"Paris Nord\" .\n\
          ex:pn3 a ex:Station ; rdfs:label \"Paris Nord Poste 3\" .\n\
          ex:ge a ex:Station ; rdfs:label \"Gent-Sint-Pieters\"@nl, \"Gand-Saint-Pierre\"@fr .\n\
-         ex:koln a ex:Station ; rdfs:label \"Köln Hbf\" .\n",
+         ex:koln a ex:Station ; rdfs:label \"Köln Hbf\" .\n\
+         ex:liege a ex:Station ; rdfs:label \"Lie\u{300}ge-Guillemins\" .\n",
     );
     for i in 0..12 {
         ttl.push_str(&format!(
@@ -121,6 +122,14 @@ fn resources_are_found_by_their_labels() {
     // Case and accents aside, any language.
     assert_eq!(labels(&search(&base, "q=KOLN")), ["Köln Hbf"]);
     assert_eq!(labels(&search(&base, "q=gand")), ["Gand-Saint-Pierre"]);
+    // The accent as a character of its own, in the label (#1769) and in the search.
+    for q in ["q=liege", "q=Li%C3%A8ge", "q=lie%CC%80ge%20gui"] {
+        assert_eq!(
+            labels(&search(&base, q)),
+            ["Lie\u{300}ge-Guillemins"],
+            "{q}"
+        );
+    }
 
     // At most 5 of a class unless a class is asked for.
     let paris = search(&base, "q=paris");
