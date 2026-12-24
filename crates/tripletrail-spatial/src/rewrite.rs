@@ -3470,12 +3470,16 @@ impl<'a> Rewriter<'a> {
                             }
                         }
                     }
+                    // A block left out below takes its distances with it: its BIND stays, and
+                    // that of an earlier join's block is still bound there.
+                    let bound = self.distance_bound.clone();
                     if let Some((values, sides)) =
                         self.join_values(plan, (&a, &b), &inner, &given, &left, &conjuncts)
                     {
                         // The block must bind what links it, or the join would not hold.
                         let scope = in_scope(&values);
                         if !linked.iter().all(|v| scope.contains(v)) {
+                            self.distance_bound = bound;
                             continue;
                         }
                         let rows = block_rows(&values);
@@ -3484,6 +3488,7 @@ impl<'a> Rewriter<'a> {
                             note_slow(started, || {
                                 format!("{} left to the FILTER: {rows} more pairs", plan.conjunct)
                             });
+                            self.distance_bound = bound;
                             continue;
                         }
                         pairs_total = pairs_total.saturating_add(rows);
@@ -4048,6 +4053,18 @@ impl<'a> Rewriter<'a> {
                 } else {
                     fixed.substitute(&expr)
                 };
+                // The FILTER now reads the geometries of those distances too, beside the BINDs
+                // (#1690): one more mention each, or a join would leave out a geometry that
+                // only a BIND reads, and the BIND would leave its variable unbound.
+                let mut read = HashSet::new();
+                for call in fixed.distances.values() {
+                    expression_variables(call, &mut read);
+                }
+                for v in read {
+                    if let Some(n) = self.mentions.get_mut(v.as_str()) {
+                        *n += 1;
+                    }
+                }
                 let inner = self.walk(*inner);
                 // A FILTER applies to its whole group, BINDs included: the BINDs it does not
                 // read are applied after it, so the tests see the group's join itself (and its
