@@ -68,7 +68,7 @@ const metres = (m) => (m < 1000 ? m + " m" : Math.round(m) / 1000 + " km");
 
 /** A `POINT` as the facet writes it (longitude, latitude), as numbers, or null. */
 function pointOf(geometry) {
-  const m = typeof geometry === "string" && /^\s*POINT\s*\(\s*(-?[\d.]+)\s+(-?[\d.]+)\s*\)\s*$/i.exec(geometry);
+  const m = typeof geometry === "string" && /^\s*POINT\s*\(\s*(-?[\d.]+(?:e-?\d+)?)\s+(-?[\d.]+(?:e-?\d+)?)\s*\)\s*$/i.exec(geometry);
   return m ? [Number(m[1]), Number(m[2])] : null;
 }
 
@@ -239,6 +239,12 @@ function body({ el, find, get, set }) {
   return { nodes, refresh };
 }
 
+/** The area of the Map page, `{area, rel, dist, label}`, as a search's; undefined for another
+ *  layer's features, which a search does not take. `boxOf` finds the box a WKT was made of. */
+function fromMap(area, boxOf) {
+  if (!area || !area.area || /^layer:/.test(area.area)) return undefined;
+  return read({ geometry: boxOf(area.area) || area.area, rel: area.rel, dist: area.dist, label: area.label });
+}
 /** The area as the map's tools read it, `{area, rel, dist, label}`: `boxWkt` writes a box as the
  *  polygon to draw. */
 function toTools(area, boxWkt) {
@@ -319,4 +325,4 @@ function placeBox(el, find, shown, pick) {
   return { input, element: el("div", { class: "sb-pick sb-where-pick" }, input, list, status), reset: () => { input.value = shown(); } };
 }
 
-export { metres, distance, BAD_DISTANCE, DEFAULT_DIST, RELATIONS, isBox, isPlace, read, make, parts, sent, sentence, place, wayOf, pointWkt, pasted, gone, body, next, toTools, fromTools };
+export { metres, distance, BAD_DISTANCE, DEFAULT_DIST, RELATIONS, isBox, isPlace, read, make, parts, sent, sentence, place, wayOf, pointWkt, pasted, gone, body, next, toTools, fromTools, fromMap };

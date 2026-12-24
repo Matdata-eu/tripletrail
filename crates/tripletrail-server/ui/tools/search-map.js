@@ -6,6 +6,16 @@ const ring = (w, s, e, n) => `(${w} ${s}, ${e} ${s}, ${e} ${n}, ${w} ${n}, ${w} 
 /** A box as the polygon the map draws: across the antimeridian its east lies past 180. */
 const boxWkt = ([w, s, e, n]) => `POLYGON(${ring(w, s, w > e ? e + 360 : e, n)})`;
 
+/** A box as the WKT the server reads: two polygons across the antimeridian. */
+const areaWkt = ([w, s, e, n]) => (w > e ? `MULTIPOLYGON((${ring(w, s, 180, n)}), (${ring(-180, s, e, n)}))` : boxWkt([w, s, e, n]));
+/** The box that `areaWkt` wrote as `wkt`, or null: a box stays one on its way to the Map page
+ *  and back. */
+function boxOf(wkt) {
+  const x = (String(wkt).match(/-?[\d.]+/g) || []).map(Number);
+  const box = /^MULTI/.test(wkt) ? [x[0], x[1], x[12], x[5]] : [x[0], x[1], x[2], x[5]];
+  return box.every(Number.isFinite) && box[1] < box[3] && areaWkt(box) === wkt ? box : null;
+}
+
 /** What a map shows, `[west, south, east, north]` as MapLibre gives it (past 180 where the view
  *  crosses the antimeridian), as the box a search takes: its west is then more than its east. */
 function viewBox([w, s, e, n]) {
@@ -66,17 +76,16 @@ function mapQuery(model, collection, facets, others) {
   if (model.q) left.push(`the name search "${model.q}"`);
   // The area: a box (as a polygon), or a geometry with its relation and distance (#1669).
   const { geometry, rel, dist } = Array.isArray(model.area) ? { geometry: model.area } : model.area || {};
-  if (Array.isArray(geometry) && geometry.length === 4) {
-    const [w, s, e, n] = geometry;
-    // One across the antimeridian is two.
-    q.set("area", w > e ? `MULTIPOLYGON((${ring(w, s, 180, n)}), (${ring(-180, s, e, n)}))` : boxWkt(geometry));
-  } else if (typeof geometry === "string") {
+  if (Array.isArray(geometry) && geometry.length === 4) q.set("area", areaWkt(geometry));
+  else if (typeof geometry === "string") {
     // The Map page keeps its filters in its address, which a long geometry does not fit.
     if (geometry.length > 4000) left.push("the geometry given, which is too long for its link");
     else q.set("area", geometry);
   }
   if (q.has("area") && rel && rel !== "intersects") q.set("rel", rel);
   if (q.has("area") && rel === "dwithin") q.set("dist", String(dist));
+  // The place's name, which the Map page shows and gives back (#1671).
+  if (q.has("area") && model.areaLabel) q.set("area-label", model.areaLabel);
   if (model.nearSaid) left.push(model.nearSaid);
   const hide = (others || []).filter((id) => id !== collection);
   if (hide.length) q.set("hide", hide.join(","));
@@ -231,4 +240,4 @@ async function show(element, { get = fetch, base, vendor, ds, collection, rows, 
     refresh: () => { if (tools && ready) tools.refresh(); }, view: () => viewBox(map.getBounds().toArray().flat()) };
 }
 
-export { mapQuery, boxWkt, viewBox, leftNote, featureId, show };
+export { mapQuery, boxWkt, boxOf, viewBox, leftNote, featureId, show };

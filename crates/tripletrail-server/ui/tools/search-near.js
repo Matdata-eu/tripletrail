@@ -17,21 +17,24 @@ function read(near) {
  *  words ("OP", "LevelCrossing") stays as it is. */
 const lower = (title) => (/^\p{Lu}(?!\p{Lu})/u.test(title) && !/^\S*\p{Ll}\p{Lu}/u.test(title) ? title[0].toLowerCase() + title.slice(1) : title);
 
+/** A name with its article: "a level crossing", "an OP". */
+const one = (name) => (/^[aeiou]/i.test(name) ? "an " : "a ") + name;
+
 /** The filter as its chip reads: "within 50 m of a level crossing whose status is open". `title`
  *  is the other class's, `own` says that it is the search's own class, and `conditions` are the
  *  other class's as the chips say them. */
 function sentence(near, title, own, conditions) {
   const name = lower(title);
-  const one = own ? "another " : /^[aeiou]/i.test(name) ? "an " : "a ";
-  return `within ${metres(near.dist)} of ${one}${name}` + (conditions.length ? " whose " + conditions.map(lower).join(" and ") : "");
+  return `within ${metres(near.dist)} of ${own ? "another " + name : one(name)}` + (conditions.length ? " whose " + conditions.map(lower).join(" and ") : "");
 }
 
 /** What the server's error about the other class means to the reader, or null when `e` is about
- *  something else: the class is gone (or not theirs to read), or too much is near it. */
+ *  something else: the class is gone (or not theirs to read), or too much is near it. The server's
+ *  messages are matched by their text: rest/search.rs and near.rs say so where they are written. */
 function wrong(e, near, title) {
   if (!near) return null;
   if (e.status === 400 && /^near: no class /.test(e.message)) return `There is no ${title} to be near: the class may be gone, or you may not read it.`;
-  if (e.status === 503 && /near another than its memory/.test(e.message)) return `Too many results are near a ${title} to list them: give a smaller distance, or an area as well.`;
+  if (e.status === 503 && /near another than its memory/.test(e.message)) return `Too many results are near ${one(lower(title))} to list them: give a smaller distance, or an area as well.`;
   return null;
 }
 
@@ -104,4 +107,4 @@ function body({ el, classes, own, get, set, filters, count, both }) {
   return { element, sync };
 }
 
-export { read, sentence, wrong, lower, body };
+export { read, sentence, wrong, lower, one, body };

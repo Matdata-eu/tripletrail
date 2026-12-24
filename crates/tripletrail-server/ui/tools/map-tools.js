@@ -219,9 +219,9 @@ const OPEN_ENDED = new Set(["polygon", "corridor", "distance", "measure-area"]);
 
 /** The tools' map control and panel. `ctx`: {map, ui, icon(name), getArea(), setArea(area
  *  or null), layers: [{id, title}], sparql(query): the dataset's answer as SPARQL JSON}, the area being {area, rel, dist}.
- *  The Search page (#1670) also gives `areaOnly` (no measuring or coordinates), `id` (the panel's), and
- *  `pref` ({rel, dist}, what the next area is drawn with), and its area may have a `label`, and be
- *  `hidden` on the map. Returns {control, attach(), click(e),
+ *  An area that is a feature may have its name as `label`. The Search page (#1670) also gives
+ *  `areaOnly` (no measuring or coordinates), `id` (the panel's), and `pref` ({rel, dist}, what the
+ *  next area is drawn with), and its area may be `hidden` on the map. Returns {control, attach(), click(e),
  *  busy(), useFeature(iri, label), refresh()}. */
 function panel(ctx) {
   const { map, ui } = ctx;
@@ -233,8 +233,6 @@ function panel(ctx) {
   /** The relation and distance the next area is drawn with. */
   const pref = ctx.pref || { rel: "intersects", dist: DEFAULT_DIST };
   const id = ctx.id || "map-tools";
-  /** The label of the feature whose geometry is the area. */
-  let areaLabel = null;
   let pointer = null;
   let liveResults = null;
   let liveCoords = null;
@@ -333,7 +331,7 @@ function panel(ctx) {
       measured = { kind, pts: pts.slice() };
     }
     mode = null;
-    if (area) { areaLabel = null; ctx.setArea(area); }
+    if (area) ctx.setArea(area);
     stop();
   }
 
@@ -473,7 +471,7 @@ function panel(ctx) {
   /** What the area is, in words. */
   function describe(a) {
     if (!a) return "No area: draw one, or open a feature and filter by it.";
-    if (IS_IRI.test(a.area)) return "The geometry of " + (areaLabel || a.label || a.area) + ".";
+    if (IS_IRI.test(a.area)) return "The geometry of " + (a.label || a.area) + ".";
     const layer = LAYER.exec(a.area);
     if (layer) return "The features of " + layerTitle(layer[1]) + ", with its filters (a feature is not its own area).";
     const g = geometry.fromWkt(a.area);
@@ -545,7 +543,6 @@ function panel(ctx) {
     const layers = ctx.layers || [];
     const byLayer = layers.length ? el("select", { "aria-label": "Select by location: the layer whose features are the area", onchange: (e) => {
       const id = e.target.value;
-      areaLabel = null;
       if (!id) ctx.setArea(null);
       else ctx.setArea(pref.rel === "dwithin" ? { area: "layer:" + id, rel: "dwithin", dist: pref.dist } : { area: "layer:" + id, rel: pref.rel });
       refresh();
@@ -565,7 +562,7 @@ function panel(ctx) {
         rel === "dwithin" || (mode && mode.kind === "corridor") ? el("label", { class: "map-tools-rel small" }, "Distance ", metres, " m") : null,
         a ? el("div", { class: "map-tools-row" },
           wkt ? el("button", { type: "button", class: "btn small", title: "Copy the area as WKT", onclick: () => ui.copyText(wkt, "WKT") }, "Copy WKT") : null,
-          el("button", { type: "button", class: "btn small", title: "Show every feature again", onclick: () => { areaLabel = null; ctx.setArea(null); refresh(); } }, "Clear area")) : null),
+          el("button", { type: "button", class: "btn small", title: "Show every feature again", onclick: () => { ctx.setArea(null); refresh(); } }, "Clear area")) : null),
       ctx.areaOnly ? null : el("section", {},
         el("h4", {}, "Measure"),
         el("div", { class: "map-tools-row" },
@@ -590,16 +587,14 @@ function panel(ctx) {
     live();
   }
   const layerTitle = (id) => ((ctx.layers || []).find((l) => l.id === id) || { title: id }).title;
-  const withRel = (a, rel, dist) => (rel === "dwithin" ? { area: a.area, rel, dist: a.rel === "dwithin" ? a.dist : dist } : { area: a.area, rel });
+  const withRel = (a, rel, dist) => ({ area: a.area, rel, ...(rel === "dwithin" ? { dist: a.rel === "dwithin" ? a.dist : dist } : {}), ...(a.label ? { label: a.label } : {}) });
 
   /** Draws and lists the area again, after it changed. */
   function refresh() { draw(); fill(); }
 
   /** The geometry of feature `iri` as the area, from the detail panel. */
   function useFeature(iri, label) {
-    areaLabel = label || null;
-    const rel = pref.rel;
-    ctx.setArea(rel === "dwithin" ? { area: iri, rel, dist: pref.dist } : { area: iri, rel });
+    ctx.setArea(withRel({ area: iri, label: label || undefined }, pref.rel, pref.dist));
     show(true);
     refresh();
   }
@@ -615,7 +610,6 @@ function panel(ctx) {
   }
   /** For the context menu: the layers filtered to what lies within the panel's distance of `p`. */
   function nearHere(p) {
-    areaLabel = null;
     ctx.setArea({ area: geometry.toWkt({ type: "Point", coordinates: p }), rel: "dwithin", dist: pref.dist });
     show(true);
     refresh();

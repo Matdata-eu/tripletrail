@@ -805,7 +805,7 @@ async function run(more) {
         // The server's own words repeat the whole geometry.
         : /^area: not a WKT geometry/.test(e.message) ? "The server cannot read the geometry given under Where: check its coordinates and its CRS." : e.message, " ",
       gone ? [el("button", { class: "btn small", type: "button", onclick: () => { model.area = undefined; draw(); changed(); } }, "Search anywhere"), " "] : null,
-      notNear ? [el("button", { class: "btn small", type: "button", onclick: () => { model.near = undefined; draw(); changed(); } }, `Not near a ${nearTitle}`), " "] : null,
+      notNear ? [el("button", { class: "btn small", type: "button", onclick: () => { model.near = undefined; draw(); changed(); } }, `Not near ${Near.one(Near.lower(nearTitle))}`), " "] : null,
       el("button", { class: "btn small", type: "button", onclick: () => run() }, "Retry")));
   }
 }
@@ -924,7 +924,7 @@ function mapPageLink(c) {
   // The note is the link's description, read out with it (#1380).
   const a = el("a", { class: "btn small", id: "sb-map-page", href: ui.ctx.link("map", ds), "data-route": true, "aria-describedby": "sb-map-left" }, "Open on the Map page");
   facts(ds, c.map).then(({ facets, others }) => {
-    const { query, left } = SearchMap.mapQuery({ ...sent, nearSaid: model.near && nearSaid() }, c.map, facets, others);
+    const { query, left } = SearchMap.mapQuery({ ...sent, areaLabel: model.area && model.area.label, nearSaid: model.near && nearSaid() }, c.map, facets, others);
     a.href = ui.ctx.link("map", ds, query);
     note.textContent = SearchMap.leftNote(left);
   });
@@ -1221,7 +1221,7 @@ function setSaved(ds, list) {
 function suggestedName() {
   const c = classOf(model.class);
   const n = sentModel().where.length;
-  return [c.title, model.q ? `"${model.q.trim()}"` : null, model.near ? nearSaid() : null, n ? `${n} condition${n > 1 ? "s" : ""}` : null].filter(Boolean).join(", ");
+  return [c.title, model.q ? `"${model.q.trim()}"` : null, model.area ? Where.sentence(model.area) : null, model.near ? nearSaid() : null, n ? `${n} condition${n > 1 ? "s" : ""}` : null].filter(Boolean).join(", ");
 }
 function toggleSaveForm(button, open) {
   const form = document.getElementById("sb-save-form");

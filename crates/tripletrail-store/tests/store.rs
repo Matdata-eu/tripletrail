@@ -4731,7 +4731,9 @@ fn log_bytes(dir: &Path) -> u64 {
         .unwrap()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("wal-"))
-        .map(|e| e.metadata().unwrap().len())
+        // A checkpoint may delete a log between the listing and here.
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
         .sum()
 }
 

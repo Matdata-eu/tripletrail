@@ -154,6 +154,7 @@ impl Near<'_> {
                 if hit {
                     bytes += s.as_str().len() + 3;
                     if bytes > list_bytes {
+                        // The Search page knows this message by its text (search-near.js).
                         return Err(HttpError(
                             503,
                             format!(

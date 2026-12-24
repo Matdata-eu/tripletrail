@@ -1025,3 +1025,55 @@ fn joins_on_ids_stay_within_the_query_memory() {
         "{error}"
     );
 }
+
+#[test]
+fn a_join_with_a_sub_select_stays_within_the_query_memory() {
+    // #1688: a side with a sub-select joins on term ids too, its rows a table, where every pair
+    // was written with the text of its terms. 625 spots, each near more than 100 others.
+    let e = Engine::new_tripletrail();
+    e.load_quads(grid("p", "Spot", 625, 25, 10.0, 60.0, 0.001))
+        .unwrap();
+    let near = "?q geo:hasGeometry/geo:asWKT ?qw . \
+                ?p a ex:Spot ; geo:hasGeometry/geo:asWKT ?pw \
+                BIND(geof:distance(?pw, ?qw, <http://www.opengis.net/def/uom/OGC/1.0/metre>) AS ?d) \
+                FILTER(?p != ?q && ?d < 600)";
+    let grouped = |side: &str| {
+        format!(
+            "SELECT ?q (COUNT(*) AS ?n) (MIN(?d) AS ?m) (MAX(?d) AS ?x) \
+             WHERE {{ {side} {near} }} GROUP BY ?q"
+        )
+    };
+    let all = "{ SELECT DISTINCT ?q { ?q a ex:Spot } }";
+    // Twice each: a sub-select's duplicates count.
+    let twice = "{ SELECT ?q { ?q a ex:Spot VALUES ?i { 1 2 } } }";
+    let few = "{ SELECT ?q { ?q a ex:Spot } ORDER BY ?q LIMIT 10 }";
+    // Not joined on ids: a union is no sub-select.
+    let union = "{ ?q a ex:Spot } UNION { ?q a ex:None }";
+    for (side, rows, ids) in [
+        (all, 625, true),
+        (twice, 625, true),
+        (few, 10, false),
+        (union, 625, false),
+    ] {
+        let q = grouped(side);
+        let (n, decisions) = check(&e, &q);
+        assert_eq!(n, rows, "{side}");
+        assert_eq!(on_ids(&decisions).is_some(), ids, "{side}: {decisions:?}");
+    }
+    // Past the memory, the few of a LIMIT are joined on ids after all.
+    let whole = sorted(&e, &grouped(few));
+    let limited = e.with_query_memory(512 << 10);
+    assert_eq!(sorted(&limited, &grouped(few)), whole);
+    let stats = limited.last_spatial_stats();
+    assert!(on_ids(&stats.decisions).is_some(), "{stats:?}");
+    // What cannot be fails with the memory error, rather than going past it.
+    let error = e
+        .with_query_memory(8 << 20)
+        .query(&format!("{PREFIXES}{}", grouped(union)))
+        .err()
+        .expect("pairs past the query memory fail");
+    assert!(
+        error.to_string().contains("more memory than its limit"),
+        "{error}"
+    );
+}

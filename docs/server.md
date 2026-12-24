@@ -3476,6 +3476,11 @@ version.
   with 503 like a hash join (#811). Beyond the limit it holds, while it reads a part, the
   values of the part's key (8 bytes each), and the geometries of the candidates it tests,
   parsed (#811).
+  A side may hold a sub-select among its triples (`{ SELECT DISTINCT ?x { … } }`): it is
+  evaluated on its own, and its rows join as term ids. A side of another shape (a `UNION`, an
+  `OPTIONAL`), or a sub-select far smaller than the other side, gives the join's pairs as a
+  `VALUES` block. When that block, counted four times, would pass the limit, the join is made
+  on term ids where that is possible, else the query fails with 503 (#1688).
   A test against a constant geometry (`geof:sfIntersects(?w, "POLYGON(…)")`) puts its index
   candidates in the query as a `VALUES` block of their literals. When that block, about four
   times its literals' text on its way to the evaluator, would pass the limit (#1551), the
@@ -4823,7 +4828,9 @@ first, and inside it **Length (m)** and **Area (m²)** when the class has lines 
 model of more than 6,000 characters in an address is asked for with `POST` forms, and the page's
 link holds it behind its `#` (`#m=`). On the results' map
 (#1670) the Map page's tools draw the area, and its view gives a box: once, or with **Search as I
-move the map** when each movement stops. In the page's link the area also keeps the place's name as `label`, which the page does not send. Other conditions ("Section where line contains 2") are edited under
+move the map** when each movement stops. **Search this area** on the Map page and **Open on the
+Map page** carry the area with its relation and distance (#1671); the Map page's link keeps a
+place's name as `area-label`, for the reader only. In the page's link the area also keeps the place's name as `label`, which the page does not send. Other conditions ("Section where line contains 2") are edited under
 **Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
 the link (`?m=`, the JSON below), so links made before keep working. The results (#1267) show

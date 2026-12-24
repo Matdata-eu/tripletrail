@@ -718,10 +718,12 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
   The search pages up to its millionth result; narrow it to see past that.
 
 - **Search this area**, in a layer's **Filter** panel on the Map page, opens the Search page
-  on that class within the area the map shows, as an "In the map area" chip and in the **Where**
-  facet. Its × searches everywhere again.
+  on that class in the area the map is filtered by (drawn, or a feature's geometry) with its
+  relation and distance, else within what the map shows. The area shows as a chip and in the
+  **Where** facet, and the chip's × searches everywhere again. **Open on the Map page**
+  takes it back. An area of another layer's features stays on the Map page.
 - **Save search** keeps the search under a name, in your browser, for the dataset: the class,
-  text, conditions, columns, sort and view. **Saved (n)**, beside the class tabs, lists them:
+  text, conditions, area, columns, sort and view. **Saved (n)**, beside the class tabs, lists them:
   click one to open it again, or **Rename** or **Remove** it. They stay in this browser only;
   to give a search to someone else, send its link.
 - **Copy link** gives a link that opens the same search, the class, text, conditions,

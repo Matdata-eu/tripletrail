@@ -196,7 +196,7 @@ test("Near: nothing of the other class, a class that is gone, and none for a cla
   await near(page).getByRole("status").filter({ hasText: "No Level crossing matches these filters" }).waitFor();
   await page.goto(link({ class: "Station", near: { class: "Tunnel", dist: 50 } }));
   await page.locator("#sb-results").getByRole("alert").filter({ hasText: "There is no Tunnel to be near" }).waitFor();
-  await page.getByRole("button", { name: "Not near a Tunnel" }).click();
+  await page.getByRole("button", { name: "Not near a tunnel" }).click();
   await found(page, "10 of 10 Station");
   // Another class with a geometry keeps it, one without drops it.
   await page.goto(link({ class: "Station", near: { class: "LevelCrossing", dist: 50 } }));

@@ -28,7 +28,7 @@ test("sentence: reads as one, with the other class's conditions", () => {
 test("wrong: only the errors about the other class", () => {
   const near = { class: "x", dist: 50, where: [] };
   assert.match(N.wrong({ status: 400, message: "near: no class x to search" }, near, "Crossing"), /no Crossing to be near/);
-  assert.match(N.wrong({ status: 503, message: "The search finds more resources near another than its memory holds (9): give a smaller dist, or an area" }, near, "Crossing"), /smaller distance/);
+  assert.match(N.wrong({ status: 503, message: "The search finds more resources near another than its memory holds (9): give a smaller dist, or an area" }, near, "Crossing"), /near a crossing to list them: give a smaller distance/);
   assert.equal(N.wrong({ status: 503, message: "timeout" }, near, "Crossing"), null);
   assert.equal(N.wrong({ status: 400, message: "near: no class x to search" }, undefined, ""), null);
 });
