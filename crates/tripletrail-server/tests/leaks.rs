@@ -1000,6 +1000,14 @@ fn compare(pair: &Pair) {
         ("GET", "/$/datasets/ds/shapes", None),
         ("GET", "/$/datasets/ds/validate", None),
         ("GET", "/$/datasets/ds/infer", None),
+        // Whether a graph exists is not told to a caller who may not read it (#1709).
+        ("GET", "/$/datasets/ds/validate?shapes=urn:wip", None),
+        ("GET", "/$/datasets/ds/infer?shapes=urn:wip", None),
+        (
+            "GET",
+            "/$/datasets/ds/validate?shapes=urn:release&graph=urn:wip",
+            None,
+        ),
         ("GET", "/$/validate/query?query=SELECT%20*%20%7B%7D", None),
         ("POST", "/$/datasets", None),
         ("POST", "/$/datasets/ds/swap", None),

@@ -1119,6 +1119,16 @@ fn term(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Term, S
         }
         _ => return Err("Expects a string, a number or a boolean".to_owned()),
     };
+    // Among numbers of several datatypes (#1715), the narrowest that takes the text: 18 stays a
+    // whole number beside 3.5.
+    if let Some(literal) = field
+        .numbers
+        .iter()
+        .map(|d| Literal::new_typed_literal(lexical.as_str(), d.clone()))
+        .find(|l| tripletrail::shacl::has_datatype(l, l.datatype().as_str()))
+    {
+        return Ok(literal.into());
+    }
     let datatype = match (&field.datatype, value) {
         (Some(d), _) => d.clone(),
         (None, Value::Number(n)) if n.is_i64() || n.is_u64() => xsd::INTEGER.into_owned(),
