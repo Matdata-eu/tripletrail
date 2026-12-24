@@ -97,6 +97,10 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- The Map page's *Colour by* draws the colours of its key when a property has the same value in two
+  datatypes, such as `160` and `"160"`: every feature stayed in the layer's own colour. The key and
+  the filters list such a value once, and `/{ds}/tiles/facets` answers it once with its counts added
+  up (#1727).
 
 ## 0.7.0 - 2026-12-23
 
