@@ -1222,14 +1222,16 @@ fn geometric_median(pts: &[Coord<f64>], tol: f64, max_iter: usize) -> Option<Coo
     Some(y)
 }
 
+/// The geometry of a WKT text, of one of the types `expected` (any for none), in the CRS of
+/// `srid_arg`. SRID 0 is PostGIS's "not given": the text's own CRS, or CRS84.
 pub(crate) fn typed_text(text: &str, expected: &[&str], srid_arg: Option<&Term>) -> Option<Term> {
     let t: Term = Literal::new_typed_literal(text, crate::literal::WKT_LITERAL).into();
     let g = geom(&t)?;
     let kind = crate::postgis::postgis_type(&g.geometry);
     (expected.is_empty() || expected.contains(&kind)).then_some(())?;
-    let crs = match srid_arg {
-        Some(s) => crs_of_srid(int(s)?)?,
-        None => g.crs.clone(),
+    let crs = match srid_arg.map(int) {
+        None | Some(Some(0)) => g.crs.clone(),
+        Some(s) => crs_of_srid(s?)?,
     };
     Some(geom_literal(&Geom {
         geometry: g.geometry.clone(),
@@ -1244,6 +1246,7 @@ pub(crate) fn typed_text(text: &str, expected: &[&str], srid_arg: Option<&Term>)
 pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
     // --- Constructors from text and binary ----------------------------------------------
     for (name, kinds) in [
+        ("ST_GeomFromText", &[][..]),
         ("ST_GeometryFromText", &[][..]),
         ("ST_WKTToSQL", &[][..]),
         ("ST_PointFromText", &["POINT"][..]),

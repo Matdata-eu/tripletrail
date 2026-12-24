@@ -880,7 +880,9 @@ The generated set has a node shape per class, but for SHACL's own (see below) (`
 percent-encoded, so a customised set can override it by IRI) with:
 
 - per property a property shape: `sh:path`, `sh:name` (the property's label, else its local
-  name), `sh:nodeKind`, `sh:datatype` or `sh:class` when the values agree, `sh:in` for a code
+  name), `sh:nodeKind`, `sh:datatype` or `sh:class` when the values agree (numbers of several
+  datatypes, such as `12` and `3.5` in Turtle, give SHACL 1.2's list, `sh:datatype ( xsd:integer
+  xsd:decimal )`, and every reader takes the property as a number, #1715), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -1105,7 +1107,9 @@ import or copy step. Their node shapes (typed `sh:NodeShape`, or the subject of
 `sh:targetClass` or `sh:property`) are read from the default graph and every named graph,
 whatever `unionDefaultGraph` says, with what they reach through blank nodes, RDF lists and the
 objects of `sh:property`, `sh:node`, `sh:qualifiedValueShape`, `sh:and`, `sh:or`, `sh:xone`
-and `sh:not`; a shape in several graphs is their union. The layers are overlaid as generated
+and `sh:not`, and of `sh:sparql` and `sh:target`; the prefixes that `sh:prefixes` takes from
+another node, such as an ontology, come along with their `sh:declare` (#1723). A shape in
+several graphs is their union. The layers are overlaid as generated
 < [pack](#shape-packs) < **data** < [own set](#a-datasets-own-shapes), with the rules below for
 the own set: the data's model goes over a generic pack, and what the Shapes page writes still
 wins over both.
@@ -1896,8 +1900,13 @@ scratch store (#401):
 
 The same requests on a dataset, reading only: `/$/datasets/{name}/validate?shapes=<graph>` and
 `…/infer?shapes=<graph>`, with `graph=<iri>` for a data graph other than the default one, all
-parameters in the URL. They take a turn on the dataset like a query (its concurrency limit and
-queue, then `429`), run under its query timeout, count in its statistics and never write to it;
+parameters in the URL. A shapes or data graph that the dataset does not have is a `404` that
+names it (#1709), so that a misspelt name does not read as valid data. A graph is missing when it
+holds no triples, because the store keeps no empty graphs; only a dataset on Oxigraph's store can
+have one (`CREATE GRAPH`), which is validated as it is. Both requests need read access to the
+whole dataset: for a caller limited to some graphs the dataset itself is a `404`, whatever graph
+the request names. They take a turn on the dataset like a query (its concurrency limit and queue,
+then `429`), run under its query timeout, count in its statistics and never write to it;
 provenance is for workspaces.
 
 #### Tests
@@ -5016,6 +5025,13 @@ reader's shapes, and a limited caller sees only what it can read.
     key's value (numbers as numbers, other values by their text, case aside; records without
     a value last), then by label. The key is a condition's or a shown one, and has at most one
     value (`sh:maxCount 1`), else a 422; `label` is the default.
+  - `"sort": {"distance": "area"}` or `{"distance": "near"}`, with `desc` as above (#1679): the
+    nearest first, by the metres from the resource to the search's `area`, or to the nearest
+    resource that its `near` finds, as `geof:distance` measures them. Of a resource with several
+    geometries the nearest one counts, and one in the area is at 0. Resources at the same
+    distance come by label, then by IRI, so pages neither repeat nor skip rows. Each row then has
+    its `distance`, and the CSV a last column `distance (m)`. A search without the `area` or the
+    `near` it names is a 422.
   - `"q": "text"`: the records whose label (or IRI, when they have none) contains the text,
     case aside.
   - the `offset` parameter: the rows after the first `offset` (0 to 1,000,000), and the answer
@@ -5873,7 +5889,9 @@ curl http://localhost:7878/kg/api/openapi.json
   `tts:geometry`) meets the box. `limit` (100 by default, at most 10,000) and `offset` page,
   and a page has `next` and `prev` URLs. An unknown parameter is a 400.
 - **Writes.** Records are written as they are read (a reference as `{"id": …}` or its IRI, a
-  language map, JSON numbers, booleans and strings as literals of the key's `sh:datatype`, an
+  language map, JSON numbers, booleans and strings as literals of the key's `sh:datatype` (of a
+  list of numeric ones the first that fits, whole numbers before decimals: `18` or `"18"` is an
+  `xsd:integer`, `3.5` an `xsd:decimal`, and `"heavy"` a 422), an
   embedded object without `id` as a new blank node with its keys' values, of the key's
   `sh:class` when it gives no `type`):
   - `POST /{ds}/api/v1/{dataset}` makes a record, its IRI in `id`: 201 with the record and its
@@ -5954,7 +5972,10 @@ curl http://localhost:7878/kg/api/openapi.json
   with a violation is written all the same, and flagged (#624): the write's answer has
   `TripleTrail-Violations` with the number of violations (exposed to other origins by CORS),
   and a dry run lists them in `violations`, each with its `key`, `value`, `constraint`
-  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one) and `shape`. What
+  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one) and `shape`. When the
+  shapes can't be used, such as for a SPARQL constraint with a prefix that nothing declares,
+  the record is not checked, and the answer says so in place of an empty list (#1723): one
+  item with `constraint` `notChecked` and the reason in `message`. What
   cannot be written at all is refused with 422, `application/problem+json`, with `errors` of
   the same form: an unknown or read-only key, a value that is not of its key's datatype (a
   text in an `xsd:integer` key), a wrong `id` or `type`. (Refusing a write that breaks the

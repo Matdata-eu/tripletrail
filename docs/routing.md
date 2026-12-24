@@ -32,6 +32,15 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   pgr:pgr_dijkstr; did you mean pgr:pgr_dijkstra?`. A pgRouting function TripleTrail does not
   run (`pgr:pgr_cuthillMckeeOrdering`, say) answers 400 saying so:
   `pgr:pgr_cuthillMckeeOrdering is a pgRouting function TripleTrail does not have`.
+- These parameters may be repeated, and every value counts: `pgr:start_vid` (and `pgr:root_vid`,
+  `pgr:root_vertex`), `pgr:end_vid`, `pgr:via`, `pgr:fine_start_vid`, `pgr:fine_end_vid`,
+  `pgr:forbidden`, `pgr:methods`, `pgr:criteria`, `pgr:point` and `pgr:shape`. Every other one,
+  `pgr:constraint` included, takes one value: a second, different one answers 400 naming the
+  parameter (#1717). Join several conditions with `&&` in one `pgr:constraint`.
+- The parameters that are true or false (`pgr:directed`, `pgr:strict`, `pgr:U_turn_on_edge`,
+  `pgr:wait`, `pgr:heap_paths`, `pgr:stop_on_first`) take `true`, `false`, `1` or `0`, also as a
+  string. Anything else, such as `"yes"` or `"True"`, answers 400: `pgr:directed must be true or
+  false, not "yes"` (#1718).
 - A negative `cost`/`reverse_cost` means no arc in that direction; `pgr:directed false` makes every
   arc usable both ways. Rows with an unbound id, source, target or cost are skipped, and an
   unbound `reverse_cost` leaves out the reverse arc. A bound `cost` or `reverse_cost` that is not
