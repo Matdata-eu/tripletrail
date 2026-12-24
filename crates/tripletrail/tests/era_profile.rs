@@ -7,6 +7,7 @@ use tripletrail::oxigraph::sparql::QueryResults;
 
 const PROFILE: &str = include_str!("../../../profiles/era-micro.rq");
 const REVERSING: &str = include_str!("../../../profiles/era-micro-reversing.rq");
+const STATIONS: &str = include_str!("../../../profiles/era-micro-stations.rq");
 
 /// A switch at the end of trunk T with legs A and B (both attached at their origin).
 /// T-A and T-B are navigable, A-B is not.
@@ -24,10 +25,6 @@ ex:r2 a era:NetRelation ; era:elementA ex:T ; era:elementB ex:B ;
 ex:r3 a era:NetRelation ; era:elementA ex:A ; era:elementB ex:B ;
   era:isOnOriginOfElementA true ; era:isOnOriginOfElementB true ; era:navigability nav:None .
 "#;
-
-fn cost(e: &Engine, from: &str, to: &str) -> Option<f64> {
-    cost_with(PROFILE, e, from, to)
-}
 
 fn cost_with(profile: &str, e: &Engine, from: &str, to: &str) -> Option<f64> {
     // Strip the profile's PREFIX lines into the outer query and nest its SELECT.
@@ -59,16 +56,76 @@ SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
 fn switch_legs_are_not_connected() {
     let e = Engine::new().unwrap();
     e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
-    // Trunk onto either leg.
-    assert_eq!(cost(&e, "T#fwd", "A#fwd"), Some(50.0));
-    assert_eq!(cost(&e, "T#fwd", "B#fwd"), Some(70.0));
-    // From a leg back onto the trunk.
-    assert_eq!(cost(&e, "A#bwd", "T#bwd"), Some(100.0));
-    // Never from one leg to the other, in either direction.
-    assert_eq!(cost(&e, "A#bwd", "B#fwd"), None);
-    assert_eq!(cost(&e, "B#bwd", "A#fwd"), None);
-    // And no reversal on the trunk.
-    assert_eq!(cost(&e, "T#fwd", "T#bwd"), None);
+    // The stations profile too: nothing says that these elements are in a station.
+    for profile in [PROFILE, STATIONS] {
+        let cost = |from, to| cost_with(profile, &e, from, to);
+        // Trunk onto either leg.
+        assert_eq!(cost("T#fwd", "A#fwd"), Some(50.0));
+        assert_eq!(cost("T#fwd", "B#fwd"), Some(70.0));
+        // From a leg back onto the trunk.
+        assert_eq!(cost("A#bwd", "T#bwd"), Some(100.0));
+        // Never from one leg to the other, in either direction.
+        assert_eq!(cost("A#bwd", "B#fwd"), None);
+        assert_eq!(cost("B#bwd", "A#fwd"), None);
+        // And no reversal on the trunk.
+        assert_eq!(cost("T#fwd", "T#bwd"), None);
+    }
+}
+
+/// The switch of `DATA`, with tracks that name its elements: `track` is what names the trunk,
+/// and leg A is a line.
+fn switch_with(track: &str) -> Engine {
+    let e = Engine::new().unwrap();
+    let ttl = format!(
+        "{DATA}
+        ex:point a era:OperationalPoint . ex:line a era:SectionOfLine .
+        ex:lineTrack a era:RunningTrack ; era:isPartOf ex:line ;
+          era:netReference [ era:hasSequence ( ex:A ) ] .
+        {track}"
+    );
+    e.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    e
+}
+
+#[test]
+fn stations_profile_reverses_inside_an_operational_point() {
+    // The trunk is the second element of a running track, or on a siding that the point names.
+    for track in [
+        "ex:t a era:RunningTrack ; era:isPartOf ex:point ;
+           era:netReference [ era:hasSequence ( ex:other ex:T ) ] .",
+        "ex:point era:hasPart ex:t . ex:t a era:Siding ;
+           era:netReference [ era:hasSequence ( ex:T ) ] .",
+    ] {
+        let e = switch_with(track);
+        let cost = |from, to| cost_with(STATIONS, &e, from, to);
+        // Leg A back onto the trunk (100), reverse through it (100 + 1000), out onto leg B (70).
+        assert_eq!(cost("A#bwd", "B#fwd"), Some(1270.0));
+        // Not on leg A, which is on the line, nor on leg B, which no track names: a train on
+        // either goes on, and finds no way back.
+        assert_eq!(cost("A#fwd", "A#bwd"), None);
+        assert_eq!(cost("B#fwd", "B#bwd"), None);
+        // The cost changes in one place.
+        let cheaper = STATIONS.replace("VALUES ?reversal { 1000 }", "VALUES ?reversal { 200 }");
+        assert_eq!(cost_with(&cheaper, &e, "A#bwd", "B#fwd"), Some(470.0));
+    }
+}
+
+#[test]
+fn stations_profile_never_reverses_on_the_line() {
+    let of = |track, part| {
+        format!(
+            "ex:{track} a era:RunningTrack ; era:isPartOf ex:{part} ;
+               era:netReference [ era:hasSequence ( ex:T ) ] ."
+        )
+    };
+    let line = of("t", "line");
+    // On the line, or over the boundary of the operational point.
+    for track in [line.clone(), of("s", "point") + &line] {
+        let e = switch_with(&track);
+        assert_eq!(cost_with(STATIONS, &e, "A#bwd", "T#bwd"), Some(100.0));
+        assert_eq!(cost_with(STATIONS, &e, "A#bwd", "B#fwd"), None);
+        assert_eq!(cost_with(REVERSING, &e, "A#bwd", "B#fwd"), Some(1270.0));
+    }
 }
 
 #[test]
