@@ -238,7 +238,9 @@ the publisher on pypi.org and npmjs.com names `Matdata-eu/tripletrail`, the work
 project exists. npm does not, so the client's first version is published once by hand, by a
 member of the `matdata` npm organisation (`cd clients/js && cp ../../LICENSE ../../NOTICE . &&
 npm publish --access public`), and its trusted publisher is added after that. The Rust crates are not published to crates.io: they
-build on the patched Oxigraph crates in `vendor/`, which a published crate cannot use.
+build on the patched Oxigraph crates in `vendor/`, which a published crate cannot use. A Rust
+project takes them from Git, as [docs/library.md](docs/library.md#add-it-to-your-project) says;
+`.github/scripts/library-project.py` builds that page's project against the checkout, in CI too.
 
 ## Security issues
 
