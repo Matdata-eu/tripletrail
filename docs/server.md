@@ -2539,10 +2539,12 @@ The methods are tried in order, as in sparql-guard:
 1. **API keys**, sent as `Authorization: Bearer <key>` or `X-API-Key: <key>`. Only the SHA-256
    hash is stored: `tripletrail hash-key` prints it (it reads the key from standard input when not
    given). Several keys may share an agent, for rotation. A key that matches nothing, or has
-   expired, is a 401, never a fall-through to anonymous. After 10 unknown keys in a minute, an
-   address gets 429 for the rest of that minute. Behind a proxy listed in `trustedProxies`,
-   the address counted is the last one in `X-Forwarded-For`, so one bad client does not lock
-   out everyone behind the same proxy. TripleTrail adds `datasets` (the datasets the key
+   expired, is a 401, never a fall-through to anonymous. After 10 unknown keys in a minute, the
+   next unknown ones from that address get 429 for the rest of that minute. A key that is
+   known always works, because many callers can share an address. So make keys long and random
+   (`openssl rand -hex 32`): the limit does not stand between a guess and a short key.
+   [Behind a proxy](#behind-a-reverse-proxy), list it, so that each client is counted by its
+   own address. TripleTrail adds `datasets` (the datasets the key
    may use: others are 403, also through their Linked Data IRIs; a name ending in `*` covers
    every dataset whose name starts with the rest, #1535. Under `/$/` the key gets the dataset
    list and, for the datasets it administers, their admin routes, tasks and backups, and no
@@ -2557,7 +2559,9 @@ The methods are tried in order, as in sparql-guard:
    clear are hashed). A user has `name` (no `:`), `password`, `groups`, and optionally
    `agent` (by default `urn:sparql-guard:user:` and the name), `datasets` and `expires`, as
    keys have. A wrong password, an unknown user or an expired one is a 401, never a
-   fall-through; guesses count towards the same 429 as unknown keys. A checked password is
+   fall-through. After 10 wrong passwords in a minute, every password from that address gets
+   429 for the rest of that minute, the right one too, so that no answer tells which guess was
+   right. Unknown keys do not count towards it, and keys keep working. A checked password is
    remembered for 15 minutes (by a keyed hash, in memory), so clients that send it with every
    request do not pay for the slow hash each time. With users, a 401 also carries
    `WWW-Authenticate: Basic`, so browsers and curl ask for them. Without users, a Basic
@@ -2584,6 +2588,28 @@ and `tripletrail:admin` may change things under `/$/`. A request with no identit
 `WWW-Authenticate: Bearer`, and `Basic` when there are users), an identity that is not enough is 403. `/$/ping`, `/$/role/{name}` and `/$/ready`
 stay open for health checks. `--update-token` and `--admin-token` keep working as two built-in
 keys (agent `urn:tripletrail:admin`, groups `tripletrail:writer` and `tripletrail:admin`).
+
+### Behind a reverse proxy
+
+A reverse proxy or a Kubernetes ingress makes every request come from its own address. List it
+in `auth.trustedProxies` (addresses or CIDR ranges), and the server takes the last address in
+`X-Forwarded-For`, which is the one the proxy added, as the client's:
+
+```json
+{ "auth": { "anonymous": true, "trustedProxies": ["10.244.0.0/16"], "apiKeys": [ … ] } }
+```
+
+- Unknown keys and wrong passwords are counted per client, anonymous callers have their own
+  limits (`callers` in [`--limits`](#operations)), and the audit log names the client. Without
+  the list, everyone behind the proxy counts as one client. The server says so once in its log
+  when that makes it answer 429.
+- These proxies are believed about the client's address and nothing else. A proxy that also
+  signs users in goes in `trustedHeaders.trustedProxies` instead (see above), which covers
+  both. Don't list a proxy there that does not strip the user and group headers clients send:
+  anyone could then name themselves.
+- With several proxies in a row, the last address is that of the one before the last. Have the
+  outer proxies' addresses resolved by the inner one (`real_ip` in nginx,
+  `use-forwarded-headers` in ingress-nginx).
 
 ### Single sign-on (OIDC)
 
@@ -4371,11 +4397,15 @@ dataset answers 405.
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
   Answers 201 with `id`, `name`, `bytes`, `options`, `location` (`upload:NAME`), `tree` (the
-  first 300 triples, as N-Triples), `triples`, `truncated`, `namespace`, `kinds`, `schema`,
-  `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
+  first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
+  `kinds`, `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
+  The lift is drafted from the first records of the file: at most 1,000 rows of a table, items
+  of an array or elements of one name, fewer when they are large (`sampled` in each of the
+  `kinds`). `whole` is false when the file has more. A comment in the query then says so: a key
+  that only a later record has is not in the draft.
 - `POST /{ds}/import/{id}/draft`: `{"namespace": IRI, "keys": {KIND: COLUMN or null}}` as the
-  body; the lift drafted again (`{"namespace", "kinds", "query"}`), in another namespace or
+  body; the lift drafted again (`{"namespace", "whole", "kinds", "query"}`), in another namespace or
   with other key columns (`null`: none). A kind left out of `keys` gets the one found.
 - `POST /{ds}/import/{id}/preview`: a `CONSTRUCT` as the body; answers its triples (Turtle by
   default, any format `/{ds}/query` gives by `Accept`) and writes nothing.
@@ -4396,7 +4426,7 @@ dataset answers 405.
 
 The drafted lift (#275) is the file in its own vocabulary, mechanically: nothing is
 interpreted, and nothing is dropped but empty values (interpreting it is the uplift's work).
-From the first 2,000 triples of the file's Facade-X graph it finds the kinds of records: the
+From the first records of the file's Facade-X graph it finds the kinds of records: the
 rows of a table (named after the file), the XML elements of one name, the objects under one
 JSON or YAML key, and the document itself when it has keys. Each kind becomes a class, each
 column, key or attribute a property, and records in records links under the key or element
@@ -4830,7 +4860,8 @@ and `after` and `before` for dates. A number's pair has a bar chart above it (#1
 call only leaves the chart out. Four facets are open at first; a folded one asks nothing
 until it is opened. A class with `geometry` has a **Where** facet first (#1669): a place found
 with `/search/labels?geometry=true`, a typed point with a radius (`dwithin` of a `POINT`), or
-pasted WKT or GeoJSON (sent as WKT), with a relation and a distance, which set `area` below. Next
+pasted WKT or GeoJSON (sent as WKT), with a relation and a distance, which set `area` below. Its **Near another class** (#1678) sets `near`: a class with `geometry`, a
+distance, and the facets of that class, which are asked as a search of it alone. Next
 is a folded **Geometry** facet (#1680): the types of `@geometry`, with **no geometry** (`missing`)
 first, and inside it **Length (m)** and **Area (m²)** when the class has lines or polygons. A
 model of more than 6,000 characters in an address is asked for with `POST` forms, and the page's
@@ -5038,13 +5069,14 @@ reader's shapes, and a limited caller sees only what it can read.
     says `offset`.
   - `f=csv`: the rows as CSV (`text/csv`, as a download named after the class): `iri`,
     `label`, then a column per key, a resource as its IRI and several values joined with
-    ` | `. `limit` is then at most 10,000. A cell that a spreadsheet would run as a formula
+    ` | `. `limit` is then 10,000 by default and at most (#1789); the JSON answer's `count` says
+    how many rows match. A cell that a spreadsheet would run as a formula
     (starting with `=`, `+`, `-`, `@`, a tab or a carriage return, not a number) gets a `'` before it. Another `f` is a
     400.
 - `GET /{ds}/search/sparql?m=…` gives the SPARQL of a search, as `application/sparql-query`.
 - `GET /{ds}/search/values?m=…&key=…` suggests values for a condition: the values property
   `key` takes among the resources the search finds, most frequent first (then by value),
-  each with `value` (its text, or the IRI with `"iri": true` and a reference's `label`) and
+  each once, with `value` (its text, a number the shortest way, or the IRI with `"iri": true` and a reference's `label`) and
   `count`, the resources that have it. `at` leaves out the condition at that index of `where`
   (the one being edited); `q` keeps the values whose text, or label, contains it, case aside;
   `limit` is 20 by default and at most 100, and `more` says whether there are more. A
@@ -5150,7 +5182,8 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
 - **Property filters.** A property with an `tts:facet` in the shapes (generated shapes give
   one to properties with a few values or a range) filters the items by its key:
   `…/items?tracks=2&open=true` keeps the features with those values, compared as text (an
-  IRI by its full form). An IRI value also matches by the label the items show for it (#368):
+  IRI by its full form), and a number by its value: `rating=400` finds `400`, `400.0` and
+  `4e2` (#1751). An IRI value also matches by the label the items show for it (#368):
   in the reader's language (`lang`, else `Accept-Language`, else English) and without what
   `tts:labelStrip` matches, so `country=Belgium` finds what `country=http://publications.europa.eu/resource/authority/country/BEL`
   finds, for a property with up to 10,000 IRI values. Several filters must all hold. The OpenAPI definition lists them per
@@ -5698,8 +5731,9 @@ same error at once. Other failures (a memory limit) are tried again on the next 
 - Filters are query parameters: a bare `{key}=value` on each collection that has the facet,
   on the facets and on the tiles, `all` tiles too (#733), and `{collection}.{key}=value` on
   that collection only. Values of one key are alternatives (up to
-  1,000), keys must all hold, and values compare with the property's values as text, as the OGC
-  API's property filters. A range takes `{key}.min` and `{key}.max` (either may be left out),
+  1,000), keys must all hold, and values compare with the property's values as text, and
+  numbers by their value (#1751), as the OGC API's property filters. A facet lists each number
+  once, written the shortest way (`400` for `400.0`). A range takes `{key}.min` and `{key}.max` (either may be left out),
   read as the facet's `sh:datatype` (numbers, or dates and times), and keeps the features with
   a value within it. `{key}.missing=true` (#591; another value is `400`) keeps the features
   without a value of the facet, on the facets, the tiles and `/{ds}/tiles/features` alike;
@@ -5884,7 +5918,7 @@ curl http://localhost:7878/kg/api/openapi.json
   `application/ld+json`, `application/json`, `application/geo+json` or `text/csv`, JSON-LD
   otherwise.
 - **Filters and paging.** `?{key}=value` keeps records with that value, compared as text (an
-  IRI for references); `q` keeps those whose label contains the text, regardless of case and accents (`koln` finds `Köln`), [folded](full-text-search.md#what-is-indexed) as the full-text search does; `bbox`
+  IRI for references), a number by its value (`400` finds `400.0`, #1751); `q` keeps those whose label contains the text, regardless of case and accents (`koln` finds `Köln`), [folded](full-text-search.md#what-is-indexed) as the full-text search does; `bbox`
   (CRS84, `minlon,minlat,maxlon,maxlat`) those whose geometry (the shape's first
   `tts:geometry`) meets the box. `limit` (100 by default, at most 10,000) and `offset` page,
   and a page has `next` and `prev` URLs. An unknown parameter is a 400.
@@ -6193,6 +6227,12 @@ Queries and updates are read as RDF4J's server reads them:
   its default graph, as on RDF4J and GraphDB. Such queries take the general evaluation path,
   without the spatial index rewrite; spatial queries are faster on `/{ds}/sparql`, or with
   `--union-default-graph`.
+- **Inferred statements.** In a dataset that keeps its entailment (`--rdfs`, `--owl-rl`),
+  queries and `statements` include the inferred statements. `infer=false` leaves them out: the
+  graph they are kept in (`urn:tripletrail:inferred`) is then not read, not even when the
+  request names it. `FROM <http://www.ontotext.com/explicit>` and
+  `FROM <http://www.ontotext.com/implicit>`, GraphDB's names, read only the asserted or only
+  the inferred statements. `size` and `contexts` count and list both.
 - **Prefixes.** `rdf`, `rdfs`, `owl`, `xsd`, `fn`, `sesame` and the repository's namespaces
   may be used without a `PREFIX` declaration.
 - **Requests.** `baseURI`, `$name` bindings, `default-graph-uri` and `named-graph-uri` are

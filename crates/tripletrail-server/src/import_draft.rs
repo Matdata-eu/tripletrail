@@ -1,5 +1,5 @@
 //! The Import page's drafted lift (#275): the file in its own vocabulary, mechanically. The
-//! draft is made from the first triples of the file's Facade-X graph:
+//! draft is made from the first records of the file's Facade-X graph:
 //!
 //! - one class per kind of record: the rows of a table (named after the file), the elements
 //!   of one name in XML, the objects under one key in JSON or YAML, and the document itself
@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use tripletrail::fx::Sample;
 use tripletrail::oxigraph::model::{Literal, Term};
 
 const FX: &str = "http://sparql.xyz/facade-x/ns/";
@@ -130,7 +131,7 @@ pub(crate) fn stem(file: &str) -> &str {
     }
 }
 
-/// The drafted CONSTRUCT for `triples` of the file `file`, read through `service`, with IRIs in
+/// The drafted CONSTRUCT for `sample` of the file `file`, read through `service`, with IRIs in
 /// `namespace`. `keys` names the key column of kinds by their name (`None`: no key column,
 /// absent: found).
 pub(crate) fn draft(
@@ -138,13 +139,24 @@ pub(crate) fn draft(
     service: &str,
     namespace: &str,
     keys: &HashMap<String, Option<String>>,
-    triples: &[(Term, Term, Term)],
+    sample: &Sample,
 ) -> Draft {
     let mut namespace = namespace.to_owned();
     if !namespace.ends_with(['/', '#']) {
         namespace.push('/');
     }
-    let mut kinds = kinds_of(file, triples);
+    let triples: Vec<(Term, Term, Term)> = sample
+        .triples
+        .iter()
+        .map(|t| {
+            (
+                t.subject.clone().into(),
+                t.predicate.clone().into(),
+                t.object.clone(),
+            )
+        })
+        .collect();
+    let mut kinds = kinds_of(file, &triples);
     for kind in &mut kinds {
         kind.key = match keys.get(&kind.name) {
             Some(Some(column)) => kind
@@ -155,7 +167,7 @@ pub(crate) fn draft(
             None => found_key(kind),
         };
     }
-    let query = write_query(file, service, &namespace, &kinds);
+    let query = write_query(file, service, &namespace, &kinds, sample.whole);
     let kinds = kinds
         .iter()
         .map(|k| KindInfo {
@@ -756,7 +768,8 @@ fn value(column: &Column, node: &str, raw: &str, value: &str, out: &mut String) 
     }
 }
 
-fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind]) -> String {
+/// `whole`: the kinds come from the whole file, not from its first records.
+fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole: bool) -> String {
     let mut taken: HashSet<String> = HashSet::new();
     let source = local_iri(namespace, file);
     let mut template = String::new();
@@ -875,9 +888,14 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind]) -> St
          PREFIX xsd: <{XSD}>\n\
          PREFIX prov: <http://www.w3.org/ns/prov#>\n\
          PREFIX src: <{namespace}>\n\n\
-         # {} in its own vocabulary: a class per kind of record, a property per key.\n\
+         # {} in its own vocabulary: a class per kind of record, a property per key.\n{}\
          CONSTRUCT {{\n{template}}} WHERE {{\n  SERVICE <{service}> {{\n",
-        comment(file)
+        comment(file),
+        if whole {
+            ""
+        } else {
+            "# Drafted from the first records: a key that only later ones have is not in it.\n"
+        }
     );
     if branches.is_empty() {
         q.push_str("    ?s ?p ?o FILTER(false)\n");

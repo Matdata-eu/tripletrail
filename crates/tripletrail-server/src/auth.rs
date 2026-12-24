@@ -21,6 +21,7 @@ use crate::policy::{self, Policy};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tripletrail::ReadableGraphs;
@@ -43,7 +44,8 @@ const DEFAULT_AGENT_PREFIX: &str = "urn:sparql-guard:user:";
 /// does not pay for the slow hash each time (#825).
 const PASSWORD_REMEMBERED: Duration = Duration::from_secs(15 * 60);
 
-/// Failed keys allowed per client address within [`FAILURE_WINDOW`] before it gets 429.
+/// Failed keys (and, apart from them, wrong passwords) allowed per client address within
+/// [`FAILURE_WINDOW`] before the next ones get 429.
 const MAX_FAILURES: u32 = 10;
 const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 /// How often the configuration file is checked for changes.
@@ -192,6 +194,9 @@ struct Config {
     keys: Vec<ApiKey>,
     users: Vec<User>,
     headers: Option<TrustedHeaders>,
+    /// `auth.trustedProxies`: proxies whose `X-Forwarded-For` names the client, and that are
+    /// believed about nothing else.
+    proxies: Vec<Cidr>,
     /// Single sign-on (#198): the trusted token issuers, with their keys.
     #[cfg(feature = "enterprise")]
     oidc: Option<Arc<tripletrail_enterprise::oidc::Verifier>>,
@@ -271,7 +276,14 @@ pub(crate) struct Auth {
     path: PathBuf,
     builtin: Vec<ApiKey>,
     loaded: RwLock<Loaded>,
-    failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    /// Unknown keys and refused tokens, by client address. A good one is never held up by them:
+    /// many callers may share an address (an office, a proxy).
+    failed_keys: Failures,
+    /// Wrong passwords. These do hold up a right one: answering it would tell somebody who
+    /// guesses that the guess was right, and each guess costs a slow hash.
+    failed_passwords: Failures,
+    /// Whether the log has said that callers behind a proxy are counted as one.
+    told_proxy: AtomicBool,
     /// When each key was last used, since the server started (for the access pages).
     last_used: Mutex<HashMap<[u8; 32], SystemTime>>,
     /// Passwords checked lately, by a keyed hash of the user, the password and its stored
@@ -317,7 +329,9 @@ impl Auth {
                 modified,
                 checked: Instant::now(),
             }),
-            failures: Mutex::default(),
+            failed_keys: Failures::default(),
+            failed_passwords: Failures::default(),
+            told_proxy: AtomicBool::new(false),
             last_used: Mutex::default(),
             passwords: Mutex::default(),
             loads: std::sync::atomic::AtomicU64::new(1),
@@ -1083,15 +1097,6 @@ impl Auth {
         if let (Some(token), Some(oidc)) = (&key, &config.oidc)
             && tripletrail_enterprise::oidc::looks_like_jwt(token)
         {
-            let remote = client_address(config, header, remote);
-            if let Some(ip) = remote
-                && self.too_many_failures(ip)
-            {
-                return Err(HttpError(
-                    429,
-                    "Too many requests with a refused token; try again later".to_owned(),
-                ));
-            }
             return match oidc.verify(token, SystemTime::now()) {
                 Ok(id) => Ok(Caller {
                     agent: Some(id.agent),
@@ -1099,24 +1104,10 @@ impl Auth {
                     method: Method::Oidc,
                     datasets: None,
                 }),
-                Err(e) => {
-                    if let Some(ip) = remote {
-                        self.record_failure(ip);
-                    }
-                    Err(unauthorized(&e))
-                }
+                Err(e) => Err(self.refused_key(config, header, remote, &e, "a refused token")),
             };
         }
         if let Some(key) = key {
-            let remote = client_address(config, header, remote);
-            if let Some(ip) = remote
-                && self.too_many_failures(ip)
-            {
-                return Err(HttpError(
-                    429,
-                    "Too many requests with an unknown API key; try again later".to_owned(),
-                ));
-            }
             let hash = sha256(key.as_bytes());
             // Every key is compared in full, so the time taken does not tell which one is close.
             let mut found = None;
@@ -1139,12 +1130,13 @@ impl Auth {
                     })
                 }
                 Some(_) => Err(unauthorized("The API key has expired")),
-                None => {
-                    if let Some(ip) = remote {
-                        self.record_failure(ip);
-                    }
-                    Err(unauthorized("Unknown API key"))
-                }
+                None => Err(self.refused_key(
+                    config,
+                    header,
+                    remote,
+                    "Unknown API key",
+                    "an unknown API key",
+                )),
             };
         }
 
@@ -1277,10 +1269,11 @@ impl Auth {
         name: &str,
         password: &str,
     ) -> Result<Caller, HttpError> {
-        let remote = client_address(config, header, remote);
-        if let Some(ip) = remote
-            && self.too_many_failures(ip)
+        let client = client_address(config, header, remote);
+        if let Some(ip) = client
+            && self.failed_passwords.too_many(ip)
         {
+            self.tell_about_proxy(config, header, remote);
             return Err(HttpError(
                 429,
                 "Too many requests with a wrong password; try again later".to_owned(),
@@ -1327,8 +1320,8 @@ impl Auth {
                 })
             }
             _ => {
-                if let Some(ip) = remote {
-                    self.record_failure(ip);
+                if let Some(ip) = client {
+                    self.failed_passwords.record(ip);
                 }
                 Err(unauthorized("Wrong user name or password"))
             }
@@ -1565,15 +1558,65 @@ impl Auth {
         readable
     }
 
-    fn too_many_failures(&self, ip: IpAddr) -> bool {
-        let failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+    /// The answer to a key or token that is not accepted: 401 with `message`, or 429 when its
+    /// address has sent too many of them (`what`).
+    fn refused_key(
+        &self,
+        config: &Config,
+        header: &dyn Fn(&str) -> Option<String>,
+        remote: Option<IpAddr>,
+        message: &str,
+        what: &str,
+    ) -> HttpError {
+        if let Some(ip) = client_address(config, header, remote) {
+            if self.failed_keys.too_many(ip) {
+                self.tell_about_proxy(config, header, remote);
+                return HttpError(
+                    429,
+                    format!("Too many requests with {what}; try again later"),
+                );
+            }
+            self.failed_keys.record(ip);
+        }
+        unauthorized(message)
+    }
+
+    /// Says once in the log that failures are counted against a proxy's address, when a
+    /// request that gets 429 for them came through a proxy that is not listed.
+    fn tell_about_proxy(
+        &self,
+        config: &Config,
+        header: &dyn Fn(&str) -> Option<String>,
+        remote: Option<IpAddr>,
+    ) {
+        if let Some(ip) = remote
+            && !from_listed_proxy(config, remote)
+            && header("X-Forwarded-For").is_some()
+            && !self.told_proxy.swap(true, Ordering::Relaxed)
+        {
+            eprintln!(
+                "tripletrail: too many failed sign-ins from {ip}, which sends X-Forwarded-For: if \
+                 it is your proxy, list it in auth.trustedProxies, so that each client is counted \
+                 by its own address"
+            );
+        }
+    }
+}
+
+/// Failed sign-ins by client address, each address's since the start of its window.
+#[derive(Default)]
+struct Failures(Mutex<HashMap<IpAddr, (u32, Instant)>>);
+
+impl Failures {
+    fn too_many(&self, ip: IpAddr) -> bool {
+        let failures = self.0.lock().unwrap_or_else(|e| e.into_inner());
         failures
             .get(&ip)
             .is_some_and(|(n, since)| *n >= MAX_FAILURES && since.elapsed() < FAILURE_WINDOW)
     }
 
-    fn record_failure(&self, ip: IpAddr) {
-        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+    fn record(&self, ip: IpAddr) {
+        let mut failures = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if failures.len() > 10_000 {
             failures.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
         }
@@ -1585,6 +1628,17 @@ impl Auth {
     }
 }
 
+/// Whether the connection comes from a proxy the configuration lists, in `auth.trustedProxies`
+/// or for the trusted headers.
+fn from_listed_proxy(config: &Config, remote: Option<IpAddr>) -> bool {
+    let listed = |proxies: &[Cidr]| remote.is_some_and(|ip| proxies.iter().any(|c| c.contains(ip)));
+    listed(&config.proxies)
+        || config
+            .headers
+            .as_ref()
+            .is_some_and(|h| h.proxies_listed && listed(&h.trusted_proxies))
+}
+
 /// The address failed keys are counted against: behind a listed trusted proxy, the address the
 /// proxy appended to `X-Forwarded-For` (the last one), so one bad client does not lock out
 /// everyone behind the same proxy; otherwise the connection's.
@@ -1593,11 +1647,7 @@ fn client_address(
     header: &dyn Fn(&str) -> Option<String>,
     remote: Option<IpAddr>,
 ) -> Option<IpAddr> {
-    let from_proxy = config.headers.as_ref().is_some_and(|h| {
-        h.proxies_listed
-            && remote.is_some_and(|ip| h.trusted_proxies.iter().any(|c| c.contains(ip)))
-    });
-    if from_proxy
+    if from_listed_proxy(config, remote)
         && let Some(forwarded) = header("X-Forwarded-For")
         && let Some(ip) = forwarded
             .rsplit(',')
@@ -1970,16 +2020,13 @@ fn parse_auth(root: &serde_json::Value) -> Result<Config, String> {
             );
         }
     }
+    config.proxies = proxies(auth.get("trustedProxies"), "auth.trustedProxies")?;
     if let Some(h) = auth.get("trustedHeaders") {
         let agent = string(h, "agent").ok_or("auth.trustedHeaders.agent is missing")?;
-        let mut trusted_proxies: Vec<Cidr> = Vec::new();
-        for c in strings(h, "trustedProxies")
-            .map_err(|e| format!("auth.trustedHeaders.trustedProxies: {e}"))?
-        {
-            trusted_proxies.push(
-                Cidr::parse(&c).ok_or_else(|| format!("{c} is not an address or CIDR range"))?,
-            );
-        }
+        let mut trusted_proxies = proxies(
+            h.get("trustedProxies"),
+            "auth.trustedHeaders.trustedProxies",
+        )?;
         let proxies_listed = !trusted_proxies.is_empty();
         if !proxies_listed {
             trusted_proxies = ["127.0.0.0/8", "::1"]
@@ -1998,6 +2045,22 @@ fn parse_auth(root: &serde_json::Value) -> Result<Config, String> {
         });
     }
     Ok(config)
+}
+
+/// The addresses and CIDR ranges in `list`, the configuration's `name`.
+fn proxies(list: Option<&serde_json::Value>, name: &str) -> Result<Vec<Cidr>, String> {
+    let Some(list) = list else {
+        return Ok(Vec::new());
+    };
+    list.as_array()
+        .ok_or_else(|| format!("{name} must be an array of strings"))?
+        .iter()
+        .map(|c| {
+            c.as_str()
+                .and_then(Cidr::parse)
+                .ok_or_else(|| format!("{name}: {c} is not an address or CIDR range"))
+        })
+        .collect()
 }
 
 /// Posts a form (a sign-in's code, to the provider's token endpoint) and gives the answer.

@@ -1046,6 +1046,35 @@ fn records_are_sorted_paged_filtered_and_downloaded() {
     assert_eq!(get(&url, &[("m", &m.to_string()), ("f", "xml")]).0, 400);
 }
 
+/// #1789: a CSV without a `limit` has every row, not the first 100 of a page.
+#[test]
+fn a_csv_without_a_limit_has_all_rows() {
+    let engine = Engine::new_tripletrail();
+    let turtle: String = (0..250)
+        .map(|i| format!("<urn:t{i}> a <http://example.com/Thing> .\n"))
+        .collect();
+    engine.load(RdfFormat::Turtle, turtle.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let url = format!("http://{}/net/search/results", server.address());
+    server.spawn();
+    let m = json!({"class": "Thing"}).to_string();
+    let lines = |params: &[(&str, &str)]| {
+        let (code, _, csv) = get(&url, params);
+        assert_eq!(code, 200, "{csv}");
+        csv.lines().count() - 1
+    };
+    assert_eq!(lines(&[("m", &m), ("f", "csv")]), 250);
+    assert_eq!(lines(&[("m", &m), ("f", "csv"), ("limit", "20")]), 20);
+    let (_, _, page) = get(&url, &[("m", &m)]);
+    let page: Value = serde_json::from_str(&page).unwrap();
+    assert_eq!(page["rows"].as_array().unwrap().len(), 100);
+}
+
 #[test]
 fn the_describe_view_reads_for_the_forms_reader() {
     let base = network();
