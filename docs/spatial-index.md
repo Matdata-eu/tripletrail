@@ -440,8 +440,13 @@ halves. Within `--query-memory` the join
 holds the side estimated smaller whole, in at most half of it, and sweeps the other against it
 in parts of a quarter of it, the pairs' rows added to one table; when the held side, a part and
 the table would pass the memory, the join stops (`past the query memory`) and the query fails
-with the memory error (#811). The
-steps are reading each side, the constant tests, each sweep (with its candidates, or
+with the memory error (#811).
+
+A side's group may hold one sub-select beside its triples (#1688). It is evaluated on its own,
+and its rows, as term ids, start the join of the side, a part of them at a time. A sub-select
+estimated at least 50 times smaller than the other side (a `LIMIT 10`) probes the index with its
+few geometries instead, unless the pairs then pass the query memory. The steps
+are reading each side, the constant tests, each sweep (with its candidates, or
 "more than" the cap when the probes are split), the tests of the candidates and the table of
 rows.
 
