@@ -6247,6 +6247,60 @@ fn storage_crs_is_what_the_geometries_are_in() {
     }
 }
 
+/// #1747: a class that lost all its geometries gets WGS 84 again, whether or not the system it
+/// was in was looked up before.
+#[test]
+fn an_emptied_class_does_not_keep_its_coordinate_system() {
+    const LAMBERT: &str = "<http://www.opengis.net/def/crs/EPSG/0/31370>";
+    for indexed in [false, true] {
+        let ttl = format!(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             ex:a a ex:Site ; geo:hasGeometry [ geo:asWKT \"{LAMBERT} POINT(149000 170000)\"^^geo:wktLiteral ] .\n\
+             ex:b a ex:Site ; geo:hasGeometry [ geo:asWKT \"{LAMBERT} POINT(150000 171000)\"^^geo:wktLiteral ] .\n"
+        );
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        if indexed {
+            engine.spatial_index().unwrap();
+        }
+        let dir = tripletrail_testdir::tempdir("ogc-emptied-class");
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine.clone())],
+            Options {
+                threads: 4,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        // Shapes of its own, so that the class stays a collection without features.
+        ureq::post(&format!("{base}/$/datasets/kg/shapes/customise"))
+            .set("Authorization", "Bearer t")
+            .call()
+            .unwrap();
+        let items = format!("{base}/kg/ogc/collections/Site/items");
+        let add = |name: &str| -> String {
+            let iri = format!("http://example.com/{name}");
+            let new = json!({ "type": "Feature", "id": iri,
+                "geometry": { "type": "Point", "coordinates": [4.35, 50.85] }, "properties": {} });
+            let (status, _, body) = send("POST", &items, &[], Some(&new), &[]);
+            assert_eq!(status, 201, "{body}");
+            wkt_of(&engine, &iri)
+        };
+        assert!(add("new1").starts_with(LAMBERT));
+        for name in ["a", "b", "new1"] {
+            let one = format!("{items}/http%3A%2F%2Fexample.com%2F{name}");
+            assert_eq!(send("DELETE", &one, &[], None, &[]).0, 204, "{name}");
+        }
+        assert_eq!(add("new2"), "POINT(4.35 50.85)", "indexed: {indexed}");
+    }
+}
+
 /// The WKT of a resource's geometry.
 fn wkt_of(engine: &Engine, iri: &str) -> String {
     let query = format!(

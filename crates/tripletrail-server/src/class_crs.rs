@@ -107,12 +107,10 @@ impl Geometries<'_> {
         view: &View,
     ) -> Result<Found, HttpError> {
         let query = format!("SELECT ?w WHERE {{ {} }}", self.pattern("?w"));
-        // With `LIMIT`, or the query joins all the class's geometries before its first row.
-        let one = run(entry, &format!("{query} LIMIT 1"), timeout, view)?;
-        let Some(Some(geometry)) = one.first().and_then(|row| row.first()) else {
+        let Some(geometry) = self.any(entry, timeout, view)? else {
             return Ok(Found::None);
         };
-        if let Some(geom) = parse_wkt_literal_uncached(geometry)
+        if let Some(geom) = parse_wkt_literal_uncached(&geometry)
             && self.all_in(entry, &geom.crs)
         {
             return Ok(Found::One(geom.crs.clone()));
@@ -181,6 +179,13 @@ impl Geometries<'_> {
         match found {
             Found::None => Ok(false),
             Found::One(crs) => {
+                // The last one may be gone: a class without geometries has no system.
+                if !self
+                    .any(entry, timeout, view)?
+                    .is_some_and(|g| parse_wkt_literal_uncached(&g).is_some())
+                {
+                    return Ok(false);
+                }
                 let Some(others) = self.others_touched(store, crs, from, to) else {
                     return Ok(false);
                 };
@@ -194,6 +199,19 @@ impl Geometries<'_> {
             Found::Several(two) => Ok(self.has(entry, &two[0], timeout, view)?
                 && self.has(entry, &two[1], timeout, view)?),
         }
+    }
+
+    /// One geometry of the class, as `view` sees the data. With `LIMIT`, or the query joins all
+    /// of them before its first row.
+    fn any(
+        &self,
+        entry: &Entry,
+        timeout: Option<Duration>,
+        view: &View,
+    ) -> Result<Option<Term>, HttpError> {
+        let query = format!("SELECT ?w WHERE {{ {} }} LIMIT 1", self.pattern("?w"));
+        let rows = run(entry, &query, timeout, view)?;
+        Ok(rows.into_iter().flatten().flatten().next())
     }
 
     /// Whether a feature of the class has this geometry, as `view` sees the data.
