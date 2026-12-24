@@ -187,7 +187,7 @@ enum Command {
     /// file.
     Entail {
         /// Data files, loaded in memory (without `--location`).
-        #[arg(long = "data")]
+        #[arg(long = "data", num_args = 1..)]
         data: Vec<PathBuf>,
         /// Directory of an on-disk dataset (TripleTrail storage) to entail in.
         #[arg(long)]
@@ -215,10 +215,10 @@ enum Command {
     /// an on-disk dataset with `--into`.
     Infer {
         /// Data files, loaded in memory into the default graph, or into `--data-graph`.
-        #[arg(long = "data")]
+        #[arg(long = "data", num_args = 1..)]
         data: Vec<PathBuf>,
         /// Shapes files with the rules.
-        #[arg(long = "shapes")]
+        #[arg(long = "shapes", num_args = 1..)]
         shapes: Vec<PathBuf>,
         /// Directory of an on-disk dataset to run on instead of files.
         #[arg(long)]
@@ -381,7 +381,7 @@ enum Command {
         #[arg(long, default_value = "ds")]
         dataset: String,
         /// Data files to load in memory and query instead of a dataset on disk.
-        #[arg(long = "data")]
+        #[arg(long = "data", num_args = 1..)]
         data: Vec<PathBuf>,
         /// The SELECT query, or @file to read it from a file.
         #[arg(long)]
@@ -404,7 +404,8 @@ enum Command {
         #[arg(long)]
         epoch: Option<f64>,
         /// The GeoParquet file to write.
-        output: PathBuf,
+        #[arg(required_unless_present = "data")]
+        output: Option<PathBuf>,
     },
     /// Runs the tests of a workspace (the folders of its `tests/`) or one test folder: an
     /// input, a query, update, rules or shapes, and the expected output (see docs/server.md,
@@ -464,15 +465,15 @@ enum Command {
     Validate {
         /// Data files, loaded in memory into the default graph, or into `--data-graph`
         /// (format from the extension).
-        #[arg(long = "data")]
+        #[arg(long = "data", num_args = 1..)]
         data: Vec<PathBuf>,
         /// Shapes files.
-        #[arg(long = "shapes")]
+        #[arg(long = "shapes", num_args = 1..)]
         shapes: Vec<PathBuf>,
         /// Lookup files: read with the data (by `sh:class`, paths and SPARQL constraints) but
         /// not validated, such as the vocabularies and code lists the data refers to. Loaded
         /// into a graph of their own; focus nodes come from the `--data` files only.
-        #[arg(long = "lookup")]
+        #[arg(long = "lookup", num_args = 1..)]
         lookup: Vec<PathBuf>,
         /// Named graphs of the on-disk dataset to read as lookups (with `--location`), as
         /// `--lookup` files are.
@@ -940,7 +941,7 @@ enum ShapesCommand {
         #[arg(long)]
         own: Option<PathBuf>,
         /// Data files, loaded in memory, to look for the classes of the pack's shapes.
-        #[arg(long = "data")]
+        #[arg(long = "data", num_args = 1..)]
         data: Vec<PathBuf>,
         /// Directory of an on-disk dataset to look in instead of files.
         #[arg(long)]
@@ -2243,6 +2244,22 @@ fn load_geoparquet(
         },
     );
     Ok(())
+}
+
+/// The output file of `export --data a.ttl out.parquet`, which `--data`, taking several files,
+/// has taken as its last (#1799). An RDF file there is data, so that it is never overwritten.
+#[cfg(feature = "geoparquet")]
+fn output_after_data(data: &mut Vec<PathBuf>) -> Result<PathBuf> {
+    let is_rdf = |path: &PathBuf| {
+        path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            e.eq_ignore_ascii_case("gz")
+                || tripletrail_server::rdf_formats::Format::from_extension(e).is_some()
+        })
+    };
+    match data.pop() {
+        Some(last) if !data.is_empty() && !is_rdf(&last) => Ok(last),
+        _ => Err("name the GeoParquet file to write, as the last argument".into()),
+    }
 }
 
 #[cfg(feature = "geoparquet")]
@@ -4749,7 +4766,7 @@ fn run() -> Result<()> {
             location,
             store,
             dataset,
-            data,
+            mut data,
             query,
             row_group_size,
             projjson,
@@ -4758,6 +4775,10 @@ fn run() -> Result<()> {
             epoch,
             output,
         } => {
+            let output = match output {
+                Some(output) => output,
+                None => output_after_data(&mut data)?,
+            };
             let engine = open(location.as_deref(), &dataset, store)?;
             for file in &data {
                 load_file(&engine, file, None)?;
