@@ -97,6 +97,10 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- `st:ST_GeomFromText(wkt, srid)` keeps the SRID, as `st:ST_GeometryFromText` does. It was
+  ignored: the geometry was read as longitude and latitude, so a distance query copied from PostGIS
+  found nothing. It also keeps Z and M now, and an SRID of 0 means none in every `*FromText`
+  function (#1744).
 
 ## 0.7.0 - 2026-12-23
 
