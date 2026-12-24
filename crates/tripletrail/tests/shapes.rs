@@ -663,3 +663,70 @@ fn forms_are_a_reader() {
     let describe = shapes::project(&set, Some(Reader::Describe), &[]);
     assert_eq!(paths(&describe), ["checksum", "km"]);
 }
+
+/// A link to resources of several classes leads to one they all have (#1729): the most
+/// specific, else the one with the most instances, else the first by IRI.
+#[test]
+fn a_link_leads_to_a_class_all_its_values_have() {
+    let link = |ttl: &str| {
+        let engine = Engine::new_tripletrail();
+        let ttl = format!(
+            "@prefix ex: <{EX}> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             @prefix owl: <http://www.w3.org/2002/07/owl#> .\n{ttl}"
+        );
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let g = shapes::generate(&engine.dataset_profile(ProfileOptions::default()).unwrap());
+        let bridge = shapes::generated_shape(&iri(&format!("{EX}Bridge")));
+        let on = property_shape(&g, &bridge, &format!("{EX}onLine")).unwrap();
+        object(&g, &on, &format!("{SH}class")).map(|c| {
+            c.to_string()
+                .rsplit(['/', '#'])
+                .next()
+                .unwrap()
+                .replace('>', "")
+        })
+    };
+    let b = "ex:b1 a ex:Bridge ; ex:onLine ex:l1 . ex:b2 a ex:Bridge ; ex:onLine ex:l2 .";
+    // The most specific, though it has fewer instances; through a class between them too.
+    let two = "ex:l1 a ex:Line, ex:MainLine . ex:l2 a ex:Line, ex:MainLine . ex:l3 a ex:Line .";
+    let above = "ex:MainLine rdfs:subClassOf ex:Route . ex:Route rdfs:subClassOf ex:Line . ex:r a ex:Route .";
+    assert_eq!(link(&format!("{b} {two} {above}")).unwrap(), "MainLine");
+    // Unrelated classes: the one with the most instances, then the first by IRI.
+    assert_eq!(link(&format!("{b} {two}")).unwrap(), "Line");
+    let even = "ex:l1 a ex:Z, ex:A . ex:l2 a ex:Z, ex:A .";
+    assert_eq!(link(&format!("{b} {even}")).unwrap(), "A");
+    // Classes above each other are the same class: neither is the more specific.
+    let same = "ex:Z rdfs:subClassOf ex:A . ex:A rdfs:subClassOf ex:Z .";
+    assert_eq!(link(&format!("{b} {even} {same}")).unwrap(), "A");
+    // `owl:Thing` tells nothing beside another class.
+    let thing = "ex:l1 a owl:Thing, ex:Line . ex:l2 a owl:Thing, ex:Line . ex:l3 a owl:Thing .";
+    assert_eq!(link(&format!("{b} {thing}")).unwrap(), "Line");
+    // No class that all of them have.
+    assert_eq!(
+        link(&format!("{b} ex:l1 a ex:Line . ex:l2 a ex:Track .")),
+        None
+    );
+}
+
+/// A generated shape lists what its class's instances use: it takes no property of the
+/// generated shape of a superclass, but still one that a written shape gives it (#1773).
+#[test]
+fn generated_properties_are_not_inherited() {
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data().as_bytes()).unwrap();
+    let mut g = shapes::generate(&engine.dataset_profile(ProfileOptions::default()).unwrap());
+    let signal = shapes::generated_shape(&iri(&format!("{EX}Signal")));
+    let owner = format!("{EX}owner");
+    let search = shapes::project(&g, Some(Reader::Search), &[]);
+    assert!(property_shape(&search, &signal, &owner).is_none());
+    assert!(property_shape(&search, &signal, &format!("{EX}status")).is_some());
+    for t in &parse(
+        "@prefix ex: <http://example.org/> . @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         ex:AssetShape a sh:NodeShape ; sh:targetClass ex:Asset ; sh:property ex:OwnerRow .\n\
+         ex:OwnerRow sh:path ex:owner ; <http://w3id.org/tripletrail/shapes#key> \"owner\" .",
+    ) {
+        g.insert(t);
+    }
+    let search = shapes::project(&g, Some(Reader::Search), &[]);
+    assert!(property_shape(&search, &signal, &owner).is_some());
+}
