@@ -5674,7 +5674,8 @@ curl http://localhost:7878/kg/api/openapi.json
 
 - **Datasets.** `/{ds}/api/v1` lists one dataset per node shape with an `sh:targetClass`: its
   `id` (the shape's `tts:key`, else the class's local name in kebab case), title, class, URL
-  and, for generated shapes, `count`. Generated shapes give every class and property an
+  and `count`, the number of records its list gives: counted as for `/search/classes` (#1738), in
+  the graphs a query reads. Generated shapes give every class and property an
   `tts:key`, its local name as written (`OperationalPoint`, `hasTrackCount`); the kebab-case
   and camel-case names below are for shapes of the dataset's own that set no key.
 - **Records.** `GET /{ds}/api/v1/{dataset}` gives a page of the class's instances (IRIs only,
