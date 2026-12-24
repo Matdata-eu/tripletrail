@@ -46,6 +46,8 @@ version by name. No change to the store format is planned between this candidate
 
 ### Changed
 
+- `geof:buffer` and `st:ST_Buffer` give a `POLYGON` when the buffer has one part, as PostGIS does,
+  instead of a `MULTIPOLYGON` with one part (#1797).
 - `serve` starts at least 8 worker threads by default (`--threads`), also on a machine or
   container with fewer cores, where it started one per core. With one core, a long request held
   up every other request until it was done (#1575).
@@ -114,6 +116,11 @@ version by name. No change to the store format is planned between this candidate
 
 ### Fixed
 
+- `geof:buffer` in metres on longitude and latitude has the width `geof:distance` measures. It was up
+  to 0.5 % too wide, so a search in a buffer found a few more features than a search by distance
+  (#1797).
+- `st:ST_SnapToGrid` writes clean decimals on a grid such as 0.000001: `50.942883`, not
+  `50.942882999999995` (#1798).
 - On a phone, Records' **Import CSV…** shows the table that matches columns to keys, and the
   sentence above its buttons is readable. With X and Y chosen, the step no longer says that the
   geometry is missing from the file until the coordinate system is filled in (#1577).
