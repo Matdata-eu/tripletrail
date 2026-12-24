@@ -2540,8 +2540,32 @@ The map now draws sections in that colour, and the [Shapes page](#the-shapes-pag
 shape under **From the data**, saying which graph holds it. A change to the shape is a change to the data: an
 update that edits or deletes it changes what the map, the APIs and the describe pages read at
 their next request. Shapes in the data sit above a [pack](#shape-packs) and below the
-dataset's own set, so a fix made on the [Shapes page](#the-shapes-page) still wins. A caller
-reads the shapes of the graphs they may read. Take it out again for the rest of this chapter:
+dataset's own set, so what is saved to that set still wins. A caller reads the shapes of the
+graphs they may read.
+
+You can change such a shape without writing SPARQL. On the Shapes page, its **Properties** tab
+asks where to save its changes: to the graph that holds it (the default), or to the dataset's
+own set, over the data's shape. Before a save to the graph, the page names the graph and asks
+you to confirm, because the data keeps no versions of its shapes: there is no undo. The shape
+is read-only, with the reason, when you may not write its graph or when several graphs hold
+it, and so is a property that another shape shares. If someone changed the shape after the page
+read it, nothing is written and your changes stay on the page: **Read the shape again** shows it
+as it is now with your changes over it, and you can save then.
+
+A script does the same with a `PATCH`:
+
+<!-- test: run -->
+```sh
+curl -s -X PATCH 'http://localhost:7878/ds/data-shape?shape=https%3A%2F%2Fexample.org%2Frail%23SectionShape' -d '{"changes": [
+  {"shape": "https://example.org/rail#SectionShape", "setting": "color", "value": "#0055aa"}]}'
+```
+
+<!-- test: output contains -->
+```text
+"added":1
+```
+
+Take the shape out again for the rest of this chapter:
 
 <!-- test: run -->
 ```sh
@@ -2696,8 +2720,8 @@ curl -s -X PUT 'http://localhost:7878/$/datasets/ds/shapes/pack' \
 The **Shapes** page (`/$/ui/shapes/ds`) is where a dataset's shapes are looked through and
 changed without writing Turtle. On the left a tree groups the node shapes by area: their group
 (`sh:group` or `tts:group`), a file of the dataset's own set that holds several shapes, the
-rest of the own set, the pack, and the shapes generated from the data. Each shape is marked
-with where it comes from (`own`, `pack`) and `overrides` when an own shape replaces a lower one
+rest of the own set, the shapes held in the data, the pack, and the shapes generated from the
+data. Each shape is marked with where it comes from (`own`, `data`, `pack`) and `overrides` when an own shape replaces a lower one
 (`refines` when it only changes it). The search box above the tree finds shapes by name, class
 or property, and opens the areas with a match. The arrow keys move through the tree: Right
 opens an area or a shape's property shapes, Left closes it, Enter opens what is picked. On a
@@ -2947,7 +2971,8 @@ On Changes, **Export Turtle** shows the files a save would write, each with a do
 **Map** opens the Map page in a new tab drawn with the unsaved changes (for an hour, saving
 nothing), **Describe page** does the same for the page of one instance of the shape picked on
 Browse, **Search** and **REST API** for the Search page and the API's docs page, and **Save** keeps them as
-the next version of the dataset's own set. A shape that is generated or from the pack gets a file
+the next version of the dataset's own set (changes of a shape in the data go to
+[its graph](#shapes-that-come-with-the-data) instead, unless you chose the own set). A shape that is generated or from the pack gets a file
 of its own that refines it (`tts:refines true`): it holds only what you changed, so the rest of
 the shape, and properties the data gains later, still come from below. Every save is checked first, and
 **Versions** lists the kept versions, each with a rollback. The Turtle of an own file can be
@@ -4042,7 +4067,7 @@ The server reads the shape where it is, as one of the dataset's shapes: see
 - The Map page, describe pages, the Search and Explore pages, OGC API Features, vector tiles and the REST API work on any
   dataset without configuration.
 - The Shapes page changes names, order, groups and what each reader shows, as the dataset's
-  own shapes, in versions you can roll back.
+  own shapes, in versions you can roll back, or in the graph of a shape that the data holds.
 - GIS tools connect to `/ds/ogc`, web maps to `/ds/tiles`, and developers to `/ds/api/v1`,
   with its docs page at `/$/ui/api/ds`; the API also writes records, checked against the
   dataset's own shapes.

@@ -1122,9 +1122,9 @@ wins over both.
 - With [only the classes with shapes](#admin-api) shown (`generatedShapes=false`), a class
   that a data shape targets counts as declared, so a dataset can run on the shapes in its data
   alone.
-- The Shapes page lists them under **From the data**, each with the graphs that hold it. They
-  are changed by writing the data; a change saved on the page goes to the own set, over the
-  data's shape.
+- The Shapes page lists them under **From the data**, each with the graphs that hold it. A
+  change saved on the page goes to the shape's graph, through `/{ds}/data-shape` below, or to
+  the own set, over the data's shape, when that is chosen on the shape's **Properties** tab.
 - `…/shapes/sparql` holds the layer in the named graph `urn:tripletrail:shapes:data`, and
   [validity](#validity) declarations (`tts:validity`, `tts:time`) in the data's shapes apply.
 

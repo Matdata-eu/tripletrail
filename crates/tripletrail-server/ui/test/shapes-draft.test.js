@@ -92,3 +92,16 @@ test("a draft kept before shapes could be made reads with none (#1229)", () => {
   const back = Draft.read(s, "rail", "");
   assert.deepStrictEqual([back.shapes, back.properties], [[], []]);
 });
+
+test("the changes of shapes in the data are told from those of the own set (#1512)", () => {
+  const speed = { shape: "urn:data", path: "urn:speed", setting: "name", value: "Speed" };
+  const made = { shape: "urn:data", path: "urn:made", setting: "name", value: "Made" };
+  const d = { ...Draft.empty(), changes: [change("urn:own", "name", "A"), change("urn:data", "name", "B"), ["s", speed], ["m", made]],
+    properties: [{ shape: "urn:data", path: "urn:made" }] };
+  const { graph, rest } = Draft.split(d, (iri) => iri === "urn:data");
+  assert.deepStrictEqual([...graph.keys()], ["urn:data"]);
+  assert.deepStrictEqual(graph.get("urn:data"), [d.changes[1][1], speed]);
+  // A property shape the draft makes is the own set's.
+  assert.deepStrictEqual(rest.changes, [d.changes[0], ["m", made]]);
+  assert.strictEqual(rest.properties, d.properties);
+});
