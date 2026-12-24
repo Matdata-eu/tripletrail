@@ -1318,3 +1318,101 @@ fn number_values_come_in_buckets() {
         }
     }
 }
+
+/// The keys of a class as `key kind target`, those marked as inferred apart.
+fn keys_of(base: &str, class: &str) -> (Vec<String>, Vec<String>) {
+    let answer = ureq::get(&format!("{base}/net/search/classes"))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    let class = answer["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == class)
+        .unwrap();
+    let (mut said, mut inferred) = (Vec::new(), Vec::new());
+    for p in class["properties"].as_array().unwrap() {
+        let key = format!(
+            "{} {} {}",
+            p["key"].as_str().unwrap(),
+            p["kind"].as_str().unwrap(),
+            p["target"].as_str().unwrap_or("-")
+        );
+        if p["inferred"] == true {
+            inferred.push(key);
+        } else {
+            said.push(key);
+        }
+    }
+    said.sort();
+    inferred.sort();
+    (said, inferred)
+}
+
+/// Under a kept entailment a class has the keys its data has without one, links included, and
+/// what is inferred of its own records, marked: none of its sibling classes (#1773).
+#[test]
+fn a_kept_entailment_leaves_the_keys_of_a_class_as_they_are() {
+    use tripletrail::oxigraph::model::NamedNode;
+    use tripletrail::store::entail::Regime;
+    let ttl = "@prefix ex: <http://example.com/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+ex:Asset a owl:Class . ex:Person a owl:Class .
+ex:Bridge a owl:Class ; rdfs:subClassOf ex:Asset .
+ex:Signal a owl:Class ; rdfs:subClassOf ex:Asset .
+ex:title a owl:DatatypeProperty ; rdfs:subPropertyOf rdfs:label ; rdfs:domain ex:Asset .
+ex:maker a owl:ObjectProperty ; rdfs:domain ex:Asset ; rdfs:range ex:Person .
+ex:architect a owl:ObjectProperty ; rdfs:subPropertyOf ex:maker ; rdfs:domain ex:Bridge ; rdfs:range ex:Person .
+ex:operator a owl:ObjectProperty ; rdfs:domain ex:Signal ; rdfs:range ex:Person .
+ex:familyName a owl:DatatypeProperty ; rdfs:domain ex:Person .
+ex:anna a ex:Person ; rdfs:label \"Anna Peeters\" ; ex:familyName \"Peeters\" .
+ex:b1 a ex:Bridge ; ex:title \"North bridge\" ; ex:architect ex:anna .
+ex:b2 a ex:Bridge ; ex:title \"South bridge\" ; ex:architect ex:anna .
+ex:s1 a ex:Signal ; ex:title \"Signal 1\" ; ex:operator ex:anna .
+";
+    let base = |regime: Option<Regime>| {
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        if let Some(regime) = regime {
+            let graph = NamedNode::new("urn:tripletrail:inferred").unwrap();
+            engine.set_entailment(Some(graph), regime).unwrap();
+            engine.set_union_default_graph(true);
+        }
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("net".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        base
+    };
+    let plain = base(None);
+    let (bridge, none) = keys_of(&plain, "Bridge");
+    assert_eq!(bridge, ["architect reference Person", "title text -"]);
+    assert_eq!(none, [""; 0]);
+    let (signal, _) = keys_of(&plain, "Signal");
+    let (person, _) = keys_of(&plain, "Person");
+    for regime in [Regime::Rdfs, Regime::OwlRl] {
+        let kept = base(Some(regime));
+        let (said, inferred) = keys_of(&kept, "Bridge");
+        assert_eq!(said, bridge, "{regime:?}");
+        assert_eq!(inferred, ["label text -", "maker reference Person"]);
+        let (said, inferred) = keys_of(&kept, "Signal");
+        assert_eq!(said, signal, "{regime:?}");
+        assert_eq!(inferred, ["label text -"]);
+        let (said, inferred) = keys_of(&kept, "Person");
+        assert_eq!(said, person, "{regime:?}");
+        assert_eq!(inferred, [""; 0]);
+        // The link shows the person's name.
+        let model = json!({ "class": "Bridge", "where": [], "show": ["architect"] });
+        let (status, answer, _) = find(&kept, &model, None);
+        assert_eq!(status, 200);
+        assert!(answer.to_string().contains("Anna Peeters"), "{answer}");
+    }
+}
