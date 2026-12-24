@@ -764,13 +764,15 @@ Which one suits depends on what the data publishes:
 | `era-micro.rq` | RINF micro topology | a move from one track element to the next, as the switches allow it (never from one diverging leg to the other) | Norway 60 % |
 | `era-micro-reversing.rq` | RINF micro topology | the same, and a reversal on every element | Norway 91 % |
 | `era-micro-stations.rq` | RINF micro topology whose tracks name their elements | the same, and a reversal on the elements inside an operational point | Norway 89 % |
+| `era-hybrid.rq` | any RINF data, of one network or several | what the data has: a move between track elements, or a running track of a section; and links between networks | all of RINF 92 % |
 | `generic-triples.rq` | edges written with the `pgr:` vocabulary | what the data says | depends on the data |
 
 The last column is the share of pairs of places (operational points, or track elements for the
 micro topology, leaving and arriving in either direction) with a route between them, over all
 pairs in the public RINF data of December 2026. Only Norway publishes a micro topology with
-links between its elements there. National networks are mostly not joined at the borders, so
-few pairs over all of RINF connect.
+links between its elements there. RINF publishes no topology between national networks, so few
+pairs over all of RINF connect without the links that `era-hybrid.rq` infers. Its share is of
+all routes from 5,612 of the operational points.
 
 With `era-sol-tracks.rq` parallel tracks are parallel edges, so a route names the track it uses,
 and a rule (`pgr:focus "c_track"`) or a constraint refuses one track and leaves the other. With
@@ -803,6 +805,30 @@ names (`era:netReference`, `era:hasSequence`), and no track of a section of line
 costs the element's length plus 1000 m, which is how far a train would rather detour than
 reverse once. To change that, change the one line `VALUES ?reversal { 1000 }`. The length of
 the train is not checked against the element's.
+
+`era-hybrid.rq` puts these together: the micro topology with reversals in stations where it is
+published, the running tracks of the sections of line elsewhere, and links between the networks.
+Two operational points with the same `era:uopid` are taken to be one place, which is how the
+networks on both sides of a border name the same border point. No distance is used. A route goes
+from `"<operational point>#in"` to `"<operational point>#out"`:
+
+```sparql
+[] pgr:function pgr:pgr_dijkstra ;
+   pgr:start_vid "http://example.org/op/Oslo#in" ; pgr:end_vid "http://example.org/op/Stockholm#out" ;
+   pgr:edge ?edge ; pgr:agg_cost ?metres .
+```
+
+The first word of an edge's id says what it is, `STRBEFORE(?edge, " ")`: `element`, `reversal`
+and `section` are published, `point` is the step on or off the tracks of an operational point
+(cost 0), and `link` is inferred. A `link` costs nothing, except between two micro topologies
+(`link turn`), where the switches at the border are not published: that costs as much as a
+reversal, 1000 m. `?c_level` holds the same word for constraints, so
+`pgr:constraint "?c_level != 'link'"` keeps to published topology. The other columns are
+`?c_track`, `?c_trackType`, `?c_section`, `?c_country`, `?c_manager` and `?c_speed`; points and
+links have none of them, so write a constraint that accepts an unbound value
+(`COALESCE(?c_speed, 100) >= 80`). The cost is the length in metres, set in one line, `BIND(?metres AS ?cost)`;
+the profile's header has the expression for the running time, which prefers main tracks to
+sidings and fast tracks to slow ones.
 
 Other models (RailTopoModel, OSM, OpenTNF) are just other queries; the routing core does not
 change.

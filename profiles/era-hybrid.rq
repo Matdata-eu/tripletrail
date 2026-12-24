@@ -1,0 +1,160 @@
+# Edge query for all of RINF in one network: the micro topology where a country publishes it, the
+# running tracks of the sections of line elsewhere, and links between the networks of different
+# countries and infrastructure managers. Cost in metres. Directed: use it with
+# pgr:directed true (the default).
+#
+# Route from "<operational point>#in" to "<operational point>#out" (strings, as in era-micro.rq):
+#   #in   a train at the operational point, free to take any of its tracks
+#   #out  a train that has reached it and may leave it
+# Track elements are vertices too, "<element>#fwd" and "<element>#bwd", as in era-micro.rq.
+#
+# ?id is a string of words with a space between. The first word is the level, ?c_level, so the
+# result of a route says what is published and what is inferred: STRBEFORE(?edge, " ")
+#   element ab|ba <net relation>          a move into the next track element (era-micro.rq)
+#   reversal ab <element>                 a reversal in a station (era-micro-stations.rq)
+#   section ab|ba <section> <track>       a running track of a section (era-sol-tracks.rq)
+#   point in|out|through <point> ...      onto the elements of an operational point, off them,
+#                                         or through the point; costs nothing
+#   link in|out <point> <point>           INFERRED: operational points with the same era:uopid
+#                                         are one place, whoever publishes them; costs nothing
+#   link turn <point> <point>             the same, from the elements of one point onto those of
+#                                         the other. What the switches between two micro
+#                                         topologies allow is not published, so it costs as much
+#                                         as a reversal, 1000 metres
+#
+# An operational point has the elements that its running tracks and sidings name, and the element
+# that its own era:netReference is on. A section whose running tracks name linked elements is left
+# to the micro topology.
+#
+# Columns for pgr:constraint and pgr:focus, unbound where nothing is published and, but for
+# ?c_level, on points and links:
+#   ?c_level, ?c_track, ?c_trackType (era:RunningTrack or era:Siding), ?c_section, ?c_country,
+#   ?c_manager and ?c_speed (km/h). ?c_track of an element is each track that names it.
+# A constraint keeps an edge without a value only when it says so:
+#   pgr:constraint "COALESCE(?c_speed, 100) >= 80"
+#
+# The cost is set in one place, BIND(?metres AS ?cost). To prefer main tracks and fast ones, take the
+# running time in seconds, with 40 km/h on a siding and 80 km/h where no speed is published:
+#   BIND(?metres * 3.6 / IF(COALESCE(?c_trackType = era:Siding, false), 40,
+#        IF(COALESCE(?c_speed, 0) > 0, ?c_speed, 80)) AS ?cost)
+# A reversal costs ?reversal metres on top of the element's length: change its VALUES line.
+PREFIX era: <http://data.europa.eu/949/>
+PREFIX nav: <http://data.europa.eu/949/concepts/navigabilities/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+SELECT ?id ?source ?target ?cost ?reverse_cost
+       ?c_level ?c_track ?c_trackType ?c_section ?c_country ?c_manager ?c_speed WHERE {
+  {
+    # Moves between track elements, as the switches allow them.
+    {
+      ?r a era:NetRelation ; era:elementA ?a ; era:elementB ?e ;
+         era:isOnOriginOfElementA ?oa ; era:isOnOriginOfElementB ?ob ; era:navigability ?nav .
+      FILTER(?nav IN (nav:AB, nav:Both))
+      BIND("ab" AS ?way)
+    } UNION {
+      ?r a era:NetRelation ; era:elementB ?a ; era:elementA ?e ;
+         era:isOnOriginOfElementB ?oa ; era:isOnOriginOfElementA ?ob ; era:navigability ?nav .
+      FILTER(?nav IN (nav:BA, nav:Both))
+      BIND("ba" AS ?way)
+    }
+    ?e era:lengthOfNetLinearElement ?metres .
+    OPTIONAL {
+      ?c_track era:netReference/era:hasSequence/rdf:rest*/rdf:first ?e ; a ?c_trackType .
+      FILTER(?c_trackType IN (era:RunningTrack, era:Siding))
+      OPTIONAL { ?c_track era:maximumPermittedSpeed ?c_speed }
+      OPTIONAL { ?c_track era:inCountry ?c_country }
+      OPTIONAL { ?c_track era:infrastructureManager ?c_manager }
+    }
+    BIND("element" AS ?c_level)
+    BIND(CONCAT(STR(?a), IF(?oa, "#bwd", "#fwd")) AS ?source)
+    BIND(CONCAT(STR(?e), IF(?ob, "#fwd", "#bwd")) AS ?target)
+    BIND(CONCAT("element ", ?way, " ", STR(?r)) AS ?id)
+  } UNION {
+    # Reversals, on the elements inside an operational point.
+    VALUES ?reversal { 1000 }
+    ?point a era:OperationalPoint .
+    ?c_track era:isPartOf|^era:hasPart ?point ; a ?c_trackType ;
+             era:netReference/era:hasSequence/rdf:rest*/rdf:first ?e .
+    FILTER(?c_trackType IN (era:RunningTrack, era:Siding))
+    MINUS {
+      ?line a era:SectionOfLine .
+      ?running era:isPartOf|^era:hasPart ?line ; a era:RunningTrack ;
+               era:netReference/era:hasSequence/rdf:rest*/rdf:first ?e .
+    }
+    ?e era:lengthOfNetLinearElement ?l .
+    OPTIONAL { ?c_track era:maximumPermittedSpeed ?c_speed }
+    OPTIONAL { ?c_track era:inCountry ?c_country }
+    OPTIONAL { ?c_track era:infrastructureManager ?c_manager }
+    BIND(?l + ?reversal AS ?metres)
+    BIND(true AS ?both)
+    BIND("reversal" AS ?c_level)
+    BIND(CONCAT(STR(?e), "#fwd") AS ?source)
+    BIND(CONCAT(STR(?e), "#bwd") AS ?target)
+    BIND(CONCAT("reversal ab ", STR(?e)) AS ?id)
+  } UNION {
+    # From an operational point onto its elements, in either direction, and back.
+    { SELECT DISTINCT ?point ?e WHERE {
+        ?point a era:OperationalPoint .
+        {
+          ?t era:isPartOf|^era:hasPart ?point ; a ?kind ;
+             era:netReference/era:hasSequence/rdf:rest*/rdf:first ?e .
+          FILTER(?kind IN (era:RunningTrack, era:Siding))
+        } UNION {
+          ?point era:netReference/era:hasTopoCoordinate/era:onLinearElement ?e .
+        }
+        FILTER EXISTS { ?r era:elementA|era:elementB ?e }
+    } }
+    VALUES (?way ?end) { ("in" "#fwd") ("in" "#bwd") ("out" "#fwd") ("out" "#bwd") }
+    BIND(0 AS ?metres)
+    BIND("point" AS ?c_level)
+    BIND(CONCAT(STR(?e), ?end) AS ?on)
+    BIND(CONCAT(STR(?point), "#", ?way) AS ?at)
+    BIND(IF(?way = "in", ?at, ?on) AS ?source)
+    BIND(IF(?way = "in", ?on, ?at) AS ?target)
+    BIND(CONCAT("point ", ?way, " ", STR(?point), " ", ?on) AS ?id)
+  } UNION {
+    # Through an operational point: from one section to the next, or from its elements to a section.
+    ?point a era:OperationalPoint .
+    BIND(0 AS ?metres)
+    BIND("point" AS ?c_level)
+    BIND(CONCAT(STR(?point), "#in") AS ?source)
+    BIND(CONCAT(STR(?point), "#out") AS ?target)
+    BIND(CONCAT("point through ", STR(?point)) AS ?id)
+  } UNION {
+    # The running tracks of the sections of line that no linked element describes.
+    ?c_section a era:SectionOfLine ; era:opStart ?a ; era:opEnd ?b ; era:lengthOfSectionOfLine ?km .
+    MINUS {
+      ?c_section a era:SectionOfLine .
+      ?t era:isPartOf|^era:hasPart ?c_section ; a era:RunningTrack ;
+         era:netReference/era:hasSequence/rdf:rest*/rdf:first ?e .
+      ?r era:elementA|era:elementB ?e .
+    }
+    OPTIONAL {
+      { SELECT DISTINCT ?c_section ?c_track WHERE {
+          { ?c_section era:hasPart ?c_track } UNION { ?c_track era:isPartOf ?c_section }
+          ?c_track a era:RunningTrack .
+      } }
+      BIND(era:RunningTrack AS ?c_trackType)
+      OPTIONAL { ?c_track era:maximumPermittedSpeed ?c_speed }
+    }
+    OPTIONAL { ?c_section era:inCountry ?c_country }
+    OPTIONAL { ?c_section era:infrastructureManager ?c_manager }
+    VALUES ?way { "ab" "ba" }
+    BIND(?km * 1000 AS ?metres)
+    BIND("section" AS ?c_level)
+    BIND(CONCAT(STR(IF(?way = "ab", ?a, ?b)), "#out") AS ?source)
+    BIND(CONCAT(STR(IF(?way = "ab", ?b, ?a)), "#in") AS ?target)
+    BIND(CONCAT("section ", ?way, " ", STR(?c_section), " ", COALESCE(STR(?c_track), "")) AS ?id)
+  } UNION {
+    # Inferred: operational points with the same identifier are one place.
+    ?a a era:OperationalPoint ; era:uopid ?uopid .
+    ?b a era:OperationalPoint ; era:uopid ?uopid .
+    FILTER(?a != ?b)
+    VALUES (?way ?from ?to ?metres) { ("in" "#in" "#in" 0) ("out" "#out" "#out" 0) ("turn" "#out" "#in" 1000) }
+    BIND("link" AS ?c_level)
+    BIND(CONCAT(STR(?a), ?from) AS ?source)
+    BIND(CONCAT(STR(?b), ?to) AS ?target)
+    BIND(CONCAT("link ", ?way, " ", STR(?a), " ", STR(?b)) AS ?id)
+  }
+  BIND(?metres AS ?cost)
+  BIND(IF(?both, ?cost, ?none) AS ?reverse_cost)
+}
