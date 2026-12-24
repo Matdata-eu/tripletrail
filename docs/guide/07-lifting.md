@@ -69,6 +69,11 @@ WKT literal. The same works for JSON (`xyz:` and the key), XML, YAML, Excel and 
 spreadsheets, HTML, Markdown, shapefiles, KML, GPX and archives: see
 [sources and options](../facade-x.md#sources-and-options).
 
+A shapefile brings its own types: whole numbers become `xsd:integer`, and geometries measured
+with heights keep them. If an accented name stops the lift with an error, the file does not
+say which encoding it uses: add it to the location, as in
+`location=municipalities.shp,charset=ISO-8859-1`.
+
 ## Files inside an archive
 
 Exports often arrive packed. A query can read a file from inside a zip or tar archive, also
