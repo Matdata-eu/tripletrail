@@ -13,6 +13,7 @@
 import * as Facets from "./search-facets.js";
 import * as SearchMap from "./search-map.js";
 import * as Where from "./search-where.js";
+import * as Near from "./search-near.js";
 import * as MapTools from "./map-tools.js";
 import { icon } from "./map.js";
 import * as AI from "./ai.js";
@@ -60,12 +61,18 @@ function readModel() {
     const m = JSON.parse(new URLSearchParams(location.search).get("m") || new URLSearchParams(location.hash.slice(1)).get("m") || "null");
     if (m && typeof m.class === "string") {
       const area = Where.read(m.area);
-      return { class: m.class, where: Array.isArray(m.where) ? m.where : [], show: Array.isArray(m.show) ? m.show : [], area,
+      return { class: m.class, where: Array.isArray(m.where) ? m.where : [], show: Array.isArray(m.show) ? m.show : [], area, near: readNear(m.near),
         q: typeof m.q === "string" && m.q ? m.q : undefined, sort: m.sort && typeof m.sort.key === "string" ? m.sort : undefined,
         view: typeof m.view === "string" ? m.view : undefined, mode: m.mode === "meaning" ? "meaning" : undefined };
     }
   } catch (e) { /* a broken link starts afresh */ }
   return null;
+}
+/** The `near` of a link, its class by the id the page knows it by. */
+function readNear(from) {
+  const near = Near.read(from);
+  const c = near && classOf(near.class);
+  return c ? { ...near, class: c.id } : near;
 }
 function writeModel() {
   const m = "m=" + encodeURIComponent(JSON.stringify(model));
@@ -224,7 +231,7 @@ function tabs() {
   const rest = all.filter((c) => !visible.includes(c));
   const pick = (c) => {
     if (c.id === model.class) return;
-    model = { class: c.id, where: [], show: [], q: model.q, area: c.geometry ? model.area : undefined };
+    model = { class: c.id, where: [], show: [], q: model.q, area: c.geometry ? model.area : undefined, near: c.geometry ? model.near : undefined };
     openFacets = null;
     draw();
     changed();
@@ -270,8 +277,16 @@ const complete = (x) => Array.isArray(x.any) ? x.any.some(complete) : NO_VALUE.h
 /** The model as the server is asked it: conditions still being typed are left out. */
 function sentModel() {
   const where = model.where.map((w) => Array.isArray(w.any) ? { any: w.any.filter(complete) } : w).filter(complete);
-  const { view, mode, area, ...rest } = model;
-  return { ...rest, where, area: Where.sent(area) };
+  const { view, mode, area, near, ...rest } = model;
+  return { ...rest, where, area: Where.sent(area), near: sentNear() };
+}
+/** The complete conditions of the other class the results are near, as a search of it. */
+const nearWhere = () => model.near.where.filter((w) => (Array.isArray(w.any) ? w.any.length && w.any.every(complete) : complete(w)));
+const sentNear = () => model.near && { class: model.near.class, dist: model.near.dist, where: nearWhere() };
+/** What the results are near, as its chip reads. */
+function nearSaid() {
+  const c = classOf(model.near.class);
+  return Near.sentence(model.near, c ? c.title : short(model.near.class), c && c.id === model.class, nearWhere().map((w) => said(c, w)));
 }
 
 /** The active conditions as chips, each with ×, and Clear all. */
@@ -285,6 +300,7 @@ function chips() {
   if (model.q && model.q.trim()) list.push(chip("Name: “" + model.q.trim() + "”", "the search text", () => { model.q = undefined; document.getElementById("sb-q").value = ""; }));
   model.where.forEach((w, i) => { if (complete(w)) { const t = said(c, w); list.push(chip(t, t, () => model.where.splice(i, 1))); } });
   if (model.area) list.push(chip(Where.sentence(model.area), Where.isBox(model.area) ? "the map area" : Where.sentence(model.area), () => { model.area = undefined; }));
+  if (model.near) list.push(chip(nearSaid(), nearSaid(), () => { model.near = undefined; }));
   if (list.length > 1) {
     list.push(el("button", { type: "button", class: "btn-link small sb-clear", onclick: () => {
       model = { class: model.class, where: [], show: model.show };
@@ -329,7 +345,18 @@ const OPEN_FACETS = 4;
 const FACET_VALUES = 8;
 let facetFind = "";
 let openFacets = null; // keys of the open facets, for the class shown
-const facetAsked = new Map(); // key -> the number of its last request
+/** What the facets filter: the page's search (`main`), or the other class it is near
+ *  (`nearSide`). `what` is what their counts count, `marked` follows a facet's dot, and `asked`
+ *  holds the number of each facet's last request. */
+const main = { id: "", model: () => model, c: () => classOf(model.class), sent: () => sentModel(), open: () => openFacets, asked: new Map(),
+  what: () => "results", marked: () => facetsCount(), changed: () => { builder(); changed(); } };
+let nearOpen = new Set();
+const nearSide = { id: "near-", model: () => model.near, c: () => model.near && classOf(model.near.class), sent: () => ({ class: model.near.class, where: nearWhere(), show: [] }),
+  open: () => nearOpen, asked: new Map(), what: () => classOf(model.near.class).title, marked: () => {},
+  changed: () => { nearNow(); changed(); clearTimeout(nearTimer); nearTimer = setTimeout(() => { if (model.near) refreshFacets(nearSide); }, 250); } };
+let nearTimer = null;
+/** The facet of `p` on the page. */
+const facetOf = (p, s) => [...document.querySelectorAll("#sb-facet-list .sb-facet")].find((x) => x.dataset.key === p.key && x.dataset.of === s.id);
 
 /** The facets of the class: one per property that can be filtered by its values or a range. */
 function facets() {
@@ -342,14 +369,14 @@ function facets() {
     openFacets = new Set(props.slice(0, OPEN_FACETS).map((p) => p.key));
     for (const p of own) openFacets.add(p.key);
     if (own.some(measure)) openFacets.add(Facets.GEOMETRY.key);
-    if (model.area) openFacets.add(WHERE);
+    if (model.area || model.near) openFacets.add(WHERE);
   }
   // Its geometry is asked only once opened: on a large class counting the types takes seconds.
   const found = [...(c.geometry ? [Facets.GEOMETRY] : []), ...props].filter((p) => !facetFind || (p === Facets.GEOMETRY && [Facets.LENGTH, Facets.AREA].some((x) => x.title.toLowerCase().includes(facetFind))) || p.title.toLowerCase().includes(facetFind) || p.key.toLowerCase().includes(facetFind));
   // Where comes first, for a class with geometries.
-  whereNow = () => {};
+  whereNow = nearNow = () => {};
   const where = c.geometry && (!facetFind || "where".includes(facetFind)) ? [whereFacet()] : [];
-  list.replaceChildren(...where, ...found.map(facet),
+  list.replaceChildren(...where, ...found.map((p) => facet(p)),
     ...(found.length || where.length ? [] : [el("p", { class: "muted small" }, props.length ? "No property matches." : "This class has no properties to filter by.")]));
   facetsCount();
 }
@@ -360,26 +387,26 @@ const measure = (p) => p === Facets.LENGTH || p === Facets.AREA;
 const geometryTypes = new Map();
 /** Puts the length and the area, when the class has lines or polygons, in the open facet `d` of
  *  its geometry, and loads those that are open. One in use is shown whatever the types. */
-async function loadMeasures(d) {
-  const c = classOf(model.class);
+async function loadMeasures(d, s = main) {
+  const c = s.c();
   if (!geometryTypes.has(c.id)) {
     const r = await ask("values", { class: c.id, where: [], show: [] }, { key: Facets.GEOMETRY.key, limit: TYPES }).catch(() => ({ values: [] })); // not asked again and again when it takes too long
     geometryTypes.set(c.id, Facets.measuresOf(r.values.map((x) => x.value)));
   }
-  if (!d.isConnected || classOf(model.class) !== c) return;
+  if (!d.isConnected || s.c() !== c) return; // another class was picked
   const body = d.querySelector(".sb-facet-body");
   const has = geometryTypes.get(c.id) || [];
   for (const p of [Facets.LENGTH, Facets.AREA]) {
     const there = [...body.querySelectorAll(".sb-facet")].find((x) => x.dataset.key === p.key);
-    if (there) { if (there.open) loadFacet(p); } else if (has.includes(p) || Facets.owned(model, p).length) body.append(facet(p));
+    if (there) { if (there.open) loadFacet(p, false, s); } else if (has.includes(p) || Facets.owned(s.model(), p).length) body.append(facet(p, s));
   }
 }
 /** The types of geometry listed: there are fewer. */
 const TYPES = 50;
 
 /** The dot of a facet that filters; the geometry's stands for its length and area too. */
-function dot(p) {
-  const on = (p === Facets.GEOMETRY ? [p, Facets.LENGTH, Facets.AREA] : [p]).some((x) => Facets.owned(model, x).length);
+function dot(p, s = main) {
+  const on = (p === Facets.GEOMETRY ? [p, Facets.LENGTH, Facets.AREA] : [p]).some((x) => Facets.owned(s.model(), x).length);
   return on ? el("span", { class: "sb-facet-on", "aria-label": "filtered" }, " •") : "";
 }
 
@@ -387,43 +414,74 @@ function dot(p) {
 const WHERE = "\u0000where";
 /** Shows the area in the Where facet again, after the map set it. */
 let whereNow = () => {};
+/** Shows the count of the other class again, after one of its filters changed. */
+let nearNow = () => {};
 /** The Where facet (#1669): the area the results are in, or in another relation to. */
 function whereFacet() {
-  const on = () => (model.area ? el("span", { class: "sb-facet-on", "aria-label": "filtered" }, " •") : "");
+  const on = () => (model.area || model.near ? el("span", { class: "sb-facet-on", "aria-label": "filtered" }, " •") : "");
   const head = el("summary", { class: "sb-facet-head" }, "Where", on());
+  const marked = () => { head.replaceChildren("Where", on()); facetsCount(); };
   const ds = encodeURIComponent(shown.ds);
   const body = Where.body({ el,
     find: async (q) => (await ui.api("GET", "/" + ds + "/search/labels", { params: { q, geometry: "true" } })).results,
     get: () => model.area,
-    set: (area) => { model.area = area; head.replaceChildren("Where", on()); facetsCount(); changed(); } });
-  whereNow = () => { head.replaceChildren("Where", on()); facetsCount(); body.refresh(); };
+    set: (area) => { model.area = area; marked(); near.sync(); changed(); } });
+  const near = nearPart((made) => { model.near = made; marked(); changed(); });
+  whereNow = () => { marked(); body.refresh(); near.sync(); };
+  nearNow = near.sync;
   return el("details", { class: "sb-facet", id: "sb-facet-where", open: openFacets.has(WHERE) || null,
     ontoggle: (e) => { if (e.target.open) openFacets.add(WHERE); else openFacets.delete(WHERE); } },
     head,
-    el("div", { class: "sb-facet-body" }, body.nodes));
+    el("div", { class: "sb-facet-body" }, body.nodes, near.element));
 }
+/** How many resources of the other class its filters leave: the answer is kept for the next one
+ *  that asks the same. Null when it cannot be counted. */
+let nearCounted = { key: null };
+function countNear() {
+  const m = nearSide.sent();
+  const key = shown.ds + JSON.stringify(m);
+  if (nearCounted.key !== key) nearCounted = { key, count: ask("results", m, { limit: 1 }).then((r) => r.count, () => { nearCounted = { key: null }; return null; }) };
+  return nearCounted.count;
+}
+/** Near another class (#1678), inside Where, with the facets of that class. */
+function nearPart(set) {
+  let of = null;
+  return Near.body({ el, classes: shown.classes.filter((c) => c.geometry), own: model.class, get: () => model.near, set, count: countNear,
+    filters: () => {
+      if (of !== model.near.class) nearSide.asked.clear();
+      of = model.near.class;
+      const props = Facets.filters(nearSide.c()).filter((p) => !measure(p));
+      const used = Facets.filters(nearSide.c()).filter((p) => Facets.owned(model.near, p).length);
+      nearOpen = new Set(used.map((p) => (measure(p) ? Facets.GEOMETRY : p).key));
+      for (const p of used) nearOpen.add(p.key);
+      return props.map((p) => facet(p, nearSide));
+    },
+    both: () => (model.area ? `Results are ${nearSaid()}, and also ${areaSaid()}.` : "") });
+}
+/** The area inside a sentence. */
+const areaSaid = () => (Where.isBox(model.area) ? "in the map area" : Where.sentence(model.area));
 
-function facet(p) {
+function facet(p, s = main) {
   const kind = Facets.facetKind(p);
-  const id = "sb-facet-" + p.key.replace(/[^\w-]/g, "_");
+  const id = "sb-facet-" + s.id + p.key.replace(/[^\w-]/g, "_");
   const body = el("div", { class: "sb-facet-body", id: id + "-body" });
-  const d = el("details", { class: "sb-facet", "data-key": p.key, open: openFacets.has(p.key) || null,
+  const d = el("details", { class: "sb-facet", "data-key": p.key, "data-of": s.id, open: s.open().has(p.key) || null,
     ontoggle: (e) => {
-      if (e.target.open) { openFacets.add(p.key); loadFacet(p); } else openFacets.delete(p.key);
+      if (e.target.open) { s.open().add(p.key); loadFacet(p, false, s); } else s.open().delete(p.key);
     } },
-    el("summary", { class: "sb-facet-head", title: p.description || null }, p.title, dot(p)),
+    el("summary", { class: "sb-facet-head", title: p.description || null }, p.title, dot(p, s)),
     body);
   if (kind === "range") {
     // A number's values as bars (#1270), filled in by loadFacet.
-    if (p.kind === "number") body.append(el("div", { class: "sb-bars", role: "group", "aria-label": p.title + ": how many results each range has" }));
-    body.append(rangeInputs(p));
+    if (p.kind === "number") body.append(el("div", { class: "sb-bars", role: "group", "aria-label": `${p.title}: how many ${s.what()} each range has` }));
+    body.append(rangeInputs(p, s));
   }
   else {
     if (p.kind !== "boolean") {
       // A name box for references; for text, once there are more values than shown.
       body.append(el("input", { type: "search", class: "sb-facet-q", hidden: p.kind === "text" ? true : null, placeholder: p.kind === "reference" || p.kind === "iri" ? "Type a name" : "Type to find a value",
         "aria-label": "Find a value of " + p.title, autocomplete: "off",
-        oninput: (e) => { d.dataset.q = e.target.value; clearTimeout(d._t); d._t = setTimeout(() => loadFacet(p), 200); } }));
+        oninput: (e) => { d.dataset.q = e.target.value; clearTimeout(d._t); d._t = setTimeout(() => loadFacet(p, false, s), 200); } }));
     }
     body.append(el("div", { class: "sb-facet-values", role: "group", "aria-label": p.title }));
   }
@@ -431,14 +489,14 @@ function facet(p) {
 }
 
 /** A from/to pair: numbers between (ends included), dates after and before. */
-function rangeInputs(p) {
-  const r = Facets.range(model, p);
+function rangeInputs(p, s = main) {
+  const r = Facets.range(s.model(), p);
   const type = p.kind === "date" ? "date" : "text";
   // The facets are not drawn again, so the focus stays where Tab took it.
   const set = () => {
-    Facets.setRange(model, p, from.value, to.value);
-    markFacet(p);
-    builder(); changed();
+    Facets.setRange(s.model(), p, from.value, to.value);
+    markFacet(p, s);
+    s.changed();
   };
   const from = el("input", { type, class: "sb-range", value: r.from, inputmode: p.kind === "number" ? "decimal" : null,
     "aria-label": p.title + (p.kind === "date" ? " after" : " from"), placeholder: p.kind === "date" ? null : "from", onchange: set });
@@ -448,13 +506,13 @@ function rangeInputs(p) {
 }
 
 /** Loads the values of every open facet again (after a change elsewhere). */
-function refreshFacets() {
-  const c = classOf(model.class);
+function refreshFacets(s = main) {
+  const c = s.c();
   for (const p of Facets.filters(c)) {
     // The geometry's facet loads the length and the area with it.
-    if (!openFacets || !openFacets.has(p.key) || measure(p)) continue;
+    if (!s.open() || !s.open().has(p.key) || measure(p)) continue;
     const kind = Facets.facetKind(p);
-    if (kind === "values" || (kind === "range" && p.kind === "number")) loadFacet(p);
+    if (kind === "values" || (kind === "range" && p.kind === "number")) loadFacet(p, false, s);
   }
 }
 
@@ -467,12 +525,12 @@ const BARS = 12;
  * at the lowest or highest value leaves that side open. On an error the bars stay away and
  * the from/to boxes still work.
  */
-async function loadBars(p, d) {
+async function loadBars(p, d, s = main) {
   const box = d.querySelector(".sb-bars");
   if (!box) return;
-  const mine = (facetAsked.get(p.key) || 0) + 1;
-  facetAsked.set(p.key, mine);
-  const sent = sentModel();
+  const mine = (s.asked.get(p.key) || 0) + 1;
+  s.asked.set(p.key, mine);
+  const sent = s.sent();
   const own = Facets.owned(sent, p);
   const at = own.length ? own[0] : null;
   box.setAttribute("aria-busy", "true");
@@ -480,20 +538,20 @@ async function loadBars(p, d) {
   try {
     r = await ask("values", sent, { key: p.key, at, buckets: BARS });
   } catch (e) {
-    if (facetAsked.get(p.key) !== mine) return;
+    if (s.asked.get(p.key) !== mine) return;
     box.removeAttribute("aria-busy");
     box.replaceChildren(...(measure(p) ? [el("p", { class: "muted small", role: "status" }, "The chart is left out: " + e.message)] : []));
     box.hidden = !measure(p);
     return;
   }
-  if (facetAsked.get(p.key) !== mine) return;
+  if (s.asked.get(p.key) !== mine) return;
   box.removeAttribute("aria-busy");
   box.hidden = !r.buckets.length;
   const top = Math.max(1, ...r.buckets.map((b) => b.count));
   const num = (x) => ui.fmtNum(Math.round(x * 1000) / 1000);
   const words = (b) => b.from === b.to ? num(b.from) : num(b.from) + "–" + num(b.to);
   // The chosen range, to highlight the bars it covers.
-  const chosen = Facets.range(model, p);
+  const chosen = Facets.range(s.model(), p);
   const lo = chosen.from === "" ? -Infinity : Number(chosen.from);
   const hi = chosen.to === "" ? Infinity : Number(chosen.to);
   // A bar is in the range when its middle is (neighbours share an edge).
@@ -505,17 +563,17 @@ async function loadBars(p, d) {
     const end = (x) => String(Math.round(x * 1000) / 1000);
     const from = a === 0 ? "" : end(r.buckets[a].from);
     const to = z === r.buckets.length - 1 ? "" : end(r.buckets[z].to);
-    Facets.setRange(model, p, from, to);
+    Facets.setRange(s.model(), p, from, to);
     const [f, t] = d.querySelectorAll(".sb-range");
     if (f) f.value = from;
     if (t) t.value = to;
-    markFacet(p);
-    builder(); changed();
+    markFacet(p, s);
+    s.changed();
   };
   const bars = r.buckets.map((b, i) => el("button", {
     type: "button", class: "sb-bar" + (on(b) ? " on" : ""), "data-i": String(i),
     "aria-pressed": on(b) ? "true" : "false",
-    "aria-label": `${words(b)}: ${ui.fmtNum(b.count)} results`, title: `${words(b)}: ${ui.fmtNum(b.count)}`,
+    "aria-label": `${words(b)}: ${ui.fmtNum(b.count)} ${s.what()}`, title: `${words(b)}: ${ui.fmtNum(b.count)}`,
     onpointerdown: (e) => { start = i; e.preventDefault(); },
     onpointerenter: (e) => {
       if (start == null) return;
@@ -534,18 +592,18 @@ async function loadBars(p, d) {
 
 /** The values of a facet with how many results each leaves: the other conditions hold, this
  *  facet's own is left out (`at`), so its counts are what each tick alone would give. */
-async function loadFacet(p, all) {
-  const d = [...document.querySelectorAll("#sb-facet-list .sb-facet")].find((x) => x.dataset.key === p.key);
-  if (d && Facets.facetKind(p) === "range") return p.kind === "number" ? loadBars(p, d) : undefined;
+async function loadFacet(p, all, s = main) {
+  const d = facetOf(p, s);
+  if (d && Facets.facetKind(p) === "range") return p.kind === "number" ? loadBars(p, d, s) : undefined;
   const box = d && d.querySelector(".sb-facet-values");
   if (!box) return;
   const geometry = p === Facets.GEOMETRY;
   // The first time the types are asked once, for the list; the measures then wait for it.
-  const waits = geometry && !geometryTypes.has(model.class);
-  if (geometry && !waits) loadMeasures(d);
-  const mine = (facetAsked.get(p.key) || 0) + 1;
-  facetAsked.set(p.key, mine);
-  const sent = sentModel();
+  const waits = geometry && !geometryTypes.has(s.c().id);
+  if (geometry && !waits) loadMeasures(d, s);
+  const mine = (s.asked.get(p.key) || 0) + 1;
+  s.asked.set(p.key, mine);
+  const sent = s.sent();
   const own = Facets.owned(sent, p);
   const at = own.length ? own[0] : null;
   const withMissing = { ...sent, where: [...sent.where.filter((_, i) => i !== at), { key: p.key, op: "missing" }] };
@@ -556,11 +614,11 @@ async function loadFacet(p, all) {
         .catch((e) => { if (geometry) return { values: [], failed: e.message }; throw e; }),
       ask("results", withMissing, { limit: 1 }).catch(() => null),
     ]);
-    if (facetAsked.get(p.key) !== mine) return;
+    if (s.asked.get(p.key) !== mine) return;
     box.removeAttribute("aria-busy");
     const find = d.querySelector(".sb-facet-q");
     if (find && (r.more || d.dataset.q)) find.hidden = false;
-    const ticks = Facets.ticked(model, p);
+    const ticks = Facets.ticked(s.model(), p);
     const listed = new Map(r.values.map((x) => [String(x.value), x]));
     // A ticked value the list leaves out (past the first few, or narrowed away) stays shown.
     const rows = [...r.values.map((x) => [String(x.value), x.label || null, x.count]),
@@ -572,38 +630,38 @@ async function loadFacet(p, all) {
     box.replaceChildren(...rows.map(([v, label, n]) => {
       const text = word(v, label);
       return el("label", { class: "sb-fv" + (v === Facets.MISSING && !geometry ? " muted" : "") },
-        el("input", { type: "checkbox", checked: ticks.has(v), "aria-label": n == null ? text : `${text}, ${ui.fmtNum(n)} results`,
+        el("input", { type: "checkbox", checked: ticks.has(v), "aria-label": n == null ? text : `${text}, ${ui.fmtNum(n)} ${s.what()}`,
           onchange: (e) => {
-            const now = Facets.ticked(model, p);
+            const now = Facets.ticked(s.model(), p);
             if (e.target.checked) now.set(v, label); else now.delete(v);
-            Facets.setTicked(model, p, now);
-            markFacet(p);
-            builder(); changed();
+            Facets.setTicked(s.model(), p, now);
+            markFacet(p, s);
+            s.changed();
           } }),
         el("span", { class: "sb-fv-text", title: iriOk(v) ? v : null }, text),
         el("span", { class: "sb-fv-n", "aria-hidden": "true" }, n == null ? "" : ui.fmtNum(n)));
     }),
     ...(r.failed ? [el("p", { class: "muted small", role: "status" }, "The types are left out: " + r.failed)]
       : rows.length ? [] : [el("p", { class: "muted small" }, "No values here.")]),
-    ...(r.more && !all ? [el("button", { type: "button", class: "btn-link small", onclick: () => loadFacet(p, true) }, "Show more")] : []));
+    ...(r.more && !all ? [el("button", { type: "button", class: "btn-link small", onclick: () => loadFacet(p, true, s) }, "Show more")] : []));
   } catch (e) {
-    if (facetAsked.get(p.key) !== mine) return;
+    if (s.asked.get(p.key) !== mine) return;
     box.removeAttribute("aria-busy");
     box.replaceChildren(el("p", { class: "error small" }, e.message));
   }
-  if (waits && facetAsked.get(p.key) === mine) loadMeasures(d);
+  if (waits && s.asked.get(p.key) === mine) loadMeasures(d, s);
 }
 /** Marks a facet as filtering, or not, and counts the filters, without drawing it again. */
-function markFacet(p) {
-  const d = [...document.querySelectorAll("#sb-facet-list .sb-facet")].find((x) => x.dataset.key === p.key);
-  if (d) d.querySelector(".sb-facet-head").replaceChildren(p.title, dot(p));
-  if (measure(p)) markFacet(Facets.GEOMETRY);
-  facetsCount();
+function markFacet(p, s = main) {
+  const d = facetOf(p, s);
+  if (d) d.querySelector(".sb-facet-head").replaceChildren(p.title, dot(p, s));
+  if (measure(p)) markFacet(Facets.GEOMETRY, s);
+  s.marked();
 }
 /** Keeps the Filters (n) button in step without redrawing the facets. */
 function facetsCount() {
   const c = classOf(model.class);
-  const active = Facets.filters(c).filter((p) => Facets.owned(model, p).length).length + (model.area ? 1 : 0);
+  const active = Facets.filters(c).filter((p) => Facets.owned(model, p).length).length + (model.area ? 1 : 0) + (model.near ? 1 : 0);
   const btn = document.getElementById("sb-filters-btn");
   if (btn) btn.textContent = active ? `Filters (${active})` : "Filters";
 }
@@ -667,7 +725,7 @@ function picker(p, w, at, changed, ref) {
     // The other complete conditions narrow the list; this one (`at`) is left out.
     const done = (x) => Array.isArray(x.any) ? x.any.every(done) : NO_VALUE.has(x.op) || String(x.value || "").trim() !== "";
     const kept = model.where.map((x, k) => [x, k]).filter(([x, k]) => k === at || done(x));
-    const others = { class: model.class, where: kept.map(([x]) => x), show: [], area: Where.sent(model.area) };
+    const others = { class: model.class, where: kept.map(([x]) => x), show: [], area: Where.sent(model.area), near: sentNear() };
     try {
       const r = await ask("values", others, { key: p.key, at: kept.findIndex(([, k]) => k === at), q, limit: 12 });
       if (mine !== n || document.activeElement !== input) return;
@@ -739,11 +797,15 @@ async function run(more) {
     count.textContent = "";
     found = null;
     const gone = Where.gone(e, model.area);
+    const nearTitle = model.near && (classOf(model.near.class) || { title: short(model.near.class) }).title;
+    const notNear = Near.wrong(e, model.near, nearTitle);
     box.replaceChildren(el("p", { class: "error sb-none", role: "alert" },
       gone ? `${Where.place(model.area)} has no geometry to search by: it may be gone, or you may not read it.`
+        : notNear ? notNear
         // The server's own words repeat the whole geometry.
         : /^area: not a WKT geometry/.test(e.message) ? "The server cannot read the geometry given under Where: check its coordinates and its CRS." : e.message, " ",
       gone ? [el("button", { class: "btn small", type: "button", onclick: () => { model.area = undefined; draw(); changed(); } }, "Search anywhere"), " "] : null,
+      notNear ? [el("button", { class: "btn small", type: "button", onclick: () => { model.near = undefined; draw(); changed(); } }, `Not near ${Near.one(Near.lower(nearTitle))}`), " "] : null,
       el("button", { class: "btn small", type: "button", onclick: () => run() }, "Retry")));
   }
 }
@@ -769,7 +831,7 @@ function results() {
     el("button", { class: "btn small", type: "button", onclick: copyLink }, "Copy link"),
     menu("sb-download", "Download",
       el("button", { type: "button", role: "menuitem", onclick: downloadCsv,
-        title: `The matching ${c.title} with the shown columns, up to the server's limit for a download` }, "CSV")),
+        title: `The matching ${c.title} with the shown columns, up to ${ui.fmtNum(CSV_ROWS)} rows` }, "CSV")),
     menu("sb-sparql-menu", "SPARQL",
       el("button", { type: "button", role: "menuitem", onclick: openInQuery, title: "Open the SPARQL on the Query page" }, "Open in Query"),
       el("div", { class: "sb-sparql" },
@@ -780,9 +842,14 @@ function results() {
       onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); toggleSaveForm(document.getElementById("sb-save"), false); } } })),
     el("button", { class: "btn small primary", type: "submit" }, "Save"),
     el("button", { class: "btn small", type: "button", onclick: () => toggleSaveForm(document.getElementById("sb-save"), false) }, "Cancel"));
-  const none = el("p", { class: "muted sb-none" }, sent.where.length || sent.q || sent.area
+  const none = el("p", { class: "muted sb-none" }, sent.where.length || sent.q || sent.area || sent.near
     ? `No ${c.title} matches. Remove a condition above to see more.`
     : `There is no ${c.title} to show.`);
+  // Nothing of the other class to be near is another thing than nothing near it.
+  if (!rows.length && sent.near) countNear().then((n) => {
+    const other = n === 0 && model.near && classOf(model.near.class);
+    if (other) none.textContent = `No ${other.title} matches its own filters, so no ${c.title} is near one. Change them under Where.`;
+  });
   const body = view === "map" ? mapView(rows, c, none) : !rows.length ? none : view === "cards" ? cards(r, rows) : table(r, rows, c);
   const shownTo = rows.length;
   const foot = rows.length ? el("div", { class: "sb-foot" },
@@ -857,7 +924,7 @@ function mapPageLink(c) {
   // The note is the link's description, read out with it (#1380).
   const a = el("a", { class: "btn small", id: "sb-map-page", href: ui.ctx.link("map", ds), "data-route": true, "aria-describedby": "sb-map-left" }, "Open on the Map page");
   facts(ds, c.map).then(({ facets, others }) => {
-    const { query, left } = SearchMap.mapQuery({ ...sent, areaLabel: model.area && model.area.label }, c.map, facets, others);
+    const { query, left } = SearchMap.mapQuery({ ...sent, areaLabel: model.area && model.area.label, nearSaid: model.near && nearSaid() }, c.map, facets, others);
     a.href = ui.ctx.link("map", ds, query);
     note.textContent = SearchMap.leftNote(left);
   });
@@ -1154,7 +1221,7 @@ function setSaved(ds, list) {
 function suggestedName() {
   const c = classOf(model.class);
   const n = sentModel().where.length;
-  return [c.title, model.q ? `"${model.q.trim()}"` : null, model.area ? Where.sentence(model.area) : null, n ? `${n} condition${n > 1 ? "s" : ""}` : null].filter(Boolean).join(", ");
+  return [c.title, model.q ? `"${model.q.trim()}"` : null, model.area ? Where.sentence(model.area) : null, model.near ? nearSaid() : null, n ? `${n} condition${n > 1 ? "s" : ""}` : null].filter(Boolean).join(", ");
 }
 function toggleSaveForm(button, open) {
   const form = document.getElementById("sb-save-form");
@@ -1181,7 +1248,7 @@ function openSaved(x) {
   const c = classOf(x.m.class);
   if (!c) { ui.toast(`"${x.name}" searches ${x.m.class}, which this dataset has no more.`, "bad"); return; }
   model = { class: c.id, where: Array.isArray(x.m.where) ? x.m.where : [], show: Array.isArray(x.m.show) ? x.m.show : [],
-    area: Where.read(x.m.area), q: x.m.q, sort: x.m.sort, view: x.m.view };
+    area: Where.read(x.m.area), near: readNear(x.m.near), q: x.m.q, sort: x.m.sort, view: x.m.view };
   openFacets = null;
   document.getElementById("sb-q").value = model.q || "";
   writeModel();
@@ -1241,16 +1308,21 @@ function savedMenu() {
   box.replaceChildren(d);
 }
 
-/** The search as CSV: the matching rows with the shown columns (`f=csv`). */
+/** The most rows the server puts in a CSV. */
+const CSV_ROWS = 10000;
+/** The search as CSV: the matching rows with the shown columns (`f=csv`), and a word when there
+ *  are more than a file holds (#1789). */
 async function downloadCsv() {
   let text;
-  try { text = await ask("results", sentModel(), { f: "csv" }); } catch (e) { ui.toast(e.message, "bad"); return; }
+  const matches = found ? found.r.count : 0;
+  try { text = await ask("results", sentModel(), { f: "csv", limit: CSV_ROWS }); } catch (e) { ui.toast(e.message, "bad"); return; }
   const c = classOf(model.class);
   const a = el("a", { href: URL.createObjectURL(new Blob([typeof text === "string" ? text : JSON.stringify(text)], { type: "text/csv" })),
     download: (c.title || "search").replace(/[^\w.-]+/g, "-") + ".csv" });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   document.getElementById("sb-download").open = false;
+  if (matches > CSV_ROWS) ui.toast(`The file has the first ${ui.fmtNum(CSV_ROWS)} of ${ui.fmtNum(matches)} rows. Narrow the search to download the others.`, "bad");
 }
 
 async function copyLink() {

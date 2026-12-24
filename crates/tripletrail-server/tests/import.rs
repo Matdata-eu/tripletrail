@@ -462,6 +462,71 @@ fn nested_json_and_xml_get_a_class_per_kind_of_record_and_links_between_them() {
     assert_eq!(code, 400);
 }
 
+/// #1758: a long file is drafted from its first records, whole, so it gets the columns and
+/// the key that those records give on their own.
+#[test]
+fn a_long_file_gets_the_draft_of_its_first_records() {
+    let base = start();
+    let csv = |n: usize| {
+        let rows: String = (1..=n)
+            .map(|i| format!("V{i},Valve {i},{}\n", i % 5 + 1))
+            .collect();
+        format!("id,name,depth\n{rows}")
+    };
+    let array = |n: usize| {
+        let items: Vec<String> = (1..=n)
+            .map(|i| format!(r#"{{"id":"V{i}","at":{{"x":{i},"y":2}},"tags":["a","b"]}}"#))
+            .collect();
+        format!("[{}]", items.join(","))
+    };
+    let under_a_key = |n: usize| format!(r#"{{"valves":{},"owner":"city"}}"#, array(n));
+    let xml = |n: usize| {
+        let valves: String = (1..=n).map(|i| format!(r#"<valve id="V{i}"/>"#)).collect();
+        let pipes: String = (1..=n)
+            .map(|i| format!(r#"<pipe id="P{i}"><from>V{i}</from></pipe>"#))
+            .collect();
+        format!("<net>{valves}{pipes}</net>")
+    };
+    let draft = |file: &str, text: String| -> (Value, String) {
+        let (code, body) = post(&base, &format!("/kg/import?name={file}"), text.as_bytes());
+        assert_eq!(code, 201, "{body}");
+        let mut upload: Value = serde_json::from_str(&body).unwrap();
+        let query = upload["query"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Whole records in what is shown too.
+        assert!(upload["tree"].as_str().unwrap().contains("data/id>"));
+        for kind in upload["kinds"].as_array_mut().unwrap() {
+            kind.as_object_mut().unwrap().remove("sampled");
+        }
+        (upload, query)
+    };
+    for (file, few, many, columns) in [
+        ("rows.csv", csv(1000), csv(100_000), 3),
+        ("list.json", array(1000), array(100_000), 1),
+        ("keyed.json", under_a_key(1000), under_a_key(100_000), 1),
+        ("net.xml", xml(1000), xml(20_000), 1),
+    ] {
+        let (short, query) = draft(file, few);
+        let (long, long_query) = draft(file, many);
+        assert_eq!(short["whole"], true, "{file}");
+        assert_eq!(long["whole"], false, "{file}");
+        assert_eq!(short["kinds"], long["kinds"], "{file}");
+        assert_eq!(query, long_query, "{file}");
+        let kinds = long["kinds"].as_array().unwrap();
+        assert!(
+            kinds
+                .iter()
+                .any(|k| k["key"] == "id" && k["columns"].as_array().unwrap().len() == columns),
+            "{file}: {kinds:?}"
+        );
+    }
+}
+
 /// Ordinary text does not break the draft (review of #293): a character across a byte the
 /// draft looks at, a key that holds a newline and the end of a comment, a name that would
 /// leave the query's IRIs.

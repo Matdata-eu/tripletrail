@@ -354,6 +354,121 @@ fn a_change_made_before_the_kept_datasets_are_served_keeps_them() {
     assert!(file.contains("\"other\""), "{file}");
 }
 
+/// #1818: a dataset of the start flags that a swap or a `DELETE` removed with its files is not
+/// made again, empty, by a restart with the same flags. Making it again on purpose works.
+#[test]
+fn a_dataset_removed_with_its_files_stays_away_though_the_flags_name_it() {
+    let dir = tripletrail_testdir::tempdir("kept-removed");
+    let location = dir.join("data");
+    let out = dir.join("out");
+    let network = dir.join("network.ttl");
+    std::fs::write(&network, "<http://ex/a> <http://ex/p> 1 .").unwrap();
+    let attach = format!("ext={}", out.display());
+    let flags = [
+        "--dataset",
+        "net-1",
+        "--dataset",
+        "base",
+        "--attach",
+        &attach,
+        "--alias",
+        "net=net-1",
+        "--alias",
+        "outside=ext",
+        "--load",
+        network.to_str().unwrap(),
+    ];
+    let gone = |dir: &Path| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while dir.exists() {
+            assert!(Instant::now() < deadline, "{} is there", dir.display());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let s = serve(&location, &flags);
+    assert_eq!(s.count("net", "?s ?p ?o"), 1);
+    s.post("/$/datasets", &[("name", "net-2"), ("type", "disk")]);
+    s.post(
+        "/$/datasets/net/swap",
+        &[
+            ("to", "net-2"),
+            ("release", "true"),
+            ("delete-files", "true"),
+        ],
+    );
+    gone(&location.join("net-1"));
+    s.admin("DELETE", "/$/datasets/ext?delete-files=true&force=true")
+        .call()
+        .unwrap();
+    gone(&out);
+    // One that no flag names is not remembered.
+    s.post("/$/datasets", &[("name", "other"), ("type", "disk")]);
+    s.admin("DELETE", "/$/datasets/other?delete-files=true")
+        .call()
+        .unwrap();
+    drop(s);
+
+    let file = std::fs::read_to_string(location.join(".datasets.json")).unwrap();
+    let file: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(file["removed"], serde_json::json!(["ext", "net-1"]));
+    // Twice: a start keeps what the file remembers, also after another change.
+    for _ in 0..2 {
+        let s = serve(&location, &flags);
+        assert_eq!(s.names(), ["base", "net -> net-2", "net-2"]);
+        // --load was for net-1: it does not go to the dataset after it.
+        assert_eq!(s.count("base", "?s ?p ?o"), 0);
+        for name in ["net-1", "ext", "outside"] {
+            let r = s.admin("GET", &format!("/{name}/query?query=ASK%7B%7D"));
+            assert!(
+                matches!(r.call(), Err(ureq::Error::Status(404, _))),
+                "{name}"
+            );
+        }
+        s.post("/$/datasets", &[("name", "b"), ("alias-of", "base")]);
+        s.admin("DELETE", "/$/datasets/b").call().unwrap();
+        let said = s.said();
+        for line in [
+            "dataset net-1 is not served: a start flag names it, but it was removed",
+            "dataset ext is not served",
+            "--alias net=net-1: kept net -> net-2",
+            "--alias outside=ext: not set: ext was removed",
+        ] {
+            assert!(said.contains(line), "{line}: {said}");
+        }
+        assert!(!location.join("net-1").exists() && !out.exists());
+    }
+
+    // Made again on purpose: served, and still there after a restart.
+    let s = serve(&location, &flags);
+    s.post("/$/datasets", &[("name", "net-1"), ("type", "disk")]);
+    s.update("net-1", "INSERT DATA { <http://ex/a> <http://ex/p> 1, 2 }");
+    drop(s);
+    // And one that something else made anew, such as `tripletrail load`.
+    let loaded = tripletrail()
+        .args(["load", "--location"])
+        .arg(&dir)
+        .args(["--dataset", "out"])
+        .arg(&network)
+        .output()
+        .unwrap();
+    assert!(loaded.status.success(), "{loaded:?}");
+    let flags = &flags[..flags.len() - 2];
+    let s = serve(&location, flags);
+    assert_eq!(
+        s.names(),
+        [
+            "base",
+            "ext",
+            "net -> net-2",
+            "net-1",
+            "net-2",
+            "outside -> ext"
+        ]
+    );
+    assert_eq!(s.count("net-1", "?s ?p ?o"), 2);
+    assert_eq!(s.count("ext", "?s ?p ?o"), 1);
+}
+
 /// A name that the start flags or the file give is not free while its dataset is still being
 /// opened (#1580): whatever took it would hide the dataset, and the file would forget it.
 #[test]

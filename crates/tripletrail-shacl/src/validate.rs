@@ -37,6 +37,11 @@ pub const MAX_DETAILS: usize = 1000;
 /// Focus nodes (or focus and value node pairs) bound per SHACL-SPARQL query at most.
 pub(crate) const SPARQL_BATCH: usize = 4096;
 
+/// As [`SPARQL_BATCH`], for a query on the evaluator's own store
+/// ([`Runner::select_constraint`], #1706): its engine may read a whole predicate for each query,
+/// so fewer, larger ones cost less.
+const STORE_BATCH: usize = 262_144;
+
 /// Checks focus nodes against [`Shapes`], reading a data graph. Keeps caches (subclass
 /// lookups, SPARQL results and targets), so make one per thread and reuse it for many nodes.
 ///
@@ -358,13 +363,13 @@ impl<'a> Validator<'a> {
             }
             let mut passing: FxHashSet<(Term, Term)> = FxHashSet::default();
             let mut failed: FxHashSet<Term> = FxHashSet::default();
-            for chunk in pairs.chunks(if check.batch { SPARQL_BATCH } else { 1 }) {
+            for chunk in pairs.chunks(if check.batch { STORE_BATCH } else { 1 }) {
                 let mut b = Bindings::new(vec![var("this"), var("value")]);
                 b.rows = chunk
                     .iter()
                     .map(|(f, v)| vec![Some(f.clone()), Some(v.clone())])
                     .collect();
-                match runner.select(&check.query, b) {
+                match runner.select_constraint(&check.query, b, true) {
                     Ok(solutions) => {
                         passing.extend(solutions.iter().filter_map(|s| {
                             Some((s.get("this")?.clone(), s.get("value")?.clone()))
@@ -408,8 +413,10 @@ impl<'a> Validator<'a> {
                 check.whole && check.batch && !check.bind_value && foci.len() > SPARQL_BATCH;
             let size = if whole {
                 foci.len()
-            } else if check.batch {
+            } else if check.batch && check.on_store {
                 SPARQL_BATCH
+            } else if check.batch {
+                STORE_BATCH
             } else {
                 1
             };
@@ -446,7 +453,11 @@ impl<'a> Validator<'a> {
                 let solutions = match native {
                     Some(solutions) => solutions.map_err(ShaclError::Query),
                     None if check.on_store => runner.select_on_store(&check.query, b),
-                    None => runner.select(&check.query, b),
+                    // Its limit is off the query, but still keeps other rows in another order.
+                    None if check.slice.is_some() => {
+                        runner.select_batches(&check.query, b, check.batch)
+                    }
+                    None => runner.select_constraint(&check.query, b, check.batch),
                 };
                 match solutions {
                     Ok(solutions) => {
