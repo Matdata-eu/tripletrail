@@ -1408,6 +1408,54 @@ fn is_geometry_call(e: &Expression) -> bool {
         && args.iter().all(argument)
 }
 
+/// `e` with each geometry function call that is a geometry of an indexable test, such as the
+/// buffer in `geof:sfWithin(?w, geof:buffer(?r, 500, uom:metre))`, named by a variable of
+/// `fresh`: the calls by their names in `out` (#1914).
+fn calls_named(
+    e: &Expression,
+    fresh: &mut dyn FnMut() -> Variable,
+    out: &mut HashMap<Variable, Expression>,
+) -> Expression {
+    use Expression as E;
+    let mut call = |e: &Expression, tested: fn(&str) -> bool| match e {
+        E::FunctionCall(f, args) if custom(f).is_some_and(tested) => {
+            let named = args.iter().enumerate().map(|(i, a)| {
+                let mut read = HashSet::new();
+                if i < 2
+                    && is_geometry_call(a)
+                    && expression_variables(a, &mut read)
+                    && !read.is_empty()
+                {
+                    let name = fresh();
+                    out.insert(name.clone(), a.clone());
+                    E::Variable(name)
+                } else {
+                    a.clone()
+                }
+            });
+            E::FunctionCall(f.clone(), named.collect())
+        }
+        e => e.clone(),
+    };
+    match e {
+        E::And(a, b) => {
+            let a = calls_named(a, fresh, out);
+            E::And(Box::new(a), Box::new(calls_named(b, fresh, out)))
+        }
+        E::Less(a, b) => E::Less(Box::new(call(a, is_distance)), b.clone()),
+        E::LessOrEqual(a, b) => E::LessOrEqual(Box::new(call(a, is_distance)), b.clone()),
+        E::Greater(a, b) => E::Greater(a.clone(), Box::new(call(b, is_distance))),
+        E::GreaterOrEqual(a, b) => E::GreaterOrEqual(a.clone(), Box::new(call(b, is_distance))),
+        e => call(e, |iri| {
+            is_indexable_relation(iri)
+                || matches!(
+                    iri.strip_prefix(ST),
+                    Some("ST_DWithin" | "ST_DWithinSphere")
+                )
+        }),
+    }
+}
+
 /// Whether evaluating `p` once more gives the same rows: triples, paths, `VALUES`, and
 /// `BIND`s of constants and geometry functions.
 fn is_repeatable(p: &GraphPattern) -> bool {
@@ -3718,6 +3766,20 @@ impl<'a> Rewriter<'a> {
     fn filter(&mut self, expr: Expression, inner: GraphPattern) -> GraphPattern {
         let mut conjuncts = Vec::new();
         split_and(expr.clone(), &mut conjuncts);
+        // The calls inside the tests by names of their own, so that a join can compute one as
+        // it does a BIND; a test left to the FILTER gets its call back.
+        let mut calls = HashMap::new();
+        let expr = calls_named(&expr, &mut || self.fresh(), &mut calls);
+        let unnamed = |e: Expression| {
+            if calls.is_empty() {
+                return e;
+            }
+            let calls = Fixed {
+                constants: calls.clone(),
+                ..Fixed::default()
+            };
+            calls.substitute(&e)
+        };
         let mut found = Vec::new();
         plans(&expr, &mut found);
         // Constant tests first: they are cheaper, and their candidates narrow the joins.
@@ -3741,7 +3803,7 @@ impl<'a> Rewriter<'a> {
         };
         let Some(predicates) = predicates else {
             return GraphPattern::Filter {
-                expr,
+                expr: unnamed(expr),
                 inner: Box::new(inner),
             };
         };
@@ -3861,8 +3923,18 @@ impl<'a> Rewriter<'a> {
                 // would have to join the blocks before it.
                 Some(Shape::Join { a, b }) if blocks.is_empty() && binds(&a) != binds(&b) => {
                     let sides = if binds(&a) { (&b, &a) } else { (&a, &b) };
+                    let named = calls.get(sides.0).map(|call| {
+                        // Written in the test alone, so the block need not bind it.
+                        self.mentions.insert(sides.0.as_str().to_owned(), 2);
+                        GraphPattern::Extend {
+                            inner: Box::new(inner.clone()),
+                            variable: sides.0.clone(),
+                            expression: call.clone(),
+                        }
+                    });
+                    let inner = named.as_ref().unwrap_or(&inner);
                     if let Some((values, sides, group)) =
-                        self.join_computed(plan, sides, &inner, &known, &left, &conjuncts)
+                        self.join_computed(plan, sides, inner, &known, &left, &conjuncts)
                     {
                         pairs_total = block_rows(&values);
                         answered.push(&plan.conjunct);
@@ -3908,7 +3980,7 @@ impl<'a> Rewriter<'a> {
         self.stats.answered += answered.len();
         match without_conjuncts(expr.clone(), &answered) {
             Some(expr) => GraphPattern::Filter {
-                expr,
+                expr: unnamed(expr),
                 inner: Box::new(inner),
             },
             None => inner,

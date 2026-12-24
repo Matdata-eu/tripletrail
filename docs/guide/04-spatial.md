@@ -228,10 +228,9 @@ every pair, so the same query stays fast on millions of geometries. It does so t
 or the point comes from a `BIND` of a constant or a `VALUES` block of one row
 (`VALUES ?max { 2500 } FILTER(geof:distance(?p, ?q, uom:metre) < ?max)`). A distance changed
 before it is compared, such as `geof:distance(...) / 1000 AS ?km` then `?km < 30`, is not
-recognised: compare the distance itself. A geometry computed in a `BIND`, such as
-`BIND(geof:buffer(?track, 500, uom:metre) AS ?area)`, is computed once per track and then searches
-the index too, in a filter such as `geof:sfWithin(?p, ?area)`. Write the call in a `BIND`, not in
-the filter.
+recognised: compare the distance itself. A computed geometry, such as
+`geof:buffer(?track, 500, uom:metre)`, is computed once per track and then searches the index too,
+in a filter such as `geof:sfWithin(?p, geof:buffer(?track, 500, uom:metre))` or through a `BIND`.
 
 The index is built the first time a query needs it (or at start, on a server) and saved with
 the dataset each time its writes are written into a new checkpoint. A server that starts again
