@@ -3005,6 +3005,8 @@ struct Scope {
     /// a collection's facet index finds the features it keeps from their boxes and geometries
     /// (#879), as the window's.
     area: Option<(crate::area::AreaTest, String)>,
+    /// Whether there is an `area` of another layer, which only SPARQL tests.
+    other_layer: bool,
 }
 
 /// The parameters of [`scope_filter`], which a facet of the same key takes only as
@@ -3048,6 +3050,7 @@ fn scope_filter(
     let mut other = false;
     let mut bbox_window = None;
     let mut area_test = None;
+    let mut out_other_layer = false;
     let mut sign = |part: String| {
         if !out.signature.is_empty() {
             out.signature.push('&');
@@ -3076,6 +3079,7 @@ fn scope_filter(
     )? {
         sparql.push_str(&area.sparql);
         sign(area.signature);
+        out_other_layer = area.test.is_none();
         area_test = area.test.map(|t| (t, area.sparql));
         out_located = true;
         other = true;
@@ -3195,6 +3199,7 @@ fn scope_filter(
     out.graphs_only = !other;
     out.window = bbox_window;
     out.area = area_test;
+    out.other_layer = out_other_layer;
     out.search = out_search;
     out.graphs = out_graphs;
     Ok(out)
