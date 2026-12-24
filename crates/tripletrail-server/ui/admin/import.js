@@ -147,7 +147,7 @@ window.TripleTrailImport = (function () {
     const u = upload;
     return el("div", { class: "imp-kinds", id: "imp-kinds" }, (u.kinds || []).map((k) =>
       el("label", { title: k.class },
-        el("span", {}, el("strong", {}, k.class.slice(u.namespace.length) || k.name), el("span", { class: "muted small" }, ` ${ui.fmtNum(k.sampled)} ${k.records}`)),
+        el("span", {}, el("strong", {}, k.class.slice(u.namespace.length) || k.name), el("span", { class: "muted small" }, ` ${u.whole || k.records === "document" ? "" : "first "}${ui.fmtNum(k.sampled)} ${k.records}`)),
         el("select", { "data-kind": k.name, "aria-label": "IRIs of " + k.name },
           el("option", { value: "", selected: !k.key }, k.records === "rows" ? "IRIs from the row number" : k.records === "document" ? "One IRI" : "Blank nodes"),
           k.columns.map((c) => el("option", { value: c, selected: c === k.key }, "IRIs from " + c))))));

@@ -207,7 +207,8 @@ class RemoteValidationReport:
         self.coverage = answer.get("coverage")
         self.results = []
         for r in answer.get("results", []):
-            messages = [_term(m) for m in r.get("messages", [])]
+            # The server gives the texts, without their languages (#1711).
+            messages = [Literal(m) if isinstance(m, str) else _term(m) for m in r.get("messages", [])]
             self.results.append(
                 {
                     "focus_node": _term(r.get("focusNode")),
@@ -323,8 +324,14 @@ def _substitutions(substitutions):
     """`substitutions` as the SPARQL Protocol's `$name=<term>` parameters (N-Triples terms)."""
     form = []
     for variable, value in (substitutions or {}).items():
-        name = variable if isinstance(variable, str) else variable.value
-        form.append(("$" + name.lstrip("?$"), str(value)))
+        name = (variable if isinstance(variable, str) else variable.value).lstrip("?$")
+        if isinstance(value, str):
+            # As the engine's `query` does: a text and an IRI are both a str (#1721).
+            raise TypeError(
+                f"substitutions['{name}'] is a {type(value).__name__}: pass Literal('…') for a "
+                "text or NamedNode('…') for an IRI"
+            )
+        form.append(("$" + name, str(value)))
     return form
 
 

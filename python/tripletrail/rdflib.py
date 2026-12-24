@@ -40,6 +40,8 @@ from tripletrail._tripletrail import Variable as MgVariable
 
 __all__ = ["TripleTrailStore", "from_tripletrail", "to_tripletrail"]
 
+_XSD_STRING = "http://www.w3.org/2001/XMLSchema#string"
+
 _Triple = Tuple[Node, Node, Node]
 _Quad = Tuple[Node, Node, Node, Graph]
 _TriplePattern = Tuple[Optional[Node], Optional[Node], Optional[Node]]
@@ -80,6 +82,10 @@ def from_tripletrail(term: Any) -> Any:
     if isinstance(term, MgLiteral):
         if term.language:
             return Literal(term.value, lang=term.language)
+        # rdflib writes a string without its datatype, and Literal("a") is not equal to
+        # Literal("a", datatype=XSD.string) there (#1783).
+        if term.datatype.value == _XSD_STRING:
+            return Literal(term.value)
         return Literal(term.value, datatype=URIRef(term.datatype.value))
     if isinstance(term, Triple):
         return from_tripletrail(term.subject), from_tripletrail(term.predicate), from_tripletrail(term.object)
