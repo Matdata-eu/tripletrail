@@ -1590,6 +1590,11 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .records-cell-mark { font-weight: 700; }
 .records-cell-editor { display: flex; width: 100%; }
 .records-cell-editor input, .records-cell-editor select, .records-cell-editor textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+.form-datetime { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+/* Wider than most cells: the box and its zone lie over the cells beside it. */
+.records .tabulator .tabulator-row .tabulator-cell:has(.form-datetime) { overflow: visible; z-index: 5; }
+.records-cell-editor .form-datetime { flex: none; flex-wrap: nowrap; background: var(--surface); outline: 2px solid var(--brand); }
+.records-cell-editor .form-datetime > * { width: auto; }
 .records-diff-table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .records-diff-table th, .records-diff-table td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; }
 .records-diff-table del { color: var(--danger); }
