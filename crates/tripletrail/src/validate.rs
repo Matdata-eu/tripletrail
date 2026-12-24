@@ -14,8 +14,10 @@ use tripletrail_shacl::{
 #[error(transparent)]
 pub struct ShaclError(#[from] tripletrail_shacl::ShaclError);
 
-struct Ev<'a> {
-    engine: &'a Engine,
+pub(crate) struct Ev<'a> {
+    pub(crate) engine: &'a Engine,
+    /// The data that the user-defined functions a query calls read, when not the newest.
+    snapshot: Option<tripletrail_store::Snapshot>,
     /// With [`InferOptions::in_store`]: how many inferred triples are in the default graph.
     in_store: Option<std::sync::Mutex<usize>>,
     /// Built-in checks run on the store itself ([`tripletrail_shacl::Evaluator::select_check`],
@@ -55,16 +57,28 @@ impl<'a> Ev<'a> {
     fn new(engine: &'a Engine) -> Self {
         Self {
             engine,
+            snapshot: None,
             in_store: None,
             checks: false,
             constraints: None,
+        }
+    }
+
+    /// For data that is not (or no longer) what the store's queries read: `snapshot`.
+    pub(crate) fn on(engine: &'a Engine, snapshot: tripletrail_store::Snapshot) -> Self {
+        Self {
+            snapshot: Some(snapshot),
+            ..Self::new(engine)
         }
     }
 }
 
 impl tripletrail_shacl::Evaluator for Ev<'_> {
     fn evaluator(&self) -> SparqlEvaluator {
-        self.engine.evaluator()
+        match &self.snapshot {
+            Some(s) => self.engine.evaluator_on(s),
+            None => self.engine.evaluator(),
+        }
     }
 
     fn prepare(&self, mut query: spargebra::Query) -> spargebra::Query {

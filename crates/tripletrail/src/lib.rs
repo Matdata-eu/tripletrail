@@ -64,6 +64,7 @@ pub mod validity;
 pub mod vector;
 pub mod why_empty;
 pub mod window;
+mod write_check;
 pub mod xfn;
 mod zero_length;
 pub use profile::{
@@ -71,6 +72,7 @@ pub use profile::{
 };
 pub use statistics::{DatasetStatistics, GraphStatistics, PropertyStatistics};
 pub use validate::InferOptions;
+pub use write_check::{AddedViolation, AddedViolations, WriteRefused};
 
 pub use path::{PATH_SERVICE, PathError, PathService};
 pub use st_service::{ST_SERVICE, StError, StService};
@@ -994,12 +996,35 @@ thread_local! {
     static PINNED: std::cell::RefCell<Option<Snapshot>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The snapshot a query of `store` reads: a new one, or the one [`Engine::query_on`] gives.
-fn query_snapshot(store: &tripletrail_store::Store) -> Snapshot {
+/// Runs `f` with the queries of the snapshot's store on this thread reading `snapshot`.
+fn with_pinned<R>(snapshot: Snapshot, f: impl FnOnce() -> R) -> R {
+    struct Unpin(Option<Snapshot>);
+    impl Drop for Unpin {
+        fn drop(&mut self) {
+            PINNED.with(|p| *p.borrow_mut() = self.0.take());
+        }
+    }
+    let _unpin = Unpin(PINNED.with(|p| p.borrow_mut().replace(snapshot)));
+    f()
+}
+
+/// The snapshot of `store` that its queries on this thread read, if not a new one.
+fn pinned_snapshot(store: &Dataset) -> Option<Snapshot> {
+    match store {
+        Dataset::TripleTrail(store) => pinned(store),
+        Dataset::Oxigraph(_) => None,
+    }
+}
+
+fn pinned(store: &tripletrail_store::Store) -> Option<Snapshot> {
     PINNED
         .with(|p| p.borrow().clone())
         .filter(|s| s.store_id() == store.store_id())
-        .unwrap_or_else(|| store.snapshot())
+}
+
+/// The snapshot a query of `store` reads: a new one, or the one [`Engine::query_on`] gives.
+fn query_snapshot(store: &tripletrail_store::Store) -> Snapshot {
+    pinned(store).unwrap_or_else(|| store.snapshot())
 }
 
 /// Whether the id executor runs this query: its `#pragma tt.executor`, else the default.
@@ -1078,6 +1103,8 @@ pub struct Engine {
     /// What the built-in services read for a caller under row rules (#202): the rows the
     /// calling query sees, so their sub-selects and searches see no more.
     service_rows: Option<tripletrail_store::RowView>,
+    /// What checks the writes of the store ([`Engine::check_writes`]).
+    write_check: Arc<Mutex<Option<Arc<write_check::Checker>>>>,
 }
 
 /// What [`Engine::view_shortcuts`] makes of a query: the query rewritten for the evaluator,
@@ -1593,6 +1620,7 @@ impl Engine {
             text_views: Arc::default(),
             service_dataset: None,
             service_rows: None,
+            write_check: Arc::default(),
             text_view_work: Arc::default(),
             vectors: Arc::default(),
             vector_graph_min: Arc::new(std::sync::atomic::AtomicUsize::new(vector::GRAPH_MIN)),
@@ -2114,14 +2142,19 @@ impl Engine {
         snapshot: Snapshot,
         query: &str,
     ) -> Result<QueryResults<'static>, Error> {
-        struct Unpin(Option<Snapshot>);
-        impl Drop for Unpin {
-            fn drop(&mut self) {
-                PINNED.with(|p| *p.borrow_mut() = self.0.take());
-            }
+        with_pinned(snapshot, || self.query(query))
+    }
+
+    /// [`Engine::evaluator`], whose user-defined functions read `snapshot`.
+    fn evaluator_on(&self, snapshot: &Snapshot) -> SparqlEvaluator {
+        let mut evaluator = self.evaluator();
+        for f in self.udf.iter() {
+            let (engine, f, snapshot) = (self.clone(), Arc::clone(f), snapshot.clone());
+            evaluator = evaluator.with_custom_function(f.iri.clone(), move |args| {
+                with_pinned(snapshot.clone(), || udf::call(&engine, &f, args))
+            });
         }
-        let _unpin = Unpin(PINNED.with(|p| p.borrow_mut().replace(snapshot)));
-        self.query(query)
+        evaluator
     }
 
     pub fn query(&self, query: &str) -> Result<QueryResults<'static>, Error> {
@@ -4279,6 +4312,7 @@ impl Engine {
             _reading = self.reading();
             write(t, filter)
         };
+        let _limit = self.limit_check();
         let result = tripletrail_store::table_scope(|| store.write_guarded(Some(guard), write));
         match result {
             Ok(changes) => {
@@ -4337,6 +4371,7 @@ impl Engine {
             let pattern = equality::rewrite(pattern, &resource);
             Ok(bind::rewrite(pattern, Some(needed), run)?.0)
         };
+        let _limit = self.limit_check();
         let result = self.store.update_with(
             plan::plan_update(update),
             || self.evaluator(),
@@ -4422,6 +4457,7 @@ impl Engine {
                 "Changing quads one by one needs the tripletrail store".to_owned(),
             ));
         };
+        let _limit = self.limit_check();
         let mut _reading = None;
         let ((), applied) = store
             .transaction_with_changes(|t| {
@@ -4467,6 +4503,7 @@ impl Engine {
         }
         // The engine's cancellation (a pipeline step's timeout, say) stops it (#647): the
         // graph then stays as it was.
+        let _limit = self.limit_check();
         let mut _reading = None;
         let (count, changes) = store
             .transaction_with_changes(|t| {
@@ -5554,6 +5591,7 @@ impl Engine {
         reader: impl Read,
         blank_nodes: BlankNodes,
     ) -> Result<(), Error> {
+        let _limit = self.limit_check();
         let result = self
             .store
             .load_with_blank_nodes(parser, reader, blank_nodes);
@@ -5582,6 +5620,7 @@ impl Engine {
                 return Ok(());
             }
         };
+        let _limit = self.limit_check();
         let mut _reading = None;
         let ((), changes) = store
             .transaction_with_changes(|t| {
@@ -5645,6 +5684,7 @@ impl Engine {
             };
             return Ok((changed, None));
         };
+        let _limit = self.limit_check();
         let (changed, changes) = store
             .transaction_with_changes(|t| {
                 Ok::<_, tripletrail_store::StoreError>(if added {
@@ -5699,6 +5739,7 @@ impl Engine {
         not_counted();
         let mut predicates = HashSet::new();
         let mut geometries = Vec::new();
+        let _limit = self.limit_check();
         let result = self.store.load_quads(quads.into_iter().inspect(|q| {
             if touches_index(q.predicate.as_ref(), &q.object) {
                 geometries.push((q.predicate.clone(), q.object.clone()));

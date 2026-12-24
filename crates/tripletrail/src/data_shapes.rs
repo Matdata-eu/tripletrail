@@ -323,6 +323,7 @@ impl Engine {
             .clone()
             .map_or(GraphName::DefaultGraph, GraphName::NamedNode);
         let mut _reading = None;
+        let _limit = self.limit_check();
         let (same, changes) = self
             .shape_store()?
             .transaction_with_changes(|t| {
