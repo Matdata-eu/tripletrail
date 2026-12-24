@@ -53,3 +53,11 @@ test("a saved record's violations as marks by key (#1054)", () => {
   assert.deepStrictEqual(edit.flagsByKey({ dry: true, violations: [] }), {});
   assert.deepStrictEqual(edit.flagsByKey(null), {});
 });
+
+test("shapes that can't be used are told apart from violations (#1723)", () => {
+  const violations = [{ constraint: "notChecked", message: "Not checked against the shapes" }];
+  assert.strictEqual(edit.notChecked(violations), "Not checked against the shapes");
+  assert.strictEqual(edit.notChecked([{ key: "line", constraint: "sh:pattern", message: "No" }]), null);
+  assert.strictEqual(edit.notChecked(undefined), null);
+  assert.deepStrictEqual(edit.flagsByKey({ violations }), { [edit.NOT_CHECKED]: ["Not checked against the shapes"] });
+});

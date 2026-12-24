@@ -2247,7 +2247,9 @@ the dataset has shapes of its own, every write is checked against the record's s
 `sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s. A record
 that breaks its shape is written all the same, and flagged: the answer has a
 `TripleTrail-Violations` header with how many violations it has, and a dry run (below) lists
-them. GraphQL mutations return the record with the violations as an error beside it. A record
+them. If the shapes themselves have a mistake and can't be used, that list holds one item with
+the constraint `notChecked` and the reason. GraphQL mutations return the record with the
+violations as an error beside it. A record
 comes with an `ETag`: send it back as `If-Match`, and the write is refused (412) if someone
 changed the record since you read it. A tag that is no longer the record's is refused:
 
