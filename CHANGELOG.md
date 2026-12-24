@@ -55,6 +55,13 @@ version by name. No change to the store format is planned between this candidate
 - **`st:ST_Point(x, y, srid)` gives a 2D point in that SRID**, as PostGIS does. The third argument
   was read as a height before, so the point had a Z and no reference system. For a height, use
   `st:ST_MakePoint(x, y, z)`, which is unchanged, or `st:ST_PointZ(x, y, z, srid)`. ([#1746](https://github.com/Matdata-eu/tripletrail/issues/1746))
+- A known API key or token now works also while its address is sending too many unknown ones:
+  after ten in a minute, only the next unknown ones get 429. Wrong passwords are counted apart
+  from unknown keys. See [authentication](docs/server.md#authentication).
+- `auth.trustedProxies` lists reverse proxies whose `X-Forwarded-For` names the client, without
+  trusting them to sign users in. List your ingress there, so that failed sign-ins and the limits
+  of anonymous callers are counted per client. See
+  [behind a reverse proxy](docs/server.md#behind-a-reverse-proxy).
 
 ### Performance
 
