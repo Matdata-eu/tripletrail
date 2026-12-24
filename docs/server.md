@@ -5960,7 +5960,16 @@ curl http://localhost:7878/kg/api/openapi.json
     graphs the caller may write) and writes nothing: 200 with `{"dry": true, "id": …,
     "created": …, "violations": […]}` (the record's violations of its shape, which the write
     would flag, #624), and for `DELETE` `referencedBy`, the links to the record that would be
-    left; a refusal is the same as the write's.
+    left; a refusal is the same as the write's. `inferred` lists the keys with values that only
+    the dataset's kept entailment gives, each `{"values": […], "from": [keys they follow from],
+    "only": true when the key has no value of its own}`.
+  - Values that a kept RDFS or OWL 2 RL entailment infers (`--rdfs`, `--owl-rl`) are not the
+    record's own (#1774). A body that changes or removes one is a 422 that names the key to
+    change instead (a `label` that follows from `title`); a PUT that leaves the key out keeps
+    it. A record sent back as it was read asserts nothing inferred. A key with a value of its
+    own stays writable; when the default graph has no inferred graph (no
+    `--union-default-graph`), the record is read without the inferred values, and only a key
+    without a value of its own is refused.
   - `POST /{ds}/api/batch` (#1152) writes up to 1,000 records, of any datasets, in one
     transaction: `{"operations": [{"method": "POST" | "PUT" | "PATCH" | "DELETE", "dataset":
     …, "id": the record's IRI (not encoded; for PUT, PATCH, DELETE), "record": the body its own
