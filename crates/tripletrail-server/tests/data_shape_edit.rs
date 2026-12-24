@@ -119,6 +119,18 @@ fn a_change_is_written_to_the_shape_s_graph() {
         v["shared"],
         json!([{"path": "http://example.com/name", "with": ["http://example.com/PlatformShape"]}])
     );
+    // Without a shape, all of them, each as it is answered alone.
+    let all: Value = serde_json::from_str(
+        &ureq::get(&format!("{base}/kg/data-shape"))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(all["shapes"].as_array().unwrap().len(), 3, "{all}");
+    assert!(all["shapes"].as_array().unwrap().contains(&v), "{all}");
+    assert_eq!(v["etag"].as_str(), tag.as_deref());
     let before = graph(&base, "urn:model");
     let (status, body) = patch(
         &base,

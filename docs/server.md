@@ -1132,11 +1132,11 @@ wins over both.
 write of the dataset, so [graph access](#dataset-access-with-policies), quotas and the audit log
 apply; the dataset's own set is not touched.
 
-- `GET` answers `{"shape", "graphs", "editable", "reason"?, "shared"}` with an `ETag`: the
+- `GET` answers `{"shape", "graphs", "editable", "reason"?, "shared", "etag"}`, with the `ETag`: the
   graphs that hold the shape (`null` is the default graph), whether the caller may change it
   and, when not, why, and the property shapes that other shapes share
   (`[{"path", "with": [IRI]}]`). Only the graphs the caller may read count; a shape in none of
-  them is a 404.
+  them is a 404. Without `shape`, it answers all of them as `{"shapes": [...]}`.
 - `PATCH` with `{"changes": [{"shape", "path"?, "setting" or "constraint", "value", "lang"?}]}`,
   as `POST …/shapes/edit` takes them and all of this shape, writes what they change to the
   shape's graph in one commit and answers `{"shape", "graph", "removed", "added"}`, the numbers

@@ -5155,7 +5155,7 @@ fn data_shape(
         } else {
             may_write_as(state, request, context).err().map(|e| e.1)
         };
-        return shapes::in_data::read(&entry, params, &view, &rights, refused);
+        return shapes::in_data::read(&entry, params, &view, &rights, refused.as_deref());
     }
     if read_only {
         return Err(HttpError(405, "The dataset is read-only".to_owned()));

@@ -1,8 +1,9 @@
 //! `/{ds}/data-shape?shape=IRI` (#1512): one node shape that a graph of the data holds, changed
 //! where it is. `GET` says which graph holds it, whether the caller may change it, and what of
-//! it other shapes share, with an `ETag`; `PATCH` takes `{"changes": [...]}` as `POST
-//! …/shapes/edit` does and writes what they change to that graph, in one commit. It is a write
-//! of the dataset, so graph access, quotas and the audit log apply as to any other.
+//! it other shapes share, with an `ETag`; without `shape`, it says so of every shape. `PATCH`
+//! takes `{"changes": [...]}` as `POST …/shapes/edit` does and writes what they change to that
+//! graph, in one commit. It is a write of the dataset, so graph access, quotas and the audit
+//! log apply as to any other.
 
 use super::edit;
 use crate::admin::Entry;
@@ -46,30 +47,33 @@ fn graph_ref(graph: Option<&NamedNode>) -> GraphNameRef<'_> {
     })
 }
 
-/// The shape asked for and the graphs that hold it, as far as the caller may read them.
-fn asked(
-    entry: &Entry,
-    params: &Params,
-    view: &View,
-) -> Result<(NamedNode, BTreeSet<Option<NamedNode>>), HttpError> {
+/// The graphs that hold a shape (`None`: the default graph).
+type Homes = BTreeSet<Option<NamedNode>>;
+
+/// The shape asked for, if one is.
+fn asked(params: &Params) -> Result<Option<NamedNode>, HttpError> {
     if let Some((name, _)) = params.0.iter().find(|(n, _)| n != "shape") {
         return Err(HttpError::bad_request(format!(
             "Unknown parameter {name}: this resource takes shape"
         )));
     }
-    let shape = params
+    params
         .get("shape")
-        .ok_or_else(|| HttpError::bad_request("Give the node shape: shape=<iri>"))?;
-    let shape =
-        NamedNode::new(shape).map_err(|e| HttpError::bad_request(format!("shape {shape}: {e}")))?;
-    let homes = entry
+        .map(|shape| {
+            NamedNode::new(shape).map_err(|e| HttpError::bad_request(format!("shape {shape}: {e}")))
+        })
+        .transpose()
+}
+
+/// The graphs that hold `shape`, as far as the caller may read them.
+fn homes_of(entry: &Entry, view: &View, shape: &NamedNode) -> Result<Homes, HttpError> {
+    entry
         .engine
         .data_shapes_of(view.graphs.as_ref(), None)?
         .homes
-        .get(&shape)
+        .get(shape)
         .cloned()
-        .ok_or_else(|| HttpError(404, format!("No node shape {shape} in the data")))?;
-    Ok((shape, homes))
+        .ok_or_else(|| HttpError(404, format!("No node shape {shape} in the data")))
 }
 
 fn several(shape: &NamedNode) -> String {
@@ -99,30 +103,62 @@ fn reply(value: &Value, tag: Option<String>) -> Reply {
     reply
 }
 
-/// `GET`: `refused` says why the dataset takes no write of the caller's, when it takes none.
+/// `GET`: the shape asked for, or every named one the caller reads as `{"shapes": [...]}`.
+/// `refused` says why the dataset takes no write of the caller's, when it takes none.
 pub(crate) fn read(
     entry: &Entry,
     params: &Params,
     view: &View,
     rights: &Rights<'_>,
-    refused: Option<String>,
+    refused: Option<&str>,
 ) -> Result<Reply, HttpError> {
-    let (shape, homes) = asked(entry, params, view)?;
+    if let Some(shape) = asked(params)? {
+        let homes = homes_of(entry, view, &shape)?;
+        let answer = described(entry, view, rights, refused, &shape, &homes);
+        let tag = answer["etag"].as_str().map(str::to_owned);
+        return Ok(reply(&answer, tag));
+    }
+    let shapes: Vec<Value> = entry
+        .engine
+        .data_shapes_of(view.graphs.as_ref(), None)?
+        .homes
+        .iter()
+        .map(|(shape, homes)| described(entry, view, rights, refused, shape, homes))
+        .collect();
+    Ok(reply(&json!({ "shapes": shapes }), None))
+}
+
+/// One shape as `GET` answers it.
+fn described(
+    entry: &Entry,
+    view: &View,
+    rights: &Rights<'_>,
+    refused: Option<&str>,
+    shape: &NamedNode,
+    homes: &Homes,
+) -> Value {
     let graphs: Vec<Option<&str>> = homes
         .iter()
         .map(|g| g.as_ref().map(NamedNode::as_str))
         .collect();
     let mut answer = json!({ "shape": shape.as_str(), "graphs": graphs });
-    let (Some(graph), 1) = (homes.first(), homes.len()) else {
+    let read_only = |mut answer: Value, reason: String| {
         answer["editable"] = json!(false);
-        answer["reason"] = json!(several(&shape));
-        return Ok(reply(&answer, None));
+        answer["reason"] = json!(reason);
+        answer
+    };
+    let (Some(graph), 1) = (homes.first(), homes.len()) else {
+        return read_only(answer, several(shape));
     };
     let graph = graph.as_ref();
-    let held = entry
+    let held = match entry
         .engine
-        .data_shape_in(&shape, graph, view.graphs.as_ref())?;
-    let reason = refused.or_else(|| {
+        .data_shape_in(shape, graph, view.graphs.as_ref())
+    {
+        Ok(held) => held,
+        Err(e) => return read_only(answer, e.to_string()),
+    };
+    let reason = refused.map(str::to_owned).or_else(|| {
         let g = graph_ref(graph);
         if !rights.adds(g) {
             Some(format!("You may not write {}", graph_text(graph)))
@@ -139,7 +175,7 @@ pub(crate) fn read(
     // The property shapes that other shapes share, by path: they are not changed from here.
     let mut shared: Vec<Value> = held
         .triples
-        .objects_for_subject_predicate(&shape, &edit::sh("property"))
+        .objects_for_subject_predicate(shape, &edit::sh("property"))
         .filter_map(edit::node_of)
         .filter_map(|p| {
             let by = held.shared.get(&p)?;
@@ -156,7 +192,8 @@ pub(crate) fn read(
         .collect();
     shared.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
     answer["shared"] = json!(shared);
-    Ok(reply(&answer, Some(tag(&held))))
+    answer["etag"] = json!(tag(&held));
+    answer
 }
 
 /// `PATCH`: the body's changes made in the shape's graph. `quota` is asked when they add.
@@ -171,7 +208,9 @@ pub(crate) fn change(
     body: &str,
     quota: &dyn Fn() -> Result<(), HttpError>,
 ) -> Result<Reply, HttpError> {
-    let (shape, homes) = asked(entry, params, view)?;
+    let shape =
+        asked(params)?.ok_or_else(|| HttpError::bad_request("Give the node shape: shape=<iri>"))?;
+    let homes = homes_of(entry, view, &shape)?;
     let (Some(graph), 1) = (homes.first(), homes.len()) else {
         return Err(HttpError(409, several(&shape)));
     };
