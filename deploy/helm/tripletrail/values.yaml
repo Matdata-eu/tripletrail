@@ -65,7 +65,8 @@ open: false
 
 # Who may call (--auth-config): a sparql-guard configuration with API key hashes, trusted
 # proxy headers and anonymous access, stored in a Secret. Give it inline (config) or name an
-# existing Secret whose key holds the JSON.
+# existing Secret whose key holds the JSON. With an ingress, list its addresses in
+# config.auth.trustedProxies: see the README, Access.
 authConfig:
   enabled: false
   config: {}
@@ -115,6 +116,8 @@ service:
   port: 7878
   annotations: {}
 
+# With authConfig, list the controller's addresses in config.auth.trustedProxies, so that
+# failed sign-ins are counted per client: see the README, Access.
 ingress:
   enabled: false
   className: ""
