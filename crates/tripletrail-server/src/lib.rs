@@ -3560,7 +3560,7 @@ fn route(
             let timeout = context
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
-            let view = View::of(context);
+            let view = View::of(context).reading(first_language(request));
             // Many records in one transaction (#1152), or the rows of a CSV file (#1155).
             if segments[2..] == ["batch"] || segments[2..] == ["import"] {
                 let csv = segments[2] == "import";
@@ -3771,7 +3771,7 @@ fn route(
                     })
                 }
             };
-            let view = View::of(context);
+            let view = View::of(context).reading(first_language(request));
             return rest::graphql::answer(state, entry, graphql, &base, timeout, &view, writes);
         }
         "search" => {
@@ -3818,13 +3818,14 @@ fn route(
             let timeout = context
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
-            let view = View::of(context);
-            // The language of the names of the keys (#1736), as for the map's facets.
+            // The language of the names of the keys (#1736) and of the labels (#1775), as for
+            // the map's facets.
             let lang = params
                 .get("lang")
                 .map(str::to_owned)
                 .or_else(|| first_language(request))
                 .unwrap_or_else(|| "en".to_owned());
+            let view = View::of(context).reading(Some(lang.clone()));
             match what {
                 "classes" => {
                     // Whether the caller may write the records (#82): the Records page edits
@@ -4891,9 +4892,23 @@ pub(crate) struct View {
     /// Where the request's time goes, for the slow query log (#885): its queries and steps
     /// are added here. Not part of [`View::fingerprint`].
     pub(crate) steps: Option<slow_log::Steps>,
+    /// The language of the request's reader (`Accept-Language`, or the search's `lang`), for
+    /// the labels of resources that have them in several (#1775); English when it says none.
+    /// Not part of [`View::fingerprint`]: what is kept for a view holds no such label.
+    pub(crate) lang: Option<String>,
 }
 
 impl View {
+    /// This view for a reader of `lang`.
+    pub(crate) fn reading(self, lang: Option<String>) -> Self {
+        Self { lang, ..self }
+    }
+
+    /// The language to pick labels in.
+    pub(crate) fn language(&self) -> &str {
+        self.lang.as_deref().unwrap_or("en")
+    }
+
     /// What `context`'s caller sees, with the dataset's query memory.
     pub(crate) fn of(context: &Context) -> Self {
         Self {
@@ -4902,6 +4917,7 @@ impl View {
             query_memory: context.limits.query_memory(None),
             stop: None,
             steps: context.steps.clone(),
+            lang: None,
         }
     }
 

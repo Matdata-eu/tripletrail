@@ -276,7 +276,7 @@ pub(crate) fn batch_with(
     drop(writing);
     // The records as they are now, under the new data's shapes, read per dataset.
     let sets: Sets = super::sets(state, entry, view)?;
-    let mut read: HashMap<String, Value> = HashMap::new();
+    let mut read: HashMap<String, (String, Value)> = HashMap::new();
     let mut by_set: HashMap<&str, Vec<NamedNode>> = HashMap::new();
     for (p, i) in &plans {
         if method(*i) != Some(Method::Delete)
@@ -292,7 +292,8 @@ pub(crate) fn batch_with(
         let set = find(&sets, slug)?;
         for record in records(entry, &sets, set, &iris, None, timeout, view)? {
             if let Some(id) = record.get("id").and_then(Value::as_str) {
-                read.insert(id.to_owned(), record);
+                let tag = super::record_tag(&sets, set, &record);
+                read.insert(id.to_owned(), (tag, record));
             }
         }
     }
@@ -306,8 +307,8 @@ pub(crate) fn batch_with(
             "id": p.named.as_str(),
             "violations": p.violations,
         });
-        if let Some(record) = read.remove(p.named.as_str()) {
-            r["etag"] = super::record_tag(&record).into();
+        if let Some((tag, record)) = read.remove(p.named.as_str()) {
+            r["etag"] = tag.into();
             r["record"] = record;
         }
         results.push(r);
