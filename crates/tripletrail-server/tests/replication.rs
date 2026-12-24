@@ -824,6 +824,7 @@ fn serve_process(args: &[&str]) -> (Process, String) {
             .args(["serve", "--bind", "127.0.0.1:0"])
             .args(["--admin-token", TOKEN])
             .args(args)
+            .env_remove("TRIPLETRAIL_STORE")
             .stdout(std::process::Stdio::null()),
     );
     let base = started.base();
@@ -1902,6 +1903,7 @@ fn a_replica_says_when_it_lets_more_people_read_than_its_leader() {
         let started = listening::spawn(
             std::process::Command::new(env!("CARGO_BIN_EXE_tripletrail"))
                 .args(&args)
+                .env_remove("TRIPLETRAIL_STORE")
                 .stdout(std::process::Stdio::null()),
         );
         let base = started.base();
