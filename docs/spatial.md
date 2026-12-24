@@ -118,7 +118,8 @@ More PostGIS functions:
   `ST_PointInsideCircle`, `ST_Angle`, `ST_LongestLine`, `ST_Length2D`, `ST_Perimeter2D`.
 - More editors: `ST_ForceCollection`, `ST_ForceRHR`, `ST_SwapOrdinates` (x and y),
   `ST_RemoveRepeatedPoints`, `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
-  collection), `ST_Snap` (to vertices, else to segments),
+  collection), `ST_Snap` (vertices, then segments, which get a
+  vertex, to the vertices of the other geometry, as GEOS),
   `ST_Affine` (the 2-D part of the 3-D form), `ST_TransScale`, `ST_ShiftLongitude`.
 - Validation and processing: `ST_MakeValid` (its rings start at their least vertex, by x then
   y, and its polygons come in that order, so the same input gives the same answer, #911), `ST_SimplifyPreserveTopology` (Douglas-Peucker,
