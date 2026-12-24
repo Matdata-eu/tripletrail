@@ -417,17 +417,24 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.check.outputs.version }}
         # A release made on GitHub's Releases page (which also pushes the tag) is filled in:
-        # the files are added, and the notes are set unless it already has some.
+        # the files are added, and the notes are set unless it already has some. A release
+        # candidate is always marked as a pre-release, so that it is not "Latest" and nothing that
+        # follows releases takes it.
         run: |
+          pre=()
+          case "$VERSION" in *-*) pre+=(--prerelease) ;; esac
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
             body=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
             if [ -z "$(printf %s "$body" | tr -d '[:space:]')" ]; then
               gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
             fi
+            if [ ${#pre[@]} -gt 0 ]; then
+              gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${pre[@]}"
+            fi
           else
             gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-              --title "TripleTrail $VERSION" --notes-file notes.md --verify-tag
+              --title "TripleTrail $VERSION" --notes-file notes.md --verify-tag "${pre[@]}"
           fi
       - name: Keep the dry run
         if: github.event_name != 'push'
