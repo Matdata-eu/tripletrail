@@ -146,9 +146,13 @@ it again does no harm (`DELETE`/`INSERT` of the same values, rather than adding 
 On Kubernetes, the members keep the lease in a Kubernetes `Lease` instead of etcd (`--failover
 kubernetes`), and the [Helm chart](../../deploy/helm/tripletrail/README.md#automatic-failover)
 sets the cluster up: three pods of a StatefulSet, a volume each, and the permissions they need.
+Install it from a checkout of the release you want to run:
 
 ```sh
-helm install mg deploy/helm/tripletrail --set failover.enabled=true --set 'datasets={rail}' \
+git clone --depth 1 --branch v0.7.0 https://github.com/Matdata-eu/tripletrail
+cd tripletrail
+helm install mg deploy/helm/tripletrail --set image.tag=0.7.0 \
+  --set failover.enabled=true --set 'datasets={rail}' \
   --set adminToken.value="$(openssl rand -hex 32)" --set updateToken.value="$(openssl rand -hex 32)"
 ```
 

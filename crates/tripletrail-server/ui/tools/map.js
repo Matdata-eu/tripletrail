@@ -49,8 +49,8 @@ const ICONS = {
   layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
   tools: '<path d="M3 17.5L17.5 3 21 6.5 6.5 21z"/><path d="M7 13.5l2 2M10 10.5l2 2M13 7.5l2 2"/>',
 };
-/** How the values of a boolean facet read. */
-const YES_NO = Object.assign(Object.create(null), { true: "yes", false: "no" });
+/** How a value of a facet reads: its label, yes or no, or the value itself. */
+const valueWord = (f, v) => v.label || MapOverview.yesNo(f, v.value) || short(v.value);
 let ui = null;
 let lib = null;
 let map = null;
@@ -345,6 +345,7 @@ async function render(shared, args) {
     filters: () => new URLSearchParams(filterQuery(state.chosen, {}, state.area)),
     facetsUrl: (q) => service(name, tilesPath("facets?" + q)),
     items: (c) => ogcItems(name, c, state.chosen, "json", state.area),
+    idBase: style.metadata && style.metadata["tripletrail:idBase"],
     getJson,
   });
   if (overview) map.addControl(overview.control, "top-left");
@@ -997,7 +998,7 @@ function legend(target, collections, ds, tiles, state) {
           el("summary", {}, f.title, set.size ? el("span", { class: "muted small" }, ` (${set.size})`) : null),
           ...f.values.map((v) => el("label", { class: "map-value", title: v.value },
             el("input", { type: "checkbox", checked: set.has(v.value), onchange: (e) => pick(f, v, e.target.checked) }),
-            el("span", { class: "map-name" }, v.label || YES_NO[v.value] || short(v.value)),
+            el("span", { class: "map-name" }, valueWord(f, v)),
             el("span", { class: "muted small num" }, ui.fmtNum(v.count)))),
           f.more ? el("p", { class: "muted small" }, "The 50 most frequent values.") : null);
       };
@@ -1047,7 +1048,7 @@ function legend(target, collections, ds, tiles, state) {
             coloured.every((k) => k.count != null) ? el("span", { class: "small num" }, ui.fmtNum(Math.max(0, out.features - coloured.reduce((n, k) => n + k.count, 0)))) : null))
         : by ? el("ul", { class: "map-key" },
           ...coloured.map((v, i) => el("li", { class: "small" }, el("span", { class: "map-swatch", style: "background:" + VALUE_COLOURS[i] }),
-            el("span", { class: "map-name", title: (v.label ? v.label + "\n" : "") + v.value }, v.label || short(v.value)))),
+            el("span", { class: "map-name", title: (v.label ? v.label + "\n" : "") + v.value }, valueWord(by, v)))),
           by.values.length > coloured.length || by.more ? el("li", { class: "small muted" }, el("span", { class: "map-swatch", style: "background:" + OTHER_COLOUR }), "other values") : null) : null;
       const colourBy = colourable.length ? el("div", { class: "map-colour" },
         el("label", { class: "small" }, "Colour by ",
@@ -1077,7 +1078,7 @@ function legend(target, collections, ds, tiles, state) {
           .map(([f]) => (f.range ? rangeBox(f) : valuesBox(f))),
         same.length ? el("details", { class: "map-facet" },
           el("summary", { class: "muted" }, `Same for all (${same.length})`),
-          ...same.map((f) => el("p", { class: "small map-same" }, el("span", { class: "muted" }, f.title + ": "), f.values[0].label || YES_NO[f.values[0].value] || short(f.values[0].value)))) : null,
+          ...same.map((f) => el("p", { class: "small map-same" }, el("span", { class: "muted" }, f.title + ": "), valueWord(f, f.values[0])))) : null,
         !out.facets.length ? el("p", { class: "muted small" }, "No facets: give a property shape an tts:facet.") : null,
       ].filter(Boolean));
     };

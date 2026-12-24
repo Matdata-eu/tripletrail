@@ -302,10 +302,15 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   counts again as you pan, zoom, filter or show a layer, from the same facet index as the
   counts beside the layers, so a large layer costs no more than a small one. **GeoJSON** and
   **CSV** under it download the listed features (up to 50,000), each with its layer; the CSV
-  has a column per property and the geometry as WKT. A layer the server cannot answer is left
+  has a column per property and the geometry as WKT. The `id` in the CSV is the feature's IRI
+  (`https://example.org/rail#S01`), to paste into a query or join with another export; in the
+  GeoJSON it is the id of the OGC API (`https://example.org/rail%23S01`, or only the local part
+  under `--base-iri`). A layer the server cannot answer is left
   out, and the note under the buttons names it and says why. It stays open or closed as you left it,
   and on a phone it opens as a sheet over the bottom of the screen.
-- **Colour by** draws a layer in a colour per value of a facet, with a key. A facet's
+- **Colour by** draws a layer in a colour per value of a facet, with a key. The key, the filters
+  and the Overview show a true/false property as **yes** and **no**; the downloads keep `true`
+  and `false`. A facet's
   `tts:colorBy` (a number, lowest first) puts it at the top of that list.
 - **Click** a feature to open its describe page beside the map. The page's small map uses the
   base map you picked (none fetches no tiles from elsewhere) and draws the feature in its
