@@ -1869,8 +1869,13 @@ scratch store (#401):
 
 The same requests on a dataset, reading only: `/$/datasets/{name}/validate?shapes=<graph>` and
 `…/infer?shapes=<graph>`, with `graph=<iri>` for a data graph other than the default one, all
-parameters in the URL. They take a turn on the dataset like a query (its concurrency limit and
-queue, then `429`), run under its query timeout, count in its statistics and never write to it;
+parameters in the URL. A shapes or data graph that the dataset does not have is a `404` that
+names it (#1709), so that a misspelt name does not read as valid data. A graph is missing when it
+holds no triples, because the store keeps no empty graphs; only a dataset on Oxigraph's store can
+have one (`CREATE GRAPH`), which is validated as it is. Both requests need read access to the
+whole dataset: for a caller limited to some graphs the dataset itself is a `404`, whatever graph
+the request names. They take a turn on the dataset like a query (its concurrency limit and queue,
+then `429`), run under its query timeout, count in its statistics and never write to it;
 provenance is for workspaces.
 
 #### Tests
