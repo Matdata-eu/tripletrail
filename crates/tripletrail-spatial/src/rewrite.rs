@@ -3748,11 +3748,47 @@ impl<'a> Rewriter<'a> {
         let (virtuals, patterns): (Vec<_>, Vec<_>) = patterns
             .into_iter()
             .partition(|t| virtual_function(t).is_some());
+        // The computed triples are patterns of their own: a blank node that links them to the
+        // others (`?f geo:hasGeometry/geo:hasMetricLength ?l`) would be another one in each
+        // (#1743). As variables, blank nodes link them; the query's `SELECT` leaves them out.
+        let (virtuals, patterns) = if virtuals.is_empty() {
+            (virtuals, patterns)
+        } else {
+            let mut blank = HashMap::new();
+            let virtuals = self.blank_nodes_named(virtuals, &mut blank);
+            (virtuals, self.blank_nodes_named(patterns, &mut blank))
+        };
         let mut out = self.relation_bgp(patterns, seeds);
         for t in virtuals {
             out = join(out, self.virtual_property(&t));
         }
         out
+    }
+
+    /// `patterns` with each blank node as a fresh variable, the same one wherever `blank` has
+    /// its label already.
+    fn blank_nodes_named(
+        &mut self,
+        patterns: Vec<TriplePattern>,
+        blank: &mut HashMap<String, Variable>,
+    ) -> Vec<TriplePattern> {
+        let mut named = |t: TermPattern| match t {
+            TermPattern::BlankNode(b) => TermPattern::Variable(
+                blank
+                    .entry(b.as_str().to_owned())
+                    .or_insert_with(|| self.fresh())
+                    .clone(),
+            ),
+            other => other,
+        };
+        patterns
+            .into_iter()
+            .map(|t| TriplePattern {
+                subject: named(t.subject),
+                predicate: t.predicate,
+                object: named(t.object),
+            })
+            .collect()
     }
 
     /// A virtual property triple (`?g geo:hasMetricLength ?l`): the value is computed from the
@@ -3849,23 +3885,7 @@ impl<'a> Rewriter<'a> {
         // Blank nodes as variables of their own (#1542): the DISTINCT below keeps the rows
         // that differ in them alone apart, and they are projected away after it.
         let mut blank: HashMap<String, Variable> = HashMap::new();
-        let mut named = |t: TermPattern, this: &mut Self| match t {
-            TermPattern::BlankNode(b) => TermPattern::Variable(
-                blank
-                    .entry(b.as_str().to_owned())
-                    .or_insert_with(|| this.fresh())
-                    .clone(),
-            ),
-            other => other,
-        };
-        let patterns: Vec<TriplePattern> = patterns
-            .into_iter()
-            .map(|t| TriplePattern {
-                subject: named(t.subject, self),
-                predicate: t.predicate,
-                object: named(t.object, self),
-            })
-            .collect();
+        let patterns = self.blank_nodes_named(patterns, &mut blank);
         let hidden: HashSet<Variable> = blank.into_values().collect();
         let original = seeded(bgp(patterns.clone()));
         let visible: Vec<Variable> = {
