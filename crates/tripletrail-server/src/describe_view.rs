@@ -2208,9 +2208,14 @@ pub(crate) fn build(
             };
             let label = ctx
                 .shape_text(p, &sh("name"))
-                .or_else(|| simple.is_some().then(|| ctx.label(&property)).flatten())
                 .unwrap_or_else(|| match &simple {
-                    Some(_) => local_name(property.as_str()).to_owned(),
+                    Some(_) => {
+                        let name = ctx
+                            .label(&property)
+                            .unwrap_or_else(|| local_name(property.as_str()).to_owned());
+                        // The direction, as Explore shows it (#1735).
+                        if inverse { format!("← {name}") } else { name }
+                    }
                     None => path.sparql(true),
                 });
             let own_group = if terms.iter().all(|t| matches!(t, Term::Literal(_))) {

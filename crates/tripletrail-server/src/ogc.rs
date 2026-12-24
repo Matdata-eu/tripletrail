@@ -1033,10 +1033,15 @@ pub(crate) fn name_for<'a>(names: &'a [(Option<String>, String)], lang: &str) ->
 pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &str) -> Value {
     let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
     let mut out = Map::new();
-    let title = names_of(shapes, p)
-        .into_iter()
-        .next()
-        .map_or_else(|| key.to_owned(), |(_, name)| name);
+    let inverse = shapes
+        .object_for_subject_predicate(p, &sh("path"))
+        .and_then(|path| crate::rest::inverse_of(shapes, path));
+    let title = match (names_of(shapes, p).into_iter().next(), &inverse) {
+        (Some((_, name)), _) => name,
+        // The direction of an inverse path, as Explore shows it (#1735).
+        (None, Some(n)) => format!("← {}", local_name(n.as_str())),
+        (None, None) => key.to_owned(),
+    };
     out.insert("title".into(), title.into());
     if let Some(TermRef::Literal(l)) = shapes.object_for_subject_predicate(p, &sh("description")) {
         out.insert("description".into(), l.value().into());
@@ -1058,6 +1063,7 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
             Some(TermRef::NamedNode(n)) if n.as_str() == format!("{SH}IRI") => {
                 ("string", Some("uri"))
             }
+            _ if inverse.is_some() => ("string", Some("uri")),
             _ => ("string", None),
         },
     };

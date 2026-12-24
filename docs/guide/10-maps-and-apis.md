@@ -3589,7 +3589,8 @@ Shapes you already have, plain SHACL without a `tts:` annotation (like the one i
 [chapter 6](06-validation-and-reasoning.md)), can be the dataset's own shapes as they are. Such
 a constraint shape is no class of its own: its rules join the shape of the class it targets, or
 of each of them when it targets several. A `sh:name` in it names the property in Records, Search
-and the map too, in the reader's language when it has several.
+and the map too, in the reader's language when it has several. The names of the properties in
+records, the REST API and GraphQL stay as they were: a rule changes none of them.
 This one says every section must say whether it is electrified:
 
 <!-- test: file rules.ttl -->

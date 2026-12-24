@@ -22,6 +22,9 @@ version by name. No change to the store format is planned between this candidate
 
 - **Store format.** Unchanged: 1.0.0-rc.1 opens 0.7.x datasets as they are, with no upgrade step.
 - **Behaviour that changes.** Check your scripts and monitoring for these:
+  - In the REST API, GraphQL and Search, a property of your own shapes without `tts:key` has its
+    local name as written: `hasOperator` and `isOpen`, where they were `operator` and `open` (#1735).
+    See **Changed** below; `tts:key` keeps an old key.
   - `serve` starts at least 8 worker threads by default, also on fewer cores (#1575). Set
     `--threads` to keep another number.
   - A compaction that gave up ends with `"success": false` in `/$/tasks`, where it said `true`
@@ -55,6 +58,16 @@ version by name. No change to the store format is planned between this candidate
 
 ### Changed
 
+- The REST API, GraphQL and Search give a property without `tts:key` one key, the same at every
+  load and with or without a shape on it (#1735, #1753, #1755). Set `tts:key` to keep an old key.
+  These keys change, only for properties of your own shapes that have no `tts:key`:
+  - A property has its local name as written, as it has without a shape: `hasOperator`, `isOpen` and
+    `is-part-of`, where they were `operator`, `open` and `partOf`. A plain SHACL shape on `ex:isOpen`
+    no longer gives each record both `isOpen` and `open`.
+  - The inverse of a property has `_inverse` after it: `from_inverse`, where it was `from`.
+  - A longer path has its `sh:name` in lower camel case (`lockCode`), else the name of its last
+    property (`asWKT`), where it was `p` and a number that could change at each load. A path that
+    gives neither, or a key that is taken, is left out.
 - `serve` starts at least 8 worker threads by default (`--threads`), also on a machine or
   container with fewer cores, where it started one per core. With one core, a long request held
   up every other request until it was done (#1575).
@@ -91,6 +104,8 @@ version by name. No change to the store format is planned between this candidate
 
 ### Fixed
 
+- A property shape on an inverse path without `sh:name` is shown with its direction, `← from`, on
+  describe pages, in Records and in Search, which lists its values as links instead of text (#1735).
 - The Import page and `POST /{ds}/import` read CSV files whose cells are separated by semicolons or
   tabs, as spreadsheets write them in much of Europe. The page shows the separator it found and lets
   you change it (#1733).
