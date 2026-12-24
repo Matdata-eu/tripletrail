@@ -115,6 +115,11 @@ version by name. No change to the store format is planned between this candidate
 - Search's **Download** and **SPARQL** menus open inside the results when their button is the
   first of a line. They opened under the facet panel, so **CSV** could not be seen or clicked at
   common window widths (#1788).
+- **Open on the Map page** in Search no longer opens an empty map for a class whose features the
+  map draws under narrower classes (roads that are each a motorway or a local road): it shows the
+  layers of those classes, with the search's filters (#1728).
+- In the Records page's CSV import, **Next** is enabled as soon as the coordinate system of X and Y
+  is typed, not only when its field loses the focus (#1764).
 - On a phone, Records' **Import CSV…** shows the table that matches columns to keys, and the
   sentence above its buttons is readable. With X and Y chosen, the step no longer says that the
   geometry is missing from the file until the coordinate system is filled in (#1577).
