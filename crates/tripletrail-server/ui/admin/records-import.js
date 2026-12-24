@@ -402,7 +402,7 @@
       const missing = props.filter((k) => !s.chosen.includes(k.key) && (k.required || (k.kind === "geometry" && !geoUsed().length)));
       // The geometry's columns count before its coordinate system is given too: the Geometry
       // section asks for it, and Next waits (#1577).
-      const used = s.chosen.filter(Boolean).length + geoUsed().length;
+      const used = columnsUsed();
       body.replaceChildren(
         el("div", { class: "ri-by" }, el("label", { for: "records-import-by" }, "Rows find their record by"), by,
           el("span", { class: "muted small" }, hasId ? "A row with an empty or unknown id becomes a new record." : "No column goes to the id, so every row is a new record.")),
@@ -414,9 +414,16 @@
           `. New records are written without ${missing.length === 1 ? "it" : "them"}${missing.some((k) => k.required) ? " and break a shape" : ""}; existing records keep theirs.`) : "",
         geoWritable ? geometryPicker() : "");
       next.textContent = "Next: review";
-      next.disabled = !used || (s.geo && s.geo.form && !geoSet());
+      columnsNext();
       note.textContent = `${used} of ${plural(p.header.length, "column")} are imported. Review checks every row against the shapes.`;
     }
+
+    const columnsUsed = () => s.chosen.filter(Boolean).length + geoUsed().length;
+    /** Next is there once a column is used and the geometry, when there is one, is complete. */
+    function columnsNext() { next.disabled = !columnsUsed() || !!(s.geo && s.geo.form && !geoSet()); }
+    /** What the geometry still needs, as a warning, or nothing. */
+    const geoMissing = () => (!s.geo.form || geoSet() ? [] : [el("p", { class: "ri-warn", id: "records-import-geo-missing" },
+      s.geo.form === "xy" && !(s.geo.crs || "").trim() ? "Give the coordinate system of X and Y." : "Choose a column for each part of the geometry.")]);
 
     /** Where the records' geometry comes from (#1496): none, Lat + Lon, X + Y in a CRS, or WKT. */
     const CRSS = [["EPSG:4326", "WGS 84"], ["EPSG:31370", "Belgian Lambert 72"], ["EPSG:3812", "Belgian Lambert 2008"],
@@ -455,7 +462,9 @@
       };
       const crs = el("input", { id: "records-import-geo-crs", list: "records-import-crs-list", value: g.crs || "", autocomplete: "off",
         placeholder: g.form === "wkt" ? "WGS 84 (or the cell's own <…>)" : "EPSG:31370", "aria-describedby": "records-import-geo-hint",
-        onchange: () => { g.crs = crs.value; redo(); } });
+        // The field stays while it is typed in: only the warning and Next follow (#1764).
+        oninput: () => { g.crs = crs.value; s.report = null; geoWarn.replaceChildren(...geoMissing()); columnsNext(); drawHead(); },
+        onchange: redo });
       const parts = g.form === "latlon" ? [column("lat", "Latitude"), column("lon", "Longitude")]
         : g.form === "xy" ? [column("x", "X (easting)"), column("y", "Y (northing)"), el("label", { class: "ri-geo-part" }, el("span", { class: "small muted" }, "Coordinate system (EPSG code)"), crs)]
           : g.form === "wkt" ? [column("wkt", "WKT"), el("label", { class: "ri-geo-part" }, el("span", { class: "small muted" }, "Coordinate system (EPSG code, optional)"), crs)] : [];
@@ -463,13 +472,13 @@
         : g.form === "xy" ? "Numbers in the system's unit, such as 149000 and 170000 in Belgian Lambert 72."
           : g.form === "wkt" ? "Such as POINT(4.3571 50.8453) or LINESTRING(…): X or longitude first, also in EPSG:4326. A cell's own <…> keeps the order of a GeoSPARQL literal."
             : "Existing records keep their geometry; new ones get none.";
-      const missing = g.form && !geoSet();
+      const geoWarn = el("div", { role: "status" }, geoMissing());
       return el("fieldset", { class: "ri-geo", id: "records-import-geometry" },
         el("legend", {}, "Geometry"),
         el("div", { class: "ri-geo-row" }, el("label", { for: "records-import-geo-form" }, "Comes from"), form, ...parts),
         el("datalist", { id: "records-import-crs-list" }, CRSS.map(([v, l]) => el("option", { value: v }, l))),
         el("p", { class: "muted small", id: "records-import-geo-hint" }, hint, " Shown in WGS 84 and stored as the class keeps it."),
-        missing ? el("p", { class: "ri-warn", id: "records-import-geo-missing" }, g.form === "xy" && !(g.crs || "").trim() ? "Give the coordinate system of X and Y." : "Choose a column for each part of the geometry.") : "");
+        geoWarn);
     }
 
     /** "matched by the Station's code / label / IRI" under a link column (#1495). */
