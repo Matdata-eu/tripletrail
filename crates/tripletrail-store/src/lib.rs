@@ -16,6 +16,7 @@
 
 mod bgp;
 mod buf;
+mod changes;
 mod compact;
 mod dataset;
 mod dict;
@@ -111,6 +112,7 @@ pub use update::{
     WhereRows, read_stored_default_graph,
 };
 
+use changes::NetChanges;
 use dict::{Dictionary, Encoded};
 use index::{Pattern, QuadIndex, Sorter};
 use oxigraph::io::{RdfFormat, RdfParseError, RdfParser};
@@ -1122,8 +1124,8 @@ impl Store {
         let mut txn = Some(Transaction::new(self));
         let (mut changes, mut batches) = (0usize, 0usize);
         let mut commit = |txn: Transaction<'_>, writer: &mut Option<persist::Disk>| {
-            let pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
-            self.commit(&pending, false, false, writer)?;
+            let mut pending = txn.finish();
+            self.commit(&mut pending, false, false, writer)?;
             batches += 1;
             if fail_after.is_some_and(|n| batches >= n) {
                 if REPLAY_PANICS.get() {
@@ -1303,7 +1305,7 @@ impl Store {
 
     /// Keeps what a commit that made `generation` changed, for [`Store::touched_between`]. A
     /// large commit is not kept: it leaves a gap, and whoever asks across it gets `None`.
-    fn note_touched(&self, generation: u64, pending: &[([u64; 4], bool)]) {
+    fn note_touched(&self, generation: u64, pending: &NetChanges) {
         let mut touched = self.inner.touched.lock_unpoisoned();
         if pending.len() <= TOUCHED_QUADS {
             let mut triples: Vec<[u64; 3]> =
@@ -1554,13 +1556,14 @@ impl Store {
             // OWL 2 RL removal entails the whole store again.
             maintain_pool().install(|| txn.maintain(into.as_ref(), regime));
         }
-        // As a list, without the map's spare capacity: it is the log, the commit and the
-        // changes returned.
+        // One list from here on: it is the log, the commit and the changes returned (#1563).
         let fold = txn.fold;
-        let mut pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
+        let mut pending = txn.finish();
         if pending.len() >= SORT_CHANGES_FROM {
             use rayon::prelude::*;
-            pending.par_sort_unstable_by_key(|(q, _)| (q[2], q[0]));
+            pending
+                .signed_mut()
+                .par_sort_unstable_by_key(|(q, _)| (q[2], q[0]));
         }
         let changed = start.elapsed();
         // Group commit (#709): the log is synced after the writer lock is let go, so that
@@ -1579,7 +1582,7 @@ impl Store {
             durable = Some((Arc::clone(&disk.durable), ticket));
         }
         let logged = start.elapsed();
-        let applied = self.commit(&pending, true, fold, &mut writer)?;
+        let applied = self.commit(&mut pending, true, fold, &mut writer)?;
         let generation = applied.generation;
         drop(writer);
         let applied_at = start.elapsed();
@@ -1591,7 +1594,7 @@ impl Store {
             use std::sync::atomic::Ordering::Relaxed;
             let c = &self.inner.write_counts;
             c.commits.fetch_add(1, Relaxed);
-            let removed = pending.iter().filter(|(_, present)| !present).count();
+            let removed = pending.len() - pending.count_added();
             c.removed.fetch_add(removed as u64, Relaxed);
             c.commit_nanos
                 .fetch_add(u64::try_from(total.as_nanos()).unwrap_or(u64::MAX), Relaxed);
@@ -1695,7 +1698,7 @@ impl Store {
     /// segments, however small the delta (see [`FOLD_ENTAILED`]).
     fn commit(
         &self,
-        pending: &[([u64; 4], bool)],
+        pending: &mut NetChanges,
         may_checkpoint: bool,
         fold: bool,
         writer: &mut Option<persist::Disk>,
@@ -1720,7 +1723,7 @@ impl Store {
             // In place: the deltas are only copied if a snapshot still holds them.
             let data = self.inner.d();
             let mut quads = data.quads.write_unpoisoned();
-            for &(q, present) in pending {
+            for (q, present) in pending.iter() {
                 if present {
                     quads.insert(q);
                 } else {
@@ -2372,7 +2375,7 @@ impl Store {
             let snapshot = self.snapshot();
             ids.retain(|q| !snapshot.quads.contains(q));
             drop(snapshot);
-            let pending: Vec<([u64; 4], bool)> = ids.into_iter().map(|q| (q, true)).collect();
+            let mut pending = NetChanges::added(ids);
             steps.since("sort", sorting);
             self.inner.load.set(LoadPhase::Writing);
             let writing = std::time::Instant::now();
@@ -2383,7 +2386,7 @@ impl Store {
                 let dict = data.dict.read_unpoisoned();
                 disk.append(&pending, |q| decode_quad(&dict, q))?;
             }
-            self.commit(&pending, true, false, writer)?;
+            self.commit(&mut pending, true, false, writer)?;
             steps.since("write", writing);
             return Ok(added);
         }
@@ -3495,7 +3498,7 @@ impl<'a> Interner<'a> {
 /// or adding and then removing one) are left out. Kept as term ids and decoded on demand, so
 /// that a large write does not hold its quads as text (#382).
 pub struct Changes {
-    quads: Vec<([u64; 4], bool)>,
+    quads: NetChanges,
     inner: Option<Arc<Inner>>,
     generation: Option<u64>,
 }
@@ -3519,20 +3522,20 @@ impl Changes {
     /// How many quads were added and how many removed, net (#1521): one pass over the ids,
     /// with nothing decoded.
     pub fn counts(&self) -> (u64, u64) {
-        let added = self.quads.iter().filter(|(_, added)| *added).count() as u64;
+        let added = self.quads.count_added() as u64;
         (added, self.quads.len() as u64 - added)
     }
 
     /// The changes, decoded a few thousand at a time (the dictionary is not locked between).
     pub fn iter(&self) -> impl Iterator<Item = (bool, Quad)> + '_ {
-        self.quads.chunks(4096).flat_map(move |chunk| {
+        self.quads.signed().chunks(4096).flat_map(move |chunk| {
             let decoded: Vec<(bool, Quad)> = match &self.inner {
                 Some(inner) => {
                     let data = inner.d();
                     let dict = data.dict.read_unpoisoned();
                     chunk
                         .iter()
-                        .map(|(q, added)| (*added, decode_quad(&dict, *q)))
+                        .map(|(q, sign)| (*sign > 0, decode_quad(&dict, *q)))
                         .collect()
                 }
                 None => Vec::new(),
@@ -3558,11 +3561,11 @@ impl Changes {
             .into_iter()
             .map(|(id, p)| (id, (p, Vec::new())))
             .collect();
-        for (q, added) in &self.quads {
+        for (q, added) in self.quads.iter() {
             if let Some((p, of)) = objects.get_mut(&q[1])
                 && keep(p, TermId(q[2]))
             {
-                of.push((*added, TermId(q[2])));
+                of.push((added, TermId(q[2])));
             }
         }
         objects.retain(|_, (_, of)| !of.is_empty());
@@ -3573,9 +3576,9 @@ impl Changes {
     /// each graph is decoded once, the quads never are (#207: the audit log).
     pub fn per_graph(&self) -> Vec<GraphChanges> {
         let mut counts: FxHashMap<u64, (u64, u64)> = FxHashMap::default();
-        for (q, added) in &self.quads {
+        for (q, added) in self.quads.iter() {
             let c = counts.entry(q[3]).or_default();
-            if *added {
+            if added {
                 c.0 += 1;
             } else {
                 c.1 += 1;
@@ -3726,8 +3729,8 @@ impl<'a> Transaction<'a> {
         self.interner.store
     }
 
-    fn finish(self) -> FxHashMap<[u64; 4], bool> {
-        self.pending
+    fn finish(self) -> NetChanges {
+        self.pending.into_iter().collect()
     }
 
     fn has(&self, q: &[u64; 4]) -> bool {
@@ -6357,6 +6360,67 @@ impl<'a> QueryableDataset<'a> for Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1563: a large commit folds its list of changes in place. What it returns is still
+    /// what the log says, and a store opened from that log holds the same quads.
+    #[test]
+    fn a_large_fold_returns_the_changes_that_the_log_holds() {
+        let dir = tripletrail_testdir::tempdir("fold-in-place");
+        let store = Store::open(&dir).unwrap();
+        let n = |s: String| NamedNode::new_unchecked(s);
+        let quad = |i: usize, g: &str| {
+            Quad::new(
+                n(format!("http://e/s{}", i % 9_973)),
+                n(format!("http://e/p{}", i % 7)),
+                n(format!("http://e/o{i}")),
+                n(format!("http://e/{g}")),
+            )
+        };
+        store
+            .bulk_load_quads((0..COMPACT_AT).map(|i| quad(i, "a")))
+            .unwrap();
+        // A delta of an earlier commit, which is not among the changes of the large one.
+        store
+            .transaction(|t| {
+                t.remove(quad(1, "a").as_ref());
+                t.insert(quad(1, "b").as_ref());
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        index::sequential_fold_from_in_tests(Some(1000));
+        let ((), changes) = store
+            .transaction_with_changes(|t| {
+                for i in 2..COMPACT_AT {
+                    t.remove(quad(i, "a").as_ref());
+                    t.insert(quad(i, "b").as_ref());
+                }
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        index::sequential_fold_from_in_tests(None);
+        let set = |changes: &mut dyn Iterator<Item = (bool, Quad)>| -> std::collections::HashSet<(bool, Quad)> {
+            changes.collect()
+        };
+        let returned = set(&mut changes.iter());
+        assert_eq!(returned.len(), 2 * (COMPACT_AT - 2));
+        let logged = {
+            let writer = store.inner.writer.lock_unpoisoned();
+            let path = persist::wal_path(&dir, writer.as_ref().unwrap().generation());
+            let (log, _, transactions) = persist::read_log(&path).unwrap();
+            assert_eq!(transactions, 2);
+            // The first transaction's two changes come first.
+            set(&mut log.into_iter().skip(2))
+        };
+        assert!(returned == logged, "the log and the changes differ");
+        let quads = |store: &Store| -> std::collections::HashSet<Quad> { store.iter().collect() };
+        let want: std::collections::HashSet<Quad> = std::iter::once(quad(0, "a"))
+            .chain((1..COMPACT_AT).map(|i| quad(i, "b")))
+            .collect();
+        assert!(quads(&store) == want);
+        drop(store);
+        assert!(quads(&Store::open(&dir).unwrap()) == want);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// #1576: a store killed while a merge in the background is folding in quads that were
     /// deleted meanwhile opens with the right quads, and so does one closed after the merge.

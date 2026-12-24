@@ -4774,6 +4774,9 @@ score.
   dataset id (`Station`) or by IRI; an unknown one is a 404. Without it, a class gives at most
   5 results, so that one class with many alike labels leaves room for the others.
 - `limit` is 20 by default and at most 100.
+- `geometry=true` (#1669) gives only the resources with a geometry of their own (`geo:asWKT`, or
+  through `geo:hasGeometry`) that the caller may read: those the `area` of a
+  [search](#the-search-builder) or of the map can name by their IRI.
 - Each result has `iri`, `label`, `class` and `classTitle` (the class's id and title), and the
   links `describe` (its [describe page](#describe-pages)) and `record` (its REST API record).
   The answer also lists the `classes` that can be searched.
@@ -4811,14 +4814,16 @@ booleans, `missing` for no value), and from/to pairs that make `between`, `ge` o
 and `after` and `before` for dates. A number's pair has a bar chart above it (#1270,
 `/search/values?buckets=12` with `at`): a click or a drag over bars sets the pair, and a failed
 call only leaves the chart out. Four facets are open at first; a folded one asks nothing
-until it is opened. Other conditions ("Section where line contains 2") are edited under
+until it is opened. A class with `geometry` has a **Where** facet first (#1669): a place found
+with `/search/labels?geometry=true`, a relation and a distance, which set `area` below. In the
+page's link the area also keeps the place's name as `label`, which the page does not send. Other conditions ("Section where line contains 2") are edited under
 **Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
 the link (`?m=`, the JSON below), so links made before keep working. The results (#1267) show
 as a **Table**, as **Cards** or, for a class with `geometry` and a `map` layer, on a **Map**
 (#1288: each row's geometry from the OGC API's item of the class's `map` collection; **Open on the Map page** turns
 `is`, `true`/`false`, number ranges and `contains` into the Map page's link filters and `area`
-into a polygon, and names the rest) (the link's `view`, which the page keeps and does not send);
+into an area of its own, with `rel` and `dist`, and names the rest) (the link's `view`, which the page keeps and does not send);
 **Columns (n)** sets `show`, a click on a header of the name or of a `single` property sets
 `sort`, and they come 50 at a time (`limit=50`, **Show 50 more** asks the next `offset`, up to
 1,000,000). Each result links to its describe page and to Explore. The results' toolbar (#1268) has
