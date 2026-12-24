@@ -131,7 +131,8 @@ ttsh:results 1 ;
 
 To validate a dataset on disk instead of files, give its location and the named graph that
 holds the shapes: `tripletrail validate --location db --dataset rail --shapes-graph
-https://example.org/graph/shapes`. A running server validates too:
+https://example.org/graph/shapes`. When the dataset does not have that graph, the command stops
+with an error that names it. A running server validates too:
 `/$/datasets/rail/validate?shapes=<graph>` answers the results as JSON.
 
 ### One of several datatypes, kinds or classes

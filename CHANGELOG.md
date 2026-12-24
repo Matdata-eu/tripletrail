@@ -182,6 +182,15 @@ version by name. No change to the store format is planned between this candidate
   waiting for the compaction (#1616).
 - Signing out of the tools app no longer signs in again by itself when the page still waited for an
   answer of the server (single sign-on, #1905).
+- `tripletrail validate` and `tripletrail infer` stop with an error that names the graph when the
+  graph given with `--shapes-graph`, `--data-graph` or `--lookup-graph` does not exist (#1714).
+  They said that the data conforms, so a misspelt name passed in a script. The `validate` step of a
+  pipeline gives a warning in its report. See
+  [validation](docs/validation-and-reasoning.md).
+- The OpenAPI definitions of the REST API and of OGC API Features say which operations take a
+  token, and list the `401` answer (#1734): a generated client has a place for the token, and
+  Swagger UI shows **Authorize**. A server without tokens says nothing. See
+  [the REST API](docs/server.md#rest-api-json-ld).
 
 ## 0.7.0 - 2026-12-23
 

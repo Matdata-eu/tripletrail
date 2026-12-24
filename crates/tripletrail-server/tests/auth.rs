@@ -5381,3 +5381,83 @@ fn the_store_refuses_rdf4j_writes_past_the_grants_at_commit() {
     assert!(!ask("ASK { GRAPH <urn:wip> { <urn:w> ?p ?o } }"));
     assert!(ask("ASK { GRAPH <urn:log> { <urn:n> ?p ?o } }"));
 }
+
+/// #1734: the OpenAPI definitions say which operations take credentials, and list the `401`.
+#[test]
+fn openapi_says_what_needs_credentials() {
+    use serde_json::{Value, json};
+    let serve = |options: Options| {
+        let engine = Engine::new_tripletrail();
+        let ttl = b"@prefix ex: <http://e/> .\n\
+            @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+            ex:p a ex:Stop ; ex:name \"P\" ;\n\
+              geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n";
+        engine.load(RdfFormat::Turtle, &ttl[..]).unwrap();
+        let server = Server::bind("127.0.0.1:0", vec![("kg".to_owned(), engine)], options).unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        base
+    };
+    // `security` of a dataset's reads and writes in both definitions, which must agree, and
+    // the 401 wherever there is one.
+    let security = |base: &str, token: Option<&str>| {
+        let read = |path: &str| -> Value {
+            let mut request = ureq::get(&format!("{base}/kg/{path}"));
+            if let Some(token) = token {
+                request = request.set("Authorization", &format!("Bearer {token}"));
+            }
+            serde_json::from_reader(request.call().unwrap().into_reader()).unwrap()
+        };
+        let mut found = [Value::Null, Value::Null];
+        for path in ["api/openapi.json", "ogc/api?f=json"] {
+            let definition = read(path);
+            let mut seen = [None, None];
+            for (at, item) in definition["paths"].as_object().unwrap() {
+                for (method, op) in item.as_object().unwrap() {
+                    let given = op["security"].clone();
+                    assert_eq!(given.is_null(), op["responses"]["401"].is_null(), "{at}");
+                    let one = &mut seen[usize::from(method != "get")];
+                    assert!(one.as_ref().is_none_or(|v| *v == given), "{method} {at}");
+                    *one = Some(given);
+                }
+            }
+            let schemes = &definition["components"]["securitySchemes"];
+            let any = seen.iter().flatten().any(|v| !v.is_null());
+            assert_eq!(schemes["bearerAuth"]["scheme"] == "bearer", any, "{path}");
+            let seen = seen.map(Option::unwrap);
+            assert!(
+                path.starts_with("api") || seen == found,
+                "{seen:?} {found:?}"
+            );
+            found = seen;
+        }
+        found
+    };
+    let required = json!([{ "bearerAuth": [] }]);
+    let optional = json!([{ "bearerAuth": [] }, {}]);
+    let open = || Options {
+        threads: 2,
+        ..Options::default()
+    };
+    assert_eq!(security(&serve(open()), None), [Value::Null, Value::Null]);
+    let token = Options {
+        update_token: Some("u1".to_owned()),
+        ..open()
+    };
+    assert_eq!(
+        security(&serve(token), Some("u1")),
+        [Value::Null, required.clone()]
+    );
+    for (anonymous, reads) in [(true, optional), (false, required.clone())] {
+        let path = temp_file(&format!("openapi-{anonymous}"), &config(anonymous, ""));
+        let guarded = Options {
+            update_token: Some("u1".to_owned()),
+            auth_config: Some(path.to_path_buf()),
+            ..open()
+        };
+        assert_eq!(
+            security(&serve(guarded), Some("u1")),
+            [reads, required.clone()]
+        );
+    }
+}

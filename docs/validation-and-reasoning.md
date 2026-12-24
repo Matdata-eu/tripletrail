@@ -53,7 +53,9 @@ tripletrail validate --location /data/tripletrail --dataset kg --shapes-graph ht
 The command exits with status 1 when the data does not conform (warnings and infos
 included, as `sh:conforms` is defined; results of SHACL 1.2's `sh:Debug` and `sh:Trace`
 severities leave it conforming); the report goes to standard output as Turtle without
-`--report`.
+`--report`. A graph given with `--shapes-graph`, `--data-graph` or `--lookup-graph` that the
+dataset does not have is an error that names it, for `tripletrail infer` too (#1714); a file
+given with `--shapes` or `--data` may be empty.
 
 The last line on standard error counts what was checked: `conforms in 0.1 s: 3 shapes, 1,618
 focus nodes, 0 results` (the shapes with a target, and the nodes their targets select, a node

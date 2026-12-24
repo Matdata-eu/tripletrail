@@ -2047,7 +2047,8 @@ To try the API in a browser, open the **API** tab, in the admin UI
 record of the OpenAPI definition in Swagger UI, and **Try it out** sends a request and shows
 the answer. The requests go out as the page's own do: with your sign-in (the admin UI's token
 and **View as**, or the tools app's key) and, in the tools app, with the dataset's shapes
-profile. Swagger UI links the definition as JSON under its title, the bar above it as YAML
+profile. On a server with tokens, a lock marks each request that takes one, and **Authorize**
+takes another token than the page's. Swagger UI links the definition as JSON under its title, the bar above it as YAML
 and the GraphQL page. In a dark theme Swagger UI is dark too.
 
 <!-- test: run -->
