@@ -25,8 +25,8 @@
 //! ```json
 //! {
 //!   "callers": {
-//!     "default": { "maxConcurrent": 4, "requestsPerMinute": 600 },
-//!     "anonymous": { "maxConcurrent": 2, "requestsPerMinute": 60, "burst": 10 },
+//!     "default": { "maxConcurrent": 16, "requestsPerMinute": 1200 },
+//!     "anonymous": { "maxConcurrent": 12, "requestsPerMinute": 600, "burst": 100 },
 //!     "groups": { "partners": { "requestsPerMinute": 1200 } }
 //!   }
 //! }
