@@ -320,12 +320,13 @@ then says so. Nothing is interpreted or dropped: mapping it to your own classes 
 Edit the query, **Preview** the triples it makes, and **Add to the graph** puts them in the
 named graph you give.
 
-A shapefile goes in as a zip of its files: at least the `.shp`, `.shx` and `.dbf`, and the
-`.cpg` that names the encoding of its text. Each record becomes a feature with its attributes
+A shapefile goes in as a zip of its files: at least the `.shp`, `.shx` and `.dbf`, the
+`.prj` that names its coordinate system, and the `.cpg` that names the encoding of its text. Each record becomes a feature with its attributes
 and its geometry. When the zip holds more than one shapefile, choose which one to read above
-the triples. Coordinates are taken as longitude and latitude: for a shapefile in another
-coordinate system, add its code to the options in the query's `SERVICE` line, as
-`,geo.crs=EPSG:31370`.
+the triples. When the page says that the coordinate system is not known, or that the coordinates
+cannot be longitude and latitude, add its code to the options in the query's `SERVICE` line, as
+`,geo.crs=EPSG:31370`. `tripletrail lift` prints the same warnings, and also reads the
+coordinate system that a GeoJSON file names in its `crs`.
 
 **Save as lift query** keeps the lift repeatable: it writes the query and the file into a
 Workbench workspace (`lift/stations.rq` and `lift/stations.csv`) and adds a `lift` step for

@@ -234,6 +234,7 @@ window.TripleTrailImport = (function () {
           el("button", { class: "btn small", type: "button", onclick: () => { forget(); fill($("imp-work")); } }, "Forget the file")),
         u.sample ? el("p", { class: "error", id: "imp-sample" }, `${u.file.name} is ${ui.fmtBytes(u.file.size)}, more than the import keeps in memory: the query is drafted from its first ${ui.fmtBytes(u.bytes)}. Save it as a lift query or download it, and lift the whole file with tripletrail lift or a pipeline.`) : null,
         shapefile(u),
+        u.warnings?.length ? el("div", { id: "imp-warnings" }, u.warnings.map((w) => el("p", { class: "error" }, w))) : null,
         u.schema ? el("p", { class: "muted small", id: "imp-schema" }, `The file names ${schemaNames[u.schema.kind] || "a schema"}` + (u.schema.location ? ": " + u.schema.location : "") + ". Generating an ontology and shapes from it is a step of its own (schema to RDF).") : null,
         el("details", { open: true }, el("summary", {}, "The file as triples" + (u.truncated ? " (the first ones)" : "")),
           el("pre", { class: "imp-tree", id: "imp-tree" }, u.tree))),

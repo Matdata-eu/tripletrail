@@ -812,3 +812,26 @@ fn a_part_of_a_shapefile_says_what_to_upload() {
         assert!(body.contains("in one zip"), "{body}");
     }
 }
+
+#[test]
+fn a_file_without_a_known_coordinate_system_gives_a_warning() {
+    let base = start();
+    let file = br#"{"type":"Feature","geometry":{"type":"Point","coordinates":[150000,170000]}}"#;
+    let ask = |options: &str| {
+        let path = format!("/kg/import?name=p.geojson&options={options}");
+        let (code, body) = post(&base, &path, file);
+        assert_eq!(code, 201, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()["warnings"].clone()
+    };
+    let warnings = ask("geo%3Dtrue");
+    assert_eq!(warnings.as_array().unwrap().len(), 1, "{warnings}");
+    let text = warnings[0].as_str().unwrap();
+    assert!(
+        text.starts_with("p.geojson: ") && text.contains("geo.crs=EPSG:"),
+        "{text}"
+    );
+    assert_eq!(
+        ask("geo%3Dtrue,geo.crs%3DEPSG:31370"),
+        serde_json::json!([])
+    );
+}

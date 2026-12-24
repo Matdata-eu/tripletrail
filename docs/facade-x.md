@@ -75,7 +75,7 @@ sent to the server, kept in its memory; nothing else can be read there.
 | Text | `.txt`, `text/plain`, `content` without a media type | the root has `rdf:_1` with the whole text |
 | HTML | `.html`, `.htm`, `text/html` | parsed as browsers parse it; the element `html.selector` picks (`:root` by default) is the root, or the root holds the elements it picks as slots; each element is a container typed `xhtml:<tag>`, with its attributes as `xhtml:<name>`, its children (elements, text, comments) as slots, and `whatwg:innerHTML` and `whatwg:innerText` (see below) |
 | Markdown | `.md`, `.markdown`, `text/markdown`, `text/x-markdown` | CommonMark with tables and YAML front matter: the root is also `xyz:Document`; each block and inline is a container typed `xyz:<CommonMark node>` (`xyz:Heading` with `xyz:level`, `xyz:Link` with `xyz:destination`, `xyz:TableCell` with `xyz:alignment`, ...) holding text and children in slots |
-| Shapefile | `.shp` (with its `.shx` and `.dbf`, also in an archive) | TripleTrail's own: one container per record (`<root>#feature<n>`), attributes as keys typed by their dBase type, and `geo:hasGeometry` to `<feature>/geometry` with `geo:asWKT`; set `geo.crs` for its CRS and, when it does not name it itself, `charset` for its encoding ([more](#shapefiles)) |
+| Shapefile | `.shp` (with its `.shx` and `.dbf`, also in an archive) | TripleTrail's own: one container per record (`<root>#feature<n>`), attributes as keys typed by their dBase type, and `geo:hasGeometry` to `<feature>/geometry` with `geo:asWKT`; its `.prj` names the CRS and its `.cpg` the encoding, or set `geo.crs` and `charset` ([more](#shapefiles)) |
 | KML | `.kml`, `application/vnd.google-earth.kml+xml` | TripleTrail's own: one feature per `Placemark`, with `name`, `description` and its `ExtendedData` as keys, and its geometry as for Shapefile |
 | GPX | `.gpx`, `application/gpx+xml` | TripleTrail's own: one feature per waypoint, route and track, its simple child elements as keys, and its geometry as for Shapefile |
 | Archive | `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `application/zip`, `application/x-tar`, `application/x-compressed-tar`, `application/x-bzip-compressed-tar` | the root's slots are the names of the entries, directories included, in archive order |
@@ -201,6 +201,9 @@ SERVICE <x-sparql-anything:location=municipalities.shp,charset=ISO-8859-1> { ?f 
 Empty values give no triple, and deleted records no feature. A memo field with text in it is an
 error. Geometries with heights keep them (`LINESTRING Z(172000 173000 12.5, 172100 173000 13)`),
 unless a point has none: then the geometry is written without. Measures (M values) are not kept.
+
+The CRS of the coordinates is the one that `geo.crs` names, else that of the `.prj` file next to
+the `.shp` ([more](#coordinate-systems)).
 
 A Shapefile in a zip or tar archive is read with `from-archive`, with the files next to its
 `.shp` there:
@@ -407,8 +410,29 @@ is exactly SPARQL Anything's.
   its number from 1. Rows whose cells are empty, or not numbers for `geo.x`/`geo.y`, get no
   geometry; a column that does not exist is an error.
 - `geo.crs=EPSG:<code>` (or a CRS IRI): the coordinates' CRS, written at the start of each
-  WKT literal (`<http://www.opengis.net/def/crs/EPSG/0/25833> POINT(…)`). Without it, WKT
-  has no CRS IRI, which GeoSPARQL reads as longitude/latitude (CRS84), as GeoJSON is.
+  WKT literal (`<http://www.opengis.net/def/crs/EPSG/0/25833> POINT(…)`). The numbers stay as
+  the file has them, so name longitudes and latitudes in that order `CRS84`, not `EPSG:4326`,
+  whose coordinates start with the latitude. Without it, a file that says its CRS has that one
+  (below), and other WKT has no CRS IRI, which GeoSPARQL reads as longitude/latitude (CRS84).
+
+#### Coordinate systems
+
+Without `geo.crs`, the CRS comes from the file where it names one:
+
+- a Shapefile's `.prj`: by its EPSG code if it gives one, as GDAL writes. The `.prj` of ArcGIS
+  and QGIS gives names of its own, so it is looked up by its definition: a CRS of the EPSG
+  registry with the same projection, parameters, unit, ellipsoid and datum;
+- a GeoJSON file's member `crs` (with `geo=true`), as GDAL writes for projected data:
+  `"crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::25833"}}`.
+
+Longitudes and latitudes on WGS 84, or on a datum within a metre or two of it such as ETRS89 or
+NAD83, get no CRS IRI: files write the longitude first, which is CRS84.
+
+A CRS is never guessed. When the file names one that is not in the registry, or that TripleTrail
+cannot convert, or names none while its coordinates cannot be longitudes and latitudes (beyond
+±180 and ±90), the WKT has no CRS IRI and there is a warning that says so: `tripletrail lift` and
+`tripletrail pipeline run` print it, a pipeline's report and the Import page show it. Give
+`geo.crs` then.
 
 The parsers are also public, in `tripletrail_fx::sources` (`resolve`, `read`, `json`,
 `CsvOptions`, `CsvRows`), for other mappings of the same sources.

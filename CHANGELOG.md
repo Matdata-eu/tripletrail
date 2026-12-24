@@ -76,6 +76,11 @@ version by name. No change to the store format is planned between this candidate
 - Loading a shapefile whose text can't be decoded is now an error that names the `charset`
   option, which gives the encoding (`charset=ISO-8859-1`). Before, the file loaded with `�` for
   every such character (#1754). See [Shapefiles](docs/facade-x.md#shapefiles).
+- A shapefile's `.prj` and a GeoJSON file's `crs` now give the coordinate system of the lifted
+  geometries, where `geo.crs` does not. Before, projected coordinates were silently taken as
+  longitudes and latitudes. A system that is not recognised is never guessed: `tripletrail lift`,
+  a pipeline and the Import page then warn, as they do for coordinates that cannot be longitudes
+  and latitudes. A lift that relied on the old answer keeps it with `geo.crs=CRS84` (#1757).
 
 ### Performance
 

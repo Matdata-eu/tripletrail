@@ -2028,7 +2028,7 @@ on what earlier runs left in the dataset. It prints each step as it goes on stan
 writes a JSON report to `--report FILE` (standard output by default): per step its `status`
 (`ok`, `failed`, `stopped` by its gate, or `skipped` after one of those), `seconds`,
 `peakMemory` (bytes, Linux), `quadsBefore` and `quadsAfter`, its `files` with their times
-(and triples, for lift), `triples` inferred or exported, and for validate the `results` by
+(and triples, for lift), for lift its `warnings` if there are any, `triples` inferred or exported, and for validate the `results` by
 severity, and for infer its `rules`: each rule run in order with its `pass`, `seconds`,
 `focusNodes`, `constructed` and `new` triples, to find the slow ones. It stops at the first step that fails or whose gate stops it, and then exits with
 status 1. `peakMemory` is the process's, so it is the step's only when nothing else runs in
@@ -4343,7 +4343,8 @@ dataset answers 405.
   Answers 201 with `id`, `name`, `bytes`, `options`, `file` (the file read in an archive, else
   `null`), `shapefiles` (the `.shp` files in it), `location` (`upload:NAME`), `tree` (the
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
-  `kinds`, `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
+  `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
+  coordinate system that is [not known](facade-x.md#coordinate-systems)), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
   The lift is drafted from the first records of the file: at most 1,000 rows of a table, items
   of an array or elements of one name, fewer when they are large (`sampled` in each of the
