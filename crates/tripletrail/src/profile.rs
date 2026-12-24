@@ -16,8 +16,8 @@
 use crate::{Engine, Error, ReadableGraphs, RowRules};
 use oxigraph::model::vocab::{rdf, rdfs};
 use oxigraph::model::{
-    GraphNameRef, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, Quad,
-    Term, TermRef,
+    GraphName, GraphNameRef, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode,
+    NamedOrBlankNodeRef, Quad, Term, TermRef,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -49,6 +49,9 @@ pub const MAX_HOPS: usize = 4;
 pub const MAX_LISTED_VALUES: usize = 20;
 /// Objects of one property whose classes are looked up, per class.
 pub(crate) const CLASS_LOOKUPS: usize = 200;
+/// Types read of one of those objects. Under a kept OWL 2 RL entailment a node has its class's
+/// superclasses and `owl:Thing` as types too.
+const MAX_TYPES: usize = 64;
 /// Nodes visited per instance while searching for geometry paths.
 const PATH_NODES: usize = 200;
 /// Objects followed per property and node while searching for geometry paths.
@@ -148,6 +151,9 @@ pub struct PropertyProfile {
     /// Every distinct value, when there are at most [`MAX_LISTED_VALUES`], each is used twice
     /// on average and no literal is longer than 256 bytes (a code list).
     pub distinct_values: Option<Vec<Term>>,
+    /// Every value read is in the graph of the kept entailment ([`Engine::set_entailment`]) and
+    /// in no other: the property follows from others (#1773).
+    pub inferred: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -413,6 +419,7 @@ impl Engine {
             readable,
             types: HashMap::new(),
             counts: classes_in.iter().cloned().collect(),
+            entailed: self.kept_entailment().map(|(graph, _)| graph),
         };
         let mut classes = Vec::new();
         for (class, instances) in classes_in.iter().take(options.max_classes) {
@@ -547,6 +554,8 @@ struct Profiler<'a> {
     types: HashMap<Term, Vec<NamedNode>>,
     /// Instances per class in the graphs read.
     counts: HashMap<NamedNode, u64>,
+    /// The graph that keeps the entailment, if any.
+    entailed: Option<NamedNode>,
 }
 
 #[derive(Default)]
@@ -649,11 +658,20 @@ impl Profiler<'_> {
     }
 
     /// The `(predicate, object)` pairs of a node, each once (a triple in several graphs).
-    fn outgoing(&self, node: &NamedOrBlankNode) -> Result<Links, Error> {
+    /// The predicates with a triple outside the graph of the kept entailment join `asserted`.
+    fn outgoing(
+        &self,
+        node: &NamedOrBlankNode,
+        asserted: &mut HashSet<NamedNode>,
+    ) -> Result<Links, Error> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for q in self.quads(Some(node.as_ref()), None, None) {
             let q = q?;
+            let kept = matches!((&q.graph_name, &self.entailed), (GraphName::NamedNode(g), Some(e)) if g == e);
+            if !kept && !asserted.contains(&q.predicate) {
+                asserted.insert(q.predicate.clone());
+            }
             if seen.insert((q.predicate.clone(), q.object.clone())) {
                 out.push((q.predicate, q.object));
                 if out.len() >= MAX_LINKS_PER_NODE {
@@ -703,7 +721,7 @@ impl Profiler<'_> {
         let mut types = Vec::new();
         for q in self
             .quads(Some(subject.as_ref()), Some(rdf::TYPE), None)
-            .take(8)
+            .take(MAX_TYPES)
         {
             if let Term::NamedNode(c) = q?.object
                 && !types.contains(&c)
@@ -736,12 +754,13 @@ impl Profiler<'_> {
             }
         }
         let mut props: BTreeMap<NamedNode, PropertyCounts> = BTreeMap::new();
+        let mut asserted: HashSet<NamedNode> = HashSet::new();
         let mut paths: BTreeMap<(Vec<NamedNode>, NamedNode), PathCounts> = BTreeMap::new();
         for (i, s) in sample.iter().enumerate() {
             if i % 32 == 0 {
                 self.check()?;
             }
-            let pairs = self.outgoing(s)?;
+            let pairs = self.outgoing(s, &mut asserted)?;
             let mut per_instance: HashMap<&NamedNode, u64> = HashMap::new();
             for (p, o) in &pairs {
                 *per_instance.entry(p).or_default() += 1;
@@ -832,6 +851,7 @@ impl Profiler<'_> {
                 languages: ranked(c.languages),
                 classes: ranked(c.classes),
                 distinct_values,
+                inferred: !asserted.contains(&property),
                 property,
             });
         }
@@ -1137,7 +1157,7 @@ impl Profiler<'_> {
                 }
             }
             for (here, node) in next {
-                let pairs = self.outgoing(&node)?;
+                let pairs = self.outgoing(&node, &mut HashSet::new())?;
                 frontier.push((here, pairs));
             }
         }

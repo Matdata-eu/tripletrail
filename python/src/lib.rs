@@ -15,7 +15,7 @@ use tripletrail::oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use tripletrail::oxigraph::model::{
     BaseDirection, BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Term, Triple,
 };
-use tripletrail::oxigraph::sparql::{CancellationToken, QueryDataset, Variable};
+use tripletrail::oxigraph::sparql::{CancellationToken, QueryDataset, QueryResults, Variable};
 use tripletrail::oxigraph::store::Store;
 use tripletrail::store::QuadIter;
 mod ox;
@@ -25,6 +25,22 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
+
+/// Runs a query without the GIL, so that other Python threads go on meanwhile (#1720). Its
+/// results are read without it too (`ox::sparql`).
+fn query_detached(
+    py: Python<'_>,
+    query: impl FnOnce() -> Result<QueryResults<'static>, tripletrail::Error> + Send,
+) -> PyResult<QueryResults<'static>> {
+    /// The iterators of the results hold `Rc`s, so they are not `Send`.
+    struct Results(QueryResults<'static>);
+    #[expect(unsafe_code)]
+    // SAFETY: `detach` runs the closure on this thread, so the results never change threads.
+    unsafe impl Send for Results {}
+    py.detach(move || query().map(Results))
+        .map(|r| r.0)
+        .map_err(to_py_err)
+}
 
 fn to_py_err(e: tripletrail::Error) -> PyErr {
     use tripletrail::oxigraph::io::RdfParseError;
@@ -134,6 +150,16 @@ fn substitutions_from_py(substitutions: &Bound<'_, PyDict>) -> PyResult<Vec<(Var
         };
         let variable = Variable::new(name.trim_start_matches(['?', '$']))
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        // As in pyoxigraph: whether a string is a text or an IRI is the caller's to say (#1721).
+        // The remote client's `_substitutions` gives the same message.
+        if value.cast::<PyString>().is_ok() {
+            return Err(PyTypeError::new_err(format!(
+                "substitutions['{}'] is a {}: pass Literal('…') for a text or NamedNode('…') \
+                 for an IRI",
+                variable.as_str(),
+                class_name(&value)?
+            )));
+        }
         out.push((variable, term_from_py(&value)?));
     }
     Ok(out)
@@ -394,7 +420,8 @@ impl PyEngine {
 
     /// Evaluates a SPARQL query: `QuerySolutions` for SELECT, `QueryBoolean` for ASK,
     /// `QueryTriples` for CONSTRUCT and DESCRIBE. With `timeout` (seconds), evaluation stops
-    /// with `TimeoutError` once it is exceeded.
+    /// with `TimeoutError` once it is exceeded. The GIL is released while the query runs and
+    /// while its results are read.
     ///
     /// As in pyoxigraph: `base_iri` and `prefixes` (a dict of prefix name to IRI) are
     /// declared before the query; `use_default_graph_as_union` makes the default graph the
@@ -453,13 +480,13 @@ impl PyEngine {
                     "give base_iri and prefixes to prepare, not to query, for a prepared query",
                 ));
             }
-            engine.query_prepared(&prepared.get().inner, options)
+            let prepared = &prepared.get().inner;
+            query_detached(py, || engine.query_prepared(prepared, options))
         } else {
             let query: String = query.extract()?;
             let query = prologue(base_iri, prefixes)? + &query;
-            engine.query_with_options(&query, options)
-        }
-        .map_err(to_py_err)?;
+            query_detached(py, || engine.query_with_options(&query, options))
+        }?;
         let keep_alive: ox::sparql::KeepAlive = deadline
             .0
             .is_some()

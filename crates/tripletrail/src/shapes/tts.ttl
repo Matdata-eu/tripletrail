@@ -100,6 +100,12 @@ tts:instances a rdf:Property ;
     rdfs:comment "How many instances of the target class the data had when the shape was generated."@en ;
     rdfs:range xsd:integer .
 
+tts:inferred a rdf:Property ;
+    rdfs:label "inferred"@en ;
+    rdfs:comment "Whether every value the data had for the property when the shape was generated follows from other triples: they are only in the graph that keeps the dataset's RDFS or OWL 2 RL entailment."@en ;
+    rdfs:domain sh:PropertyShape ;
+    rdfs:range xsd:boolean .
+
 # Readers
 
 tts:Readers a skos:ConceptScheme ;

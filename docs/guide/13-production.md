@@ -141,7 +141,11 @@ server with `--location` records each dataset on disk that `POST /$/datasets` ma
 attached, and every alias as it was last swapped, in `.datasets.json` in that folder. At the
 next start it serves them again after the datasets of its start flags. A flag that names the
 same dataset wins. `--alias` only gives an alias its first target, so a restart doesn't undo
-the last swap. A dataset whose folder is gone is left out with a warning in the log. Datasets
+the last swap. A version that a swap or a `DELETE` removed with its files stays away after a
+restart, even when a unit file or a Helm value still says `--dataset rail_v1`: the log says that it
+is not served, and `POST /$/datasets` can make a dataset of that name again. A version that was
+only released, without `delete-files=true`, still has its files, so its flag serves it again:
+take it out of the flags. A dataset whose folder is gone is left out with a warning in the log. Datasets
 in memory, and those on a server without `--location`, are not kept, and the answer to
 `POST /$/datasets` says so with `"kept": false`.
 
@@ -223,6 +227,17 @@ applies each of its transactions, in order:
 ```sh
 tripletrail serve --location /replica --follow rail=http://leader:7878/rail --follow-token "$ADMIN_TOKEN"
 ```
+
+A replica takes over the data, not the leader's configuration. If the leader has an
+`--auth-config` with policies ([chapter 12](12-access-control.md)) or `--limits`, start the
+replica with the same files, or it lets everyone read the whole copy:
+
+```sh
+tripletrail serve --location /replica --follow rail=http://leader:7878/rail --follow-token "$ADMIN_TOKEN" \
+  --auth-config auth.json --limits limits.json
+```
+
+The replica's log has a warning when it lets more people read than its leader does.
 
 A replica answers queries only. `/$/status` shows how far behind it is. Leave room in its
 `--location` for the largest transaction the leader commits: the replica collects a long one in a

@@ -990,6 +990,18 @@ impl Handle {
         }
     }
 
+    /// Takes the datasets that the start flags name, each with its directory, and answers those
+    /// that the program must not open: the admin API removed them with their files (a swap with
+    /// `release=true&delete-files=true`, or `DELETE …?delete-files=true`), as `.datasets.json`
+    /// remembers, and opening them would make them again, empty (#1818). One whose directory
+    /// holds a store again is served. Call it before [`Handle::set_opening`].
+    pub fn removed_since(
+        &self,
+        flags: Vec<(String, std::path::PathBuf)>,
+    ) -> std::collections::BTreeSet<String> {
+        self.state.kept.lock_unpoisoned().flags(flags)
+    }
+
     /// Serves the datasets and aliases made through the admin API that the server's
     /// `--location` keeps in `.datasets.json` (#1570). Call it once the start flags' datasets
     /// are served: a dataset of theirs wins over the file. A dataset whose directory is gone,
@@ -3250,10 +3262,15 @@ fn route(
         }
         context.caller = Some(caller);
     }
-    if !matches!(
-        segments.as_slice(),
-        ["$", "ping" | "ready"] | ["$", "role", _]
-    ) {
+    // Health checks are never limited, nor are the web UIs' own files: one page is some fifty of
+    // them at once, which a limit meant for the API would leave half loaded (#1805).
+    let unlimited = match segments.as_slice() {
+        ["$", "ping" | "ready"] | ["$", "role", _] => true,
+        ["$", "ui", ..] => matches!(method, Method::Get | Method::Head),
+        ["~", ..] => state.options.tools && matches!(method, Method::Get | Method::Head),
+        _ => false,
+    };
+    if !unlimited {
         let caller = context.caller.as_ref();
         match limits::admit_caller(
             state,
