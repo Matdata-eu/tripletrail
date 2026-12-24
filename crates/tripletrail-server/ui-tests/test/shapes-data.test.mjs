@@ -1,5 +1,5 @@
 // Shapes in the data (#1482): the Shapes page lists the node shapes the data holds under an
-// area of their own, says which graph holds each, and that they are changed by writing the data.
+// area of their own, says which graph holds each, and saves a change to that graph (#1512).
 // `TRIPLETRAIL_BIN` names the `tripletrail` binary (`target/debug/tripletrail` by default).
 
 import { test, after } from "node:test";
@@ -99,7 +99,142 @@ test("the shapes in the data are listed with their graph, read in place (#1482)"
   await tree.getByRole("treeitem", { name: /^Track section/ }).locator(".shapes-item-title").click();
   const badge = page.locator(".shapes-main h3 .shapes-layer");
   assert.equal(await badge.textContent(), "data");
-  assert.match(await badge.getAttribute("title"), /In the data, graph urn:model: changed by writing the data/);
+  assert.equal(await badge.getAttribute("title"), "In the data, graph urn:model");
   await page.getByRole("tab", { name: "Properties" }).click();
-  assert.match(await page.locator("#shapes-data-home").textContent(), /in the data, graph urn:model: change it there by writing the data/);
+  assert.ok(await page.getByRole("radio", { name: "graph urn:model" }).isChecked());
+  assert.match(await page.locator("#shapes-to-graph-note").textContent(), /there is no undo/);
+});
+
+const SECTION = "https://example.org/rail#SectionShape";
+/** The guide's network with shapes in graphs of the data: one shared property shape, one shape in two graphs. */
+async function serveShapes() {
+  const base = await serve();
+  await sparql(base, `PREFIX ex: <https://example.org/rail#>
+    PREFIX sh: <http://www.w3.org/ns/shacl#>
+    INSERT DATA {
+      GRAPH <urn:model> {
+        ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ; sh:name "Track section" ; ex:note "kept" ;
+          sh:property ex:LabelShape , [ sh:path ex:speed ; sh:name "Speed" ] .
+        ex:SwitchShape a sh:NodeShape ; sh:targetClass ex:Switch ; sh:name "Switch" ; sh:property ex:LabelShape .
+        ex:LabelShape sh:path ex:label ; sh:name "Label" .
+        ex:TwiceShape a sh:NodeShape ; sh:targetClass ex:Twice ; sh:name "Twice" }
+      GRAPH <urn:other> { ex:TwiceShape a sh:NodeShape } }`);
+  return base;
+}
+async function sparql(base, update) {
+  const r = await fetch(base + "/ds/update", { method: "POST", headers: { "Content-Type": "application/sparql-update" }, body: update });
+  assert.ok(r.ok, await r.text());
+}
+const model = async (base) => (await fetch(base + "/ds/data?graph=urn:model", { headers: { Accept: "application/n-triples" } })).text();
+const ownVersion = async (base) => (await (await fetch(base + "/$/datasets/ds/shapes/files")).json()).version;
+const properties = (iri) => "/$/ui/shapes/ds?tab=properties&shape=" + encodeURIComponent(iri);
+
+test("a change of a shape in the data is saved to its graph (#1512)", async (t) => {
+  const base = await serveShapes();
+  const { context, page, errors } = await open(base, properties(SECTION), 1280);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const name = page.getByRole("textbox", { name: "name of the node shape" });
+  await name.fill("Line section");
+  // By keyboard: the field, Save, and the dialog that names the graph.
+  await name.press("Tab");
+  const save = page.locator("#shapes-save");
+  assert.equal(await save.textContent(), "Save 1 change");
+  await save.press("Enter");
+  const dialog = page.locator("#confirm-dialog");
+  await dialog.waitFor();
+  assert.match(await dialog.textContent(), /Line section|Track section/);
+  assert.match(await dialog.textContent(), /in graph urn:model.*no undo/);
+  // Cancelled, nothing is written and the change is still there.
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await name.inputValue(), "Line section");
+  assert.match(await model(base), /"Track section"/);
+  await save.press("Enter");
+  await dialog.getByRole("button", { name: "OK" }).or(dialog.locator("button[value=ok]")).first().press("Enter");
+  await page.getByText(/Saved in the data/).waitFor();
+  const now = await model(base);
+  assert.match(now, /"Line section"/);
+  assert.doesNotMatch(now, /"Track section"/);
+  assert.match(now, /"kept"/);
+  assert.equal(await ownVersion(base), null, "the own set is unchanged");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "shapes-panel", "the focus is back on the shape");
+
+  // What another shape shares is read-only, and says so.
+  assert.match(await page.locator("#shapes-data-shared").textContent(), /label \(SwitchShape\)/);
+
+  // The own set stays a choice, and leaves the data as it is.
+  await page.getByRole("radio", { name: "the dataset's own set" }).check();
+  await name.fill("Own section");
+  await name.press("Tab");
+  await save.click();
+  await page.getByText(/Saved as version 1/).waitFor();
+  assert.equal(await ownVersion(base), 1);
+  assert.equal(await model(base), now);
+});
+
+test("a shape that changed meanwhile is not overwritten, and the edit is kept (#1512)", async (t) => {
+  const base = await serveShapes();
+  const { context, page, errors } = await open(base, properties(SECTION), 1280);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const name = page.getByRole("textbox", { name: "name of the node shape" });
+  await name.fill("Mine");
+  await name.press("Tab");
+  await sparql(base, `INSERT DATA { GRAPH <urn:model> { <${SECTION}> <http://www.w3.org/ns/shacl#order> 7 } }`);
+  const confirm = async () => {
+    await page.locator("#shapes-save").click();
+    await page.locator("#confirm-dialog button[value=ok]").click();
+  };
+  await confirm();
+  const alert = page.locator("#shapes-refused");
+  await alert.waitFor();
+  assert.match(await alert.textContent(), /was not saved.*changed since it was read.*Your changes are kept/);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "shapes-read-again");
+  assert.doesNotMatch(await model(base), /"Mine"/);
+  assert.equal(await name.inputValue(), "Mine");
+  await page.locator("#shapes-read-again").press("Enter");
+  await alert.waitFor({ state: "detached" });
+  assert.equal(await name.inputValue(), "Mine");
+  await confirm();
+  await page.getByText(/Saved in the data/).waitFor();
+  const now = await model(base);
+  assert.match(now, /"Mine"/);
+  assert.match(now, /#order>/);
+});
+
+test("a shape the caller can't change in the data is read-only, with the reason (#1512)", async (t) => {
+  const base = await serveShapes();
+  const twice = await open(base, properties("https://example.org/rail#TwiceShape"), 1280);
+  const { context, page, errors } = twice;
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const name = page.getByRole("textbox", { name: "name of the node shape" });
+  await name.waitFor();
+  assert.ok(await name.isDisabled());
+  assert.ok(await page.locator("#shapes-to-graph").isDisabled());
+  assert.match(await page.locator("#shapes-to-graph-note").textContent(), /Read-only: .*several graphs/);
+  // The own set can still go over it.
+  await page.getByRole("radio", { name: "the dataset's own set" }).check();
+  assert.ok(await name.isEnabled());
+
+  // Refused when it is saved, for lack of rights and for a server error: both keep the edit.
+  await page.goto(base + properties(SECTION));
+  await name.fill("Mine");
+  await name.press("Tab");
+  for (const [status, body] of [[403, "You may not write the graph urn:model"], [500, "The disk is full"]]) {
+    await context.route("**/ds/data-shape?shape=*", (route) => route.fulfill({ status, body }));
+    await page.locator("#shapes-save").click();
+    await page.locator("#confirm-dialog button[value=ok]").click();
+    await page.locator("#shapes-refused", { hasText: body }).waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.id), "shapes-refused", "the reason is in view");
+    assert.equal(await name.inputValue(), "Mine");
+    await context.unroute("**/ds/data-shape?shape=*");
+  }
 });

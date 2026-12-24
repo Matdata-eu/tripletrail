@@ -16,7 +16,7 @@
   const storageKey = (ds, who) => PREFIX + encodeURIComponent(who || "") + ":" + encodeURIComponent(ds);
 
   /** A draft with no changes. */
-  const empty = () => ({ changes: [], groups: [], set: {}, added: [], newGroups: [], newProfiles: [], shapes: [], properties: [] });
+  const empty = () => ({ changes: [], groups: [], set: {}, added: [], newGroups: [], newProfiles: [], shapes: [], properties: [], toOwn: [] });
 
   /**
    * How many changes are not saved yet: settings and constraints, groups, set settings, and
@@ -35,6 +35,23 @@
       ...((d.shapes || []).length ? { shapes: d.shapes } : {}),
       ...((d.properties || []).length ? { properties: d.properties } : {}),
     };
+  }
+
+  /**
+   * The draft in two (#1512): the changes of shapes that `inGraph(iri)` says are changed in
+   * their graph of the data, by shape, and the rest, which goes to the own set. A property
+   * shape the draft makes is the own set's, and so is what the draft sets on it.
+   */
+  function split(d, inGraph) {
+    const made = new Set((d.properties || []).map((p) => JSON.stringify([p.shape, p.path])));
+    const graph = new Map();
+    const rest = [];
+    for (const [k, c] of d.changes) {
+      if (!inGraph(c.shape) || (c.path && made.has(JSON.stringify([c.shape, c.path])))) { rest.push([k, c]); continue; }
+      if (!graph.has(c.shape)) graph.set(c.shape, []);
+      graph.get(c.shape).push(c);
+    }
+    return { graph, rest: { ...d, changes: rest } };
   }
 
   const tail = (iri) => String(iri || "").replace(/^.*[/#:]/, "");
@@ -70,7 +87,7 @@
     return !!d && typeof d === "object" && pairs(d.changes) && pairs(d.groups)
       && d.set && typeof d.set === "object" && !Array.isArray(d.set)
       && Array.isArray(d.added) && Array.isArray(d.newGroups) && Array.isArray(d.newProfiles)
-      && (d.shapes == null || Array.isArray(d.shapes)) && (d.properties == null || Array.isArray(d.properties));
+      && (d.shapes == null || Array.isArray(d.shapes)) && (d.properties == null || Array.isArray(d.properties)) && (d.toOwn == null || Array.isArray(d.toOwn));
   }
 
   /**
@@ -83,7 +100,7 @@
     if (!raw) return null;
     try {
       const d = JSON.parse(raw);
-      if (valid(d)) return { ...d, shapes: d.shapes || [], properties: d.properties || [] };
+      if (valid(d)) return { ...d, shapes: d.shapes || [], properties: d.properties || [], toOwn: d.toOwn || [] };
     } catch (e) { /* dropped below */ }
     try { storage.removeItem(storageKey(ds, who)); } catch (e) { /* storage off */ }
     return null;
@@ -107,5 +124,5 @@
     try { storage.removeItem(storageKey(ds, who)); } catch (e) { /* storage off */ }
   }
 
-  return { storageKey, empty, count, body, apply, read, keep, drop };
+  return { storageKey, empty, count, body, split, apply, read, keep, drop };
 });

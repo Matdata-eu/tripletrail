@@ -4,7 +4,9 @@
 //!   browser sign-in).
 //! - `GET /$/sso/login?issuer=N&return=PATH`: off to the provider.
 //! - `GET /$/sso/callback`: back from it; sets the session cookie and returns to `PATH`.
-//! - `POST /$/sso/logout`: ends the session.
+//! - `POST /$/sso/logout?return=PATH`: ends the session, and says where the browser signs out at
+//!   the provider when the issuer is set up for that (enterprise#202).
+//! - `GET /$/sso/signed-out`: back from that; returns to `PATH`.
 //!
 //! These answer without credentials, as `/$/ping` does: they are how a browser gets them.
 
@@ -103,14 +105,30 @@ pub(crate) fn route(
                 ));
             }
             let header = |name: &str| header_value(request, name);
-            if let Some(id) = crate::auth::session_cookie(&header) {
-                sign_in.sign_out(&id);
-            }
-            let mut reply = Reply::empty(204);
-            reply.content_type = None;
+            let at_provider = crate::auth::session_cookie(&header).and_then(|id| {
+                let back = params.get("return");
+                sign_in.sign_out_to(&id, back.unwrap_or(crate::ui::home(&state.options)))
+            });
+            // The page goes there itself: the address holds the ID token, so nothing keeps it.
+            let mut reply = match at_provider {
+                Some(url) => json_reply(200, &serde_json::json!({ "signOutAtProvider": url })),
+                None => {
+                    let mut reply = Reply::empty(204);
+                    reply.content_type = None;
+                    reply
+                }
+            };
+            reply.headers.push(("Cache-Control", "no-store".to_owned()));
             reply
                 .headers
                 .push(("Set-Cookie", cookie("", 0, sign_in.secure())));
+            Ok(reply)
+        }
+        ["signed-out"] if get => {
+            let back = params.get("state").and_then(|s| sign_in.signed_out(s));
+            let home = crate::ui::home(&state.options);
+            let mut reply = redirect(back.as_deref().unwrap_or(home));
+            reply.headers.push(("Cache-Control", "no-store".to_owned()));
             Ok(reply)
         }
         _ => Err(HttpError(404, "Not found".to_owned())),

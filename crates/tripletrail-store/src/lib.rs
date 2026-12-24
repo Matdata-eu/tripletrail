@@ -958,12 +958,17 @@ impl Store {
     /// predicate, object or graph, which the dictionary keeps as it only grows. Read from every
     /// quad once (a bit per term) and then every key. Terms held in their id (numbers,
     /// booleans, dates) are never in the dictionary, so never dead. `None` once `cancelled`.
+    /// Writes go on meanwhile: the terms they add after the count began are not in it.
     pub fn dead_terms(&self, cancelled: &dyn Fn() -> bool) -> Option<DeadTerms> {
         let snapshot = self.snapshot();
         // The snapshot's own data: its quads' ids are of its dictionary.
         let data = Arc::clone(&snapshot.data);
-        let dict = data.dict.read_unpoisoned();
-        let len = dict.len();
+        // A copy, as a compaction takes: writers add terms under the dictionary's lock, so
+        // it is not held while every quad is read.
+        let dict = data.dict.read_unpoisoned().clone();
+        // The terms the snapshot knows: a later write's would look dead, as its quads are
+        // not read.
+        let len = snapshot.stored.unwrap_or(dict.len());
         let mut used = vec![0u64; len / 64 + 1];
         for (i, q) in snapshot
             .quad_ids_for_pattern(None, None, None, GraphSelector::All)
@@ -993,9 +998,7 @@ impl Store {
             out.dead += 1;
             out.key_bytes += key.len() as u64;
             if key.first() == Some(&(Kind::Geometry as u8)) {
-                out.geometry_bytes += self
-                    .inner
-                    .d()
+                out.geometry_bytes += data
                     .geometries
                     .saved_record(o as u32)
                     .map_or(0, |r| r.len() as u64);
@@ -1542,7 +1545,10 @@ impl Store {
         let mut writer = self.lock_writer_as(from_leader)?;
         let locked = start.elapsed();
         let mut txn = Transaction::new(self);
-        let result = f(&mut txn)?;
+        let result = {
+            let _in = compact::InTransaction::new(&self.inner.gate);
+            f(&mut txn)?
+        };
         // What the caller changed, before the store keeps its entailment up to date.
         self.check_grant(txn.pending.iter())?;
         if !txn.entailed

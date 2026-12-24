@@ -598,23 +598,27 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   2. catch up by applying the transactions logged meanwhile, read from the log, until fewer than
      1,000 transactions and 8 MB are left (three rounds at most, else it gives up);
   3. the cutover. First, holding nothing back, wait for the reads running then to end
-     (`Store::reading`, which the engine's queries and the server's dataset requests hold) and
-     for the writer lock, 10 s at most in all (`OnlineCompaction::drain`). Then, with the
-     lock, hold new reads back while the last running ones end, 250 ms at most
-     (`OnlineCompaction::hold`); past that, let them through, let the lock go and try again,
-     four times at most (`holds`). Once none runs: apply the rest of the log, write the result
+     (`Store::reading`, which the engine's queries and the server's dataset requests hold),
+     10 s at most (`OnlineCompaction::drain`). Then hold new reads back while the last running
+     ones end, and take the writer lock, 250 ms at most in all (`OnlineCompaction::hold`); past
+     that, let them through and try again, four times at most (`holds`). The lock comes last
+     because an update sent to the server is a read too, also while it waits for that lock: with
+     the lock taken first, several clients that wrote without a pause made the cutover give up
+     (#1616). Reads begun in a transaction, as the engine's own writes do, are waited for with
+     the lock, when no other write can begin one. Once it has the lock and no read runs: apply the rest of the log, write the result
      as the next checkpoint (linking the scratch files), replace the data, bumping the
      generation and `Store::data_epoch`, and let reads through again.
 
-  What waits: writes wait from the moment the cutover takes the writer lock; reads of the
+  What waits: reads and writes of the
   dataset (queries, and the server's requests to it) wait for 250 ms at most for the last
-  running reads, then for the rest of the cutover (applying at most 1,000 transactions or 8 MB
+  running ones, then for the rest of the cutover (applying at most 1,000 transactions or 8 MB
   of log, linking the checkpoint, the swap). Requests that read no dataset (`/$/ping`,
   `/$/ready`, `/$/metrics`, the web UI's files) never wait. A query running across the
   cutover is waited for, not stopped. For the log, followers and backups this is an ordinary
   checkpoint. It gives up, changing nothing, when writes outrun it, a bulk load or another
   checkpoint comes in between, reads still run after 10 s (a slow client reading a large
-  answer, say) or after four holds, or the store closes. Regular checkpoints wait while it runs (unless
+  answer, say) or after four holds, a write that is no read (a bulk load, say) holds the writer
+  lock for as long, or the store closes. Regular checkpoints wait while it runs (unless
   the log passes four times its limit). A `compact-*` directory that `CURRENT` doesn't name
   is removed when the store opens, and a background merge of the replaced data is dropped.
   Work derived from the data by id is built again: the engine drops its spatial index,

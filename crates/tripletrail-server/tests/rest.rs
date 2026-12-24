@@ -2207,3 +2207,87 @@ fn a_csv_import_makes_geometry_from_lat_lon_x_y_or_wkt() {
     let (status, _, report) = write("POST", &format!("{import}?dry=maybe"), &body);
     assert_eq!(status, 400, "{report}");
 }
+
+/// #1656: a leader that becomes a follower refuses writes in its store before the server knows
+/// that the dataset is read-only, so a write let in just before must fail at the commit, as a
+/// SPARQL update does. One that landed there would be in this copy only.
+#[test]
+fn no_write_lands_on_a_store_that_refuses_its_own_writes() {
+    use tripletrail::store::Dataset;
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             ex:s1 a ex:Station ; rdfs:label \"Brussels\" ; ex:tracks 4 ;\n\
+               geo:hasGeometry [ geo:asWKT \"POINT(4.3 50.8)\"^^geo:wktLiteral ] .\n\
+             ex:s2 a ex:Station ; rdfs:label \"Gent\" ; ex:tracks 2 ;\n\
+               geo:hasGeometry [ geo:asWKT \"POINT(3.7 51.0)\"^^geo:wktLiteral ] .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let Dataset::TripleTrail(store) = engine.store() else {
+        panic!("not a TripleTrail store");
+    };
+    let store = store.clone();
+    let base = start(engine);
+    let s1 = "http%3A%2F%2Fexample.com%2Fs1";
+    let s2 = "http%3A%2F%2Fexample.com%2Fs2";
+    let record = format!("{base}/kg/api/v1/Station/{s1}");
+    let items = format!("{base}/kg/ogc/collections/Station/items");
+    let moved = json!({ "type": "Feature", "properties": {},
+        "geometry": { "type": "Point", "coordinates": [4.4, 50.9] } });
+    let new = |n: u32| json!({ "id": format!("http://example.com/n{n}"), "label": "New" });
+    let writes: Vec<(&str, String, Option<Value>)> = vec![
+        ("POST", format!("{base}/kg/api/v1/Station"), Some(new(1))),
+        ("PATCH", record.clone(), Some(json!({ "tracks": 6 }))),
+        ("DELETE", format!("{base}/kg/api/v1/Station/{s2}"), None),
+        (
+            "POST",
+            format!("{base}/kg/api/batch"),
+            Some(json!({ "operations": [
+                { "method": "POST", "dataset": "Station", "record": new(2) },
+                { "method": "PATCH", "dataset": "Station", "id": "http://example.com/s1",
+                  "record": { "tracks": 7 } },
+            ] })),
+        ),
+        ("POST", items.clone(), Some(moved.clone())),
+        ("PATCH", format!("{items}/{s1}"), Some(moved)),
+        ("DELETE", format!("{items}/{s2}"), None),
+    ];
+    let quads = || {
+        let mut all: Vec<String> = store.iter().map(|q| q.to_string()).collect();
+        all.sort();
+        all
+    };
+    let before = quads();
+
+    store.refuse_own_writes(true);
+    let update = ureq::post(&format!("{base}/kg/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string("INSERT DATA { <http://example.com/s1> <http://example.com/p> 1 }");
+    let Err(ureq::Error::Status(as_update, _)) = update else {
+        panic!("the update was not refused");
+    };
+    for (method, url, body) in &writes {
+        let (status, answer) = send(method, url, body.as_ref());
+        assert_eq!(status, as_update, "{method} {url}: {answer}");
+        assert_eq!(quads(), before, "{method} {url}");
+    }
+
+    // The same writes land once the store takes writes again (each blank node is found).
+    store.refuse_own_writes(false);
+    for (method, url, body) in &writes {
+        let was = quads();
+        let (status, answer) = send(method, url, body.as_ref());
+        // The second delete finds its record gone.
+        if *url == format!("{items}/{s2}") {
+            assert_eq!(status, 404, "{answer}");
+            continue;
+        }
+        assert!((200..300).contains(&status), "{method} {url}: {answer}");
+        assert_ne!(quads(), was, "{method} {url}");
+    }
+}

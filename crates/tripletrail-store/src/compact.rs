@@ -359,6 +359,8 @@ pub(crate) struct ReadGate {
 struct GateState {
     /// The running reads, by the order they began in.
     running: std::collections::BTreeSet<u64>,
+    /// Those of them begun in a transaction: they never wait for the writer lock.
+    in_transaction: std::collections::BTreeSet<u64>,
     next: u64,
     closed: bool,
 }
@@ -367,9 +369,32 @@ thread_local! {
     /// The [`Reading`]s this thread holds: a thread that holds one never waits for the gate,
     /// which would wait for that very one.
     static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The gate (its address) of the store this thread runs a transaction of, or 0.
+    static IN_TRANSACTION: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// While it lives, the thread runs a transaction of the gate's store, so it has the writer
+/// lock: a read it begins doesn't wait for the gate, which a cutover may have closed before it
+/// waits for that lock.
+pub(crate) struct InTransaction(usize);
+
+impl InTransaction {
+    pub(crate) fn new(gate: &ReadGate) -> Self {
+        Self(IN_TRANSACTION.with(|t| t.replace(gate.address())))
+    }
+}
+
+impl Drop for InTransaction {
+    fn drop(&mut self) {
+        IN_TRANSACTION.with(|t| t.set(self.0));
+    }
 }
 
 impl ReadGate {
+    fn address(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
     /// Waits for a change, `left` at most (or for as long as it takes).
     fn wait<'a>(
         &self,
@@ -393,7 +418,8 @@ impl ReadGate {
     /// A read begins: its ticket.
     fn enter(&self) -> u64 {
         let mut state = self.state.lock_unpoisoned();
-        if HELD.with(|h| h.get()) == 0 {
+        let in_transaction = IN_TRANSACTION.with(|t| t.get()) == self.address();
+        if HELD.with(|h| h.get()) == 0 && !in_transaction {
             while state.closed {
                 state = self.wait(state, None);
             }
@@ -401,12 +427,16 @@ impl ReadGate {
         let ticket = state.next;
         state.next += 1;
         state.running.insert(ticket);
+        if in_transaction {
+            state.in_transaction.insert(ticket);
+        }
         ticket
     }
 
     fn leave(&self, ticket: u64) {
         let mut state = self.state.lock_unpoisoned();
         state.running.remove(&ticket);
+        state.in_transaction.remove(&ticket);
         self.changed.notify_all();
     }
 
@@ -425,14 +455,17 @@ impl ReadGate {
         true
     }
 
-    /// Holds new reads back and waits up to `hold` for those running to end: true once
-    /// none runs (the gate stays closed until [`ReadGate::open`]), false (and open again)
-    /// past `hold`.
-    fn close(&self, hold: Duration) -> bool {
-        let deadline = Instant::now() + hold;
+    /// Holds new reads back and waits until `deadline` at most for those running to end, or
+    /// with `but_in_transactions` only for those not begun in a transaction: true once none
+    /// runs (the gate stays closed until [`ReadGate::open`]), false (and open again) past it.
+    fn close(&self, but_in_transactions: bool, deadline: Instant) -> bool {
         let mut state = self.state.lock_unpoisoned();
         state.closed = true;
-        while !state.running.is_empty() {
+        let others = |state: &GateState| match but_in_transactions {
+            true => state.running.len() > state.in_transaction.len(),
+            false => !state.running.is_empty(),
+        };
+        while others(&state) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 state.closed = false;
@@ -580,13 +613,9 @@ impl Store {
 
     /// The directory of an on-disk store and the bytes of its current checkpoint's files
     /// (the log not included): what an online compaction rewrites. None for a store in
-    /// memory, and while a write or a bulk load holds the writer lock: it never waits for one.
-    pub fn checkpoint_size(&self) -> Option<(std::path::PathBuf, u64)> {
-        let writer = match self.inner.writer.try_lock() {
-            Ok(writer) => writer,
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-        };
+    /// memory, and when writes or a bulk load hold the writer lock for all of `wait`.
+    pub fn checkpoint_size(&self, wait: Duration) -> Option<(std::path::PathBuf, u64)> {
+        let writer = self.lock_writer_until(Instant::now() + wait).ok()??;
         let disk = writer.as_ref()?;
         let (checkpoint, _) = persist::generation_paths(disk.dir(), disk.generation());
         Some((disk.dir().to_path_buf(), dir_bytes(&checkpoint)))
@@ -753,10 +782,12 @@ impl Store {
             ));
         }
         // 3. The cutover. First, holding nothing back, it waits for the reads running then
-        // to end and for the writer lock; then, with the lock, it holds new reads back for
-        // `hold` at most while the last ones end. A read that goes on to write (an update's
-        // WHERE) waits for the lock meanwhile: when one holds the cutover up, the lock is let
-        // go and the cutover tries again.
+        // to end. Then it holds new reads back for `hold` at most while the last ones end,
+        // and only then takes the writer lock: a request that writes is a read too, from
+        // before it waits for that lock (an update's WHERE), so with the lock held it would
+        // never end (#1616). Reads begun in a transaction pass the closed gate, and writers
+        // that follow each other always have one, so those are waited for with the lock, when
+        // no other can begin. Past `hold`, it lets the reads through and tries again.
         progress("replacing the data");
         let deadline = Instant::now() + options.drain;
         let mut tries = 0;
@@ -767,21 +798,34 @@ impl Store {
                     options.drain.as_secs()
                 ))));
             }
-            let Some(writer) = self.lock_writer_until(deadline).map_err(Err)? else {
-                return Err(Ok(GiveUp(format!(
-                    "writes held the store for {} s",
-                    options.drain.as_secs()
-                ))));
-            };
-            if inner.gate.close(options.hold) {
-                break (Reopen(&inner.gate), writer, Instant::now());
+            let until = Instant::now() + options.hold;
+            let mut long_write = false;
+            if inner.gate.close(true, until) {
+                let gate = Reopen(&inner.gate);
+                let held = Instant::now();
+                match self.lock_writer_until(until).map_err(Err)? {
+                    Some(writer) if inner.gate.close(false, until) => break (gate, writer, held),
+                    Some(_) => {}
+                    None => long_write = true,
+                }
             }
-            drop(writer);
             tries += 1;
             if tries >= options.holds.max(1) {
                 return Err(Ok(GiveUp(format!(
-                    "reads still ran after {tries} waits of {} ms",
+                    "{} after {tries} waits of {} ms",
+                    if long_write {
+                        "a write still held the store"
+                    } else {
+                        "reads still ran"
+                    },
                     options.hold.as_millis()
+                ))));
+            }
+            // A long write that is no read: waited for without holding reads back.
+            if long_write && self.lock_writer_until(deadline).map_err(Err)?.is_none() {
+                return Err(Ok(GiveUp(format!(
+                    "writes held the store for {} s",
+                    options.drain.as_secs()
                 ))));
             }
         };

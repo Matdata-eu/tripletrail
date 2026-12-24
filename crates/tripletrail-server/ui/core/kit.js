@@ -101,14 +101,14 @@ const withCopy = (text, what) => el("span", { class: "with-copy" }, el("span", {
 class ApiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
-/** An API client: `api(method, path, {params, form, body, type, signal})` gives the answer's
+/** An API client: `api(method, path, {params, form, body, type, headers, signal})` gives the answer's
  *  JSON (or text), or throws an ApiError. `headers()` adds the caller's (a token);
  *  `unauthorized()` is told of a 401 before the error is thrown. */
-const client = ({ headers: extra = () => ({}), unauthorized = () => {} } = {}) => async function api(method, path, { params, form, body, type, signal } = {}) {
+const client = ({ headers: extra = () => ({}), unauthorized = () => {} } = {}) => async function api(method, path, { params, form, body, type, headers: own, signal } = {}) {
   const url = new URL(path, location.origin);
   if (params) for (const [k, v] of Object.entries(params)) if (v != null && v !== "") url.searchParams.set(k, v);
   // The UI's own requests: a workspace's history leaves them out.
-  const headers = { "X-TripleTrail-Client": "ui", ...extra() };
+  const headers = { "X-TripleTrail-Client": "ui", ...own, ...extra() };
   let payload = body;
   if (form) { payload = new URLSearchParams(form); headers["Content-Type"] = "application/x-www-form-urlencoded"; }
   if (type) headers["Content-Type"] = type;

@@ -637,6 +637,63 @@ fn writes_during_an_online_compaction_are_kept() {
     check(&store);
 }
 
+/// Several clients that write without a pause don't make the cutover give up (#1616): neither
+/// those that are a read from before they wait for the writer lock, as a server's update
+/// requests, nor those that begin one in their transaction, as an engine's writes. All writes
+/// are kept.
+#[test]
+fn an_online_compaction_goes_through_while_several_clients_write() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tripletrail_store::{OnlineCompaction, OnlineOutcome};
+    const WRITERS: usize = 6;
+    for requests in [WRITERS, 0, WRITERS / 2] {
+        let dir = tripletrail_testdir::tempdir("compact-online-writers");
+        churned(&dir, 5_000, 10);
+        let store = Store::open(&dir).unwrap();
+        let base = store.len();
+        let done = AtomicBool::new(false);
+        let (outcome, written) = std::thread::scope(|scope| {
+            let (store, done) = (&store, &done);
+            let writers: Vec<_> = (0..WRITERS)
+                .map(|w| {
+                    scope.spawn(move || {
+                        let mut k = 0;
+                        while !done.load(Ordering::SeqCst) {
+                            let _request = (w < requests).then(|| store.reading());
+                            let mut _write = None;
+                            store
+                                .transaction(|txn| {
+                                    _write = Some(store.reading());
+                                    // Longer than the rest of the loop: the others wait for
+                                    // the lock nearly all the time.
+                                    std::thread::sleep(std::time::Duration::from_millis(2));
+                                    txn.insert(quad(100_000 * (w + 1) + k, 0).as_ref());
+                                    Ok::<_, StoreError>(())
+                                })
+                                .unwrap();
+                            k += 1;
+                        }
+                        k
+                    })
+                })
+                .collect();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let outcome =
+                store.compact_online(&OnlineCompaction::default(), &mut |_| {}, &mut || {});
+            done.store(true, Ordering::SeqCst);
+            let written: usize = writers.into_iter().map(|w| w.join().unwrap()).sum();
+            (outcome.unwrap(), written)
+        });
+        assert!(
+            matches!(outcome, OnlineOutcome::Compacted(_)),
+            "{requests} requests: {outcome:?}"
+        );
+        assert_eq!(store.len(), base + written);
+        drop(store);
+        assert_eq!(Store::open(&dir).unwrap().len(), base + written);
+    }
+}
+
 /// Takes reads ([`Store::reading`]) in a loop until `done`: the longest one waited.
 fn probe_reads(store: &Store, done: &std::sync::atomic::AtomicBool) -> std::time::Duration {
     let mut worst = std::time::Duration::ZERO;
@@ -915,16 +972,20 @@ fn the_checkpoint_size_never_waits_for_a_write() {
     let dir = tripletrail_testdir::tempdir("compact-size");
     churned(&dir, 200, 1);
     let store = Store::open(&dir).unwrap();
-    let (at, bytes) = store.checkpoint_size().unwrap();
+    let (at, bytes) = store.checkpoint_size(std::time::Duration::ZERO).unwrap();
     assert_eq!(at, dir.to_path_buf());
     assert!(bytes > 0);
     store
         .transaction(|_| {
-            assert!(store.checkpoint_size().is_none());
+            assert!(store.checkpoint_size(std::time::Duration::ZERO).is_none());
             Ok::<_, tripletrail_store::StoreError>(())
         })
         .unwrap();
-    assert!(Store::new().checkpoint_size().is_none());
+    assert!(
+        Store::new()
+            .checkpoint_size(std::time::Duration::ZERO)
+            .is_none()
+    );
 }
 
 /// An online compaction with little memory for its sort sorts the renumbered quads on disk

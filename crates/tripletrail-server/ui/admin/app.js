@@ -176,8 +176,10 @@
       const g = sso.signedIn.groups || [];
       who.textContent = "Signed in as " + sso.signedIn.agent + (g.length ? " (groups " + g.join(", ") + ")" : "") + ".";
       buttons.replaceChildren(el("button", { class: "btn", type: "button", onclick: async () => {
-        await fetch("/$/sso/logout", { method: "POST" }).catch(() => {});
-        location.reload();
+        // With an address to sign out at the provider too (enterprise#202), there and back here.
+        const at = await fetch("/$/sso/logout?return=" + encodeURIComponent(here), { method: "POST" })
+          .then((r) => (r.status === 200 ? r.json() : null)).catch(() => null);
+        if (at && at.signOutAtProvider) location.assign(at.signOutAtProvider); else location.reload();
       } }, "Sign out"));
     } else {
       who.textContent = "Sign in with your organisation's account:";

@@ -51,14 +51,18 @@ window.TripleTrailShapes = (function () {
     const tview = Table && Table.isView(link.get("reader")) ? link.get("reader") : same ? state.tview : "all";
     const tsort = link.get("sort") || (same ? state.tsort : null);
     const tdir = link.get("dir") === "desc" ? "desc" : link.get("sort") ? "asc" : same ? state.tdir : "asc";
-    state = { ds, names, who, view: "draft", tab, lens, sample: null, mode, tview, tsort, tdir, tfilters: same ? state.tfilters : {}, open: new Set(), outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), setChanges: {}, newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], newShapes: [], newProps: [], formFor: null, form: state ? state.form : null };
+    state = { ds, names, who, view: "draft", tab, lens, sample: null, mode, tview, tsort, tdir, tfilters: same ? state.tfilters : {}, open: new Set(), outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), setChanges: {}, newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], newShapes: [], newProps: [], toOwn: new Set(), homes: new Map(), refused: null, formFor: null, form: state ? state.form : null };
     await load();
   }
 
   async function load() {
     state.dry = null;
     try {
+      // Before the outline: a shape changed between the two is refused on Save, not overwritten.
+      const homes = await ui.api("GET", dataShape()).then((r) => ({ shapes: r.shapes })).catch((e) => ({ reason: e.message }));
       state.savedOutline = await ui.api("GET", base(state.ds) + "/outline");
+      state.homes = new Map((homes.shapes || state.savedOutline.shapes.filter((s) => s.layer === "data" && s.iri)
+        .map((s) => ({ shape: s.iri, graphs: s.graphs || [], editable: false, reason: homes.reason }))).map((h) => [h.shape, h]));
       state.outline = state.savedOutline;
       // Whether the readers show the classes without a shape (#1481).
       state.shown = await ui.api("GET", "/$/datasets/" + encodeURIComponent(state.ds))
@@ -91,6 +95,29 @@ window.TripleTrailShapes = (function () {
     draw();
   }
 
+  // ---------- shapes in the data, changed in their graph (#1512, /{ds}/data-shape) ----------
+  const dataShape = () => "/" + encodeURIComponent(state.ds) + "/data-shape";
+  const ownEditable = () => !!(state.outline.editable || state.outline.bound);
+  /** What the server says of a shape that the data holds and the own set doesn't change. */
+  function homeOf(iri) {
+    const s = state.savedOutline.shapes.find((x) => x.iri === iri);
+    return s && s.layer === "data" ? state.homes.get(iri) || null : null;
+  }
+  /** Whether the changes of a shape go to its graph, not to the own set. */
+  const inGraph = (iri) => !!homeOf(iri) && !state.toOwn.has(iri);
+  /** Whether the page changes a shape, or its property shape of `path`, where its changes go. */
+  function canEdit(iri = state.selected, path = null) {
+    if (!inGraph(iri)) return ownEditable();
+    const h = homeOf(iri);
+    if (path && state.newProps.some((p) => p.shape === iri && p.path === path)) return ownEditable();
+    return h.editable && !(path && (h.shared || []).some((x) => x.path === path));
+  }
+  /** Whether Save has somewhere to write: the own set, or a graph. */
+  const canSave = () => !!state.outline.editable || [...state.homes.keys()].some((iri) => canEdit(iri) && inGraph(iri));
+  /** How many changes Save writes: with an own set that is kept elsewhere, those of graphs only. */
+  const savable = () => (state.outline.editable ? pending()
+    : [...Draft.split(toDraft(), inGraph).graph.values()].reduce((n, list) => n + list.length, 0));
+
   /** The profiles: those the shapes name, and those made on the page but not saved yet. */
   const profiles = () => [...(state.outline.profiles || []), ...state.newProfiles];
   const profileName = (iri) => { const p = profiles().find((x) => x.iri === iri); return p && p.label ? p.label : short(iri); };
@@ -109,7 +136,7 @@ window.TripleTrailShapes = (function () {
   const toDraft = () => ({
     changes: [...state.changes], groups: [...state.groupChanges], set: { ...state.setChanges }, added: [...state.added],
     newGroups: state.newGroups.map((g) => ({ ...g })), newProfiles: state.newProfiles.map((p) => ({ ...p })),
-    shapes: state.newShapes.map((x) => ({ ...x })), properties: state.newProps.map((x) => ({ ...x })),
+    shapes: state.newShapes.map((x) => ({ ...x })), properties: state.newProps.map((x) => ({ ...x })), toOwn: [...state.toOwn],
   });
   /** The draft kept in the browser for this dataset (#1224), if any, as the unsaved changes. */
   function fromDraft() {
@@ -123,6 +150,7 @@ window.TripleTrailShapes = (function () {
     state.newProfiles = d.newProfiles;
     state.newShapes = d.shapes || [];
     state.newProps = d.properties || [];
+    state.toOwn = new Set(d.toOwn || []);
     state.draftVersion = d.version ?? null;
   }
   /** Keeps the unsaved changes in the browser, or removes them there once there are none. */
@@ -150,6 +178,8 @@ window.TripleTrailShapes = (function () {
     state.newGroups = [];
     state.newShapes = [];
     state.newProps = [];
+    state.toOwn = new Set();
+    state.refused = null;
     state.error = null;
     if (state.savedOutline) reshape(false);
   }
@@ -159,7 +189,7 @@ window.TripleTrailShapes = (function () {
   const snapshot = () => ({
     changes: [...state.changes], groups: [...state.groupChanges], set: { ...state.setChanges }, added: [...state.added],
     newGroups: state.newGroups.map((g) => ({ ...g })), newProfiles: state.newProfiles.map((p) => ({ ...p })),
-    shapes: state.newShapes.map((x) => ({ ...x })), properties: state.newProps.map((x) => ({ ...x })),
+    shapes: state.newShapes.map((x) => ({ ...x })), properties: state.newProps.map((x) => ({ ...x })), toOwn: [...state.toOwn],
     selected: state.selected, formFor: state.formFor,
   });
   /**
@@ -184,6 +214,7 @@ window.TripleTrailShapes = (function () {
     state.newProfiles = to.newProfiles;
     state.newShapes = to.shapes || [];
     state.newProps = to.properties || [];
+    state.toOwn = new Set(to.toOwn || []);
     reshape();
     state.selected = to.selected;
     state.formFor = to.formFor;
@@ -422,7 +453,7 @@ window.TripleTrailShapes = (function () {
 
   function layerText(s) {
     return s.layer === "own" ? "In the dataset's own set" + (s.file ? ", file " + s.file : "")
-      : s.layer === "data" ? "In the data, " + homes(s) + ": changed by writing the data"
+      : s.layer === "data" ? "In the data, " + homes(s)
       : s.layer === "pack" ? "From the installed shape pack" : "Generated from the data";
   }
   /** Where the data holds a shape (#1482): its graphs, `null` being the default graph. */
@@ -454,7 +485,7 @@ window.TripleTrailShapes = (function () {
   /** The buttons that act on the changes, once there is one. */
   function changed() {
     const save = page().querySelector("#shapes-save");
-    if (save) { save.disabled = false; save.textContent = `Save ${pending()} change${pending() > 1 ? "s" : ""}`; }
+    if (save) { save.disabled = !savable(); save.textContent = saveText(); }
     const preview = page().querySelector("#shapes-preview");
     if (preview) preview.disabled = false;
     for (const b of page().querySelectorAll("#shapes-propose, #shapes-review, #shapes-discard")) b.disabled = false;
@@ -471,7 +502,7 @@ window.TripleTrailShapes = (function () {
     if (again) again.disabled = !state.redo.length;
   }
   function input(row, path, setting, kind, shape = state.selected) {
-    const editable = state.outline.editable || state.outline.bound;
+    const editable = canEdit(shape, path);
     const v = value(row, setting, path, shape);
     const common = { disabled: !editable, "aria-label": `${setting} of ${path ? short(path) : "the node shape"}` };
     if (kind === "flag") {
@@ -599,7 +630,7 @@ window.TripleTrailShapes = (function () {
   const sKey = (path, setting) => "s:" + (path || "") + ":" + setting;
   /** The fields of `spec`'s settings of `row` (the node shape when `path` is null); ids start with `prefix`. */
   function fieldsOf(row, path, spec, prefix = "shapes-f-") {
-    const editable = state.outline.editable || state.outline.bound;
+    const editable = canEdit(state.selected, path);
     const Forms = window.TripleTrailForms;
     // The settings that only this page knows how to pick; the rest come from the shared editors.
     const custom = (f) => {
@@ -657,7 +688,7 @@ window.TripleTrailShapes = (function () {
   // ---------- path pickers (#1168): a setting that names one of the shape's properties ----------
   /** A list of the shape's property paths (IRIs), with "none"; `set` gets the IRI or null. */
   function pathPicker(row, f, id, current, onSet, label) {
-    const editable = state.outline.editable || state.outline.bound;
+    const editable = canEdit();
     const paths = (row.properties || []).map((p) => p.path).filter((p) => typeof p === "string" && /^[a-z][a-z0-9+.-]*:/i.test(p));
     const options = [...new Set(current && !paths.includes(current) ? [...paths, current] : paths)];
     return el("select", { id, disabled: !editable, "aria-label": label || null, onchange: (e) => onSet(e.target.value || null) },
@@ -704,7 +735,7 @@ window.TripleTrailShapes = (function () {
 
   /** tts:colorClasses (#1168): a row per class, low to high, the last for every higher value. */
   function classesEditor(row, path, f) {
-    const editable = state.outline.editable || state.outline.bound;
+    const editable = canEdit(state.selected, path);
     const id = "shapes-f-p-colorClasses";
     let list = (value(row, "colorClasses", path) || []).map((k) => ({ upTo: k.upTo ?? null, label: k.label ?? "" }));
     const body = el("tbody");
@@ -938,7 +969,7 @@ window.TripleTrailShapes = (function () {
   function constraintBlock(row, path) {
     const spec = state.form && state.form[path ? "propertyConstraints" : "nodeConstraints"];
     if (!spec) return null;
-    const editable = !!(state.outline.editable || state.outline.bound);
+    const editable = canEdit(state.selected, path);
     // Set in a way the page cannot show (an inline shape, a list of them, several values):
     // shown as set, kept out of the menu, changed in the Turtle only.
     const fixed = new Set((row.constraints || {}).inTurtle || []);
@@ -1157,7 +1188,7 @@ window.TripleTrailShapes = (function () {
 
   // The groups of the property shapes: those any shape uses, by their short names.
   function groupPicker(p) {
-    const editable = state.outline.editable || state.outline.bound;
+    const editable = canEdit(state.selected, p.path);
     const groups = groupList();
     const v = value(p, "group", p.path);
     if (v && !groups.some((g) => g.iri === v)) groups.push({ iri: v });
@@ -1208,7 +1239,7 @@ window.TripleTrailShapes = (function () {
   }
   /** The editor in a cell; its change goes into the draft. */
   function cellEditor(sh, c, td) {
-    const editable = !!(state.outline.editable || state.outline.bound);
+    const editable = canEdit(sh.iri);
     const label = `${c.label} of ${title(sh)}`;
     const put = (setting, v) => set(null, setting, v, sh.iri);
     const v = cellValue(sh, c.key);
@@ -1527,19 +1558,18 @@ window.TripleTrailShapes = (function () {
   }
   /** The one bar of the unsaved changes (Undo, Save, the previews, Discard), under Browse, Table and Diagram. */
   function actions() {
-    const canSave = state.outline.editable;
-    return [el("div", { class: "shapes-actions", "data-pending": pending() ? "" : null, role: "toolbar", "aria-label": "Unsaved changes" },
+    return [refusal(), el("div", { class: "shapes-actions", "data-pending": pending() ? "" : null, role: "toolbar", "aria-label": "Unsaved changes" },
         el("button", { type: "button", class: "btn", id: "shapes-undo", disabled: !state.undo.length, onclick: undo,
           "aria-label": "Undo the last unsaved change", title: "Undo the last unsaved change (Ctrl+Z)" }, "Undo"),
         el("button", { type: "button", class: "btn", id: "shapes-redo", disabled: !state.redo.length, onclick: redo,
           "aria-label": "Redo the change undone last", title: "Redo the change undone last (Ctrl+Shift+Z)" }, "Redo"),
-        canSave ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !pending(), onclick: save }, saveText()) : null,
+        canSave() ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !savable(), onclick: save }, saveText()) : null,
         el("button", { type: "button", class: "btn", id: "shapes-review", disabled: !pending(), onclick: review,
           title: "What the draft changes, its previews and validation before and after, then Save, Propose, Export or Discard" }, "Review the changes"),
         el("button", { type: "button", class: "btn", id: "shapes-discard", disabled: !pending(), onclick: discard }, "Discard")),
       el("div", { id: "shapes-out" })];
   }
-  const saveText = () => (pending() ? `Save ${pending()} change${pending() > 1 ? "s" : ""}` : "Save changes");
+  const saveText = () => { const n = savable(); return n ? `Save ${n} change${n > 1 ? "s" : ""}` : "Save changes"; };
   function review() {
     state.mode = "changes";
     state.focus = "shapes-changes-title";
@@ -2170,7 +2200,6 @@ window.TripleTrailShapes = (function () {
     const rows = Changes ? Changes.summarize(toDraft(), o.shapes, { label: nameOf, title: (x) => value(x, "name", null, x.iri) || title(x), groupName, newGroups: state.newGroups }) : [];
     const n = pending();
     const s = current();
-    const canSave = o.editable;
     const tag = (k) => el("span", { class: "shapes-change-kind " + k.toLowerCase() }, k);
     const summary = rows.length ? el("div", { class: "table-wrap" }, el("table", { class: "grid shapes-changes-table" },
       el("caption", { class: "visually-hidden" }, "What the draft changes"),
@@ -2212,14 +2241,17 @@ window.TripleTrailShapes = (function () {
             dataChoice()),
           el("section", { class: "card shapes-changes-box" },
             el("h4", {}, "Make it live"),
-            canSave ? el("label", { for: "shapes-note", class: "small" }, "Note (optional)") : null,
-            canSave ? el("input", { type: "text", id: "shapes-note", maxlength: "500", value: state.note || "", placeholder: "Why, for the history",
+            o.editable ? el("label", { for: "shapes-note", class: "small" }, "Note (optional)") : null,
+            o.editable ? el("input", { type: "text", id: "shapes-note", maxlength: "500", value: state.note || "", placeholder: "Why, for the history",
               oninput: (e) => { state.note = e.target.value; } }) : null,
-            canSave ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !n, onclick: save }, saveText()) : null,
+            canSave() ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !savable(), onclick: save }, saveText()) : null,
             proposing() ? el("button", { type: "button", class: "btn", id: "shapes-propose", disabled: !n, onclick: proposeForm }, "Propose as a pull request…") : null,
             el("button", { type: "button", class: "btn", id: "shapes-preview", disabled: !n, onclick: preview }, "Export Turtle"),
             el("button", { type: "button", class: "btn danger", id: "shapes-discard", disabled: !n, onclick: discard }, "Discard the draft"),
-            el("p", { class: "muted small" }, canSave ? "Saving writes the dataset's own set as a new version." :
+            refusal(),
+            [...state.changes.values()].some((c) => inGraph(c.shape)) ? el("p", { class: "muted small", id: "shapes-to-graphs" },
+              "Changes of shapes in the data are written to their graphs, which keep no versions: there is no undo.") : null,
+            el("p", { class: "muted small" }, o.editable ? "Saving writes the dataset's own set as a new version." :
               o.bound ? "The shapes come from " + o.bound + ": propose or export the changes there." : "This dataset can't keep shapes: export the changes as Turtle.")))));
   }
   // ---------- Properties (#1225) with the reader lens (#1226): "Seen by" ----------
@@ -2310,7 +2342,7 @@ window.TripleTrailShapes = (function () {
   }
   /** Whether `reader` reads the property, as a checkbox: unticked puts it in Hidden from. */
   function readBox(p, r, nodeReaders, id) {
-    const editable = state.outline.editable || state.outline.bound;
+    const editable = canEdit(state.selected, p.path);
     const hidden = value(p, "hiddenFrom", p.path);
     return el("input", { type: "checkbox", id, checked: Lens.reads(r, getter(p), nodeReaders),
       disabled: !editable || !nodeReaders.includes(r) || value(p, "deactivated", p.path) === true,
@@ -2484,13 +2516,11 @@ window.TripleTrailShapes = (function () {
       state.lang = l;
       draw();
     } }, [...languages(s), "+"].map((l) => el("option", { value: l, selected: l === lang() }, l === "" ? "no language" : l === "+" ? "another language…" : l)));
-    const canSave = state.outline.editable;
     const chosen = s.properties.find((q) => q.path === state.formFor);
     const one = state.lens !== "all";
     return el("div", { class: "shapes-properties" },
-      s.layer === "data" ? el("p", { class: "muted small", id: "shapes-data-home" }, "This shape is in the data, ", homes(s),
-        ": change it there by writing the data.", canSave ? " Saving a change here writes it to the dataset's own set, over the data's shape." : "") : null,
-      s.layer !== "own" && s.layer !== "data" && canSave ? el("p", { class: "muted small" }, "Saving a change writes the changes to the dataset's own set; the rest of the shape still comes from the ", s.layer, " one.") : null,
+      s.layer === "data" ? saveTo(s) : null,
+      s.layer !== "own" && s.layer !== "data" && state.outline.editable ? el("p", { class: "muted small" }, "Saving a change writes the changes to the dataset's own set; the rest of the shape still comes from the ", s.layer, " one.") : null,
       el("div", { class: "shapes-node" },
         el("label", {}, "Name ", input(s, null, "name", "text")),
         el("label", {}, "Key ", input(s, null, "key", "text")),
@@ -2520,22 +2550,102 @@ window.TripleTrailShapes = (function () {
     e.returnValue = "";
   });
 
+  /** Where the changes of a shape in the data go: its graph, or the own set over it (#1512). */
+  function saveTo(s) {
+    const h = homeOf(s.iri);
+    if (!h) return null;
+    const graph = inGraph(s.iri);
+    const choice = (own, enabled, label, note) => {
+      const id = own ? "shapes-to-own" : "shapes-to-graph";
+      return el("p", {}, el("input", { type: "radio", name: "shapes-save-to", id, checked: own !== graph, disabled: !enabled, "aria-describedby": id + "-note",
+        onchange: () => {
+          remember();
+          if (own) state.toOwn.add(s.iri); else state.toOwn.delete(s.iri);
+          persist();
+          state.focus = id;
+          draw();
+        } }), " ", el("label", { for: id }, label), " ", el("span", { class: "muted small", id: id + "-note" }, note));
+    };
+    const shared = h.editable && graph ? h.shared || [] : [];
+    return el("fieldset", { class: "shapes-form shapes-save-to", id: "shapes-data-home" },
+      el("legend", {}, "This shape is in the data. Save its changes to"),
+      choice(false, h.editable, homes(s), h.editable ? "The data is changed. It keeps no versions of the shape: there is no undo." : "Read-only: " + h.reason + "."),
+      choice(true, ownEditable(), "the dataset's own set", ownEditable() ? "The data stays as it is: the own set's version of the shape goes over it." : "This dataset can't keep shapes of its own."),
+      shared.length ? el("p", { class: "muted small", id: "shapes-data-shared" }, "Read-only here, as other shapes share them: ",
+        shared.map((x) => short(x.path) + " (" + x.with.map(short).join(", ") + ")").join("; "), ".") : null);
+  }
+  /** Why changes were not written to a graph, until they are saved or the shapes are read again. */
+  function refusal() {
+    const r = state.refused;
+    if (!r) return null;
+    return el("div", { class: "access-warning", role: "alert", id: "shapes-refused", tabindex: "-1" },
+      el("p", {}, el("b", {}, r.name + " was not saved. "), r.message),
+      el("p", {}, "Your changes are kept on this page. ", r.changed
+        ? el("button", { type: "button", class: "btn small", id: "shapes-read-again", onclick: async () => { state.focus = "shapes-panel"; await load(); } }, "Read the shape again") : null,
+        r.changed ? " Then check them against the shape as it is now, and save." : null));
+  }
+
   async function save() {
     // The field edited last keeps the focus after the save, as the page is drawn again.
-    const focus = state.lastField;
+    const focus = state.lastField || "shapes-panel";
+    const { graph, rest } = Draft.split(toDraft(), inGraph);
+    const named = (iri) => { const s = state.outline.shapes.find((x) => x.iri === iri); return s ? title(s) : short(iri); };
+    if (graph.size) {
+      const where = [...graph.keys()].map((iri) => named(iri) + " in " + homes(homeOf(iri))).join("; ");
+      const ok = await ui.confirmDialog("Change the data", `This writes to the data: ${where}. The data keeps no versions of its shapes, so there is no undo.`);
+      if (!ok.ok) return;
+    }
+    const button = page().querySelector("#shapes-save");
+    if (button) { button.disabled = true; button.textContent = "Saving…"; }
+    const saved = [];
+    const tags = new Map([...graph.keys()].map((iri) => [iri, homeOf(iri).etag]));
+    const tagsNow = async () => new Map((await ui.api("GET", dataShape())).shapes.map((h) => [h.shape, h.etag]));
+    const refuse = (iri, changed, message) => {
+      state.refused = { name: named(iri), changed, message };
+      state.focus = changed ? "shapes-read-again" : "shapes-refused";
+      draw();
+    };
     try {
-      const body = JSON.parse(editBody());
-      // The note goes with the change into the history (#1349).
-      if (state.note && state.note.trim()) body.note = state.note.trim();
-      const r = await ui.api("POST", base(state.ds) + "/edit", { body: JSON.stringify(body), type: "application/json" });
-      state.note = "";
-      if (storage()) Draft.drop(storage(), state.ds, state.who);
+      // A shape's tag covers the shapes it reaches, so that saving one can change another's:
+      // with several, all are checked first, and the tags read again after each one saved.
+      if (graph.size > 1) {
+        const now = await tagsNow();
+        const other = [...tags.keys()].find((iri) => now.get(iri) !== tags.get(iri));
+        if (other) return refuse(other, true, "The shape " + other + " changed since it was read.");
+      }
+      for (const [iri, changes] of graph) {
+        try {
+          if (saved.length) tags.set(iri, (await tagsNow()).get(iri));
+          await ui.api("PATCH", dataShape(), { params: { shape: iri }, headers: { "If-Match": tags.get(iri) || "" }, body: JSON.stringify({ changes }), type: "application/json" });
+        } catch (e) {
+          // The shapes already written leave the draft; the others stay in it.
+          if (saved.length) await load();
+          if (!showError(e)) refuse(iri, e.status === 412, e.message);
+          return;
+        }
+        saved.push(named(iri));
+        const done = new Set(changes);
+        for (const [k, c] of [...state.changes]) if (done.has(c)) state.changes.delete(k);
+        persist();
+      }
+      let r = null;
+      if (state.outline.editable && (Draft.count(rest) || rest.newProfiles.length)) {
+        const body = Draft.body(rest);
+        // The note goes with the change into the history (#1349).
+        if (state.note && state.note.trim()) body.note = state.note.trim();
+        r = await ui.api("POST", base(state.ds) + "/edit", { body: JSON.stringify(body), type: "application/json" });
+        state.note = "";
+        if (storage()) Draft.drop(storage(), state.ds, state.who);
+      }
       state.view = "draft";
       state.focus = focus;
       await load();
       // Once the page is drawn again with the saved set, so that "Saved" means it shows (#1163).
-      ui.toast(`Saved as version ${r.version} (${r.changed.join(", ")})`, "ok");
-    } catch (e) { if (!showError(e)) ui.fail(e); }
+      ui.toast([saved.length ? "Saved in the data: " + saved.join(", ") : null, r ? `Saved as version ${r.version} (${r.changed.join(", ")})` : null].filter(Boolean).join(". "), "ok");
+    } catch (e) {
+      if (saved.length) await load();
+      if (!showError(e)) { ui.fail(e); draw(); }
+    }
   }
 
   async function preview() {

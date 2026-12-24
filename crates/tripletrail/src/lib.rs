@@ -4343,10 +4343,12 @@ impl Engine {
     /// Applies a transaction another store logged (#217: a follower replaying its leader's
     /// write-ahead log, read with [`tripletrail_store::log_changes`]) in one commit, and brings
     /// the caches up to date. The changes are taken one at a time and kept as ids, so a long
-    /// transaction is never in memory as text (#1594); an error among them commits nothing. The changes are applied in order, each as it is: an insert of
-    /// a quad present or a removal of one absent does nothing, so applying a run of
-    /// transactions again onto a store that has them leaves it as it is. Only on the tripletrail
-    /// store.
+    /// transaction is never in memory as text (#1594); an error among them commits nothing. The
+    /// changes are applied in order, each as it is: an insert of a quad present or a removal of
+    /// one absent does nothing, so applying a run of transactions again onto a store that has
+    /// them leaves it as it is. It writes also where the store refuses writes of its own, so it
+    /// is for replication only: [`Engine::change_quads`] is for any other write. Only on the
+    /// tripletrail store.
     pub fn apply_logged(
         &self,
         changes: impl IntoIterator<Item = Result<(bool, Quad), tripletrail_store::StoreError>>,
@@ -4360,15 +4362,31 @@ impl Engine {
         let ((), applied) = store
             .transaction_from_leader(|t| {
                 _reading = self.reading();
-                for change in changes {
-                    let (insert, quad) = change?;
-                    if insert {
-                        t.insert(quad.as_ref());
-                    } else {
-                        t.remove(quad.as_ref());
-                    }
-                }
-                Ok::<_, tripletrail_store::StoreError>(())
+                apply_changes(t, changes)
+            })
+            .map_err(DatasetError::from)?;
+        self.refresh_changes(&applied);
+        Ok(())
+    }
+
+    /// Removes (`false`) and adds (`true`) exactly these quads, in order, in one transaction,
+    /// and brings the caches up to date. Unlike a SPARQL update it can name a blank node of the
+    /// data. A write of the store's own: refused where a SPARQL update is, as on a leader that
+    /// has become a follower (#1656). Only on the tripletrail store.
+    pub fn change_quads(
+        &self,
+        changes: impl IntoIterator<Item = (bool, Quad)>,
+    ) -> Result<(), Error> {
+        let Dataset::TripleTrail(store) = &self.store else {
+            return Err(Error::Request(
+                "Changing quads one by one needs the tripletrail store".to_owned(),
+            ));
+        };
+        let mut _reading = None;
+        let ((), applied) = store
+            .transaction_with_changes(|t| {
+                _reading = self.reading();
+                apply_changes(t, changes.into_iter().map(Ok))
             })
             .map_err(DatasetError::from)?;
         self.refresh_changes(&applied);
@@ -6368,6 +6386,22 @@ pub fn counting_changes<T>(f: impl FnOnce() -> T) -> (T, Option<Vec<GraphChanges
         mine
     });
     (result, counted)
+}
+
+/// Adds (`true`) or removes (`false`) each quad of `changes` in the transaction `t`, in order.
+fn apply_changes(
+    t: &mut tripletrail_store::Transaction<'_>,
+    changes: impl IntoIterator<Item = Result<(bool, Quad), tripletrail_store::StoreError>>,
+) -> Result<(), tripletrail_store::StoreError> {
+    for change in changes {
+        let (insert, quad) = change?;
+        if insert {
+            t.insert(quad.as_ref());
+        } else {
+            t.remove(quad.as_ref());
+        }
+    }
+    Ok(())
 }
 
 fn count_changes(changes: &tripletrail_store::Changes) {

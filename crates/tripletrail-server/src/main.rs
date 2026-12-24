@@ -1640,8 +1640,8 @@ struct ServeOpsArgs {
     /// `private` for signed-in ones who read everything. 0: every tile says `no-cache`.
     #[arg(long, env = "TRIPLETRAIL_TILE_MAX_AGE", default_value_t = tripletrail_server::DEFAULT_TILE_MAX_AGE)]
     tile_max_age: u64,
-    /// Compact the dictionary of a read-write dataset on disk by itself, at an idle moment,
-    /// once the terms no quad uses any more pass --auto-compact-share and
+    /// Compact the dictionary of a read-write dataset on disk by itself, at an idle moment
+    /// (or beside the writes, after a day without one), once the terms no quad uses any more pass --auto-compact-share and
     /// --auto-compact-bytes (#760). On by default; `--auto-compact false` leaves it to
     /// `POST /$/compact/{ds}`. Takes true/false, 1/0, yes/no or on/off.
     #[arg(
@@ -1673,7 +1673,7 @@ struct ServeOpsArgs {
     auto_compact_bytes: usize,
     /// Compact by itself only inside this window of the day, in the server's local time:
     /// HH:MM-HH:MM, as 01:00-05:00 (or 22:00-04:00 across midnight). Without it, at any
-    /// idle moment.
+    /// time of the day.
     #[arg(
         long,
         env = "TRIPLETRAIL_AUTO_COMPACT_WINDOW",
