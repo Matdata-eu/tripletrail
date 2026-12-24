@@ -253,7 +253,7 @@ query runs them.
 CSV options, as SPARQL Anything: `csv.headers` (default false), `csv.headers-row` (the row
 of the headers, default 1; the rows before it are data rows too), `csv.headers.sanitize`
 (`true` replaces each run of characters other than letters and digits in header names with
-`_`, any other value with that value), `csv.delimiter` (one character; default that of
+`_`, any other value with that value), `csv.delimiter` (one character, or percent-encoded where the IRI cannot hold it: `%09` a tab, `%2C` a comma, `%7C` a bar; default that of
 `csv.format`, else tab for `.tsv`, `.tab` and `text/tab-separated-values`, else comma),
 `csv.quote-char` (`"` by default; `false` or empty for no quoting), `csv.format` (`Default`,
 `RFC4180`, `Excel`, `TDF`, `PostgreSQLCsv`, `InformixUnloadCsv`, `MySQL`, `PostgreSQLText`,

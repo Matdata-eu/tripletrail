@@ -596,3 +596,48 @@ fn the_store_refuses_an_import_past_the_grants_at_commit() {
     let (code, body) = send(&format!("/kg/import/{id}/run?graph=urn:wip"), make);
     assert_eq!(code, 200, "{body}");
 }
+
+/// #1733: a CSV file separated by semicolons gets a property per column, and the query it
+/// drafts reads it so; the separator can be given.
+#[test]
+fn a_semicolon_file_has_its_columns() {
+    let base = start();
+    let csv = "Code;Naam;Km\nS1;Ulberg;1,5\nS2;Lunby;2,25\n";
+    let (code, body) = post(&base, "/kg/import?name=semi.csv", csv.as_bytes());
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(upload["options"], "csv.headers=true,csv.delimiter=;");
+    assert_eq!(
+        upload["kinds"][0]["columns"],
+        serde_json::json!(["Code", "Naam", "Km"]),
+        "{body}"
+    );
+    let query = upload["query"].as_str().unwrap();
+    assert!(query.contains("csv.delimiter=;"), "{query}");
+    let lines = lifted(&base, upload["id"].as_str().unwrap(), query, "urn:g");
+    let of = |end: &str| lines.iter().filter(|l| l.contains(end)).count();
+    assert_eq!(
+        (of("/Code>"), of("/Naam>"), of("/Km>")),
+        (2, 2, 2),
+        "{lines:?}"
+    );
+    // Said to be of tabs, or of commas: read so.
+    for (options, text, columns) in [
+        (
+            "csv.headers=true,csv.delimiter=%2509",
+            "a\tb;c;d\n1\t2\n",
+            2,
+        ),
+        ("csv.headers=true,csv.delimiter=%252C", "a,b;c;d\n1,2\n", 2),
+    ] {
+        let path = format!("/kg/import?name=other.csv&options={options}");
+        let (code, body) = post(&base, &path, text.as_bytes());
+        assert_eq!(code, 201, "{body}");
+        let upload: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            upload["kinds"][0]["columns"].as_array().unwrap().len(),
+            columns,
+            "{body}"
+        );
+    }
+}
