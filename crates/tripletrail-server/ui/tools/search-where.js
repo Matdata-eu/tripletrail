@@ -4,6 +4,7 @@
 // with a box, a resource's IRI or WKT as its geometry. `label` is the page's own (the place's
 // name) and is not sent. An ES module, which builder.js imports; what is above the facet needs
 // no browser, so node tests it.
+import { parseWkt, toWkt } from "../core/wkt.js";
 
 /** The relations of a result to the area: `rel` as the server takes it, how the facet's list
  *  names it, and how it reads before the place in a sentence. */
@@ -17,6 +18,12 @@ const RELATIONS = [
   ["overlaps", "Partly overlaps it", "overlaps"],
   ["disjoint", "Is outside it", "outside"],
 ];
+/** The ways to give an area. */
+const WAYS = [["place", "A place by its name"], ["point", "Near a point"], ["geometry", "A pasted geometry"]];
+/** The longest WKT the server reads, in bytes. */
+const MAX_WKT = 200000;
+/** The radius round a point offered first, in metres. */
+const DEFAULT_RADIUS = 1000;
 /** The distance offered first, and the longest the server takes, in metres. */
 const DEFAULT_DIST = 50;
 const MAX_DIST = 1000000;
@@ -59,10 +66,66 @@ function sent(area) {
 /** Metres in a sentence: "50 m", "1.5 km". */
 const metres = (m) => (m < 1000 ? m + " m" : Math.round(m) / 1000 + " km");
 
-/** What the area is: a place's name, or the kind of area. */
+/** A `POINT` as the facet writes it (longitude, latitude), as numbers, or null. */
+function pointOf(geometry) {
+  const m = typeof geometry === "string" && /^\s*POINT\s*\(\s*(-?[\d.]+)\s+(-?[\d.]+)\s*\)\s*$/i.exec(geometry);
+  return m ? [Number(m[1]), Number(m[2])] : null;
+}
+
+/** What the area is: a place's name, a point, or the kind of area. */
 function place(area) {
   const { geometry, label } = parts(area);
-  return isBox(geometry) ? "the map area" : label || (isPlace(geometry) ? lastPart(geometry) : "a geometry");
+  if (isBox(geometry)) return "the map area";
+  if (label || isPlace(geometry)) return label || lastPart(geometry);
+  const p = pointOf(geometry);
+  if (p) return `${Math.abs(p[1])}° ${p[1] < 0 ? "S" : "N"}, ${Math.abs(p[0])}° ${p[0] < 0 ? "W" : "E"}`;
+  const type = /^\s*(?:<[^>]*>\s*)?([a-z]+)/i.exec(geometry);
+  return "the " + ({ point: "point", linestring: "line", polygon: "polygon" }[type && type[1].toLowerCase()] || "geometry") + " given";
+}
+
+/** The way an area was given, of WAYS: a point is one with a distance to it. */
+function wayOf(area) {
+  const { geometry, rel } = parts(area);
+  return isBox(geometry) || isPlace(geometry) ? "place" : pointOf(geometry) && rel === "dwithin" ? "point" : "geometry";
+}
+
+/** The WKT of a longitude, a latitude and a radius as typed; an Error naming what is wrong. */
+function pointWkt(lon, lat) {
+  const n = (text, what, most) => {
+    const x = Number(String(text).trim().replace(",", "."));
+    if (!String(text).trim() || !(Math.abs(x) <= most)) throw new Error(`Give a ${what} from -${most} to ${most} degrees.`);
+    return x;
+  };
+  return `POINT(${n(lon, "longitude", 180)} ${n(lat, "latitude", 90)})`;
+}
+
+/** Pasted WKT, or GeoJSON (a geometry, a Feature or a FeatureCollection), as the WKT an area
+ *  takes; an Error saying what is wrong. WKT that names its CRS keeps it. */
+function pasted(text) {
+  const s = text.trim();
+  if (!s) throw new Error("Paste a geometry, as WKT or GeoJSON.");
+  let wkt = s;
+  if (s.startsWith("{")) {
+    let json;
+    try { json = JSON.parse(s); } catch (e) { throw new Error("This is no valid JSON: " + e.message); }
+    try { wkt = toWkt(geometryOf(json)); } catch (e) {
+      throw e instanceof TypeError ? new Error("This GeoJSON has no coordinates to read.") : e;
+    }
+  }
+  if (!parseWkt(wkt, { anyCrs: true })) throw new Error("The geometry is empty.");
+  if (new TextEncoder().encode(wkt).length > MAX_WKT) throw new Error(`The geometry is too long: at most ${MAX_WKT.toLocaleString("en")} bytes of WKT. Simplify it first.`);
+  return wkt;
+}
+/** The geometry of a GeoJSON object: several features' as one collection. */
+function geometryOf(json) {
+  if (json.type === "Feature") return geometryOf(json.geometry || {});
+  if (json.type !== "FeatureCollection") {
+    if (!json.coordinates && !json.geometries) throw new Error("This GeoJSON has no geometry: give a geometry, a Feature or a FeatureCollection.");
+    return json;
+  }
+  const all = (json.features || []).filter((f) => f && f.geometry).map(geometryOf);
+  if (!all.length) throw new Error("This FeatureCollection has no geometry.");
+  return all.length === 1 ? all[0] : { type: "GeometryCollection", geometries: all };
 }
 
 /** The area as its chip reads: "within 50 m of Brussels-South". */
@@ -76,55 +139,120 @@ function sentence(area) {
 const gone = (e, area) => !!area && isPlace(parts(area).geometry) && e.status === 400 && /no geometry of it to read/.test(e.message);
 
 // ---------- the facet (browser only) ----------
-/** The relation and distance the next place is picked with, kept while the page is open. */
+/** The relation and distance the next place, geometry or drawing is given with, kept while the
+ *  page is open. */
 const next = { rel: "intersects", dist: DEFAULT_DIST };
+
+/** `text` as a distance in metres, or null when it is none the server takes. */
+const distance = (text) => (String(text).trim() !== "" && Number(text) >= 0 && Number(text) <= MAX_DIST ? Number(text) : null);
+const BAD_DISTANCE = `Give a distance from 0 to ${MAX_DIST.toLocaleString("en")} metres.`;
 
 /**
  * The facet's body. `ctx`: `{ el, find(text), get(), set(area) }`: `find` gives the resources with
  * a geometry whose name holds the text, `get` and `set` the model's area (undefined: anywhere).
  */
 function body({ el, find, get, set }) {
-  const rel = () => (get() ? parts(get()).rel : next.rel);
-  const dist = () => (get() && parts(get()).rel === "dwithin" ? get().dist : next.dist);
-  const put = (geometry, label) => { set(make(geometry, rel(), dist(), label)); sync(); };
+  let way = get() ? wayOf(get()) : "place";
+  // The next area is given as the one there is, so that a drawing keeps its relation.
+  if (get() && way !== "point") { const m = parts(get()); next.rel = m.rel; if (m.rel === "dwithin") next.dist = m.dist; }
+  /** The area there is, when it was given the way that is shown. */
+  const mine = () => (get() && wayOf(get()) === way ? parts(get()) : null);
+  const rel = () => (mine() || next).rel;
+  const dist = () => { const m = mine(); return m && m.rel === "dwithin" ? m.dist : next.dist; };
+  /** Sets the area and shows the way it reads as: a pasted point with a distance is a point. */
+  const took = (area) => { set(area); way = wayOf(area); sync(); };
+  const put = (geometry, label) => took(make(geometry, rel(), dist(), label));
   /** Takes the relation or distance chosen for the area there is, else for the next one. */
   const change = (r, d) => {
     next.rel = r;
     next.dist = d;
-    const now = get();
-    if (now) { const p = parts(now); set(make(p.geometry, r, d, p.label)); }
-    sync();
+    const m = mine();
+    if (m) took(make(m.geometry, r, d, m.label)); else sync();
   };
+  const row = (words, control) => el("div", { class: "sb-where-row" }, el("label", { for: control.id }, words), control);
+  const wrong = el("p", { class: "error small sb-where-wrong", id: "sb-where-wrong", role: "alert" });
+  /** Says what is wrong with `input`, which keeps its text; "" when nothing is. */
+  const say = (input, message) => {
+    wrong.textContent = message;
+    for (const x of [far, lon, lat, radius, text]) x.removeAttribute("aria-invalid");
+    if (message) { input.setAttribute("aria-invalid", "true"); input.setAttribute("aria-describedby", "sb-where-wrong"); }
+  };
+  const ways = el("select", { id: "sb-where-way", onchange: (e) => { way = e.target.value; sync(); } },
+    WAYS.map(([w, words]) => el("option", { value: w }, words)));
   const relation = el("select", { id: "sb-where-rel", onchange: (e) => change(e.target.value, dist()) },
     RELATIONS.map(([r, words]) => el("option", { value: r }, words)));
-  const far = el("input", { type: "number", id: "sb-where-dist", class: "sb-range", min: "0", max: String(MAX_DIST), step: "any", inputmode: "decimal",
-    onchange: () => {
-      const d = Number(far.value);
-      const ok = far.value !== "" && d >= 0 && d <= MAX_DIST;
-      wrong.textContent = ok ? "" : `Give a distance from 0 to ${MAX_DIST.toLocaleString("en")} metres.`;
-      far.setAttribute("aria-invalid", String(!ok));
-      if (ok) change("dwithin", d);
-    } });
-  const wrong = el("p", { class: "error small sb-where-wrong", role: "alert" });
-  const farRow = el("label", { class: "sb-where-row" }, "Metres", far);
+  const number = (id, more) => el("input", { type: "text", id, class: "sb-range", inputmode: "decimal", autocomplete: "off", ...more });
+  const far = number("sb-where-dist", { onchange: () => {
+    const d = distance(far.value);
+    if (d == null) say(far, BAD_DISTANCE); else change("dwithin", d);
+  } });
+  const farRow = row("Metres", far);
+  // Near a point: typed, and used with the button or Enter.
+  const lon = number("sb-where-lon", { placeholder: "4.3357" });
+  const lat = number("sb-where-lat", { placeholder: "50.8355" });
+  const radius = number("sb-where-radius");
+  const usePoint = () => {
+    const d = distance(radius.value);
+    if (d == null) { say(radius, BAD_DISTANCE); return; }
+    try { took(make(pointWkt(lon.value, lat.value), "dwithin", d)); } catch (e) { say(/longitude/.test(e.message) ? lon : lat, e.message); }
+  };
+  const point = el("form", { class: "sb-where-way", onsubmit: (e) => { e.preventDefault(); usePoint(); } },
+    row("Longitude", lon), row("Latitude", lat), row("Within metres", radius),
+    el("button", { type: "submit", class: "btn small" }, "Use this point"));
+  // A pasted geometry: its text stays as it is when it cannot be read.
+  const text = el("textarea", { id: "sb-where-text", rows: "4", spellcheck: "false", placeholder: "POLYGON((4.3 50.8, …)) or GeoJSON" });
+  const geometry = el("form", { class: "sb-where-way", onsubmit: (e) => {
+    e.preventDefault();
+    try { put(pasted(text.value)); } catch (x) { say(text, x.message); }
+  } }, el("label", { for: "sb-where-text" }, "WKT or GeoJSON, in longitude and latitude"), text,
+  el("button", { type: "submit", class: "btn small" }, "Use this geometry"));
+  const box = placeBox(el, find, () => (mine() && isPlace(mine().geometry) ? place(get()) : ""),
+    (x) => (x ? put(x.iri, x.label) : mine() && (set(undefined), sync())));
+  const placeRow = el("div", { class: "sb-where-row" }, el("label", { for: "sb-where-place" }, "Place"), box.element);
+  const relRow = row("A result", relation);
   const anywhere = el("button", { type: "button", class: "btn small", id: "sb-where-clear",
-    onclick: () => { set(undefined); sync(); box.input.focus(); } }, "Search anywhere");
+    onclick: () => { set(undefined); sync(); ways.focus(); } }, "Search anywhere");
   const now = el("p", { class: "small sb-where-now" });
-  const box = placeBox(el, find, () => (get() && !isBox(parts(get()).geometry) ? place(get()) : ""),
-    (x) => (x ? put(x.iri, x.label) : get() && (set(undefined), sync())));
   function sync() {
+    const m = mine();
+    ways.value = way;
+    placeRow.hidden = way !== "place";
+    point.hidden = way !== "point";
+    geometry.hidden = way !== "geometry";
+    relRow.hidden = way === "point";
     relation.value = rel();
-    farRow.hidden = rel() !== "dwithin";
+    farRow.hidden = way === "point" || rel() !== "dwithin";
     far.value = String(dist());
-    far.setAttribute("aria-invalid", "false");
-    wrong.textContent = "";
+    if (m && way === "point") { const p = pointOf(m.geometry); lon.value = String(p[0]); lat.value = String(p[1]); }
+    if (m && way === "point") radius.value = String(m.dist);
+    else if (!radius.value) radius.value = String(DEFAULT_RADIUS);
+    if (m && way === "geometry" && !text.value) text.value = m.geometry;
+    say(null, "");
     anywhere.hidden = !get();
     now.textContent = !get() ? "Anywhere" : isBox(parts(get()).geometry) ? sentence(get()) + " (" + parts(get()).geometry.map((x) => x.toFixed(3)).join(", ") + ")" : sentence(get());
     box.reset();
   }
   sync();
-  return [now, el("div", { class: "sb-where-row" }, el("label", { for: "sb-where-place" }, "Place"), box.element),
-    el("label", { class: "sb-where-row" }, "A result", relation), farRow, wrong, anywhere];
+  /** Shows the area again after it was set elsewhere (drawn on the map). */
+  const refresh = () => { if (get()) way = wayOf(get()); text.value = ""; sync(); };
+  const nodes = [now, row("By", ways), placeRow, point, geometry, wrong, relRow, farRow, anywhere];
+  return { nodes, refresh };
+}
+
+/** The area as the map's tools read it, `{area, rel, dist, label}`: `boxWkt` writes a box as the
+ *  polygon to draw. */
+function toTools(area, boxWkt) {
+  if (!area) return null;
+  const { geometry, rel, dist, label } = parts(area);
+  return { area: isBox(geometry) ? boxWkt(geometry) : geometry, rel, dist, label };
+}
+/** The model's area from the tools' (null: none): one they only gave another relation keeps
+ *  its geometry and its name. */
+function fromTools(made, before, boxWkt) {
+  if (!made) return undefined;
+  const was = toTools(before, boxWkt);
+  const same = was && was.area === made.area;
+  return make(same ? parts(before).geometry : made.area, made.rel || "intersects", Number(made.dist), same ? was.label : undefined);
 }
 
 /** The place's search field: a type-ahead over the names of the resources with a geometry, with
@@ -191,4 +319,4 @@ function placeBox(el, find, shown, pick) {
   return { input, element: el("div", { class: "sb-pick sb-where-pick" }, input, list, status), reset: () => { input.value = shown(); } };
 }
 
-export { RELATIONS, isBox, isPlace, read, make, parts, sent, sentence, place, gone, body };
+export { RELATIONS, isBox, isPlace, read, make, parts, sent, sentence, place, wayOf, pointWkt, pasted, gone, body, next, toTools, fromTools };

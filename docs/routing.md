@@ -754,12 +754,58 @@ Lengths and fractions are measured in the geometries' coordinates (planar).
 
 ### Network profiles
 
-Network profiles are ready-made edge queries for a data model, in [`profiles/`](../profiles):
-`era-micro.rq` turns ERA RINF micro topology into an edge-based graph that respects switch
-navigability (a train never goes from one diverging leg to the other), `era-micro-reversing.rq`
-also lets trains reverse, `era-sol.rq` routes over RINF sections of line between operational
-points, and `generic-triples.rq` reads edges written with the `pgr:` vocabulary. Other models (RailTopoModel, OSM, OpenTNF) are
-just other queries; the routing core does not change.
+Network profiles are ready-made edge queries for a data model, in [`profiles/`](../profiles).
+Which one suits depends on what the data publishes:
+
+| Profile | For data with | An edge is | Pairs that connect |
+|---|---|---|---|
+| `era-sol.rq` | RINF sections of line | a section between two operational points | all of RINF 17 %, Norway 48 %, Lithuania 100 % |
+| `era-sol-tracks.rq` | RINF sections of line with running tracks | a running track of a section | the same as `era-sol.rq` |
+| `era-micro.rq` | RINF micro topology | a move from one track element to the next, as the switches allow it (never from one diverging leg to the other) | Norway 60 % |
+| `era-micro-reversing.rq` | RINF micro topology | the same, and a reversal on every element | Norway 91 % |
+| `era-micro-stations.rq` | RINF micro topology whose tracks name their elements | the same, and a reversal on the elements inside an operational point | Norway 89 % |
+| `generic-triples.rq` | edges written with the `pgr:` vocabulary | what the data says | depends on the data |
+
+The last column is the share of pairs of places (operational points, or track elements for the
+micro topology, leaving and arriving in either direction) with a route between them, over all
+pairs in the public RINF data of December 2026. Only Norway publishes a micro topology with
+links between its elements there. National networks are mostly not joined at the borders, so
+few pairs over all of RINF connect.
+
+With `era-sol-tracks.rq` parallel tracks are parallel edges, so a route names the track it uses,
+and a rule (`pgr:focus "c_track"`) or a constraint refuses one track and leaves the other. With
+`era-sol.rq` and the tracks as rows of their section, a section is left out when any of its
+tracks fails. A section that publishes no track is still an edge. The columns `?c_track`,
+`?c_section`, `?c_country`, `?c_manager` and `?c_speed` (km/h) are there for constraints, unbound
+where the data has no value: `pgr:constraint "COALESCE(?c_speed, 0) >= 100"`. The edge's id is
+the section's IRI and the track's with a space between, as one track may run over several sections:
+
+```sparql
+BIND(IRI(STRBEFORE(?edge, " ")) AS ?section)
+BIND(IRI(STRAFTER(?edge, " ")) AS ?track)
+```
+
+For a section without a track, `STRAFTER(?edge, " ")` is the empty string.
+
+The cost is the section's length in metres, the same for each of its tracks. To prefer the
+faster track of two, change the cost to the running time in seconds, here with 50 km/h where no
+speed is published:
+
+```sparql
+BIND(?km * 3600 / IF(COALESCE(?c_speed, 0) > 0, ?c_speed, 50) AS ?cost)
+```
+
+Without reversals many places cannot be reached, because a train cannot change between branches
+that meet at a junction pointing away from each other. With `era-micro-reversing.rq` it may
+reverse anywhere, also in the middle of a line. With `era-micro-stations.rq` it reverses only
+on an element inside an operational point: one that a running track or siding of the point
+names (`era:netReference`, `era:hasSequence`), and no track of a section of line. A reversal
+costs the element's length plus 1000 m, which is how far a train would rather detour than
+reverse once. To change that, change the one line `VALUES ?reversal { 1000 }`. The length of
+the train is not checked against the element's.
+
+Other models (RailTopoModel, OSM, OpenTNF) are just other queries; the routing core does not
+change.
 
 ## Paths over any predicates
 

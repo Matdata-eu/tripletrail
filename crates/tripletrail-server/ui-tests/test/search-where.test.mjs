@@ -111,8 +111,8 @@ for (const [app, path] of [["admin UI", "/$/ui/search/ds"], ["tools app", "/~/ds
     assert.match(await flat(chips(page)), /^meets Brussels-South/);
     // Within a distance: the metres show, the results and the other facets follow.
     await page.getByLabel("A result").selectOption("dwithin");
-    await page.getByLabel("Metres").fill("5000");
-    await page.getByLabel("Metres").press("Enter");
+    await page.getByLabel("Metres", { exact: true }).fill("5000");
+    await page.getByLabel("Metres", { exact: true }).press("Enter");
     await found(page, "3 of 10 Station");
     assert.deepEqual(await names(page), ["Brussels-Central", "Brussels-North", "Brussels-South"]);
     assert.match(await flat(chips(page)), /^within 5 km of Brussels-South/);
@@ -122,7 +122,7 @@ for (const [app, path] of [["admin UI", "/$/ui/search/ds"], ["tools app", "/~/ds
     await page.reload();
     await found(page, "3 of 10 Station");
     assert.equal(await place(page).inputValue(), "Brussels-South");
-    assert.equal(await page.getByLabel("Metres").inputValue(), "5000");
+    assert.equal(await page.getByLabel("Metres", { exact: true }).inputValue(), "5000");
     // The map draws the same results, and the Map page's link has the area.
     await page.getByRole("radio", { name: "Map" }).click();
     await page.locator(".sb-map[data-drawn='3']").waitFor();
@@ -141,6 +141,7 @@ test("Where: by keyboard alone, with the results announced", async (t) => {
   await found(page, "12 of 12 Section");
   await page.locator("#sb-facet-where > summary").focus();
   await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab"); // By
   await page.keyboard.press("Tab");
   assert.equal(await place(page).evaluate((x) => x === document.activeElement), true);
   await page.keyboard.type("brussels");
@@ -184,10 +185,10 @@ test("Where: each relation, and a bad distance is refused with its reason", asyn
   }
   await rel.selectOption("dwithin");
   await chips(page).filter({ hasText: "within 50 m of Brussels-South" }).waitFor();
-  await page.getByLabel("Metres").fill("-5");
-  await page.getByLabel("Metres").press("Tab");
+  await page.getByLabel("Metres", { exact: true }).fill("-5");
+  await page.getByLabel("Metres", { exact: true }).press("Tab");
   await page.getByRole("alert").filter({ hasText: "Give a distance from 0 to 1,000,000 metres." }).waitFor();
-  assert.equal(await page.getByLabel("Metres").getAttribute("aria-invalid"), "true");
+  assert.equal(await page.getByLabel("Metres", { exact: true }).getAttribute("aria-invalid"), "true");
   assert.equal(model(page).area.dist, 50);
 });
 
@@ -229,4 +230,88 @@ test("Where: on a phone it opens under Filters", async (t) => {
   await found(page, "1 of 10 Station");
   assert.equal(await page.locator("#sb-filters-btn").innerText(), "Filters (1)");
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
+});
+
+test("Where: near a point, typed, with what is wrong said beside it", async (t) => {
+  const page = await open(t);
+  await page.goto(link({ class: "Station" }));
+  await found(page, "10 of 10 Station");
+  await where(page);
+  await page.getByLabel("By", { exact: true }).selectOption("point");
+  assert.equal(await place(page).isVisible(), false);
+  await page.getByLabel("Longitude", { exact: true }).fill("4.3357");
+  await page.getByLabel("Latitude", { exact: true }).fill("508355");
+  await page.getByLabel("Latitude", { exact: true }).press("Enter");
+  const alert = page.locator("#sb-facet-where").getByRole("alert");
+  await alert.filter({ hasText: "Give a latitude from -90 to 90 degrees." }).waitFor();
+  assert.equal(await page.getByLabel("Latitude", { exact: true }).getAttribute("aria-invalid"), "true");
+  await page.getByLabel("Latitude", { exact: true }).fill("50.8355");
+  await page.getByLabel("Within metres").fill("5000");
+  await page.getByLabel("Within metres").press("Enter");
+  await found(page, "3 of 10 Station");
+  assert.match(await flat(chips(page)), /^within 5 km of 50.8355° N, 4.3357° E/);
+  assert.deepEqual(model(page).area, { geometry: "POINT(4.3357 50.8355)", rel: "dwithin", dist: 5000 });
+  await page.reload();
+  await found(page, "3 of 10 Station");
+  assert.equal(await page.getByLabel("Longitude", { exact: true }).inputValue(), "4.3357");
+  assert.equal(await page.getByLabel("Within metres").inputValue(), "5000");
+});
+
+const SQUARE = [[4.3, 50.82], [4.4, 50.82], [4.4, 50.87], [4.3, 50.87], [4.3, 50.82]];
+
+test("Where: a pasted geometry, WKT or GeoJSON; one that cannot be read says why and stays", async (t) => {
+  const page = await open(t);
+  await page.goto(link({ class: "Station" }));
+  await found(page, "10 of 10 Station");
+  await where(page);
+  await page.getByLabel("By", { exact: true }).selectOption("geometry");
+  const text = page.getByLabel("WKT or GeoJSON");
+  const use = page.getByRole("button", { name: "Use this geometry" });
+  const alert = page.locator("#sb-facet-where").getByRole("alert");
+  await text.fill("POLYGON((4.3 50.82, 4.4 50.82, 4.4 50.87))");
+  await use.click();
+  await alert.filter({ hasText: "A polygon's ring needs 4 positions or more" }).waitFor();
+  assert.equal(await text.inputValue(), "POLYGON((4.3 50.82, 4.4 50.82, 4.4 50.87))");
+  assert.equal(await text.getAttribute("aria-invalid"), "true");
+  await text.fill(JSON.stringify({ type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [SQUARE] } }));
+  await use.click();
+  await found(page, "3 of 10 Station");
+  assert.match(await flat(chips(page)), /^meets the polygon given/);
+  await page.getByLabel("A result").selectOption("disjoint");
+  await found(page, "7 of 10 Station");
+  await text.fill("LINESTRING(4.3357 50.8355, 4.3571 50.8456)");
+  await use.click();
+  await chips(page).filter({ hasText: "outside the line given" }).waitFor();
+  await found(page, "8 of 10 Station");
+});
+
+test("Where: a long geometry is sent as a form, and its link still opens", async (t) => {
+  const page = await open(t);
+  await page.goto(link({ class: "Station" }));
+  await found(page, "10 of 10 Station");
+  await where(page);
+  await page.getByLabel("By", { exact: true }).selectOption("geometry");
+  // A circle of 800 corners round Brussels.
+  const ring = Array.from({ length: 800 }, (_, i) => [4.35 + 0.05 * Math.cos((i * Math.PI) / 400), 50.85 + 0.03 * Math.sin((i * Math.PI) / 400)]);
+  await page.getByLabel("WKT or GeoJSON").fill(JSON.stringify({ type: "Polygon", coordinates: [[...ring, ring[0]]] }));
+  const asked = page.waitForRequest((r) => r.url().endsWith("/ds/search/results") && r.method() === "POST");
+  await page.getByRole("button", { name: "Use this geometry" }).click();
+  await asked;
+  await found(page, "3 of 10 Station");
+  await page.locator("#sb-map-left").filter({ hasText: "too long for its link" }).waitFor();
+  const url = new URL(page.url());
+  assert.equal(url.search, "");
+  assert.match(url.hash, /^#m=/);
+  await page.reload();
+  await found(page, "3 of 10 Station");
+  await chips(page).filter({ hasText: "meets the polygon given" }).waitFor();
+  const [download] = await Promise.all([page.waitForEvent("download"), (async () => {
+    await page.locator("#sb-download summary").click();
+    await page.getByRole("menuitem", { name: "CSV" }).click();
+  })()]);
+  assert.equal(readFileSync(await download.path(), "utf8").trim().split("\n").length, 4);
+  // Without it, the link is a plain one again.
+  await page.getByRole("button", { name: "Search anywhere" }).click();
+  await found(page, "10 of 10 Station");
+  assert.equal(new URL(page.url()).hash, "");
 });
