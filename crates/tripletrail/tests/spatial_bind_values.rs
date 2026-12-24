@@ -204,3 +204,67 @@ fn a_distance_bind_takes_the_distances_the_join_measured() {
         assert!(binds_a_distance(&e, &q), "{body}");
     }
 }
+
+/// A join whose sides are not both plain triples (a sub-select on either side) gives its rows
+/// as a block of values: the geometries a distance BIND reads stay in it, so the distance is
+/// bound in every row, few pairs or many (#1690).
+#[test]
+fn a_distance_bind_beside_a_sub_select_is_bound() {
+    let e = Engine::new_tripletrail();
+    // Points at random, so that the pairs per point vary around where the join changes.
+    let mut seed = 1690u64;
+    let mut random = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as f64 / (1u64 << 31) as f64
+    };
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for (class, n) in [("S", 150), ("C", 60)] {
+        for i in 0..n {
+            let (x, y) = (4.0 + random() * 0.2, 50.0 + random() * 0.2);
+            ttl += &format!(
+                "ex:{class}{i} a ex:{class} ; geo:asWKT \"POINT({x} {y})\"^^geo:wktLiteral .\n"
+            );
+        }
+    }
+    e.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let plain = |v: &str, class: &str| format!("?{v} a ex:{class} .");
+    let select =
+        |v: &str, class: &str| format!("{{ SELECT DISTINCT ?{v} {{ ?{v} a ex:{class} }} }}");
+    let bind = "BIND(geof:distance(?wa, ?wb, uom:metre) AS ?d)";
+    for (a, b) in [
+        (plain("a", "S"), plain("b", "C")),
+        (select("a", "S"), plain("b", "C")),
+        (plain("a", "S"), select("b", "C")),
+        (select("a", "S"), select("b", "C")),
+    ] {
+        let sides = format!("{a} ?a geo:asWKT ?wa . {b} ?b geo:asWKT ?wb . {bind}");
+        for (dist, least) in [(1000, 40), (2500, 300)] {
+            let filter = format!("FILTER(?d <= {dist})");
+            let (n, _) = check(&e, &format!("SELECT ?a ?b ?d WHERE {{ {sides} {filter} }}"));
+            assert!(n >= least, "{sides} {filter}: {n}");
+            let bound = format!("SELECT ?a ?b WHERE {{ {sides} {filter} FILTER(BOUND(?d)) }}");
+            assert_eq!(check(&e, &bound).0, n, "{bound}");
+            // What reads the distance: another test, an aggregate, an order.
+            let between =
+                format!("SELECT ?a ?b ?d WHERE {{ {sides} FILTER(?d <= {dist} && ?d > 200) }}");
+            assert!(check(&e, &between).0 > 0, "{between}");
+            check(
+                &e,
+                &format!("SELECT ?a (MIN(?d) AS ?m) WHERE {{ {sides} {filter} }} GROUP BY ?a"),
+            );
+            check(
+                &e,
+                &format!("SELECT ?a ?b ?d WHERE {{ {sides} {filter} }} ORDER BY ?d LIMIT 20"),
+            );
+            // Read by a BIND of the group, not returned.
+            check(
+                &e,
+                &format!("SELECT ?a ?km WHERE {{ {sides} BIND(?d / 1000 AS ?km) {filter} }}"),
+            );
+        }
+    }
+}
