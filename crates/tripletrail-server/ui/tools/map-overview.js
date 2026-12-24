@@ -61,9 +61,23 @@ function cell(v) {
   return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
-/** Features of several layers ([{layer, feature}]) as CSV: `layer`, `id`, a column per
- *  property in the order first met, and `geometry` as WKT. */
-function toCsv(rows) {
+/** The IRI of the feature the OGC API gives as `id` (#1635): there `%`, `#` and `?` are
+ *  percent-encoded, and an IRI under the dataset's base IRI (`base`, when it has one) is only
+ *  its local part. */
+function iriOf(id, base) {
+  const iri = String(id).replace(/%(25|23|3F)/gi, (m) => decodeURIComponent(m));
+  return !base || /^[a-z][a-z0-9+.-]*:/i.test(iri) ? iri : base + iri;
+}
+
+/** How a value of a facet of booleans reads, "yes" or "no" (#1636); null for any other value. */
+function yesNo(facet, value) {
+  if (!facet.boolean) return null;
+  return value === "true" || value === "1" ? "yes" : value === "false" || value === "0" ? "no" : null;
+}
+
+/** Features of several layers ([{layer, feature}]) as CSV: `layer`, `id` (the feature's IRI),
+ *  a column per property in the order first met, and `geometry` as WKT. */
+function toCsv(rows, base) {
   const keys = [];
   const seen = new Set();
   for (const { feature } of rows) for (const k of Object.keys(feature.properties || {})) if (!seen.has(k)) { seen.add(k); keys.push(k); }
@@ -71,7 +85,7 @@ function toCsv(rows) {
   const lines = [head.map(cell).join(",")];
   for (const { layer, feature } of rows) {
     const p = feature.properties || {};
-    lines.push([layer, feature.id, ...keys.map((k) => p[k]), wkt(feature.geometry)].map(cell).join(","));
+    lines.push([layer, iriOf(feature.id, base), ...keys.map((k) => p[k]), wkt(feature.geometry)].map(cell).join(","));
   }
   return lines.join("\r\n") + "\r\n";
 }
@@ -102,7 +116,7 @@ function summary(out) {
     if (!values.length) continue;
     facets.push({
       key: f.key, title: f.title || f.key,
-      values: values.slice(0, VALUES).map((v) => ({ value: v.value, label: v.label || v.value, count: v.count })),
+      values: values.slice(0, VALUES).map((v) => ({ value: v.value, label: v.label || yesNo(f, v.value) || v.value, count: v.count })),
       more: values.length - Math.min(values.length, VALUES) + (f.more ? 1 : 0), open: !!f.more,
     });
   }
@@ -112,7 +126,8 @@ function summary(out) {
 /** The overview, as a map control: a header that opens and closes it, a list per layer
  *  and two downloads. `ctx`: {map, ui, ds, shown() (the collections shown), filters()
  *  (URLSearchParams of every layer's filters, area and time), facetsUrl(query),
- *  items(c) (the OGC API items of a layer under its filters, f=json), getJson(url)}. */
+ *  items(c) (the OGC API items of a layer under its filters, f=json), idBase (what their
+ *  ids are relative to, if anything), getJson(url)}. */
 function control(ctx) {
   const { map, ui } = ctx;
   const el = (...a) => ui.el(...a);
@@ -259,7 +274,7 @@ function control(ctx) {
     }
     const name = ctx.ds + "-map." + (kind === "csv" ? "csv" : "geojson");
     const blob = kind === "csv"
-      ? new Blob([toCsv(rows)], { type: "text/csv" })
+      ? new Blob([toCsv(rows, ctx.idBase)], { type: "text/csv" })
       : new Blob([JSON.stringify(toGeoJson(rows))], { type: "application/geo+json" });
     const a = el("a", { href: URL.createObjectURL(blob), download: name });
     document.body.append(a);
@@ -278,4 +293,4 @@ function control(ctx) {
   };
 };
 
-export { bboxOf, wkt, cell, toCsv, toGeoJson, summary, MOST, VALUES, control };
+export { bboxOf, wkt, cell, iriOf, yesNo, toCsv, toGeoJson, summary, MOST, VALUES, control };
