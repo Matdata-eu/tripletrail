@@ -14,7 +14,8 @@ use oxigraph::sparql::QuerySolution;
 use rustc_hash::FxHashSet;
 use spargebra::Query;
 use spargebra::algebra::{
-    AggregateExpression, Expression, GraphPattern, OrderExpression, PropertyPathExpression,
+    AggregateExpression, Expression, Function, GraphPattern, OrderExpression,
+    PropertyPathExpression,
 };
 use spargebra::term::{NamedNodePattern, TermPattern, TriplePattern};
 use std::collections::BTreeSet;
@@ -931,6 +932,124 @@ impl Ctx<'_> {
     }
 }
 
+/// The keys a changed triple meets the reads of a query with ([`query_reads`]): its
+/// predicate, or for a type its class.
+pub(crate) fn triple_keys(p: &NamedNode, o: &Term) -> Option<String> {
+    let class = match o {
+        Term::NamedNode(c) => Some(c.as_str()),
+        _ => None,
+    };
+    Some(key_of(p.as_str(), class))
+}
+
+/// What a query of a constraint or a target reads of the data graph (see [`TYPE_KEY`]), or
+/// `None` when a triple of any predicate may change its solutions.
+pub(crate) fn query_reads(shapes: &Shapes, q: &Query) -> Option<BTreeSet<String>> {
+    let mut reads = Reads::new(shapes);
+    reads.query(q)?;
+    if reads.calls_unknown {
+        return None;
+    }
+    // A path of no steps gives every node of the graph, unless a triple binds one of its ends.
+    let bound = |t: &TermPattern| match end_name(t) {
+        Some(name) => name == "this" || reads.bound.contains(&name),
+        None => true,
+    };
+    if !reads.empty_paths.iter().all(|(s, o)| bound(s) || bound(o)) {
+        return None;
+    }
+    let mut out = reads.out;
+    if out.remove(HAS_PERIOD) {
+        out.extend(PERIOD_READS.map(str::to_owned));
+    }
+    // The other property functions read predicates that the query does not name.
+    let computed = |p: &String| PROPERTY_FUNCTIONS.iter().any(|ns| p.starts_with(ns));
+    (!out.iter().any(computed)).then_some(out)
+}
+
+/// The variable or blank node at an end of a path; `None` for a constant.
+fn end_name(t: &TermPattern) -> Option<String> {
+    match t {
+        TermPattern::Variable(v) => Some(v.as_str().to_owned()),
+        TermPattern::BlankNode(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Whether a path may have no steps, and so join a node to itself.
+fn may_be_empty(p: &PropertyPathExpression) -> bool {
+    match p {
+        PropertyPathExpression::NamedNode(_) | PropertyPathExpression::NegatedPropertySet(_) => {
+            false
+        }
+        PropertyPathExpression::Reverse(p) | PropertyPathExpression::OneOrMore(p) => {
+            may_be_empty(p)
+        }
+        PropertyPathExpression::Sequence(a, b) => may_be_empty(a) && may_be_empty(b),
+        PropertyPathExpression::Alternative(a, b) => may_be_empty(a) || may_be_empty(b),
+        _ => true,
+    }
+}
+
+const HAS_PERIOD: &str = "http://w3id.org/tripletrail/fn#hasPeriod";
+
+/// What `tt:hasPeriod` reads: the OWL-Time terms of `owltime.rs` in the `tripletrail` crate,
+/// and the dates written on the period itself.
+const PERIOD_READS: [&str; 27] = [
+    "http://www.w3.org/2006/time#hasBeginning",
+    "http://www.w3.org/2006/time#hasEnd",
+    "http://www.w3.org/2006/time#hasTime",
+    "http://www.w3.org/2006/time#hasXSDDuration",
+    "http://www.w3.org/2006/time#inDateTime",
+    "http://www.w3.org/2006/time#inTimePosition",
+    "http://www.w3.org/2006/time#numericPosition",
+    "http://www.w3.org/2006/time#nominalPosition",
+    "http://www.w3.org/2006/time#hasTRS",
+    "http://www.w3.org/2006/time#inXSDDateTimeStamp",
+    "http://www.w3.org/2006/time#inXSDDateTime",
+    "http://www.w3.org/2006/time#inXSDDate",
+    "http://www.w3.org/2006/time#inXSDgYearMonth",
+    "http://www.w3.org/2006/time#inXSDgYear",
+    "http://www.w3.org/2006/time#year",
+    "http://www.w3.org/2006/time#month",
+    "http://www.w3.org/2006/time#day",
+    "http://www.w3.org/2006/time#hour",
+    "http://www.w3.org/2006/time#minute",
+    "http://www.w3.org/2006/time#second",
+    "http://www.w3.org/2006/time#unitType",
+    "http://www.w3.org/ns/dcat#startDate",
+    "http://www.w3.org/ns/dcat#endDate",
+    "http://schema.org/startDate",
+    "http://schema.org/endDate",
+    "https://schema.org/startDate",
+    "https://schema.org/endDate",
+];
+
+/// Where the predicates are that the query engine computes (property functions and text
+/// search), from triples of other predicates.
+const PROPERTY_FUNCTIONS: [&str; 6] = [
+    "http://w3id.org/tripletrail/",
+    "http://jena.apache.org/",
+    "http://jena.hpl.hp.com/",
+    "http://www.bigdata.com/",
+    "http://www.ontotext.com/",
+    "https://qlever.cs.uni-freiburg.de/",
+];
+
+/// Where the functions are that read their arguments only. Any other may be an
+/// `sh:SPARQLFunction`, whose body reads the store.
+const PURE_FUNCTIONS: [&str; 9] = [
+    "http://www.w3.org/2001/XMLSchema#",
+    "http://www.w3.org/2005/xpath-functions",
+    "http://www.opengis.net/def/function/geosparql/",
+    "http://w3id.org/tripletrail/",
+    "http://jena.apache.org/",
+    "http://jena.hpl.hp.com/",
+    "http://www.ontotext.com/sparql/functions/",
+    "http://spinrdf.org/spif#",
+    "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+];
+
 /// What a rule may read or write, as predicate IRIs, except that `rdf:type` with a known
 /// class is the class's key ([`type_key`]); plain `rdf:type` stands for any class.
 const TYPE_KEY: char = '\u{1}';
@@ -952,7 +1071,7 @@ fn key_of(predicate: &str, object: Option<&str>) -> String {
 }
 
 /// Whether a rule writing `writes` may change what a rule reading `reads` sees.
-fn meets(writes: &BTreeSet<String>, reads: &BTreeSet<String>) -> bool {
+pub(crate) fn meets(writes: &BTreeSet<String>, reads: &BTreeSet<String>) -> bool {
     let any_type = rdf::TYPE.as_str();
     writes.iter().any(|w| {
         if w == any_type {
@@ -1674,6 +1793,12 @@ struct Reads<'a> {
     /// Variables a FILTER around the pattern being walked keeps to a few constant IRIs.
     filtered: rustc_hash::FxHashMap<String, BTreeSet<String>>,
     seen: FxHashSet<ShapeId>,
+    /// A function was called that may read the store.
+    calls_unknown: bool,
+    /// The ends of the paths that may have no steps.
+    empty_paths: Vec<(TermPattern, TermPattern)>,
+    /// The variables and blank nodes of the triple patterns.
+    bound: BTreeSet<String>,
 }
 
 impl<'a> Reads<'a> {
@@ -1686,6 +1811,9 @@ impl<'a> Reads<'a> {
             opaque: false,
             filtered: Default::default(),
             seen: FxHashSet::default(),
+            calls_unknown: false,
+            empty_paths: Vec::new(),
+            bound: BTreeSet::new(),
         }
     }
 
@@ -1912,6 +2040,10 @@ impl<'a> Reads<'a> {
                 self.expression(c)?;
             }
             Expression::Coalesce(list) | Expression::FunctionCall(_, list) => {
+                if let Expression::FunctionCall(Function::Custom(f), _) = e {
+                    self.calls_unknown |=
+                        !PURE_FUNCTIONS.iter().any(|ns| f.as_str().starts_with(ns));
+                }
                 for e in list {
                     self.expression(e)?;
                 }
@@ -1927,6 +2059,8 @@ impl<'a> Reads<'a> {
         match p {
             GraphPattern::Bgp { patterns } => {
                 for t in patterns {
+                    self.bound
+                        .extend([&t.subject, &t.object].into_iter().filter_map(end_name));
                     match &t.predicate {
                         NamedNodePattern::NamedNode(n) => {
                             let class = match &t.object {
@@ -1960,7 +2094,16 @@ impl<'a> Reads<'a> {
                     }
                 }
             }
-            GraphPattern::Path { path, .. } => self.path(path)?,
+            GraphPattern::Path {
+                subject,
+                path,
+                object,
+            } => {
+                if may_be_empty(path) {
+                    self.empty_paths.push((subject.clone(), object.clone()));
+                }
+                self.path(path)?
+            }
             GraphPattern::Join { left, right } | GraphPattern::Union { left, right } => {
                 self.pattern(left)?;
                 self.pattern(right)?;
