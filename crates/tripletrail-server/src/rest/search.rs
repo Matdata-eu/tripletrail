@@ -1679,7 +1679,7 @@ fn histogram(
         entry,
         &format!(
             "SELECT (MIN(?v) AS ?lo) (MAX(?v) AS ?hi) (COUNT(DISTINCT ?s) AS ?t) \
-             (MIN(IF(?v = FLOOR(?v), 1, 0)) AS ?whole) WHERE {{\n  {body}\n}}"
+             (MIN(?w) AS ?whole) WHERE {{\n  {body}\n  BIND(IF(?v = FLOOR(?v), 1, 0) AS ?w)\n}}"
         ),
         timeout,
         view,

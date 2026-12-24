@@ -146,18 +146,23 @@ fn a_geometrys_functions_match_the_evaluator() {
             ));
             queries.push(format!("SELECT (SUM(geof:{f}(?g)) AS ?a) {{ {lines} }}"));
             // As the Search page's bars ask.
-            let bars = format!("{lines} FILTER(BOUND(?v)) FILTER(isNumeric(?v))");
-            queries.push(format!(
-                "SELECT (MIN(?v) AS ?a) (MAX(?v) AS ?b) (COUNT(DISTINCT ?s) AS ?c)
-                 (MIN(IF(?v = FLOOR(?v), 1, 0)) AS ?d) {{ {bars} }}"
-            ));
-            queries.push(format!(
-                "SELECT ?b (COUNT(DISTINCT ?s) AS ?c) {{ {bars}
+            for bars in [
+                format!("{lines} FILTER(isNumeric(?v))"),
+                format!("{lines} FILTER(BOUND(?v)) FILTER(isNumeric(?v))"),
+                format!("{lines} FILTER(!isNumeric(?v / 0) || isNumeric(?v))"),
+            ] {
+                queries.push(format!(
+                    "SELECT (MIN(?v) AS ?a) (MAX(?v) AS ?b) (COUNT(DISTINCT ?s) AS ?c)
+                 (MIN(?w) AS ?d) {{ {bars} BIND(IF(?v = FLOOR(?v), 1, 0) AS ?w) }}"
+                ));
+                queries.push(format!(
+                    "SELECT ?b (COUNT(DISTINCT ?s) AS ?c) {{ {bars}
                  BIND(IF(?v >= 1e5, 9, FLOOR((?v - 10.5) / 1e4)) AS ?b) }} GROUP BY ?b"
-            ));
-            queries.push(format!(
-                "SELECT ?s {{ {bars} FILTER(?v * 2 > 100 && ?v != 50) }}"
-            ));
+                ));
+                queries.push(format!(
+                    "SELECT ?s {{ {bars} FILTER(?v * 2 > 100 && ?v != 50) }}"
+                ));
+            }
         }
     }
     // Values that are not in the store, and are no numbers.
@@ -171,11 +176,23 @@ fn a_geometrys_functions_match_the_evaluator() {
     queries.push(format!(
         "SELECT ?s ?v {{ {all} BIND(geof:envelope(?g) AS ?e) BIND(geof:dimension(?e) AS ?v) }}"
     ));
+    let mut slow = Vec::new();
     for q in &queries {
         let (ids, evaluator) = (
             rows(&e, &format!("{P}{q}")),
             rows(&e, &format!("{EVALUATOR}{P}{q}")),
         );
         assert_eq!(ids, evaluator, "{q}");
+        let plan = e.explain(&format!("{P}{q}")).unwrap();
+        // What a `BIND` gives, as on the Search page, is not computed row by row. A division by
+        // zero, an OPTIONAL and a geometry the query makes may be the evaluator's.
+        let on_ids = q.contains("BIND(")
+            && !["?v / 0", "?v != 50", "OPTIONAL", "geof:envelope"]
+                .iter()
+                .any(|part| q.contains(part));
+        if on_ids && !plan.contains(r#""executor":"ids""#) {
+            slow.push(q);
+        }
     }
+    assert!(slow.is_empty(), "{slow:#?}");
 }

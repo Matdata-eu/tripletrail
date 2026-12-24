@@ -2498,6 +2498,23 @@ impl Eval<'_> {
                     }))
                 })
             }
+            // Of a value that is computed, as a filter on a `BIND` becomes: `FILTER(isNumeric(?v))`
+            // after `BIND(geof:metricLength(?g) AS ?v)` (#1692).
+            E::FunctionCall(Function::IsNumeric, args) if computed_number(args).is_some() => {
+                let value = crate::idvalue::compile(
+                    computed_number(args)?,
+                    t,
+                    self.snapshot,
+                    crate::idvalue::Ahead::Span(rows.start, rows.end),
+                )?;
+                Box::new(move |row| {
+                    Some(
+                        value(row)?
+                            .ok()
+                            .map(|v| !matches!(v, crate::idvalue::Value::DateTime { .. })),
+                    )
+                })
+            }
             E::FunctionCall(Function::IsNumeric, args) => {
                 let [E::Variable(v)] = args.as_slice() else {
                     return None;
@@ -3304,6 +3321,14 @@ fn is_empty<'e>(f: &Function, args: &'e [Expression]) -> Option<&'e Variable> {
         .map(|(v, _)| v)
 }
 
+/// The one argument of `isNumeric`, when the kernels compute it.
+fn computed_number(args: &[Expression]) -> Option<&Expression> {
+    match args {
+        [a] if computed(a) && value_expression(a) => Some(a),
+        _ => None,
+    }
+}
+
 /// Not a plain variable or constant (those `=` compares as terms first).
 fn computed(e: &Expression) -> bool {
     !matches!(
@@ -3478,6 +3503,7 @@ fn covered(e: &Expression) -> bool {
         E::In(a, list) => list
             .iter()
             .all(|b| filter_covered(&E::Equal(a.clone(), Box::new(b.clone())))),
+        E::FunctionCall(Function::IsNumeric, args) if computed_number(args).is_some() => true,
         E::FunctionCall(
             Function::IsLiteral | Function::IsIri | Function::IsBlank | Function::IsNumeric,
             args,
