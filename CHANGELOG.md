@@ -97,6 +97,9 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- Python: other threads run while `Engine.query` evaluates a query. It held the GIL until the query
+  was evaluated, so one slow query stopped every other request of a threaded web application, and
+  queries on several threads ran one after another (#1720).
 
 ## 0.7.0 - 2026-12-23
 
