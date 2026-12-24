@@ -2657,6 +2657,7 @@ registration with a *Web* redirect URI) with the redirect URI
 | `redirectUri` | This server's public URL, ending in `/$/sso/callback`, exactly as registered: `https` (`http` only on this machine, for tests). Its origin is the server's public origin (below). |
 | `scopes` | The scopes asked for (default `openid profile email`); `openid` is needed. |
 | `sessionHours` | How long a session lasts (default 8, at most 720). |
+| `signOutAtProvider` | `true`: **Sign out** also [signs the browser out at the provider](#signing-out-at-the-provider-too) (default `false`). |
 
 A browser that opens the web UI without credentials (and without `anonymous`) is sent to
 `/$/sso/login`, then to the provider; the provider sends it back to `/$/sso/callback`, where
@@ -2685,7 +2686,8 @@ A token or key sent in `Authorization` wins over the cookie.
 | `GET /$/sso` | The sign-in choices (`signIn`: `name`, `issuer`, `login`) and who is signed in (`signedIn`: `agent`, `groups`, `groupClaims` (the claim each group came from), `issuer`, `ends`, or `null`). Without browser sign-in, and in the open edition, `{"signIn": [], "signedIn": null}`; the other paths are then `404`. |
 | `GET /$/sso/login?issuer=N&return=PATH` | Starts a sign-in with issuer `N` (by default the first with a `browser`), coming back to `PATH`. |
 | `GET /$/sso/callback` | Where the provider sends the browser back. |
-| `POST /$/sso/logout` | Ends the session (from the server's own pages) and clears the cookie: `204`. It does not sign out at the provider. |
+| `POST /$/sso/logout` | Ends the session (from the server's own pages) and clears the cookie: `204`. With `signOutAtProvider`, `200` and `{"signOutAtProvider": URL}`: the page sends the browser there, and it comes back to `PATH` (`?return=PATH`, a path on this server). |
+| `GET /$/sso/signed-out?state=S` | Where the provider sends the browser after signing it out: on to the `PATH` of that sign-out, once, or to the web UI. |
 
 These answer without credentials. Signing in needs a licence that covers `sso` (`403`
 otherwise), and so does using a session. In the web UI, the key button shows who is signed
@@ -2705,6 +2707,29 @@ at once): that page answers without sending the browser to sign in, shows no dat
 **Sign in**, back to `PATH`. When a session ends while a page is open, the next data
 call that answers 401 sends the browser through the sign-in again, back to the same page. One
 public origin serves both: the session cookie is the server's (`SameSite=Lax`, path `/`).
+
+#### Signing out at the provider too
+
+**Sign out** ends the session here. The provider still knows the browser, so the next **Sign
+in**, by anyone at that browser, can go through without a password. On shared computers, set
+`"signOutAtProvider": true` in `browser` (enterprise#202): **Sign out** in the web UI and in the
+tools app then also signs the browser out at the provider, which asks for the password at the
+next sign-in. It is off by default for two reasons:
+
+- the provider has to know the address it sends the browser back to:
+  `https://<your server>/$/sso/signed-out`, which is `redirectUri` with `signed-out` in place of
+  `callback`. Register it first, or the provider shows an error page after signing out;
+- it signs the person out of the provider, and so of their other applications there too.
+
+This is OpenID Connect's
+[RP-initiated logout](https://openid.net/specs/openid-connect-rpinitiated-1_0.html). The provider
+offers it when its discovery document names an `end_session_endpoint`; when it does not, or
+cannot be reached, signing out ends the session here only, and the log says so once at start (not
+when the option is turned on in a running server). The server keeps the session's ID token in memory to sign out with (`id_token_hint`), until the
+session ends; one longer than 4 KiB is left out, and the provider may then ask the person to
+confirm. The provider is not told which page the browser goes back to: the server keeps that,
+for 10 minutes, and it is always one of its own. Changing the option signs everyone out here
+once.
 
 #### Setting up Keycloak
 
@@ -2727,7 +2752,9 @@ This setup is tested against Keycloak 26. In the realm that holds your people (`
    *Client authentication* and *Standard flow* on. Its *Valid redirect URIs* is your
    `redirectUri`, and its client id and secret go in `browser`. Give it the group mapper of
    step 3 as well. Keycloak checks the PKCE code challenge if you set *Proof Key for Code
-   Exchange Code Challenge Method* to `S256`, and TripleTrail always sends one.
+   Exchange Code Challenge Method* to `S256`, and TripleTrail always sends one. For
+   [`signOutAtProvider`](#signing-out-at-the-provider-too), add
+   `https://<your server>/$/sso/signed-out` to *Valid post logout redirect URIs*.
 
 The issuer is `https://<keycloak>/realms/<realm>`. The keys are found through its discovery
 document, so `jwksUri` is not needed. For an agent IRI that survives renaming a person, use
@@ -2775,7 +2802,10 @@ In the Entra admin center, under *App registrations*:
      *Groups assigned to the application*, or use app roles.
 4. **The browser sign-in** (optional). Under *Authentication*, add the *Web* platform with your
    `redirectUri`. Under *Certificates & secrets*, add a client secret for `clientSecret`. The
-   `clientId` is the application id. App roles and the groups claim are in ID tokens too.
+   `clientId` is the application id. App roles and the groups claim are in ID tokens too. For
+   [`signOutAtProvider`](#signing-out-at-the-provider-too), add
+   `https://<your server>/$/sso/signed-out` as a second redirect URI of the *Web* platform. That
+   option is tested against Keycloak, not yet against Entra ID.
 
 The issuer is `https://login.microsoftonline.com/<tenant-id>/v2.0`. Use `{oid}` for the agent:
 `oid` is the person's (or application's) object id, the same in every application of the

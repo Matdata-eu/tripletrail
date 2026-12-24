@@ -60,11 +60,29 @@ function away(back, login) {
   location.assign(loginUrl(login, back));
   return true;
 }
+const LEFT = "tripletrail-tools-sso-left";
+let left = null;
+/** Whether the sign-out that led to this page went by the provider too. The mark is for that one
+ *  visit: a session that ends by itself later, in the same tab, did not. */
+function leftProvider() {
+  if (left === null) {
+    try { left = !!sessionStorage.getItem(LEFT); sessionStorage.removeItem(LEFT); } catch (e) { left = false; }
+  }
+  return left;
+}
 /** Ends this browser's single sign-on session, then loads the page again, or goes to `then`
- *  (the signed-out page, when the page would sign in again at once: enterprise#200). */
+ *  (the signed-out page, when the page would sign in again at once: enterprise#200). When the
+ *  server names an address to sign out at the provider too (enterprise#202), the browser goes
+ *  there first, and the provider sends it back to the same page. */
 async function endSession(logout, then) {
-  try { await fetch(logout, { method: "POST" }); } catch (e) { /* signed out or not, the page loads again */ }
-  if (then) location.replace(then); else location.reload();
+  let at = null;
+  try {
+    const back = then || location.pathname + location.search + location.hash;
+    const r = await fetch(logout + "?return=" + encodeURIComponent(back), { method: "POST" });
+    if (r.status === 200) at = (await r.json()).signOutAtProvider;
+  } catch (e) { /* signed out or not, the page loads again */ }
+  try { if (at && then) sessionStorage.setItem(LEFT, "1"); else sessionStorage.removeItem(LEFT); } catch (e) { /* storage off */ }
+  if (at) location.replace(at); else if (then) location.replace(then); else location.reload();
 }
 
 let open = null;
@@ -128,4 +146,4 @@ function signOut() {
   location.reload();
 }
 
-export { key, headers, ours, dialog, signOut, disable, loginUrl, away, endSession, KEY };
+export { key, headers, ours, dialog, signOut, disable, loginUrl, away, endSession, leftProvider, KEY };

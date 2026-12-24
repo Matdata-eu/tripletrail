@@ -292,6 +292,8 @@ impl Auth {
         admin_token: Option<&str>,
     ) -> Result<Self, String> {
         let config = read_config(path)?;
+        #[cfg(feature = "enterprise")]
+        say_sign_out_problems(&config);
         let modified = modified_all(path, &config.files);
         let builtin = [(update_token, WRITER), (admin_token, ADMIN)]
             .into_iter()
@@ -2037,6 +2039,22 @@ fn keep_sign_in(old: &Config, new: &mut Config) {
         new.oidc = old.oidc.clone();
         new.sign_in = old.sign_in.clone();
     }
+}
+
+/// Says in the log which issuers cannot sign a browser out at the provider though they are set up
+/// for it (enterprise#202). In the background: it asks the providers.
+#[cfg(feature = "enterprise")]
+fn say_sign_out_problems(config: &Config) {
+    let Some(sign_in) = config.sign_in.clone().filter(|s| s.signs_out_at_provider()) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("sso-check".to_owned())
+        .spawn(move || {
+            for problem in sign_in.sign_out_problems() {
+                eprintln!("tripletrail: {problem}");
+            }
+        });
 }
 
 /// The session id in a request's `Cookie` header.
