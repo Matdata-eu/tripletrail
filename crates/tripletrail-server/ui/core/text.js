@@ -6,6 +6,7 @@
 const EN = {
   "query.matguiFailed": "MatGUI could not be loaded from {url}",
   "query.updateSucceeded": "Update succeeded.",
+  "query.warning": "Warning: {text}",
   "query.workspace": "Workbench workspace {id}",
   "query.alias": "alias, ",
   "query.workspaceMode": "workspace, read-only",

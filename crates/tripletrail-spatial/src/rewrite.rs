@@ -13,7 +13,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::{
     Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, ST, geom_predicate, is_supported_crs,
-    parse_wkt_literal, strict_crs,
+    mixed_crs_notes, parse_wkt_literal, strict_crs,
 };
 use tripletrail_store::{IdRows, TermId};
 
@@ -787,6 +787,25 @@ fn searches(
         }
     }
     out
+}
+
+/// Tells the query (#1763) that `plan`, which found nothing, compares geometries of one
+/// coordinate system, when `index` has geometries in another one than the constant's or, for
+/// a join, in several: the index passes over them, so no function is called that would say so.
+fn note_left_out(index: &SpatialIndex, plan: &Plan, constant: Option<&Geom>) {
+    let Some(notes) = mixed_crs_notes().filter(|_| !plan.crosses_crs()) else {
+        return;
+    };
+    let spaces = index.spaces();
+    let Some(one) = constant
+        .map(|g| &g.crs)
+        .or_else(|| spaces.first().map(|(c, _)| c))
+    else {
+        return;
+    };
+    if let Some((other, _)) = spaces.iter().find(|(c, _)| !same_space(c, one)) {
+        notes.note(other, one);
+    }
 }
 
 /// A box as `[west, south, east, north]`.
@@ -2269,6 +2288,9 @@ struct Rewriter<'a> {
     /// `distance_bound` to it, so that the `BIND` is dropped.
     distance_binds: Vec<(Variable, Expression)>,
     distance_bound: Option<Variable>,
+    /// Whether the last join found a pair of two different geometries (#1763): the pairs of a
+    /// geometry with itself, in a join of a class with itself, say nothing.
+    met: bool,
     /// The bytes of the literals put in `VALUES` blocks of constant tests so far (#1551).
     injected: usize,
 }
@@ -2344,6 +2366,7 @@ impl<'a> Rewriter<'a> {
             exists: 0,
             distance_binds: Vec::new(),
             distance_bound: None,
+            met: false,
             injected: 0,
         }
     }
@@ -3005,6 +3028,27 @@ impl<'a> Rewriter<'a> {
         }
         self.stats.sweeps += 1;
         self.stats.candidates += found.len();
+        // The sides' own geometries tell which systems were not compared (#1763).
+        self.met = true;
+        let id_of = |side: &IdSide, at: u32| side.geometries[at as usize].id;
+        let (probe_side, other_side) = if probe_a {
+            (side_a, side_b)
+        } else {
+            (side_b, side_a)
+        };
+        if let Some(notes) = mixed_crs_notes().filter(|_| !plan.crosses_crs())
+            && found
+                .iter()
+                .all(|&(p, o, _)| id_of(probe_side, p) == id_of(other_side, o))
+            && let Some(first) = side_a.geometries.first()
+            && let Some(far) = side_a
+                .geometries
+                .iter()
+                .chain(&side_b.geometries)
+                .find(|g| !same_space(&g.crs, &first.crs))
+        {
+            notes.note(&far.crs, &first.crs);
+        }
         // The rows of each side by geometry, then a row per pair of rows.
         let (rows_a, rows_b) = (
             RowsByGeometry::new(side_a, threads),
@@ -3340,6 +3384,7 @@ impl<'a> Rewriter<'a> {
         let budget = self.ctx.query_memory();
         let past = |bytes: usize| budget.is_some_and(|b| bytes.saturating_mul(VALUES_COPIES) > b);
         let count = pairs.len();
+        let met = pairs.iter().any(|(p, o)| p != o);
         let found = (!past(count.saturating_mul(size_of::<Option<GroundTerm>>())))
             .then(|| match self.materialized((probe_var, other_var), &pairs) {
                 Some(found) => found,
@@ -3360,6 +3405,7 @@ impl<'a> Rewriter<'a> {
         };
         self.stats.joins += 1;
         self.stats.candidates += count;
+        self.met = met;
         Some(found)
     }
 
@@ -3559,6 +3605,9 @@ impl<'a> Rewriter<'a> {
                         continue;
                     }
                     if let Some((index, slots)) = self.constant_candidates(plan, &constant) {
+                        if slots.is_empty() {
+                            note_left_out(&index, plan, parse_wkt_literal(&constant).as_deref());
+                        }
                         // Within the query memory (#1551): a block of literals is copied on
                         // its way to the evaluator, none of it counted there. Past it the
                         // candidates join as a table of their term ids, 8 bytes each
@@ -3632,9 +3681,15 @@ impl<'a> Rewriter<'a> {
                     // A block left out below takes its distances with it: its BIND stays, and
                     // that of an earlier join's block is still bound there.
                     let bound = self.distance_bound.clone();
+                    self.met = true;
                     if let Some((values, sides)) =
                         self.join_values(plan, (&a, &b), &inner, &given, &left, &conjuncts)
                     {
+                        if !self.met
+                            && let Some(index) = self.index()
+                        {
+                            note_left_out(&index, plan, None);
+                        }
                         // The block must bind what links it, or the join would not hold.
                         let scope = in_scope(&values);
                         if !linked.iter().all(|v| scope.contains(v)) {
