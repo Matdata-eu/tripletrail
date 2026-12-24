@@ -5,8 +5,9 @@
 //! - `GET /{ds}/search/classes`: the classes to search, with the properties to search them
 //!   by: what the builder offers, and the SPARQL path it writes for each.
 
-use super::{ApiSet, Field, GEOF, WKT, reference, sets_for};
+use super::{ApiSet, Field, reference, sets_for};
 use crate::admin::Entry;
+use crate::area::{Area, AreaSpec};
 use crate::{HttpError, Params, Reply, State, View};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -68,7 +69,21 @@ pub(crate) fn labels(
         PER_CLASS
     };
     let classes: Vec<NamedNode> = chosen.iter().map(|s| s.class.clone()).collect();
-    let found = crate::tiles::label_matches(entry, &classes, q, timeout, view)?;
+    let mut found = crate::tiles::label_matches(entry, &classes, q, timeout, view)?;
+    // Only those an `area` can name (#1669): with a geometry of their own the caller may read.
+    match params.get("geometry").map(str::trim) {
+        None | Some("" | "false") => {}
+        Some("true") => {
+            let iris: Vec<&NamedNode> = found.iter().map(|(iri, ..)| iri).collect();
+            let placed = crate::area::with_geometry(entry, view, &iris, timeout)?;
+            found.retain(|(iri, ..)| placed.contains(iri));
+        }
+        Some(other) => {
+            return Err(HttpError::bad_request(format!(
+                "geometry={other}: true or false"
+            )));
+        }
+    }
     let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let mut results = Vec::new();
     let mut counts: HashMap<NamedNode, usize> = HashMap::new();
@@ -584,8 +599,8 @@ struct Model {
     class: String,
     conditions: Vec<Condition>,
     show: Vec<String>,
-    /// A map area (`minLon,minLat,maxLon,maxLat`, CRS84) the resources' geometry meets, as WKT.
-    area: Option<String>,
+    /// The area the resources' geometry is in a relation to (#1645).
+    area: Option<AreaSpec>,
     /// The key the rows are sorted by (`label` by default) and whether descending (#81).
     sort: Option<(String, bool)>,
     /// Words the resource's label holds, case aside (#81).
@@ -673,16 +688,12 @@ fn model(params: &Params) -> Result<Model, HttpError> {
         .collect();
     let area = match m.get("area") {
         None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::Array(a)) => Some(
-            a.iter()
-                .map(|n| text_of(Some(n)))
-                .collect::<Vec<_>>()
-                .join(","),
-        ),
-        Some(a) => Some(text_of(Some(a))),
+        Some(a) => Some(area_spec(a)?),
+    };
+    // Said rather than ignored, which would answer the search without it (#1469).
+    if m.get("near").is_some_and(|n| !n.is_null()) {
+        return Err(HttpError(422, "near is not supported yet".to_owned()));
     }
-    .map(|a| crate::ogc::crs84_bbox(&a))
-    .transpose()?;
     let sort = match m.get("sort") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::String(key)) => Some((key.clone(), false)),
@@ -724,6 +735,94 @@ fn model(params: &Params) -> Result<Model, HttpError> {
         q,
         ids,
     })
+}
+
+/// The `area` of a search (#1645): a map's box (`[minLon, minLat, maxLon, maxLat]` in CRS84, or
+/// the same as text), which the geometry intersects, or `{"geometry", "rel", "dist"}`, with a
+/// geometry as WKT, a resource's IRI or such a box, and `rel` and `dist` as the map takes them.
+fn area_spec(area: &Value) -> Result<AreaSpec, HttpError> {
+    let bad = |message: String| HttpError::bad_request(message);
+    let bbox = |numbers: &[Value]| -> Result<String, HttpError> {
+        let text: Vec<String> = numbers
+            .iter()
+            .map(|n| match n {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .collect();
+        crate::ogc::crs84_bbox(&text.join(","))
+    };
+    let of = match area {
+        Value::Array(a) => return AreaSpec::parse(&bbox(a)?, None, None),
+        Value::String(text) => {
+            return AreaSpec::parse(&crate::ogc::crs84_bbox(text)?, None, None);
+        }
+        Value::Object(of) => of,
+        other => return Err(bad(format!("area {other}: a box or an object"))),
+    };
+    // A misspelt `rel` would otherwise silently be `intersects`.
+    if let Some(name) = of
+        .keys()
+        .find(|k| !matches!(k.as_str(), "geometry" | "rel" | "dist"))
+    {
+        return Err(bad(format!(
+            "Unknown member {name} of area: geometry, rel or dist"
+        )));
+    }
+    let given = |name: &str| of.get(name).filter(|v| !v.is_null());
+    let geometry = match given("geometry") {
+        Some(Value::Array(a)) => bbox(a)?,
+        Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+        _ => {
+            return Err(bad(
+                "area needs a geometry: WKT, a resource's IRI or a box".to_owned()
+            ));
+        }
+    };
+    let rel = match given("rel") {
+        None => None,
+        Some(Value::String(rel)) => Some(rel.as_str()),
+        Some(other) => return Err(bad(format!("rel={other}: the name of a relation"))),
+    };
+    let dist = match given("dist") {
+        None => None,
+        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(other) => return Err(bad(format!("dist={other}: a number of metres"))),
+    };
+    let spec = AreaSpec::parse(&geometry, rel, dist.as_deref())?;
+    if spec.layer().is_some() {
+        return Err(bad(format!(
+            "area {geometry}: a search takes no layer, only WKT, a resource's IRI or a box"
+        )));
+    }
+    Ok(spec)
+}
+
+/// The class of `m`.
+fn class_of<'a>(sets: &'a [ApiSet], m: &Model) -> Result<&'a ApiSet, HttpError> {
+    sets.iter()
+        .find(|s| s.slug == m.class || s.class.as_str() == m.class)
+        .ok_or_else(|| HttpError(404, format!("No class {} to search", m.class)))
+}
+
+/// The area of `m` with its geometry read, once for all the queries of a request.
+fn area_of(
+    sets: &[ApiSet],
+    m: &Model,
+    entry: &Entry,
+    view: &View,
+) -> Result<Option<Area>, HttpError> {
+    let set = class_of(sets, m)?;
+    let Some(spec) = &m.area else {
+        return Ok(None);
+    };
+    if set.geometry.is_none() {
+        return Err(HttpError(
+            422,
+            format!("{} has no geometry to search an area on", set.title),
+        ));
+    }
+    spec.read(entry, view).map(Some)
 }
 
 /// A column of the answer: the variable, the property, and the variable of a reference's label.
@@ -842,18 +941,16 @@ fn condition<'a>(
 /// The class of `m` and the patterns of its conditions (but the `skip`th) on `?s`, with the
 /// columns they show.
 type Pattern<'a> = (&'a ApiSet, Vec<String>, Vec<Column<'a>>);
-/// With `near`, a map area narrows a line way by its lines' boxes (see
-/// [`crate::geometry_ways::Ways::near`]); the SPARQL shown to users has no `near`.
+/// `area` is that of `m` ([`area_of`]). With `near`, it narrows a line way by its lines' boxes
+/// (see [`crate::geometry_ways::Ways::near`]); the SPARQL shown to users has no `near`.
 fn pattern<'a>(
     sets: &'a [ApiSet],
     m: &Model,
+    area: Option<&Area>,
     skip: Option<usize>,
     near: Option<(&Entry, &View)>,
 ) -> Result<Pattern<'a>, HttpError> {
-    let set = sets
-        .iter()
-        .find(|s| s.slug == m.class || s.class.as_str() == m.class)
-        .ok_or_else(|| HttpError(404, format!("No class {} to search", m.class)))?;
+    let set = class_of(sets, m)?;
     // Records are resources with an IRI (#1382): a blank node has no address to open, page or
     // link to, so it is neither listed nor counted.
     let mut pattern = vec![set.members("?s"), "FILTER(isIRI(?s))".to_owned()];
@@ -861,22 +958,17 @@ fn pattern<'a>(
         let ids: Vec<String> = m.ids.iter().map(ToString::to_string).collect();
         pattern.insert(0, format!("VALUES ?s {{ {} }}", ids.join(" ")));
     }
-    if let Some(wkt) = &m.area {
-        let geometry = set.geometry.as_ref().ok_or_else(|| {
-            HttpError(
-                422,
-                format!("{} has no geometry to search a map area on", set.title),
-            )
-        })?;
-        let geometry = match near {
-            Some((entry, view)) => geometry.near(entry, view, "?s", wkt),
-            None => geometry.clone(),
-        };
-        pattern.push(geometry.filtered(
-            "?s",
-            "?area",
-            &format!("FILTER(<{GEOF}sfIntersects>(?area, \"{wkt}\"^^<{WKT}>))"),
-        ));
+    if let (Some(area), Some(ways)) = (area, &set.geometry) {
+        // A search reads its whole class, for its rows as for its count: they are in order. So
+        // MINUS for disjoint, 4 times faster on a million resources than a test of each.
+        let filter = area.filter(ways, "?s", true, near);
+        if area.is_disjoint() {
+            pattern.push(format!(
+                "FILTER EXISTS {{ {} }}",
+                ways.pattern("?s", "?areaG")
+            ));
+        }
+        pattern.push(filter.sparql.trim_start().to_owned());
     }
     let mut columns: Vec<Column> = Vec::new();
     for (i, w) in m.conditions.iter().enumerate() {
@@ -925,13 +1017,14 @@ enum Ask {
 fn sparql<'a>(
     sets: &'a [ApiSet],
     m: &Model,
+    area: Option<&Area>,
     limit: usize,
     offset: usize,
     ask: Ask,
     near: Option<(&Entry, &View)>,
 ) -> Result<(String, &'a ApiSet, Vec<Column<'a>>), HttpError> {
     let bad = |m: String| HttpError(422, m);
-    let (set, mut pattern, mut columns) = pattern(sets, m, None, near)?;
+    let (set, mut pattern, mut columns) = pattern(sets, m, area, None, near)?;
     // `q`: the label holds the text, case aside (a class without a label path: its IRI).
     if let Some(q) = &m.q {
         let text = match &set.label {
@@ -1114,7 +1207,8 @@ pub(crate) fn values(
         None => None,
     };
     let sets = sets_for(state, entry, view, Reader::Search)?;
-    let (set, mut pattern, _) = pattern(&sets, &m, at, Some((entry, view)))?;
+    let area = area_of(&sets, &m, entry, view)?;
+    let (set, mut pattern, _) = pattern(&sets, &m, area.as_ref(), at, Some((entry, view)))?;
     let field = set
         .fields
         .iter()
@@ -1299,7 +1393,8 @@ pub(crate) fn query_text(
 ) -> Result<Reply, HttpError> {
     let m = model(params)?;
     let sets = sets_for(state, entry, view, Reader::Search)?;
-    let (query, _, _) = sparql(&sets, &m, rows(params)?, 0, Ask::Whole, None)?;
+    let area = area_of(&sets, &m, entry, view)?;
+    let (query, _, _) = sparql(&sets, &m, area.as_ref(), rows(params)?, 0, Ask::Whole, None)?;
     Ok(Reply::bytes(
         200,
         "application/sparql-query; charset=utf-8",
@@ -1364,8 +1459,18 @@ pub(crate) fn results(
             })?,
     };
     let sets = sets_for(state, entry, view, Reader::Search)?;
-    let (query, set, columns) = sparql(&sets, &m, limit, offset, Ask::Rows, Some((entry, view)))?;
-    let (counting, _, _) = sparql(&sets, &m, limit, 0, Ask::Count, Some((entry, view)))?;
+    let area = area_of(&sets, &m, entry, view)?;
+    let area = area.as_ref();
+    let (query, set, columns) = sparql(
+        &sets,
+        &m,
+        area,
+        limit,
+        offset,
+        Ask::Rows,
+        Some((entry, view)),
+    )?;
+    let (counting, _, _) = sparql(&sets, &m, area, limit, 0, Ask::Count, Some((entry, view)))?;
     let deadline = timeout.map(|t| std::time::Instant::now() + t);
     let left = || deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
     let found = crate::ogc::run(entry, &query, left(), view)?;

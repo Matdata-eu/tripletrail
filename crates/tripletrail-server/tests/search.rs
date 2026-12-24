@@ -49,6 +49,42 @@ fn labels(answer: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// `geometry=true` keeps the resources an `area` can name, before the 5 of a class are taken (#1669).
+#[test]
+fn labels_of_resources_with_a_geometry() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:z a ex:Stop ; rdfs:label \"Stop far\" ; geo:hasGeometry [ geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral ] .\n\
+         ex:direct a ex:Zone ; rdfs:label \"Stop zone\" ; geo:asWKT \"POINT(4 51)\"^^geo:wktLiteral .\n",
+    );
+    for i in 0..10 {
+        ttl.push_str(&format!("ex:a{i} a ex:Stop ; rdfs:label \"Stop {i}\" .\n"));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let placed = search(&base, "q=stop&geometry=true");
+    let mut found = labels(&placed);
+    found.sort_unstable();
+    assert_eq!(found, ["Stop far", "Stop zone"], "{placed}");
+    assert_eq!(labels(&search(&base, "q=stop&geometry=false")).len(), 6);
+    assert!(labels(&search(&base, "q=nothing&geometry=true")).is_empty());
+    match ureq::get(&format!("{base}/kg/search/labels?q=stop&geometry=yes")).call() {
+        Err(ureq::Error::Status(400, r)) => {
+            assert!(r.into_string().unwrap().contains("true or false"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn resources_are_found_by_their_labels() {
     let base = start();
@@ -1317,4 +1353,344 @@ fn number_values_come_in_buckets() {
             other => panic!("{params:?}: {other:?}"),
         }
     }
+}
+
+/// A server on lines, areas and points in every relation to the square 4..5 by 50..51, one of
+/// them without a geometry and one with two.
+fn shapes_around_a_square() -> String {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         ex:zone a ex:Zone ; geo:hasGeometry [ geo:asWKT \
+           \"POLYGON((4 50, 5 50, 5 51, 4 51, 4 50))\"^^geo:wktLiteral ] .\n\
+         ex:unplaced a ex:Zone .\n\
+         ex:rail a ex:Operator ; rdfs:label \"Rail\" .\n\
+         ex:none a ex:Place ; rdfs:label \"none\" ; ex:colour \"red\" .\n",
+    );
+    for (name, colour, geometries) in [
+        ("inside", "red", vec!["POINT(4.5 50.5)"]),
+        (
+            "line-inside",
+            "blue",
+            vec!["LINESTRING(4.2 50.2, 4.4 50.4)"],
+        ),
+        (
+            "around",
+            "red",
+            vec!["POLYGON((3 49, 6 49, 6 52, 3 52, 3 49))"],
+        ),
+        (
+            "equal",
+            "blue",
+            vec!["POLYGON((4 50, 5 50, 5 51, 4 51, 4 50))"],
+        ),
+        (
+            "touching",
+            "red",
+            vec!["POLYGON((5 50, 6 50, 6 51, 5 51, 5 50))"],
+        ),
+        ("crossing", "blue", vec!["LINESTRING(3.5 50.5, 5.5 50.5)"]),
+        (
+            "overlapping",
+            "red",
+            vec!["POLYGON((4.5 50.5, 5.5 50.5, 5.5 51.5, 4.5 51.5, 4.5 50.5))"],
+        ),
+        ("near", "blue", vec!["POINT(5.05 50.5)"]),
+        ("far", "red", vec!["POINT(10 60)"]),
+        // One geometry in the square and one far from it.
+        ("both", "blue", vec!["POINT(4.6 50.6)", "POINT(11 60)"]),
+    ] {
+        let geometries: Vec<String> = geometries
+            .iter()
+            .map(|w| format!("[ geo:asWKT \"{w}\"^^geo:wktLiteral ]"))
+            .collect();
+        ttl.push_str(&format!(
+            "ex:{name} a ex:Place ; rdfs:label \"{name}\" ; ex:colour \"{colour}\" ; \
+             geo:hasGeometry {} .\n",
+            geometries.join(", ")
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    base
+}
+
+/// The names of the resources of an answer, sorted.
+fn names(answer: &Value) -> Vec<String> {
+    let mut names: Vec<String> = answer["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let iri = r["iri"].as_str().unwrap();
+            iri.trim_start_matches("http://example.com/").to_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// #1645: a search by an area takes the relations of the map, and its rows, count, facet
+/// counts and SPARQL agree with each other and with the OGC API's items.
+#[test]
+fn a_search_takes_the_areas_and_relations_of_the_map() {
+    let base = shapes_around_a_square();
+    let square = "POLYGON((4 50, 5 50, 5 51, 4 51, 4 50))";
+    let relations: [(&str, Option<u32>, &[&str]); 9] = [
+        (
+            "intersects",
+            None,
+            &[
+                "around",
+                "both",
+                "crossing",
+                "equal",
+                "inside",
+                "line-inside",
+                "overlapping",
+                "touching",
+            ],
+        ),
+        ("within", None, &["both", "equal", "inside", "line-inside"]),
+        ("contains", None, &["around", "equal"]),
+        ("touches", None, &["touching"]),
+        ("crosses", None, &["crossing"]),
+        ("overlaps", None, &["overlapping"]),
+        // Not `none`, which has no geometry, nor `both`, one of whose geometries is inside.
+        ("disjoint", None, &["far", "near"]),
+        // `near` is 3.5 km from the square.
+        (
+            "dwithin",
+            Some(5_000),
+            &[
+                "around",
+                "both",
+                "crossing",
+                "equal",
+                "inside",
+                "line-inside",
+                "near",
+                "overlapping",
+                "touching",
+            ],
+        ),
+        (
+            "dwithin",
+            Some(0),
+            &[
+                "around",
+                "both",
+                "crossing",
+                "equal",
+                "inside",
+                "line-inside",
+                "overlapping",
+                "touching",
+            ],
+        ),
+    ];
+    for (rel, dist, expected) in relations {
+        // The area as WKT, and as the resource that has that geometry.
+        for area in [square, "http://example.com/zone"] {
+            let mut of = json!({ "geometry": area, "rel": rel });
+            let mut query = vec![("area", area.to_owned()), ("rel", rel.to_owned())];
+            if let Some(d) = dist {
+                of["dist"] = d.into();
+                query.push(("dist", d.to_string()));
+            }
+            let model = json!({ "class": "Place", "area": of });
+            let (status, found, body) = find(&base, &model, None);
+            assert_eq!(status, 200, "{model}: {body}");
+            assert_eq!(names(&found), expected, "{model}");
+            assert_eq!(found["count"], expected.len(), "{model}");
+            // Its facet counts: every place has one colour.
+            let colours = suggest(&base, &model, &[("key", "colour")]);
+            let sum: u64 = pairs(&colours).iter().map(|(_, n)| n).sum();
+            assert_eq!(sum, expected.len() as u64, "{model}: {colours}");
+            // The OGC API's items.
+            let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let (status, _, items) =
+                get(&format!("{base}/net/ogc/collections/Place/items"), &query);
+            assert_eq!(status, 200, "{query:?}: {items}");
+            let items: Value = serde_json::from_str(&items).unwrap();
+            let mut ids: Vec<&str> = items["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| {
+                    let id = f["id"].as_str().unwrap();
+                    id.trim_start_matches("http://example.com/")
+                })
+                .collect();
+            ids.sort_unstable();
+            assert_eq!(ids, expected, "{query:?}");
+            // The SPARQL shown, run as any query, names an IRI's geometry as WKT.
+            let (status, _, sparql) = get(
+                &format!("{base}/net/search/sparql"),
+                &[("m", &model.to_string())],
+            );
+            assert_eq!(status, 200, "{sparql}");
+            assert!(!sparql.contains("example.com/zone"), "{sparql}");
+            let (status, _, answer) = get(&format!("{base}/net/query"), &[("query", &sparql)]);
+            assert_eq!(status, 200, "{sparql}: {answer}");
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            let rows = answer["results"]["bindings"].as_array().unwrap();
+            assert_eq!(rows.len(), expected.len(), "{sparql}");
+        }
+    }
+    // With a condition, and among given resources.
+    let red = json!({ "class": "Place", "area": { "geometry": square, "rel": "within" },
+        "where": [{ "key": "colour", "op": "is", "value": "red" }] });
+    assert_eq!(names(&find(&base, &red, None).1), ["inside"]);
+    let of = json!({ "class": "Place", "area": { "geometry": square, "rel": "disjoint" },
+        "ids": ["http://example.com/far", "http://example.com/inside", "http://example.com/none"] });
+    assert_eq!(names(&find(&base, &of, None).1), ["far"]);
+}
+
+/// #1645: a box is the same area however it is written, and may take a relation too.
+#[test]
+fn a_box_is_the_same_area_in_either_form() {
+    let base = shapes_around_a_square();
+    let answers = |area: Value| {
+        let model = json!({ "class": "Place", "area": area });
+        let (status, found, body) = find(&base, &model, None);
+        assert_eq!(status, 200, "{model}: {body}");
+        let colours = suggest(&base, &model, &[("key", "colour")]);
+        (names(&found), found["count"].clone(), pairs(&colours))
+    };
+    for bbox in [
+        json!([4, 50, 5, 51]),
+        // Across the antimeridian, all but 5 to 4.9 degrees east.
+        json!([5.01, 50, 4.9, 51]),
+    ] {
+        let plain = answers(bbox.clone());
+        assert!(!plain.0.is_empty());
+        let text: Vec<String> = bbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(Value::to_string)
+            .collect();
+        assert_eq!(answers(json!(text.join(","))), plain);
+        assert_eq!(answers(json!({ "geometry": bbox })), plain);
+        assert_eq!(
+            answers(json!({ "geometry": bbox, "rel": "intersects", "dist": null })),
+            plain
+        );
+    }
+    let within = answers(json!({ "geometry": [4, 50, 5, 51], "rel": "within" }));
+    assert_eq!(within.0, ["both", "equal", "inside", "line-inside"]);
+}
+
+/// #1645: a mistake in an area is refused with the map's status and words, never ignored.
+#[test]
+fn a_bad_area_of_a_search_is_refused() {
+    let base = shapes_around_a_square();
+    let point = "POINT(4.5 50.5)";
+    let long = format!("LINESTRING({}4 50)", "4 50, ".repeat(40_000));
+    for (area, reason) in [
+        (json!({ "geometry": "POLYGON((1 2" }), "not a WKT geometry"),
+        (json!({ "geometry": long }), "more than 200000 bytes"),
+        (
+            json!({ "geometry": "http://example.com/nowhere" }),
+            "no geometry",
+        ),
+        (
+            json!({ "geometry": "http://example.com/unplaced" }),
+            "no geometry",
+        ),
+        (json!({ "geometry": [4, 51, 5] }), "Invalid bbox"),
+        (json!({ "geometry": point, "rel": "nearby" }), "rel=nearby"),
+        (json!({ "geometry": point, "rel": 1 }), "rel=1"),
+        (
+            json!({ "geometry": point, "rel": "dwithin" }),
+            "needs a dist",
+        ),
+        (
+            json!({ "geometry": point, "dist": 5 }),
+            "only with rel=dwithin",
+        ),
+        (
+            json!({ "geometry": point, "rel": "dwithin", "dist": -1 }),
+            "metres",
+        ),
+        (
+            json!({ "geometry": point, "rel": "dwithin", "dist": 1_000_001 }),
+            "metres",
+        ),
+        (
+            json!({ "geometry": point, "rel": "dwithin", "dist": "5 km" }),
+            "metres",
+        ),
+        (
+            json!({ "geometry": point, "relation": "within" }),
+            "Unknown member relation",
+        ),
+        (json!({ "geometry": "layer:Zone" }), "no layer"),
+        (json!({ "rel": "within" }), "needs a geometry"),
+        (json!({}), "needs a geometry"),
+        (json!(5), "a box or an object"),
+    ] {
+        let model = json!({ "class": "Place", "area": area }).to_string();
+        for what in ["results", "values", "sparql"] {
+            // As a form: a long area does not fit in an address.
+            let answer = ureq::post(&format!("{base}/net/search/{what}"))
+                .send_form(&[("m", &model), ("key", "colour")]);
+            let Err(ureq::Error::Status(status, r)) = answer else {
+                panic!("{what} took it: {reason}");
+            };
+            let body = r.into_string().unwrap();
+            assert_eq!(status, 400, "{what}, {reason}: {body}");
+            assert!(body.contains(reason), "{what}, {reason}: {body}");
+        }
+    }
+    // A class without a geometry, before its area is looked at; and what is to come.
+    let (status, _, body) = find(
+        &base,
+        &json!({ "class": "Operator", "area": { "geometry": "http://example.com/nowhere" } }),
+        None,
+    );
+    assert_eq!(status, 422, "{body}");
+    let near = json!({ "class": "Place", "near": { "class": "Zone", "dist": 50 } });
+    let (status, _, body) = find(&base, &near, None);
+    assert_eq!(status, 422, "{body}");
+    assert!(body.contains("near"), "{body}");
+    assert_eq!(
+        find(&base, &json!({ "class": "Place", "near": null }), None).0,
+        200
+    );
+}
+
+/// #1645: the facet counts take a long area as a form too, as the results do.
+#[test]
+fn a_long_area_goes_in_a_form() {
+    let base = shapes_around_a_square();
+    // The square, its south side in many points.
+    let mut south = String::new();
+    for i in 0..5_000 {
+        south.push_str(&format!("{} 50, ", 4.0 + f64::from(i) / 5_000.0));
+    }
+    let area =
+        json!({ "geometry": format!("POLYGON(({south}5 50, 5 51, 4 51, 4 50))"), "rel": "within" });
+    let model = json!({ "class": "Place", "area": area }).to_string();
+    assert!(model.len() > 50_000);
+    let post = |what: &str| -> Value {
+        let r = ureq::post(&format!("{base}/net/search/{what}"))
+            .send_form(&[("m", &model), ("key", "colour")])
+            .unwrap();
+        serde_json::from_str(&r.into_string().unwrap()).unwrap()
+    };
+    let found = post("results");
+    assert_eq!(names(&found), ["both", "equal", "inside", "line-inside"]);
+    let sum: u64 = pairs(&post("values")).iter().map(|(_, n)| n).sum();
+    assert_eq!(sum, 4);
 }
