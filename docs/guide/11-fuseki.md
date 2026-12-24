@@ -791,7 +791,7 @@ product
 0.0152415787625361999
 ```
 
-Casts and comparisons follow XSD as Jena and Oxigraph do (#1272): a cast from a string ignores
+Casts and comparisons follow XSD as Jena and Oxigraph do: a cast from a string ignores
 spaces at its ends, `false < true`, February 29 is a valid `xsd:gMonthDay`, and `IN ()` is
 false without looking at its left side, even when that is an error. A number outside the range
 of its type (`"300"^^xsd:byte`) is ill-typed, so arithmetic on it is an error, and only `INF`,

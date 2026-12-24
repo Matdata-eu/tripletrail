@@ -50,6 +50,12 @@ jobs:
       # Every optional part on, so each template renders at least once.
       - name: Render with every option
         run: |
+          # one_service FILE COMPONENT: the ServiceMonitor selects the component, which one
+          # Service has, so that no pod is scraped twice (#1809).
+          one_service() {
+            [ "$(sed -n '/kind: ServiceMonitor/,/^---/s|.*kubernetes.io/component: ||p' "$1")" = "$2" ]
+            [ "$(grep -c "kubernetes.io/component: $2\$" "$1")" = 2 ]
+          }
           helm template t deploy/helm/tripletrail \
             --set adminToken.value=x --set updateToken.existingSecret=u \
             --set authConfig.enabled=true --set limits.enabled=true \
@@ -59,6 +65,7 @@ jobs:
           helm template t deploy/helm/tripletrail --set persistence.enabled=false \
             --set adminToken.value=x --set updateToken.value=y > minimal.yaml
           grep -q 'kind: ServiceMonitor' all.yaml
+          one_service all.yaml server
           grep -q 'TRIPLETRAIL_LIMITS' all.yaml
           ! grep -q 'kind: PersistentVolumeClaim' minimal.yaml
       # Automatic failover (#780): a StatefulSet of three members instead of the Deployment, a
@@ -66,9 +73,15 @@ jobs:
       # Lease; and the values it refuses.
       - name: Render the failover mode
         run: |
+          # As above.
+          one_service() {
+            [ "$(sed -n '/kind: ServiceMonitor/,/^---/s|.*kubernetes.io/component: ||p' "$1")" = "$2" ]
+            [ "$(grep -c "kubernetes.io/component: $2\$" "$1")" = 2 ]
+          }
           helm template t deploy/helm/tripletrail \
             --set adminToken.value=x --set updateToken.value=y --set failover.enabled=true \
-            --set 'datasets={rail,roads}' --set ingress.enabled=true > failover.yaml
+            --set 'datasets={rail,roads}' --set ingress.enabled=true \
+            --set metrics.serviceMonitor.enabled=true > failover.yaml
           grep -q 'kind: StatefulSet' failover.yaml
           ! grep -q 'kind: Deployment' failover.yaml
           ! grep -q 'kind: PersistentVolumeClaim' failover.yaml
@@ -82,6 +95,7 @@ jobs:
           grep -q 'value: "rail=http://t-tripletrail-0.t-tripletrail-members.default.svc:7878/rail,http://t-tripletrail-1.t-tripletrail-members.default.svc:7878/rail,http://t-tripletrail-2.t-tripletrail-members.default.svc:7878/rail,roads=' failover.yaml
           grep -q 'automountServiceAccountToken: true' failover.yaml
           ! grep -q 'type: LoadBalancer' failover.yaml
+          one_service failover.yaml members
           for wrong in "--set adminToken.value=" "--set failover.members=1" "--set failover.syncReplicas=3" \
               "--set datasets={Rail}" "--set attach[0]=a=/data/a" \
               "--set datasets={a-dataset-name-that-is-far-too-long-for-a-kubernetes-label-x}"; do
