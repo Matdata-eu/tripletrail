@@ -881,7 +881,9 @@ The generated set has a node shape per class, but for SHACL's own (see below) (`
 percent-encoded, so a customised set can override it by IRI) with:
 
 - per property a property shape: `sh:path`, `sh:name` (the property's label, else its local
-  name), `sh:nodeKind`, `sh:datatype` or `sh:class` when the values agree, `sh:in` for a code
+  name), `sh:nodeKind`, `sh:datatype` or `sh:class` when the values agree (numbers of several
+  datatypes, such as `12` and `3.5` in Turtle, give SHACL 1.2's list, `sh:datatype ( xsd:integer
+  xsd:decimal )`, and every reader takes the property as a number, #1715), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -5733,7 +5735,9 @@ curl http://localhost:7878/kg/api/openapi.json
   `tts:geometry`) meets the box. `limit` (100 by default, at most 10,000) and `offset` page,
   and a page has `next` and `prev` URLs. An unknown parameter is a 400.
 - **Writes.** Records are written as they are read (a reference as `{"id": …}` or its IRI, a
-  language map, JSON numbers, booleans and strings as literals of the key's `sh:datatype`, an
+  language map, JSON numbers, booleans and strings as literals of the key's `sh:datatype` (of a
+  list of numeric ones the first that fits, whole numbers before decimals: `18` or `"18"` is an
+  `xsd:integer`, `3.5` an `xsd:decimal`, and `"heavy"` a 422), an
   embedded object without `id` as a new blank node with its keys' values, of the key's
   `sh:class` when it gives no `type`):
   - `POST /{ds}/api/v1/{dataset}` makes a record, its IRI in `id`: 201 with the record and its

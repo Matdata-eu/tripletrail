@@ -18,7 +18,7 @@ use tripletrail::oxigraph::model::{
     Graph, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
     Triple,
 };
-use tripletrail::shapes;
+use tripletrail::shapes::{self, common_datatype, datatypes_of};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 
@@ -1056,12 +1056,13 @@ pub(crate) fn outline_and_shapes(
                         Value::Object(constraints::of(&all, p.as_ref())),
                     );
                     // What it links to or holds, for the diagram: sh:class, else sh:datatype.
-                    for (key, predicate) in [("class", "class"), ("datatype", "datatype")] {
-                        if let Some(TermRef::NamedNode(t)) =
-                            all.object_for_subject_predicate(&p, &sh(predicate))
-                        {
-                            v.insert(key.into(), json!(t.as_str()));
-                        }
+                    if let Some(TermRef::NamedNode(t)) =
+                        all.object_for_subject_predicate(&p, &sh("class"))
+                    {
+                        v.insert("class".into(), json!(t.as_str()));
+                    }
+                    if let Some(d) = common_datatype(&datatypes_of(&all, p.as_ref())) {
+                        v.insert("datatype".into(), json!(d.as_str()));
                     }
                     if let NamedOrBlankNode::NamedNode(iri) = &p {
                         v.insert("iri".into(), json!(iri.as_str()));
@@ -1917,14 +1918,8 @@ pub(crate) fn edit(
         let range = c
             .constraint
             .is_some_and(|(n, _)| constraints::RANGE.contains(&n));
-        let typed = |g: &Graph| {
-            subject(g, c).and_then(
-                |s| match g.object_for_subject_predicate(&s, &sh("datatype")) {
-                    Some(TermRef::NamedNode(d)) => Some(d.into_owned()),
-                    _ => None,
-                },
-            )
-        };
+        let typed =
+            |g: &Graph| subject(g, c).and_then(|s| common_datatype(&datatypes_of(g, s.as_ref())));
         let datatype = if range {
             typed(&graphs[at])
                 .or_else(|| below(&mut lower, state, entry, params).ok().and_then(typed))
