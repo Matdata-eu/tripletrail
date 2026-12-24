@@ -19,7 +19,7 @@
 //!   Strings, as written.
 
 use crate::FxError;
-use crate::dbf::{Table, Value};
+use crate::dbf::{Files, Table, Value};
 use crate::geo;
 use crate::options::Options;
 use crate::tree::{Sink, xsd_double};
@@ -27,7 +27,6 @@ use oxigraph::model::vocab::xsd;
 use oxigraph::model::{BlankNode, Literal, NamedNode, NamedOrBlankNode, Term};
 use quick_xml::events::Event;
 use std::fmt::Write;
-use std::path::Path;
 
 /// Adds the features to the root, one at a time.
 struct Features<'s, 'a> {
@@ -332,13 +331,18 @@ impl Geometry {
 // --- Shapefile ---------------------------------------------------------------------------
 
 pub(crate) fn shapefile(
-    path: &Path,
+    files: &Files<'_>,
     options: &Options,
     sink: &mut Sink<'_>,
 ) -> Result<(), FxError> {
-    let error = |e: shapefile::Error| FxError::Parse(format!("Shapefile {}: {e}", path.display()));
-    let mut shapes = shapefile::ShapeReader::from_path(path).map_err(error)?;
-    let mut table = Table::open(path, options.get("charset"))?;
+    let (name, shp) = files.shp()?;
+    let error = |e: shapefile::Error| FxError::Parse(format!("Shapefile {name}: {e}"));
+    let mut shapes = match files.sibling("shx")? {
+        Some((_, shx)) => shapefile::ShapeReader::with_shx(shp, shx),
+        None => shapefile::ShapeReader::new(shp),
+    }
+    .map_err(error)?;
+    let mut table = Table::open(files, options.get("charset"))?;
     let mut f = Features::new(sink, options)?;
     for shape in shapes.iter_shapes() {
         let shape = shape.map_err(error)?;

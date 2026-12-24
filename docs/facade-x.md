@@ -75,7 +75,7 @@ sent to the server, kept in its memory; nothing else can be read there.
 | Text | `.txt`, `text/plain`, `content` without a media type | the root has `rdf:_1` with the whole text |
 | HTML | `.html`, `.htm`, `text/html` | parsed as browsers parse it; the element `html.selector` picks (`:root` by default) is the root, or the root holds the elements it picks as slots; each element is a container typed `xhtml:<tag>`, with its attributes as `xhtml:<name>`, its children (elements, text, comments) as slots, and `whatwg:innerHTML` and `whatwg:innerText` (see below) |
 | Markdown | `.md`, `.markdown`, `text/markdown`, `text/x-markdown` | CommonMark with tables and YAML front matter: the root is also `xyz:Document`; each block and inline is a container typed `xyz:<CommonMark node>` (`xyz:Heading` with `xyz:level`, `xyz:Link` with `xyz:destination`, `xyz:TableCell` with `xyz:alignment`, ...) holding text and children in slots |
-| Shapefile | `.shp` (with its `.shx` and `.dbf`) | TripleTrail's own: one container per record (`<root>#feature<n>`), attributes as keys typed by their dBase type, and `geo:hasGeometry` to `<feature>/geometry` with `geo:asWKT`; set `geo.crs` for its CRS and, when it does not name it itself, `charset` for its encoding ([more](#shapefiles)) |
+| Shapefile | `.shp` (with its `.shx` and `.dbf`, also in an archive) | TripleTrail's own: one container per record (`<root>#feature<n>`), attributes as keys typed by their dBase type, and `geo:hasGeometry` to `<feature>/geometry` with `geo:asWKT`; set `geo.crs` for its CRS and, when it does not name it itself, `charset` for its encoding ([more](#shapefiles)) |
 | KML | `.kml`, `application/vnd.google-earth.kml+xml` | TripleTrail's own: one feature per `Placemark`, with `name`, `description` and its `ExtendedData` as keys, and its geometry as for Shapefile |
 | GPX | `.gpx`, `application/gpx+xml` | TripleTrail's own: one feature per waypoint, route and track, its simple child elements as keys, and its geometry as for Shapefile |
 | Archive | `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `application/zip`, `application/x-tar`, `application/x-compressed-tar`, `application/x-bzip-compressed-tar` | the root's slots are the names of the entries, directories included, in archive order |
@@ -172,8 +172,8 @@ options are read: `http.method` (`GET` or `POST`), `http.payload` (the body of a
 `true`). The headers and credentials are sent only to the URL's own scheme, host and port:
 after a redirect to another, even an allowed one, they are dropped, as curl and browsers
 do. The `http.query.*` parameters are not added again to a redirect's URL. A `Host`
-header, and a payload without `http.method=POST`, are errors. An archive (`from-archive`) may be a URL too; a Shapefile may not, since its
-`.shx` and `.dbf` are separate files. RML sources that name a URL are read under the same allowlist; the lift steps of a workspace
+header, and a payload without `http.method=POST`, are errors. An archive (`from-archive`) may be a URL too. A `.shp` may not, since its
+`.shx` and `.dbf` are separate files; a zip of them may. RML sources that name a URL are read under the same allowlist; the lift steps of a workspace
 pipeline on a server read local files only.
 
 ### Shapefiles
@@ -201,6 +201,13 @@ SERVICE <x-sparql-anything:location=municipalities.shp,charset=ISO-8859-1> { ?f 
 Empty values give no triple, and deleted records no feature. A memo field with text in it is an
 error. Geometries with heights keep them (`LINESTRING Z(172000 173000 12.5, 172100 173000 13)`),
 unless a point has none: then the geometry is written without. Measures (M values) are not kept.
+
+A Shapefile in a zip or tar archive is read with `from-archive`, with the files next to its
+`.shp` there:
+
+```sparql
+SERVICE <x-sparql-anything:from-archive=gis.zip,location=municipalities.shp> { ?f ?key ?value }
+```
 
 ### Databases
 
@@ -317,6 +324,10 @@ SERVICE <x-sparql-anything:location=data.zip,archive.matches=.*csv> {
     fxe:properties fxe:location ?file ; fxe:from-archive "data.zip" ; fxe:csv.headers "true" .
     ?row ?p ?o } }
 ```
+
+A name that an IRI can't hold is written percent-encoded in the `SERVICE` IRI:
+`location=Water%2C%20pipes.csv` reads `Water, pipes.csv`, if the archive has no file with the
+encoded name itself.
 
 Tar archives may be compressed with gzip (`.tar.gz`, `.tgz`) or bzip2 (`.tar.bz2`, `.tbz2`). A
 bzip2 or gzip file that is not a tar archive (`data.csv.bz2`) is not read, as in SPARQL Anything.
