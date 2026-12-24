@@ -3,7 +3,7 @@
 
 use oxigraph::model::{Dataset, Literal};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
-use tripletrail_fx::{FxConfig, FxService, SampleSize};
+use tripletrail_fx::{FxConfig, FxService};
 
 /// The rows of `?s ?p ?o` (shortened) for `content` with `options` (option triples).
 fn select(content: &str, options: &str, pattern: &str) -> Vec<String> {
@@ -162,16 +162,13 @@ fn with_crs(crs: &str, options: &str, coordinates: &str) -> (Vec<String>, Vec<St
     let fx = FxService::new(FxConfig::default(), SparqlEvaluator::new)
         .with_upload("a.geojson", file.into_bytes().into())
         .unwrap();
-    let iri = format!("x-sparql-anything:location=upload:a.geojson,geo=true{options}");
-    let size = SampleSize {
-        items: 100,
-        triples: 1000,
-    };
-    let graph = fx.sample(&iri, &[size]).unwrap().remove(0);
-    assert!(graph.whole);
+    let graph = fx
+        .graph(&format!(
+            "x-sparql-anything:location=upload:a.geojson,geo=true{options}"
+        ))
+        .unwrap();
     let wkt = graph
-        .triples
-        .iter()
+        .triples()
         .filter(|t| t.predicate.as_str().ends_with("#asWKT"))
         .map(|t| t.object.to_string().split("\"^^").next().unwrap()[1..].to_owned())
         .collect();
