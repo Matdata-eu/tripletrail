@@ -1141,6 +1141,10 @@ apply; the dataset's own set is not touched.
   shape's graph in one commit and answers `{"shape", "graph", "removed", "added"}`, the numbers
   of triples. The readers use the changed shape at their next request. Every other triple of
   the shape stays, those the editor doesn't show too.
+- `"properties": [{"shape", "path", "datatype" | "class" | "node", "name"?, "lang"?}]`, beside
+  `changes` or alone, adds property shapes to the shape in the same commit (#1647), before the
+  changes, which can then set what they hold. A path the shape has a property shape for already
+  is a 409. Property shapes are not deleted here.
 - `If-Match` with the `ETag` refuses the change (412) when the shape changed since it was read.
 - A 409 names what can't be changed here: a shape in several graphs, a property shape that
   another shape has too (the change would be the other shape's as well), or a path the shape
@@ -4770,6 +4774,9 @@ score.
   dataset id (`Station`) or by IRI; an unknown one is a 404. Without it, a class gives at most
   5 results, so that one class with many alike labels leaves room for the others.
 - `limit` is 20 by default and at most 100.
+- `geometry=true` (#1669) gives only the resources with a geometry of their own (`geo:asWKT`, or
+  through `geo:hasGeometry`) that the caller may read: those the `area` of a
+  [search](#the-search-builder) or of the map can name by their IRI.
 - Each result has `iri`, `label`, `class` and `classTitle` (the class's id and title), and the
   links `describe` (its [describe page](#describe-pages)) and `record` (its REST API record).
   The answer also lists the `classes` that can be searched.
@@ -4807,14 +4814,18 @@ booleans, `missing` for no value), and from/to pairs that make `between`, `ge` o
 and `after` and `before` for dates. A number's pair has a bar chart above it (#1270,
 `/search/values?buckets=12` with `at`): a click or a drag over bars sets the pair, and a failed
 call only leaves the chart out. Four facets are open at first; a folded one asks nothing
-until it is opened. Other conditions ("Section where line contains 2") are edited under
+until it is opened. A class with `geometry` has a **Where** facet first (#1669): a place found
+with `/search/labels?geometry=true`, a typed point with a radius (`dwithin` of a `POINT`), or
+pasted WKT or GeoJSON (sent as WKT), with a relation and a distance, which set `area` below. A
+model of more than 6,000 characters in an address is asked for with `POST` forms, and the page's
+link holds it behind its `#` (`#m=`). In the page's link the area also keeps the place's name as `label`, which the page does not send. Other conditions ("Section where line contains 2") are edited under
 **Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
 the link (`?m=`, the JSON below), so links made before keep working. The results (#1267) show
 as a **Table**, as **Cards** or, for a class with `geometry` and a `map` layer, on a **Map**
 (#1288: each row's geometry from the OGC API's item of the class's `map` collection; **Open on the Map page** turns
 `is`, `true`/`false`, number ranges and `contains` into the Map page's link filters and `area`
-into a polygon, and names the rest) (the link's `view`, which the page keeps and does not send);
+into an area of its own, with `rel` and `dist`, and names the rest) (the link's `view`, which the page keeps and does not send);
 **Columns (n)** sets `show`, a click on a header of the name or of a `single` property sets
 `sort`, and they come 50 at a time (`limit=50`, **Show 50 more** asks the next `offset`, up to
 1,000,000). Each result links to its describe page and to Explore. The results' toolbar (#1268) has
@@ -4906,17 +4917,61 @@ reader's shapes, and a limited caller sees only what it can read.
   - `before`, `after`, `on`: dates and times, compared as text, `on` by prefix (`2026-11`);
   - `true`, `false`: booleans.
 
-  `"area": [minLon, minLat, maxLon, maxLat]` (or the same as text, `"4.3,50.8,4.4,50.9"`, in
-  CRS84) keeps the resources whose geometry (the class's first `tts:geometry` way, as the map
-  draws it) meets that box, with `geof:sfIntersects`; a box that crosses the antimeridian
-  (`minLon > maxLon`) is two. A bad box is a 400, and a class without a geometry a 422. The
-  Map page's **Search this area** (in a layer's Filter panel) opens the Search page with the
-  area the map shows, and value suggestions keep to it too.
+  `"area"` keeps the resources whose geometry (the class's `tts:geometry` ways, as the map draws
+  it) is in a relation to an area:
+
+  | `area` | Keeps the resources whose geometry |
+  |---|---|
+  | `[minLon, minLat, maxLon, maxLat]`, or the same as text, `"4.3,50.8,4.4,50.9"` | meets that box, in CRS84; a box that crosses the antimeridian (`minLon > maxLon`) is two |
+  | `{"geometry": …, "rel": …, "dist": …}` (#1645) | is in the relation `rel` to `geometry`: WKT (CRS84 unless it names its CRS), the IRI of a resource with a geometry, or such a box as an array |
+
+  `rel` (`intersects` by default) and `dist` (a number of metres, with `dwithin` only) mean what
+  they mean on the map ([vector tiles](#vector-tiles), "a spatial filter"), with the same limits
+  and errors: a bad geometry, `rel` or `dist`, or an IRI without a geometry that the caller may read, is a 400. So is any other
+  member of `area`, and `layer:{id}`, which is the map's. A class without a geometry is a 422.
+  `disjoint` keeps only resources that have a geometry. For instance, the signals at most 50 m
+  from a tunnel:
+
+  ```json
+  {"class": "Signal",
+   "area": {"geometry": "https://example.org/rail#Tunnel7", "rel": "dwithin", "dist": 50}}
+  ```
+
+  The count, the facet counts of `/search/values` and the SPARQL of `/search/sparql`, where an IRI
+  stands as the WKT it had, follow the area. The Map page's **Search this area** (in a layer's
+  Filter panel) opens the Search page with the box the map shows.
+
+  `"near"` (#1677) keeps the resources with a geometry at most `dist` metres (0 to 1,000,000)
+  from a geometry of another resource: one of the class `class` that meets the conditions of
+  `where`, which are those of an ordinary search on that class (none by default). For
+  instance, the signals at most 50 m from an open level crossing:
+
+  ```json
+  {"class": "Signal",
+   "near": {"class": "LevelCrossing", "dist": 50,
+            "where": [{"key": "status", "op": "is", "value": "open"}]}}
+  ```
+
+  Distances are those of `geof:distance`, between any two geometries of the two resources. A
+  resource is never near itself, also when both classes are the same. `near` goes together with
+  `area` (which is about the resources found, not those they are near), `where`, `q` and `ids`,
+  and the count and the facet counts of `/search/values` follow it. A class without a geometry,
+  on either side, is a 422, as is a condition the class does not take; an unknown class or
+  member of `near`, or a `dist` that is missing or out of range, is a 400. The caller's access
+  rules hold for both classes: a resource the caller may not read brings none near it.
+
+  The resources near another are listed once and the list is kept until the data changes, so the
+  rows, the count and every facet of a search share it. What is held meanwhile stays within the
+  dataset's query memory (**Query memory** above); a list that does not fit in a quarter of it, or in
+  64 MiB, is a 503, and a smaller `dist` or an `area` helps. The SPARQL that `/search/sparql` and
+  the answer show is plain GeoSPARQL that gives the same resources. On a store that joins every
+  pair, it can take much longer for a long distance.
 
   `"ids": [iri, …]` (at most 1,000) keeps only those resources; an id that is not an IRI is a
   422. The Records grid's **Show them in the grid**, after a CSV import, uses it (#1494).
-  As 1,000 IRIs make an address longer than most proxies take, `search/results` and
-  `search/sparql` also take their parameters as a form (`POST`, `application/x-www-form-urlencoded`),
+  As 1,000 IRIs, or a long polygon, make an address longer than most proxies take,
+  `search/results`, `search/values` and `search/sparql` also take their parameters as a form
+  (`POST`, `application/x-www-form-urlencoded`),
   as `search/similar` does; the Records page sends a model with `ids` that way.
 
   The answer has `count` (all matches), `more`, `columns` (the conditions' properties, then

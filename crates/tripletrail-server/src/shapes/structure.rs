@@ -63,6 +63,64 @@ fn property(g: &Graph, shape: &NamedOrBlankNode, path: &NamedNode) -> Option<Nam
         })
 }
 
+/// The triples of the property shape that `v` (`{"path", "datatype" | "class" | "node", "name"?,
+/// "lang"?}`) adds to `shape`.
+fn made(v: &Value, shape: &NamedNode, path: &NamedNode) -> Result<Vec<Triple>, HttpError> {
+    let mut kinds = Vec::new();
+    for k in ["datatype", "class", "node"] {
+        if let Some(n) = iri(v, k, "properties")? {
+            kinds.push((k, n));
+        }
+    }
+    if kinds.len() > 1 {
+        return Err(bad(format!(
+            "properties: {} takes one of datatype, class or node",
+            path.as_str()
+        )));
+    }
+    let p = BlankNode::default();
+    let mut out = vec![
+        Triple::new(shape.clone(), sh("property"), p.clone()),
+        Triple::new(p.clone(), sh("path"), path.clone()),
+    ];
+    out.extend(
+        kinds
+            .into_iter()
+            .map(|(k, n)| Triple::new(p.clone(), sh(k), n)),
+    );
+    out.extend(name_of(v)?.map(|name| Triple::new(p, sh("name"), name)));
+    Ok(out)
+}
+
+/// Adds the property shape `v` names to `shape`, which a graph of the data holds as `g` (#1647).
+pub(super) fn add_in(g: &mut Graph, shape: &NamedNode, v: &Value) -> Result<(), HttpError> {
+    if iri(v, "shape", "properties")?.as_ref() != Some(shape) {
+        return Err(bad(format!(
+            "each property names the shape {}",
+            shape.as_str()
+        )));
+    }
+    if v.get("delete").is_some_and(|d| *d != Value::Bool(false)) {
+        return Err(bad(
+            "a property shape in the data is not deleted here: write the data".into(),
+        ));
+    }
+    let path =
+        iri(v, "path", "properties")?.ok_or_else(|| bad("each property has a path".into()))?;
+    if property(g, &shape.clone().into(), &path).is_some() {
+        return Err(HttpError(
+            409,
+            format!(
+                "Node shape {} has a property shape for {} already",
+                shape.as_str(),
+                path.as_str()
+            ),
+        ));
+    }
+    g.extend(made(v, shape, &path)?);
+    Ok(())
+}
+
 /// Removes `node` and what it reaches (blank nodes, its property shapes) from `g`.
 fn remove(g: &mut Graph, node: &NamedOrBlankNode) {
     let mut reached = Graph::new();
@@ -200,33 +258,12 @@ pub(crate) fn apply(
                 format!("Node shape {s} has a property shape for {p} already"),
             ));
         }
-        let kinds: Vec<(&str, NamedNode)> = ["datatype", "class", "node"]
-            .into_iter()
-            .filter_map(|k| {
-                iri(v, k, "properties")
-                    .transpose()
-                    .map(|r| r.map(|n| (k, n)))
-            })
-            .collect::<Result<_, _>>()?;
-        if kinds.len() > 1 {
-            return Err(bad(format!(
-                "properties: {p} takes one of datatype, class or node"
-            )));
-        }
+        let made = made(v, &shape, &path)?;
         let at = match at {
             Some(i) => i,
             None => refine_from(from, &shape, files, graphs, changed)?,
         };
-        let g = &mut graphs[at];
-        let p = BlankNode::default();
-        g.insert(&Triple::new(shape.clone(), sh("property"), p.clone()));
-        g.insert(&Triple::new(p.clone(), sh("path"), path.clone()));
-        for (k, n) in kinds {
-            g.insert(&Triple::new(p.clone(), sh(k), n));
-        }
-        if let Some(name) = name_of(v)? {
-            g.insert(&Triple::new(p.clone(), sh("name"), name));
-        }
+        graphs[at].extend(made);
         changed[at] = true;
     }
     Ok(())

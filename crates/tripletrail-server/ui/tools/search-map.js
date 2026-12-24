@@ -49,10 +49,18 @@ function mapQuery(model, collection, facets, others) {
     } else if (w && !put(w)) left.push(say(w));
   }
   if (model.q) left.push(`the name search "${model.q}"`);
-  if (Array.isArray(model.area) && model.area.length === 4) {
-    const [w, s, e, n] = model.area;
+  // The area: a box (as a polygon), or a geometry with its relation and distance (#1669).
+  const { geometry, rel, dist } = Array.isArray(model.area) ? { geometry: model.area } : model.area || {};
+  if (Array.isArray(geometry) && geometry.length === 4) {
+    const [w, s, e, n] = geometry;
     q.set("area", `POLYGON((${w} ${s}, ${e} ${s}, ${e} ${n}, ${w} ${n}, ${w} ${s}))`);
+  } else if (typeof geometry === "string") {
+    // The Map page keeps its filters in its address, which a long geometry does not fit.
+    if (geometry.length > 4000) left.push("the geometry given, which is too long for its link");
+    else q.set("area", geometry);
   }
+  if (q.has("area") && rel && rel !== "intersects") q.set("rel", rel);
+  if (q.has("area") && rel === "dwithin") q.set("dist", String(dist));
   const hide = (others || []).filter((id) => id !== collection);
   if (hide.length) q.set("hide", hide.join(","));
   return { query: q.toString(), left };

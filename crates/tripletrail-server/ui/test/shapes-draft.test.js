@@ -98,10 +98,16 @@ test("the changes of shapes in the data are told from those of the own set (#151
   const made = { shape: "urn:data", path: "urn:made", setting: "name", value: "Made" };
   const d = { ...Draft.empty(), changes: [change("urn:own", "name", "A"), change("urn:data", "name", "B"), ["s", speed], ["m", made]],
     properties: [{ shape: "urn:data", path: "urn:made" }] };
-  const { graph, rest } = Draft.split(d, (iri) => iri === "urn:data");
+  const data = (iri) => iri === "urn:data";
+  // A property shape the draft makes goes to the graph with what is set on it (#1647)…
+  let { graph, rest } = Draft.split(d, data, data);
   assert.deepStrictEqual([...graph.keys()], ["urn:data"]);
-  assert.deepStrictEqual(graph.get("urn:data"), [d.changes[1][1], speed]);
-  // A property shape the draft makes is the own set's.
-  assert.deepStrictEqual(rest.changes, [d.changes[0], ["m", made]]);
-  assert.strictEqual(rest.properties, d.properties);
+  assert.deepStrictEqual(graph.get("urn:data"), { changes: [d.changes[1][1], speed, made], properties: d.properties });
+  assert.deepStrictEqual([rest.changes, rest.properties], [[d.changes[0]], []]);
+  // …or, where the shape can't be changed there, to the own set. Deletions are the own set's.
+  ({ graph, rest } = Draft.split(d, data, () => false));
+  assert.deepStrictEqual(graph.get("urn:data"), { changes: [d.changes[1][1], speed], properties: [] });
+  assert.deepStrictEqual([rest.changes, rest.properties], [[d.changes[0], ["m", made]], d.properties]);
+  const gone = { ...Draft.empty(), properties: [{ shape: "urn:data", path: "urn:x", delete: true }] };
+  assert.strictEqual(Draft.split(gone, data, data).graph.size, 0);
 });

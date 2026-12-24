@@ -5,6 +5,7 @@
 import * as Context from "../core/context.js";
 import * as Kit from "../core/kit.js";
 import * as Forms from "../core/forms.js";
+import * as Wkt from "../core/wkt.js";
 import * as AI from "../tools/ai.js";
 import * as Query from "../tools/query.js";
 import * as Map from "../tools/map.js";
@@ -17,6 +18,7 @@ Object.assign(window, {
   TripleTrailContext: Context,
   TripleTrailKit: Kit,
   TripleTrailForms: Forms,
+  TripleTrailWkt: Wkt,
   TripleTrailAI: AI,
   TripleTrailQuery: Query,
   TripleTrailMap: Map,
