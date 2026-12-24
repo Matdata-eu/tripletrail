@@ -13,10 +13,14 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
 
 ## 0.7.1 - 2026-12-24
 
-Three fixes: faster filtered feature lists on the map, a rare crash during an online compaction, and a replica that said too early that it was caught up. The store format is unchanged: 0.7.1 opens 0.7.0 datasets as they are.
+Four fixes: distances that came back empty in some joins, faster filtered feature lists on the map, a rare crash during an online compaction, and a replica that said too early that it was caught up. The store format is unchanged: 0.7.1 opens 0.7.0 datasets as they are.
 
 ### Fixed
 
+- A distance bound with `BIND` and tested in the `FILTER` of a join came back empty in every
+  row when one side of the join was a sub-select and most of its resources had several matches.
+  An `ORDER BY` or `MIN` of that distance was then wrong too, and a second test of it could leave
+  out every row (#1690).
 - The map's feature list (`/{ds}/tiles/features`) of a large area with a facet filter or a named
   graph no longer runs a query over the area's features once the map is warmed up: the filters are
   tested in the map's facet index, as its facets do (#1619). In 0.7.0 such a list could take
