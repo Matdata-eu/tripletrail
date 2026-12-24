@@ -623,6 +623,10 @@ fn paths() -> Vec<String> {
         r#"{"class":"Feature","where":[{"any":[{"key":"kind","op":"is","value":"wip"},{"key":"n","op":"ge","value":"1"}]}],"show":["kind"]}"#,
         r#"{"class":"Secret"}"#,
         r#"{"class":"Person"}"#,
+        // By area (#1645): a hidden resource's IRI answers as one that does not exist.
+        r#"{"class":"Feature","area":{"geometry":"urn:x:wip0"}}"#,
+        r#"{"class":"Feature","area":{"geometry":"urn:x:rel1","rel":"dwithin","dist":500000}}"#,
+        r#"{"class":"Feature","area":{"geometry":[2,2,7,7],"rel":"disjoint"}}"#,
     ] {
         paths.push(format!("/ds/search/results?limit=1000&m={}", encode(m)));
         paths.push(format!("/ds/search/sparql?m={}", encode(m)));

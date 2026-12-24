@@ -4906,17 +4906,36 @@ reader's shapes, and a limited caller sees only what it can read.
   - `before`, `after`, `on`: dates and times, compared as text, `on` by prefix (`2026-11`);
   - `true`, `false`: booleans.
 
-  `"area": [minLon, minLat, maxLon, maxLat]` (or the same as text, `"4.3,50.8,4.4,50.9"`, in
-  CRS84) keeps the resources whose geometry (the class's first `tts:geometry` way, as the map
-  draws it) meets that box, with `geof:sfIntersects`; a box that crosses the antimeridian
-  (`minLon > maxLon`) is two. A bad box is a 400, and a class without a geometry a 422. The
-  Map page's **Search this area** (in a layer's Filter panel) opens the Search page with the
-  area the map shows, and value suggestions keep to it too.
+  `"area"` keeps the resources whose geometry (the class's `tts:geometry` ways, as the map draws
+  it) is in a relation to an area:
+
+  | `area` | Keeps the resources whose geometry |
+  |---|---|
+  | `[minLon, minLat, maxLon, maxLat]`, or the same as text, `"4.3,50.8,4.4,50.9"` | meets that box, in CRS84; a box that crosses the antimeridian (`minLon > maxLon`) is two |
+  | `{"geometry": …, "rel": …, "dist": …}` (#1645) | is in the relation `rel` to `geometry`: WKT (CRS84 unless it names its CRS), the IRI of a resource with a geometry, or such a box as an array |
+
+  `rel` (`intersects` by default) and `dist` (a number of metres, with `dwithin` only) mean what
+  they mean on the map ([vector tiles](#vector-tiles), "a spatial filter"), with the same limits
+  and errors: a bad geometry, `rel` or `dist`, or an IRI without a geometry that the caller may read, is a 400. So is any other
+  member of `area`, and `layer:{id}`, which is the map's. A class without a geometry is a 422.
+  `disjoint` keeps only resources that have a geometry. For instance, the signals at most 50 m
+  from a tunnel:
+
+  ```json
+  {"class": "Signal",
+   "area": {"geometry": "https://example.org/rail#Tunnel7", "rel": "dwithin", "dist": 50}}
+  ```
+
+  The count, the facet counts of `/search/values` and the SPARQL of `/search/sparql`, where an IRI
+  stands as the WKT it had, follow the area. The Map page's **Search this area** (in a layer's
+  Filter panel) opens the Search page with the box the map shows. `"near"` is kept for a later
+  release and is a 422 until then.
 
   `"ids": [iri, …]` (at most 1,000) keeps only those resources; an id that is not an IRI is a
   422. The Records grid's **Show them in the grid**, after a CSV import, uses it (#1494).
-  As 1,000 IRIs make an address longer than most proxies take, `search/results` and
-  `search/sparql` also take their parameters as a form (`POST`, `application/x-www-form-urlencoded`),
+  As 1,000 IRIs, or a long polygon, make an address longer than most proxies take,
+  `search/results`, `search/values` and `search/sparql` also take their parameters as a form
+  (`POST`, `application/x-www-form-urlencoded`),
   as `search/similar` does; the Records page sends a model with `ids` that way.
 
   The answer has `count` (all matches), `more`, `columns` (the conditions' properties, then
