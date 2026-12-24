@@ -669,6 +669,12 @@ fn stats_json(state: &State, registry: &Registry, entry: &Entry) -> Value {
     })
 }
 
+/// Whether the caller sees the statistics of every dataset, also of those it may not read
+/// (#1808): the groups that see them in `/$/metrics` and `/$/server`.
+fn monitors(caller: Option<&crate::auth::Caller>) -> bool {
+    caller.is_some_and(|c| c.is_admin() || c.in_group(crate::auth::MONITOR))
+}
+
 /// Whether the caller may read the dataset or alias `name` (unknown names count as readable;
 /// the caller learns nothing from them).
 fn readable(
@@ -1197,14 +1203,14 @@ pub(crate) fn route(
             let datasets: serde_json::Map<String, Value> = registry
                 .datasets
                 .values()
-                .filter(|e| readable(state, caller, &registry, &e.name))
+                .filter(|e| monitors(caller) || readable(state, caller, &registry, &e.name))
                 .map(|e| (format!("/{}", e.name), stats_json(state, &registry, e)))
                 .collect();
             Ok(json_reply(200, &json!({ "datasets": datasets })))
         }
         ["stats", name] if get => {
             let registry = state.registry.read_unpoisoned();
-            if !readable(state, caller, &registry, name) {
+            if !monitors(caller) && !readable(state, caller, &registry, name) {
                 return Err(HttpError(404, format!("No dataset {name}")));
             }
             let entry = registry
@@ -1395,6 +1401,13 @@ fn server_info(state: &State) -> Reply {
             "uptime": state.started.elapsed().map(|d| d.as_secs()).unwrap_or(0),
             "timeoutSeconds": state.options.timeout.map(|t| t.as_secs_f64()),
             "adminToken": state.options.admin_token.is_some(),
+            // Who may change datasets (#1811): the callers `--auth-config` lets, the holders
+            // of `--admin-token`, or anyone.
+            "changes": match (&state.auth, &state.options.admin_token) {
+                (Some(_), _) => "auth-config",
+                (None, Some(_)) => "admin-token",
+                (None, None) => "open",
+            },
             "backupDir": state.options.backup_dir.as_ref().map(|p| p.display().to_string()),
             "location": state.options.location.as_ref().map(|p| p.display().to_string()),
             "configFile": state.options.config_file.as_ref().map(|p| p.display().to_string()),

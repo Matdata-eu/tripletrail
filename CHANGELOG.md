@@ -165,6 +165,18 @@ version by name. No change to the store format is planned between this candidate
 - Python: other threads run while `Engine.query` evaluates a query. It held the GIL until the query
   was evaluated, so one slow query stopped every other request of a threaded web application, and
   queries on several threads ran one after another (#1720).
+- On the Shapes page's Diagram, the Mermaid text stays open when the page draws itself again, for
+  example after a zoom, and follows the filters and the draft (#1837).
+- The web UI's Server page says who may change datasets. With `--auth-config` it no longer claims
+  that anyone who reaches the server can; `/$/server` has the same as `changes` (#1811).
+- The web UI's Access page shows the users who sign in with a password, the admins of each dataset
+  and name pattern, and when a key was last used as a local time. `GET /$/access` answers
+  `readAllGraphs: true` for a policy that writes all graphs, as its callers read them too, and how
+  many users are in each group (#1812).
+- `/$/stats` and the Datasets page show a `tripletrail:monitor` key the figures of every dataset, as
+  `/$/metrics` does, also of those whose policies don't let it read the data (#1808).
+- On a dataset closed to anonymous callers, the web UI's Search page draws its results on the map, and
+  "Open on the Map page" carries the filters: these requests were sent without the key (#1821).
 
 ## 0.7.0 - 2026-12-23
 

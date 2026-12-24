@@ -758,6 +758,38 @@ fn policies_open_rinf_to_anyone_and_assets_to_keys() {
     assert_eq!(status(metrics("reader"), None).0, 403);
     assert_eq!(status(metrics("monitor"), None).0, 200);
 
+    // Their statistics too, also of datasets that caller may not read (#1808); anyone else
+    // gets those of what they read.
+    let json = |path: &str, key: &str| -> serde_json::Value {
+        let r = with(ureq::get(&format!("{base}{path}")), key);
+        serde_json::from_str(&r.call().unwrap().into_string().unwrap()).unwrap()
+    };
+    let named = |key: &str| {
+        let all = json("/$/stats", key);
+        let names: Vec<_> = all["datasets"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        names
+    };
+    assert_eq!(named("monitor"), ["/kg", "/other", "/rinf"]);
+    assert_eq!(
+        json("/$/stats/kg", "monitor")["datasets"]["/kg"]["triples"],
+        2
+    );
+    assert_eq!(named("kgadmin"), ["/kg", "/rinf"]);
+    let one =
+        |ds: &str, key: &str| status(with(ureq::get(&format!("{base}/$/stats/{ds}")), key), None).0;
+    assert_eq!(one("other", "monitor"), 200);
+    assert_eq!(one("none", "monitor"), 404);
+    assert_eq!(one("other", "kgadmin"), 404);
+    // The server says that the configuration decides who changes datasets (#1811).
+    let info = json("/$/server", "monitor");
+    assert_eq!(info["adminToken"], false);
+    assert_eq!(info["changes"], "auth-config");
+
     // A dataset's admins may detach it, not another one.
     let detach = |ds: &str| with(ureq::delete(&format!("{base}/$/datasets/{ds}")), "kgadmin");
     assert_eq!(status(detach("rinf"), None).0, 403);
