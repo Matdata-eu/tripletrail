@@ -2300,7 +2300,7 @@ fn find(state: &State, entry: &Entry, id: &str, view: &View) -> Result<Collectio
 
 /// The base IRI the ids of `entry`'s features are relative to: its base IRI, when it has
 /// exactly one (with several, a local part could name a feature under each).
-fn id_base(state: &State, entry: &Entry) -> Option<String> {
+pub(crate) fn id_base(state: &State, entry: &Entry) -> Option<String> {
     let mut bases = state
         .options
         .base_iris
