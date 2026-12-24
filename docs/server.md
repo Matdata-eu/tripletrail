@@ -4910,6 +4910,19 @@ reader's shapes, and a limited caller sees only what it can read.
   - `before`, `after`, `on`: dates and times, compared as text, `on` by prefix (`2026-11`);
   - `true`, `false`: booleans.
 
+  A class with a geometry has three more keys (#1680), with the operators of a text or a number:
+
+  | Key | The value, of each geometry of the resource |
+  |---|---|
+  | `@geometry` | its type: `Point`, `LineString`, `MultiPolygon`, …; `missing` finds the resources without a geometry |
+  | `@length` | the length of a line, in metres; other geometries have none |
+  | `@area` | the area of a polygon, in square metres; other geometries have none |
+
+  Both measures are on the ellipsoid, whatever the coordinate system of the data. These keys are
+  for `where` and for `/search/values`, not for `show` or `sort`, and give no column. On a class
+  without a geometry they are a 422. For instance, the lines longer than a kilometre:
+  `{"class": "Section", "where": [{"key": "@length", "op": "gt", "value": 1000}]}`.
+
   `"area"` keeps the resources whose geometry (the class's `tts:geometry` ways, as the map draws
   it) is in a relation to an area:
 
@@ -4986,6 +4999,8 @@ reader's shapes, and a limited caller sees only what it can read.
   than `N`, a bucket per value (`from` = `to`); one value, one bucket; none, `min` and `max`
   null and no buckets. `at` works as above; `q` or `limit` with it is a 400, and a key that is
   not a number a 422. Two aggregate queries, under the request's timeout.
+  `@geometry` lists the types of the geometries; `@length` and `@area` take `buckets`, and the
+  answer then has their `unit`, `m` or `m2`. A resource with several geometries counts for each.
 
 ## OGC API – Features
 
