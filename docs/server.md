@@ -1127,6 +1127,30 @@ wins over both.
 - `…/shapes/sparql` holds the layer in the named graph `urn:tripletrail:shapes:data`, and
   [validity](#validity) declarations (`tts:validity`, `tts:time`) in the data's shapes apply.
 
+`/{ds}/data-shape?shape=IRI` changes one of these node shapes where it is (#1512). It is a
+write of the dataset, so [graph access](#dataset-access-with-policies), quotas and the audit log
+apply; the dataset's own set is not touched.
+
+- `GET` answers `{"shape", "graphs", "editable", "reason"?, "shared", "etag"}`, with the `ETag`: the
+  graphs that hold the shape (`null` is the default graph), whether the caller may change it
+  and, when not, why, and the property shapes that other shapes share
+  (`[{"path", "with": [IRI]}]`). Only the graphs the caller may read count; a shape in none of
+  them is a 404. Without `shape`, it answers all of them as `{"shapes": [...]}`.
+- `PATCH` with `{"changes": [{"shape", "path"?, "setting" or "constraint", "value", "lang"?}]}`,
+  as `POST …/shapes/edit` takes them and all of this shape, writes what they change to the
+  shape's graph in one commit and answers `{"shape", "graph", "removed", "added"}`, the numbers
+  of triples. The readers use the changed shape at their next request. Every other triple of
+  the shape stays, those the editor doesn't show too.
+- `If-Match` with the `ETag` refuses the change (412) when the shape changed since it was read.
+- A 409 names what can't be changed here: a shape in several graphs, a property shape that
+  another shape has too (the change would be the other shape's as well), or a path the shape
+  has no property shape for in that graph. A caller who may not write the graph gets a 403, as
+  does one who may only add to it when the change takes something away. A value the shapes
+  vocabulary refuses is a 422.
+
+There are no versions and no rollback for these shapes, unlike the own set's: to go back, write
+the old values again. The tripletrail store only.
+
 #### A dataset's own shapes
 
 A dataset can have a shape set of its own: a folder of Turtle files, one per node shape, so

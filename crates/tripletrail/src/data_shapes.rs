@@ -10,7 +10,7 @@ use oxigraph::model::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use tripletrail_store::Snapshot;
+use tripletrail_store::{DatasetError, Snapshot};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 
@@ -83,6 +83,24 @@ impl Drop for Listed<'_> {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The most triples of one shape read to change it.
+const MAX_SHAPE_TRIPLES: usize = 20_000;
+
+/// Other shapes named for a shared node, at most.
+const SHARERS_NAMED: usize = 5;
+
+/// One node shape as one graph of the data holds it (#1512): what a change of it starts from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataShape {
+    /// The graph (`None`: the default graph).
+    pub graph: Option<NamedNode>,
+    /// The shape's triples and those of what it reaches, in that graph alone.
+    pub triples: Graph,
+    /// The nodes it reaches that another shape reaches too, with the subjects that link to
+    /// them: a change leaves their triples alone.
+    pub shared: HashMap<NamedOrBlankNode, BTreeSet<String>>,
 }
 
 /// Predicates whose named objects are shapes too.
@@ -180,6 +198,163 @@ impl Engine {
     }
 }
 
+/// The graph of a quad as [`DataShapes::homes`] names it.
+fn home(graph: &GraphName) -> Option<&NamedNode> {
+    match graph {
+        GraphName::NamedNode(g) if g.as_str() != tripletrail_store::STORED_DEFAULT_GRAPH => Some(g),
+        _ => None,
+    }
+}
+
+/// `shape` as `graph` holds it in `view`; `None` when it reaches too far to be changed.
+fn shape_in(
+    view: &Snapshot,
+    shape: &NamedNode,
+    graph: Option<&NamedNode>,
+    readable: Option<&ReadableGraphs>,
+) -> Option<DataShape> {
+    let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
+    let links: HashSet<NamedNode> = SHAPE_LINKS.iter().map(|l| sh(l)).collect();
+    let root = NamedOrBlankNode::from(shape.clone());
+    let follow = |p: NamedNodeRef<'_>, o: TermRef<'_>| match o {
+        TermRef::BlankNode(b) => Some(NamedOrBlankNode::from(b.into_owned())),
+        TermRef::NamedNode(n) if links.contains(&p.into_owned()) => {
+            Some(NamedOrBlankNode::from(n.into_owned()))
+        }
+        _ => None,
+    };
+    let mut triples = Graph::new();
+    let mut reached = HashSet::from([root.clone()]);
+    let mut queue = VecDeque::from([root.clone()]);
+    while let Some(node) = queue.pop_front() {
+        for q in view.quads_for_pattern(Some(node.as_ref()), None, None, None) {
+            if home(&q.graph_name) != graph {
+                continue;
+            }
+            if let Some(next) = follow(q.predicate.as_ref(), q.object.as_ref())
+                && reached.insert(next.clone())
+            {
+                queue.push_back(next);
+            }
+            triples.insert(&Triple::new(q.subject, q.predicate, q.object));
+        }
+        if triples.len() > MAX_SHAPE_TRIPLES {
+            return None;
+        }
+    }
+    // Another shape reaches a node when something outside this shape links to it, or a named
+    // shape this one reaches does (`sh:node` to a shape with the same property shape).
+    let mut shared: HashMap<NamedOrBlankNode, BTreeSet<String>> = HashMap::new();
+    for node in reached.iter().filter(|n| **n != root) {
+        let object = Term::from(node.clone());
+        let property =
+            triples.contains(&Triple::new(shape.clone(), sh("property"), object.clone()));
+        for q in view.quads_for_pattern(None, None, Some(object.as_ref()), None) {
+            let other = !reached.contains(&q.subject)
+                || (property
+                    && q.subject != root
+                    && matches!(q.subject, NamedOrBlankNode::NamedNode(_)));
+            if other
+                && follow(q.predicate.as_ref(), q.object.as_ref()).is_some()
+                && readable.is_none_or(|r| r.contains(q.graph_name.as_ref()))
+            {
+                let by = shared.entry(node.clone()).or_default();
+                by.insert(match &q.subject {
+                    NamedOrBlankNode::NamedNode(n) => n.as_str().to_owned(),
+                    blank => blank.to_string(),
+                });
+                if by.len() >= SHARERS_NAMED {
+                    break;
+                }
+            }
+        }
+    }
+    // What a shared node reaches is shared with it.
+    let mut queue: VecDeque<NamedOrBlankNode> = shared.keys().cloned().collect();
+    while let Some(node) = queue.pop_front() {
+        let by = shared[&node].clone();
+        for t in triples.triples_for_subject(&node) {
+            if let Some(next) = follow(t.predicate, t.object)
+                && next != root
+                && !shared.contains_key(&next)
+            {
+                shared.insert(next.clone(), by.clone());
+                queue.push_back(next);
+            }
+        }
+    }
+    Some(DataShape {
+        graph: graph.cloned(),
+        triples,
+        shared,
+    })
+}
+
+impl Engine {
+    /// `shape` as `graph` (`None`: the default graph) holds it now, to change it with
+    /// [`Engine::change_data_shape`]. Of the subjects that share a part of it, those in a graph
+    /// outside `readable` are left out. Only on the tripletrail store.
+    pub fn data_shape_in(
+        &self,
+        shape: &NamedNode,
+        graph: Option<&NamedNode>,
+        readable: Option<&ReadableGraphs>,
+    ) -> Result<DataShape, Error> {
+        shape_in(&self.shape_store()?.snapshot(), shape, graph, readable).ok_or_else(|| {
+            Error::Request(format!(
+                "{shape} reaches more than {MAX_SHAPE_TRIPLES} triples: change it by writing the data"
+            ))
+        })
+    }
+
+    /// Takes `removed` from the graph of `was` and adds `added` to it in one commit, if that
+    /// graph still holds `shape` as `was` says; else changes nothing and gives `false`.
+    /// `readable` is the one `was` was read with.
+    pub fn change_data_shape(
+        &self,
+        shape: &NamedNode,
+        was: &DataShape,
+        readable: Option<&ReadableGraphs>,
+        removed: &[Triple],
+        added: &[Triple],
+    ) -> Result<bool, Error> {
+        let graph = was
+            .graph
+            .clone()
+            .map_or(GraphName::DefaultGraph, GraphName::NamedNode);
+        let mut _reading = None;
+        let (same, changes) = self
+            .shape_store()?
+            .transaction_with_changes(|t| {
+                _reading = self.reading();
+                // Under the writer lock: nothing changes between this check and the commit.
+                let now = shape_in(&t.base_view(), shape, was.graph.as_ref(), readable);
+                if now.as_ref() != Some(was) {
+                    return Ok::<_, tripletrail_store::StoreError>(false);
+                }
+                for triple in removed {
+                    t.remove(&triple.clone().in_graph(graph.clone()));
+                }
+                for triple in added {
+                    t.insert(&triple.clone().in_graph(graph.clone()));
+                }
+                Ok(true)
+            })
+            .map_err(DatasetError::from)?;
+        self.refresh_changes(&changes);
+        Ok(same)
+    }
+
+    fn shape_store(&self) -> Result<&tripletrail_store::Store, Error> {
+        match self.store() {
+            tripletrail_store::Dataset::TripleTrail(store) => Ok(store),
+            tripletrail_store::Dataset::Oxigraph(_) => Err(Error::Request(
+                "Changing a shape in the data needs the tripletrail store".to_owned(),
+            )),
+        }
+    }
+}
+
 struct Reader<'a> {
     engine: &'a Engine,
     view: Option<&'a Snapshot>,
@@ -253,20 +428,7 @@ impl Reader<'_> {
         let mut homes = BTreeMap::new();
         for (shape, graphs) in &shapes {
             if let NamedOrBlankNode::NamedNode(n) = shape {
-                homes.insert(
-                    n.clone(),
-                    graphs
-                        .iter()
-                        .map(|g| match g {
-                            GraphName::NamedNode(g)
-                                if g.as_str() != tripletrail_store::STORED_DEFAULT_GRAPH =>
-                            {
-                                Some(g.clone())
-                            }
-                            _ => None,
-                        })
-                        .collect(),
-                );
+                homes.insert(n.clone(), graphs.iter().map(|g| home(g).cloned()).collect());
             }
         }
         // What they reach: blank nodes (lists among them) and the named objects of shape links.

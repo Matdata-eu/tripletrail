@@ -728,7 +728,7 @@ fn node_shapes(graph: &Graph) -> Vec<NamedOrBlankNode> {
     out
 }
 
-fn node_of(t: TermRef<'_>) -> Option<NamedOrBlankNode> {
+pub(super) fn node_of(t: TermRef<'_>) -> Option<NamedOrBlankNode> {
     match t {
         TermRef::NamedNode(n) => Some(n.into_owned().into()),
         TermRef::BlankNode(b) => Some(b.into_owned().into()),
@@ -1464,19 +1464,31 @@ fn subject(graph: &Graph, c: &Change) -> Option<NamedOrBlankNode> {
     }
 }
 
-/// The layers together, read once.
-fn below<'a>(
-    lower: &'a mut Option<Graph>,
-    state: &State,
-    entry: &Entry,
-    params: &Params,
-) -> Result<&'a Graph, HttpError> {
-    match lower {
-        Some(graph) => Ok(graph),
-        None => {
-            let a = active(state, entry, params, &View::default(), None)?;
-            Ok(lower.insert(layered(&a)))
+/// The layers together as a change reads them, read once and only when one needs them.
+struct Layers<'a> {
+    state: &'a State,
+    entry: &'a Entry,
+    params: &'a Params,
+    view: &'a View,
+    /// Without the own set: for a change of a shape in the data, which lies under it.
+    below_own: bool,
+    read: Option<(Active, Graph)>,
+}
+
+impl Layers<'_> {
+    fn read(&mut self) -> Result<&(Active, Graph), HttpError> {
+        if self.read.is_none() {
+            let a = active(self.state, self.entry, self.params, self.view, None)?;
+            let all = if self.below_own {
+                below_own(&a)
+            } else {
+                layered(&a)
+            };
+            self.read = Some((a, all));
         }
+        self.read
+            .as_ref()
+            .ok_or_else(|| crate::internal("the layers were just read"))
     }
 }
 
@@ -1554,6 +1566,240 @@ pub(super) fn copy_shape(from: &Graph, out: &mut Graph, node: NamedOrBlankNodeRe
     }
 }
 
+/// Makes one change in `g`, which holds its node shape: a file of the own set, or the shape as
+/// a graph of the data holds it (#1512).
+fn change_in(g: &mut Graph, c: &Change, layers: &mut Layers<'_>) -> Result<(), HttpError> {
+    let node: NamedOrBlankNode = c.shape.clone().into();
+    // A refining shape takes what it changes from below: a property shape whole (it
+    // replaces the one below with its path), a setting with its values below (it replaces
+    // them, in every language).
+    let refining = g.contains(&Triple::new(
+        c.shape.clone(),
+        tts("refines"),
+        Literal::new_typed_literal("true", xsd::BOOLEAN),
+    ));
+    if refining {
+        let (active, from) = layers.read()?;
+        match &c.path {
+            Some(_) if subject(g, c).is_none() => {
+                if let Some(p) = subject(from, c) {
+                    copy_shape(from, g, p.as_ref());
+                    g.insert(&Triple::new(c.shape.clone(), sh("property"), p.clone()));
+                    // A generated property's value list and counts describe the data and
+                    // follow it; copied here they would be frozen into rules, unasked
+                    // (#1186). The readers keep them from the generated layer.
+                    if generated_only(active, &p) {
+                        drop_profiled(g, p.as_ref(), &c.predicate);
+                    }
+                }
+            }
+            None if g
+                .object_for_subject_predicate(&node, &c.predicate)
+                .is_none() =>
+            {
+                let values: Vec<Triple> = from
+                    .triples_for_subject(&node)
+                    .filter(|t| t.predicate == c.predicate.as_ref())
+                    .map(|t| t.into_owned())
+                    .collect();
+                for t in &values {
+                    g.insert(t);
+                    // A value that is a node (a validity, colour classes) comes whole.
+                    if let Some(sub) = node_of(t.object.as_ref())
+                        && matches!(sub, NamedOrBlankNode::BlankNode(_))
+                    {
+                        copy_shape(from, g, sub.as_ref());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let checked = match (&c.value, c.kind) {
+        (Value::Null, _) => false,
+        (Value::String(t), _) if t.is_empty() => false,
+        (_, Kind::Path | Kind::Validity) => true,
+        _ => c.predicate.as_str() == IRI_TEMPLATE,
+    };
+    if checked {
+        // The shape's records as the API reads them: the property shapes of every shape of
+        // its class, below and here (a refining shape adds to those it refines), gathered
+        // on this one.
+        let (_, from) = layers.read()?;
+        let target = sh("targetClass");
+        let classes: Vec<Term> = [from, &*g]
+            .iter()
+            .flat_map(|g| g.objects_for_subject_predicate(&node, &target))
+            .map(TermRef::into_owned)
+            .collect();
+        let mut shape = Graph::new();
+        for g in [from, &*g] {
+            let mut of_class: Vec<NamedOrBlankNode> = classes
+                .iter()
+                .flat_map(|c| g.subjects_for_predicate_object(&target, c))
+                .map(NamedOrBlankNodeRef::into_owned)
+                .collect();
+            of_class.push(node.clone());
+            for n in of_class {
+                copy_shape(g, &mut shape, n.as_ref());
+                let properties: Vec<Term> = g
+                    .objects_for_subject_predicate(&n, &sh("property"))
+                    .map(TermRef::into_owned)
+                    .collect();
+                for p in properties {
+                    shape.insert(&Triple::new(node.clone(), sh("property"), p));
+                }
+            }
+        }
+        match (&c.value, c.kind) {
+            (Value::String(template), Kind::Text) => {
+                iri_template(template, &crate::rest::record_keys(&shape, node.as_ref()))?;
+            }
+            (value, _) => {
+                let paths: Vec<String> = shape
+                    .objects_for_subject_predicate(&node, &sh("property"))
+                    .filter_map(node_of)
+                    .filter_map(
+                        |p| match shape.object_for_subject_predicate(&p, &sh("path")) {
+                            Some(TermRef::NamedNode(n)) => Some(n.as_str().to_owned()),
+                            _ => None,
+                        },
+                    )
+                    .collect();
+                let given: Vec<&Value> = match value {
+                    Value::Object(o) => o.values().filter(|v| !v.is_null()).collect(),
+                    v => vec![v],
+                };
+                for v in given {
+                    let Some(path) = v.as_str() else {
+                        return Err(HttpError::bad_request(format!(
+                            "edit: {}: {v} is not the IRI of a path",
+                            setting_name(c)
+                        )));
+                    };
+                    if !paths.iter().any(|p| p == path) {
+                        return Err(HttpError::bad_request(format!(
+                            "edit: {} {path}: no property shape of {} has this path",
+                            setting_name(c),
+                            c.shape
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    // A range bound takes the property's datatype (#1304): its own shape's, else the one
+    // below (the generated shape's, from the data).
+    let range = c
+        .constraint
+        .is_some_and(|(n, _)| constraints::RANGE.contains(&n));
+    let typed = |g: &Graph| {
+        subject(g, c).and_then(
+            |s| match g.object_for_subject_predicate(&s, &sh("datatype")) {
+                Some(TermRef::NamedNode(d)) => Some(d.into_owned()),
+                _ => None,
+            },
+        )
+    };
+    let datatype = if range {
+        typed(g).or_else(|| layers.read().ok().and_then(|(_, from)| typed(from)))
+    } else {
+        None
+    };
+    let subject = subject(g, c).ok_or_else(|| {
+        HttpError(
+            404,
+            format!(
+                "Node shape {} has no property shape for {}",
+                c.shape,
+                c.path.as_ref().map_or("?", |p| p.as_str())
+            ),
+        )
+    })?;
+    // The values the change replaces: for a text, those of its language only.
+    let old: Vec<Triple> = g
+        .triples_for_subject(&subject)
+        .filter(|t| t.predicate == c.predicate.as_ref())
+        .filter(|t| {
+            c.kind != Kind::Text
+                || matches!(t.object, TermRef::Literal(l) if l.language() == c.lang.as_deref())
+        })
+        .map(|t| t.into_owned())
+        .collect();
+    let (new, cells) = match c.constraint {
+        Some((name, form)) => {
+            let (mut new, cells) = constraints::objects(name, form, &c.value, c.lang.as_deref())?;
+            if range && let Some(t) = new.pop() {
+                new.push(constraints::bound(
+                    name,
+                    t,
+                    datatype.as_ref().map(|d| d.as_ref()),
+                    &c.value,
+                )?);
+            }
+            (new, cells)
+        }
+        None if c.kind == Kind::Validity => validity(&c.value, g, &old)?,
+        None if c.kind == Kind::Classes => color_classes(&c.value)?,
+        None => (objects(c)?, Vec::new()),
+    };
+    for t in &old {
+        g.remove(t);
+        // The cells of a list it held.
+        constraints::remove_unused(g, t.object.as_ref());
+    }
+    for o in new {
+        g.insert(&Triple::new(subject.clone(), c.predicate.clone(), o));
+    }
+    for t in &cells {
+        g.insert(t);
+    }
+    Ok(())
+}
+
+/// `held`, the triples of `shape` in a graph of the data, with the changes of `body` made
+/// (`{"changes": [...]}`, as [`edit`] takes them, all of this shape) (#1512).
+pub(super) fn changed(
+    state: &State,
+    entry: &Entry,
+    view: &View,
+    shape: &NamedNode,
+    held: &Graph,
+    body: &Value,
+) -> Result<Graph, HttpError> {
+    let usage = || {
+        HttpError::bad_request(
+            "A shape in the data takes {\"changes\": [{shape, path?, setting or constraint, value, lang?}]}, each of this shape",
+        )
+    };
+    let body = body.as_object().ok_or_else(usage)?;
+    let changes = body
+        .get("changes")
+        .and_then(Value::as_array)
+        .filter(|c| !c.is_empty() && body.len() == 1)
+        .ok_or_else(usage)?
+        .iter()
+        .map(change)
+        .collect::<Result<Vec<_>, _>>()?;
+    if changes.iter().any(|c| c.shape != *shape) {
+        return Err(usage());
+    }
+    let params = Params(Vec::new());
+    let mut layers = Layers {
+        state,
+        entry,
+        params: &params,
+        view,
+        below_own: true,
+        read: None,
+    };
+    let mut g = held.clone();
+    for c in &changes {
+        change_in(&mut g, c, &mut layers)?;
+    }
+    Ok(g)
+}
+
 /// `POST …/shapes/edit` with `{"changes": [...]}`: the changes made in the own set's files
 /// (a shape of a lower layer is first copied into a file of its own, which then overrides it)
 /// and written as its next version. With `dry=true`, nothing is written: the answer gives the
@@ -1597,7 +1843,15 @@ pub(crate) fn edit(
         .map(|f| parse(&f.text).map_err(|e| HttpError(422, format!("{}: {e}", f.name))))
         .collect::<Result<_, _>>()?;
     let mut changed = vec![false; files.len()];
-    let mut lower: Option<Graph> = None;
+    let view = View::default();
+    let mut layers = Layers {
+        state,
+        entry,
+        params,
+        view: &view,
+        below_own: false,
+        read: None,
+    };
     // The layers under the own set alone (generated < pack), for what the own set only
     // refines (#1229): a shape the own set made itself is not among them.
     let mut under_own: Option<Graph> = None;
@@ -1694,7 +1948,7 @@ pub(crate) fn edit(
             }
         };
         if graphs[at].triples_for_subject(&iri).next().is_none() {
-            let from = below(&mut lower, state, entry, params)?;
+            let (_, from) = layers.read()?;
             let mut copied: Vec<Triple> = from
                 .triples_for_subject(&iri)
                 .map(|t| t.into_owned())
@@ -1774,10 +2028,8 @@ pub(crate) fn edit(
         &mut graphs,
         &mut changed,
         &mut under_own,
-        &|| active(state, entry, params, &View::default(), None).map(|a| below_own(&a)),
+        &|| active(state, entry, params, &view, None).map(|a| below_own(&a)),
     )?;
-    // The layers as they are, read once for the changes that copy a generated property.
-    let mut layers: Option<Active> = None;
     for c in &changes {
         let node: NamedOrBlankNode = c.shape.clone().into();
         let at = match graphs
@@ -1786,201 +2038,11 @@ pub(crate) fn edit(
         {
             Some(i) => i,
             None => {
-                let below = below(&mut lower, state, entry, params)?;
+                let (_, below) = layers.read()?;
                 refine_from(below, &c.shape, &mut files, &mut graphs, &mut changed)?
             }
         };
-        // A refining shape takes what it changes from below: a property shape whole (it
-        // replaces the one below with its path), a setting with its values below (it replaces
-        // them, in every language).
-        let refining = graphs[at].contains(&Triple::new(
-            c.shape.clone(),
-            tts("refines"),
-            Literal::new_typed_literal("true", xsd::BOOLEAN),
-        ));
-        if refining {
-            let from = below(&mut lower, state, entry, params)?;
-            let g = &mut graphs[at];
-            match &c.path {
-                Some(_) if subject(g, c).is_none() => {
-                    if let Some(p) = subject(from, c) {
-                        copy_shape(from, g, p.as_ref());
-                        g.insert(&Triple::new(c.shape.clone(), sh("property"), p.clone()));
-                        // A generated property's value list and counts describe the data and
-                        // follow it; copied here they would be frozen into rules, unasked
-                        // (#1186). The readers keep them from the generated layer.
-                        if layers.is_none() {
-                            layers = Some(active(state, entry, params, &View::default(), None)?);
-                        }
-                        if layers.as_ref().is_some_and(|a| generated_only(a, &p)) {
-                            drop_profiled(g, p.as_ref(), &c.predicate);
-                        }
-                    }
-                }
-                None if g
-                    .object_for_subject_predicate(&node, &c.predicate)
-                    .is_none() =>
-                {
-                    let values: Vec<Triple> = from
-                        .triples_for_subject(&node)
-                        .filter(|t| t.predicate == c.predicate.as_ref())
-                        .map(|t| t.into_owned())
-                        .collect();
-                    for t in &values {
-                        g.insert(t);
-                        // A value that is a node (a validity, colour classes) comes whole.
-                        if let Some(sub) = node_of(t.object.as_ref())
-                            && matches!(sub, NamedOrBlankNode::BlankNode(_))
-                        {
-                            copy_shape(from, g, sub.as_ref());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        let checked = match (&c.value, c.kind) {
-            (Value::Null, _) => false,
-            (Value::String(t), _) if t.is_empty() => false,
-            (_, Kind::Path | Kind::Validity) => true,
-            _ => c.predicate.as_str() == IRI_TEMPLATE,
-        };
-        if checked {
-            // The shape's records as the API reads them: the property shapes of every shape of
-            // its class, below and here (a refining shape adds to those it refines), gathered
-            // on this one.
-            let from = below(&mut lower, state, entry, params)?;
-            let target = sh("targetClass");
-            let classes: Vec<Term> = [from, &graphs[at]]
-                .iter()
-                .flat_map(|g| g.objects_for_subject_predicate(&node, &target))
-                .map(TermRef::into_owned)
-                .collect();
-            let mut shape = Graph::new();
-            for g in [from, &graphs[at]] {
-                let mut of_class: Vec<NamedOrBlankNode> = classes
-                    .iter()
-                    .flat_map(|c| g.subjects_for_predicate_object(&target, c))
-                    .map(NamedOrBlankNodeRef::into_owned)
-                    .collect();
-                of_class.push(node.clone());
-                for n in of_class {
-                    copy_shape(g, &mut shape, n.as_ref());
-                    let properties: Vec<Term> = g
-                        .objects_for_subject_predicate(&n, &sh("property"))
-                        .map(TermRef::into_owned)
-                        .collect();
-                    for p in properties {
-                        shape.insert(&Triple::new(node.clone(), sh("property"), p));
-                    }
-                }
-            }
-            match (&c.value, c.kind) {
-                (Value::String(template), Kind::Text) => {
-                    iri_template(template, &crate::rest::record_keys(&shape, node.as_ref()))?;
-                }
-                (value, _) => {
-                    let paths: Vec<String> = shape
-                        .objects_for_subject_predicate(&node, &sh("property"))
-                        .filter_map(node_of)
-                        .filter_map(
-                            |p| match shape.object_for_subject_predicate(&p, &sh("path")) {
-                                Some(TermRef::NamedNode(n)) => Some(n.as_str().to_owned()),
-                                _ => None,
-                            },
-                        )
-                        .collect();
-                    let given: Vec<&Value> = match value {
-                        Value::Object(o) => o.values().filter(|v| !v.is_null()).collect(),
-                        v => vec![v],
-                    };
-                    for v in given {
-                        let Some(path) = v.as_str() else {
-                            return Err(HttpError::bad_request(format!(
-                                "edit: {}: {v} is not the IRI of a path",
-                                setting_name(c)
-                            )));
-                        };
-                        if !paths.iter().any(|p| p == path) {
-                            return Err(HttpError::bad_request(format!(
-                                "edit: {} {path}: no property shape of {} has this path",
-                                setting_name(c),
-                                c.shape
-                            )));
-                        }
-                    }
-                }
-            }
-        }
-        // A range bound takes the property's datatype (#1304): its own shape's, else the one
-        // below (the generated shape's, from the data).
-        let range = c
-            .constraint
-            .is_some_and(|(n, _)| constraints::RANGE.contains(&n));
-        let typed = |g: &Graph| {
-            subject(g, c).and_then(
-                |s| match g.object_for_subject_predicate(&s, &sh("datatype")) {
-                    Some(TermRef::NamedNode(d)) => Some(d.into_owned()),
-                    _ => None,
-                },
-            )
-        };
-        let datatype = if range {
-            typed(&graphs[at])
-                .or_else(|| below(&mut lower, state, entry, params).ok().and_then(typed))
-        } else {
-            None
-        };
-        let g = &mut graphs[at];
-        let subject = subject(g, c).ok_or_else(|| {
-            HttpError(
-                404,
-                format!(
-                    "Node shape {} has no property shape for {}",
-                    c.shape,
-                    c.path.as_ref().map_or("?", |p| p.as_str())
-                ),
-            )
-        })?;
-        // The values the change replaces: for a text, those of its language only.
-        let old: Vec<Triple> = g
-            .triples_for_subject(&subject)
-            .filter(|t| t.predicate == c.predicate.as_ref())
-            .filter(|t| {
-                c.kind != Kind::Text
-                    || matches!(t.object, TermRef::Literal(l) if l.language() == c.lang.as_deref())
-            })
-            .map(|t| t.into_owned())
-            .collect();
-        let (new, cells) = match c.constraint {
-            Some((name, form)) => {
-                let (mut new, cells) =
-                    constraints::objects(name, form, &c.value, c.lang.as_deref())?;
-                if range && let Some(t) = new.pop() {
-                    new.push(constraints::bound(
-                        name,
-                        t,
-                        datatype.as_ref().map(|d| d.as_ref()),
-                        &c.value,
-                    )?);
-                }
-                (new, cells)
-            }
-            None if c.kind == Kind::Validity => validity(&c.value, g, &old)?,
-            None if c.kind == Kind::Classes => color_classes(&c.value)?,
-            None => (objects(c)?, Vec::new()),
-        };
-        for t in &old {
-            g.remove(t);
-            // The cells of a list it held.
-            constraints::remove_unused(g, t.object.as_ref());
-        }
-        for o in new {
-            g.insert(&Triple::new(subject.clone(), c.predicate.clone(), o));
-        }
-        for t in &cells {
-            g.insert(t);
-        }
+        change_in(&mut graphs[at], c, &mut layers)?;
         changed[at] = true;
     }
     if let Some(set) = body["set"].as_object() {
