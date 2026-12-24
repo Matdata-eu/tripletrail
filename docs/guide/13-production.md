@@ -786,7 +786,8 @@ back to):
 docker compose pull && docker compose up -d
 ```
 
-With Helm, set the chart's image tag:
+With Helm, set the chart's image tag, in a [checkout](../../deploy/helm/tripletrail/README.md) of
+the same release:
 
 ```sh
 helm upgrade tripletrail deploy/helm/tripletrail --reuse-values --set image.tag=0.7.0

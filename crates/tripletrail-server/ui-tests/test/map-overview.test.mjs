@@ -46,8 +46,8 @@ let base;
 let dir;
 
 /** Starts `tripletrail serve` with the sample network on a free port, and waits until it is ready. */
-async function start(extra) {
-  const child = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--location", join(dir, "store"), "--load", network, "--load", extra], {
+async function start(extra, store = "store", ...options) {
+  const child = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--location", join(dir, store), "--load", network, "--load", extra, ...options], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   const address = await new Promise((resolve, reject) => {
@@ -91,11 +91,11 @@ after(async () => {
 });
 
 /** A page reaching only the test's server, without the first-visit tour; errors on it fail the test. */
-async function open(t, options) {
+async function open(t, options, origin = base) {
   const context = await browser.newContext({ viewport: { width: 1500, height: 1000 }, acceptDownloads: true, ...(options || {}) });
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
   await context.route("**/*", (route) =>
-    route.request().url().startsWith(base) ? route.continue() : route.abort());
+    route.request().url().startsWith(origin) ? route.continue() : route.abort());
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -176,7 +176,52 @@ test("the overview downloads what it lists as GeoJSON and CSV", async (t) => {
   assert.match(lines[0], /^layer,id,.*,geometry$/);
   assert.equal(lines.length, 1 + stations + sections);
   assert.ok(lines.some((l) => l.startsWith("Station,") && /POINT\(4\.3357 50\.8355\)/.test(l)), "Brussels-South with its WKT");
+  // The CSV has the features' IRIs; the GeoJSON the ids of the OGC API (#1635).
+  assert.deepEqual(csvIds(lines, "Station"), ["BXC", "BXN", "BXS"].map((s) => "https://example.org/rail#" + s));
+  assert.ok(fc.features.some((f) => f.id === "https://example.org/rail%23BXS"));
+  // Booleans stay true and false in both (#1636).
+  assert.ok(fc.features.some((f) => f.properties.electrified === true));
+  assert.ok(lines.some((l) => l.startsWith("Section,") && l.split(",").includes("true")));
 });
+
+/** The ids of a layer's rows in the CSV, sorted. */
+const csvIds = (lines, layer) => lines.filter((l) => l.startsWith(layer + ",")).map((l) => l.split(",")[1]).sort();
+
+test("the CSV gives whole IRIs on a server with --base-iri", async (t) => {
+  const extra = join(dir, "percent.ttl");
+  writeFileSync(extra, `@prefix rail: <https://example.org/rail#> .
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+<https://example.org/st/50%25> a rail:Station ; rail:code "PCT" ;
+  geo:hasGeometry [ geo:asWKT "POINT(4.35 50.85)"^^geo:wktLiteral ] .
+`);
+  const { child, address } = await start(extra, "based", "--base-iri", "ds=https://example.org/");
+  t.after(() => new Promise((r) => { child.on("exit", r); child.kill(); }));
+  const page = await open(t, {}, address);
+  await page.goto(address + "/$/ui/map/ds" + BRUSSELS);
+  await page.evaluate(() => localStorage.setItem("tripletrail-map-overview", "open"));
+  await page.reload();
+  await countIs(page, "Station", "4");
+  const [csv] = await Promise.all([page.waitForEvent("download"), page.locator("#map-ov-csv").click()]);
+  const lines = readFileSync(await csv.path(), "utf8").trim().split("\r\n");
+  assert.deepEqual(csvIds(lines, "Station"),
+    [...["BXC", "BXN", "BXS"].map((s) => "https://example.org/rail#" + s), "https://example.org/st/50%25"]);
+});
+
+for (const [name, path] of [["the admin UI", "/$/ui/map/ds"], ["the tools app", "/~/ds/map"]]) {
+  test(`a yes/no property reads yes and no in the filter, the key and the overview of ${name}`, async (t) => {
+    const page = await open(t);
+    await page.goto(base + path + "?color.Section=electrified" + BELGIUM);
+    await page.locator("#map-ov-head").click();
+    await countIs(page, "Section", "12");
+    const words = async (selector) => (await page.locator(selector).allInnerTexts()).map((s) => s.replace(/\s+/g, " ").trim());
+    const facet = page.locator('#map-overview .map-ov-layer[data-layer="Section"] .map-ov-facet').filter({ hasText: "electrified" });
+    assert.deepEqual((await facet.locator("li").allInnerTexts()).map((s) => s.replace(/\s+/g, " ").trim()), ["yes 11", "no 1"]);
+    await page.locator(".map-key li").first().waitFor();
+    assert.deepEqual(await words(".map-key .map-name"), ["yes", "no"]);
+    const filter = page.locator(".map-facet").filter({ has: page.locator("summary", { hasText: "electrified" }) });
+    assert.deepEqual((await filter.locator(".map-value .map-name").allTextContents()).map((s) => s.trim()), ["yes", "no"]);
+  });
+}
 
 test("a layer that fails is left out of the download and named", async (t) => {
   const page = await open(t);
