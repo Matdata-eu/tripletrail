@@ -820,7 +820,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/datasets/{name}/upgrade` | the versions of the dataset's store files against those this build writes, the steps an upgrade would run, and the restore point of the last upgrade (`restorePoint`, #517): what `tripletrail store info --json` prints (#516). `409` for a dataset in memory or in Oxigraph's store. Needs the admin token, or the dataset's admins |
 | `POST /$/datasets/{name}/upgrade[?dry=true]` | rewrite the files of older versions of the dataset's store in a new checkpoint, in the background, while the dataset keeps answering and taking writes, keeping a restore point first: 202 with a task id, whose `store` is what `store info` says afterwards (#516). `dry=true` answers the plan and changes nothing. A plan with a store format step, or a read-only dataset, answers `409`: run `tripletrail store upgrade` with the server stopped. Needs the admin token, or the dataset's admins |
 | `GET /$/tasks`, `GET /$/tasks/{id}` | background tasks and how they ended |
-| `GET /$/stats`, `GET /$/stats/{name}` | requests (Fuseki's keys), queries, updates, uploads, failures, triples, graphs, size on disk, memory-mapped bytes, last write, last swap, result cache hits and misses (`resultCache`), the last count of dead terms (`deadTerms`) and the dictionary's compactions (`compactions`, see [Operations](#operations)) |
+| `GET /$/stats`, `GET /$/stats/{name}` | requests (Fuseki's keys), queries, updates, uploads, failures, triples, graphs, size on disk, memory-mapped bytes, last write, last swap, result cache hits and misses (`resultCache`), the last count of dead terms (`deadTerms`) and the dictionary's compactions (`compactions`, and what the next one waits for, `compactionWaits`, see [Operations](#operations)) |
 
 ### Dataset profile
 
@@ -3269,25 +3269,32 @@ version.
 - **Compacting the dictionary by itself** (#760): deletes leave terms in a dataset's
   dictionary that no quad uses any more. For a read-write dataset on disk, the server counts
   them at an idle moment (no write for a minute), at first and then again once a delete
-  happened and the dictionary grew by 5 % or 5 % of the quads were removed; a write stops the
-  count. When at least `--auto-compact-share` percent of the terms are dead (25 by default)
+  happened and the dictionary grew by 5 % or 5 % of the quads were removed. When at least
+  `--auto-compact-share` percent of the terms are dead (25 by default)
   and they take at least `--auto-compact-bytes` (64M by default), it compacts the dataset
   online, as `POST /$/compact/{ds}` does: a `Compact` task in `/$/tasks`, and a line in the
   log. `--auto-compact-window 01:00-05:00` lets it start only inside that window of the day,
-  in the server's local time. One compaction runs on the server at a time, and none starts while a write or a bulk load
-  of the dataset runs. It is skipped,
+  in the server's local time. One compaction runs on the server at a time, and none starts
+  while one long write or a bulk load of the dataset runs. It is skipped,
   and logged, when the disk has less free space than 1.2 times the compacted checkpoint
   (the current one less what the dead terms take); it is tried again ten minutes later, as
   after a compaction that gave up (its task then ends with `"success": false` and the
-  reason). `--auto-compact false` turns it off.
-  A dataset that is written to all the time is not compacted by itself: without a minute free
-  of writes the dead terms are never counted, and `deadTerms` in `/$/stats/{name}` stays
-  `null` (or keeps its last count). Its answers stay right; only the dead terms keep their
-  disk space. Call `POST /$/compact/{ds}` on a schedule for such a dataset, every night, say,
-  and check `success` in its task: it works beside a steady stream of small updates. It may
+  reason). From the third in a row that gives up, the wait doubles each time, up to a day.
+  `--auto-compact false` turns it off.
+  A dataset that is written to all the time (#1628) is counted and compacted beside its
+  writes once it has had no idle moment for a day since the server started. With a window, half
+  of the window without an idle moment is enough; the window limits the compaction, not the
+  count, which may run beside the writes at another time. Updates go on meanwhile; only the switch to
+  the new data at the end holds them up. The compaction may
   give up while several clients write without a pause, or while very large updates follow
   each other. If it keeps giving up, pause the writes while it runs, or stop the server and
-  run `tripletrail store compact`. `/$/stats/{name}`
+  run `tripletrail store compact`.
+  While a dataset is due for a count or a compaction that has not started, `compactionWaits` in
+  `/$/stats/{name}` says why: `for`, a `message`, and `until`, when that ends at the latest
+  (`null` where not known). `for` is `idle` (an idle moment), `window` (the window to open),
+  `disk` (free space), `retry` (the last one gave up or failed), `writer` (a long write or a
+  bulk load) or `turn` (another dataset's compaction). It is `null` when nothing is due, and
+  when the automatic compaction is off. `/$/stats/{name}` also
   shows the last count (`deadTerms`: `terms`, `dead`, `share`, `bytes`, `counted`) and the
   compactions (`compactions`: `runs`, `gaveUp`, `skipped`, `bytesFreed`). A compaction,
   automatic or asked for, sorts the data within a quarter of the dataset's `maxMemory` or of

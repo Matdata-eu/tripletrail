@@ -4474,6 +4474,7 @@ fn a_dataset_is_compacted_by_itself_only_inside_the_window_and_past_the_threshol
             ..eager()
         },
     ] {
+        let share_needed = options.min_share;
         let dir = temp_dir("auto-compact-not");
         let s = start_with(&dir, Vec::new(), options);
         churned_dataset(&s);
@@ -4491,6 +4492,76 @@ fn a_dataset_is_compacted_by_itself_only_inside_the_window_and_past_the_threshol
         std::thread::sleep(Duration::from_secs(1));
         let stats = s.get_json("/$/stats/kg")["datasets"]["/kg"].clone();
         assert_eq!(stats["compactions"]["runs"], 0, "{stats}");
+        // Past the threshold it waits for the window; below it, for nothing.
+        if share_needed < 0.9 {
+            assert_eq!(stats["compactionWaits"]["for"], "window", "{stats}");
+            assert!(stats["compactionWaits"]["until"].is_string(), "{stats}");
+        } else {
+            assert_eq!(stats["compactionWaits"], Value::Null, "{stats}");
+        }
+    }
+}
+
+/// A dataset past the threshold that is written to more often than the idle time (#1628) waits
+/// for an idle moment, which `/$/stats` says, and is compacted beside the writes once it has
+/// had none for long; before that, only an idle moment gets it compacted.
+#[test]
+fn a_dataset_that_is_always_written_to_is_compacted_by_itself() {
+    for busy_after in [Duration::from_secs(4), Duration::from_secs(3600)] {
+        let dir = temp_dir("auto-compact-busy");
+        let options = tripletrail_server::auto_compact::Options {
+            // In the half that must be left alone, no slow write may make an idle moment.
+            idle: Duration::from_secs(if busy_after.as_secs() > 60 { 10 } else { 2 }),
+            busy_after,
+            ..eager()
+        };
+        let s = start_with(&dir, Vec::new(), options);
+        churned_dataset(&s);
+        let stats = || s.get_json("/$/stats/kg")["datasets"]["/kg"].clone();
+        let writing = std::sync::atomic::AtomicBool::new(true);
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let mut n = 0;
+                while writing.load(std::sync::atomic::Ordering::Relaxed) {
+                    let update = format!(
+                        "INSERT DATA {{ <http://example.com/w{n}> <http://example.com/n> {n} }}"
+                    );
+                    assert_eq!(s.update("kg", &update), 200);
+                    n += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                n
+            });
+            let until = |what: &str, done: &dyn Fn(&Value) -> bool| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(60);
+                loop {
+                    let stats = stats();
+                    if done(&stats) {
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        writing.store(false, std::sync::atomic::Ordering::Relaxed);
+                        panic!("{what}: {stats}");
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            };
+            until("waits", &|s| s["compactionWaits"]["for"] == "idle");
+            if busy_after > Duration::from_secs(60) {
+                // Longer than it takes the other: it is left alone while written to.
+                std::thread::sleep(Duration::from_secs(6));
+                let now = stats();
+                writing.store(false, std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(now["compactions"]["runs"], 0, "{now}");
+                // (It may have been counted while it was still empty.)
+                assert_eq!(now["deadTerms"]["dead"].as_u64().unwrap_or(0), 0, "{now}");
+            }
+            until("compacted", &|s| s["compactions"]["runs"] == 1);
+            assert_eq!(stats()["compactionWaits"], Value::Null);
+            writing.store(false, std::sync::atomic::Ordering::Relaxed);
+            let written = writer.join().unwrap();
+            assert_eq!(s.count("kg"), 400 + written);
+        });
     }
 }
 
