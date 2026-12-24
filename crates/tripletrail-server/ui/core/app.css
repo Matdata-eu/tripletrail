@@ -759,7 +759,7 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-q { flex: 1; border: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: 15px; padding: 6px 0; min-width: 0; }
 .sb-chips-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; min-height: 28px; }
 .sb-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.chip.sb-chip { font-size: 13px; padding: 3px 4px 3px 10px; background: var(--brand-soft); color: var(--brand-strong); white-space: normal; }
+.chip.sb-chip { font-size: 13px; padding: 3px 4px 3px 10px; background: var(--brand-soft); color: var(--brand); white-space: normal; }
 .sb-chip .sb-x { color: inherit; font-size: 14px; }
 .btn-link { border: 0; background: none; color: var(--brand); cursor: pointer; padding: 0; font: inherit; }
 .btn-link:hover { text-decoration: underline; }
@@ -805,6 +805,11 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-where-now, .sb-where-wrong { margin: 0; }
 .sb-where-wrong:empty { display: none; }
 #sb-where-clear { align-self: flex-start; }
+.sb-near { border: 0; border-top: 1px solid var(--border); margin: 8px 0 0; padding: 8px 0 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sb-near > legend { float: left; font-size: 13px; font-weight: 600; padding: 0; }
+.sb-near-filters { display: flex; flex-direction: column; gap: 4px; padding-left: 10px; border-left: 2px solid var(--border); }
+.sb-near-now { margin: 0; }
+.sb-near-filters[hidden], .sb-near-now[hidden] { display: none; }
 .sb-other { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .sb-other .sb-builder { gap: 6px; }
 .sb-other .sb-line { flex-wrap: wrap; }
@@ -1612,6 +1617,11 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .records-cell-mark { font-weight: 700; }
 .records-cell-editor { display: flex; width: 100%; }
 .records-cell-editor input, .records-cell-editor select, .records-cell-editor textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+.form-datetime { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+/* Wider than most cells: the box and its zone lie over the cells beside it. */
+.records .tabulator .tabulator-row .tabulator-cell:has(.form-datetime) { overflow: visible; z-index: 5; }
+.records-cell-editor .form-datetime { flex: none; flex-wrap: nowrap; background: var(--surface); outline: 2px solid var(--brand); }
+.records-cell-editor .form-datetime > * { width: auto; }
 .records-diff-table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .records-diff-table th, .records-diff-table td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; }
 .records-diff-table del { color: var(--danger); }

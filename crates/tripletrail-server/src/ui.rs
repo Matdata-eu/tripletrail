@@ -39,6 +39,7 @@ const AI_JS: &str = include_str!("../ui/tools/ai.js");
 const BUILDER_JS: &str = include_str!("../ui/tools/builder.js");
 const SEARCH_FACETS_JS: &str = include_str!("../ui/tools/search-facets.js");
 const SEARCH_MAP_JS: &str = include_str!("../ui/tools/search-map.js");
+const SEARCH_NEAR_JS: &str = include_str!("../ui/tools/search-near.js");
 const SEARCH_WHERE_JS: &str = include_str!("../ui/tools/search-where.js");
 const SEARCH_SORT_JS: &str = include_str!("../ui/tools/search-sort.js");
 const IMPORT_JS: &str = include_str!("../ui/admin/import.js");
@@ -83,6 +84,7 @@ const MODULES: &[(&str, &str, &str)] = &[
     ("tools", "builder.js", BUILDER_JS),
     ("tools", "search-facets.js", SEARCH_FACETS_JS),
     ("tools", "search-map.js", SEARCH_MAP_JS),
+    ("tools", "search-near.js", SEARCH_NEAR_JS),
     ("tools", "search-sort.js", SEARCH_SORT_JS),
     ("tools", "search-where.js", SEARCH_WHERE_JS),
     ("tools", "explore.js", EXPLORE_JS),
@@ -1171,6 +1173,7 @@ mod tests {
             ("builder.js", super::BUILDER_JS),
             ("search-facets.js", super::SEARCH_FACETS_JS),
             ("search-map.js", super::SEARCH_MAP_JS),
+            ("search-near.js", super::SEARCH_NEAR_JS),
             ("search-sort.js", super::SEARCH_SORT_JS),
             ("search-where.js", super::SEARCH_WHERE_JS),
             ("import.js", super::IMPORT_JS),
