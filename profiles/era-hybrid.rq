@@ -33,7 +33,7 @@
 # A constraint keeps an edge without a value only when it says so:
 #   pgr:constraint "COALESCE(?c_speed, 100) >= 80"
 #
-# The cost is set in one place, BIND(?metres AS ?cost). To prefer main tracks and fast ones, take the
+# The cost is set in one place, the first of the last two lines. To prefer main tracks and fast ones, take the
 # running time in seconds, with 40 km/h on a siding and 80 km/h where no speed is published:
 #   BIND(?metres * 3.6 / IF(COALESCE(?c_trackType = era:Siding, false), 40,
 #        IF(COALESCE(?c_speed, 0) > 0, ?c_speed, 80)) AS ?cost)
