@@ -3286,8 +3286,8 @@ version.
   of the window without an idle moment is enough; the window limits the compaction, not the
   count, which may run beside the writes at another time. Updates go on meanwhile; only the switch to
   the new data at the end holds them up. The compaction may
-  give up while several clients write without a pause, or while very large updates follow
-  each other. If it keeps giving up, pause the writes while it runs, or stop the server and
+  give up while very large updates (thousands of subjects each) follow each other without a
+  pause. If it keeps giving up, pause the writes while it runs, or stop the server and
   run `tripletrail store compact`.
   While a dataset is due for a count or a compaction that has not started, `compactionWaits` in
   `/$/stats/{name}` says why: `for`, a `message`, and `until`, when that ends at the latest
