@@ -571,6 +571,9 @@ fn paths() -> Vec<String> {
             "/ds/search/labels?q=secret",
             "/ds/search/labels?q=geheim",
             "/ds/search/labels?q=label&class=Feature",
+            // Only those with a geometry the caller may read, for a search's place (#1669).
+            "/ds/search/labels?q=label&geometry=true",
+            "/ds/search/labels?q=hid&geometry=true",
             "/ds/ogc/collections?f=html",
             // Map facets (#139, #92): counts per key, of one collection or several, and
             // filtered by map area, graph and text.
