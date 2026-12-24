@@ -182,6 +182,8 @@ version by name. No change to the store format is planned between this candidate
   geometry, as PostGIS does, so a valve in the middle of a pipe's segment gets connected. Before,
   the line came back unchanged. A vertex no longer moves to the other geometry's segments, which
   PostGIS doesn't do either (#1750).
+- The describe page of a resource whose geometry is in a projected system, such as Belgian Lambert
+  72, has its **Open in map** and **Open in OpenStreetMap** too (#1749).
 
 ## 0.7.0 - 2026-12-23
 

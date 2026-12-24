@@ -412,36 +412,10 @@ fn width(text: &str, px: f64) -> f64 {
     text.chars().count() as f64 * px
 }
 
-/// The map position of the resource: the centre and zoom of its geographic geometries.
+/// The map position of the resource: the centre and zoom of its geometries.
 fn map_position(view: &View) -> Option<(f64, f64, u32)> {
-    use geo::BoundingRect;
-    let mut bounds: Option<geo::Rect<f64>> = None;
-    for g in view
-        .geometries
-        .iter()
-        .filter(|g| g.geom.crs.is_geographic())
-    {
-        let Some(r) = g.geom.geometry.bounding_rect() else {
-            continue;
-        };
-        if ![r.min().x, r.min().y, r.max().x, r.max().y]
-            .iter()
-            .all(|v| v.is_finite() && v.abs() <= 360.0)
-        {
-            continue;
-        }
-        bounds = Some(match bounds {
-            None => r,
-            Some(b) => geo::Rect::new(
-                geo::coord! { x: b.min().x.min(r.min().x), y: b.min().y.min(r.min().y) },
-                geo::coord! { x: b.max().x.max(r.max().x), y: b.max().y.max(r.max().y) },
-            ),
-        });
-    }
-    let b = bounds?;
-    let c = b.center();
-    let zoom = super::osm_zoom(b.width().max(b.height())).min(17);
-    Some((c.y, c.x, zoom))
+    let (centre, zoom) = super::on_the_map(&view.geometries)?;
+    Some((centre.y, centre.x, zoom.min(17)))
 }
 
 fn query_value(s: &str) -> String {
