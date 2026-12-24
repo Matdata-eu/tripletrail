@@ -51,6 +51,21 @@ does not conform in
 `tripletrail validate` exits with status 1 when the data does not conform (a warning counts), so
 a script or CI job can stop on it. `--report report.ttl` writes the report to a file.
 
+Data also conforms when nothing was checked. The command warns of that, for example when a data
+file is given as the shapes:
+
+<!-- test: run -->
+```sh
+tripletrail validate --data network.ttl --shapes network.ttl
+```
+
+<!-- test: output contains -->
+```text
+warning: network.ttl: no shapes found, so nothing was checked
+```
+
+It also names the shapes that matched no data, such as one for a class that was renamed.
+
 `--stats` adds, for each shape, how many nodes it checked, how many distinct focus nodes it
 had and how many of those have a result, so `ttsh:failingFocusNodes` divided by
 `ttsh:distinctFocusNodes` is the share of the network that fails the shape. Here 1 of the 12

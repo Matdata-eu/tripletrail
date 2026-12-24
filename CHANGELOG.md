@@ -127,6 +127,14 @@ version by name. No change to the store format is planned between this candidate
   the generated properties of a superclass. See [Shapes](docs/server.md#shapes).
 - A link to resources with several classes shows their names again in Search, Records, REST and
   GraphQL, instead of their IRIs (#1729). It leads to a class they all have, the most specific one.
+- `tripletrail validate` warns when it checked nothing (#1726): the shapes files hold no shapes, no
+  shape has a target, or a shape matched no data. Its last line counts the shapes and focus nodes
+  that were checked. The exit status stays 0. In Python, `Engine.validate` raises a `ValueError`
+  for a graph that does not exist, where it answered that the data conforms. See
+  [SHACL validation](docs/validation-and-reasoning.md#shacl-validation).
+- SHACL value ranges and `sh:lessThan` compare `xsd:gYear`, `xsd:gYearMonth`, `xsd:gMonthDay`,
+  `xsd:gMonth` and `xsd:gDay` values, as queries do (#1765). Before, every such value was reported
+  as out of range.
 
 ## 0.7.0 - 2026-12-23
 
