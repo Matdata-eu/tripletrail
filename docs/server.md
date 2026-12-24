@@ -739,7 +739,8 @@ A server with `--location` keeps what the admin API set up in `<location>/.datas
 - **What is kept:** every dataset on disk that `POST /$/datasets` made (`type=disk`, also with
   `from=`) or attached (`location=`), with its mode, its directory when that is not
   `<location>/<name>`, `unionDefaultGraph` and the kept entailment, and every alias with its
-  target and `previous`. `generatedShapes` stays in the dataset's shapes folder.
+  target and `previous`. `generatedShapes` stays in the dataset's shapes folder. The names of the
+  start flags' datasets that were removed with their files are kept under `removed`.
 - **What is not kept:**
   - datasets in memory;
   - the datasets of `--dataset`, `--attach`, `--follow` and the configuration file, which those
@@ -755,6 +756,12 @@ A server with `--location` keeps what the admin API set up in `<location>/.datas
      that only `--alias` set: editing `--alias` then no longer moves it. Move it with a swap,
      or `DELETE` the alias so that `--alias` sets it again at the next start.
   4. A kept entailment is entailed again into the graph the file names, as `--rdfs` does.
+  - A dataset of `--dataset` or `--attach` that the admin API removed with its files (a swap with
+    `release=true&delete-files=true`, or `DELETE …?delete-files=true`) is not made again, though the
+    flags still name it (#1818). The log says so, and its `--load`, `--pack` and `--alias` are left
+    out too. `POST /$/datasets` makes a dataset of that name again. So does a store in its
+    directory, such as one that `tripletrail load` made since. A dataset only detached, its
+    files kept, comes back with its flag.
   - A dataset whose directory is gone, or an alias whose target isn't served, is left out with
     a warning. The start goes on. It stays in the file, so a restart once the directory is
     back serves it again; `DELETE /$/datasets/{name}` takes it out of the file.
