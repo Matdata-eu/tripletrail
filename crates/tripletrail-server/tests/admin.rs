@@ -4510,7 +4510,8 @@ fn a_dataset_that_is_always_written_to_is_compacted_by_itself() {
     for busy_after in [Duration::from_secs(4), Duration::from_secs(3600)] {
         let dir = temp_dir("auto-compact-busy");
         let options = tripletrail_server::auto_compact::Options {
-            idle: Duration::from_secs(2),
+            // In the half that must be left alone, no slow write may make an idle moment.
+            idle: Duration::from_secs(if busy_after.as_secs() > 60 { 10 } else { 2 }),
             busy_after,
             ..eager()
         };

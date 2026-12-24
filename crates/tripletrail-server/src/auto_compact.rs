@@ -122,16 +122,16 @@ fn busy_for_long(options: &Options, since_idle: Duration, minute: u32) -> bool {
         })
 }
 
-/// How long until a dataset that is being written to is compacted at the latest, if it goes
-/// on having no idle moment ([`busy_for_long`]).
+/// How long until a dataset that is being written to no longer waits for an idle moment, at
+/// the latest ([`busy_for_long`]).
 fn busy_wait(options: &Options, since_idle: Duration, minute: u32) -> Duration {
-    match options.window {
-        None => options.busy_after.saturating_sub(since_idle),
-        Some(w) => minutes(Window::minutes_until(
+    let day = options.busy_after.saturating_sub(since_idle);
+    options.window.map_or(day, |w| {
+        day.min(minutes(Window::minutes_until(
             minute,
             (w.from + w.half()) % DAY_MINUTES,
-        )),
-    }
+        )))
+    })
 }
 
 /// How long to wait after `failed` compactions in a row that gave up: ten intervals, twice
@@ -623,6 +623,8 @@ mod tests {
         assert!(busy_for_long(&options, hours(20), 5 * 60));
         assert_eq!(busy_wait(&options, hours(20), 60), hours(1));
         assert_eq!(busy_wait(&options, hours(1), 3 * 60), hours(23));
+        // The day ends before that.
+        assert_eq!(busy_wait(&options, hours(20), 12 * 60), hours(4));
         assert_eq!(Window::parse("00:00-24:00").unwrap().half(), 12 * 60);
         // After a day without one, as soon as the window opens.
         assert!(busy_for_long(&options, hours(24), 22 * 60));

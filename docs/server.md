@@ -3229,7 +3229,8 @@ version.
   `--auto-compact false` turns it off.
   A dataset that is written to all the time (#1628) is counted and compacted beside its
   writes once it has had no idle moment for a day since the server started. With a window, half
-  of the window without an idle moment is enough. Updates go on meanwhile; only the switch to
+  of the window without an idle moment is enough; the window limits the compaction, not the
+  count, which may run beside the writes at another time. Updates go on meanwhile; only the switch to
   the new data at the end holds them up. The compaction may
   give up while several clients write without a pause, or while very large updates follow
   each other. If it keeps giving up, pause the writes while it runs, or stop the server and
