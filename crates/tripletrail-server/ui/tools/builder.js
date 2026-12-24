@@ -27,6 +27,7 @@ const OPS = {
   reference: [["is", "is"], ["exists", "has a value"], ["missing", "has no value"]],
   other: [["exists", "has a value"], ["missing", "has no value"]],
 };
+OPS.year = OPS.number;
 const NO_VALUE = new Set(["exists", "missing", "true", "false"]);
 let ui = null;
 let shown = null; // { ds, classes }
@@ -415,7 +416,7 @@ function facet(p) {
     body);
   if (kind === "range") {
     // A number's values as bars (#1270), filled in by loadFacet.
-    if (p.kind === "number") body.append(el("div", { class: "sb-bars", role: "group", "aria-label": p.title + ": how many results each range has" }));
+    if (Facets.numeric(p)) body.append(el("div", { class: "sb-bars", role: "group", "aria-label": p.title + ": how many results each range has" }));
     body.append(rangeInputs(p));
   }
   else {
@@ -440,9 +441,9 @@ function rangeInputs(p) {
     markFacet(p);
     builder(); changed();
   };
-  const from = el("input", { type, class: "sb-range", value: r.from, inputmode: p.kind === "number" ? "decimal" : null,
+  const from = el("input", { type, class: "sb-range", value: r.from, inputmode: Facets.numeric(p) ? "decimal" : null,
     "aria-label": p.title + (p.kind === "date" ? " after" : " from"), placeholder: p.kind === "date" ? null : "from", onchange: set });
-  const to = el("input", { type, class: "sb-range", value: r.to, inputmode: p.kind === "number" ? "decimal" : null,
+  const to = el("input", { type, class: "sb-range", value: r.to, inputmode: Facets.numeric(p) ? "decimal" : null,
     "aria-label": p.title + (p.kind === "date" ? " before" : " to"), placeholder: p.kind === "date" ? null : "to", onchange: set });
   return el("div", { class: "sb-range-pair" }, from, el("span", { class: "muted small" }, p.kind === "date" ? "to" : "–"), to);
 }
@@ -454,7 +455,7 @@ function refreshFacets() {
     // The geometry's facet loads the length and the area with it.
     if (!openFacets || !openFacets.has(p.key) || measure(p)) continue;
     const kind = Facets.facetKind(p);
-    if (kind === "values" || (kind === "range" && p.kind === "number")) loadFacet(p);
+    if (kind === "values" || (kind === "range" && Facets.numeric(p))) loadFacet(p);
   }
 }
 
@@ -490,7 +491,8 @@ async function loadBars(p, d) {
   box.removeAttribute("aria-busy");
   box.hidden = !r.buckets.length;
   const top = Math.max(1, ...r.buckets.map((b) => b.count));
-  const num = (x) => ui.fmtNum(Math.round(x * 1000) / 1000);
+  // A year has no thousands separator.
+  const num = (x) => p.kind === "year" ? String(Math.floor(x)) : ui.fmtNum(Math.round(x * 1000) / 1000);
   const words = (b) => b.from === b.to ? num(b.from) : num(b.from) + "–" + num(b.to);
   // The chosen range, to highlight the bars it covers.
   const chosen = Facets.range(model, p);
@@ -536,7 +538,7 @@ async function loadBars(p, d) {
  *  facet's own is left out (`at`), so its counts are what each tick alone would give. */
 async function loadFacet(p, all) {
   const d = [...document.querySelectorAll("#sb-facet-list .sb-facet")].find((x) => x.dataset.key === p.key);
-  if (d && Facets.facetKind(p) === "range") return p.kind === "number" ? loadBars(p, d) : undefined;
+  if (d && Facets.facetKind(p) === "range") return Facets.numeric(p) ? loadBars(p, d) : undefined;
   const box = d && d.querySelector(".sb-facet-values");
   if (!box) return;
   const geometry = p === Facets.GEOMETRY;
@@ -635,7 +637,7 @@ function condition(c, w, wordText, at, set, remove, or, changed, alt) {
       value = el("input", { type: "date", class: "sb-value", value: w.value || "", "aria-label": "Value",
         oninput: (e) => { w.value = e.target.value; changed(); }, onkeydown: (e) => { if (e.key === "Enter") run(); } });
     } else if (w.op === "between") {
-      value = el("input", { type: "text", class: "sb-value", value: w.value || "", "aria-label": "Value", placeholder: "10..20",
+      value = el("input", { type: "text", class: "sb-value", value: w.value || "", "aria-label": "Value", placeholder: p.kind === "year" ? "1900..1950" : "10..20",
         oninput: (e) => { w.value = e.target.value; changed(); }, onkeydown: (e) => { if (e.key === "Enter") run(); } });
     } else value = picker(p, w, at, changed, false);
   }
@@ -649,8 +651,8 @@ function picker(p, w, at, changed, ref) {
   const wrap = el("span", { class: "sb-pick" });
   const list = el("div", { class: "top-search-list", role: "listbox", hidden: true });
   const input = el("input", { type: "search", class: "sb-value", value: ref ? (w.label || w.value || "") : (w.value || ""),
-    placeholder: ref ? "type a name" : p.kind === "number" ? "number" : "text", "aria-label": "Value", autocomplete: "off",
-    inputmode: p.kind === "number" ? "decimal" : null });
+    placeholder: ref ? "type a name" : Facets.numeric(p) ? "number" : "text", "aria-label": "Value", autocomplete: "off",
+    inputmode: Facets.numeric(p) ? "decimal" : null });
   let n = 0;
   let timer = null;
   const choose = (x) => {
@@ -947,14 +949,14 @@ function table(r, rows, c) {
         } }, title, el("span", { class: "sb-sort-mark", "aria-hidden": "true" }, on ? (sort.desc ? " ▼" : " ▲") : "")));
   };
   return el("div", { class: "sb-table" }, el("table", { class: "grid" },
-    el("thead", {}, el("tr", {}, header("label", r.title), r.columns.map((col) => header(col.key, col.title, col.kind === "number")),
+    el("thead", {}, el("tr", {}, header("label", r.title), r.columns.map((col) => header(col.key, col.title, Facets.numeric(col))),
       el("th", { scope: "col" }, "Open in"))),
     el("tbody", {}, rows.map((row) => el("tr", {},
       el("th", { scope: "row", class: "name" }, nameLink(row, "sb-row-first"), ui.copyButton(row.iri)),
       r.columns.map((col) => {
         const v = values(row.values[col.key], row.moreValues && row.moreValues[col.key]);
         const single = !Array.isArray(row.values[col.key]);
-        return v ? el("td", { class: col.kind === "number" && single ? "num" : null }, v) : el("td", { class: "muted" }, "–");
+        return v ? el("td", { class: Facets.numeric(col) && single ? "num" : null }, v) : el("td", { class: "muted" }, "–");
       }),
       el("td", { class: "sb-open" }, c.geometry ? [mapLink(row), " · "] : null, exploreLink(row)))))));
 }

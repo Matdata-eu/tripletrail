@@ -565,8 +565,8 @@ The **filter panel** left of the results has a facet for each property of the cl
   many results it would leave given the other filters. Ticking values keeps the results with any
   of them, and **no value** keeps those without one. A link's facet has a box to find a value by
   name, and **Show more** lists more values.
-- A number has a from and to pair (both ends included), and a date an after and before pair.
-  Above a number's pair, a small bar chart shows how its values spread among the results the
+- A number or a year has a from and to pair (both ends included), and a date an after and
+  before pair. Above the pair of a number or a year, a small bar chart shows how its values spread among the results the
   other filters leave: click a bar, or drag over several, to set the range to them (an end at
   the lowest or highest value leaves that side open). The bars of the chosen range are
   highlighted.
@@ -681,7 +681,7 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 
 **Other conditions**, at the bottom of the panel, holds the conditions no facet shows, such as
 "line contains 2" or "from is Brussels-South *or* maxSpeed = 300". **+ Condition** adds one:
-each property offers the operators that fit it (comparisons and ranges for numbers and dates,
+each property offers the operators that fit it (comparisons and ranges for numbers, years and dates,
 contains and starts with for text, yes or no for booleans, and a list to pick from for links to
 other resources), and a value box suggests the values the property takes.
 
