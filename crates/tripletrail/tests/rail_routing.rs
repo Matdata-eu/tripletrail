@@ -71,7 +71,7 @@ PREFIX geo: <http://www.opengis.net/ont/geosparql#>
 PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
-PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 "#;
 
 const TRACKS: &str = r#"
@@ -133,7 +133,7 @@ fn route(e: &Engine, from: &str, to: &str, extra: &str) -> Vec<Vec<Option<String
         e,
         &format!(
             r#"SELECT ?edge ?agg_cost WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function rail:route ; pgr:start_vid ex:{from} ; pgr:end_vid ex:{to} ; {extra}
+        [] tt:function tt:route ; pgr:start_vid ex:{from} ; pgr:end_vid ex:{to} ; {extra}
            pgr:seq ?seq ; pgr:edge ?edge ; pgr:agg_cost ?agg_cost .
         {TRACKS} }} }} ORDER BY ?seq"#
         ),
@@ -157,7 +157,7 @@ fn constrained_routes() {
             "a",
             "d",
             &format!(
-                r#"pgr:constraint "?c_gauge = 1435 && ?c_electrified" ; pgr:engine "{engine}" ;"#
+                r#"tt:constraint "?c_gauge = 1435 && ?c_electrified" ; tt:engine "{engine}" ;"#
             ),
         );
         assert_eq!(edges(r.clone()), ["t1", "t4", "t5"], "{engine}");
@@ -168,24 +168,24 @@ fn constrained_routes() {
         &e,
         "a",
         "d",
-        r#"pgr:constraint "?c_gauge = 1435 && ?c_electrified" ;"#,
+        r#"tt:constraint "?c_gauge = 1435 && ?c_electrified" ;"#,
     );
     let stats = e.last_routing_stats();
     assert!(stats.cache_hit);
     assert_eq!(stats.constraint, std::time::Duration::ZERO);
     // Broad gauge only: the long way.
     assert_eq!(
-        edges(route(&e, "a", "d", r#"pgr:constraint "?c_gauge = 1668" ;"#)),
+        edges(route(&e, "a", "d", r#"tt:constraint "?c_gauge = 1668" ;"#)),
         ["t6"]
     );
     // Nothing fits: no route.
-    assert!(route(&e, "a", "d", r#"pgr:constraint "?c_gauge = 1000" ;"#).is_empty());
+    assert!(route(&e, "a", "d", r#"tt:constraint "?c_gauge = 1000" ;"#).is_empty());
     // An unknown column is an error.
     assert!(
         e.query(&format!(
             r#"{PREFIXES} SELECT * WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:route ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
-               pgr:constraint "?c_speed > 100" ; pgr:edge ?e . {TRACKS} }} }}"#
+            [] tt:function tt:route ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+               tt:constraint "?c_speed > 100" ; pgr:edge ?e . {TRACKS} }} }}"#
         ))
         .map_or(true, |r| match r {
             QueryResults::Solutions(mut s) => s.any(|r| r.is_err()),
@@ -199,13 +199,13 @@ fn constrained_routes() {
             &e,
             &format!(
                 r#"SELECT ?node ?agg_cost WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:reachable ; pgr:start_vid ex:a ; pgr:distance 3 ; {constraint}
+            [] tt:function tt:reachable ; pgr:start_vid ex:a ; pgr:distance 3 ; {constraint}
                pgr:node ?node ; pgr:agg_cost ?agg_cost . {TRACKS} }} }} ORDER BY ?agg_cost ?node"#
             ),
         )
     };
     assert_eq!(
-        strs(&reach(r#"pgr:constraint "?c_electrified" ;"#)),
+        strs(&reach(r#"tt:constraint "?c_electrified" ;"#)),
         [["a", "0"], ["b", "1"], ["c", "2"], ["e", "3"]]
     );
     assert_eq!(reach("").len(), 5);
@@ -219,7 +219,7 @@ fn route_geometries() {
         &e,
         &format!(
             r#"SELECT ?edge ?g WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function rail:route ; pgr:start_vid ex:d ; pgr:end_vid ex:a ;
+        [] tt:function tt:route ; pgr:start_vid ex:d ; pgr:end_vid ex:a ;
            pgr:seq ?seq ; pgr:edge ?edge ; pgr:geom ?g .
         {TRACKS} }} }} ORDER BY ?seq"#
         ),
@@ -239,8 +239,8 @@ fn route_geometries() {
             &e,
             &format!(
                 r#"SELECT ?g ?list ?total WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:route ; pgr:start_vid ex:{from} ; pgr:end_vid ex:{to} ; {extra}
-               rail:routeGeometry ?g ; rail:routeAsList ?list ; pgr:agg_cost ?total .
+            [] tt:function tt:route ; pgr:start_vid ex:{from} ; pgr:end_vid ex:{to} ; {extra}
+               tt:routeGeometry ?g ; tt:routeAsList ?list ; pgr:agg_cost ?total .
             {TRACKS} }} }}"#
             ),
         )
@@ -254,7 +254,7 @@ fn route_geometries() {
         ]]
     );
     assert_eq!(
-        strs(&whole("a", "d", r#"pgr:constraint "?c_electrified" ;"#))[0][0],
+        strs(&whole("a", "d", r#"tt:constraint "?c_electrified" ;"#))[0][0],
         "LINESTRING(0 0,1 0,1 1,2 1,3 0)"
     );
     // t7's geometry does not continue from d: two parts.
@@ -267,8 +267,8 @@ fn route_geometries() {
         &e,
         &format!(
             r#"SELECT ?len WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:route ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
-               pgr:route_geom ?g . {TRACKS} }} BIND(geof:length(?g) AS ?len) }}"#
+            [] tt:function tt:route ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+               tt:route_geom ?g . {TRACKS} }} BIND(geof:length(?g) AS ?len) }}"#
         ),
     );
     assert_eq!(r.len(), 1);
@@ -283,7 +283,7 @@ fn isochrone() {
         &e,
         &format!(
             r#"SELECT ?start ?g ?far WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function rail:isochrone ; pgr:start_vid ex:a ; pgr:distance 1.5 ;
+        [] tt:function tt:isochrone ; pgr:start_vid ex:a ; pgr:distance 1.5 ;
            pgr:start_vid ?start ; pgr:geom ?g ; pgr:agg_cost ?far .
         {TRACKS} }} }}"#
         ),
@@ -306,9 +306,9 @@ fn time_dependent_routes() {
             &e,
             &format!(
                 r#"SELECT ?node ?cost ?agg ?t WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:routeAt ; pgr:start_vid ex:x ; pgr:end_vid ex:z ;
-               pgr:departure {departure} ; {extra}
-               pgr:seq ?seq ; pgr:node ?node ; pgr:cost ?cost ; pgr:agg_cost ?agg ; pgr:time ?t .
+            [] tt:function tt:routeAt ; pgr:start_vid ex:x ; pgr:end_vid ex:z ;
+               tt:departure {departure} ; {extra}
+               pgr:seq ?seq ; pgr:node ?node ; pgr:cost ?cost ; pgr:agg_cost ?agg ; tt:time ?t .
             {RUNS}
             {periods} }} }} ORDER BY ?seq"#
             ),
@@ -326,7 +326,7 @@ fn time_dependent_routes() {
     );
     // Without waiting, only r3.
     assert_eq!(
-        strs(&at("0", "pgr:wait false ;", numeric)),
+        strs(&at("0", "tt:wait false ;", numeric)),
         [["x", "45", "0", "0"], ["z", "0", "45", "45"]]
     );
     // After the possession: the plain route.
@@ -371,10 +371,10 @@ fn hierarchical_routes() {
             &e,
             &format!(
                 r#"SELECT ?edge ?coarse ?agg ?inside WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:routeHierarchical ; pgr:start_vid ex:A ; pgr:end_vid ex:C ;
-               pgr:fine_start_vid ex:a1 ; pgr:fine_end_vid ex:c1 ;
-               pgr:seq ?seq ; pgr:edge ?edge ; pgr:coarse_edge ?coarse ; pgr:agg_cost ?agg ;
-               pgr:corridor ?inside .
+            [] tt:function tt:routeHierarchical ; pgr:start_vid ex:A ; pgr:end_vid ex:C ;
+               tt:fine_start_vid ex:a1 ; tt:fine_end_vid ex:c1 ;
+               pgr:seq ?seq ; pgr:edge ?edge ; tt:coarse_edge ?coarse ; pgr:agg_cost ?agg ;
+               tt:corridor ?inside .
             {coarse} {fine} {mapping} }} }} ORDER BY ?seq"#
             ),
         )
@@ -395,12 +395,12 @@ fn hierarchical_routes() {
         strs(&hierarchical(&mapping("FILTER(?fine_edge != ex:f3)"))),
         [["f5", "-", "0", "false"], ["-", "-", "12", "false"]]
     );
-    // rail:refine takes the coarse route as rows, and the fine network as the edge set.
+    // tt:refine takes the coarse route as rows, and the fine network as the edge set.
     let r = rows(
         &e,
         &format!(
             r#"SELECT ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:refine ; pgr:start_vid ex:a1 ; pgr:end_vid ex:c1 ;
+            [] tt:function tt:refine ; pgr:start_vid ex:a1 ; pgr:end_vid ex:c1 ;
                pgr:seq ?seq ; pgr:edge ?edge .
             {{ SELECT ?id ?source ?target ?cost WHERE {{ ?id a ex:Micro ; ex:from ?source ; ex:to ?target ; ex:len ?cost }} }}
             {{ SELECT ?coarse_edge WHERE {{ VALUES ?coarse_edge {{ ex:k1 ex:k2 }} }} }}
@@ -422,8 +422,8 @@ fn check_topology() {
     let r = rows(
         &e,
         r#"SELECT ?problem ?edge ?node ?value WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-        [] pgr:function rail:checkTopology ;
-           pgr:seq ?seq ; pgr:problem ?problem ; pgr:edge ?edge ; pgr:node ?node ; pgr:value ?value .
+        [] tt:function tt:checkTopology ;
+           pgr:seq ?seq ; tt:problem ?problem ; pgr:edge ?edge ; pgr:node ?node ; tt:value ?value .
         { SELECT ?id ?source ?target ?cost ?geom WHERE {
             ?id a ex:Bad ; ex:from ?source ; ex:to ?target .
             OPTIONAL { ?id ex:len ?cost } OPTIONAL { ?id ex:wkt ?geom } } }
@@ -452,7 +452,7 @@ fn topology_from_geometries() {
             &e,
             &format!(
                 r#"SELECT ?id ?sub ?g WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:{function} ; {tolerance}
+            [] tt:function pgr:{function} ; {tolerance}
                pgr:seq ?seq ; pgr:id ?id ; pgr:sub_id ?sub ; pgr:geom ?g . {lines} }} }} ORDER BY ?seq"#
             ),
         )
@@ -480,7 +480,7 @@ fn topology_from_geometries() {
         &e,
         &format!(
             r#"SELECT ?old ?sub ?source ?target WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_nodeNetwork ; pgr:tolerance 0.01 ;
+            [] tt:function pgr:pgr_nodeNetwork ; pgr:tolerance 0.01 ;
                pgr:seq ?seq ; pgr:old_id ?old ; pgr:sub_id ?sub ; pgr:source ?source ; pgr:target ?target .
             {lines} }} }} ORDER BY ?seq"#
         ),
@@ -496,7 +496,7 @@ fn topology_from_geometries() {
     let r = rows(
         &e,
         r#"SELECT ?id ?source ?target WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-            [] pgr:function rail:buildTopology ;
+            [] tt:function tt:buildTopology ;
                pgr:id ?id ; pgr:source ?source ; pgr:target ?target .
             { SELECT ?id ?geom WHERE { ?id a ex:Track ; ex:wkt ?geom } } } } ORDER BY ?id"#,
     );
@@ -520,9 +520,9 @@ fn topology_from_geometries() {
     let r = rows(
         &e,
         r#"SELECT * WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-            [] pgr:function rail:analyzeGraph ;
-               pgr:edges ?edges ; pgr:vertices ?vertices ; pgr:dead_ends ?dead ;
-               pgr:isolated ?isolated ; pgr:components ?components ; pgr:intersections ?x .
+            [] tt:function pgr:analyzeGraph ;
+               tt:edges ?edges ; tt:vertices ?vertices ; tt:dead_ends ?dead ;
+               tt:isolated ?isolated ; tt:components ?components ; tt:intersections ?x .
             { SELECT ?id ?geom WHERE { ?id a ex:Track ; ex:wkt ?geom } } } }"#,
     );
     assert_eq!(r.len(), 1);
@@ -530,7 +530,7 @@ fn topology_from_geometries() {
         let QueryResults::Solutions(s) = e
             .query(&format!(
                 r#"{PREFIXES} SELECT ?v WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-                [] pgr:function rail:analyzeGraph ; pgr:{name} ?v .
+                [] tt:function pgr:analyzeGraph ; tt:{name} ?v .
                 {{ SELECT ?id ?geom WHERE {{ ?id a ex:Track ; ex:wkt ?geom }} }} }} }}"#
             ))
             .unwrap()
@@ -553,7 +553,7 @@ fn topology_from_geometries() {
     let r = rows(
         &e,
         r#"SELECT ?edge ?fraction ?side ?distance WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-            [] pgr:function pgr:pgr_findCloseEdges ;
+            [] tt:function pgr:pgr_findCloseEdges ;
                pgr:point "POINT(0.5 0.25)"^^geo:wktLiteral ; pgr:tolerance 0.4 ; pgr:cap 5 ;
                pgr:edge_id ?edge ; pgr:fraction ?fraction ; pgr:side ?side ; pgr:distance ?distance .
             { SELECT ?id ?geom WHERE { ?id a ex:Track ; ex:wkt ?geom } } } }"#,
@@ -592,10 +592,10 @@ fn pareto_routes() {
             &e,
             &format!(
                 r#"SELECT {cols} WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:paretoRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
-               pgr:criteria "c_time c_energy" ; {extra}
-               pgr:path_id ?path_id ; pgr:total_c_time ?time ; pgr:total_c_energy ?energy ;
-               pgr:route_list ?route .
+            [] tt:function tt:paretoRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+               tt:criteria "c_time c_energy" ; {extra}
+               pgr:path_id ?path_id ; tt:total_c_time ?time ; tt:total_c_energy ?energy ;
+               tt:route_list ?route .
             {edges} }} }} ORDER BY ?path_id"#
             ),
         )
@@ -621,11 +621,11 @@ fn pareto_routes() {
         ]
     );
     // The cap keeps the lexicographically first paths.
-    let capped = q("pgr:max_paths 2 ;", "?path_id ?time");
+    let capped = q("tt:max_paths 2 ;", "?path_id ?time");
     assert_eq!(strs(&capped), [["1", "3"], ["2", "6"]]);
     // Constraints apply: without broad gauge, t6 is gone.
     assert_eq!(
-        q(r#"pgr:constraint "?c_gauge = 1435" ;"#, "?path_id").len(),
+        q(r#"tt:constraint "?c_gauge = 1435" ;"#, "?path_id").len(),
         2
     );
     // Criteria in another order, with the edge cost as one of them.
@@ -633,9 +633,9 @@ fn pareto_routes() {
         &e,
         &format!(
             r#"SELECT ?path_id ?energy ?len WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:paretoRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
-               pgr:criteria "c_energy" ; pgr:criteria "cost" ;
-               pgr:path_id ?path_id ; pgr:total_c_energy ?energy ; pgr:total_cost ?len .
+            [] tt:function tt:paretoRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+               tt:criteria "c_energy" ; tt:criteria "cost" ;
+               pgr:path_id ?path_id ; tt:total_c_energy ?energy ; tt:total_cost ?len .
             {edges} }} }} ORDER BY ?path_id"#
         ),
     );
@@ -646,10 +646,10 @@ fn pareto_routes() {
         &e,
         &format!(
             r#"SELECT ?seq ?path_id ?path_seq ?node ?edge ?time ?agg_time WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:paretoRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
-               pgr:criteria "c_time c_energy" ; pgr:max_paths 1 ;
+            [] tt:function tt:paretoRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+               tt:criteria "c_time c_energy" ; tt:max_paths 1 ;
                pgr:seq ?seq ; pgr:path_id ?path_id ; pgr:path_seq ?path_seq ; pgr:node ?node ;
-               pgr:edge ?edge ; pgr:c_time ?time ; pgr:agg_c_time ?agg_time .
+               pgr:edge ?edge ; tt:c_time ?time ; tt:agg_c_time ?agg_time .
             {edges} }} }} ORDER BY ?seq"#
         ),
     );
@@ -664,8 +664,8 @@ fn pareto_routes() {
     );
     // Errors: no criteria, a column the edge set does not project.
     for bad in [
-        r#"pgr:function rail:paretoRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:path_id ?p ."#,
-        r#"pgr:function rail:paretoRoutes ; pgr:criteria "c_speed" ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:path_id ?p ."#,
+        r#"tt:function tt:paretoRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:path_id ?p ."#,
+        r#"tt:function tt:paretoRoutes ; tt:criteria "c_speed" ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:path_id ?p ."#,
     ] {
         let q = format!(
             "{PREFIXES} SELECT * WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{ [] {bad} {edges} }} }}"
@@ -683,8 +683,8 @@ fn pareto_routes() {
 fn network_info() {
     let e = engine();
     e.update(
-        r#"PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
-        INSERT DATA { ex:tracks a pgr:Network ; pgr:edgeQuery """
+        r#"PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX tt: <http://w3id.org/tripletrail/fn#>
+        INSERT DATA { ex:tracks a tt:Network ; tt:edgeQuery """
           PREFIX ex: <http://example.com/>
           SELECT ?id ?source ?target ?cost ?c_gauge WHERE {
             ?id a ex:Track ; ex:from ?source ; ex:to ?target ; ex:len ?cost ; ex:gauge ?c_gauge } """ }"#,
@@ -696,12 +696,12 @@ fn network_info() {
             r#"SELECT ?network ?vertices ?edges ?arcs ?columns ?hierarchy ?filters ?customized
                       ?build ?hierarchy_time ?cached ?persisted WHERE {
               SERVICE <http://w3id.org/tripletrail/pgr> {
-                [] pgr:function pgr:networkInfo ; pgr:network ex:tracks ;
-                   pgr:network ?network ; pgr:vertices ?vertices ; pgr:edges ?edges ;
-                   pgr:arcs ?arcs ; pgr:columns ?columns ; pgr:hierarchy ?hierarchy ;
-                   pgr:filters ?filters ; pgr:customized ?customized ; pgr:build_time ?build ;
-                   pgr:hierarchy_time ?hierarchy_time ; pgr:cached ?cached ;
-                   pgr:persisted ?persisted } }"#,
+                [] tt:function tt:networkInfo ; tt:network ex:tracks ;
+                   tt:network ?network ; tt:vertices ?vertices ; tt:edges ?edges ;
+                   tt:arcs ?arcs ; tt:columns ?columns ; tt:hierarchy ?hierarchy ;
+                   tt:filters ?filters ; tt:customized ?customized ; tt:build_time ?build ;
+                   tt:hierarchy_time ?hierarchy_time ; tt:cached ?cached ;
+                   tt:persisted ?persisted } }"#,
         );
         assert_eq!(r.len(), 1);
         r.into_iter().next().unwrap()
@@ -722,8 +722,8 @@ fn network_info() {
     let routed = rows(
         &e,
         r#"SELECT ?edge WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-            [] pgr:function rail:route ; pgr:network ex:tracks ; pgr:start_vid ex:a ;
-               pgr:end_vid ex:d ; pgr:engine "ch" ; pgr:constraint "?c_gauge = 1435" ;
+            [] tt:function tt:route ; tt:network ex:tracks ; pgr:start_vid ex:a ;
+               pgr:end_vid ex:d ; tt:engine "ch" ; tt:constraint "?c_gauge = 1435" ;
                pgr:edge ?edge } }"#,
     );
     assert!(!routed.is_empty());
@@ -736,8 +736,8 @@ fn network_info() {
     let dir = tripletrail_testdir::tempdir("network-info");
     let d = Engine::with_network_dir(e.store().clone(), &dir).unwrap();
     d.update(
-        r#"PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
-        INSERT DATA { ex:plain a pgr:Network ; pgr:edgeQuery """
+        r#"PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX tt: <http://w3id.org/tripletrail/fn#>
+        INSERT DATA { ex:plain a tt:Network ; tt:edgeQuery """
           PREFIX ex: <http://example.com/>
           SELECT ?id ?source ?target ?cost WHERE {
             ?id a ex:Track ; ex:from ?source ; ex:to ?target ; ex:len ?cost } """ }"#,
@@ -746,7 +746,7 @@ fn network_info() {
     let r = rows(
         &d,
         r#"SELECT ?persisted WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-            [] pgr:function pgr:networkInfo ; pgr:network ex:plain ; pgr:persisted ?persisted } }"#,
+            [] tt:function tt:networkInfo ; tt:network ex:plain ; tt:persisted ?persisted } }"#,
     );
     assert_eq!(strs(&r), [["true"]]);
 }

@@ -1,5 +1,6 @@
-//! `rail:` functions (`http://w3id.org/tripletrail/rail#`): linear referencing along lines with
-//! kilometre tables, the alpha shape of pgRouting's `pgr_alphaShape`, and line conflation.
+//! Linear referencing along lines with kilometre tables and line conflation, functions of our
+//! own (`tt:`, `http://w3id.org/tripletrail/fn#`), and the alpha shape of pgRouting's
+//! `pgr_alphaShape` (`pgr:`). All had names in `rail:` before #1934, which stay as aliases.
 //!
 //! They work on geometry literals and numbers given by the query, whatever data model the
 //! lines come from: a line is a `LINESTRING`, or a `MULTILINESTRING` whose parts are elements in
@@ -28,7 +29,11 @@ use geo::{
 use oxigraph::model::Term;
 use std::sync::Arc;
 
-/// Namespace of the `rail:` functions.
+/// Namespace of TripleTrail's own functions.
+const TT: &str = "http://w3id.org/tripletrail/fn#";
+/// Namespace of the functions borrowed from pgRouting.
+const PGR: &str = "http://w3id.org/tripletrail/pgr#";
+/// The namespace these functions had before (#1934), read as an alias.
 pub const RAIL: &str = "http://w3id.org/tripletrail/rail#";
 
 const EARTH_RADIUS: f64 = 6_371_008.8;
@@ -771,8 +776,13 @@ fn out(g: Geometry<f64>, crs: &Crs) -> Option<Term> {
 }
 
 pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
+    // Every function keeps the `rail:` name it had before #1934 as an alias.
+    let mut add = |ns: &str, name: &str, f: Func| {
+        add(RAIL, name, f.clone());
+        add(ns, name, f);
+    };
     add(
-        RAIL,
+        TT,
         "locate",
         func(|args| {
             let [l, f] = args else { return None };
@@ -782,7 +792,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         }),
     );
     add(
-        RAIL,
+        TT,
         "intrinsicAt",
         func(|args| {
             let [l, p] = args else { return None };
@@ -801,7 +811,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         }),
     );
     add(
-        RAIL,
+        TT,
         "kmAt",
         func(|args| {
             let (l, f, table) = match args {
@@ -815,7 +825,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         }),
     );
     add(
-        RAIL,
+        TT,
         "intrinsicAtKm",
         func(|args| {
             let (l, km, table) = match args {
@@ -829,7 +839,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         }),
     );
     add(
-        RAIL,
+        TT,
         "geomBetweenKm",
         func(|args| {
             let (l, k1, k2, table) = match args {
@@ -847,7 +857,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         }),
     );
     add(
-        RAIL,
+        TT,
         "offsetGeom",
         func(|args| {
             let [l, f1, f2, d] = args else { return None };
@@ -859,7 +869,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         }),
     );
     add(
-        RAIL,
+        PGR,
         "alphaShape",
         func(|args| {
             let [g, a] = args else { return None };

@@ -1,7 +1,7 @@
-//! `rail:paretoRoutes`: the Pareto-optimal paths between start and end vertices under several
+//! `tt:paretoRoutes`: the Pareto-optimal paths between start and end vertices under several
 //! cost columns of the edge set (see [`tripletrail_routing::pareto_paths`]).
 //!
-//! `pgr:criteria` names the columns: `cost` (`?cost` one way, `?reverse_cost` the other) and
+//! `tt:criteria` names the columns: `cost` (`?cost` one way, `?reverse_cost` the other) and
 //! `?c_*` columns, whose value applies in both directions of the edge. Which arcs exist follows
 //! `?cost`/`?reverse_cost` as for every other function; a row with an unbound or non-numeric
 //! criterion is left out, as are arcs with a negative one.
@@ -65,7 +65,8 @@ impl Column {
             "total_cost" => Self::Criterion(0, Measure::Total),
             _ => {
                 return Err(PgrError::Request(format!(
-                    "pgr:{name} is not a result column of rail:paretoRoutes (seq, path_id, path_seq, start_vid, end_vid, node, edge, route_list, cost, agg_cost, total_cost, or a criterion's name, agg_<name>, total_<name>)"
+                    "{} is not a result column of tt:paretoRoutes (seq, path_id, path_seq, start_vid, end_vid, node, edge, route_list, cost, agg_cost, total_cost, or a criterion's name, agg_<name>, total_<name>)",
+                    crate::request::written(name)
                 )));
             }
         })
@@ -154,7 +155,7 @@ fn multi_graph(
     ))
 }
 
-/// The result rows of `rail:paretoRoutes`, one per path step (or one per path when only
+/// The result rows of `tt:paretoRoutes`, one per path step (or one per path when only
 /// path-level columns are asked for).
 pub(crate) fn pareto_table(
     request: &Request,

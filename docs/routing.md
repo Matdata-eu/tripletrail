@@ -6,12 +6,20 @@ Routing works on any data model. As in pgRouting, you hand the routing function 
 the edge set is a SPARQL sub-select projecting `?id ?source ?target ?cost` and optionally
 `?reverse_cost` and `?x1 ?y1 ?x2 ?y2`. Parameters and result columns keep pgRouting's names.
 
+What is borrowed from pgRouting is written `pgr:` (its functions, their options and result
+columns), and what is TripleTrail's own is written `tt:`: `tt:function`, `tt:network`, the
+[functions beyond pgRouting](#beyond-pgrouting) and the options and columns pgRouting does not
+have. **Deprecated:** before 1.0 our own functions were written `rail:`
+(`http://w3id.org/tripletrail/rail#`), and our own options and columns `pgr:`. Those names give
+the same answers in every 1.x release, also mixed with the new ones, and go in 2.0 (#1934).
+
 ```sparql
 PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 PREFIX ex:  <http://example.com/>
 SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_dijkstra ;
+    [] tt:function pgr:pgr_dijkstra ;
        pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:directed true ;
        pgr:seq ?seq ; pgr:node ?node ; pgr:edge ?edge ; pgr:cost ?cost ; pgr:agg_cost ?agg_cost .
     { SELECT ?id ?source ?target ?cost ?reverse_cost WHERE {
@@ -28,17 +36,17 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   when one differs by two edits at most (#467): `pgr:start_vd ex:a` gives `pgr: unknown
   parameter pgr:start_vd; did you mean pgr:start_vid?`. A misspelt result column names the
   nearest column the same way (`pgr:nod ?n`: `did you mean pgr:node?`), and so does a
-  misspelt function (#1440): `pgr:function pgr:pgr_dijkstr` gives `pgr: unknown function
+  misspelt function (#1440): `tt:function pgr:pgr_dijkstr` gives `pgr: unknown function
   pgr:pgr_dijkstr; did you mean pgr:pgr_dijkstra?`. A pgRouting function TripleTrail does not
   run (`pgr:pgr_cuthillMckeeOrdering`, say) answers 400 saying so:
   `pgr:pgr_cuthillMckeeOrdering is a pgRouting function TripleTrail does not have`.
 - These parameters may be repeated, and every value counts: `pgr:start_vid` (and `pgr:root_vid`,
-  `pgr:root_vertex`), `pgr:end_vid`, `pgr:via`, `pgr:fine_start_vid`, `pgr:fine_end_vid`,
-  `pgr:forbidden`, `pgr:methods`, `pgr:criteria`, `pgr:point` and `pgr:shape`. Every other one,
-  `pgr:constraint` included, takes one value: a second, different one answers 400 naming the
-  parameter (#1717). Join several conditions with `&&` in one `pgr:constraint`.
+  `pgr:root_vertex`), `pgr:end_vid`, `pgr:via`, `tt:fine_start_vid`, `tt:fine_end_vid`,
+  `pgr:forbidden`, `pgr:methods`, `tt:criteria`, `pgr:point` and `tt:shape`. Every other one,
+  `tt:constraint` included, takes one value: a second, different one answers 400 naming the
+  parameter (#1717). Join several conditions with `&&` in one `tt:constraint`.
 - The parameters that are true or false (`pgr:directed`, `pgr:strict`, `pgr:U_turn_on_edge`,
-  `pgr:wait`, `pgr:heap_paths`, `pgr:stop_on_first`) take `true`, `false`, `1` or `0`, also as a
+  `tt:wait`, `pgr:heap_paths`, `pgr:stop_on_first`) take `true`, `false`, `1` or `0`, also as a
   string. Anything else, such as `"yes"` or `"True"`, answers 400: `pgr:directed must be true or
   false, not "yes"` (#1718).
 - A negative `cost`/`reverse_cost` means no arc in that direction; `pgr:directed false` makes every
@@ -87,7 +95,7 @@ vertices, in order, are the route.
 SELECT ?station ?km WHERE {
   ?station a ex:Station ; ex:region ex:Wallonia .
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ?station ; pgr:end_vid ex:LG ;
+    [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ?station ; pgr:end_vid ex:LG ;
        pgr:agg_cost ?km .
     { SELECT ?id ?source ?target ?cost WHERE { ?id ex:from ?source ; ex:to ?target ; ex:length ?cost } }
   }
@@ -104,8 +112,8 @@ not depend on the vertices).
 Describe the edge query in the store and refer to it by IRI:
 
 ```sparql
-INSERT DATA { ex:rinf a pgr:Network ; pgr:edgeQuery "SELECT ?id ?source ?target ?cost WHERE { ... }" }
-# then: [] pgr:function pgr:pgr_dijkstra ; pgr:network ex:rinf ; ...
+INSERT DATA { ex:rinf a tt:Network ; tt:edgeQuery "SELECT ?id ?source ?target ?cost WHERE { ... }" }
+# then: [] tt:function pgr:pgr_dijkstra ; tt:network ex:rinf ; ...
 ```
 
 The network's description is read from the default graph (the union of all graphs with
@@ -175,7 +183,7 @@ over the whole route. A leg without a path is skipped, or empties the result wit
 
 `pgr_connectedComponents` (arcs in either direction) and
 `pgr_strongComponents` (following arc directions) return `pgr:component` and `pgr:node`; a
-component is named by its smallest vertex. `pgr:size` gives the number of vertices of the
+component is named by its smallest vertex. `tt:size` gives the number of vertices of the
 component; without `pgr:node` there is one row per component. A query that groups the rows by
 `?component` and counts `?node` is answered that way, without one row per vertex. `pgr_articulationPoints` returns the vertices
 (`pgr:node`) and `pgr_bridges` the edges (`pgr:edge`) whose removal disconnects the network,
@@ -269,12 +277,12 @@ here knows a data model: the sub-selects can read orders and fleets from any gra
 matrix can come from `pgr_dijkstraCostMatrix` over a network.
 
 ```sparql
-[] pgr:function pgr:pgr_pickDeliver ;
+[] tt:function pgr:pgr_pickDeliver ;
    pgr:vehicle_id ?truck ; pgr:stop_seq ?n ; pgr:order_id ?order ; pgr:arrival_time ?t .
 { SELECT ?id ?demand ?p_node_id ?p_open ?p_close ?d_node_id ?d_open ?d_close WHERE { ... } }
 { SELECT ?id ?capacity ?start_node_id ?start_open ?start_close WHERE { ... } }
 { SELECT ?start_vid ?end_vid ?agg_cost WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_dijkstraCostMatrix ; ... } } }
+    [] tt:function pgr:pgr_dijkstraCostMatrix ; ... } } }
 ```
 
 ### Line graphs and contraction
@@ -293,7 +301,7 @@ has two and every way into it continues to the other.
 
 ### Contraction hierarchies
 
-Add `pgr:engine "ch"` to `pgr_dijkstra`, `pgr_dijkstraCost`,
+Add `tt:engine "ch"` to `pgr_dijkstra`, `pgr_dijkstraCost`,
 `pgr_bdDijkstra` (and its cost variant) or `pgr_dijkstraNear` to answer the search from a
 customizable contraction hierarchy. The hierarchy's shape depends only on which vertices are
 connected, so it is built once on the first such query and cached with the network. When a write
@@ -317,20 +325,20 @@ customized only when a query first uses it, so a restarted engine answers Dijkst
 
 ### Network state
 
-`pgr:networkInfo` reports on a network (`pgr:network <iri>`, or an edge
-sub-select), building it first if it is not cached, in one row: `pgr:network` (the IRI),
-`pgr:directed`, `pgr:vertices`, `pgr:edges` (distinct ids), `pgr:rows`, `pgr:arcs`,
-`pgr:has_cost`, `pgr:columns` (the `?c_*` columns, separated by spaces), `pgr:hierarchy` (whether
-the contraction hierarchy is built), `pgr:filters` (constrained graphs cached for
-`pgr:constraint`, `pgr:shapes` or `pgr:vehicle`), `pgr:customized` (how many of them have the
-hierarchy customized), `pgr:edge_query_time`, `pgr:build_time`, `pgr:hierarchy_time` and
-`pgr:customize_time` (seconds; unbound when not known, e.g. for a hierarchy loaded from disk),
-`pgr:cached` (whether it was in the cache before the call) and `pgr:persisted` (saved in the
+`tt:networkInfo` reports on a network (`tt:network <iri>`, or an edge
+sub-select), building it first if it is not cached, in one row: `tt:network` (the IRI),
+`pgr:directed`, `tt:vertices`, `tt:edges` (distinct ids), `tt:rows`, `tt:arcs`,
+`tt:has_cost`, `tt:columns` (the `?c_*` columns, separated by spaces), `tt:hierarchy` (whether
+the contraction hierarchy is built), `tt:filters` (constrained graphs cached for
+`tt:constraint`, `tt:shapes` or `tt:vehicle`), `tt:customized` (how many of them have the
+hierarchy customized), `tt:edge_query_time`, `tt:build_time`, `tt:hierarchy_time` and
+`tt:customize_time` (seconds; unbound when not known, e.g. for a hierarchy loaded from disk),
+`tt:cached` (whether it was in the cache before the call) and `tt:persisted` (saved in the
 network directory; networks with `?c_*`, `?geom` or capacity columns are not saved).
 
 ```sparql
-[] pgr:function pgr:networkInfo ; pgr:network ex:rinf ;
-   pgr:vertices ?v ; pgr:edges ?e ; pgr:hierarchy ?ch ; pgr:build_time ?t ; pgr:persisted ?saved .
+[] tt:function tt:networkInfo ; tt:network ex:rinf ;
+   tt:vertices ?v ; tt:edges ?e ; tt:hierarchy ?ch ; tt:build_time ?t ; tt:persisted ?saved .
 ```
 
 ### K shortest paths
@@ -372,37 +380,38 @@ returned when none complies, as pgRouting does.
 
 ## Beyond pgRouting
 
-Functions pgRouting does not have are named in the `rail:` namespace
-(`PREFIX rail: <http://w3id.org/tripletrail/rail#>`) and run in the same SERVICE:
-`[] pgr:function rail:route`. Their parameters and columns keep the `pgr:` prefix (`rail:` is
-accepted too). They still only see edge sets; nothing in them knows a data model.
+Functions pgRouting does not have are named in the `tt:` namespace
+(`PREFIX tt: <http://w3id.org/tripletrail/fn#>`) and run in the same SERVICE:
+`[] tt:function tt:route`. The parameters and columns they share with pgRouting keep the `pgr:`
+prefix (`pgr:start_vid`, `pgr:agg_cost`); the others are `tt:` too. They still only see edge
+sets; nothing in them knows a data model.
 
 ### Constraints
 
 The edge sub-select may project extra columns named `?c_*` (gauge,
-electrification, axle load, ...). `pgr:constraint` takes a SPARQL expression over them, and edges
+electrification, axle load, ...). `tt:constraint` takes a SPARQL expression over them, and edges
 with a row it does not accept are left out of the search:
 
 ```sparql
-[] pgr:function rail:route ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
-   pgr:constraint "?c_gauge = 1435 && ?c_electrified && coalesce(?c_axleLoad, 25) >= 22.5" ;
+[] tt:function tt:route ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+   tt:constraint "?c_gauge = 1435 && ?c_electrified && coalesce(?c_axleLoad, 25) >= 22.5" ;
    pgr:seq ?seq ; pgr:edge ?edge ; pgr:agg_cost ?agg_cost .
 { SELECT ?id ?source ?target ?cost ?c_gauge ?c_electrified ?c_axleLoad WHERE { ... } }
 ```
 
-`rail:route` is `pgr_dijkstra` and `rail:reachable` is `pgr_drivingDistance` (`pgr:distance`, or
-`pgr:max_cost`), but `pgr:constraint` works on every path and distance function (`pgr_aStar`,
+`tt:route` is `pgr_dijkstra` and `tt:reachable` is `pgr_drivingDistance` (`pgr:distance`, or
+`pgr:max_cost`), but `tt:constraint` works on every path and distance function (`pgr_aStar`,
 `pgr_KSP`, `pgr_trsp`, the via and `withPoints` forms, ...). The expression may use comparisons,
 `&&`, `||`, `!`, arithmetic, `IN`, `BOUND`, `IF`, `COALESCE`, `STR`, `LCASE`, `UCASE`, `STRLEN`,
 `ABS`, `CONTAINS`, `STRSTARTS` and `STRENDS`; as in `FILTER`, an error (an unbound column, say)
 rejects the edge. It is evaluated once per edge, and the network without the rejected edges is
 cached with the network (eight constraints per network), so the network is not built again and
-the search loop does no extra work. With `pgr:engine "ch"` the network's hierarchy is customized
+the search loop does no extra work. With `tt:engine "ch"` the network's hierarchy is customized
 for the constrained graph instead of contracting again.
 On a generated railway-like network (390k vertices, lines crossing every 20 vertices),
 evaluating and filtering takes 30 ms, customizing the hierarchy for the constraint 0.23 s, and
 then a long query takes 1.2 ms on the hierarchy against 75 ms for Dijkstra: the hierarchy pays
-off from a few queries with the same constraint, so it is used only when `pgr:engine "ch"` asks
+off from a few queries with the same constraint, so it is used only when `tt:engine "ch"` asks
 for it.
 
 ### Compatibility (SHACL)
@@ -410,7 +419,7 @@ for it.
 Which edges a vehicle may use can also be said with SHACL, read
 from the store rather than from the edge rows. A small vocabulary,
 `PREFIX compat: <http://w3id.org/tripletrail/compat#>`, says how a property of the vehicle compares
-with a property of what it runs on; `pgr:vehicle` and `pgr:rules` (a named graph of rules)
+with a property of what it runs on; `tt:vehicle` and `tt:rules` (a named graph of rules)
 compile the rules with that vehicle's values into SHACL shapes, and edges whose focus node does
 not conform are left out. A truck on roads with weight limits and bridges:
 
@@ -427,8 +436,8 @@ ex:s2 ex:passesUnder ex:lowBridge .  ex:lowBridge osm:maxheight 3.8 .
 ```
 
 ```sparql
-[] pgr:function rail:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
-   pgr:vehicle ex:truck ; pgr:rules ex:roadRules ;
+[] tt:function tt:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+   tt:vehicle ex:truck ; tt:rules ex:roadRules ;
    pgr:seq ?seq ; pgr:edge ?edge ; pgr:agg_cost ?agg_cost .
 { SELECT ?id ?source ?target ?cost WHERE { ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost } }
 ```
@@ -443,7 +452,7 @@ or `sh:in` (every edge value is one of the vehicle's). An edge without a value p
 where the edge has none" (a bi-mode train on a line without a contact line), and
 `compat:factor` scales the vehicle's value for a numeric comparison (units). A rule the
 vehicle has no value for is not checked; a vehicle with no value for any rule (one that is
-not where validation reads, below) is an error, `pgr:vehicle … has none of the values the rules
+not where validation reads, below) is an error, `tt:vehicle … has none of the values the rules
 … compare`, rather than a route that ignores the rules (#949).
 
 Categories that are ordered rather than numbers (weight classes, EN 15528 line categories)
@@ -476,8 +485,8 @@ protection, train detection, train length, wheel diameter, and axle load: the tr
 EN 15528 load capabilities, ranked in the profile by axle load and mass per metre, against the
 vehicle's line category or axle load, at its maximum speed when it has one) for routing an
 `era:VehicleType` over running tracks, with what of the RINF atlas rules it leaves out and why.
-`rail:compatibilityShapes` (`pgr:vehicle`, `pgr:rules`, optionally `pgr:shape <iri>` naming
-the shape) returns the compiled shapes as `pgr:subject`, `pgr:predicate`, `pgr:object` rows,
+`tt:compatibilityShapes` (`tt:vehicle`, `tt:rules`, optionally `tt:shape <iri>` naming
+the shape) returns the compiled shapes as `tt:subject`, `tt:predicate`, `tt:object` rows,
 to inspect them or `INSERT` them into a graph.
 
 A compiled shape keeps the rule it came from: each property shape has `rdfs:seeAlso` the rule
@@ -497,33 +506,33 @@ its details) to the rule and the vehicle's values, and `Validator::report_foci` 
 report on a list of focus nodes (the edges of a route) with the SHACL-SPARQL constraints run
 once for all of them. The routing filter itself stays the conform-only check.
 
-#### Why an edge is left out: `rail:compatibilityReport`
+#### Why an edge is left out: `tt:compatibilityReport`
 
-The filter says whether an edge conforms, not why. `rail:compatibilityReport` takes the
-filter's inputs (`pgr:vehicle` with `pgr:rules`, or `pgr:shapes` and `pgr:shape`, with
-`pgr:focus`, `pgr:data_graph` and `pgr:constraint`) and the same edge sub-select, checks every
+The filter says whether an edge conforms, not why. `tt:compatibilityReport` takes the
+filter's inputs (`tt:vehicle` with `tt:rules`, or `tt:shapes` and `tt:shape`, with
+`tt:focus`, `tt:data_graph` and `tt:constraint`) and the same edge sub-select, checks every
 edge it gives, and returns one row per failing result, in the order of the edges (the
-`pgr:constraint` rows of edges without a focus node come last):
+`tt:constraint` rows of edges without a focus node come last):
 
 | Column | Value |
 |---|---|
 | `pgr:edge` | the edge (`?id`) |
-| `pgr:focus_node` | the node checked: `?id`, or the `pgr:focus` column |
-| `pgr:rule` | the `compat:Rule` (a sub-rule's failures name the rule of its record), or the failing shape of `pgr:shapes` (often a blank property shape); unbound for `pgr:constraint` |
-| `pgr:path` | the edge path: a predicate's IRI, another path in SPARQL syntax |
-| `pgr:value` | the edge's value, one row each (for `sh:hasValue` and `sh:minCount`, the values it has); unbound when it has none |
-| `pgr:vehicle_value` | the vehicle's value the rule compares with, one row each |
-| `pgr:message` | the shape's `sh:message` (see above) with the row's edge value: `Nominal track gauge: the vehicle needs 1435, the edge has 1668`, or `..., the edge has none`; a rule's own `sh:message` as it is; or `pgr:constraint <expression> is false` |
+| `tt:focus_node` | the node checked: `?id`, or the `tt:focus` column |
+| `tt:rule` | the `compat:Rule` (a sub-rule's failures name the rule of its record), or the failing shape of `tt:shapes` (often a blank property shape); unbound for `tt:constraint` |
+| `tt:path` | the edge path: a predicate's IRI, another path in SPARQL syntax |
+| `tt:value` | the edge's value, one row each (for `sh:hasValue` and `sh:minCount`, the values it has); unbound when it has none |
+| `tt:vehicle_value` | the vehicle's value the rule compares with, one row each |
+| `tt:message` | the shape's `sh:message` (see above) with the row's edge value: `Nominal track gauge: the vehicle needs 1435, the edge has 1668`, or `..., the edge has none`; a rule's own `sh:message` as it is; or `tt:constraint <expression> is false` |
 | `pgr:seq` | route mode: the step, from 1 |
 | `pgr:agg_cost` | route mode: the cost of the route up to the step's edge |
-| `pgr:conforms` | whether the row's edge passes: `false` on every edge mode row and on a route's failing rows |
+| `tt:conforms` | whether the row's edge passes: `false` on every edge mode row and on a route's failing rows |
 
 ```sparql
 SELECT ?edge ?rule ?value ?vehicle_value ?message WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function rail:compatibilityReport ; pgr:vehicle ex:truck ; pgr:rules ex:roadRules ;
-       pgr:edge ?edge ; pgr:rule ?rule ; pgr:value ?value ;
-       pgr:vehicle_value ?vehicle_value ; pgr:message ?message .
+    [] tt:function tt:compatibilityReport ; tt:vehicle ex:truck ; tt:rules ex:roadRules ;
+       pgr:edge ?edge ; tt:rule ?rule ; tt:value ?value ;
+       tt:vehicle_value ?vehicle_value ; tt:message ?message .
     { SELECT ?id ?source ?target ?cost WHERE { ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost } }
   }
 }
@@ -544,9 +553,9 @@ routing functions take a vehicle variable the same way, one route per vehicle). 
 
 With `pgr:start_vid` and `pgr:end_vid`, or with two or more `pgr:via` vertices, the report
 is in route mode (#953): it finds the route `pgr_dijkstra` (or `pgr_dijkstraVia`) finds on
-the network without the rules and without `pgr:constraint`, the route the vehicle would take
+the network without the rules and without `tt:constraint`, the route the vehicle would take
 if it were allowed everywhere, and checks that route's edges, step by step. Each step gives
-one row with `pgr:seq`, `pgr:edge`, `pgr:agg_cost` and `pgr:conforms` (the other columns
+one row with `pgr:seq`, `pgr:edge`, `pgr:agg_cost` and `tt:conforms` (the other columns
 unbound), followed by one row per failing result of its edge, as in edge mode, with the same
 `pgr:seq` and `pgr:agg_cost`. The rows of the vertices where a route or a leg ends are left
 out. With the bridge above, the truck's direct route from `ex:A` to `ex:D` (over `ex:s1`, `ex:s2` and
@@ -560,21 +569,21 @@ seq  edge   agg_cost  conforms  rule
 3    ex:s3  2         true
 ```
 
-while `rail:route` with the same truck takes the long way round. The guide works through the
+while `tt:route` with the same truck takes the long way round. The guide works through the
 same on a network in the RINF vocabulary, with the profile's gauge rule:
 [Which vehicles may go](guide/05-routing.md#which-vehicles-may-go). One end alone, or the ends
 with `pgr:via`, is an error. The route's edges are checked together, as in edge mode, and a `LIMIT`
 passed in keeps the first rows of the route's report.
 
-Shapes can also be written by hand: `pgr:shapes <graph>` validates each edge's focus node
+Shapes can also be written by hand: `tt:shapes <graph>` validates each edge's focus node
 against the shapes of a named graph, by their targets (`sh:targetClass`, ...), or against
-every shape named with `pgr:shape <iri>` whatever its targets. The focus node is `?id`, or
-the `?c_*` column named by `pgr:focus "c_track"` (the track behind an edge, say); a row
+every shape named with `tt:shape <iri>` whatever its targets. The focus node is `?id`, or
+the `?c_*` column named by `tt:focus "c_track"` (the track behind an edge, say); a row
 without one passes, and an edge is left out when any of its rows fails. Validation reads the
-default graph, or `pgr:data_graph <iri>`; a vehicle's values are read there and in the rules
+default graph, or `tt:data_graph <iri>`; a vehicle's values are read there and in the rules
 graph. With `--union-default-graph` the default graph is every graph read as one (a triple in
 several graphs once), so data and vehicles split over named graphs (one per data provider, say)
-are validated without `pgr:data_graph` (#949); a caller limited to some graphs still cannot use
+are validated without `tt:data_graph` (#949); a caller limited to some graphs still cannot use
 the shape filters. The validator is SHACL Core (in the `tripletrail-shacl` crate): every target and path, and
 `sh:class`, `sh:datatype`, `sh:nodeKind`, `sh:minCount`, `sh:maxCount`, the four ranges,
 `sh:minLength`, `sh:maxLength`, `sh:pattern`, `sh:languageIn`, `sh:uniqueLang`, `sh:equals`,
@@ -582,14 +591,14 @@ the shape filters. The validator is SHACL Core (in the `tripletrail-shacl` crate
 `sh:node`, `sh:property`, `sh:qualifiedValueShape`, `sh:closed`, `sh:hasValue` and `sh:in`, and
 the SHACL 1.2 list constraints `sh:memberShape`, `sh:minListLength`, `sh:maxListLength` and
 `sh:uniqueMembers`;
-and SHACL-SPARQL, below. The filter says whether an edge conforms; `rail:compatibilityReport`, above,
+and SHACL-SPARQL, below. The filter says whether an edge conforms; `tt:compatibilityReport`, above,
 says why. Shapes are compiled once and each distinct focus node is checked once, with
 direct lookups in the store, on several threads. The filtered graph is cached with the
-network like a constraint's (with `pgr:engine "ch"`, the hierarchy is customized for it), by
+network like a constraint's (with `tt:engine "ch"`, the hierarchy is customized for it), by
 shapes graph, or by rules graph and vehicle; it is dropped when a write touches a predicate
 the shapes or rules read, or the SHACL and compat vocabularies (and on any write when the
-shapes use SPARQL, rules or `sh:targetWhere`, which can read anything). `pgr:constraint`, `pgr:shapes` and
-`pgr:vehicle` can be combined.
+shapes use SPARQL, rules or `sh:targetWhere`, which can read anything). `tt:constraint`, `tt:shapes` and
+`tt:vehicle` can be combined.
 On a generated road grid of 319,200 edges (every seventh with a weight limit, length limit
 or bridge), validating every edge against a truck's three rules takes 1.0 s on the TripleTrail
 store (3.2 µs per edge, on 4 threads; 2.0 s on Oxigraph's store), and a later query with the
@@ -635,15 +644,15 @@ with `sh:nodes`, `[ sh:filterShape ... ]`, `sh:intersection`, `sh:union`), an `s
 runs a CONSTRUCT (`sh:construct`) with `$this` pre-bound (also inside a pgr or path `SERVICE`,
 for `pgr:start_vid $this`: see [vertices from the data](#vertices-from-the-data)). Rules run on their shape's focus
 nodes that conform to their `sh:condition` shapes, in `sh:order`, in passes until nothing new
-is inferred. When the `pgr:shapes` graph has rules, they run in memory before validation, so
+is inferred. When the `tt:shapes` graph has rules, they run in memory before validation, so
 constraints (and compatibility rules) see the derived values; nothing is written to the
-store. `rail:shaclRules` (`pgr:shapes`, optionally `pgr:data_graph`) returns what they infer as
-`pgr:subject`, `pgr:predicate`, `pgr:object` rows, to inspect or `INSERT`:
+store. `tt:shaclRules` (`tt:shapes`, optionally `tt:data_graph`) returns what they infer as
+`tt:subject`, `tt:predicate`, `tt:object` rows, to inspect or `INSERT`:
 
 ```sparql
 INSERT { GRAPH ex:inferred { ?s ?p ?o } } WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-  [] pgr:function rail:shaclRules ; pgr:shapes ex:shapes ;
-     pgr:subject ?s ; pgr:predicate ?p ; pgr:object ?o . } }
+  [] tt:function tt:shaclRules ; tt:shapes ex:shapes ;
+     tt:subject ?s ; tt:predicate ?p ; tt:object ?o . } }
 ```
 
 Severities and messages (`sh:message`) are ignored, as no reports are made; `sh:values`
@@ -653,24 +662,24 @@ property values and function node expressions are not supported.
 
 When the edge sub-select projects `?geom` (a line, from source to target), path
 results can bind `pgr:geom`: the edge's geometry in the direction it is traversed (part of it
-for a `withPoints` point). `rail:routeGeometry` (or `pgr:route_geom`) is the whole route as one
+for a `withPoints` point). `tt:routeGeometry` (or `tt:route_geom`) is the whole route as one
 `LINESTRING`, or a `MULTILINESTRING` where an edge does not start where the previous one ended,
-and `rail:routeAsList` (or `pgr:route_list`) its edges in order, as a string separated by spaces
+and `tt:routeAsList` (or `tt:route_list`) its edges in order, as a string separated by spaces
 like pgRouting's arrays. When only route-level columns are asked for (`pgr:path_id`,
-`pgr:start_vid`, `pgr:end_vid`, `pgr:agg_cost` as the total, `rail:routeGeometry`,
-`rail:routeAsList`), there is one row per route rather than one per step.
+`pgr:start_vid`, `pgr:end_vid`, `pgr:agg_cost` as the total, `tt:routeGeometry`,
+`tt:routeAsList`), there is one row per route rather than one per step.
 
 ### Isochrones
 
-`rail:isochrone` takes `pgr:start_vid` and `pgr:distance` and returns, per start,
-`pgr:geom`: the concave hull (`pgr:concavity`, default 2; lower is tighter) of the reached
+`tt:isochrone` takes `pgr:start_vid` and `pgr:distance` and returns, per start,
+`pgr:geom`: the concave hull (`tt:concavity`, default 2; lower is tighter) of the reached
 vertices, the shapes of the reached edges and the points where the distance runs out along the
 others; and `pgr:agg_cost`, the farthest cost reached. Coordinates come from `?x1 ?y1 ?x2 ?y2`
 or from `?geom`.
 
 ### Time-dependent routing
 
-`rail:routeAt` takes `pgr:departure` (a number, or an
+`tt:routeAt` takes `tt:departure` (a number, or an
 `xsd:dateTime`, counted in seconds) and a periods sub-select,
 `{ SELECT ?edge ?t_from ?t_to ?t_cost ?t_reverse_cost WHERE { ... } }`: entering `?edge` at a
 time in `[?t_from, ?t_to)` costs `?t_cost` (`?t_reverse_cost` against the edge's direction)
@@ -678,41 +687,41 @@ instead of its usual cost. An unbound or negative `?t_cost` closes the edge (a p
 higher one slows it (a temporary speed restriction), and an unbound `?t_from` or `?t_to` leaves
 the period open on that side. Periods are a separate sub-select so that they can change without
 the network being built again, and an edge can have many. A train may wait at a vertex for an
-edge to open or get faster (`pgr:wait false` forbids it); with waiting, arrival times never
+edge to open or get faster (`tt:wait false` forbids it); with waiting, arrival times never
 decrease with departure times (FIFO) and the time-dependent Dijkstra is exact. Without waiting
 it is exact only when no period lowers a cost. Costs then count time, waits included, and
-`pgr:time` gives the time each vertex is reached, as a date-time when the departure is one.
+`tt:time` gives the time each vertex is reached, as a date-time when the departure is one.
 
 ### Hierarchical routing
 
-`rail:routeHierarchical` routes on a coarse network (the edge
-sub-select, or `pgr:network`) from `pgr:start_vid` to `pgr:end_vid`, then refines the route on a
-fine network: `pgr:fine_network <iri>`, or a sub-select projecting `?fine_id ?fine_source
+`tt:routeHierarchical` routes on a coarse network (the edge
+sub-select, or `tt:network`) from `pgr:start_vid` to `pgr:end_vid`, then refines the route on a
+fine network: `tt:fine_network <iri>`, or a sub-select projecting `?fine_id ?fine_source
 ?fine_target ?fine_cost` (and the other columns with `fine_` in front). A mapping sub-select,
 `{ SELECT ?coarse_edge ?fine_edge WHERE { ... } }`, says which fine edges make up each coarse
-edge. The fine route is the cheapest from `pgr:fine_start_vid` to `pgr:fine_end_vid` (by default
+edge. The fine route is the cheapest from `tt:fine_start_vid` to `tt:fine_end_vid` (by default
 the coarse start and end; several are alternatives) using only the fine edges of the coarse
 route's edges (the corridor); if they do not connect, the whole fine network is searched.
-Its rows add `pgr:coarse_edge` (the coarse edge a fine edge belongs to) and `pgr:corridor`
-(false after the fallback). `rail:refine` does the second half for a coarse route given as a
+Its rows add `tt:coarse_edge` (the coarse edge a fine edge belongs to) and `tt:corridor`
+(false after the fallback). `tt:refine` does the second half for a coarse route given as a
 sub-select of `?coarse_edge` rows (ordered by `?seq` when projected), with the fine network as
-the edge set. `pgr:constraint` applies to the fine network.
+the edge set. `tt:constraint` applies to the fine network.
 
 ### Multi-criteria routes
 
-`rail:paretoRoutes` returns the Pareto-optimal paths from
+`tt:paretoRoutes` returns the Pareto-optimal paths from
 `pgr:start_vid` to `pgr:end_vid` under several costs: no other path is at least as good in every
-one and better in one. `pgr:criteria` names the cost columns of the edge set (or of
-`pgr:network`), in a string separated by spaces or commas or as repeated triples: `cost` (`?cost`,
+one and better in one. `tt:criteria` names the cost columns of the edge set (or of
+`tt:network`), in a string separated by spaces or commas or as repeated triples: `cost` (`?cost`,
 and `?reverse_cost` the other way) and `?c_*` columns, whose value applies both ways along an
 edge. Which arcs exist still follows `?cost`/`?reverse_cost`; rows with an unbound criterion and
-arcs with a negative one are left out, and `pgr:constraint`, `pgr:shapes` and `pgr:vehicle` filter
+arcs with a negative one are left out, and `tt:constraint`, `tt:shapes` and `tt:vehicle` filter
 as for the other functions.
 
 ```sparql
-[] pgr:function rail:paretoRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
-   pgr:criteria "c_time c_energy" ; pgr:max_paths 20 ;
-   pgr:path_id ?path ; pgr:total_c_time ?time ; pgr:total_c_energy ?energy ; pgr:route_list ?edges .
+[] tt:function tt:paretoRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+   tt:criteria "c_time c_energy" ; tt:max_paths 20 ;
+   pgr:path_id ?path ; tt:total_c_time ?time ; tt:total_c_energy ?energy ; tt:route_list ?edges .
 { SELECT ?id ?source ?target ?cost ?c_time ?c_energy WHERE { ... } }
 ```
 
@@ -724,7 +733,7 @@ end; paths with equal costs are reported once. Columns: `seq`, `path_id`, `path_
 edge), `total_<name>` (the path's), and `route_list`; `cost`, `agg_cost` and `total_cost` are the
 first criterion's unless one is named `cost`. With only `path_id`, `start_vid`, `end_vid`,
 `total_*` and `route_list` asked for, there is one row per path. The Pareto set can grow
-exponentially with the network, so `pgr:max_paths` (default 100) caps it: at most that many
+exponentially with the network, so `tt:max_paths` (default 100) caps it: at most that many
 paths, and at most that many labels per vertex (a full vertex keeps its lexicographically
 smallest ones). Within the cap the paths are Pareto-optimal and the first is always the
 lexicographic optimum, but the set may be incomplete when the cap is reached. The
@@ -734,21 +743,21 @@ multi-criteria graph is built per query from the cached network (no hierarchy).
 
 These read the rows of an edge sub-select as they are, not a network:
 
-- `rail:checkTopology` (`?id ?source ?target`, optionally `?cost ?reverse_cost`, `?geom` and
-  `?x1 ?y1 ?x2 ?y2`) returns one row per problem: `pgr:problem` is `dangling_vertex` (a vertex
+- `tt:checkTopology` (`?id ?source ?target`, optionally `?cost ?reverse_cost`, `?geom` and
+  `?x1 ?y1 ?x2 ?y2`) returns one row per problem: `tt:problem` is `dangling_vertex` (a vertex
   with one edge end), `ends_not_coincident` (an edge end further than `pgr:tolerance` from the
-  first edge's end at the same vertex, by id; `pgr:value` is the distance), `duplicate_id`
-  (`pgr:value` is the count), `self_loop`, `missing_cost`, `no_direction` (both costs negative),
+  first edge's end at the same vertex, by id; `tt:value` is the distance), `duplicate_id`
+  (`tt:value` is the count), `self_loop`, `missing_cost`, `no_direction` (both costs negative),
   `missing_geometry` (when `?geom` is projected) or `incomplete` (no id, source or target), with
   `pgr:edge` and `pgr:node`.
-- `rail:analyzeGraph` returns one row: `pgr:edges`, `pgr:vertices`, `pgr:dead_ends`,
-  `pgr:isolated` (edges with two dead ends), `pgr:self_loops`, `pgr:components`, and with
-  `?geom` also `pgr:gaps` (dead ends within the tolerance of another edge), `pgr:intersections`
-  (crossings away from edge ends) and `pgr:ring_geometries`. Without `?source ?target` the
+- `pgr:analyzeGraph` returns one row: `tt:edges`, `tt:vertices`, `tt:dead_ends`,
+  `tt:isolated` (edges with two dead ends), `tt:self_loops`, `tt:components`, and with
+  `?geom` also `tt:gaps` (dead ends within the tolerance of another edge), `tt:intersections`
+  (crossings away from edge ends) and `tt:ring_geometries`. Without `?source ?target` the
   topology is built from the geometries first.
-- `rail:buildTopology` (`pgr_createTopology`) takes `?id ?geom` and gives every edge
+- `tt:buildTopology` (`pgr_createTopology`) takes `?id ?geom` and gives every edge
   `pgr:source` and `pgr:target` vertices, numbered from 1, by snapping line ends within
-  `pgr:tolerance` (default 0), plus the snapped `pgr:x1 pgr:y1 pgr:x2 pgr:y2`.
+  `pgr:tolerance` (default 0), plus the snapped `tt:x1 tt:y1 tt:x2 tt:y2`.
 - `pgr_separateCrossing` and `pgr_separateTouching` return the pieces (`pgr:id`, `pgr:sub_id`,
   `pgr:geom`) of the edges cut where another edge crosses them, or ends on them within the
   tolerance; `pgr_nodeNetwork` cuts at both and numbers the pieces' vertices (`pgr:old_id`,

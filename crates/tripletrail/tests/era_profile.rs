@@ -38,8 +38,9 @@ fn cost_with(profile: &str, e: &Engine, from: &str, to: &str) -> Option<f64> {
     let q = format!(
         r#"{}
 PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-  [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid "http://example.com/{from}" ;
+  [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid "http://example.com/{from}" ;
      pgr:end_vid "http://example.com/{to}" ; pgr:agg_cost ?agg .
   {{ {} }}
 }} }}"#,
