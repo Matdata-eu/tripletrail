@@ -1071,6 +1071,7 @@ impl PyEngine {
 
     /// Validates a graph of the store (`data_graph`, the default graph if omitted) against
     /// the SHACL shapes of the named graph `shapes_graph`, and returns a `ValidationReport`.
+    /// Raises `ValueError` when the store has no such graph.
     /// With `report_graph`, the W3C validation report is also written to that named graph of
     /// the store. The GIL is released meanwhile.
     #[pyo3(signature = (shapes_graph, *, data_graph = None, report_graph = None, statistics = false))]
@@ -1092,6 +1093,20 @@ impl PyEngine {
             .unwrap_or_default();
         let into = report_graph.map(graph_from_py).transpose()?;
         let engine = self.inner.clone();
+        // A misspelt name must not read as a graph that conforms (#1726).
+        let named = match &data {
+            GraphName::NamedNode(n) => Some(n),
+            _ => None,
+        };
+        for g in std::iter::once(&shapes).chain(named) {
+            if !engine
+                .store()
+                .contains_named_graph(g.as_ref())
+                .map_err(|e| to_py_err(e.into()))?
+            {
+                return Err(PyValueError::new_err(format!("No graph {g}")));
+            }
+        }
         py.detach(move || {
             let mut rows = Vec::new();
             let mut triples = Vec::new();

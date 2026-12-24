@@ -74,6 +74,25 @@ fn value_type() {
     assert_eq!(conforms(s, DATA, &["a"]), [true]);
 }
 
+/// The years and the other parts of a date, which SPARQL 1.1 gives no order (#1765).
+#[test]
+fn ranges_of_years() {
+    let data = r#"
+ex:a ex:year "1650"^^xsd:gYear ; ex:month "1650-03"^^xsd:gYearMonth ; ex:end "1700"^^xsd:gYear .
+ex:b ex:year "0999"^^xsd:gYear ; ex:month "0999-12"^^xsd:gYearMonth ; ex:end "0998"^^xsd:gYear .
+ex:c ex:year "2027"^^xsd:gYear ; ex:month "2026-01"^^xsd:gYearMonth ; ex:end "2027"^^xsd:gYear .
+ex:d ex:year 1650 ; ex:month "1650"^^xsd:gYear ; ex:end 1700 .
+"#;
+    let all = ["a", "b", "c", "d"];
+    let s = "sh:path ex:year ; sh:minInclusive \"1000\"^^xsd:gYear ; sh:maxInclusive \"2026\"^^xsd:gYear";
+    assert_eq!(conforms(s, data, &all), [true, false, false, false]);
+    let s = "sh:path ex:month ; sh:minInclusive \"1000-01\"^^xsd:gYearMonth ; \
+             sh:maxExclusive \"2026-01\"^^xsd:gYearMonth";
+    assert_eq!(conforms(s, data, &all), [true, false, false, false]);
+    let s = "sh:path ex:year ; sh:lessThan ex:end";
+    assert_eq!(conforms(s, data, &all), [true, false, false, true]);
+}
+
 #[test]
 fn ranges() {
     let s = "sh:path ex:p ; sh:minInclusive 2";

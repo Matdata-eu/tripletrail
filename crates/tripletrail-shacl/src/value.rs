@@ -22,6 +22,11 @@ enum Value<'a> {
     Date(Date),
     Time(Time),
     Duration(Duration),
+    Year(GYear),
+    YearMonth(GYearMonth),
+    MonthDay(GMonthDay),
+    Month(GMonth),
+    Day(GDay),
 }
 
 fn integer_range(name: &str) -> Option<(i128, i128)> {
@@ -72,6 +77,11 @@ fn value(l: &Literal) -> Option<Value<'_>> {
         "duration" => Value::Duration(Duration::from_str(v).ok()?),
         "dayTimeDuration" => Value::Duration(DayTimeDuration::from_str(v).ok()?.into()),
         "yearMonthDuration" => Value::Duration(YearMonthDuration::from_str(v).ok()?.into()),
+        "gYear" => Value::Year(GYear::from_str(v).ok()?),
+        "gYearMonth" => Value::YearMonth(GYearMonth::from_str(v).ok()?),
+        "gMonthDay" => Value::MonthDay(GMonthDay::from_str(v).ok()?),
+        "gMonth" => Value::Month(GMonth::from_str(v).ok()?),
+        "gDay" => Value::Day(GDay::from_str(v).ok()?),
         n => {
             let (lo, hi) = integer_range(n)?;
             let i = parse_integer(v)?;
@@ -97,7 +107,12 @@ pub fn compare(a: &Term, b: &Term) -> Option<Ordering> {
         | (Value::DateTime(_), Value::DateTime(_))
         | (Value::Date(_), Value::Date(_))
         | (Value::Time(_), Value::Time(_))
-        | (Value::Duration(_), Value::Duration(_)) => x.partial_cmp(&y),
+        | (Value::Duration(_), Value::Duration(_))
+        | (Value::Year(_), Value::Year(_))
+        | (Value::YearMonth(_), Value::YearMonth(_))
+        | (Value::MonthDay(_), Value::MonthDay(_))
+        | (Value::Month(_), Value::Month(_))
+        | (Value::Day(_), Value::Day(_)) => x.partial_cmp(&y),
         _ => None,
     }
 }
@@ -205,6 +220,32 @@ mod tests {
             compare(&typed("x", "integer"), &typed("1", "integer")),
             None
         );
+    }
+
+    /// The parts of a date compare within their own type, as the query engine's `<` does.
+    #[test]
+    fn ordering_of_date_parts() {
+        for (dt, low, high) in [
+            ("gYear", "0999", "1650"),
+            ("gYearMonth", "1650-03", "1650-11"),
+            ("gMonthDay", "--02-28", "--10-01"),
+            ("gMonth", "--02", "--11"),
+            ("gDay", "---03", "---21"),
+        ] {
+            let (a, b) = (typed(low, dt), typed(high, dt));
+            assert_eq!(compare(&a, &b), Some(Ordering::Less), "{dt}");
+            assert_eq!(compare(&b, &a), Some(Ordering::Greater), "{dt}");
+            assert_eq!(compare(&a, &a), Some(Ordering::Equal), "{dt}");
+        }
+        assert_eq!(
+            compare(&typed("1650", "gYear"), &typed("1650", "integer")),
+            None
+        );
+        assert_eq!(
+            compare(&typed("1650", "gYear"), &typed("1650-03", "gYearMonth")),
+            None
+        );
+        assert_eq!(compare(&typed("x", "gYear"), &typed("1650", "gYear")), None);
     }
 
     #[test]

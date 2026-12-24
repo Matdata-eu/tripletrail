@@ -28,6 +28,12 @@ as results, and stop at about 1,000 per focus node and targeted shape. The serve
 (`/$/datasets/NAME/validate`) give them as `details`. SHACL-AF rules of the shapes graph run
 first, in memory.
 
+The value ranges (`sh:minInclusive` and the like) and `sh:lessThan` compare as the query engine's
+`<` does: numbers, strings, booleans, dates, times and durations, and `xsd:gYear`,
+`xsd:gYearMonth`, `xsd:gMonthDay`, `xsd:gMonth` and `xsd:gDay`, each with values of its own type
+(#1765; SPARQL 1.1 defines no order for those five, and some other validators report them). Values
+that can't be compared are a result.
+
 The SHACL 1.2 list constraints (#725) check values that are RDF lists: `sh:minListLength` and
 `sh:maxListLength` bound the number of members, `sh:uniqueMembers true` forbids a member twice,
 and `sh:memberShape` checks every member against a node shape. Each gives one result per value
@@ -48,6 +54,13 @@ The command exits with status 1 when the data does not conform (warnings and inf
 included, as `sh:conforms` is defined; results of SHACL 1.2's `sh:Debug` and `sh:Trace`
 severities leave it conforming); the report goes to standard output as Turtle without
 `--report`.
+
+The last line on standard error counts what was checked: `conforms in 0.1 s: 3 shapes, 1,618
+focus nodes, 0 results` (the shapes with a target, and the nodes their targets select, a node
+once for each shape). Data also conforms when nothing was checked, so a warning says when the
+shapes files hold no shape, when no shape has a target, or which shapes matched no data, such as
+one that targets a class the data doesn't use (#1726). The exit status stays 0. In Python,
+`engine.validate` raises a `ValueError` for a shapes graph or a data graph that does not exist.
 
 Lookup data (#91), such as the vocabularies, code lists and ontologies that `sh:class`, paths
 and SPARQL constraints read, can be read without being validated: `--lookup FILE` (repeatable;
