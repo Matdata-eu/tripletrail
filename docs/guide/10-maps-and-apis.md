@@ -1113,7 +1113,9 @@ When you may write the dataset (on a server with tokens, see
 [Access control](12-access-control.md)), the grid has **+ New** and a record has **Edit**. Both open the record as a form of
 the keys you can write: a box per value, drawn by its editor (a checkbox for a boolean, a date
 picker for a date, a number box for a number), a row per language for text with a language,
-and **+ Add** for a key that takes several values. The form is headed by the record's name
+and **+ Add** for a key that takes several values. A date and time has its time zone beside it:
+an existing value keeps the zone it has (`Z`, `+01:00` or none), a new one starts with your
+browser's, and you can pick UTC or no zone. The form is headed by the record's name
 (*Edit Brussels-Central*). A reference shows the record it holds by name, `S05` for a section
 without a label, with its IRI when you hover the box. A reference to another record is found by
 its name: type a few letters and pick it from the list. A name typed in full is taken when you
