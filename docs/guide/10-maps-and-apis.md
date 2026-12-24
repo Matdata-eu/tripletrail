@@ -4044,6 +4044,20 @@ done
 2026-07-01 "features":1
 ```
 
+TripleTrail does not guess which property is the time. Without `tts:time`, a client that sends
+`datetime` gets every feature. The collection's description says so, and so does a header of the
+answer, here for the stations:
+
+<!-- test: run -->
+```sh
+curl -s -D - -o /dev/null 'http://localhost:7878/ds/ogc/collections/Station/items?datetime=2026-04-01' | tr -d '\r' | grep Ignored
+```
+
+<!-- test: output -->
+```text
+TripleTrail-Ignored: datetime
+```
+
 On the Map page, the clock button above the zoom shows the time: two sliders over the span of
 the layers' times, or a date typed, or **One day**. The map, its counts, the OGC API links and
 the page's link follow it (`datetime=` in the link). Layers without a `tts:time` keep all of

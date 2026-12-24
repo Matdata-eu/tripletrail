@@ -2675,8 +2675,8 @@ fn send_reply(
         headers.extend(header(
             "Access-Control-Expose-Headers",
             "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations, \
-             TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, ETag, Location, \
-             Content-Crs",
+             TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, \
+             TripleTrail-Ignored, ETag, Location, Content-Crs",
         ));
         if *request.method() == Method::Options {
             headers.extend(header(

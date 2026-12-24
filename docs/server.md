@@ -5252,8 +5252,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   bounds without a timezone are read at the dataset's `--time-offset` (UTC by default; RFC
   3339 asks for one in `datetime`), and a date with a timezone covers its day in that timezone.
   JSON-FG's `time` and the temporal extent read the `tts:time` marks. Generated shapes mark no
-  time, so `datetime` is ignored until the dataset's own shapes add `tts:validity` or
-  `tts:time`, for example in a file of their own:
+  time. `datetime` then keeps every feature, as Part 1 asks for features without a time
+  (requirement 26 C), and the client is told: the collection's `description` ends with a sentence
+  on it, and the items carry the header `TripleTrail-Ignored: datetime`. To filter, add
+  `tts:validity` or `tts:time` to the dataset's own shapes, for example in a file of their own:
 
   ```turtle
   <urn:tripletrail:shape:http%3A%2F%2Fexample.com%2FWork:http%3A%2F%2Fexample.com%2Ffrom>
