@@ -188,6 +188,7 @@ fn parse(
 ) -> Result<Vec<tripletrail::oxigraph::model::Quad>, String> {
     RdfParser::from_format(format)
         .for_reader(reader)
+        .with_document_loader(tripletrail::store::no_remote_context)
         .map(|q| q.map_err(|e| e.to_string()))
         .collect()
 }

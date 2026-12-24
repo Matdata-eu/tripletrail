@@ -125,6 +125,7 @@ pub fn read_file(
             Box::new(
                 parser(f)?
                     .for_reader(std::io::BufReader::with_capacity(1 << 20, file))
+                    .with_document_loader(tripletrail::store::no_remote_context)
                     .map(|q| q.map_err(|e| e.to_string())),
             )
         }

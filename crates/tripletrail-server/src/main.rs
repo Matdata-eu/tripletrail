@@ -5448,7 +5448,10 @@ fn read_functions(files: &[PathBuf]) -> Result<tripletrail::udf::Functions> {
         )
         .ok_or_else(|| format!("{}: unknown RDF format", file.display()))?;
         let reader = std::io::BufReader::new(std::fs::File::open(file)?);
-        for quad in RdfParser::from_format(format).for_reader(reader) {
+        for quad in RdfParser::from_format(format)
+            .for_reader(reader)
+            .with_document_loader(tripletrail::store::no_remote_context)
+        {
             let q = quad.map_err(|e| format!("{}: {e}", file.display()))?;
             triples.push(tripletrail::oxigraph::model::Triple::new(
                 q.subject,
