@@ -2518,3 +2518,112 @@ fn a_plain_shape_of_several_classes_speaks_for_each() {
     );
     assert_eq!((status, flagged.as_deref()), (200, Some("1")), "{body}");
 }
+
+/// #1916: a shape written for the readers that targets two classes is two classes in Search, the
+/// REST API and on the map, each with its own records and properties: one that only puts them in
+/// a profile refines the shape of each, and one that replaces them lists each.
+#[test]
+fn a_reader_shape_of_several_classes_lists_each() {
+    for (kind, terms, names) in [
+        (
+            "profile",
+            "tts:inProfile ex:Curators",
+            ["Letter", "Painting"],
+        ),
+        (
+            "refines",
+            "tts:refines true ; tts:key \"object\" ; sh:name \"Object\" ; tts:minZoom 9",
+            ["Letter", "Painting"],
+        ),
+        (
+            "replaces",
+            "tts:key \"object\" ; sh:name \"Object\" ; tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ]",
+            ["letter", "painting"],
+        ),
+    ] {
+        let engine = Engine::new_tripletrail();
+        let mut ttl = format!(
+            "@prefix ex: <http://example.com/> .
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+             @prefix sh: <http://www.w3.org/ns/shacl#> .
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .
+             ex:ObjectShape a sh:NodeShape ; sh:targetClass ex:Painting, ex:Letter ; {terms} ;
+               sh:property [ sh:path ex:year ; sh:maxCount 1 ] .\n"
+        );
+        for i in 0..30 {
+            let (class, own) = match i % 3 {
+                0 => ("Letter", "pages"),
+                _ => ("Painting", "width"),
+            };
+            ttl.push_str(&format!(
+                "ex:o{i} a ex:{class} ; ex:year {} ; ex:{own} {i} ;
+                   geo:hasGeometry [ geo:asWKT \"POINT(4.{i:02} 50)\"^^geo:wktLiteral ] .\n",
+                1900 + i
+            ));
+        }
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options {
+                threads: 8,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+
+        let (_, _, all) = get(&format!("{base}/kg/search/classes"));
+        let mut found: Vec<(String, String, String, u64)> = all["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["id"].as_str().unwrap().to_owned(),
+                    c["class"].as_str().unwrap().to_owned(),
+                    c["title"].as_str().unwrap().to_owned(),
+                    c["count"].as_u64().unwrap_or_default(),
+                )
+            })
+            .collect();
+        found.sort();
+        let class = |local: &str| format!("http://example.com/{local}");
+        assert_eq!(
+            found
+                .iter()
+                .map(|(id, c, title, n)| (id.as_str(), c.clone(), title.as_str(), *n))
+                .collect::<Vec<_>>(),
+            [
+                (names[0], class("Letter"), names[0], 10),
+                (names[1], class("Painting"), names[1], 20)
+            ],
+            "{kind}: {all}"
+        );
+        for (name, n, own, other) in [
+            (names[0], 10, "pages", "width"),
+            (names[1], 20, "width", "pages"),
+        ] {
+            let (status, _, page) = get(&format!("{base}/kg/api/v1/{name}?limit=100"));
+            assert_eq!(status, 200, "{kind}: {page}");
+            let items = page["@graph"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{page}"));
+            assert_eq!(items.len(), n, "{kind} {name}: {page}");
+            assert!(items[0]["year"].is_number(), "{kind} {name}: {page}");
+            if kind != "replaces" {
+                assert!(!items[0][own].is_null(), "{kind} {name}: {page}");
+                assert!(items[0].get(other).is_none(), "{kind} {name}: {page}");
+            }
+        }
+        let (_, _, map) = get(&format!("{base}/kg/ogc/collections"));
+        let ids: Vec<&str> = map["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["Letter", "Painting"], "{kind}: {map}");
+    }
+}

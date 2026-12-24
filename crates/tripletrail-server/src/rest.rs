@@ -858,34 +858,28 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
             _ => None,
         }
     };
-    let target = sh("targetClass");
-    let mut nodes: Vec<_> = shapes
-        .triples_for_predicate(&target)
-        .map(|t| t.subject.into_owned())
-        .collect();
-    nodes.sort_by_key(|n| n.to_string());
-    nodes.dedup();
-    // The node shape of each target class: the first in IRI order.
+    let targets = crate::ogc::targets_of(shapes);
+    // The node shape of each target class: the first of them.
     let mut by_class: HashMap<NamedNode, NamedOrBlankNode> = HashMap::new();
-    for node in &nodes {
-        if let Some(TermRef::NamedNode(class)) =
-            shapes.object_for_subject_predicate(node.as_ref(), &target)
-        {
-            by_class
-                .entry(class.into_owned())
-                .or_insert_with(|| node.clone());
-        }
+    for (node, class, _) in &targets {
+        by_class
+            .entry(class.clone())
+            .or_insert_with(|| node.clone());
     }
     let mut memo = Embeds::new();
     let mut out: Vec<ApiSet> = Vec::new();
     let mut taken = HashSet::new();
-    for node in nodes {
-        let node = node.as_ref();
-        let Some(TermRef::NamedNode(class)) = shapes.object_for_subject_predicate(node, &target)
-        else {
+    let mut listed = HashSet::new();
+    for (node, class, shared) in &targets {
+        let (node, shared) = (node.as_ref(), *shared);
+        // A class that has a shape of its own is listed by that one.
+        if shared && listed.contains(class) {
             continue;
-        };
-        let slug = text(node, &tts("key")).unwrap_or_else(|| kebab(local_name(class.as_str())));
+        }
+        // A shape's key and name can't be those of several classes: each has its own name.
+        let slug = text(node, &tts("key"))
+            .filter(|_| !shared)
+            .unwrap_or_else(|| kebab(local_name(class.as_str())));
         if slug.is_empty()
             || !slug
                 .chars()
@@ -894,6 +888,7 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
         {
             continue;
         }
+        listed.insert(class.clone());
         let geometry = crate::geometry_ways::Ways::of(shapes, node);
         let label = shapes
             .object_for_subject_predicate(node, &tts("labelPath"))
@@ -901,13 +896,17 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
         let fields = fields_of(shapes, &by_class, &mut memo, node, 0);
         out.push(ApiSet {
             node: node.into_owned().into(),
-            title: node_title(shapes, node).unwrap_or_else(|| slug.clone()),
+            title: node_title(shapes, node)
+                .filter(|_| !shared)
+                .unwrap_or_else(|| slug.clone()),
             description: text(node, &sh("description")),
             slug,
-            class: class.into_owned(),
+            class: class.clone(),
             label,
             geometry,
-            instances: text(node, &tts("instances")).and_then(|n| n.trim().parse().ok()),
+            instances: text(node, &tts("instances"))
+                .filter(|_| !shared)
+                .and_then(|n| n.trim().parse().ok()),
             iri_template: text(node, &tts("iriTemplate")),
             fields,
             most_specific: matches!(
