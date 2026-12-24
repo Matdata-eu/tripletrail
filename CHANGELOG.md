@@ -108,6 +108,9 @@ version by name. No change to the store format is planned between this candidate
   graph no longer runs a query over the area's features once the map is warmed up: the filters are
   tested in the map's facet index, as its facets do (#1619). Since 0.7.0 such a list could take
   several times longer, once that query passed its share of the query memory.
+- A spatial filter on a geometry that a `BIND` computes, such as
+  `BIND(geof:buffer(?river, 500, uom:metre) AS ?area) FILTER(geof:sfWithin(?point, ?area))`, computes
+  each buffer once and searches the spatial index with it, instead of testing every pair (#1796).
 
 ### Fixed
 
