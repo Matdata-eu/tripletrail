@@ -1308,18 +1308,18 @@ pub(crate) fn query_text(
 }
 
 fn rows(params: &Params) -> Result<usize, HttpError> {
-    rows_up_to(params, MAX_ROWS)
+    rows_up_to(params, MAX_ROWS, DEFAULT_ROWS)
 }
 
-/// `limit`, from 1 to `max`, or [`DEFAULT_ROWS`].
-fn rows_up_to(params: &Params, max: usize) -> Result<usize, HttpError> {
+/// `limit`, from 1 to `max`, or `default`.
+fn rows_up_to(params: &Params, max: usize, default: usize) -> Result<usize, HttpError> {
     match params.get("limit") {
         Some(l) => l
             .parse::<usize>()
             .ok()
             .filter(|l| (1..=max).contains(l))
             .ok_or_else(|| HttpError::bad_request(format!("limit is a number from 1 to {max}"))),
-        None => Ok(DEFAULT_ROWS),
+        None => Ok(default),
     }
 }
 
@@ -1352,7 +1352,13 @@ pub(crate) fn results(
             )));
         }
     };
-    let limit = rows_up_to(params, if csv { MAX_CSV_ROWS } else { MAX_ROWS })?;
+    // A CSV is a file to keep, not a page: nothing in it would say that it stopped at 100 rows
+    // (#1789).
+    let limit = if csv {
+        rows_up_to(params, MAX_CSV_ROWS, MAX_CSV_ROWS)?
+    } else {
+        rows(params)?
+    };
     let offset = match params.get("offset") {
         None => 0,
         Some(o) => o
