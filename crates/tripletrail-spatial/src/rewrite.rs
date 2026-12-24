@@ -1392,6 +1392,108 @@ fn side(p: &GraphPattern, var: &Variable, other: &Variable) -> Option<GraphPatte
     side
 }
 
+/// Whether `e` is a call of a geometry function (`geof:buffer`, `st:ST_Buffer`, ...) on
+/// variables, constants and other such calls: the same value each time for the same row.
+fn is_geometry_call(e: &Expression) -> bool {
+    fn argument(e: &Expression) -> bool {
+        match e {
+            Expression::Variable(_) | Expression::Literal(_) | Expression::NamedNode(_) => true,
+            e => is_geometry_call(e),
+        }
+    }
+    let Expression::FunctionCall(f, args) = e else {
+        return false;
+    };
+    custom(f).is_some_and(|iri| iri.starts_with(GEOF) || iri.starts_with(ST))
+        && args.iter().all(argument)
+}
+
+/// Whether evaluating `p` once more gives the same rows: triples, paths, `VALUES`, and
+/// `BIND`s of constants and geometry functions.
+fn is_repeatable(p: &GraphPattern) -> bool {
+    use GraphPattern as G;
+    match p {
+        G::Bgp { .. } | G::Path { .. } | G::Values { .. } => true,
+        G::Join { left, right } => is_repeatable(left) && is_repeatable(right),
+        G::Extend {
+            inner, expression, ..
+        } => {
+            is_repeatable(inner)
+                && (matches!(
+                    expression,
+                    Expression::Literal(_) | Expression::NamedNode(_)
+                ) || is_geometry_call(expression))
+        }
+        _ => false,
+    }
+}
+
+/// `p` with each `BIND` of a geometry function over only the join operands connected to what
+/// it reads, joined to the others: the same rows, with the `BIND` on one side of the join
+/// rather than over both. `BIND`s of anything else stay where they are.
+fn binds_on_their_side(p: GraphPattern) -> GraphPattern {
+    use GraphPattern as G;
+    match p {
+        G::Join { left, right } => G::Join {
+            left: Box::new(binds_on_their_side(*left)),
+            right: Box::new(binds_on_their_side(*right)),
+        },
+        G::Extend {
+            inner,
+            variable,
+            expression,
+        } => {
+            let inner = binds_on_their_side(*inner);
+            let mut read = HashSet::new();
+            let mut parts = Vec::new();
+            if is_geometry_call(&expression)
+                && expression_variables(&expression, &mut read)
+                && !read.is_empty()
+            {
+                cost::join_parts(&inner, &mut parts);
+            }
+            let (taken, _) = cost::connected(&parts, &read.iter().map(cost::var_name).collect());
+            let (mut own, mut rest) = (Vec::new(), Vec::new());
+            for (part, taken) in parts.into_iter().zip(taken) {
+                if taken { &mut own } else { &mut rest }.push(part);
+            }
+            let free = rest.iter().all(|r| !in_scope(r).contains(&variable));
+            match (cost::rejoin(own), cost::rejoin(rest)) {
+                (Some(own), Some(rest)) if free => G::Join {
+                    left: Box::new(G::Extend {
+                        inner: Box::new(own),
+                        variable,
+                        expression,
+                    }),
+                    right: Box::new(rest),
+                },
+                _ => G::Extend {
+                    inner: Box::new(inner),
+                    variable,
+                    expression,
+                },
+            }
+        }
+        p => p,
+    }
+}
+
+/// Whether a `BIND` of a geometry function, and nothing else, binds `var` in the group `p`.
+fn is_computed(p: &GraphPattern, var: &Variable) -> bool {
+    fn bound(p: &GraphPattern, var: &Variable) -> bool {
+        match p {
+            GraphPattern::Join { left, right } => bound(left, var) || bound(right, var),
+            GraphPattern::Extend {
+                inner,
+                variable,
+                expression,
+            } => (variable == var && is_geometry_call(expression)) || bound(inner, var),
+            _ => false,
+        }
+    }
+    bound(p, var) && binders(p, var) == 1
+}
+
 /// Joins `first` (VALUES blocks) with the join operands of `inner`, left-deep, each next
 /// operand chosen to share a variable with what is already joined. Evaluation then starts
 /// from the candidates and every later join is keyed, instead of first building the
@@ -2316,12 +2418,25 @@ struct SideRows {
     rows: usize,
     variables: Vec<Variable>,
     by_geometry: HashMap<Literal, Vec<Vec<Option<GroundTerm>>>>,
+    /// Its geometries are computed by a `BIND` (#1796): its rows are bound from the block
+    /// however few pairs each is in, or the evaluator would compute them again.
+    computed: bool,
+}
+
+/// The side of a join whose geometries a `BIND` computes, evaluated: it probes the index, which
+/// does not hold them. Without `rows`, only its geometries could be read.
+struct Computed {
+    var: Variable,
+    rows: Option<SideRows>,
 }
 
 /// Rows a materialized join block may have; past it the pairs block is used.
 const MAX_MATERIALIZED_ROWS: usize = 4_000_000;
 /// Estimated rows past which a join side is evaluated for its geometries only, not its rows.
 const MAX_SIDE_ROWS: f64 = 100_000.0;
+/// Estimated rows past which a side whose geometries a `BIND` computes is left to the
+/// evaluator: the computed geometries are all held at once, a buffer some 10 kB each.
+const MAX_COMPUTED_ROWS: f64 = 10_000.0;
 /// How many pairs, on average, each row of a side must be in for the block to bind that
 /// side's rows: below it, looking the side up from each pair's geometry is cheaper than the
 /// evaluator encoding the side's values in every row of the block.
@@ -2565,7 +2680,76 @@ impl<'a> Rewriter<'a> {
             rows: by_geometry.values().map(Vec::len).sum(),
             variables,
             by_geometry,
+            computed: false,
         })
+    }
+
+    /// The join of `plan` when a `BIND` of a geometry function binds one of its sides, such as
+    /// `BIND(geof:buffer(?a, 500, uom:metre) AS ?b) FILTER(geof:sfWithin(?w, ?b))` (#1796):
+    /// that side is evaluated once and its geometries probe the index, where the evaluator
+    /// tests every pair. Also gives the group with the `BIND` on its side of the join, which
+    /// the block and the sides it binds are parts of. `None` leaves the test to the FILTER.
+    #[allow(clippy::type_complexity)]
+    fn join_computed(
+        &mut self,
+        plan: &Plan,
+        (computed, other): (&Variable, &Variable),
+        inner: &GraphPattern,
+        known: &HashMap<Variable, LiteralSet>,
+        left: &[(&Plan, Variable)],
+        conjuncts: &[Expression],
+    ) -> Option<(GraphPattern, Vec<GraphPattern>, GraphPattern)> {
+        // The index holds no computed geometry, so it can't give the empty ones that match.
+        if self.scoped > 0 || plan.joins_empties() || !is_computed(inner, computed) {
+            return None;
+        }
+        let group = binds_on_their_side(inner.clone());
+        let pattern = side(&group, computed, other)?;
+        if !is_repeatable(&pattern) || self.rows(&pattern).is_none_or(|r| r > MAX_COMPUTED_ROWS) {
+            return None;
+        }
+        self.stats.sides_evaluated += 1;
+        // Every row must have its geometry: one whose BIND failed leaves the variable unbound,
+        // and would join with every pair of the block. Rows with blank nodes, which `VALUES`
+        // can't hold, are left out of the block, which then binds the geometries alone.
+        let (set, rows) = match self.side_rows_of(&pattern, computed) {
+            Some(rows) => (rows.by_geometry.keys().cloned().collect(), Some(rows)),
+            None => {
+                let mut set = LiteralSet::default();
+                for mut row in self.ctx.rows_of(&pattern, std::slice::from_ref(computed))? {
+                    let Some(Term::Literal(l)) = row.pop().flatten() else {
+                        return None;
+                    };
+                    set.insert(l);
+                }
+                (set, None)
+            }
+        };
+        if set
+            .iter()
+            .any(|l: &Literal| l.datatype().as_str().strip_prefix(GEO) != Some("wktLiteral"))
+        {
+            return None;
+        }
+        let mut given = known.clone();
+        given.insert(computed.clone(), set);
+        let side = Computed {
+            var: computed.clone(),
+            rows: rows.map(|r| SideRows {
+                computed: true,
+                ..r
+            }),
+        };
+        let (block, sides) = self.join_values(
+            plan,
+            (computed, other),
+            &group,
+            &given,
+            left,
+            conjuncts,
+            Some(side),
+        )?;
+        Some((block, sides, group))
     }
 
     /// One `VALUES` block for the pairs that binds, for each side whose rows are each in
@@ -2581,7 +2765,7 @@ impl<'a> Rewriter<'a> {
         let reused = |var: &Variable| {
             self.side_rows
                 .get(var)
-                .filter(|r| r.rows.saturating_mul(MIN_REUSE) <= pairs.len())
+                .filter(|r| r.computed || r.rows.saturating_mul(MIN_REUSE) <= pairs.len())
         };
         let sides = [reused(probe_var), reused(other_var)];
         if sides.iter().all(Option::is_none) {
@@ -3071,6 +3255,7 @@ impl<'a> Rewriter<'a> {
         Some(Some((found.len() + empties.len(), total)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn join_values(
         &mut self,
         plan: &Plan,
@@ -3079,9 +3264,16 @@ impl<'a> Rewriter<'a> {
         known: &HashMap<Variable, LiteralSet>,
         left: &[(&Plan, Variable)],
         conjuncts: &[Expression],
+        computed: Option<Computed>,
     ) -> Option<(GraphPattern, Vec<GraphPattern>)> {
         let start = Instant::now();
         self.side_rows.clear();
+        let computed = computed.map(|c| {
+            if let Some(rows) = c.rows {
+                self.side_rows.insert(c.var.clone(), rows);
+            }
+            c.var
+        });
         let (side_a, side_b) = (side(inner, a, b), side(inner, b, a));
         // On term ids, the join reads the sides' boxes, not the index.
         let on_ids = match (&side_a, &side_b) {
@@ -3106,6 +3298,7 @@ impl<'a> Rewriter<'a> {
         // One side clearly smaller: probe from it, evaluated if need be, without evaluating
         // the other, whose candidates the final join checks anyway.
         let clear = match (rows_a, rows_b) {
+            _ if computed.is_some() => Some(computed.as_ref() == Some(a)),
             (Some(x), Some(y)) if x * cost::CLEAR_RATIO <= y => Some(true),
             (Some(x), Some(y)) if y * cost::CLEAR_RATIO <= x => Some(false),
             _ => None,
@@ -3356,6 +3549,11 @@ impl<'a> Rewriter<'a> {
             {
                 return found;
             }
+            if computed.is_some() {
+                // The evaluator can still answer it, a pair at a time.
+                self.stats.lookup += start.elapsed();
+                return None;
+            }
             return self.over_memory(budget, start).flatten();
         };
         self.stats.joins += 1;
@@ -3548,6 +3746,8 @@ impl<'a> Rewriter<'a> {
             };
         };
         let binds = |var: &Variable| binds_geometry(&inner, var, &predicates);
+        // The group with a BIND on its side of the join, once a join was made so.
+        let mut split: Option<GraphPattern> = None;
         // The rows of the join blocks so far, which together stay under `MAX_SWEEP_PAIRS`.
         let mut pairs_total = 0usize;
         let started = Instant::now();
@@ -3610,6 +3810,7 @@ impl<'a> Rewriter<'a> {
                     }
                 }
                 Some(Shape::Join { a, b }) if binds(&a) && binds(&b) => {
+                    let inner = split.as_ref().unwrap_or(&inner);
                     // A join after another (a chain, or the relation closing a cycle, #1478):
                     // a side an earlier block binds probes the index with that block's
                     // geometries only, and the new block joins the earlier one on it.
@@ -3623,7 +3824,7 @@ impl<'a> Rewriter<'a> {
                             continue;
                         }
                         for (x, y) in [(&a, &b), (&b, &a)] {
-                            if let Some(set) = self.bound_values(x, y, &blocks, &inner) {
+                            if let Some(set) = self.bound_values(x, y, &blocks, inner) {
                                 linked.push(x.clone());
                                 given.insert(x.clone(), set);
                             }
@@ -3633,7 +3834,7 @@ impl<'a> Rewriter<'a> {
                     // that of an earlier join's block is still bound there.
                     let bound = self.distance_bound.clone();
                     if let Some((values, sides)) =
-                        self.join_values(plan, (&a, &b), &inner, &given, &left, &conjuncts)
+                        self.join_values(plan, (&a, &b), inner, &given, &left, &conjuncts, None)
                     {
                         // The block must bind what links it, or the join would not hold.
                         let scope = in_scope(&values);
@@ -3656,6 +3857,20 @@ impl<'a> Rewriter<'a> {
                         consumed.extend(sides);
                     }
                 }
+                // One side's geometry computed by a BIND. Only as the first join: a later one
+                // would have to join the blocks before it.
+                Some(Shape::Join { a, b }) if blocks.is_empty() && binds(&a) != binds(&b) => {
+                    let sides = if binds(&a) { (&b, &a) } else { (&a, &b) };
+                    if let Some((values, sides, group)) =
+                        self.join_computed(plan, sides, &inner, &known, &left, &conjuncts)
+                    {
+                        pairs_total = block_rows(&values);
+                        answered.push(&plan.conjunct);
+                        blocks.push(values);
+                        consumed.extend(sides);
+                        split = Some(group);
+                    }
+                }
                 _ => {}
             }
         }
@@ -3675,6 +3890,7 @@ impl<'a> Rewriter<'a> {
                 },
             );
         }
+        let inner = split.unwrap_or(inner);
         let inner = if blocks.is_empty() {
             inner
         } else {
