@@ -5,10 +5,10 @@
 //! - `GET /{ds}/import`: `{maxBytes}`, the largest file it takes.
 //! - `POST /{ds}/import?name=FILE[&options=…][&namespace=IRI]` with the file as the body: keeps
 //!   it for an hour and answers `{id, name, bytes, options, location, tree, triples, truncated,
-//!   namespace, kinds, schema, query}`: the first triples of its Facade-X graph and a CONSTRUCT
-//!   that lifts it in its own vocabulary under `namespace` (#275, see `import_draft`).
+//!   namespace, whole, kinds, schema, query}`: the first records of its Facade-X graph and a
+//!   CONSTRUCT that lifts it in its own vocabulary under `namespace` (#275, see `import_draft`).
 //! - `POST /{ds}/import/{id}/draft` with `{namespace, keys: {KIND: COLUMN or null}}`: the draft
-//!   again, `{namespace, kinds, query}`, with other IRIs or key columns.
+//!   again, `{namespace, whole, kinds, query}`, with other IRIs or key columns.
 //! - `POST /{ds}/import/{id}/preview` with a CONSTRUCT as the body: its triples, as a query.
 //! - `POST /{ds}/import/{id}/run?graph=IRI` with a CONSTRUCT as the body: adds its triples to
 //!   the named graph, as `INSERT { GRAPH <graph> { … } } WHERE { … }`, and answers
@@ -22,6 +22,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tiny_http::{Method, Request};
 use tripletrail::Engine;
+use tripletrail::fx::{Sample, SampleSize};
 use tripletrail::oxigraph::model::Term;
 use tripletrail::oxigraph::sparql::QueryResults;
 
@@ -31,10 +32,17 @@ const LIFE: Duration = Duration::from_secs(3600);
 const MAX_UPLOADS: usize = 16;
 /// The most bytes all uploads take together; the least recently used go first.
 const MAX_TOTAL: usize = 256 << 20;
-/// Triples of the Facade-X graph read to show and to draft the query from.
-const TREE_TRIPLES: usize = 2000;
-/// Triples of those shown in the answer.
-const SHOWN: usize = 300;
+/// What the query is drafted from: the first records, whole, whatever the file's length
+/// (#1758).
+const DRAFTED: SampleSize = SampleSize {
+    items: 1000,
+    triples: 50_000,
+};
+/// What the answer shows of the file, about.
+const SHOWN: SampleSize = SampleSize {
+    items: 300,
+    triples: 300,
+};
 
 struct Upload {
     /// The dataset it was sent to (`Entry::id`).
@@ -153,16 +161,17 @@ pub(crate) fn route(
                 .with_upload(&upload.name, Arc::clone(&upload.bytes))
                 .map_err(|e| HttpError::bad_request(e.to_string()))?;
             let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let triples = tree(&reading, &upload)?;
+            let [sample, _] = samples(&reading, &upload)?;
             let d = crate::import_draft::draft(
                 &upload.name,
                 &upload.service(),
                 &namespace,
                 &keys,
-                &triples,
+                &sample,
             );
             let body = serde_json::json!({
                 "namespace": namespace,
+                "whole": sample.whole,
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
                 "query": d.query,
             });
@@ -235,7 +244,7 @@ pub(crate) fn route(
                 .with_upload(&upload.name, Arc::clone(&upload.bytes))
                 .map_err(|e| HttpError::bad_request(e.to_string()))?;
             let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let triples = tree(&reading, &upload)?;
+            let [sample, shown] = samples(&reading, &upload)?;
             let namespace = match params.get("namespace") {
                 Some(n) => checked_namespace(n)?,
                 None => crate::import_draft::default_namespace(&upload.name),
@@ -245,7 +254,7 @@ pub(crate) fn route(
                 &upload.service(),
                 &namespace,
                 &std::collections::HashMap::new(),
-                &triples,
+                &sample,
             );
             let id = random_id()?;
             let body = serde_json::json!({
@@ -254,14 +263,11 @@ pub(crate) fn route(
                 "bytes": upload.bytes.len(),
                 "options": upload.options,
                 "location": format!("upload:{}", upload.name),
-                "tree": triples
-                    .iter()
-                    .take(SHOWN)
-                    .map(|t| format!("{} {} {} .\n", t.0, t.1, t.2))
-                    .collect::<String>(),
-                "triples": triples.len().min(SHOWN),
-                "truncated": triples.len() > SHOWN,
+                "tree": shown.triples.iter().map(|t| format!("{t} .\n")).collect::<String>(),
+                "triples": shown.triples.len(),
+                "truncated": !shown.whole,
                 "namespace": namespace,
+                "whole": sample.whole,
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
                 "schema": schema(&upload.bytes),
                 // The file is itself a schema the schema tools read (#276).
@@ -577,26 +583,14 @@ fn random_id() -> Result<String, HttpError> {
     }))
 }
 
-/// The first triples of the upload's Facade-X graph.
-fn tree(engine: &Engine, upload: &Upload) -> Result<Vec<(Term, Term, Term)>, HttpError> {
-    let q = format!(
-        "SELECT ?s ?p ?o WHERE {{ SERVICE <{}> {{ ?s ?p ?o }} }} LIMIT {TREE_TRIPLES}",
-        upload.service()
-    );
-    let QueryResults::Solutions(solutions) = engine
-        .query(&q)
-        .map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))?
-    else {
-        unreachable!("a SELECT")
-    };
-    let mut out = Vec::new();
-    for row in solutions {
-        let row = row.map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))?;
-        if let (Some(s), Some(p), Some(o)) = (row.get("s"), row.get("p"), row.get("o")) {
-            out.push((s.clone(), p.clone(), o.clone()));
-        }
-    }
-    Ok(out)
+/// The upload's Facade-X graph: what the query is drafted from, and what is shown.
+fn samples(engine: &Engine, upload: &Upload) -> Result<[Sample; 2], HttpError> {
+    let samples = engine
+        .sample_fx(&upload.service(), &[DRAFTED, SHOWN])
+        .map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))?;
+    samples
+        .try_into()
+        .map_err(|_| HttpError(500, "A sample is missing".to_owned()))
 }
 
 /// The namespace the caller gives: an absolute IRI that a SPARQL `PREFIX` can hold.

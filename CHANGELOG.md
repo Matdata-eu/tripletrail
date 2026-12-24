@@ -97,6 +97,9 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- The Import page drafts a query with every column for a long file too. It looked at the first
+  2,000 triples, which for a table of 2,000 rows are only the links to its rows, so the draft
+  lost columns and then came out empty. It now looks at the first 1,000 records, whole. ([#1758](https://github.com/Matdata-eu/tripletrail/issues/1758))
 
 ## 0.7.0 - 2026-12-23
 
