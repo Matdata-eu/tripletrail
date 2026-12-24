@@ -4362,11 +4362,15 @@ dataset answers 405.
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
   Answers 201 with `id`, `name`, `bytes`, `options`, `location` (`upload:NAME`), `tree` (the
-  first 300 triples, as N-Triples), `triples`, `truncated`, `namespace`, `kinds`, `schema`,
-  `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
+  first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
+  `kinds`, `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
+  The lift is drafted from the first records of the file: at most 1,000 rows of a table, items
+  of an array or elements of one name, fewer when they are large (`sampled` in each of the
+  `kinds`). `whole` is false when the file has more. A comment in the query then says so: a key
+  that only a later record has is not in the draft.
 - `POST /{ds}/import/{id}/draft`: `{"namespace": IRI, "keys": {KIND: COLUMN or null}}` as the
-  body; the lift drafted again (`{"namespace", "kinds", "query"}`), in another namespace or
+  body; the lift drafted again (`{"namespace", "whole", "kinds", "query"}`), in another namespace or
   with other key columns (`null`: none). A kind left out of `keys` gets the one found.
 - `POST /{ds}/import/{id}/preview`: a `CONSTRUCT` as the body; answers its triples (Turtle by
   default, any format `/{ds}/query` gives by `Accept`) and writes nothing.
