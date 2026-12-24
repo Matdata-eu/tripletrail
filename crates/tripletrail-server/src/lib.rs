@@ -72,6 +72,7 @@ mod memory;
 mod metrics;
 mod native_terms;
 mod near;
+mod numbers;
 mod ogc;
 #[cfg(feature = "otel")]
 pub mod otel;
