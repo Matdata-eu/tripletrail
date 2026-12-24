@@ -347,18 +347,20 @@ impl PgrService {
         network: &Network,
         request: &Request,
     ) -> Result<Option<(Arc<Constrained>, bool)>, PgrError> {
-        let Some(key) = shapes::filter_key(request) else {
-            return Ok(None);
-        };
         if request.shapes.is_some() || request.vehicle.is_some() {
             // The shapes are checked on the store's graphs, not the caller's.
             self.unscoped("pgr:shapes or pgr:vehicle")?;
         }
-        network
-            .filtered(&key, |n| {
-                shapes::rejects(&self.store, self.union, &*self.evaluator, n, request)
-            })
-            .map(Some)
+        let Some((key, rules)) = shapes::filter_key(&self.store, self.union, request)? else {
+            return Ok(None);
+        };
+        let (filtered, built) = network.filtered(&key, |n| {
+            shapes::rejects(&self.store, self.union, &*self.evaluator, n, request, rules)
+        })?;
+        if built {
+            self.cache.fit(network);
+        }
+        Ok(Some((filtered, built)))
     }
 
     /// Reads `<iri> pgr:edgeQuery "SELECT ..."` from the store.
@@ -871,6 +873,7 @@ impl PgrService {
         route.shapes = None;
         route.shape_nodes = Vec::new();
         route.vehicle = None;
+        route.given.clear();
         route.rules = None;
         route.limit = None;
         let agg = if via {
@@ -2245,7 +2248,21 @@ impl PgrService {
             .collect();
         let iris: Vec<&str> = iris.iter().map(String::as_str).collect();
         let parameters = bound::parameter_variables(pattern, &iris);
-        let (rest, bindings) = bound::take(pattern, &parameters);
+        let (rest, mut bindings) = bound::take(pattern, &parameters);
+        // Vehicles given in the query, for a variable nothing else binds: each of them (#942).
+        let vehicle = format!("{PGR}vehicle");
+        if let Some((_, v)) = bound::parameter_triples(&rest, &[&vehicle]).first()
+            && !bindings.binds(v)
+            && let Some(given) = bound::named_vehicles(&rest)
+        {
+            let (variables, rows) = self.select(&given)?;
+            let named = Variable::new_unchecked("vehicle");
+            let vehicles = bound::Table { variables, rows }.values_of(&named);
+            bindings.values.push(bound::Table {
+                variables: vec![v.clone()],
+                rows: vehicles.into_iter().map(|t| vec![Some(t)]).collect(),
+            });
+        }
         if bindings.values.is_empty() && bindings.selects.is_empty() {
             return self.answer(pattern);
         }
@@ -2357,7 +2374,15 @@ impl PgrService {
             return Err(PgrError::Cancelled);
         }
         let check: tripletrail_routing::cancel::Check = Arc::new(cancelled.clone());
-        let ran = tripletrail_routing::cancel::scope(Some(check), || self.run(request));
+        let ran = tripletrail_routing::cancel::scope(Some(check), || {
+            let Some(values) = &request.vehicle_values else {
+                return self.run(request);
+            };
+            let (variables, rows) = self.select(values)?;
+            let mut request = request.clone();
+            request.give(&variables, rows)?;
+            self.run(&request)
+        });
         // A stopped algorithm returns what it had so far: never answer with that.
         if cancelled() {
             return Err(PgrError::Cancelled);

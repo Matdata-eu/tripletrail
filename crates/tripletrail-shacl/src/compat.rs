@@ -97,8 +97,14 @@ pub struct Compiled {
     /// The rules checked, and those skipped because the vehicle has no value for them.
     pub checked: usize,
     pub skipped: usize,
-    /// The predicates read to compile: the rules' and the vehicle paths'.
+    /// The predicates of the rules graph, and those the edges' paths and the ranks read.
     pub reads: BTreeSet<String>,
+    /// The predicates the vehicle's paths read.
+    pub vehicle_reads: BTreeSet<String>,
+    /// Each rule that was compared with the vehicle, and the values its path found (none:
+    /// skipped), in order. For the same rules, the same values compile to the same shapes,
+    /// whatever the vehicle's name (#942).
+    pub vehicle_values: Vec<(Term, Vec<Term>)>,
     /// For each shape a rule compiled to (its property shapes, and those of its `compat:field`
     /// and `compat:selectBy` sub-rules), where it came from (#951).
     pub sources: HashMap<Term, Source>,
@@ -264,6 +270,8 @@ pub fn compile(
         vehicle,
         g: Graph::new(),
         reads: BTreeSet::new(),
+        vehicle_reads: BTreeSet::new(),
+        vehicle_values: Vec::new(),
         rule: None,
         sources: HashMap::new(),
         messages: HashMap::new(),
@@ -290,6 +298,8 @@ pub fn compile(
         checked,
         skipped,
         reads: c.reads,
+        vehicle_reads: c.vehicle_reads,
+        vehicle_values: c.vehicle_values,
         sources: c.sources,
         messages: c.messages,
     })
@@ -301,6 +311,8 @@ struct Compiler<'a> {
     vehicle: &'a Term,
     g: Graph,
     reads: BTreeSet<String>,
+    vehicle_reads: BTreeSet<String>,
+    vehicle_values: Vec<(Term, Vec<Term>)>,
     /// The top-level rule being compiled.
     rule: Option<Term>,
     sources: HashMap<Term, Source>,
@@ -455,16 +467,17 @@ impl Compiler<'_> {
                 "compat:rank goes with sh:minInclusive, sh:minExclusive, sh:maxInclusive or sh:maxExclusive",
             ));
         }
-        vehicle_path.predicates(&mut self.reads);
+        vehicle_path.predicates(&mut self.vehicle_reads);
         for r in &ranks {
             r.predicates(&mut self.reads);
         }
 
         let mut values = vehicle_path.values(self.vehicles, self.vehicle);
+        values.sort_by_cached_key(Term::to_string);
+        self.vehicle_values.push((rule.clone(), values.clone()));
         if values.is_empty() {
             return Ok(false);
         }
-        values.sort_by_key(|t| t.to_string());
         let all_values = values.clone();
         let none = values.iter().any(|v| none_values.contains(v));
         values.retain(|v| !none_values.contains(v));

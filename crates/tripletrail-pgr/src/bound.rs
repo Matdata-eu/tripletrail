@@ -192,6 +192,14 @@ pub struct Bindings {
     pub selects: Vec<GraphPattern>,
 }
 
+impl Bindings {
+    /// Whether one of them binds `variable`.
+    pub(crate) fn binds(&self, variable: &Variable) -> bool {
+        self.values.iter().any(|t| t.variables.contains(variable))
+            || self.selects.iter().any(|s| projected(s).contains(variable))
+    }
+}
+
 /// The variables given as objects of `predicates` (full IRIs) in the triples of `pattern`
 /// (not inside its sub-selects).
 pub fn parameter_variables(pattern: &GraphPattern, predicates: &[&str]) -> Vec<Variable> {
@@ -294,6 +302,10 @@ fn strip(
     parameters: &[Variable],
     bindings: &mut Bindings,
 ) -> Option<GraphPattern> {
+    if is_vehicle_values(pattern) {
+        // Its ?vehicle is whose value a row is, not a value of the parameter (#942).
+        return Some(pattern.clone());
+    }
     match pattern {
         GraphPattern::Join { left, right } => {
             match (
@@ -340,14 +352,41 @@ fn strip(
 }
 
 fn projects_any(pattern: &GraphPattern, parameters: &[Variable]) -> bool {
+    projected(pattern).iter().any(|v| parameters.contains(v))
+}
+
+/// The variables a sub-select or a `VALUES` block gives.
+pub(crate) fn projected(pattern: &GraphPattern) -> &[Variable] {
     match pattern {
-        GraphPattern::Project { variables, .. } => variables.iter().any(|v| parameters.contains(v)),
+        GraphPattern::Project { variables, .. } | GraphPattern::Values { variables, .. } => {
+            variables
+        }
         GraphPattern::Distinct { inner }
         | GraphPattern::Reduced { inner }
         | GraphPattern::Slice { inner, .. }
-        | GraphPattern::OrderBy { inner, .. } => projects_any(inner, parameters),
-        _ => false,
+        | GraphPattern::OrderBy { inner, .. } => projected(inner),
+        _ => &[],
     }
+}
+
+/// Whether `pattern` gives the values of vehicles (#942): a sub-select or `VALUES` block with
+/// `?v_property` and `?v_value`.
+pub(crate) fn is_vehicle_values(pattern: &GraphPattern) -> bool {
+    let variables = projected(pattern);
+    ["v_property", "v_value"]
+        .iter()
+        .all(|name| variables.iter().any(|v| v.as_str() == *name))
+}
+
+/// The part of `pattern` that gives the values of named vehicles, if any.
+pub(crate) fn named_vehicles(pattern: &GraphPattern) -> Option<GraphPattern> {
+    let mut found = None;
+    walk(pattern, &mut |p| {
+        if is_vehicle_values(p) && projected(p).iter().any(|v| v.as_str() == "vehicle") {
+            found = Some(p.clone());
+        }
+    });
+    found
 }
 
 fn ground(t: &GroundTerm) -> Option<Term> {

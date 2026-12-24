@@ -8,15 +8,15 @@
 //! rules do.
 
 use crate::network::{FilterReads, Network};
-use crate::request::Request;
+use crate::request::{PgrFunction, Request};
 use crate::service::PgrError;
 use crate::tables::Row;
-use oxigraph::model::{GraphNameRef, Literal, NamedNode, Term};
+use oxigraph::model::{Graph, GraphNameRef, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use oxigraph::sparql::SparqlEvaluator;
 use std::collections::{BTreeSet, HashMap};
 use tripletrail_shacl::{
-    DataGraph, Inference, Inferred, Path, ShapeId, Shapes, StoreGraph, Union, ValidationResult,
-    Validator, compat,
+    DataGraph, Edited, Inference, Inferred, Path, ShapeId, Shapes, StoreGraph, Union,
+    ValidationResult, Validator, compat,
 };
 use tripletrail_store::Dataset;
 
@@ -100,16 +100,41 @@ impl tripletrail_shacl::Evaluator for Ev<'_> {
     }
 }
 
-/// The key of the filter a request asks for, if any: the network caches filtered graphs by it.
-pub(crate) fn filter_key(request: &Request) -> Option<String> {
-    if request.constraint.is_none() && request.shapes.is_none() && request.vehicle.is_none() {
-        return None;
-    }
+/// The key of the filter a request asks for, if any (the network caches filtered graphs by
+/// it), with the vehicle's rules compiled to make it.
+///
+/// A vehicle is in the key by the values its rules compare, not by its name (#942): vehicles
+/// with the same values share a filter, and a write that changes them asks for another. The
+/// rules are therefore compiled for every request, in well under a millisecond. With
+/// `pgr:shapes`, whose rules may infer values for the vehicle, its name is in the key too, and
+/// the rules are compiled again on what they infer.
+pub(crate) fn filter_key(
+    store: &Dataset,
+    union: bool,
+    request: &Request,
+) -> Result<Option<(String, Option<compat::Compiled>)>, PgrError> {
     if request.shapes.is_none() && request.vehicle.is_none() {
-        return request.constraint.clone();
+        return Ok(request.constraint.clone().map(|c| (c, None)));
     }
-    Some(format!(
-        "{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
+    let compiled = match &request.rules {
+        Some(rules) => {
+            let data = data_graph(store, union, request);
+            Some(compile_rules(
+                store,
+                request,
+                rules,
+                &data,
+                &Inferred::new(),
+            )?)
+        }
+        None => None,
+    };
+    let named = request
+        .shapes
+        .as_ref()
+        .map(|_| (&request.vehicle, &request.given));
+    let key = format!(
+        "{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
         request.constraint,
         request.shapes.as_ref().map(NamedNode::as_str),
         request
@@ -118,10 +143,51 @@ pub(crate) fn filter_key(request: &Request) -> Option<String> {
             .map(NamedNode::as_str)
             .collect::<Vec<_>>(),
         request.focus,
-        request.vehicle.as_ref().map(Term::to_string),
+        named,
         request.rules.as_ref().map(NamedNode::as_str),
         request.data_graph.as_ref().map(NamedNode::as_str),
-    ))
+        compiled.as_ref().map(|c| &c.vehicle_values),
+    );
+    let reusable = compiled.filter(|_| request.shapes.is_none());
+    Ok(Some((key, reusable)))
+}
+
+/// The rules of graph `rules` compiled for the request's vehicle: its values are those of
+/// `data`, of `inferred` and of the rules graph, and a property the query gives replaces its
+/// values there (#942).
+fn compile_rules(
+    store: &Dataset,
+    request: &Request,
+    rules: &NamedNode,
+    data: &StoreGraph,
+    inferred: &Inferred,
+) -> Result<compat::Compiled, PgrError> {
+    let Some(vehicle) = &request.vehicle else {
+        unreachable!("checked by Request::parse")
+    };
+    let rules_graph = StoreGraph::new(store, rules.as_ref().into());
+    let stored = Union(vec![data, inferred, &rules_graph]);
+    let root = (request.function == PgrFunction::CompatibilityShapes)
+        .then(|| request.shape_nodes.first().cloned())
+        .flatten();
+    if request.given.is_empty() {
+        return compat::compile(&rules_graph, &stored, vehicle, root).map_err(shacl);
+    }
+    let subject: NamedOrBlankNode = match vehicle {
+        Term::NamedNode(n) => n.clone().into(),
+        Term::BlankNode(b) => b.clone().into(),
+        _ => unreachable!("checked by Request::give"),
+    };
+    let mut replaced = Vec::new();
+    let mut given = Graph::new();
+    for (p, value) in &request.given {
+        let mut old = Vec::new();
+        stored.objects(vehicle, p.as_ref(), &mut old);
+        replaced.extend(old.into_iter().map(|o| (vehicle.clone(), p.clone(), o)));
+        given.insert(&Triple::new(subject.clone(), p.clone(), value.clone()));
+    }
+    let vehicles = Edited::new(&stored, replaced, given);
+    compat::compile(&rules_graph, &vehicles, vehicle, root).map_err(shacl)
 }
 
 /// The triples the SHACL-AF rules of `shapes` (read from graph `name`) infer from `data`.
@@ -142,13 +208,15 @@ fn infer(
     .map_err(shacl)
 }
 
-/// Which edges (by edge id) the request's filter rejects, and what the filter reads.
+/// Which edges (by edge id) the request's filter rejects, and what the filter reads. `rules`:
+/// the vehicle's rules as [`filter_key`] compiled them.
 pub(crate) fn rejects(
     store: &Dataset,
     union: bool,
     evaluator: &Evaluator,
     network: &Network,
     request: &Request,
+    rules: Option<compat::Compiled>,
 ) -> Result<(Vec<bool>, FilterReads), PgrError> {
     let mut disabled = match &request.constraint {
         Some(c) => network.constraint_rejects(c)?,
@@ -164,7 +232,7 @@ pub(crate) fn rejects(
         reads,
         any,
         compiled: _,
-    } = checks(store, union, evaluator, request, &data)?;
+    } = checks(store, union, evaluator, request, &data, rules)?;
     let (row_focus, foci) = foci(network, request)?;
     let ok = validate(&checks, &data, &inferred, evaluator, &foci)?;
     for (r, focus) in network.graph.rows.iter().zip(row_focus) {
@@ -210,6 +278,7 @@ fn checks(
     evaluator: &Evaluator,
     request: &Request,
     data: &StoreGraph,
+    compiled: Option<compat::Compiled>,
 ) -> Result<Checks, PgrError> {
     let mut checks = Vec::new();
     let mut compiled_rules = None;
@@ -248,9 +317,10 @@ fn checks(
         });
     }
     if let (Some(vehicle), Some(rules)) = (&request.vehicle, &request.rules) {
-        let rules_graph = StoreGraph::new(store, rules.as_ref().into());
-        let vehicles = Union(vec![data, &inferred, &rules_graph]);
-        let c = compat::compile(&rules_graph, &vehicles, vehicle, None).map_err(shacl)?;
+        let c = match compiled {
+            Some(c) => c,
+            None => compile_rules(store, request, rules, data, &inferred)?,
+        };
         let compiled = compiled_rules.insert(c);
         if compiled.checked + compiled.skipped == 0 {
             return Err(PgrError::Request(format!(
@@ -264,6 +334,13 @@ fn checks(
                 None if union => "every graph".to_owned(),
                 None => "the default graph".to_owned(),
             };
+            if matches!(vehicle, Term::BlankNode(_)) {
+                return Err(PgrError::Request(format!(
+                    "the vehicle given in the query has none of the values the rules of graph \
+                     {rules} compare, so nothing would be checked; give them as rows of \
+                     ?v_property and ?v_value"
+                )));
+            }
             return Err(PgrError::Request(format!(
                 "pgr:vehicle {vehicle} has none of the values the rules of graph {rules} compare \
                  (read in {read} and in the rules graph), so nothing would be checked; give \
@@ -274,6 +351,10 @@ fn checks(
             .map_err(shacl)?;
         add_reads(&shapes, &mut reads);
         reads.extend(std::mem::take(&mut compiled.reads));
+        if request.shapes.is_some() {
+            // The key has the values as stored, not as the shapes' rules infer them.
+            reads.extend(std::mem::take(&mut compiled.vehicle_reads));
+        }
         let Some(shape) = shapes.shape(&compiled.shape) else {
             return Err(PgrError::Request(format!(
                 "the shape {} did not compile",
@@ -392,19 +473,11 @@ pub(crate) fn compatibility_table(
     union: bool,
     request: &Request,
 ) -> Result<Vec<Row>, PgrError> {
-    let (Some(vehicle), Some(rules)) = (&request.vehicle, &request.rules) else {
+    let Some(rules) = &request.rules else {
         unreachable!("checked by Request::parse")
     };
     let data = data_graph(store, union, request);
-    let rules_graph = StoreGraph::new(store, GraphNameRef::NamedNode(rules.as_ref()));
-    let vehicles = Union(vec![&data, &rules_graph]);
-    let compiled = compat::compile(
-        &rules_graph,
-        &vehicles,
-        vehicle,
-        request.shape_nodes.first().cloned(),
-    )
-    .map_err(shacl)?;
+    let compiled = compile_rules(store, request, rules, &data, &Inferred::new())?;
     Ok(triple_rows(compiled.graph.iter()))
 }
 
@@ -489,7 +562,7 @@ impl<'a> Reporter<'a> {
     ) -> Result<Self, PgrError> {
         let data = data_graph(store, union, request);
         let checks = if request.shapes.is_some() || request.vehicle.is_some() {
-            checks(store, union, evaluator, request, &data)?
+            checks(store, union, evaluator, request, &data, None)?
         } else {
             Checks {
                 checks: Vec::new(),
