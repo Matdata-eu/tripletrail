@@ -97,6 +97,14 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- `tripletrail validate` warns when it checked nothing (#1726): the shapes files hold no shapes, no
+  shape has a target, or a shape matched no data. Its last line counts the shapes and focus nodes
+  that were checked. The exit status stays 0. In Python, `Engine.validate` raises a `ValueError`
+  for a graph that does not exist, where it answered that the data conforms. See
+  [SHACL validation](docs/validation-and-reasoning.md#shacl-validation).
+- SHACL value ranges and `sh:lessThan` compare `xsd:gYear`, `xsd:gYearMonth`, `xsd:gMonthDay`,
+  `xsd:gMonth` and `xsd:gDay` values, as queries do (#1765). Before, every such value was reported
+  as out of range.
 
 ## 0.7.0 - 2026-12-23
 
