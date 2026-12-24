@@ -73,6 +73,9 @@ version by name. No change to the store format is planned between this candidate
   `st:ST_DWithinSphere` and `st:ST_LengthSpheroid`. Before, they gave the units of the projection
   as metres: 59% too much for a distance in Belgium, and another answer with the two geometries
   the other way round (#1795).
+- Loading a shapefile whose text can't be decoded is now an error that names the `charset`
+  option, which gives the encoding (`charset=ISO-8859-1`). Before, the file loaded with `�` for
+  every such character (#1754). See [Shapefiles](docs/facade-x.md#shapefiles).
 
 ### Performance
 
@@ -155,6 +158,13 @@ version by name. No change to the store format is planned between this candidate
   application/ld+json` or `format=jsonld`), as the documentation said. They answered 406 (#1767).
 - Python: `validate` on a dataset of a server (`tripletrail.connect`) no longer fails with a
   `TypeError` when a result has a `sh:message` (#1725).
+- Shapefiles keep their accents, heights and whole numbers:
+  - Text is decoded with the encoding that the `.cpg` file or the `.dbf` names, or the new
+    `charset` option. Before, it was always read as UTF-8, and other text came out with `�`
+    (#1754).
+  - Geometries with heights are written with them, as `POINT Z(…)`; they were dropped (#1752).
+  - Numeric fields without decimals give `xsd:integer`, with all their digits, instead of
+    `xsd:double` (#1756). A query that matches the double literal itself needs a change.
 
 ## 0.7.0 - 2026-12-23
 
