@@ -106,9 +106,9 @@ More PostGIS functions:
 - CRS: `ST_SetSRID`, `ST_Transform` (SRIDs are EPSG codes; 4326 means CRS84 order).
 - Formats: `ST_AsEWKT`, `ST_GeomFromEWKT`, `ST_AsBinary`/`ST_AsWKB`/`ST_AsEWKB` (WKB as
   `xsd:hexBinary`, Z and M kept), `ST_AsHEXEWKB`, `ST_GeomFromWKB`/`ST_GeomFromEWKB`/
-  `ST_WKBToSQL` (hex), `ST_GeometryFromText`, `ST_WKTToSQL` and the typed `ST_PointFromText`,
-  `ST_LineFromText`, `ST_PolygonFromText`, `ST_MPointFromText`, `ST_MLineFromText`,
-  `ST_MPolyFromText`, `ST_GeomCollFromText` (optional SRID), `ST_GeoHash`,
+  `ST_WKBToSQL` (hex), `ST_GeomFromText`, `ST_GeometryFromText`, `ST_WKTToSQL` and the typed
+  `ST_PointFromText`, `ST_LineFromText`, `ST_PolygonFromText`, `ST_MPointFromText`,
+  `ST_MLineFromText`, `ST_MPolyFromText`, `ST_GeomCollFromText` (each with an optional SRID), `ST_GeoHash`,
   `ST_PointFromGeoHash`, `ST_GeomFromGeoHash`, `ST_Box2dFromGeoHash`, `ST_AsEncodedPolyline`,
   `ST_LineFromEncodedPolyline`, `ST_AsSVG`, `ST_AsLatLonText`, `ST_MakeBox2D`, `ST_Polygon`,
   `ST_TileEnvelope` (EPSG:3857).
