@@ -12,6 +12,16 @@ const result = await rail.select("SELECT ?s ?label { ?s <http://www.w3.org/2000/
 console.log(toValues(result));
 ```
 
+Values from a user go in `bindings`, never into the text of the query:
+
+```js
+import { literal } from "./src/index.js";
+
+await rail.select("SELECT ?s { ?s <https://example.org/rail#code> ?code }", {
+  bindings: { code: literal(userInput) },
+});
+```
+
 The calls are listed in [Using TripleTrail as a library](../../docs/library.md#javascript-client),
 and chapter 10 of the [user guide](../../docs/guide/10-maps-and-apis.md#from-javascript) has an
 example. Releases publish it to npm: `npm install @matdata/tripletrail-client`, then

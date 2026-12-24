@@ -22,6 +22,37 @@ export type Value = string | number | bigint | boolean;
 export function toValue(term: Term | undefined): Value | undefined;
 export function toValues(result: SelectResult): Record<string, Value | undefined>[];
 
+/** An IRI as a value for `bindings`; an RDF/JS named node fits too. */
+export interface IriTerm {
+  termType: "NamedNode";
+  value: string;
+}
+
+/** A literal as a value for `bindings`; an RDF/JS literal fits too. */
+export interface LiteralTerm {
+  termType: "Literal";
+  value: string;
+  language: string;
+  datatype: IriTerm;
+}
+
+/** The full IRI, without angle brackets. */
+export function iri(value: string): IriTerm;
+/**
+ * Text as it is, or a number or boolean with its datatype; `languageOrDatatype` is a language
+ * tag (`"fr"`) or a datatype (`iri("http://www.w3.org/2001/XMLSchema#date")`).
+ */
+export function literal(
+  value: string | number | bigint | boolean,
+  languageOrDatatype?: string | IriTerm,
+): LiteralTerm;
+
+/**
+ * Values for the variables of a query or an update, by name without `?`: made with `iri` and
+ * `literal`, RDF/JS terms, or terms of a `select` row.
+ */
+export type Bindings = Record<string, IriTerm | LiteralTerm | Term>;
+
 export class TripleTrailError extends Error {
   status: number;
   body: string;
@@ -39,6 +70,8 @@ export interface ClientOptions {
 }
 
 export interface QueryOptions {
+  /** Values for the query's variables, never written into its text. */
+  bindings?: Bindings;
   /** `default-graph-uri`: the default graph of the query. */
   defaultGraphs?: string[];
   /** `named-graph-uri`: its named graphs. */
@@ -61,6 +94,8 @@ export interface UpdateCounts {
 }
 
 export interface UpdateOptions {
+  /** Values for the update's variables, never written into its text. */
+  bindings?: Bindings;
   /** `using-graph-uri`. */
   usingGraphs?: string[];
   /** `using-named-graph-uri`. */

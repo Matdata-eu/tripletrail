@@ -2625,6 +2625,36 @@ BXC Brussels-Central
 BXN Brussels-North
 ```
 
+Don't paste what a user typed into the text of a query: a quote or a `}` in it would change the
+query. Give it in `bindings`, by the name of a variable, as a `literal` (text, a number or a
+boolean) or an `iri`. This script looks up the station whose code is its first argument:
+
+<!-- test: file station.mjs -->
+```js
+import { TripleTrail, iri, literal, toValues } from "./clients/js/src/index.js";
+
+const rail = new TripleTrail("http://localhost:7878", { dataset: "ds" });
+const query = `
+  PREFIX ex: <https://example.org/rail#>
+  PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+  SELECT ?label { ?s a ?class ; ex:code ?code ; rdfs:label ?label }`;
+const result = await rail.select(query, {
+  bindings: { code: literal(process.argv[2]), class: iri("https://example.org/rail#Station") },
+});
+console.log(toValues(result));
+```
+
+`node station.mjs BXC` prints:
+
+<!-- output of station.mjs: checked by the tests in clients/js -->
+```text
+[ { label: 'Brussels-Central' } ]
+```
+
+An `update` takes `bindings` too. Text in a language is `literal("Gare", "fr")`, a date
+`literal("2026-12-24", iri("http://www.w3.org/2001/XMLSchema#date"))`. A missing value, and an
+option that a call doesn't have, is an error, so a misspelt name never answers every row.
+
 Give `token` (sent as `Authorization: Bearer`) or `apiKey` (`X-API-Key`) to a dataset that
 needs one. A refused request throws a `TripleTrailError` with the HTTP `status` and the server's
 message, and `toValue` turns a term into a number, a boolean or text. A web page served from another

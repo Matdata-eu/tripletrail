@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TripleTrail, TripleTrailError, toValue, toValues } from "../src/index.js";
+import { TripleTrail, TripleTrailError, iri, literal, toValue, toValues } from "../src/index.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const workspace = join(here, "..", "..", "..");
@@ -119,6 +119,75 @@ test("updates write, and queries answer rows, booleans and RDF", async () => {
   assert.equal(await rail.ask(PREFIX + "ASK { :ANT :after :BXC }"), true);
 });
 
+test("bindings give values to the variables of queries and updates", async () => {
+  const rail = new TripleTrail(url, { dataset: "rail", token: WRITER });
+  const xsd = (t) => iri(`http://www.w3.org/2001/XMLSchema#${t}`);
+  const insert = PREFIX + "INSERT { ?item :note ?note } WHERE {}";
+  const read = PREFIX + "SELECT ?item ?note { ?item :note ?note }";
+  const item = iri("https://example.org/rail#item1");
+  // Each value is stored and found as it is, whatever it holds.
+  const values = [
+    literal("plain"),
+    literal('" } ; DROP ALL #'),
+    literal("line\nbreak\r\ttab \\ \\n 'quote' \u00e9 \u{1f682} & = + % $"),
+    literal(""),
+    literal("Gare du Nord", "fr-BE"),
+    literal("2026-12-24", xsd("date")),
+    literal(42),
+    literal(-0.25),
+    literal(1e21),
+    literal(Infinity),
+    literal(123456789012345678901234n),
+    literal(true),
+    iri("https://example.org/rail#caf\u00e9?a=b&c=%20"),
+  ];
+  for (const note of values) {
+    assert.deepEqual(await rail.update(insert, { bindings: { item, note } }), { added: 1, removed: 0 });
+    const { rows } = await rail.select(read, { bindings: { item, note } });
+    assert.equal(rows.length, 1, note.value);
+    assert.equal(rows[0].note.value, note.value);
+    if (note.language) assert.equal(rows[0].note["xml:lang"].toLowerCase(), note.language.toLowerCase());
+    // A term of a row goes back in as it came.
+    assert.equal((await rail.select(read, { bindings: rows[0] })).rows.length, 1, note.value);
+    assert.equal(await rail.ask(PREFIX + "ASK { ?item :note ?note }", { bindings: rows[0] }), true);
+  }
+  assert.equal((await rail.select(read, { bindings: { item } })).rows.length, values.length);
+  assert.deepEqual(toValues(await rail.select(read, { bindings: { note: literal(42) } })), [
+    { item: item.value, note: 42 },
+  ]);
+  // Beside the other options, and with the terms of an RDF/JS library.
+  const { rows } = await rail.select(PREFIX + "SELECT ?next { ?s :next ?next }", {
+    bindings: { s: { termType: "NamedNode", value: "https://example.org/rail#BXC", equals: () => false } },
+    defaultGraphs: ["https://example.org/rail#plan"],
+  });
+  assert.equal(rows.length, 1);
+  await rail.update(PREFIX + "DELETE WHERE { ?item :note ?note }", { bindings: { item } });
+  assert.equal((await rail.select(read)).rows.length, 0);
+
+  // The server names a variable that the query does not have.
+  await assert.rejects(rail.select(read, { bindings: { other: literal("x") } }), (e) => e.status === 400 && /other/.test(e.body));
+});
+
+test("a value or an option that can't be right is refused, not ignored", async () => {
+  const rail = new TripleTrail(url, { dataset: "rail" });
+  const q = "SELECT ?s { ?s ?p ?o }";
+  // A missing value must not answer every row.
+  for (const o of [undefined, null, "text", 1, { termType: "BlankNode", value: "b" }, { type: "bnode", value: "b" }]) {
+    await assert.rejects(rail.select(q, { bindings: { o } }), /bindings\.o/);
+  }
+  await assert.rejects(rail.select(q, { bindings: { "?o": literal("x") } }), /without \?/);
+  for (const bad of ["ex:a> <b", "no scheme", "/relative", "", undefined]) assert.throws(() => iri(bad), TypeError);
+  assert.throws(() => literal("x", "http://www.w3.org/2001/XMLSchema#date"), /language tag/);
+  assert.throws(() => literal({}), TypeError);
+
+  await assert.rejects(rail.select(q, { binding: { o: literal("x") } }), /no option binding/);
+  await assert.rejects(rail.ask("ASK {}", { limit: 1 }), /no option limit/);
+  await assert.rejects(rail.update("CLEAR ALL", { maxRows: 1 }), /no option maxRows/);
+  await assert.rejects(rail.graphs.put(null, "", { type: "text/turtle" }), /no option type/);
+  await assert.rejects(rail.admin.deleteDataset("rail", { files: true }), /no option files/);
+  assert.throws(() => new TripleTrail(url, { dataSet: "rail" }), /no option dataSet/);
+});
+
 test("the row budget refuses a larger answer, or cuts it with partial", async () => {
   const rail = new TripleTrail(url, { dataset: "rail" });
   const q = "SELECT ?n { VALUES ?n { 1 2 3 4 5 } }";
@@ -208,7 +277,7 @@ test("toValue reads numbers, booleans and large integers", () => {
   assert.equal(toValue(undefined), undefined);
 });
 
-test("the guide's example prints what the guide says", async () => {
+test("the guide's examples print what the guide says", async () => {
   const chapter = readFileSync(join(workspace, "docs", "guide", "10-maps-and-apis.md"), "utf8");
   const block = (marker) => {
     const at = chapter.indexOf(marker);
@@ -221,13 +290,15 @@ test("the guide's example prints what the guide says", async () => {
     join(workspace, "docs", "guide", "data", "network.ttl"),
   ]);
   try {
-    const script = block("<!-- test: file stations.mjs -->")
-      .replace("./clients/js/src/index.js", new URL("../src/index.js", import.meta.url).href)
-      .replace("http://localhost:7878", address);
-    const file = join(dir, "stations.mjs");
-    writeFileSync(file, script);
-    const { stdout } = await run(process.execPath, [file]);
-    assert.equal(stdout, block("<!-- output of stations.mjs"));
+    for (const [name, ...args] of [["stations.mjs"], ["station.mjs", "BXC"]]) {
+      const script = block(`<!-- test: file ${name} -->`)
+        .replace("./clients/js/src/index.js", new URL("../src/index.js", import.meta.url).href)
+        .replace("http://localhost:7878", address);
+      const file = join(dir, name);
+      writeFileSync(file, script);
+      const { stdout } = await run(process.execPath, [file, ...args]);
+      assert.equal(stdout, block(`<!-- output of ${name}`));
+    }
   } finally {
     child.kill();
   }
