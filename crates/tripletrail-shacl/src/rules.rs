@@ -932,14 +932,14 @@ impl Ctx<'_> {
     }
 }
 
-/// The keys a changed triple meets the reads of a query with ([`query_reads`]): its
-/// predicate, or for a type its class.
-pub(crate) fn triple_keys(p: &NamedNode, o: &Term) -> Option<String> {
+/// The key a changed triple meets the reads of a query with ([`query_reads`]): its predicate,
+/// or for a type its class.
+pub(crate) fn triple_key(p: &NamedNode, o: &Term) -> String {
     let class = match o {
         Term::NamedNode(c) => Some(c.as_str()),
         _ => None,
     };
-    Some(key_of(p.as_str(), class))
+    key_of(p.as_str(), class)
 }
 
 /// What a query of a constraint or a target reads of the data graph (see [`TYPE_KEY`]), or

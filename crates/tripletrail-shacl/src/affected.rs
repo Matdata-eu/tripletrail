@@ -9,7 +9,7 @@
 
 use crate::graph::{DataGraph, Triple3};
 use crate::path::Path;
-use crate::rules::{meets, query_reads, triple_keys};
+use crate::rules::{meets, query_reads, triple_key};
 use crate::shapes::{Component, Shape, ShapeId, Shapes, Target};
 use crate::sparql::ShapeQuery;
 use crate::validate::{MAX_DEPTH, Validator};
@@ -28,7 +28,8 @@ pub enum Foci {
     /// All its targets, in the graph before the change and in the graph after it.
     All,
     /// These nodes, as far as they are its targets ([`Validator::is_target`]) before the change
-    /// or after it: a node may have become a target, or no longer be one.
+    /// or after it: a node may have become a target, or no longer be one. Note that for an
+    /// `sh:targetWhere`, `is_target` does not ask whether the node is in the graph.
     Nodes(FxHashSet<Term>),
 }
 
@@ -48,7 +49,7 @@ impl Shapes {
     ) -> Vec<(ShapeId, Foci)> {
         let mut changes = Changes::default();
         for (s, p, o) in changed {
-            changes.keys.extend(triple_keys(p, o));
+            changes.keys.insert(triple_key(p, o));
             changes
                 .by_predicate
                 .entry(p.clone())
@@ -372,7 +373,7 @@ impl Walk<'_> {
                 let mut found = Vec::new();
                 for p in properties {
                     g.objects(n, p.as_ref(), &mut found);
-                    if let Some(value) = found.pop() {
+                    if let Some(value) = found.drain(..).min_by_key(Term::to_string) {
                         let value = FxHashSet::from_iter([value]);
                         self.step(p.as_ref(), &value, false, &mut out)?;
                         break;
