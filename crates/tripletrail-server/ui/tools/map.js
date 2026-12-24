@@ -18,6 +18,8 @@ import * as MapTools from "./map-tools.js";
 import * as MapShare from "../core/map-share.js";
 import * as MapOverview from "./map-overview.js";
 import * as MapContext from "./map-context.js";
+import * as SearchMap from "./search-map.js";
+import * as Where from "./search-where.js";
 
 
 const LABELS = [
@@ -677,6 +679,9 @@ function readState(collections) {
   const rel = (params.get("rel") || "intersects").trim().toLowerCase();
   const dist = Number(params.get("dist"));
   const area = !at ? null : rel === "dwithin" ? (dist >= 0 ? { area: at, rel, dist } : null) : { area: at, rel };
+  // The name of the feature that is the area: for the reader only, no request has it.
+  const label = params.get("area-label");
+  if (area && label && /^(https?:|urn:)/i.test(at)) area.label = label;
   return { hidden, chosen, colors, area, view: params.get("view") || "", basemap: params.get("basemap") || "" };
 }
 
@@ -684,6 +689,7 @@ function readState(collections) {
  *  map's hash. */
 function writeState({ hidden, chosen, colors, area, view, basemap, defaultBasemap }) {
   const q = new URLSearchParams(filterQuery(chosen, colors, area));
+  if (area && area.label) q.set("area-label", area.label);
   if (hidden.size) q.set("hide", [...hidden].join(","));
   if (view) q.set("view", view);
   if (basemap && basemap !== defaultBasemap) q.set("basemap", basemap);
@@ -1065,8 +1071,8 @@ function legend(target, collections, ds, tiles, state) {
           filtered ? el("button", { class: "btn small", type: "button", onclick: () => { delete chosen[c.id]; refilter(); load(); } }, "Clear filters") : null,
           el("a", { class: "btn small", href: ogcItems(ds, c, chosen, "html", state.area), target: "_blank", rel: "noopener", title: "These features in the OGC API – Features" }, "OGC API"),
           el("button", { class: "btn small", type: "button", onclick: copy, title: "Copy the OGC API link of these features, as GeoJSON, for a GIS" }, "Copy GIS link"),
-          c.class ? el("a", { class: "btn small", href: "#", title: "Find " + c.title + " in the area the map shows, with conditions on any property, on the Search page",
-            onclick: (e) => { e.preventDefault(); location.href = window.ttUrl?.(searchArea(ds, c)) ?? searchArea(ds, c); } }, "Search this area") : null,
+          c.class ? el("a", { class: "btn small", href: "#", title: "Find " + c.title + " in the area drawn or chosen, or in what the map shows without one, with conditions on any property, on the Search page",
+            onclick: (e) => { e.preventDefault(); const to = searchArea(ds, c, state.area); location.href = window.ttUrl?.(to) ?? to; } }, "Search this area") : null,
           out.query ? el("a", { class: "btn small", href: queryLink(ds, out.query), target: "_blank", rel: "noopener", title: "These features as a SPARQL query, in a new query tab" }, "Query") : null),
         // Names first; other text, and any searched, fold away when unused.
         ...textBoxes(texts.filter((f) => isName(f) || searched(f))),
@@ -1109,11 +1115,10 @@ function legend(target, collections, ds, tiles, state) {
   recount();
 }
 
-/** The Search page for collection `c`'s class within the area the map shows. */
-function searchArea(ds, c) {
-  const b = map.getBounds();
-  const r = (x, lo, hi) => Math.round(Math.min(hi, Math.max(lo, x)) * 1e5) / 1e5;
-  const area = [r(b.getWest(), -180, 180), r(b.getSouth(), -90, 90), r(b.getEast(), -180, 180), r(b.getNorth(), -90, 90)];
+/** The Search page for collection `c`'s class in the area the map is filtered by, with its
+ *  relation and distance (#1671), else within what the map shows. */
+function searchArea(ds, c, area) {
+  area = Where.fromMap(area, SearchMap.boxOf) || SearchMap.viewBox(map.getBounds().toArray().flat());
   return ui.ctx.link("search", ds, "m=" + encodeURIComponent(JSON.stringify({ class: c.class, where: [], show: [], area })));
 }
 
@@ -1456,4 +1461,4 @@ function leave() {
   shown = null;
 }
 
-export { render, leave };
+export { render, leave, icon };

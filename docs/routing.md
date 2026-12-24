@@ -32,6 +32,15 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   pgr:pgr_dijkstr; did you mean pgr:pgr_dijkstra?`. A pgRouting function TripleTrail does not
   run (`pgr:pgr_cuthillMckeeOrdering`, say) answers 400 saying so:
   `pgr:pgr_cuthillMckeeOrdering is a pgRouting function TripleTrail does not have`.
+- These parameters may be repeated, and every value counts: `pgr:start_vid` (and `pgr:root_vid`,
+  `pgr:root_vertex`), `pgr:end_vid`, `pgr:via`, `pgr:fine_start_vid`, `pgr:fine_end_vid`,
+  `pgr:forbidden`, `pgr:methods`, `pgr:criteria`, `pgr:point` and `pgr:shape`. Every other one,
+  `pgr:constraint` included, takes one value: a second, different one answers 400 naming the
+  parameter (#1717). Join several conditions with `&&` in one `pgr:constraint`.
+- The parameters that are true or false (`pgr:directed`, `pgr:strict`, `pgr:U_turn_on_edge`,
+  `pgr:wait`, `pgr:heap_paths`, `pgr:stop_on_first`) take `true`, `false`, `1` or `0`, also as a
+  string. Anything else, such as `"yes"` or `"True"`, answers 400: `pgr:directed must be true or
+  false, not "yes"` (#1718).
 - A negative `cost`/`reverse_cost` means no arc in that direction; `pgr:directed false` makes every
   arc usable both ways. Rows with an unbound id, source, target or cost are skipped, and an
   unbound `reverse_cost` leaves out the reverse arc. A bound `cost` or `reverse_cost` that is not
@@ -691,14 +700,18 @@ the edge set. `pgr:constraint` applies to the fine network.
 
 ### Alternative routes
 
-`rail:alternativeRoutes` (#946) returns up to `pgr:K` routes from `pgr:start_vid` to
+`tt:alternativeRoutes` (#946) returns up to `pgr:K` routes from `pgr:start_vid` to
 `pgr:end_vid` that differ from each other, cheapest first. `pgr_KSP` returns the K cheapest
 paths, which on a network with parallel tracks are copies of one route with another track or
 crossover in it.
 
+The function and its own three parameters are in the `tt:` namespace
+(`PREFIX tt: <http://w3id.org/tripletrail/fn#>`), as pgRouting has no such names. `pgr:` and `rail:`
+don't have them.
+
 ```sparql
-[] pgr:function rail:alternativeRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
-   pgr:K 3 ; pgr:max_shared 0.6 ; pgr:max_stretch 1.5 ; pgr:group_by "c_line" ;
+[] pgr:function tt:alternativeRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+   pgr:K 3 ; tt:max_shared 0.6 ; tt:max_stretch 1.5 ; tt:group_by "c_line" ;
    pgr:path_id ?route ; pgr:path_seq ?step ; pgr:edge ?edge ; pgr:agg_cost ?cost .
 { SELECT ?id ?source ?target ?cost ?c_line WHERE { ... } }
 ```
@@ -706,9 +719,9 @@ crossover in it.
 | Parameter | Default | Meaning |
 |---|---|---|
 | `pgr:K` | needed | The most routes to return, the best one included. |
-| `pgr:max_shared` | 0.6 | The largest share (0 to 1) of a route's cost on edges of any one cheaper route in the answer. |
-| `pgr:max_stretch` | 1.5 | The most a route may cost, as a multiple (at least 1) of the best one's cost. |
-| `pgr:group_by` | each edge is its own | A `?c_*` column of the edge set. Edges with the same value count as the same for `pgr:max_shared`, such as all tracks of one line. An edge without a value is only the same as itself. |
+| `tt:max_shared` | 0.6 | The largest share (0 to 1) of a route's cost on edges of any one cheaper route in the answer. |
+| `tt:max_stretch` | 1.5 | The most a route may cost, as a multiple (at least 1) of the best one's cost. |
+| `tt:group_by` | each edge is its own | A `?c_*` column of the edge set. Edges with the same value count as the same for `tt:max_shared`, such as all tracks of one line. An edge without a value is only the same as itself. |
 
 The first route is a shortest path. Fewer than `pgr:K` routes is a normal answer: the network
 has no more that differ enough, or none turned up. The search is the penalty method. It finds
@@ -787,12 +800,87 @@ Lengths and fractions are measured in the geometries' coordinates (planar).
 
 ### Network profiles
 
-Network profiles are ready-made edge queries for a data model, in [`profiles/`](../profiles):
-`era-micro.rq` turns ERA RINF micro topology into an edge-based graph that respects switch
-navigability (a train never goes from one diverging leg to the other), `era-micro-reversing.rq`
-also lets trains reverse, `era-sol.rq` routes over RINF sections of line between operational
-points, and `generic-triples.rq` reads edges written with the `pgr:` vocabulary. Other models (RailTopoModel, OSM, OpenTNF) are
-just other queries; the routing core does not change.
+Network profiles are ready-made edge queries for a data model, in [`profiles/`](../profiles).
+Which one suits depends on what the data publishes:
+
+| Profile | For data with | An edge is | Pairs that connect |
+|---|---|---|---|
+| `era-sol.rq` | RINF sections of line | a section between two operational points | all of RINF 17 %, Norway 48 %, Lithuania 100 % |
+| `era-sol-tracks.rq` | RINF sections of line with running tracks | a running track of a section | the same as `era-sol.rq` |
+| `era-micro.rq` | RINF micro topology | a move from one track element to the next, as the switches allow it (never from one diverging leg to the other) | Norway 60 % |
+| `era-micro-reversing.rq` | RINF micro topology | the same, and a reversal on every element | Norway 91 % |
+| `era-micro-stations.rq` | RINF micro topology whose tracks name their elements | the same, and a reversal on the elements inside an operational point | Norway 89 % |
+| `era-hybrid.rq` | any RINF data, of one network or several | what the data has: a move between track elements, or a running track of a section; and links between networks | all of RINF 92 % |
+| `generic-triples.rq` | edges written with the `pgr:` vocabulary | what the data says | depends on the data |
+
+The last column is the share of pairs of places (operational points, or track elements for the
+micro topology, leaving and arriving in either direction) with a route between them, over all
+pairs in the public RINF data of December 2026. Only Norway publishes a micro topology with
+links between its elements there. RINF publishes no topology between national networks, so few
+pairs over all of RINF connect without the links that `era-hybrid.rq` infers. Its share is of
+all routes from 5,612 of the operational points.
+
+With `era-sol-tracks.rq` parallel tracks are parallel edges, so a route names the track it uses,
+and a rule (`pgr:focus "c_track"`) or a constraint refuses one track and leaves the other. With
+`era-sol.rq` and the tracks as rows of their section, a section is left out when any of its
+tracks fails. A section that publishes no track is still an edge. The columns `?c_track`,
+`?c_section`, `?c_country`, `?c_manager` and `?c_speed` (km/h) are there for constraints, unbound
+where the data has no value: `pgr:constraint "COALESCE(?c_speed, 0) >= 100"`. The edge's id is
+the section's IRI and the track's with a space between, as one track may run over several sections:
+
+```sparql
+BIND(IRI(STRBEFORE(?edge, " ")) AS ?section)
+BIND(IRI(STRAFTER(?edge, " ")) AS ?track)
+```
+
+For a section without a track, `STRAFTER(?edge, " ")` is the empty string.
+
+The cost is the section's length in metres, the same for each of its tracks. To prefer the
+faster track of two, change the cost to the running time in seconds, here with 50 km/h where no
+speed is published:
+
+```sparql
+BIND(?km * 3600 / IF(COALESCE(?c_speed, 0) > 0, ?c_speed, 50) AS ?cost)
+```
+
+Without reversals many places cannot be reached, because a train cannot change between branches
+that meet at a junction pointing away from each other. With `era-micro-reversing.rq` it may
+reverse anywhere, also in the middle of a line. With `era-micro-stations.rq` it reverses only
+on an element inside an operational point: one that a running track or siding of the point
+names (`era:netReference`, `era:hasSequence`), and no track of a section of line. A reversal
+costs the element's length plus 1000 m, which is how far a train would rather detour than
+reverse once. To change that, change the one line `VALUES ?reversal { 1000 }`. The length of
+the train is not checked against the element's.
+
+`era-hybrid.rq` puts these together: the micro topology with reversals in stations where it is
+published, the running tracks of the sections of line elsewhere, and links between the networks.
+Two operational points with the same `era:uopid` are taken to be one place, which is how the
+networks on both sides of a border name the same border point. The network is directed: with
+`pgr:directed false` a route could enter and leave a point against that. No distance is used:
+in the data of December 2026 border points of different networks within 300 m of each other
+connect nothing that a shared identifier does not. A route goes
+from `"<operational point>#in"` to `"<operational point>#out"`:
+
+```sparql
+[] pgr:function pgr:pgr_dijkstra ;
+   pgr:start_vid "http://example.org/op/Oslo#in" ; pgr:end_vid "http://example.org/op/Stockholm#out" ;
+   pgr:edge ?edge ; pgr:agg_cost ?metres .
+```
+
+The first word of an edge's id says what it is, `STRBEFORE(?edge, " ")`: `element`, `reversal`
+and `section` are published, `point` is the step on or off the tracks of an operational point
+(cost 0), and `link` is inferred. A `link` costs nothing, except between two micro topologies
+(`link turn`), where the switches at the border are not published: that costs as much as a
+reversal, 1000 m. `?c_level` holds the same word for constraints, so
+`pgr:constraint "?c_level != 'link'"` keeps to published topology. The other columns are
+`?c_track`, `?c_trackType`, `?c_section`, `?c_country`, `?c_manager` and `?c_speed`; points and
+links have none of them, so write a constraint that accepts an unbound value
+(`COALESCE(?c_speed, 100) >= 80`). The cost is the length in metres, set in one line, `BIND(?metres AS ?cost)`;
+the profile's header has the expression for the running time, which prefers main tracks to
+sidings and fast tracks to slow ones.
+
+Other models (RailTopoModel, OSM, OpenTNF) are just other queries; the routing core does not
+change.
 
 ## Paths over any predicates
 

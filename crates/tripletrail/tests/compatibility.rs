@@ -16,6 +16,7 @@ PREFIX sh: <http://www.w3.org/ns/shacl#>
 PREFIX compat: <http://w3id.org/tripletrail/compat#>
 PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
 PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 "#;
 
 fn rows(e: &Engine, q: &str) -> Result<Vec<Vec<Option<String>>>, String> {
@@ -1117,7 +1118,7 @@ fn bound_after_a_pgr_service_reads_its_rows() {
     assert_eq!(seqs("FILTER(!BOUND(?rule))"), ["1 -", "2 -", "3 -"]);
 }
 
-/// `rail:alternativeRoutes` (#946) takes only the roads the vehicle, or the shapes, allow.
+/// `tt:alternativeRoutes` (#946) takes only the roads the vehicle, or the shapes, allow.
 #[test]
 fn alternative_routes_for_a_vehicle_and_under_shapes() {
     let e = road_engine();
@@ -1135,8 +1136,8 @@ fn alternative_routes_for_a_vehicle_and_under_shapes() {
     let find = |params: &str| -> Vec<String> {
         let q = format!(
             r#"SELECT ?edges WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:alternativeRoutes ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
-               pgr:K 3 ; pgr:max_stretch 3 ; {params}
+            [] pgr:function tt:alternativeRoutes ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+               pgr:K 3 ; tt:max_stretch 3 ; {params}
                pgr:path_seq ?step ; pgr:path_id ?path ; pgr:route_list ?edges .
             {ROAD_EDGES} }} FILTER(?step = 1) }} ORDER BY ?path"#
         );

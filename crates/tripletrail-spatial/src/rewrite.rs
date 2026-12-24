@@ -2,14 +2,14 @@ use crate::cost::{self, Estimator};
 use crate::index::{IndexedPredicates, Search, SpatialIndex};
 use crate::sweep;
 use geo::BoundingRect;
-use oxigraph::model::{Literal, Term};
+use oxigraph::model::{Literal, NamedNode, Term};
 use oxigraph::sparql::Variable;
 use rstar::AABB;
 use spargebra::Query;
 use spargebra::algebra::{Expression, Function, GraphPattern};
 use spargebra::term::{GroundTerm, NamedNodePattern, TermPattern, TriplePattern};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::{
     Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, ST, geom_predicate, is_supported_crs,
@@ -642,6 +642,18 @@ impl Plan {
             Cmp::LessOrEqual(d) => v <= d,
         }
         .then_some(v)
+    }
+
+    /// Whether the test holds between two empty geometries, as `sfEquals` does (#1712). Those
+    /// are in no index and have no box, so a join looks for them apart.
+    fn joins_empties(&self) -> bool {
+        static EMPTY: LazyLock<Option<Arc<Geom>>> = LazyLock::new(|| {
+            parse_wkt_literal(&Term::Literal(Literal::new_typed_literal(
+                "POINT EMPTY",
+                NamedNode::new_unchecked(format!("{GEO}wktLiteral")),
+            )))
+        });
+        EMPTY.as_ref().is_some_and(|g| self.accepts_one(g))
     }
 
     /// The distance call this plan compares (`geof:distance(?a, ?b, unit) < d`), if it is one.
@@ -1524,6 +1536,24 @@ impl RowsByGeometry {
     }
 }
 
+/// The rows of a side whose geometry is empty, by geometry, for the ones that pass `tests`.
+fn empty_rows(side: &IdSide, tests: &[&Plan]) -> Vec<(Arc<Geom>, Vec<usize>)> {
+    let mut rows: HashMap<TermId, Vec<usize>> = HashMap::new();
+    for (r, row) in side.rows.ids.chunks_exact(side.rows.width).enumerate() {
+        let id = row[side.geometry];
+        // Neither empty geometries nor values that are none are among the side's geometries.
+        if side.geometries.binary_search_by_key(&id, |g| g.id).is_err() {
+            rows.entry(id).or_default().push(r);
+        }
+    }
+    rows.into_iter()
+        .filter_map(|(id, rows)| Some(((side.load)(id)?, rows)))
+        .filter(|(g, _)| {
+            g.geometry.bounding_rect().is_none() && tests.iter().all(|p| p.accepts_one(g))
+        })
+        .collect()
+}
+
 impl IndexKey for TermId {
     fn of_entry<'a>(_: &'a SpatialIndex, _: &'a crate::index::Entry) -> Option<&'a Self> {
         None
@@ -1557,6 +1587,46 @@ fn block_rows(p: &GraphPattern) -> usize {
         GraphPattern::Union { left, right } => block_rows(left).saturating_add(block_rows(right)),
         GraphPattern::Join { left, right } => block_rows(left).saturating_mul(block_rows(right)),
         _ => 0,
+    }
+}
+
+/// The bytes a block of `VALUES` holds, those of its unions and joins included.
+fn block_bytes(p: &GraphPattern) -> usize {
+    match p {
+        GraphPattern::Values {
+            variables,
+            bindings,
+        } => {
+            let text = |t: &Option<GroundTerm>| match t {
+                Some(GroundTerm::NamedNode(n)) => n.as_str().len(),
+                Some(GroundTerm::Literal(l)) => l.value().len() + l.datatype().as_str().len(),
+                _ => 0,
+            };
+            let row = size_of::<Vec<Option<GroundTerm>>>()
+                + variables.len() * size_of::<Option<GroundTerm>>();
+            bindings.len() * row + bindings.iter().flatten().map(text).sum::<usize>()
+        }
+        GraphPattern::Union { left, right } | GraphPattern::Join { left, right } => {
+            block_bytes(left) + block_bytes(right)
+        }
+        _ => 0,
+    }
+}
+
+/// Whether `p` is a sub-select.
+pub fn is_sub_select(p: &GraphPattern) -> bool {
+    use GraphPattern as G;
+    matches!(
+        p,
+        G::Project { .. } | G::Distinct { .. } | G::Reduced { .. } | G::Slice { .. }
+    )
+}
+
+/// Whether a sub-select is an operand of the joins of `p`.
+fn has_sub_select(p: &GraphPattern) -> bool {
+    match p {
+        GraphPattern::Join { left, right } => has_sub_select(left) || has_sub_select(right),
+        p => is_sub_select(p),
     }
 }
 
@@ -2256,6 +2326,9 @@ const MAX_SIDE_ROWS: f64 = 100_000.0;
 /// side's rows: below it, looking the side up from each pair's geometry is cheaper than the
 /// evaluator encoding the side's values in every row of the block.
 const MIN_REUSE: usize = 4;
+/// A side with a sub-select this many times smaller than the other probes the index with its
+/// few geometries: reading all of the other side for a join on term ids takes longer.
+const FEW_RATIO: f64 = 50.0;
 
 impl<'a> Rewriter<'a> {
     fn new(ctx: &'a dyn SpatialContext) -> Self {
@@ -2769,6 +2842,17 @@ impl<'a> Rewriter<'a> {
         Some(Some((table, vec![pa.clone(), pb.clone()])))
     }
 
+    /// Whether one side has a sub-select (`LIMIT 10`, say) and is far smaller than the other
+    /// ([`FEW_RATIO`]).
+    fn few_from_sub_select(&mut self, a: &GraphPattern, b: &GraphPattern) -> bool {
+        let few = match (self.rows(a), self.rows(b)) {
+            (Some(x), Some(y)) if x * FEW_RATIO <= y => a,
+            (Some(x), Some(y)) if y * FEW_RATIO <= x => b,
+            _ => return false,
+        };
+        has_sub_select(few)
+    }
+
     /// Ends a join on ids past the query memory `budget` (#811): the query fails with the
     /// memory error.
     fn over_memory(
@@ -2934,6 +3018,21 @@ impl<'a> Rewriter<'a> {
             let (ga, gb) = pair(f);
             total += rows_a.of(ga).len() * rows_b.of(gb).len();
         }
+        // The pairs of empty geometries, which have no box to sweep (#1712).
+        let mut empties: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+        if plan.joins_empties() {
+            let empties_b = empty_rows(side_b, &tests(b));
+            if !empties_b.is_empty() {
+                for (geom_a, ra) in empty_rows(side_a, &tests(a)) {
+                    for (geom_b, rb) in &empties_b {
+                        if plan.accepts(&|v: &Variable| if v == a { &geom_a } else { geom_b }) {
+                            total += ra.len() * rb.len();
+                            empties.push((ra.clone(), rb.clone()));
+                        }
+                    }
+                }
+            }
+        }
         if total.saturating_mul(width).saturating_add(ids.len()) > MAX_TABLE_IDS {
             return None;
         }
@@ -2945,21 +3044,31 @@ impl<'a> Rewriter<'a> {
             let (ga, gb) = pair(f);
             let rb = rows_b.of(gb);
             // The distance as the BIND would give it: an `xsd:double` (see `double` in
-            // tripletrail-geo's functions), the same for every row of the pair.
-            let distance = Term::from(Literal::from(f.2));
+            // tripletrail-geo's functions), the same for every row of the pair. Written out only
+            // for a column of them: the text takes longer than the pair's rows (#1700).
+            let distance = distances.is_some().then(|| Term::from(Literal::from(f.2)));
             for &x in rows_a.of(ga) {
                 let x = x as usize;
                 for &y in rb {
                     let y = y as usize;
                     ids.extend_from_slice(&side_a.rows.ids[x * wa..(x + 1) * wa]);
                     ids.extend_from_slice(&side_b.rows.ids[y * wb..(y + 1) * wb]);
-                    if let Some(d) = distances.as_mut() {
+                    if let (Some(d), Some(distance)) = (distances.as_mut(), &distance) {
                         d.push(distance.clone());
                     }
                 }
             }
         }
-        Some(Some((found.len(), total)))
+        // No distances here: the distance of an empty geometry is an error.
+        for (ra, rb) in &empties {
+            for &x in ra {
+                for &y in rb {
+                    ids.extend_from_slice(&side_a.rows.ids[x * wa..(x + 1) * wa]);
+                    ids.extend_from_slice(&side_b.rows.ids[y * wb..(y + 1) * wb]);
+                }
+            }
+        }
+        Some(Some((found.len() + empties.len(), total)))
     }
 
     fn join_values(
@@ -2975,9 +3084,14 @@ impl<'a> Rewriter<'a> {
         self.side_rows.clear();
         let (side_a, side_b) = (side(inner, a, b), side(inner, b, a));
         // On term ids, the join reads the sides' boxes, not the index.
-        if !known.contains_key(a)
-            && !known.contains_key(b)
-            && let (Some(pa), Some(pb)) = (&side_a, &side_b)
+        let on_ids = match (&side_a, &side_b) {
+            (Some(pa), Some(pb)) if !known.contains_key(a) && !known.contains_key(b) => {
+                Some((pa, pb))
+            }
+            _ => None,
+        };
+        if let Some((pa, pb)) = on_ids
+            && !self.few_from_sub_select(pa, pb)
             && let Some(found) = self.join_on_ids(plan, (a, b), (pa, pb), left, conjuncts, start)
         {
             return found;
@@ -3137,8 +3251,26 @@ impl<'a> Rewriter<'a> {
                 }
             })
         };
+        // The empty geometries each side may take, when the test holds between them (#1712).
+        let empties: Vec<(&Literal, Arc<Geom>)> = if plan.joins_empties() {
+            index
+                .unreadable()
+                .iter()
+                .filter_map(|l| Some((l, ctx.geometry(l)?)))
+                .filter(|(_, g)| g.geometry.bounding_rect().is_none())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let empties_of = |var: &Variable, set: Option<&LiteralSet>| -> Vec<(&Literal, &Geom)> {
+            empties
+                .iter()
+                .filter(|(l, g)| set.is_none_or(|s| s.contains(*l)) && passes(var, g))
+                .map(|(l, g)| (*l, &**g))
+                .collect()
+        };
         let pairing = Instant::now();
-        let pairs: Vec<(&Literal, &Literal)> = if sweep {
+        let mut pairs: Vec<(&Literal, &Literal)> = if sweep {
             let limit = if global { MAX_SWEEP_PAIRS } else { usize::MAX };
             let Some(found) = sweep_pairs(
                 &index,
@@ -3189,18 +3321,45 @@ impl<'a> Rewriter<'a> {
             .flatten()
             .collect()
         };
+        let other_empties = empties_of(other_var, other.as_ref());
+        for (p, probe_geom) in empties_of(probe_var, probe_set.as_ref()) {
+            for &(o, other_geom) in &other_empties {
+                if accepts(probe_geom, other_geom) {
+                    pairs.push((p, o));
+                }
+            }
+        }
         self.stats.lookup += start.elapsed();
         self.stats.pairing += pairing.elapsed();
         if ctx.cancelled() {
             return None;
         }
-        self.stats.joins += 1;
-        self.stats.candidates += pairs.len();
-        let found = match self.materialized((probe_var, other_var), &pairs) {
-            Some(found) => found,
-            None => (pairs_pattern((probe_var, other_var), &pairs), Vec::new()),
-        };
+        // Within the query memory (#1688): a block of values holds a term or two a row, and is
+        // copied on its way to the evaluator. At least one term a pair, before it is made, then
+        // what it holds.
+        let budget = self.ctx.query_memory();
+        let past = |bytes: usize| budget.is_some_and(|b| bytes.saturating_mul(VALUES_COPIES) > b);
+        let count = pairs.len();
+        let found = (!past(count.saturating_mul(size_of::<Option<GroundTerm>>())))
+            .then(|| match self.materialized((probe_var, other_var), &pairs) {
+                Some(found) => found,
+                None => (pairs_pattern((probe_var, other_var), &pairs), Vec::new()),
+            })
+            .filter(|(block, _)| !past(block_bytes(block)));
         self.side_rows.clear();
+        let Some(found) = found else {
+            drop(pairs);
+            // Joined on term ids after all, in far less memory, where that is possible.
+            if let Some((pa, pb)) = on_ids
+                && let Some(found) =
+                    self.join_on_ids(plan, (a, b), (pa, pb), left, conjuncts, start)
+            {
+                return found;
+            }
+            return self.over_memory(budget, start).flatten();
+        };
+        self.stats.joins += 1;
+        self.stats.candidates += count;
         Some(found)
     }
 
@@ -3470,12 +3629,16 @@ impl<'a> Rewriter<'a> {
                             }
                         }
                     }
+                    // A block left out below takes its distances with it: its BIND stays, and
+                    // that of an earlier join's block is still bound there.
+                    let bound = self.distance_bound.clone();
                     if let Some((values, sides)) =
                         self.join_values(plan, (&a, &b), &inner, &given, &left, &conjuncts)
                     {
                         // The block must bind what links it, or the join would not hold.
                         let scope = in_scope(&values);
                         if !linked.iter().all(|v| scope.contains(v)) {
+                            self.distance_bound = bound;
                             continue;
                         }
                         let rows = block_rows(&values);
@@ -3484,6 +3647,7 @@ impl<'a> Rewriter<'a> {
                             note_slow(started, || {
                                 format!("{} left to the FILTER: {rows} more pairs", plan.conjunct)
                             });
+                            self.distance_bound = bound;
                             continue;
                         }
                         pairs_total = pairs_total.saturating_add(rows);
@@ -3665,11 +3829,47 @@ impl<'a> Rewriter<'a> {
         let (virtuals, patterns): (Vec<_>, Vec<_>) = patterns
             .into_iter()
             .partition(|t| virtual_function(t).is_some());
+        // The computed triples are patterns of their own: a blank node that links them to the
+        // others (`?f geo:hasGeometry/geo:hasMetricLength ?l`) would be another one in each
+        // (#1743). As variables, blank nodes link them; the query's `SELECT` leaves them out.
+        let (virtuals, patterns) = if virtuals.is_empty() {
+            (virtuals, patterns)
+        } else {
+            let mut blank = HashMap::new();
+            let virtuals = self.blank_nodes_named(virtuals, &mut blank);
+            (virtuals, self.blank_nodes_named(patterns, &mut blank))
+        };
         let mut out = self.relation_bgp(patterns, seeds);
         for t in virtuals {
             out = join(out, self.virtual_property(&t));
         }
         out
+    }
+
+    /// `patterns` with each blank node as a fresh variable, the same one wherever `blank` has
+    /// its label already.
+    fn blank_nodes_named(
+        &mut self,
+        patterns: Vec<TriplePattern>,
+        blank: &mut HashMap<String, Variable>,
+    ) -> Vec<TriplePattern> {
+        let mut named = |t: TermPattern| match t {
+            TermPattern::BlankNode(b) => TermPattern::Variable(
+                blank
+                    .entry(b.as_str().to_owned())
+                    .or_insert_with(|| self.fresh())
+                    .clone(),
+            ),
+            other => other,
+        };
+        patterns
+            .into_iter()
+            .map(|t| TriplePattern {
+                subject: named(t.subject),
+                predicate: t.predicate,
+                object: named(t.object),
+            })
+            .collect()
     }
 
     /// A virtual property triple (`?g geo:hasMetricLength ?l`): the value is computed from the
@@ -3766,23 +3966,7 @@ impl<'a> Rewriter<'a> {
         // Blank nodes as variables of their own (#1542): the DISTINCT below keeps the rows
         // that differ in them alone apart, and they are projected away after it.
         let mut blank: HashMap<String, Variable> = HashMap::new();
-        let mut named = |t: TermPattern, this: &mut Self| match t {
-            TermPattern::BlankNode(b) => TermPattern::Variable(
-                blank
-                    .entry(b.as_str().to_owned())
-                    .or_insert_with(|| this.fresh())
-                    .clone(),
-            ),
-            other => other,
-        };
-        let patterns: Vec<TriplePattern> = patterns
-            .into_iter()
-            .map(|t| TriplePattern {
-                subject: named(t.subject, self),
-                predicate: t.predicate,
-                object: named(t.object, self),
-            })
-            .collect();
+        let patterns = self.blank_nodes_named(patterns, &mut blank);
         let hidden: HashSet<Variable> = blank.into_values().collect();
         let original = seeded(bgp(patterns.clone()));
         let visible: Vec<Variable> = {
@@ -4048,6 +4232,18 @@ impl<'a> Rewriter<'a> {
                 } else {
                     fixed.substitute(&expr)
                 };
+                // The FILTER now reads the geometries of those distances too, beside the BINDs
+                // (#1690): one more mention each, or a join would leave out a geometry that
+                // only a BIND reads, and the BIND would leave its variable unbound.
+                let mut read = HashSet::new();
+                for call in fixed.distances.values() {
+                    expression_variables(call, &mut read);
+                }
+                for v in read {
+                    if let Some(n) = self.mentions.get_mut(v.as_str()) {
+                        *n += 1;
+                    }
+                }
                 let inner = self.walk(*inner);
                 // A FILTER applies to its whole group, BINDs included: the BINDs it does not
                 // read are applied after it, so the tests see the group's join itself (and its

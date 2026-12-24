@@ -5,8 +5,9 @@
 //! - `GET /{ds}/search/classes`: the classes to search, with the properties to search them
 //!   by: what the builder offers, and the SPARQL path it writes for each.
 
-use super::{ApiSet, Field, GEOF, WKT, reference, sets_for};
+use super::{ApiSet, Field, reference, sets_for};
 use crate::admin::Entry;
+use crate::area::{Area, AreaSpec};
 use crate::{HttpError, Params, Reply, State, View};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -68,7 +69,21 @@ pub(crate) fn labels(
         PER_CLASS
     };
     let classes: Vec<NamedNode> = chosen.iter().map(|s| s.class.clone()).collect();
-    let found = crate::tiles::label_matches(entry, &classes, q, timeout, view)?;
+    let mut found = crate::tiles::label_matches(entry, &classes, q, timeout, view)?;
+    // Only those an `area` can name (#1669): with a geometry of their own the caller may read.
+    match params.get("geometry").map(str::trim) {
+        None | Some("" | "false") => {}
+        Some("true") => {
+            let iris: Vec<&NamedNode> = found.iter().map(|(iri, ..)| iri).collect();
+            let placed = crate::area::with_geometry(entry, view, &iris, timeout)?;
+            found.retain(|(iri, ..)| placed.contains(iri));
+        }
+        Some(other) => {
+            return Err(HttpError::bad_request(format!(
+                "geometry={other}: true or false"
+            )));
+        }
+    }
     let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let mut results = Vec::new();
     let mut counts: HashMap<NamedNode, usize> = HashMap::new();
@@ -584,14 +599,53 @@ struct Model {
     class: String,
     conditions: Vec<Condition>,
     show: Vec<String>,
-    /// A map area (`minLon,minLat,maxLon,maxLat`, CRS84) the resources' geometry meets, as WKT.
-    area: Option<String>,
-    /// The key the rows are sorted by (`label` by default) and whether descending (#81).
-    sort: Option<(String, bool)>,
+    /// The area the resources' geometry is in a relation to (#1645).
+    area: Option<AreaSpec>,
+    /// Another class whose resources the search's lie near (#1677).
+    near: Option<Near>,
+    /// What the rows are sorted by (their label by default).
+    sort: Option<Sort>,
     /// Words the resource's label holds, case aside (#81).
     q: Option<String>,
     /// Only these resources (#1494: the records an import wrote), at most [`MAX_ROWS`].
     ids: Vec<NamedNode>,
+}
+
+/// The order of a search's rows.
+struct Sort {
+    by: By,
+    desc: bool,
+}
+
+#[derive(PartialEq)]
+enum By {
+    /// `label`, or a condition's or shown property (#81).
+    Key(String),
+    /// The distance to the search's area (#1679).
+    Area,
+    /// The distance to the nearest resource of the search's `near` (#1679).
+    Near,
+}
+
+impl Model {
+    /// The side whose distance the rows are sorted by, and show.
+    fn distance(&self) -> Option<&By> {
+        self.sort
+            .as_ref()
+            .map(|s| &s.by)
+            .filter(|by| matches!(by, By::Area | By::Near))
+    }
+}
+
+/// The variable of a row's distance.
+const DISTANCE: &str = "?distance";
+
+/// The `near` of a search (#1677): the resources with a geometry at most `dist` metres from one
+/// of another resource, of a class of its own (or the same) and under conditions of its own.
+struct Near {
+    class: String,
+    conditions: Vec<Condition>,
+    dist: f64,
 }
 
 /// The most memory a `matches` condition's compiled expression may take.
@@ -605,39 +659,26 @@ const MAX_PARTS: usize = 20;
 /// The most alternatives in one "any" group.
 const MAX_ANY: usize = 10;
 
-fn model(params: &Params) -> Result<Model, HttpError> {
-    let text = params
-        .get("m")
-        .ok_or_else(|| HttpError::bad_request("Missing the m parameter (the search, as JSON)"))?;
-    let m: serde_json::Value = serde_json::from_str(text)
-        .map_err(|e| HttpError::bad_request(format!("m is not JSON: {e}")))?;
-    let class = m
-        .get("class")
-        .and_then(|c| c.as_str())
-        .ok_or_else(|| HttpError::bad_request("The search has no class"))?
-        .to_owned();
-    let text_of = |v: Option<&serde_json::Value>| match v {
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(serde_json::Value::Number(n)) => n.to_string(),
-        Some(serde_json::Value::Bool(b)) => b.to_string(),
+/// The items of the array `key` of a search, none when it has no such array.
+fn list_of<'a>(m: &'a Value, key: &str) -> &'a [Value] {
+    m.get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// A value of a search as text.
+fn text_of(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
         _ => String::new(),
-    };
-    let wheres = m
-        .get("where")
-        .and_then(|w| w.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let shows = m
-        .get("show")
-        .and_then(|s| s.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    if wheres.len() > MAX_PARTS || shows.len() > MAX_PARTS {
-        return Err(HttpError(
-            422,
-            format!("A search has at most {MAX_PARTS} conditions and {MAX_PARTS} columns"),
-        ));
     }
+}
+
+/// The conditions of a `where`.
+fn conditions(wheres: &[Value]) -> Result<Vec<Condition>, HttpError> {
     let one = |w: &serde_json::Value| Condition {
         key: text_of(w.get("key")),
         op: text_of(w.get("op")),
@@ -667,32 +708,51 @@ fn model(params: &Params) -> Result<Model, HttpError> {
             None => conditions.push(one(w)),
         }
     }
+    Ok(conditions)
+}
+
+fn model(params: &Params) -> Result<Model, HttpError> {
+    let text = params
+        .get("m")
+        .ok_or_else(|| HttpError::bad_request("Missing the m parameter (the search, as JSON)"))?;
+    let m: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| HttpError::bad_request(format!("m is not JSON: {e}")))?;
+    let class = m
+        .get("class")
+        .and_then(|c| c.as_str())
+        .ok_or_else(|| HttpError::bad_request("The search has no class"))?
+        .to_owned();
+    let wheres = list_of(&m, "where");
+    let shows = list_of(&m, "show");
+    if wheres.len() > MAX_PARTS || shows.len() > MAX_PARTS {
+        return Err(HttpError(
+            422,
+            format!("A search has at most {MAX_PARTS} conditions and {MAX_PARTS} columns"),
+        ));
+    }
+    let conditions = conditions(wheres)?;
     let show = shows
         .iter()
         .filter_map(|k| k.as_str().map(str::to_owned))
         .collect();
     let area = match m.get("area") {
         None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::Array(a)) => Some(
-            a.iter()
-                .map(|n| text_of(Some(n)))
-                .collect::<Vec<_>>()
-                .join(","),
-        ),
-        Some(a) => Some(text_of(Some(a))),
-    }
-    .map(|a| crate::ogc::crs84_bbox(&a))
-    .transpose()?;
+        Some(a) => Some(area_spec(a)?),
+    };
+    let near = match m.get("near") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(n) => Some(near_of(n)?),
+    };
     let sort = match m.get("sort") {
         None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(key)) => Some((key.clone(), false)),
-        Some(o) => Some((
-            o.get("key")
-                .and_then(|k| k.as_str())
-                .ok_or_else(|| HttpError(422, "sort has no key".to_owned()))?
-                .to_owned(),
-            o.get("desc").and_then(|d| d.as_bool()).unwrap_or(false),
-        )),
+        Some(serde_json::Value::String(key)) => Some(Sort {
+            by: By::Key(key.clone()),
+            desc: false,
+        }),
+        Some(o) => Some(Sort {
+            by: sort_by(o, area.is_some(), near.is_some())?,
+            desc: o.get("desc").and_then(|d| d.as_bool()).unwrap_or(false),
+        }),
     };
     let q = m
         .get("q")
@@ -720,10 +780,162 @@ fn model(params: &Params) -> Result<Model, HttpError> {
         conditions,
         show,
         area,
+        near,
         sort,
         q,
         ids,
     })
+}
+
+/// What the `sort` object of a search names: a `key`, or the side of a `distance` (#1679) the
+/// search must have.
+fn sort_by(sort: &Value, area: bool, near: bool) -> Result<By, HttpError> {
+    let bad = |message: &str| Err(HttpError(422, message.to_owned()));
+    match (sort.get("key"), sort.get("distance")) {
+        (Some(_), Some(_)) => bad("sort takes a key or a distance, not both"),
+        (None, Some(side)) => match side.as_str() {
+            Some("area") if area => Ok(By::Area),
+            Some("near") if near => Ok(By::Near),
+            Some("area") => bad("Sort by the distance to the area: the search has no area"),
+            Some("near") => bad("Sort by the distance to the nearest: the search has no near"),
+            _ => bad("The distance of sort is \"area\" or \"near\""),
+        },
+        (key, None) => match key.and_then(Value::as_str) {
+            Some(key) => Ok(By::Key(key.to_owned())),
+            None => bad("sort has no key"),
+        },
+    }
+}
+
+/// The `near` of a search (#1677): `{"class", "where", "dist"}`.
+fn near_of(near: &Value) -> Result<Near, HttpError> {
+    let bad = |message: String| HttpError::bad_request(message);
+    let Value::Object(o) = near else {
+        return Err(bad("near is an object with a class and a dist".to_owned()));
+    };
+    // A misspelt member must not silently ask for something else.
+    if let Some(k) = o
+        .keys()
+        .find(|k| !matches!(k.as_str(), "class" | "where" | "dist"))
+    {
+        return Err(bad(format!(
+            "Unknown member {k} of near: class, where, dist"
+        )));
+    }
+    let class = o
+        .get("class")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("near needs a class".to_owned()))?
+        .to_owned();
+    let wheres = match o.get("where") {
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(a)) => a,
+        Some(_) => return Err(bad("The where of near is a list of conditions".to_owned())),
+    };
+    if wheres.len() > MAX_PARTS {
+        return Err(HttpError(
+            422,
+            format!("near has at most {MAX_PARTS} conditions"),
+        ));
+    }
+    let dist = match o.get("dist") {
+        None | Some(Value::Null) => return Err(bad("near needs a dist".to_owned())),
+        Some(Value::String(d)) => crate::area::metres(d)?,
+        Some(d) => crate::area::metres(&d.to_string())?,
+    };
+    Ok(Near {
+        class,
+        conditions: conditions(wheres)?,
+        dist,
+    })
+}
+
+/// The `area` of a search (#1645): a map's box (`[minLon, minLat, maxLon, maxLat]` in CRS84, or
+/// the same as text), which the geometry intersects, or `{"geometry", "rel", "dist"}`, with a
+/// geometry as WKT, a resource's IRI or such a box, and `rel` and `dist` as the map takes them.
+fn area_spec(area: &Value) -> Result<AreaSpec, HttpError> {
+    let bad = |message: String| HttpError::bad_request(message);
+    let bbox = |numbers: &[Value]| -> Result<String, HttpError> {
+        let text: Vec<String> = numbers
+            .iter()
+            .map(|n| match n {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .collect();
+        crate::ogc::crs84_bbox(&text.join(","))
+    };
+    let of = match area {
+        Value::Array(a) => return AreaSpec::parse(&bbox(a)?, None, None),
+        Value::String(text) => {
+            return AreaSpec::parse(&crate::ogc::crs84_bbox(text)?, None, None);
+        }
+        Value::Object(of) => of,
+        other => return Err(bad(format!("area {other}: a box or an object"))),
+    };
+    // A misspelt `rel` would otherwise silently be `intersects`.
+    if let Some(name) = of
+        .keys()
+        .find(|k| !matches!(k.as_str(), "geometry" | "rel" | "dist"))
+    {
+        return Err(bad(format!(
+            "Unknown member {name} of area: geometry, rel or dist"
+        )));
+    }
+    let given = |name: &str| of.get(name).filter(|v| !v.is_null());
+    let geometry = match given("geometry") {
+        Some(Value::Array(a)) => bbox(a)?,
+        Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+        _ => {
+            return Err(bad(
+                "area needs a geometry: WKT, a resource's IRI or a box".to_owned()
+            ));
+        }
+    };
+    let rel = match given("rel") {
+        None => None,
+        Some(Value::String(rel)) => Some(rel.as_str()),
+        Some(other) => return Err(bad(format!("rel={other}: the name of a relation"))),
+    };
+    let dist = match given("dist") {
+        None => None,
+        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(other) => return Err(bad(format!("dist={other}: a number of metres"))),
+    };
+    let spec = AreaSpec::parse(&geometry, rel, dist.as_deref())?;
+    if spec.layer().is_some() {
+        return Err(bad(format!(
+            "area {geometry}: a search takes no layer, only WKT, a resource's IRI or a box"
+        )));
+    }
+    Ok(spec)
+}
+
+/// The class of `m`.
+fn class_of<'a>(sets: &'a [ApiSet], m: &Model) -> Result<&'a ApiSet, HttpError> {
+    sets.iter()
+        .find(|s| s.slug == m.class || s.class.as_str() == m.class)
+        .ok_or_else(|| HttpError(404, format!("No class {} to search", m.class)))
+}
+
+/// The area of `m` with its geometry read, once for all the queries of a request.
+fn area_of(
+    sets: &[ApiSet],
+    m: &Model,
+    entry: &Entry,
+    view: &View,
+) -> Result<Option<Area>, HttpError> {
+    let set = class_of(sets, m)?;
+    let Some(spec) = &m.area else {
+        return Ok(None);
+    };
+    if set.geometry.is_none() {
+        return Err(HttpError(
+            422,
+            format!("{} has no geometry to search an area on", set.title),
+        ));
+    }
+    spec.read(entry, view).map(Some)
 }
 
 /// A column of the answer: the variable, the property, and the variable of a reference's label.
@@ -739,8 +951,51 @@ struct Column<'a> {
 /// The values a column with several values shows at most per row.
 const MAX_SHOWN: usize = 10;
 
+/// The keys of what a class's geometries are, beside those of its properties (#1680): their
+/// type, and their length and area in metres and square metres. A property's key has no `@`.
+const GEOMETRY_TYPE: &str = "@geometry";
+const LENGTH: &str = "@length";
+const AREA: &str = "@area";
+
+/// For the key of a geometry's type or measure: its kind and the pattern that binds it to `v`,
+/// for each geometry of `?s`; `None` for another key. Lines have a length and polygons an area:
+/// a polygon's perimeter is no length to find it by.
+fn of_geometry(
+    set: &ApiSet,
+    key: &str,
+    v: &str,
+) -> Result<Option<(&'static str, String)>, HttpError> {
+    let (kind, value) = match key {
+        GEOMETRY_TYPE => (
+            "text",
+            format!("BIND(STRAFTER(STR(<{GEOF}geometryType>({v}g)), \"#\") AS {v})"),
+        ),
+        LENGTH => (
+            "number",
+            format!("FILTER(<{GEOF}dimension>({v}g) = 1) BIND(<{GEOF}metricLength>({v}g) AS {v})"),
+        ),
+        AREA => (
+            "number",
+            format!("FILTER(<{GEOF}dimension>({v}g) = 2) BIND(<{GEOF}metricArea>({v}g) AS {v})"),
+        ),
+        _ => return Ok(None),
+    };
+    let Some(ways) = &set.geometry else {
+        return Err(HttpError(422, format!("{} has no geometry", set.title)));
+    };
+    let g = format!("{v}g");
+    Ok(Some((
+        kind,
+        format!("{} {value}", ways.pattern("?s", &g).trim()),
+    )))
+}
+
+/// GeoSPARQL's functions.
+const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
+
 /// The pattern of one condition on `?s`, with `v` for its value, and the property it shows
-/// (none for `exists` and `missing`). `i` numbers its other variables.
+/// (none for `exists`, `missing` and a geometry's type or measure). `i` numbers its other
+/// variables.
 fn condition<'a>(
     sets: &[ApiSet],
     set: &'a ApiSet,
@@ -749,13 +1004,27 @@ fn condition<'a>(
     i: usize,
 ) -> Result<(String, Option<&'a Field>), HttpError> {
     let bad = |m: String| HttpError(422, m);
-    let f = set
-        .fields
-        .iter()
-        .find(|f| f.key == w.key)
-        .ok_or_else(|| bad(format!("{} has no key {}", set.title, w.key)))?;
-    let (kind, _) = kind(sets, f);
-    let path = &f.path;
+    let any = format!("?any{i}");
+    let (kind, f, binds, binds_any) = match of_geometry(set, &w.key, v)? {
+        Some((kind, binds)) => {
+            // Whether there is a geometry at all asks nothing of it: a hundred times faster on
+            // a million resources than reading the type of each.
+            let binds_any = match &set.geometry {
+                Some(ways) if w.key == GEOMETRY_TYPE => ways.pattern("?s", &any),
+                _ => of_geometry(set, &w.key, &any)?.unwrap_or_default().1,
+            };
+            (kind, None, binds, binds_any)
+        }
+        None => {
+            let f = set
+                .fields
+                .iter()
+                .find(|f| f.key == w.key)
+                .ok_or_else(|| bad(format!("{} has no key {}", set.title, w.key)))?;
+            let binds = |v: &str| format!("?s {} {v} .", f.path);
+            (kind(sets, f).0, Some(f), binds(v), binds(&any))
+        }
+    };
     let value = w.value.trim();
     // A text to find may be a space; other values are read without their spaces around.
     let exact = matches!(w.op.as_str(), "has" | "matches");
@@ -772,26 +1041,27 @@ fn condition<'a>(
     // A reference or an IRI contains a text in its label or its IRI (#1217): what the grid's
     // filter box of that column finds.
     if w.op == "contains" && matches!(kind, "reference" | "iri") {
-        let text = match reference(sets, f).and_then(|t| t.label.clone()) {
+        let label = f.and_then(|f| reference(sets, f)?.label.clone());
+        let text = match label {
             Some(label) => {
                 return Ok((
                     format!(
-                        "?s {path} {v} . OPTIONAL {{ {v} {label} ?cl{i} }} FILTER(CONTAINS(LCASE(STR({v})), {x}) || CONTAINS(LCASE(STR(COALESCE(?cl{i}, \"\"))), {x}))",
+                        "{binds} OPTIONAL {{ {v} {label} ?cl{i} }} FILTER(CONTAINS(LCASE(STR({v})), {x}) || CONTAINS(LCASE(STR(COALESCE(?cl{i}, \"\"))), {x}))",
                         x = lower()
                     ),
-                    Some(f),
+                    f,
                 ));
             }
             None => format!("CONTAINS(LCASE(STR({v})), {})", lower()),
         };
-        return Ok((format!("?s {path} {v} . FILTER({text})"), Some(f)));
+        return Ok((format!("{binds} FILTER({text})"), f));
     }
     let filter = match w.op.as_str() {
         "exists" => {
-            return Ok((format!("FILTER EXISTS {{ ?s {path} ?any{i} }}"), None));
+            return Ok((format!("FILTER EXISTS {{ {binds_any} }}"), None));
         }
         "missing" => {
-            return Ok((format!("FILTER NOT EXISTS {{ ?s {path} ?any{i} }}"), None));
+            return Ok((format!("FILTER NOT EXISTS {{ {binds_any} }}"), None));
         }
         "contains" => format!("CONTAINS(LCASE(STR({v})), {})", lower()),
         "starts" => format!("STRSTARTS(LCASE(STR({v})), {})", lower()),
@@ -836,24 +1106,39 @@ fn condition<'a>(
             format!("{v} {sign} {n}")
         }
     };
-    Ok((format!("?s {path} {v} . FILTER({filter})"), Some(f)))
+    Ok((format!("{binds} FILTER({filter})"), f))
 }
 
 /// The class of `m` and the patterns of its conditions (but the `skip`th) on `?s`, with the
 /// columns they show.
 type Pattern<'a> = (&'a ApiSet, Vec<String>, Vec<Column<'a>>);
-/// With `near`, a map area narrows a line way by its lines' boxes (see
-/// [`crate::geometry_ways::Ways::near`]); the SPARQL shown to users has no `near`.
+
+/// What a search's queries run on, and until when.
+#[derive(Clone, Copy)]
+struct Run<'a> {
+    entry: &'a Entry,
+    view: &'a View,
+    until: Option<std::time::Instant>,
+}
+
+impl Run<'_> {
+    fn left(&self) -> Option<Duration> {
+        self.until
+            .map(|d| d.saturating_duration_since(std::time::Instant::now()))
+    }
+}
+
+/// `area` is that of `m` ([`area_of`]). With `run`, the patterns are to be run there: a line way
+/// is narrowed by its lines' boxes (see [`crate::geometry_ways::Ways::near`]) and the resources
+/// near another class are listed. The SPARQL shown to users is made without.
 fn pattern<'a>(
     sets: &'a [ApiSet],
     m: &Model,
+    area: Option<&Area>,
     skip: Option<usize>,
-    near: Option<(&Entry, &View)>,
+    run: Option<Run<'_>>,
 ) -> Result<Pattern<'a>, HttpError> {
-    let set = sets
-        .iter()
-        .find(|s| s.slug == m.class || s.class.as_str() == m.class)
-        .ok_or_else(|| HttpError(404, format!("No class {} to search", m.class)))?;
+    let set = class_of(sets, m)?;
     // Records are resources with an IRI (#1382): a blank node has no address to open, page or
     // link to, so it is neither listed nor counted.
     let mut pattern = vec![set.members("?s"), "FILTER(isIRI(?s))".to_owned()];
@@ -861,25 +1146,45 @@ fn pattern<'a>(
         let ids: Vec<String> = m.ids.iter().map(ToString::to_string).collect();
         pattern.insert(0, format!("VALUES ?s {{ {} }}", ids.join(" ")));
     }
-    if let Some(wkt) = &m.area {
-        let geometry = set.geometry.as_ref().ok_or_else(|| {
-            HttpError(
-                422,
-                format!("{} has no geometry to search a map area on", set.title),
-            )
-        })?;
-        let geometry = match near {
-            Some((entry, view)) => geometry.near(entry, view, "?s", wkt),
-            None => geometry.clone(),
-        };
-        pattern.push(geometry.filtered(
-            "?s",
-            "?area",
-            &format!("FILTER(<{GEOF}sfIntersects>(?area, \"{wkt}\"^^<{WKT}>))"),
-        ));
+    if let (Some(area), Some(ways)) = (area, &set.geometry) {
+        // A search reads its whole class, for its rows as for its count: they are in order. So
+        // MINUS for disjoint, 4 times faster on a million resources than a test of each.
+        let filter = area.filter(ways, "?s", true, run.map(|r| (r.entry, r.view)));
+        if area.is_disjoint() {
+            pattern.push(format!(
+                "FILTER EXISTS {{ {} }}",
+                ways.pattern("?s", "?areaG")
+            ));
+        }
+        pattern.push(filter.sparql.trim_start().to_owned());
     }
+    if let Some(of) = &m.near {
+        // Of the search's own resources, as far as every query of it keeps them alike: not its
+        // conditions, one of which a facet's values leave out.
+        let mine = match run {
+            Some(_) => pattern.join(" "),
+            None => set.members("?s"),
+        };
+        let narrow = m.area.is_some() || !m.ids.is_empty();
+        let nearest = m.distance() == Some(&By::Near);
+        pattern.push(near_pattern(sets, set, of, mine, narrow, nearest, run)?);
+    }
+    let (kept, columns) = condition_patterns(sets, set, &m.conditions, skip)?;
+    pattern.extend(kept);
+    Ok((set, pattern, columns))
+}
+
+/// The patterns of `conditions` (but the `skip`th) on `?s`, a resource of `set`, and the
+/// columns they show.
+fn condition_patterns<'a>(
+    sets: &[ApiSet],
+    set: &'a ApiSet,
+    conditions: &[Condition],
+    skip: Option<usize>,
+) -> Result<(Vec<String>, Vec<Column<'a>>), HttpError> {
+    let mut pattern = Vec::new();
     let mut columns: Vec<Column> = Vec::new();
-    for (i, w) in m.conditions.iter().enumerate() {
+    for (i, w) in conditions.iter().enumerate() {
         if skip == Some(i) {
             continue;
         }
@@ -907,7 +1212,55 @@ fn pattern<'a>(
             pattern.push(branches.join(" UNION "));
         }
     }
-    Ok((set, pattern, columns))
+    Ok((pattern, columns))
+}
+
+/// The filter that keeps the resources `?s` of `set`, those of `mine` (patterns), with a
+/// geometry at most `of.dist` metres from one of another resource that `of` finds (#1677): the
+/// list of them, made for `run`, or plain SPARQL without it.
+fn near_pattern(
+    sets: &[ApiSet],
+    set: &ApiSet,
+    of: &Near,
+    mine: String,
+    narrow: bool,
+    nearest: bool,
+    run: Option<Run<'_>>,
+) -> Result<String, HttpError> {
+    let other = sets
+        .iter()
+        .find(|s| s.slug == of.class || s.class.as_str() == of.class)
+        // The Search page knows this message by its text (search-near.js).
+        .ok_or_else(|| HttpError::bad_request(format!("near: no class {} to search", of.class)))?;
+    let side = |set: &'_ ApiSet| {
+        set.geometry.clone().ok_or_else(|| {
+            HttpError(
+                422,
+                format!("{} has no geometry to search a distance on", set.title),
+            )
+        })
+    };
+    let (my_ways, their_ways) = (side(set)?, side(other)?);
+    // The other class's resources as a search of it finds them.
+    let mut theirs = vec![other.members("?s"), "FILTER(isIRI(?s))".to_owned()];
+    theirs.extend(condition_patterns(sets, other, &of.conditions, None)?.0);
+    let near = crate::near::Near {
+        mine: crate::near::Side {
+            members: mine,
+            ways: &my_ways,
+        },
+        theirs: crate::near::Side {
+            members: theirs.join(" "),
+            ways: &their_ways,
+        },
+        dist: of.dist,
+        narrow,
+        nearest,
+    };
+    match run {
+        Some(run) => Ok(near.values(run.entry, run.view, run.left())?.to_string()),
+        None => Ok(near.sparql()),
+    }
 }
 
 /// How a search's SPARQL is asked for.
@@ -925,13 +1278,14 @@ enum Ask {
 fn sparql<'a>(
     sets: &'a [ApiSet],
     m: &Model,
+    area: Option<&Area>,
     limit: usize,
     offset: usize,
     ask: Ask,
-    near: Option<(&Entry, &View)>,
+    run: Option<Run<'_>>,
 ) -> Result<(String, &'a ApiSet, Vec<Column<'a>>), HttpError> {
     let bad = |m: String| HttpError(422, m);
-    let (set, mut pattern, mut columns) = pattern(sets, m, None, near)?;
+    let (set, mut pattern, mut columns) = pattern(sets, m, area, None, run)?;
     // `q`: the label holds the text, case aside (a class without a label path: its IRI).
     if let Some(q) = &m.q {
         let text = match &set.label {
@@ -994,12 +1348,43 @@ fn sparql<'a>(
             _ => select.push(format!("(MIN({0}) AS {0}_)", c.var)),
         }
     }
+    // The distance to sort by, last, so that the columns keep their places: the least of the
+    // resource's geometries, or the nearest resource's.
+    match (m.distance(), area, &set.geometry) {
+        (Some(By::Area), Some(area), Some(ways)) => {
+            pattern.push(format!(
+                "{} BIND({} AS ?areaD)",
+                ways.pattern("?s", "?areaDW"),
+                area.distance_from("?areaDW")
+            ));
+            select.push(format!("(MIN(?areaD) AS {DISTANCE})"));
+        }
+        (Some(By::Near), ..) => {
+            select.push(format!(
+                "(MIN({}) AS {DISTANCE})",
+                crate::near::DISTANCE_VAR
+            ));
+        }
+        _ => {}
+    }
     // By label, or by a column with one value per row (#81), then by label and IRI so that
     // pages follow each other.
     let by = match &m.sort {
         None => String::new(),
-        Some((key, _)) if key == "label" => String::new(),
-        Some((key, desc)) => {
+        Some(Sort {
+            by: By::Area | By::Near,
+            desc,
+        }) => match desc {
+            true => format!("DESC({DISTANCE}) "),
+            false => format!("{DISTANCE} "),
+        },
+        Some(Sort {
+            by: By::Key(key), ..
+        }) if key == "label" => String::new(),
+        Some(Sort {
+            by: By::Key(key),
+            desc,
+        }) => {
             let Some(c) = columns.iter().find(|c| &c.field.key == key) else {
                 return Err(bad(format!(
                     "Sort by {key}: it is no condition's or shown property"
@@ -1021,7 +1406,7 @@ fn sparql<'a>(
             }
         }
     };
-    let label_desc = matches!(&m.sort, Some((k, true)) if k == "label");
+    let label_desc = matches!(&m.sort, Some(Sort { by: By::Key(k), desc: true }) if k == "label");
     let label_order = if label_desc {
         "DESC(LCASE(STR(?l))) ?s"
     } else {
@@ -1058,6 +1443,51 @@ fn number(s: &str) -> Option<String> {
 
 /// The most values `/search/values` gives.
 const MAX_VALUES: usize = 100;
+/// The values of a number key it reads to put a number written in several ways together.
+const MAX_NUMBERS: usize = 10_000;
+
+/// The rows of [`values`] (a value, its resources, its label) with a number written in several
+/// ways once (#1751), counted again over `body` so that a resource with two of them counts once.
+fn by_number(
+    entry: &Entry,
+    found: Vec<Vec<Option<Term>>>,
+    body: &str,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Vec<Vec<Option<Term>>>, HttpError> {
+    let count = |t: &Option<Term>| match t {
+        Some(Term::Literal(l)) => l.value().parse::<u64>().unwrap_or(0),
+        _ => 0,
+    };
+    let counted = found
+        .into_iter()
+        .map(|mut r| {
+            let n = count(&r[1]);
+            (r.swap_remove(0), n)
+        })
+        .collect();
+    let mut merged = crate::numbers::merged(counted);
+    if !merged.several.is_empty() {
+        let query = format!(
+            "SELECT ?same (COUNT(DISTINCT ?s) AS ?n) WHERE {{ {} {body} }} GROUP BY ?same",
+            crate::numbers::same_values(&merged.several, "?v")
+        );
+        for r in crate::ogc::run(entry, &query, timeout, view)? {
+            if let Some(c) = merged.counted.get_mut(count(&r[0]) as usize) {
+                c.1 = count(&r[1]);
+            }
+        }
+        merged.counted.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    }
+    Ok(merged
+        .counted
+        .into_iter()
+        .map(|(v, n)| {
+            let n = tripletrail::oxigraph::model::Literal::from(n);
+            vec![v, Some(n.into()), None]
+        })
+        .collect())
+}
 
 /// `GET /{ds}/search/values?m=&key=&at=&q=&limit=`: the values `key` takes among the
 /// resources the search finds, most frequent first, with how many resources have each (and a
@@ -1114,20 +1544,44 @@ pub(crate) fn values(
         None => None,
     };
     let sets = sets_for(state, entry, view, Reader::Search)?;
-    let (set, mut pattern, _) = pattern(&sets, &m, at, Some((entry, view)))?;
-    let field = set
-        .fields
-        .iter()
-        .find(|f| f.key == *key)
-        .ok_or_else(|| HttpError(422, format!("{} has no key {key}", set.title)))?;
-    let (kind, _) = kind(&sets, field);
+    let area = area_of(&sets, &m, entry, view)?;
+    let run = Run {
+        entry,
+        view,
+        until: timeout.map(|t| std::time::Instant::now() + t),
+    };
+    let (set, mut pattern, _) = pattern(&sets, &m, area.as_ref(), at, Some(run))?;
+    let timeout = run.left();
+    let (kind, field, binds) = match of_geometry(set, key, "?v")? {
+        Some((kind, binds)) => (kind, None, format!("{binds} FILTER(BOUND(?v))")),
+        None => {
+            let field = set
+                .fields
+                .iter()
+                .find(|f| f.key == *key)
+                .ok_or_else(|| HttpError(422, format!("{} has no key {key}", set.title)))?;
+            (
+                kind(&sets, field).0,
+                Some(field),
+                format!("?s {} ?v .", field.path),
+            )
+        }
+    };
     if let Some(n) = buckets {
         if kind != "number" {
             return Err(HttpError(422, format!("{key} is not a number")));
         }
-        pattern.push(format!("?s {} ?v . FILTER(isNumeric(?v))", field.path));
-        let body = histogram(entry, &pattern, n, timeout, view)?;
-        let mut body = body;
+        pattern.push(format!("{binds} FILTER(isNumeric(?v))"));
+        let mut body = if field.is_some() {
+            histogram(entry, &pattern, n, timeout, view)?
+        } else {
+            measures(entry, &pattern, n, timeout, view)?
+        };
+        match key {
+            LENGTH => body["unit"] = "m".into(),
+            AREA => body["unit"] = "m2".into(),
+            _ => {}
+        }
         body["key"] = key.into();
         body["kind"] = kind.into();
         return Ok(Reply::bytes(
@@ -1140,13 +1594,13 @@ pub(crate) fn values(
         .geometry
         .as_ref()
         .and_then(|g| g.path())
-        .is_some_and(|g| g.starts_with(&field.path));
+        .is_some_and(|g| field.is_some_and(|f| g.starts_with(&f.path)));
     // A link to another class on the geometry way lists its values like any reference (#1378).
     if (geometry && kind != "reference") || kind == "object" {
         return Err(HttpError(422, format!("{key} has no values to list")));
     }
-    pattern.push(format!("?s {} ?v .", field.path));
-    let label = reference(&sets, field).and_then(|t| t.label.clone());
+    pattern.push(binds);
+    let label = field.and_then(|f| reference(&sets, f)?.label.clone());
     if let Some(label) = &label {
         pattern.push(format!("OPTIONAL {{ ?v {label} ?vl }}"));
     }
@@ -1161,12 +1615,20 @@ pub(crate) fn values(
             literal(&q.to_lowercase())
         ));
     }
+    let body = pattern.join("\n  ");
     let query = format!(
-        "SELECT ?v (COUNT(DISTINCT ?s) AS ?n) (MIN(?vl) AS ?l) WHERE {{\n  {}\n}}\nGROUP BY ?v\nORDER BY DESC(?n) ?v\nLIMIT {}",
-        pattern.join("\n  "),
-        limit + 1
+        "SELECT ?v (COUNT(DISTINCT ?s) AS ?n) (MIN(?vl) AS ?l) WHERE {{\n  {body}\n}}\nGROUP BY ?v\nORDER BY DESC(?n) ?v\nLIMIT {}",
+        // Numbers are listed by their value: another way to write one may lie beyond the cut.
+        if kind == "number" {
+            MAX_NUMBERS
+        } else {
+            limit + 1
+        }
     );
-    let found = crate::ogc::run(entry, &query, timeout, view)?;
+    let mut found = crate::ogc::run(entry, &query, timeout, view)?;
+    if kind == "number" {
+        found = by_number(entry, found, &body, timeout, view)?;
+    }
     let more = found.len() > limit;
     let values: Vec<_> = found
         .iter()
@@ -1178,7 +1640,7 @@ pub(crate) fn values(
             };
             let mut v = match r[0].as_ref()? {
                 Term::NamedNode(n) => json!({"value": n.as_str(), "iri": true}),
-                Term::Literal(l) => json!({"value": l.value()}),
+                t @ Term::Literal(_) => json!({"value": crate::numbers::value_text(t)}),
                 other => json!({"value": other.to_string()}),
             };
             if let Some(Term::Literal(l)) = &r[2] {
@@ -1236,6 +1698,92 @@ fn histogram(
     };
     let total = number(&row[2]).unwrap_or(0.0) as u64;
     let whole = number(&row[3]) == Some(1.0);
+    bars((lo, hi), total, whole, n, |n, width| {
+        let lit = |x: f64| format!("({x})");
+        let found = crate::ogc::run(
+            entry,
+            &format!(
+                "SELECT ?b (COUNT(DISTINCT ?s) AS ?c) WHERE {{\n  {body}\n  \
+                 BIND(IF(?v >= {hi}, {last}, FLOOR((?v - {lo}) / {width})) AS ?b)\n}}\nGROUP BY ?b",
+                hi = lit(hi),
+                last = n - 1,
+                lo = lit(lo),
+                width = lit(width),
+            ),
+            timeout,
+            view,
+        )?;
+        let mut counts = vec![0u64; n];
+        for r in &found {
+            if let (Some(b), Some(c)) = (number(&r[0]), number(&r[1])) {
+                let b = (b.max(0.0) as usize).min(n - 1);
+                counts[b] += c as u64;
+            }
+        }
+        Ok(counts)
+    })
+}
+
+/// [`histogram`] of the length or area of each geometry, in one pass: measuring them is what
+/// takes the time, and a query for the range and one for the buckets would each do it.
+fn measures(
+    entry: &Entry,
+    pattern: &[String],
+    n: usize,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Value, HttpError> {
+    // Each resource by a hash of its IRI, with a measure: 16 bytes a row.
+    use std::hash::BuildHasher as _;
+    let hasher = std::collections::hash_map::RandomState::new();
+    let mut found: Vec<(u64, f64)> = Vec::new();
+    let query = format!("SELECT ?s ?v WHERE {{\n  {}\n}}", pattern.join("\n  "));
+    crate::ogc::each_row(entry, &query, timeout, view, |row| {
+        if let [Some(Term::NamedNode(s)), Some(Term::Literal(v))] = row
+            && let Ok(v) = v.value().parse::<f64>()
+            && v.is_finite()
+        {
+            found.push((hasher.hash_one(s.as_str()), v));
+        }
+    })?;
+    let mut resources: Vec<u64> = found.iter().map(|(s, _)| *s).collect();
+    resources.sort_unstable();
+    resources.dedup();
+    let total = resources.len() as u64;
+    if total == 0 {
+        return Ok(json!({ "min": null, "max": null, "total": 0, "buckets": [] }));
+    }
+    let (lo, hi) = found
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, v)| {
+            (lo.min(*v), hi.max(*v))
+        });
+    let whole = found.iter().all(|(_, v)| v.fract() == 0.0);
+    bars((lo, hi), total, whole, n, |n, width| {
+        let mut placed: Vec<(usize, u64)> = found
+            .iter()
+            .map(|(s, v)| ((((v - lo) / width).floor() as usize).min(n - 1), *s))
+            .collect();
+        placed.sort_unstable();
+        placed.dedup();
+        let mut counts = vec![0u64; n];
+        for (bucket, _) in placed {
+            counts[bucket] += 1;
+        }
+        Ok(counts)
+    })
+}
+
+/// The answer of [`histogram`] for `total` resources with values from `lo` to `hi`, `whole`
+/// when all are whole numbers. `counts` gives the resources in each of a number of buckets of
+/// a width.
+fn bars(
+    (lo, hi): (f64, f64),
+    total: u64,
+    whole: bool,
+    n: usize,
+    counts: impl FnOnce(usize, f64) -> Result<Vec<u64>, HttpError>,
+) -> Result<Value, HttpError> {
     let range = json!({ "min": lo, "max": hi, "total": total });
     if lo == hi {
         let mut out = range;
@@ -1249,27 +1797,7 @@ fn histogram(
     } else {
         (n, (hi - lo) / n as f64)
     };
-    let lit = |x: f64| format!("({x})");
-    let found = crate::ogc::run(
-        entry,
-        &format!(
-            "SELECT ?b (COUNT(DISTINCT ?s) AS ?c) WHERE {{\n  {body}\n  \
-             BIND(IF(?v >= {hi}, {last}, FLOOR((?v - {lo}) / {width})) AS ?b)\n}}\nGROUP BY ?b",
-            hi = lit(hi),
-            last = n - 1,
-            lo = lit(lo),
-            width = lit(width),
-        ),
-        timeout,
-        view,
-    )?;
-    let mut counts = vec![0u64; n];
-    for r in &found {
-        if let (Some(b), Some(c)) = (number(&r[0]), number(&r[1])) {
-            let b = (b.max(0.0) as usize).min(n - 1);
-            counts[b] += c as u64;
-        }
-    }
+    let counts = counts(n, width)?;
     let buckets: Vec<Value> = counts
         .iter()
         .enumerate()
@@ -1299,7 +1827,8 @@ pub(crate) fn query_text(
 ) -> Result<Reply, HttpError> {
     let m = model(params)?;
     let sets = sets_for(state, entry, view, Reader::Search)?;
-    let (query, _, _) = sparql(&sets, &m, rows(params)?, 0, Ask::Whole, None)?;
+    let area = area_of(&sets, &m, entry, view)?;
+    let (query, _, _) = sparql(&sets, &m, area.as_ref(), rows(params)?, 0, Ask::Whole, None)?;
     Ok(Reply::bytes(
         200,
         "application/sparql-query; charset=utf-8",
@@ -1308,18 +1837,18 @@ pub(crate) fn query_text(
 }
 
 fn rows(params: &Params) -> Result<usize, HttpError> {
-    rows_up_to(params, MAX_ROWS)
+    rows_up_to(params, MAX_ROWS, DEFAULT_ROWS)
 }
 
-/// `limit`, from 1 to `max`, or [`DEFAULT_ROWS`].
-fn rows_up_to(params: &Params, max: usize) -> Result<usize, HttpError> {
+/// `limit`, from 1 to `max`, or `default`.
+fn rows_up_to(params: &Params, max: usize, default: usize) -> Result<usize, HttpError> {
     match params.get("limit") {
         Some(l) => l
             .parse::<usize>()
             .ok()
             .filter(|l| (1..=max).contains(l))
             .ok_or_else(|| HttpError::bad_request(format!("limit is a number from 1 to {max}"))),
-        None => Ok(DEFAULT_ROWS),
+        None => Ok(default),
     }
 }
 
@@ -1352,7 +1881,13 @@ pub(crate) fn results(
             )));
         }
     };
-    let limit = rows_up_to(params, if csv { MAX_CSV_ROWS } else { MAX_ROWS })?;
+    // A CSV is a file to keep, not a page: nothing in it would say that it stopped at 100 rows
+    // (#1789).
+    let limit = if csv {
+        rows_up_to(params, MAX_CSV_ROWS, MAX_CSV_ROWS)?
+    } else {
+        rows(params)?
+    };
     let offset = match params.get("offset") {
         None => 0,
         Some(o) => o
@@ -1364,10 +1899,16 @@ pub(crate) fn results(
             })?,
     };
     let sets = sets_for(state, entry, view, Reader::Search)?;
-    let (query, set, columns) = sparql(&sets, &m, limit, offset, Ask::Rows, Some((entry, view)))?;
-    let (counting, _, _) = sparql(&sets, &m, limit, 0, Ask::Count, Some((entry, view)))?;
-    let deadline = timeout.map(|t| std::time::Instant::now() + t);
-    let left = || deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
+    let area = area_of(&sets, &m, entry, view)?;
+    let area = area.as_ref();
+    let run = Run {
+        entry,
+        view,
+        until: timeout.map(|t| std::time::Instant::now() + t),
+    };
+    let left = || run.left();
+    let (query, set, columns) = sparql(&sets, &m, area, limit, offset, Ask::Rows, Some(run))?;
+    let (counting, _, _) = sparql(&sets, &m, area, limit, 0, Ask::Count, Some(run))?;
     let found = crate::ogc::run(entry, &query, left(), view)?;
     let total = match crate::ogc::run(entry, &counting, left(), view)?
         .first()
@@ -1547,6 +2088,13 @@ pub(crate) fn results(
                 "describe": describe_link(origin, ds, s.as_str()),
                 "values": values,
             });
+            // In metres, the last column when the rows are sorted by it.
+            if m.distance().is_some()
+                && let Some(Some(Term::Literal(l))) = r.last()
+                && let Ok(metres) = l.value().parse::<f64>()
+            {
+                row["distance"] = metres.into();
+            }
             if !left_out.is_empty() {
                 row["moreValues"] = left_out.into();
             }
@@ -1564,7 +2112,8 @@ pub(crate) fn results(
         })
         .collect();
     if csv {
-        return Ok(csv_reply(&set.slug, &columns, &rows));
+        let distance = m.distance().is_some();
+        return Ok(csv_reply(&set.slug, &columns, &rows, distance));
     }
     let body = json!({
         "class": set.slug,
@@ -1574,7 +2123,11 @@ pub(crate) fn results(
         "more": more,
         "columns": columns,
         "rows": rows,
-        "sparql": query,
+        // The list of those near another class is no query to read (#1677).
+        "sparql": match m.near {
+            Some(_) => sparql(&sets, &m, area, limit, offset, Ask::Rows, None)?.0,
+            None => query,
+        },
     });
     Ok(Reply::bytes(
         200,
@@ -1585,8 +2138,9 @@ pub(crate) fn results(
 
 /// The rows of a search as CSV (#81): `iri`, `label`, then a column per key; a resource is its
 /// IRI, several values are joined with ` | `, and a cell that a spreadsheet would run as a
-/// formula gets a `'` before it, as the REST API's CSV does.
-fn csv_reply(class: &str, columns: &[serde_json::Value], rows: &[serde_json::Value]) -> Reply {
+/// formula gets a `'` before it, as the REST API's CSV does. With `distance`, the metres the
+/// rows are sorted by come last.
+fn csv_reply(class: &str, columns: &[Value], rows: &[Value], distance: bool) -> Reply {
     fn cell(v: &serde_json::Value) -> String {
         match v {
             serde_json::Value::Null => String::new(),
@@ -1619,6 +2173,7 @@ fn csv_reply(class: &str, columns: &[serde_json::Value], rows: &[serde_json::Val
     let header: Vec<String> = ["iri", "label"]
         .into_iter()
         .chain(keys.iter().copied())
+        .chain(distance.then_some("distance (m)"))
         .map(quote)
         .collect();
     out.push_str(&header.join(","));
@@ -1627,6 +2182,9 @@ fn csv_reply(class: &str, columns: &[serde_json::Value], rows: &[serde_json::Val
         let mut line = vec![quote(&cell(&row["iri"])), quote(&cell(&row["label"]))];
         for k in &keys {
             line.push(quote(&cell(&row["values"][*k])));
+        }
+        if distance {
+            line.push(quote(&cell(&row["distance"])));
         }
         out.push_str(&line.join(","));
         out.push_str("\r\n");

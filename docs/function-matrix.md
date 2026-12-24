@@ -131,7 +131,7 @@ behaviour changes in the target state have a note.
 
 | Group | Functions (as in the plan) | Kind | Status | Impl | Target state / issues |
 |---|---|---|---|---|---|
-| B.1 Constructors | `ST_Collect`, `ST_MakeLine` (S + A), `ST_MakeEnvelope`, `ST_MakePoint*`, `ST_Point*`, `ST_MakePolygon`, `ST_Polygon`, `ST_LineFromMultiPoint`, `ST_TileEnvelope`, `ST_HexagonGrid`/`ST_SquareGrid` (T), `ST_Hexagon`, `ST_Square`, `ST_Letters` | S, A, T | ✅ | own | |
+| B.1 Constructors | `ST_Collect`, `ST_MakeLine` (S + A), `ST_MakeEnvelope`, `ST_MakePoint` (`x, y [, z [, m]]`), `ST_MakePointM` (`x, y, m`), `ST_Point` (`x, y [, srid]`), `ST_PointZ`/`ST_PointM` (`x, y, z or m [, srid]`), `ST_PointZM` (`x, y, z, m [, srid]`), `ST_MakePolygon`, `ST_Polygon`, `ST_LineFromMultiPoint`, `ST_TileEnvelope`, `ST_HexagonGrid`/`ST_SquareGrid` (T), `ST_Hexagon`, `ST_Square`, `ST_Letters` | S, A, T | ✅ | own | |
 | B.2 Accessors | `ST_Boundary`, `ST_Envelope`, `ST_Dimension`, `ST_NDims`, `ST_HasZ/M`, `ST_Dump*` (T), `ST_StartPoint`, `ST_PointN`, `ST_NPoints`, rings, `ST_GeometryN`, `ST_Is*`, `ST_X/Y/Z/M`, `ST_MemSize`, `ST_Summary`, curve/patch accessors | S, T | ✅ | own | |
 | B.3 Editors | `ST_AddPoint`, `ST_SetPoint`, `ST_Collection*`, `ST_Multi`, `ST_Force*`, `ST_FlipCoordinates`, `ST_SwapOrdinates`, `ST_Reverse`, `ST_LineExtend`, `ST_Project`, `ST_Segmentize`, `ST_RemoveRepeatedPoints`, `ST_SnapToGrid`, `ST_Snap`, `ST_QuantizeCoordinates`, `ST_ShiftLongitude`, `ST_WrapX`, curve functions | S | ✅ | own, geo | |
 | B.4 Validation | `ST_IsValid`, `ST_IsValidReason`, `ST_IsValidDetail`, `ST_MakeValid` | S | ✅ | own | |
@@ -205,11 +205,11 @@ network built from one. That contract is unchanged in the target state.
 | `rail:routeGeometry`, `rail:routeAsList` | S | ✅ | | |
 | `rail:routeAt` (time-dependent) | T | ✅ | | |
 | `rail:paretoRoutes` | T | ✅ | | |
-| `rail:alternativeRoutes` | T | ✅ | | ✅ #946 |
+| `tt:alternativeRoutes` | T | ✅ | | ✅ #946 |
 | `rail:checkTopology`, `rail:conflate` | T | ✅ | | |
 | `rail:materializeRelations` (write `geo:sf*` triples for a whole graph) | Update | ⬜ | Not built; no issue. | none |
 | Route results joined back to the data (`pgr:node`/`pgr:edge` → triples → spatial FILTER) | | ✅ | Service rows look up their triples laterally, so "route, then signals within 50 m" runs in 0.82 s on the large set (17 s before; PostGIS 1.16 s). | ✅ #75 (#64) |
-| Profiles: `era-micro`, `era-micro-reversing`, `era-sol`, `generic-triples`, `rinf-compatibility.ttl` | config | ✅ | | |
+| Profiles: `era-micro`, `era-micro-reversing`, `era-micro-stations`, `era-sol`, `era-sol-tracks`, `era-hybrid`, `generic-triples`, `rinf-compatibility.ttl` | config | ✅ | | |
 | Profiles: RailTopoModel, OSM railway, OpenTNF | config | ⬜ | Data, not code; no issue. | none |
 
 ---

@@ -39,6 +39,8 @@ const AI_JS: &str = include_str!("../ui/tools/ai.js");
 const BUILDER_JS: &str = include_str!("../ui/tools/builder.js");
 const SEARCH_FACETS_JS: &str = include_str!("../ui/tools/search-facets.js");
 const SEARCH_MAP_JS: &str = include_str!("../ui/tools/search-map.js");
+const SEARCH_NEAR_JS: &str = include_str!("../ui/tools/search-near.js");
+const SEARCH_WHERE_JS: &str = include_str!("../ui/tools/search-where.js");
 const IMPORT_JS: &str = include_str!("../ui/admin/import.js");
 const RECORDS_JS: &str = include_str!("../ui/admin/records.js");
 const RECORDS_EDIT_JS: &str = include_str!("../ui/admin/records-edit.js");
@@ -55,6 +57,7 @@ const KIT_JS: &str = include_str!("../ui/core/kit.js");
 const QUERY_JS: &str = include_str!("../ui/tools/query.js");
 const MODULES_JS: &str = include_str!("../ui/admin/modules.js");
 const TEXT_JS: &str = include_str!("../ui/core/text.js");
+const WKT_JS: &str = include_str!("../ui/core/wkt.js");
 const TOOLS_HTML: &str = include_str!("../ui/tools/index.html");
 const SHELL_JS: &str = include_str!("../ui/tools/shell.js");
 const SIGN_IN_JS: &str = include_str!("../ui/tools/sign-in.js");
@@ -68,6 +71,7 @@ const MODULES: &[(&str, &str, &str)] = &[
     ("core", "kit.js", KIT_JS),
     ("core", "text.js", TEXT_JS),
     ("core", "forms.js", FORMS_JS),
+    ("core", "wkt.js", WKT_JS),
     ("core", "map-share.js", MAP_SHARE_JS),
     ("tools", "ai.js", AI_JS),
     ("tools", "query.js", QUERY_JS),
@@ -79,6 +83,8 @@ const MODULES: &[(&str, &str, &str)] = &[
     ("tools", "builder.js", BUILDER_JS),
     ("tools", "search-facets.js", SEARCH_FACETS_JS),
     ("tools", "search-map.js", SEARCH_MAP_JS),
+    ("tools", "search-near.js", SEARCH_NEAR_JS),
+    ("tools", "search-where.js", SEARCH_WHERE_JS),
     ("tools", "explore.js", EXPLORE_JS),
     ("tools", "api.js", API_JS),
     ("tools", "graphql.js", GRAPHQL_JS),
@@ -418,6 +424,14 @@ pub(crate) fn serve(
                 .replace("{{CUSTOM_CSS}}", brand.css_link())
                 .replace("{{MAP_VIEWS}}", &html_attribute(&map_views.to_string()))
                 .replace("{{UI_HOME}}", brand.defaults.home.unwrap_or("datasets"))
+                .replace(
+                    "{{AUTH}}",
+                    if state.auth.is_some() {
+                        "keys"
+                    } else {
+                        "token"
+                    },
+                )
                 .replace("{{UI_THEME}}", brand.defaults.theme.unwrap_or("auto"))
                 .replace(
                     "{{MAP_VIEW}}",
@@ -1165,6 +1179,8 @@ mod tests {
             ("builder.js", super::BUILDER_JS),
             ("search-facets.js", super::SEARCH_FACETS_JS),
             ("search-map.js", super::SEARCH_MAP_JS),
+            ("search-near.js", super::SEARCH_NEAR_JS),
+            ("search-where.js", super::SEARCH_WHERE_JS),
             ("import.js", super::IMPORT_JS),
             ("records.js", super::RECORDS_JS),
             ("records-edit.js", super::RECORDS_EDIT_JS),
@@ -1181,6 +1197,7 @@ mod tests {
             ("query.js", super::QUERY_JS),
             ("modules.js", super::MODULES_JS),
             ("text.js", super::TEXT_JS),
+            ("wkt.js", super::WKT_JS),
             ("tools/index.html", super::TOOLS_HTML),
             ("shell.js", super::SHELL_JS),
             ("sign-in.js", super::SIGN_IN_JS),

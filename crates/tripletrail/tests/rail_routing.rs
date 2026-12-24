@@ -72,6 +72,7 @@ PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
 PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 "#;
 
 const TRACKS: &str = r#"
@@ -751,14 +752,14 @@ fn network_info() {
     assert_eq!(strs(&r), [["true"]]);
 }
 
-/// `rail:alternativeRoutes` (#946) from a to d: t1-t2-t3 costs 3, t1-t4-t5 costs 5 and t6 10.
+/// `tt:alternativeRoutes` (#946) from a to d: t1-t2-t3 costs 3, t1-t4-t5 costs 5 and t6 10.
 #[test]
 fn alternative_routes_differ() {
     let e = engine();
     let ask = |from: &str, extra: &str, edges: &str| {
         format!(
             r#"{PREFIXES} SELECT ?path ?edges ?cost WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:alternativeRoutes ; pgr:start_vid ex:{from} ; pgr:end_vid ex:d ;
+            [] pgr:function tt:alternativeRoutes ; pgr:start_vid ex:{from} ; pgr:end_vid ex:d ;
                {extra} pgr:path_id ?path ; pgr:route_list ?edges ; pgr:edge ?last ;
                pgr:agg_cost ?cost .
             {edges} }} FILTER(!BOUND(?last)) }} ORDER BY ?path"#
@@ -777,20 +778,20 @@ fn alternative_routes_differ() {
     // By default no route costs more than 1.5 times the best.
     assert_eq!(find("a", "pgr:K 3 ;", TRACKS), [one]);
     assert_eq!(
-        find("a", "pgr:K 3 ; pgr:max_stretch 2 ;", TRACKS),
+        find("a", "pgr:K 3 ; tt:max_stretch 2 ;", TRACKS),
         [one, two]
     );
-    let all = "pgr:K 9 ; pgr:max_stretch 4 ;";
+    let all = "pgr:K 9 ; tt:max_stretch 4 ;";
     assert_eq!(find("a", all, TRACKS), [one, two, three]);
-    assert_eq!(find("a", "pgr:K 2 ; pgr:max_stretch 4 ;", TRACKS).len(), 2);
+    assert_eq!(find("a", "pgr:K 2 ; tt:max_stretch 4 ;", TRACKS).len(), 2);
     // t1 is a fifth of the second route.
-    let apart = format!("{all} pgr:max_shared 0.1 ;");
+    let apart = format!("{all} tt:max_shared 0.1 ;");
     assert_eq!(find("a", &apart, TRACKS), [one, "2 t6 10"]);
     // The tracks of one gauge count as one line; an edge without a value is a line of its own:
     // t3, a third of the first route, does not make the second another line.
-    let gauge = format!("{all} pgr:group_by \"c_gauge\" ;");
+    let gauge = format!("{all} tt:group_by \"c_gauge\" ;");
     assert_eq!(find("a", &gauge, TRACKS), [one, "2 t6 10"]);
-    let electrified = format!("{all} pgr:group_by \"?c_electrified\" ;");
+    let electrified = format!("{all} tt:group_by \"?c_electrified\" ;");
     assert_eq!(find("a", &electrified, TRACKS), [one]);
     // A constraint leaves t3 out.
     let wired = format!("{all} pgr:constraint \"?c_electrified\" ;");
@@ -818,21 +819,34 @@ fn alternative_routes_differ() {
     for (extra, why) in [
         ("", "needs pgr:K"),
         ("pgr:K 0 ;", "pgr:K must be at least 1"),
-        ("pgr:K 3 ; pgr:max_shared 1.5 ;", "between 0 and 1"),
-        ("pgr:K 3 ; pgr:max_stretch 0.9 ;", "at least 1"),
-        ("pgr:K 3 ; pgr:group_by \"gauge\" ;", "?c_* column"),
+        ("pgr:K 3 ; tt:max_shared 1.5 ;", "between 0 and 1"),
+        ("pgr:K 3 ; tt:max_stretch 0.9 ;", "at least 1"),
+        ("pgr:K 3 ; tt:group_by \"gauge\" ;", "?c_* column"),
         (
-            "pgr:K 3 ; pgr:group_by \"c_line\" ;",
+            "pgr:K 3 ; tt:group_by \"c_line\" ;",
             "does not project ?c_line",
         ),
         ("pgr:K 3 ; pgr:engine \"ch\" ;", "contraction hierarchy"),
     ] {
         refused(&ask("a", extra, TRACKS), why);
     }
-    let ksp = ask("a", "pgr:K 3 ; pgr:max_shared 0.5 ;", TRACKS)
-        .replace("rail:alternativeRoutes", "pgr:pgr_KSP");
+    let elsewhere = ask("a", "pgr:K 3 ;", TRACKS).replace("tt:alt", "rail:alt");
+    refused(&elsewhere, "did you mean tt:alternativeRoutes?");
+    for (extra, why) in [
+        ("pgr:max_shared 0.5 ;", "did you mean tt:max_shared?"),
+        ("tt:max_strech 2 ;", "did you mean tt:max_stretch?"),
+        ("tt:K 3 ;", "did you mean pgr:K?"),
+        (
+            "tt:max_shared 0.5, 0.6 ;",
+            "tt:max_shared is given two different values",
+        ),
+    ] {
+        refused(&ask("a", &format!("pgr:K 3 ; {extra}"), TRACKS), why);
+    }
+    let ksp = ask("a", "pgr:K 3 ; tt:max_shared 0.5 ;", TRACKS)
+        .replace("tt:alternativeRoutes", "pgr:pgr_KSP");
     refused(
         &ksp,
-        "pgr:max_shared, pgr:max_stretch and pgr:group_by are only for",
+        "tt:max_shared, tt:max_stretch and tt:group_by are only for",
     );
 }

@@ -1,0 +1,65 @@
+# Network profile: ERA RINF micro topology -> pgRouting edge set, trains reverse in stations only.
+#
+# Builds an edge-based graph so switch navigability is respected: a vertex is
+# "<net element>#fwd" or "<net element>#bwd" (the element travelled from its origin to its end,
+# or the reverse), and an edge is a move through a navigable era:NetRelation into the next
+# element, costing that element's era:lengthOfNetLinearElement (metres). Relations with
+# navigability None produce no edge, so a train can never go from one diverging leg of a switch
+# to the other.
+#
+# Same as era-micro.rq plus a reversal edge per element inside an operational point: from
+# "<e>#fwd" to "<e>#bwd" (and back), meaning the train stops at the element's end, reverses and
+# runs back through it. An element is inside an operational point when a running track or siding
+# of the point names it (era:isPartOf or era:hasPart, then the track's era:netReference with an
+# era:hasSequence of elements) and no track of a section of line does: an element that runs over
+# the boundary, and one that no track names, count as the line. On the line a train never
+# reverses.
+#
+# A reversal costs the element's length plus ?reversal metres: how far a train would rather
+# detour than reverse once. Change it in the one VALUES line that sets it. With a cost in another
+# unit (seconds, say), change every ?cost, and ?reversal to that unit.
+#
+# Use it as the edge sub-select of a pgr SERVICE call, or as the pgr:edgeQuery of a named network.
+# To route from element E in either direction, pass both "E#fwd" and "E#bwd" as start_vid.
+#
+# Property names and navigability concepts match RINF data published with ERA ontology 3.1
+# (graph.data.era.europa.eu, repository rinf-plus, checked 2026-10-31).
+PREFIX era: <http://data.europa.eu/949/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX nav: <http://data.europa.eu/949/concepts/navigabilities/>
+SELECT ?id ?source ?target ?cost ?reverse_cost WHERE {
+  {
+    ?r a era:NetRelation ; era:elementA ?a ; era:elementB ?b ;
+       era:isOnOriginOfElementA ?oa ; era:isOnOriginOfElementB ?ob ; era:navigability ?nav .
+    FILTER(?nav IN (nav:AB, nav:Both))
+    ?b era:lengthOfNetLinearElement ?cost .
+    BIND(CONCAT(STR(?a), IF(?oa, "#bwd", "#fwd")) AS ?source)
+    BIND(CONCAT(STR(?b), IF(?ob, "#fwd", "#bwd")) AS ?target)
+    BIND(CONCAT(STR(?r), "#ab") AS ?id)
+  } UNION {
+    ?r a era:NetRelation ; era:elementA ?a ; era:elementB ?b ;
+       era:isOnOriginOfElementA ?oa ; era:isOnOriginOfElementB ?ob ; era:navigability ?nav .
+    FILTER(?nav IN (nav:BA, nav:Both))
+    ?a era:lengthOfNetLinearElement ?cost .
+    BIND(CONCAT(STR(?b), IF(?ob, "#bwd", "#fwd")) AS ?source)
+    BIND(CONCAT(STR(?a), IF(?oa, "#fwd", "#bwd")) AS ?target)
+    BIND(CONCAT(STR(?r), "#ba") AS ?id)
+  } UNION {
+    VALUES ?reversal { 1000 }
+    { SELECT DISTINCT ?e WHERE {
+        ?point a era:OperationalPoint .
+        ?track era:isPartOf|^era:hasPart ?point ; a ?kind ; era:netReference/era:hasSequence/rdf:rest*/rdf:first ?e .
+        FILTER(?kind IN (era:RunningTrack, era:Siding))
+    } }
+    MINUS {
+        ?line a era:SectionOfLine .
+        ?running era:isPartOf|^era:hasPart ?line ; a era:RunningTrack ; era:netReference/era:hasSequence/rdf:rest*/rdf:first ?e .
+    }
+    ?e era:lengthOfNetLinearElement ?l .
+    BIND(CONCAT(STR(?e), "#fwd") AS ?source)
+    BIND(CONCAT(STR(?e), "#bwd") AS ?target)
+    BIND(CONCAT(STR(?e), "#reverse") AS ?id)
+    BIND(?l + ?reversal AS ?cost)
+    BIND(?cost AS ?reverse_cost)
+  }
+}

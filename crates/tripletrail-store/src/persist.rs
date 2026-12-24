@@ -31,6 +31,7 @@
 
 use crate::StoreError;
 use crate::buf::{Buf, Pod};
+use crate::changes::NetChanges;
 use crate::dict::{Dictionary, SavedIndex, index_check, index_slots};
 use crate::geobin::{Saved, SavedBoxes, SavedPart};
 use crate::index::{GRAPH_FIRST, PERM_NAMES, QuadIndex};
@@ -1018,7 +1019,7 @@ fn checkpoint_dir(dir: &Path, n: u64) -> PathBuf {
     dir.join(format!("checkpoint-{n}"))
 }
 
-fn wal_path(dir: &Path, n: u64) -> PathBuf {
+pub(crate) fn wal_path(dir: &Path, n: u64) -> PathBuf {
     dir.join(format!("wal-{n}.log"))
 }
 
@@ -2117,7 +2118,7 @@ impl Disk {
     /// written as text through `decode`.
     pub(crate) fn append(
         &mut self,
-        log: &[([u64; 4], bool)],
+        log: &NetChanges,
         decode: impl Fn([u64; 4]) -> Quad + Sync,
     ) -> io::Result<()> {
         let ticket = self.append_unsynced(log, decode)?;
@@ -2128,7 +2129,7 @@ impl Disk {
     /// to [`Durable::wait`], which returns once the transaction is on disk.
     pub(crate) fn append_unsynced(
         &mut self,
-        log: &[([u64; 4], bool)],
+        log: &NetChanges,
         decode: impl Fn([u64; 4]) -> Quad + Sync,
     ) -> io::Result<u64> {
         // After a failed sync, what was written since may not be on disk, and later syncs
@@ -2139,13 +2140,13 @@ impl Disk {
         // at a time so that the text of a large one is never held whole (#382).
         const PIECE: usize = 16_384;
         let group = PIECE * rayon::current_num_threads().max(1) * 2;
-        for quads in log.chunks(group) {
+        for quads in log.signed().chunks(group) {
             let parts: Vec<String> = quads
                 .par_chunks(PIECE)
                 .map(|chunk| {
                     let mut text = String::new();
-                    for &(q, insert) in chunk {
-                        let sign = if insert { '+' } else { '-' };
+                    for &(q, sign) in chunk {
+                        let sign = if sign > 0 { '+' } else { '-' };
                         text.push_str(&format!("{sign} {} .\n", decode(q)));
                     }
                     text

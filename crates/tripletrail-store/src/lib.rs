@@ -16,6 +16,7 @@
 
 mod bgp;
 mod buf;
+mod changes;
 mod compact;
 mod dataset;
 mod dict;
@@ -29,6 +30,7 @@ mod index;
 mod labels;
 pub mod names;
 pub mod par;
+mod pending;
 mod persist;
 mod ranks;
 mod restore;
@@ -111,6 +113,7 @@ pub use update::{
     WhereRows, read_stored_default_graph,
 };
 
+use changes::NetChanges;
 use dict::{Dictionary, Encoded};
 use index::{Pattern, QuadIndex, Sorter};
 use oxigraph::io::{RdfFormat, RdfParseError, RdfParser};
@@ -118,6 +121,7 @@ use oxigraph::model::{
     GraphName, GraphNameRef, NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, Quad,
     QuadRef, Term, TermRef,
 };
+use pending::Pending;
 use rayon::iter::Either;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -1122,8 +1126,8 @@ impl Store {
         let mut txn = Some(Transaction::new(self));
         let (mut changes, mut batches) = (0usize, 0usize);
         let mut commit = |txn: Transaction<'_>, writer: &mut Option<persist::Disk>| {
-            let pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
-            self.commit(&pending, false, false, writer)?;
+            let mut pending = txn.finish();
+            self.commit(&mut pending, false, false, writer)?;
             batches += 1;
             if fail_after.is_some_and(|n| batches >= n) {
                 if REPLAY_PANICS.get() {
@@ -1303,7 +1307,7 @@ impl Store {
 
     /// Keeps what a commit that made `generation` changed, for [`Store::touched_between`]. A
     /// large commit is not kept: it leaves a gap, and whoever asks across it gets `None`.
-    fn note_touched(&self, generation: u64, pending: &[([u64; 4], bool)]) {
+    fn note_touched(&self, generation: u64, pending: &NetChanges) {
         let mut touched = self.inner.touched.lock_unpoisoned();
         if pending.len() <= TOUCHED_QUADS {
             let mut triples: Vec<[u64; 3]> =
@@ -1541,9 +1545,12 @@ impl Store {
         let mut writer = self.lock_writer_as(from_leader)?;
         let locked = start.elapsed();
         let mut txn = Transaction::new(self);
-        let result = f(&mut txn)?;
+        let result = {
+            let _in = compact::InTransaction::new(&self.inner.gate);
+            f(&mut txn)?
+        };
         // What the caller changed, before the store keeps its entailment up to date.
-        self.check_grant(txn.pending.iter().map(|(q, added)| (*q, *added)))?;
+        self.check_grant(txn.pending.iter())?;
         if !txn.entailed
             && let Some((into, regime)) = self.kept_entailment()
         {
@@ -1551,13 +1558,14 @@ impl Store {
             // OWL 2 RL removal entails the whole store again.
             maintain_pool().install(|| txn.maintain(into.as_ref(), regime));
         }
-        // As a list, without the map's spare capacity: it is the log, the commit and the
-        // changes returned.
+        // One list from here on: it is the log, the commit and the changes returned (#1563).
         let fold = txn.fold;
-        let mut pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
+        let mut pending = txn.finish();
         if pending.len() >= SORT_CHANGES_FROM {
             use rayon::prelude::*;
-            pending.par_sort_unstable_by_key(|(q, _)| (q[2], q[0]));
+            pending
+                .signed_mut()
+                .par_sort_unstable_by_key(|(q, _)| (q[2], q[0]));
         }
         let changed = start.elapsed();
         // Group commit (#709): the log is synced after the writer lock is let go, so that
@@ -1576,7 +1584,7 @@ impl Store {
             durable = Some((Arc::clone(&disk.durable), ticket));
         }
         let logged = start.elapsed();
-        let applied = self.commit(&pending, true, fold, &mut writer)?;
+        let applied = self.commit(&mut pending, true, fold, &mut writer)?;
         let generation = applied.generation;
         drop(writer);
         let applied_at = start.elapsed();
@@ -1588,7 +1596,7 @@ impl Store {
             use std::sync::atomic::Ordering::Relaxed;
             let c = &self.inner.write_counts;
             c.commits.fetch_add(1, Relaxed);
-            let removed = pending.iter().filter(|(_, present)| !present).count();
+            let removed = pending.len() - pending.count_added();
             c.removed.fetch_add(removed as u64, Relaxed);
             c.commit_nanos
                 .fetch_add(u64::try_from(total.as_nanos()).unwrap_or(u64::MAX), Relaxed);
@@ -1692,7 +1700,7 @@ impl Store {
     /// segments, however small the delta (see [`FOLD_ENTAILED`]).
     fn commit(
         &self,
-        pending: &[([u64; 4], bool)],
+        pending: &mut NetChanges,
         may_checkpoint: bool,
         fold: bool,
         writer: &mut Option<persist::Disk>,
@@ -1717,7 +1725,7 @@ impl Store {
             // In place: the deltas are only copied if a snapshot still holds them.
             let data = self.inner.d();
             let mut quads = data.quads.write_unpoisoned();
-            for &(q, present) in pending {
+            for (q, present) in pending.iter() {
                 if present {
                     quads.insert(q);
                 } else {
@@ -2369,7 +2377,7 @@ impl Store {
             let snapshot = self.snapshot();
             ids.retain(|q| !snapshot.quads.contains(q));
             drop(snapshot);
-            let pending: Vec<([u64; 4], bool)> = ids.into_iter().map(|q| (q, true)).collect();
+            let mut pending = NetChanges::added(ids);
             steps.since("sort", sorting);
             self.inner.load.set(LoadPhase::Writing);
             let writing = std::time::Instant::now();
@@ -2380,7 +2388,7 @@ impl Store {
                 let dict = data.dict.read_unpoisoned();
                 disk.append(&pending, |q| decode_quad(&dict, q))?;
             }
-            self.commit(&pending, true, false, writer)?;
+            self.commit(&mut pending, true, false, writer)?;
             steps.since("write", writing);
             return Ok(added);
         }
@@ -3492,7 +3500,7 @@ impl<'a> Interner<'a> {
 /// or adding and then removing one) are left out. Kept as term ids and decoded on demand, so
 /// that a large write does not hold its quads as text (#382).
 pub struct Changes {
-    quads: Vec<([u64; 4], bool)>,
+    quads: NetChanges,
     inner: Option<Arc<Inner>>,
     generation: Option<u64>,
 }
@@ -3516,20 +3524,20 @@ impl Changes {
     /// How many quads were added and how many removed, net (#1521): one pass over the ids,
     /// with nothing decoded.
     pub fn counts(&self) -> (u64, u64) {
-        let added = self.quads.iter().filter(|(_, added)| *added).count() as u64;
+        let added = self.quads.count_added() as u64;
         (added, self.quads.len() as u64 - added)
     }
 
     /// The changes, decoded a few thousand at a time (the dictionary is not locked between).
     pub fn iter(&self) -> impl Iterator<Item = (bool, Quad)> + '_ {
-        self.quads.chunks(4096).flat_map(move |chunk| {
+        self.quads.signed().chunks(4096).flat_map(move |chunk| {
             let decoded: Vec<(bool, Quad)> = match &self.inner {
                 Some(inner) => {
                     let data = inner.d();
                     let dict = data.dict.read_unpoisoned();
                     chunk
                         .iter()
-                        .map(|(q, added)| (*added, decode_quad(&dict, *q)))
+                        .map(|(q, sign)| (*sign > 0, decode_quad(&dict, *q)))
                         .collect()
                 }
                 None => Vec::new(),
@@ -3555,11 +3563,11 @@ impl Changes {
             .into_iter()
             .map(|(id, p)| (id, (p, Vec::new())))
             .collect();
-        for (q, added) in &self.quads {
+        for (q, added) in self.quads.iter() {
             if let Some((p, of)) = objects.get_mut(&q[1])
                 && keep(p, TermId(q[2]))
             {
-                of.push((*added, TermId(q[2])));
+                of.push((added, TermId(q[2])));
             }
         }
         objects.retain(|_, (_, of)| !of.is_empty());
@@ -3570,9 +3578,9 @@ impl Changes {
     /// each graph is decoded once, the quads never are (#207: the audit log).
     pub fn per_graph(&self) -> Vec<GraphChanges> {
         let mut counts: FxHashMap<u64, (u64, u64)> = FxHashMap::default();
-        for (q, added) in &self.quads {
+        for (q, added) in self.quads.iter() {
             let c = counts.entry(q[3]).or_default();
-            if *added {
+            if added {
                 c.0 += 1;
             } else {
                 c.1 += 1;
@@ -3675,7 +3683,7 @@ pub struct Transaction<'a> {
     /// What this transaction changed: quads it added (`true`, not in `base`) or removed
     /// (`false`, in `base`). A quad added and then removed again (or the other way round) is
     /// not in it, so it holds each net change once (#382).
-    pending: FxHashMap<[u64; 4], bool>,
+    pending: Pending,
     /// [`Transaction::entail_rdfs`] ran into the graph the store keeps its entailment in: it
     /// needs no maintenance.
     entailed: bool,
@@ -3694,7 +3702,7 @@ impl<'a> Transaction<'a> {
         Self {
             base: store.inner.d().quads.read_unpoisoned().clone(),
             interner: Interner::new(store),
-            pending: FxHashMap::default(),
+            pending: Pending::default(),
             entailed: false,
             fold: false,
             judge: None,
@@ -3723,15 +3731,12 @@ impl<'a> Transaction<'a> {
         self.interner.store
     }
 
-    fn finish(self) -> FxHashMap<[u64; 4], bool> {
-        self.pending
+    fn finish(self) -> NetChanges {
+        self.pending.finish()
     }
 
     fn has(&self, q: &[u64; 4]) -> bool {
-        self.pending
-            .get(q)
-            .copied()
-            .unwrap_or_else(|| self.base.contains(q))
+        self.pending.get(q).unwrap_or_else(|| self.base.contains(q))
     }
 
     /// Adds a quad; returns false if it was already there.
@@ -3743,19 +3748,11 @@ impl<'a> Transaction<'a> {
     /// Records the quad of `ids` as added; returns false if it was already there.
     fn insert_ids(&mut self, ids: [u64; 4]) -> bool {
         self.judge(&ids);
-        match self.pending.get(&ids) {
-            Some(true) => false,
-            // Removed by this transaction, so in `base`: back as it was.
-            Some(false) => {
-                self.pending.remove(&ids);
-                true
-            }
-            None if self.base.contains(&ids) => false,
-            None => {
-                self.pending.insert(ids, true);
-                true
-            }
+        if self.has(&ids) {
+            return false;
         }
+        self.pending.change(ids, true);
+        true
     }
 
     /// Adds quads, as [`Transaction::insert`] does one by one, but with their terms looked up
@@ -3839,50 +3836,39 @@ impl<'a> Transaction<'a> {
             .quad_ids_for_pattern(None, None, None, GraphSelector::Graph(TermId(g)))
             .map(|[s, p, o, _]| [s.0, p.0, o.0])
             .peekable();
-        let mut changes: Vec<([u64; 4], bool)> = Vec::new();
+        let mut changes: Vec<([u64; 4], i64)> = Vec::new();
         for (i, t) in derived.iter().enumerate() {
             if i % 65_536 == 65_535 && cancelled() {
                 return None;
             }
             let t = [t[0].0, t[1].0, t[2].0];
             while let Some(gone) = old.next_if(|o| *o < t) {
-                changes.push(([gone[0], gone[1], gone[2], g], false));
+                changes.push(([gone[0], gone[1], gone[2], g], -1));
             }
             if old.next_if_eq(&t).is_none() {
-                changes.push(([t[0], t[1], t[2], g], true));
+                changes.push(([t[0], t[1], t[2], g], 1));
             }
         }
-        changes.extend(old.map(|q| ([q[0], q[1], q[2], g], false)));
+        changes.extend(old.map(|q| ([q[0], q[1], q[2], g], -1)));
         drop(view);
         self.fold |= changes.len() >= FOLD_ENTAILED;
-        let added = changes.iter().filter(|c| c.1).count();
+        let added = changes.iter().filter(|c| c.1 > 0).count();
         let out = entail::Entailed {
             triples: derived.len(),
             added,
             removed: changes.len() - added,
         };
-        // Tens of millions of changes take seconds to note: asked between, and on a stop the
-        // transaction's writes are put back as they were (they are mostly none: what it held
-        // before, kept only then).
-        let before: Option<FxHashMap<[u64; 4], bool>> =
-            (!self.pending.is_empty()).then(|| self.pending.clone());
-        for (i, (ids, present)) in changes.into_iter().enumerate() {
-            if i % 65_536 == 65_535 && cancelled() {
-                self.pending = before.unwrap_or_default();
-                return None;
-            }
-            // Back to what the transaction started with: no change.
-            if self.pending.get(&ids) == Some(&!present) && self.base.contains(&ids) == present {
-                self.pending.remove(&ids);
-            } else {
-                self.pending.insert(ids, present);
-            }
-        }
-        // Last asked here: the commit that follows, once begun, finishes (seconds for tens of
-        // millions of triples).
+        // Last asked here: noting the changes and the commit that follows, once begun, finish
+        // (seconds for tens of millions of triples).
         if cancelled() {
-            self.pending = before.unwrap_or_default();
             return None;
+        }
+        if Pending::takes_as_list(changes.len()) {
+            self.pending.extend(changes);
+        } else {
+            for (ids, sign) in changes {
+                self.pending.change(ids, sign > 0);
+            }
         }
         // Set only now: a stopped entailment leaves the kept one to maintain.
         self.entailed |= keeps;
@@ -3902,12 +3888,12 @@ impl<'a> Transaction<'a> {
         let g = g.0;
         let mut added: Vec<[TermId; 3]> = Vec::new();
         let mut removed: Vec<[TermId; 3]> = Vec::new();
-        for (&[s, p, o, qg], &present) in &self.pending {
-            if qg == g {
-                // A write into the graph itself, which is the reasoner's: entailing again
-                // undoes it.
-                return self.full_entail(into, regime);
-            }
+        if self.pending.iter().any(|(q, _)| q[3] == g) {
+            // A write into the graph itself, which is the reasoner's: entailing again
+            // undoes it.
+            return self.full_entail(into, regime);
+        }
+        for ([s, p, o, _], present) in self.pending.iter() {
             let t = [TermId(s), TermId(p), TermId(o)];
             if present {
                 added.push(t);
@@ -3956,9 +3942,7 @@ impl<'a> Transaction<'a> {
 
     /// Removes a quad by its ids, which is in the store as the transaction sees it.
     fn remove_ids(&mut self, ids: [u64; 4]) {
-        if self.pending.remove(&ids).is_none() {
-            self.pending.insert(ids, false);
-        }
+        self.pending.change(ids, false);
     }
 
     /// Removes a quad; returns false if it was not there.
@@ -3967,19 +3951,11 @@ impl<'a> Transaction<'a> {
         let Some(ids) = quad_ids(&self.store().inner.d().dict.read_unpoisoned(), quad) else {
             return false;
         };
-        match self.pending.get(&ids) {
-            Some(false) => false,
-            // Added by this transaction, so not in `base`: gone again.
-            Some(true) => {
-                self.pending.remove(&ids);
-                true
-            }
-            None if !self.base.contains(&ids) => false,
-            None => {
-                self.pending.insert(ids, false);
-                true
-            }
+        if !self.has(&ids) {
+            return false;
         }
+        self.pending.change(ids, false);
+        true
     }
 
     /// Removes quads, as [`Transaction::remove`] does one by one, but with their terms looked
@@ -4025,29 +4001,6 @@ impl<'a> Transaction<'a> {
         term_id(&self.store().inner.d().dict.read_unpoisoned(), term).map(|id| id.0)
     }
 
-    /// The quads of the graphs `pattern` selects as this transaction sees them, as ids, read
-    /// from the transaction's start and its changes: [`Transaction::view`] would apply every
-    /// change to a copy of the index first, which after a large insert took most of a
-    /// `MOVE` (#1534).
-    fn graph_quads(&self, pattern: index::Pattern) -> Vec<[u64; 4]> {
-        let selects = |q: &[u64; 4]| match pattern.g {
-            Some(g) => q[3] == g,
-            None => pattern.all_graphs || q[3] != 0,
-        };
-        let mut quads: Vec<[u64; 4]> = self
-            .base
-            .scan(pattern)
-            .filter(|q| self.pending.get(q) != Some(&false))
-            .collect();
-        quads.extend(
-            self.pending
-                .iter()
-                .filter(|&(q, &added)| added && selects(q))
-                .map(|(q, _)| *q),
-        );
-        quads
-    }
-
     fn graph_pattern(g: Option<u64>, all_graphs: bool) -> index::Pattern {
         index::Pattern {
             s: None,
@@ -4065,8 +4018,8 @@ impl<'a> Transaction<'a> {
         };
         self.base
             .scan(Self::graph_pattern(Some(g), false))
-            .any(|q| self.pending.get(&q) != Some(&false))
-            || self.pending.iter().any(|(q, &added)| added && q[3] == g)
+            .any(|q| self.pending.get(&q) != Some(false))
+            || self.pending.iter().any(|(q, added)| added && q[3] == g)
     }
 
     /// Removes every quad of `graph` (`None`: every graph, or the named graphs only), by id,
@@ -4079,7 +4032,9 @@ impl<'a> Transaction<'a> {
             },
             None => Self::graph_pattern(None, !named_only),
         };
-        let quads = self.graph_quads(pattern);
+        let Some(quads) = self.pending.few_quads(&self.base, pattern) else {
+            return self.pending.clear_graphs(&self.base, pattern);
+        };
         for &q in &quads {
             self.remove_ids(q);
         }
@@ -4103,36 +4058,54 @@ impl<'a> Transaction<'a> {
                 None => return 0,
             }
         };
-        let quads = self.graph_quads(pattern);
+        let Some(quads) = self.pending.few_quads(&self.base, pattern) else {
+            let head = self.pending.append_graphs(&self.base, pattern);
+            let read = self.pending.appended(head).len();
+            if read == 0 {
+                return 0;
+            }
+            let to = self.graph_id_made(to);
+            for (q, _) in self.pending.appended(head) {
+                q[3] = to;
+            }
+            if self.judge.is_some() {
+                for at in 0..read {
+                    let q = self.pending.appended(head)[at].0;
+                    self.judge(&q);
+                }
+            }
+            self.pending.settle_added(&self.base, head);
+            return read;
+        };
         if quads.is_empty() {
             return 0;
         }
-        let to = match to {
-            GraphNameRef::DefaultGraph => 0,
-            GraphNameRef::NamedNode(n) => {
-                let data = self.store().inner.d();
-                let mut dict = data.dict_write();
-                self.interner.term(&mut dict, n.into())
-            }
-            GraphNameRef::BlankNode(b) => {
-                let data = self.store().inner.d();
-                let mut dict = data.dict_write();
-                self.interner.term(&mut dict, b.into())
-            }
-        };
+        let to = self.graph_id_made(to);
         for &[s, p, o, _] in &quads {
             self.insert_ids([s, p, o, to]);
         }
         quads.len()
     }
 
+    /// [`Self::graph_id`], with an id made for a name that has none.
+    fn graph_id_made(&mut self, graph: GraphNameRef<'_>) -> u64 {
+        let term: TermRef<'_> = match graph {
+            GraphNameRef::DefaultGraph => return 0,
+            GraphNameRef::NamedNode(n) => n.into(),
+            GraphNameRef::BlankNode(b) => b.into(),
+        };
+        let data = self.store().inner.d();
+        let mut dict = data.dict_write();
+        self.interner.term(&mut dict, term)
+    }
+
     pub fn pending_ids(&self) -> Vec<([u64; 4], bool)> {
-        self.pending.iter().map(|(q, a)| (*q, *a)).collect()
+        self.pending.iter().collect()
     }
 
     /// Undoes this transaction's change of `q`: a removed quad stays, an added one is not.
     pub fn keep(&mut self, q: [u64; 4]) {
-        self.pending.remove(&q);
+        self.pending.undo(q);
     }
 
     /// The data as it was when the transaction started.
@@ -4155,7 +4128,7 @@ impl<'a> Transaction<'a> {
 
     pub fn view(&self) -> Snapshot {
         let mut quads = self.base.clone();
-        for (&q, &present) in &self.pending {
+        for (q, present) in self.pending.iter() {
             if present {
                 quads.insert(q);
             } else {
@@ -4854,6 +4827,16 @@ impl Snapshot {
     /// The ids of the graphs that hold quads, in order: one seek per graph.
     pub fn graph_ids(&self) -> Vec<TermId> {
         self.quads.graph_ids().into_iter().map(TermId).collect()
+    }
+
+    /// Whether `graph` is a named graph that holds a quad this view shows: one seek.
+    pub fn holds_named_graph(&self, graph: TermId) -> bool {
+        graph != TermId::DEFAULT_GRAPH
+            && graph.kind() != Kind::Ephemeral
+            && self
+                .quad_ids_for_pattern(None, None, None, GraphSelector::Graph(graph))
+                .next()
+                .is_some()
     }
 
     /// Ranks of the stored IRIs, blank nodes and `xsd:string` literals in the order of their
@@ -6354,6 +6337,67 @@ impl<'a> QueryableDataset<'a> for Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1563: a large commit folds its list of changes in place. What it returns is still
+    /// what the log says, and a store opened from that log holds the same quads.
+    #[test]
+    fn a_large_fold_returns_the_changes_that_the_log_holds() {
+        let dir = tripletrail_testdir::tempdir("fold-in-place");
+        let store = Store::open(&dir).unwrap();
+        let n = |s: String| NamedNode::new_unchecked(s);
+        let quad = |i: usize, g: &str| {
+            Quad::new(
+                n(format!("http://e/s{}", i % 9_973)),
+                n(format!("http://e/p{}", i % 7)),
+                n(format!("http://e/o{i}")),
+                n(format!("http://e/{g}")),
+            )
+        };
+        store
+            .bulk_load_quads((0..COMPACT_AT).map(|i| quad(i, "a")))
+            .unwrap();
+        // A delta of an earlier commit, which is not among the changes of the large one.
+        store
+            .transaction(|t| {
+                t.remove(quad(1, "a").as_ref());
+                t.insert(quad(1, "b").as_ref());
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        index::sequential_fold_from_in_tests(Some(1000));
+        let ((), changes) = store
+            .transaction_with_changes(|t| {
+                for i in 2..COMPACT_AT {
+                    t.remove(quad(i, "a").as_ref());
+                    t.insert(quad(i, "b").as_ref());
+                }
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        index::sequential_fold_from_in_tests(None);
+        let set = |changes: &mut dyn Iterator<Item = (bool, Quad)>| -> std::collections::HashSet<(bool, Quad)> {
+            changes.collect()
+        };
+        let returned = set(&mut changes.iter());
+        assert_eq!(returned.len(), 2 * (COMPACT_AT - 2));
+        let logged = {
+            let writer = store.inner.writer.lock_unpoisoned();
+            let path = persist::wal_path(&dir, writer.as_ref().unwrap().generation());
+            let (log, _, transactions) = persist::read_log(&path).unwrap();
+            assert_eq!(transactions, 2);
+            // The first transaction's two changes come first.
+            set(&mut log.into_iter().skip(2))
+        };
+        assert!(returned == logged, "the log and the changes differ");
+        let quads = |store: &Store| -> std::collections::HashSet<Quad> { store.iter().collect() };
+        let want: std::collections::HashSet<Quad> = std::iter::once(quad(0, "a"))
+            .chain((1..COMPACT_AT).map(|i| quad(i, "b")))
+            .collect();
+        assert!(quads(&store) == want);
+        drop(store);
+        assert!(quads(&Store::open(&dir).unwrap()) == want);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// #1576: a store killed while a merge in the background is folding in quads that were
     /// deleted meanwhile opens with the right quads, and so does one closed after the merge.

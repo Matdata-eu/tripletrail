@@ -238,3 +238,39 @@ test("a shape the caller can't change in the data is read-only, with the reason 
     await context.unroute("**/ds/data-shape?shape=*");
   }
 });
+
+test("a property added on the Diagram goes to the shape's graph, or the page says it does not (#1647)", async (t) => {
+  const base = await serveShapes();
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?mode=diagram", 1280);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const add = async (shape, path) => {
+    await page.getByRole("button", { name: shape }).focus();
+    await page.keyboard.press("Enter");
+    await page.locator("#shapes-dgm-prop").click();
+    await page.locator("#shapes-dgm-form-first").fill(path);
+    const says = await page.locator("#shapes-dgm-form-home").textContent();
+    await page.locator("#shapes-dgm-form-add").click();
+    await page.getByRole("button", { name: "Delete the property" }).first().waitFor();
+    return says;
+  };
+  assert.match(await add(/^Track section, data/, "https://example.org/rail#gauge"), /to the data, graph urn:model/);
+  assert.match(await add(/^Twice, data/, "https://example.org/rail#second"), /own set.*can't be changed there: .*several graphs/);
+  const save = page.locator("#shapes-save");
+  assert.equal(await save.textContent(), "Save 2 changes");
+  await save.click();
+  const dialog = page.locator("#confirm-dialog");
+  await dialog.waitFor();
+  const asked = await dialog.textContent();
+  assert.match(asked, /Track section in graph urn:model/);
+  assert.doesNotMatch(asked, /Twice/);
+  await dialog.locator("button[value=ok]").click();
+  await page.getByText(/Saved in the data: Track section\. Saved as version 1/).waitFor();
+  const now = await model(base);
+  assert.match(now, /rail#gauge>/);
+  assert.doesNotMatch(now, /rail#second>/);
+  const own = await (await fetch(base + "/$/datasets/ds/shapes/files")).json();
+  assert.deepEqual(own.files.map((f) => f.name), ["TwiceShape.ttl"]);
+});

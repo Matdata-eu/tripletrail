@@ -271,7 +271,7 @@
         const commit = () => {
           if (done) return;
           // The form's boxes take their value on "change", which comes after Enter: asked now.
-          const box = control.matches && control.matches("input, select") ? control : null;
+          const box = control.matches && control.matches("input, select") ? control : control.querySelector("input");
           if (box) box.dispatchEvent(new Event("change"));
           done = true;
           success(now);
@@ -447,12 +447,13 @@
       busy = false;
       if (r.status === 200 && r.json && r.json.written) {
         const flagged = r.json.results.filter((x) => (x.violations || []).length);
+        const unchecked = flagged.map((x) => window.TripleTrailRecordEdit.notChecked(x.violations)).find(Boolean);
         undo = { ops: inverse(cls, ops, before, r.json), count: ops.length };
         ctx.saved(undo);
         pending.clear();
         refused = new Map();
         drawBar("Saved " + ops.length + (ops.length === 1 ? " record" : " records") + "." +
-          (flagged.length ? " " + flagged.length + (flagged.length === 1 ? " breaks" : " break") + " the shapes: open " + (flagged.length === 1 ? "it" : "them") + " to see where." : ""),
+          (unchecked ? " " + unchecked : flagged.length ? " " + flagged.length + (flagged.length === 1 ? " breaks" : " break") + " the shapes: open " + (flagged.length === 1 ? "it" : "them") + " to see where." : ""),
           flagged.length ? "warn" : "ok");
         ctx.reload();
         return;

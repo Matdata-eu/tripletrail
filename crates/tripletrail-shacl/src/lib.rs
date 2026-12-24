@@ -43,6 +43,7 @@
 //! one vehicle's values into plain SHACL shapes.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod affected;
 pub mod compat;
 mod delta;
 mod graph;
@@ -55,6 +56,7 @@ mod sparql;
 mod validate;
 mod value;
 
+pub use affected::Foci;
 pub use graph::{DataGraph, Edited, IdGraph, StoreGraph, Triple3, Union};
 pub use inferred::Inferred;
 pub use path::Path;
@@ -288,6 +290,8 @@ pub mod vocab {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_affected;
 #[cfg(test)]
 mod tests_ids;
 #[cfg(test)]

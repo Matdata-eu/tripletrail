@@ -759,7 +759,7 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-q { flex: 1; border: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: 15px; padding: 6px 0; min-width: 0; }
 .sb-chips-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; min-height: 28px; }
 .sb-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.chip.sb-chip { font-size: 13px; padding: 3px 4px 3px 10px; background: var(--brand-soft); color: var(--brand-strong); white-space: normal; }
+.chip.sb-chip { font-size: 13px; padding: 3px 4px 3px 10px; background: var(--brand-soft); color: var(--brand); white-space: normal; }
 .sb-chip .sb-x { color: inherit; font-size: 14px; }
 .btn-link { border: 0; background: none; color: var(--brand); cursor: pointer; padding: 0; font: inherit; }
 .btn-link:hover { text-decoration: underline; }
@@ -790,6 +790,26 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-bar:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .sb-bars-axis { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
 .sb-range { width: 0; flex: 1 1 0; }
+/* The Where facet (#1669): a place, the relation to it and a distance, one per row. */
+.sb-where-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.sb-where-row[hidden] { display: none; }
+.sb-where-row > :first-child:is(label) { flex: 0 0 auto; }
+.sb-where-way { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.sb-where-way[hidden] { display: none; }
+.sb-where-way textarea { width: 100%; box-sizing: border-box; resize: vertical; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); padding: 6px 8px; font: 12px ui-monospace, monospace; }
+.sb-where-way .btn { align-self: flex-start; }
+.sb-where-row select { flex: 1 1 0; min-width: 0; height: 30px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); padding: 0 6px; font: inherit; }
+.sb-where-pick { flex: 1 1 0; min-width: 0; }
+.sb-where-pick input { width: 100%; box-sizing: border-box; }
+.sb-facet .sb-where-pick .top-search-list { left: auto; min-width: 230px; max-height: 240px; z-index: 5; }
+.sb-where-now, .sb-where-wrong { margin: 0; }
+.sb-where-wrong:empty { display: none; }
+#sb-where-clear { align-self: flex-start; }
+.sb-near { border: 0; border-top: 1px solid var(--border); margin: 8px 0 0; padding: 8px 0 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sb-near > legend { float: left; font-size: 13px; font-weight: 600; padding: 0; }
+.sb-near-filters { display: flex; flex-direction: column; gap: 4px; padding-left: 10px; border-left: 2px solid var(--border); }
+.sb-near-now { margin: 0; }
+.sb-near-filters[hidden], .sb-near-now[hidden] { display: none; }
 .sb-other { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .sb-other .sb-builder { gap: 6px; }
 .sb-other .sb-line { flex-wrap: wrap; }
@@ -845,7 +865,13 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-maplist a { color: var(--brand); text-decoration: none; }
 .sb-map { height: 480px; border: 1px solid var(--border); border-radius: 6px; }
 .sb-map-status { margin: 4px 0 0; }
-@media (max-width: 860px) { .sb-mapview { grid-template-columns: 1fr; } .sb-maplist { max-height: 200px; } .sb-map { height: 360px; } }
+/* Above the map (#1670): its view as the area, and what else sets one. */
+.sb-mapbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-bottom: 8px; }
+.sb-mapbar[hidden] { display: none; }
+.sb-mapbar p { margin: 0; }
+.sb-map .map-tools { max-height: 370px; }
+.sb-map .maplibregl-ctrl-attrib a { text-decoration: underline; }
+@media (max-width: 860px) { .sb-mapview { grid-template-columns: 1fr; } .sb-maplist { max-height: 200px; } .sb-map { height: 360px; } .sb-map .map-tools { max-height: 235px; } }
 .sb-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 0 0; }
 .sb-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
 .sb-cardx { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
@@ -1323,7 +1349,7 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 /* Not the map control group's square buttons. */
 .map-tools .btn { width: auto; height: 26px; display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--surface); }
 .map-tools .btn:hover { background: var(--surface-2); }
-.map-tools .btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--yasgui-on-brand, #fff); }
+.map-tools .btn.primary, .map-tools .btn.primary:hover { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--yasgui-on-brand, #fff); }
 .map-tools .icon-btn { width: auto; height: auto; }
 .map-tools-rel { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0; }
 .map-tools-rel select { max-width: 100%; }
@@ -1590,6 +1616,11 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .records-cell-mark { font-weight: 700; }
 .records-cell-editor { display: flex; width: 100%; }
 .records-cell-editor input, .records-cell-editor select, .records-cell-editor textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+.form-datetime { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+/* Wider than most cells: the box and its zone lie over the cells beside it. */
+.records .tabulator .tabulator-row .tabulator-cell:has(.form-datetime) { overflow: visible; z-index: 5; }
+.records-cell-editor .form-datetime { flex: none; flex-wrap: nowrap; background: var(--surface); outline: 2px solid var(--brand); }
+.records-cell-editor .form-datetime > * { width: auto; }
 .records-diff-table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .records-diff-table th, .records-diff-table td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; }
 .records-diff-table del { color: var(--danger); }

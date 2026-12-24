@@ -171,18 +171,18 @@ seq,station,minutes
 
 ## Routes to choose from
 
-`rail:alternativeRoutes` returns up to `pgr:K` routes that differ from each other, cheapest
+`tt:alternativeRoutes` returns up to `pgr:K` routes that differ from each other, cheapest
 first, numbered by `pgr:path_id`. From Brussels-South to Liège:
 
 <!-- test: query -->
 ```sparql
 PREFIX ex:   <https://example.org/rail#>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
-PREFIX rail: <http://w3id.org/tripletrail/rail#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX tt:   <http://w3id.org/tripletrail/fn#>
 SELECT ?route ?station ?km WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function rail:alternativeRoutes ; pgr:K 3 ;
+    [] pgr:function tt:alternativeRoutes ; pgr:K 3 ;
        pgr:start_vid ex:BXS ; pgr:end_vid ex:LG ; pgr:directed false ;
        pgr:path_id ?route ; pgr:path_seq ?step ; pgr:node ?node ; pgr:agg_cost ?km .
     { SELECT ?id ?source ?target ?cost WHERE {
@@ -209,9 +209,9 @@ route,station,km
 ```
 
 Two routes come back, not three. The one over Mechelen, 112 km, runs with the first for 68 km:
-61% of it, and at most 60% may be shared. `pgr:max_shared 0.7` lets it in. No route is more
-than 1.5 times as long as the best one, unless `pgr:max_stretch` says otherwise. On a network of
-tracks, `pgr:group_by "c_line"` makes all tracks of one line count as the same, so that the
+61% of it, and at most 60% may be shared. `tt:max_shared 0.7` lets it in. No route is more
+than 1.5 times as long as the best one, unless `tt:max_stretch` says otherwise. On a network of
+tracks, `tt:group_by "c_line"` makes all tracks of one line count as the same, so that the
 second track of a line is not another route; see
 [alternative routes](../routing.md#alternative-routes).
 
@@ -219,7 +219,8 @@ second track of a line is not another route; see
 
 An electric train cannot use the section from Ghent to Antwerp, which has no overhead line.
 Extra columns of the edge query named `?c_…` can be tested with `pgr:constraint`, a SPARQL
-expression; edges that fail it are left out. `rail:route` is `pgr_dijkstra` with constraints:
+expression; edges that fail it are left out. Write several conditions in one expression, joined
+with `&&`: a second `pgr:constraint` is refused. `rail:route` is `pgr_dijkstra` with constraints:
 
 <!-- test: query -->
 ```sparql
@@ -460,6 +461,12 @@ HarbourMarket,"Nominal track gauge: the vehicle needs 1435, the edge has 1668"
 
 A rule with its own `sh:message` gives that instead. See [compatibility](../routing.md#compatibility-shacl) for
 how rules are written and what the profile covers.
+
+In RINF data a section often has several tracks, and the queries above leave a section out when
+one of its tracks fails. The edge query
+[`profiles/era-sol-tracks.rq`](../../profiles/era-sol-tracks.rq) makes an edge of every track
+instead, so a route takes the track that fits and names it:
+[Network profiles](../routing.md#network-profiles) says which query suits which data.
 
 ## How far can you get
 
@@ -780,7 +787,7 @@ named once in the data and used by its IRI (`pgr:network`); see
   on an edge sub-select projecting `?id ?source ?target ?cost`.
 - The cost decides what "best" means: length, time, or anything you can compute.
 - `pgr_dijkstraCostMatrix` with one set of `pgr:start_vid`s gives the cost between every pair.
-- `rail:alternativeRoutes` returns several routes that differ from each other.
+- `tt:alternativeRoutes` returns several routes that differ from each other.
 - `pgr:constraint` on `?c_…` columns keeps a route to the edges a train may use.
 - `pgr:start_vid ?s` with `?s` bound by the pattern before routes from every vertex it finds,
   in one search.

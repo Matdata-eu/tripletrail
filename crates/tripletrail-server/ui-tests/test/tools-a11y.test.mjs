@@ -119,6 +119,28 @@ for (const theme of ["light", "dark"]) {
     await page.goto(base + "/~/ds/search");
     await page.locator("#sb-results tbody tr").first().waitFor();
     await passes(page, "search");
+    await page.locator("#sb-facet-where > summary").click();
+    await page.locator("#sb-where-rel").selectOption("dwithin");
+    await page.fill("#sb-where-place", "Brussels");
+    await page.locator("#sb-where-list [role=option]").first().waitFor();
+    await passes(page, "search, a place");
+    for (const way of ["point", "geometry"]) {
+      await page.locator("#sb-where-way").selectOption(way);
+      await page.locator(".sb-where-way:not([hidden]) button").click();
+      if (way === "geometry") await page.locator("#sb-where-wrong:not(:empty)").waitFor();
+      await passes(page, "search, a " + way);
+    }
+    // Near another class, with one of its own facets open.
+    await page.locator("#sb-near-class").selectOption({ label: "Station" });
+    await page.locator("#sb-near .sb-facet > summary", { hasText: "code" }).click();
+    await page.locator("#sb-near .sb-fv").first().waitFor();
+    await passes(page, "search, near another class");
+    // The results on a map, with its drawing tools and one of them on.
+    await page.getByRole("radio", { name: "Map" }).click();
+    await page.locator(".sb-map[data-ready]").waitFor();
+    await page.getByRole("button", { name: "Map tools" }).click();
+    await page.locator("#sb-map-tools").getByRole("button", { name: "Polygon" }).click();
+    await passes(page, "search, drawing on the map");
     // The map, a feature open beside it, and the features in view.
     await page.goto(base + "/~/ds/map");
     await page.locator("#map-layers").getByText("Station").waitFor();

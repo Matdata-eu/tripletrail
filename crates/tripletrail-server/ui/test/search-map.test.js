@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mapQuery, leftNote, featureId } = require("../tools/search-map.js");
+const { mapQuery, leftNote, featureId, viewBox, boxWkt } = require("../tools/search-map.js");
 
 const facets = [
   { key: "electrified", values: [] },
@@ -59,4 +59,20 @@ test("leftNote: says the Map page shows more, then what it can't filter by (#138
   assert.equal(leftNote(["from is Mechelen", 'the name search "S0"']),
     `The Map page can't filter by these, so it shows more: from is Mechelen; the name search "S0"`);
   assert.doesNotMatch(leftNote(["x is 1"]), /^Without/);
+});
+
+test("viewBox: the view as a box, across the antimeridian and past a whole turn", () => {
+  assert.deepEqual(viewBox([4.1234567, 50, 5, 51]), [4.12346, 50, 5, 51]);
+  assert.deepEqual(viewBox([179.5, -18, 181, -16]), [179.5, -18, -179, -16]);
+  assert.deepEqual(viewBox([-181, -18, -179.5, -16]), [179, -18, -179.5, -16]);
+  assert.deepEqual(viewBox([170, 0, 180, 1]), [170, 0, 180, 1]);
+  assert.deepEqual(viewBox([364, 50, 365, 51]), [4, 50, 5, 51]);
+  assert.deepEqual(viewBox([-300, -95, 300, 95]), [-180, -90, 180, 90]);
+});
+
+test("a box across the antimeridian: two polygons for the Map page, one to draw", () => {
+  const { query } = mapQuery({ where: [], area: [179, -18, -179, -16] }, "Buoy", [], []);
+  assert.equal(new URLSearchParams(query).get("area"),
+    "MULTIPOLYGON(((179 -18, 180 -18, 180 -16, 179 -16, 179 -18)), ((-180 -18, -179 -18, -179 -16, -180 -16, -180 -18)))");
+  assert.equal(boxWkt([179, -18, -179, -16]), "POLYGON((179 -18, 181 -18, 181 -16, 179 -16, 179 -18))");
 });

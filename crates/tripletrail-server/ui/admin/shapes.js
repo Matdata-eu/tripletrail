@@ -105,18 +105,22 @@ window.TripleTrailShapes = (function () {
   }
   /** Whether the changes of a shape go to its graph, not to the own set. */
   const inGraph = (iri) => !!homeOf(iri) && !state.toOwn.has(iri);
+  /** Whether a property added to a shape goes to its graph (#1647); else it goes to the own set. */
+  const addsTo = (iri) => inGraph(iri) && !!homeOf(iri).editable;
+  /** The draft in what goes to graphs and what goes to the own set. */
+  const split = () => Draft.split(toDraft(), inGraph, addsTo);
   /** Whether the page changes a shape, or its property shape of `path`, where its changes go. */
   function canEdit(iri = state.selected, path = null) {
     if (!inGraph(iri)) return ownEditable();
     const h = homeOf(iri);
-    if (path && state.newProps.some((p) => p.shape === iri && p.path === path)) return ownEditable();
+    if (path && state.newProps.some((p) => p.shape === iri && p.path === path)) return h.editable || ownEditable();
     return h.editable && !(path && (h.shared || []).some((x) => x.path === path));
   }
   /** Whether Save has somewhere to write: the own set, or a graph. */
   const canSave = () => !!state.outline.editable || [...state.homes.keys()].some((iri) => canEdit(iri) && inGraph(iri));
   /** How many changes Save writes: with an own set that is kept elsewhere, those of graphs only. */
   const savable = () => (state.outline.editable ? pending()
-    : [...Draft.split(toDraft(), inGraph).graph.values()].reduce((n, list) => n + list.length, 0));
+    : [...split().graph.values()].reduce((n, g) => n + g.changes.length + g.properties.length, 0));
 
   /** The profiles: those the shapes name, and those made on the page but not saved yet. */
   const profiles = () => [...(state.outline.profiles || []), ...state.newProfiles];
@@ -1985,6 +1989,8 @@ window.TripleTrailShapes = (function () {
       el("h4", {}, target ? "Link " + named(s) + " to " + target.name : "Add a property to " + named(s)),
       field("Property (its IRI)", path), field("Name", name), field("Values", values),
       el("p", { class: "muted small" }, "How many values, and the rest, are set on the property once it is added."),
+      homeOf(s.iri) ? el("p", { class: "muted small", id: "shapes-dgm-form-home" }, addsTo(s.iri) ? "Save writes it to the data, " + homes(s) + ", with the shape."
+        : "Save writes it to the dataset's own set, over the shape in the data" + (homeOf(s.iri).editable ? ", as chosen on the shape's Properties tab." : ", which can't be changed there: " + homeOf(s.iri).reason + ".")) : null,
       err, el("div", { class: "shapes-dgm-buttons" }, el("button", { type: "submit", class: "btn small primary", id: "shapes-dgm-form-add" }, target ? "Link" : "Add"), cancel));
   }
   /** The box picked: its name, classes, properties and links, what can be changed, and the way to its page. */
@@ -2249,7 +2255,7 @@ window.TripleTrailShapes = (function () {
             el("button", { type: "button", class: "btn", id: "shapes-preview", disabled: !n, onclick: preview }, "Export Turtle"),
             el("button", { type: "button", class: "btn danger", id: "shapes-discard", disabled: !n, onclick: discard }, "Discard the draft"),
             refusal(),
-            [...state.changes.values()].some((c) => inGraph(c.shape)) ? el("p", { class: "muted small", id: "shapes-to-graphs" },
+            split().graph.size ? el("p", { class: "muted small", id: "shapes-to-graphs" },
               "Changes of shapes in the data are written to their graphs, which keep no versions: there is no undo.") : null,
             el("p", { class: "muted small" }, o.editable ? "Saving writes the dataset's own set as a new version." :
               o.bound ? "The shapes come from " + o.bound + ": propose or export the changes there." : "This dataset can't keep shapes: export the changes as Turtle.")))));
@@ -2588,7 +2594,7 @@ window.TripleTrailShapes = (function () {
   async function save() {
     // The field edited last keeps the focus after the save, as the page is drawn again.
     const focus = state.lastField || "shapes-panel";
-    const { graph, rest } = Draft.split(toDraft(), inGraph);
+    const { graph, rest } = split();
     const named = (iri) => { const s = state.outline.shapes.find((x) => x.iri === iri); return s ? title(s) : short(iri); };
     if (graph.size) {
       const where = [...graph.keys()].map((iri) => named(iri) + " in " + homes(homeOf(iri))).join("; ");
@@ -2613,10 +2619,10 @@ window.TripleTrailShapes = (function () {
         const other = [...tags.keys()].find((iri) => now.get(iri) !== tags.get(iri));
         if (other) return refuse(other, true, "The shape " + other + " changed since it was read.");
       }
-      for (const [iri, changes] of graph) {
+      for (const [iri, { changes, properties }] of graph) {
         try {
           if (saved.length) tags.set(iri, (await tagsNow()).get(iri));
-          await ui.api("PATCH", dataShape(), { params: { shape: iri }, headers: { "If-Match": tags.get(iri) || "" }, body: JSON.stringify({ changes }), type: "application/json" });
+          await ui.api("PATCH", dataShape(), { params: { shape: iri }, headers: { "If-Match": tags.get(iri) || "" }, body: JSON.stringify({ ...(properties.length ? { properties } : {}), ...(changes.length ? { changes } : {}) }), type: "application/json" });
         } catch (e) {
           // The shapes already written leave the draft; the others stay in it.
           if (saved.length) await load();
@@ -2626,6 +2632,8 @@ window.TripleTrailShapes = (function () {
         saved.push(named(iri));
         const done = new Set(changes);
         for (const [k, c] of [...state.changes]) if (done.has(c)) state.changes.delete(k);
+        const made = new Set(properties.map((p) => p.path));
+        state.newProps = state.newProps.filter((p) => p.shape !== iri || !made.has(p.path));
         persist();
       }
       let r = null;

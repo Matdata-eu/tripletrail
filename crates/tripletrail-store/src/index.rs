@@ -14,7 +14,8 @@
 //! of `?s <p> ?o` can come out sorted by subject: [`QuadIndex::scan_sorted`] reads them when
 //! the caller wants that order (a merge join on the subject, issue #168). Plain scans don't.
 
-use crate::segment::{Key, Range, Segment};
+use crate::changes::NetChanges;
+use crate::segment::{Key, Range, Segment, SortedWriter};
 use rayon::prelude::*;
 /// A delta: a persistent ordered set, so a snapshot keeps its version for the cost of a
 /// reference count and a write next to a live snapshot copies only the path it changes
@@ -43,8 +44,10 @@ const MERGE_RATIO: usize = 64;
 /// See [`MERGE_RATIO`].
 const MERGE_RUNS: usize = 8;
 
-/// From how many changes a fold builds the permutations one after another rather than all at
-/// once (#1534): each holds a sorted copy of the changes while it is built.
+/// Up to how many changes a fold builds the eight permutations all at once. Each holds a sorted
+/// copy of the changes while it is built, so of more changes it builds fewer at once, and the
+/// copies never hold more than eight times this many (#1534, #1620). From here on a commit's
+/// changes are also folded without a copy of the list ([`QuadIndex::fold_in`]).
 const SEQUENTIAL_FOLD_FROM: usize = 1 << 20;
 
 #[cfg(test)]
@@ -52,6 +55,12 @@ thread_local! {
     /// [`SEQUENTIAL_FOLD_FROM`] for the tests on this thread.
     static SEQUENTIAL_FOLD_FROM_IN_TESTS: std::cell::Cell<usize> =
         const { std::cell::Cell::new(SEQUENTIAL_FOLD_FROM) };
+}
+
+/// Sets [`SEQUENTIAL_FOLD_FROM`] for the tests on this thread.
+#[cfg(test)]
+pub(crate) fn sequential_fold_from_in_tests(changes: Option<usize>) {
+    SEQUENTIAL_FOLD_FROM_IN_TESTS.with(|c| c.set(changes.unwrap_or(SEQUENTIAL_FOLD_FROM)));
 }
 
 fn sequential_fold_from() -> usize {
@@ -237,22 +246,19 @@ impl Run {
         segment: &Segment,
         spill: Option<&crate::persist::Spill>,
     ) -> Option<Self> {
-        let mut removed = Vec::new();
+        // Both written as the changes come: a list of the removed keys took 32 bytes for each
+        // quad that a `MOVE` or `DROP` of a large graph removes (#1563).
+        let (mut added, mut removed) = (SortedWriter::new(spill), SortedWriter::new(spill));
         let mut filter = FilterBuilder::new(most);
-        let added = Segment::from_sorted_in(
-            changes
-                .inspect(|(k, _)| filter.push(k))
-                .filter_map(|(k, sign)| {
-                    if sign < 0 {
-                        removed.push(k);
-                        None
-                    } else {
-                        Some(k)
-                    }
-                }),
-            spill,
-        );
-        let removed = Segment::from_sorted_in(removed, spill);
+        for (k, sign) in changes {
+            filter.push(&k);
+            if sign < 0 {
+                removed.push(k);
+            } else {
+                added.push(k);
+            }
+        }
+        let (added, removed) = (added.finish(), removed.finish());
         (added.len + removed.len > 0).then(|| {
             let run = Self::new(Arc::new(added), Arc::new(removed), new_id());
             // Built as the run was written, rather than by the first read.
@@ -1576,23 +1582,54 @@ impl QuadIndex {
     pub(crate) fn merge_in(&mut self, quads: &[Key]) {
         debug_assert_eq!(self.delta_len(), 0);
         self.len += quads.len();
-        self.fold_spog(quads.iter().map(|q| (*q, 1)).collect());
+        self.fold_spog(&mut quads.iter().map(|q| (*q, 1)).collect::<Vec<_>>());
     }
 
-    /// Applies `changes` (`true`: insert, `false`: remove; each quad at most once) and
-    /// folds them with the deltas into new segments, in one pass over each permutation:
-    /// for a write that would fill the delta anyway, cheaper than inserting it into the
-    /// persistent sets and compacting after. Returns what it did, for the slow-commit log
-    /// (#437).
-    pub(crate) fn fold_in(&mut self, changes: &[(Key, bool)]) -> Folded {
+    /// Moves the deltas into runs before a large fold (#1563), never writing a segment again:
+    /// the fold that follows counts the runs when it decides whether to, so that no
+    /// permutation is written twice.
+    fn delta_to_runs(&mut self) {
+        if self.delta_len() == 0 {
+            return;
+        }
+        let spill = self.spill.clone();
+        self.perms.par_iter_mut().for_each(|perm| {
+            *perm = perm.folded(&perm.flat().merged(), spill.as_deref(), true).0;
+        });
+    }
+
+    /// Applies `changes` and folds them with the deltas into new segments, in one pass over
+    /// each permutation: for a write that would fill the delta anyway, cheaper than inserting
+    /// it into the persistent sets and compacting after. Returns what it did, for the
+    /// slow-commit log (#437).
+    ///
+    /// Many changes are folded in place, without a copy of the list (#1563): they are the same
+    /// after, in another order.
+    pub(crate) fn fold_in(&mut self, changes: &mut NetChanges) -> Folded {
         let start = std::time::Instant::now();
+        // A commit's changes are net against the quads it started from, so each changes
+        // something. Looked up all the same, as one that does not would leave a quad twice
+        // in a segment: then the list is copied without it, below.
+        if changes.len() >= sequential_fold_from()
+            && changes
+                .signed()
+                .par_iter()
+                .all(|(q, sign)| (*sign > 0) != self.contains(q))
+        {
+            let looked_up = start.elapsed();
+            return Folded {
+                looked_up,
+                rewritten: self.fold_in_place(changes),
+            };
+        }
         let current = self.perms[0].flat().merged();
         // Which changes change anything, looked up in parallel: a large write is mostly
         // misses in the segment, each a seek (#292).
         let changes: Vec<(Key, i64)> = changes
+            .signed()
             .par_iter()
-            .filter(|(q, present)| *present != self.contains(q))
-            .map(|&(q, present)| (q, if present { 1 } else { -1 }))
+            .filter(|(q, sign)| (*sign > 0) != self.contains(q))
+            .copied()
             .collect();
         let looked_up = start.elapsed();
         self.len = (self.len as i64 + changes.iter().map(|c| c.1).sum::<i64>()) as usize;
@@ -1619,40 +1656,65 @@ impl QuadIndex {
         delta.par_sort_unstable();
         Folded {
             looked_up,
-            rewritten: self.fold_spog(delta),
+            rewritten: self.fold_spog(&mut delta),
         }
+    }
+
+    /// [`Self::fold_in`] in the list itself, whose changes each change something.
+    fn fold_in_place(&mut self, changes: &mut NetChanges) -> Vec<Rewrite> {
+        // Not into the list, which holds this commit's changes and nothing else.
+        self.delta_to_runs();
+        let delta = changes.signed_mut();
+        self.len = (self.len as i64 + delta.iter().map(|c| c.1).sum::<i64>()) as usize;
+        delta.par_sort_unstable();
+        self.fold_spog(delta)
+    }
+
+    /// Folds `delta`, the sorted SPOG changes relative to the segments, into the permutations
+    /// one after another, in place: each permutation's keys are the last one's, permuted
+    /// again and sorted on every core. It ends as SPOG keys again, in another order. In
+    /// parallel, eight copies of the changes were in memory at once, which for a `MOVE` of 11
+    /// million quads was most of its peak (#1534).
+    fn fold_one_by_one(&mut self, delta: &mut [(Key, i64)]) -> Vec<Rewrite> {
+        let spill = self.spill.clone();
+        let pinned = self.pinned;
+        let mut rewritten = Vec::new();
+        for (i, perm) in self.perms.iter_mut().enumerate() {
+            if i > 0 {
+                let back = inverse(&ORDERS[i - 1]);
+                let order = &ORDERS[i];
+                delta
+                    .par_iter_mut()
+                    .for_each(|(q, _)| *q = permute(&permute(q, &back), order));
+                delta.par_sort_unstable();
+            }
+            let (folded, why) = perm.folded(delta, spill.as_deref(), pinned);
+            *perm = folded;
+            rewritten.extend(why);
+        }
+        let back = inverse(&ORDERS[PERMS - 1]);
+        delta
+            .par_iter_mut()
+            .for_each(|(q, _)| *q = permute(q, &back));
+        rewritten
     }
 
     /// Folds `delta`, the sorted SPOG changes relative to the segments, into every
     /// permutation, leaving no delta. `self.len` must already count it. Returns why, for each
-    /// permutation written again in full.
-    fn fold_spog(&mut self, mut delta: Vec<(Key, i64)>) -> Vec<Rewrite> {
+    /// permutation written again in full. `delta` holds the same changes after, maybe in
+    /// another order.
+    fn fold_spog(&mut self, delta: &mut [(Key, i64)]) -> Vec<Rewrite> {
+        let copies = sequential_fold_from().saturating_mul(PERMS);
+        let at_once = (copies / delta.len().max(1)).min(PERMS);
+        if at_once <= 1 {
+            return self.fold_one_by_one(delta);
+        }
+        let delta = &*delta;
         let spill = self.spill.clone();
         let pinned = self.pinned;
-        if delta.len() >= sequential_fold_from() {
-            // A large delta is folded one permutation at a time, in place: each permutation's
-            // keys are the last one's, permuted again and sorted on every core. In parallel,
-            // eight copies of the changes were in memory at once, which for a `MOVE` of 11
-            // million quads was most of its peak (#1534).
-            let mut rewritten = Vec::new();
-            for (i, perm) in self.perms.iter_mut().enumerate() {
-                if i > 0 {
-                    let back = inverse(&ORDERS[i - 1]);
-                    let order = &ORDERS[i];
-                    delta
-                        .par_iter_mut()
-                        .for_each(|(q, _)| *q = permute(&permute(q, &back), order));
-                    delta.par_sort_unstable();
-                }
-                let (folded, why) = perm.folded(&delta, spill.as_deref(), pinned);
-                *perm = folded;
-                rewritten.extend(why);
-            }
-            return rewritten;
-        }
         let fold = |(i, perm): (usize, &mut Perm)| {
             let (folded, why) = if i == 0 {
-                perm.folded(&delta, spill.as_deref(), pinned)
+                perm.folded(delta, spill.as_deref(), pinned)
             } else {
                 let mut keys: Vec<(Key, i64)> = delta
                     .iter()
@@ -1664,9 +1726,16 @@ impl QuadIndex {
             *perm = folded;
             why
         };
-        let rewritten: Vec<Option<Rewrite>> =
-            self.perms.par_iter_mut().enumerate().map(fold).collect();
-        rewritten.into_iter().flatten().collect()
+        let mut rewritten = Vec::new();
+        for (group, perms) in self.perms.chunks_mut(at_once).enumerate() {
+            let whys: Vec<Option<Rewrite>> = perms
+                .par_iter_mut()
+                .enumerate()
+                .map(|(i, perm)| fold((group * at_once + i, perm)))
+                .collect();
+            rewritten.extend(whys.into_iter().flatten());
+        }
+        rewritten
     }
 
     /// Whether a quad is in a named graph: one seek.
@@ -2636,7 +2705,7 @@ mod fold_in_place {
         let folded = |from: usize| {
             SEQUENTIAL_FOLD_FROM_IN_TESTS.with(|c| c.set(from));
             let mut index = QuadIndex::from_quads(base.clone());
-            index.fold_in(&changes);
+            index.fold_in(&mut changes.iter().copied().collect());
             SEQUENTIAL_FOLD_FROM_IN_TESTS.with(|c| c.set(SEQUENTIAL_FOLD_FROM));
             index
         };
@@ -2687,6 +2756,102 @@ mod fold_in_place {
         };
         assert_eq!(parallel.scan(all).count(), parallel.len);
         assert!(parallel.len >= 2500, "{}", parallel.len);
+    }
+
+    /// Many changes on an index with a delta and runs (#1563): the same quads and counts as
+    /// when they are looked up and copied, no permutation written again that was not then,
+    /// and the list holds the same changes after.
+    #[test]
+    fn a_fold_in_place_takes_in_the_delta_and_the_runs_and_keeps_the_list() {
+        let mut seed = 7u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let mut runs = 0;
+        for round in 0..60 {
+            let base: Vec<Key> = (0..4000 + round * 400)
+                .map(|i| [i % 397, i % 7, i, i % 4])
+                .collect();
+            let mut before = QuadIndex::from_quads(base.clone());
+            let mut quad = move || {
+                let i = next(12_000);
+                [i % 397, i % 7, i, i % 4]
+            };
+            // Runs, then a delta, both of which the changes partly undo.
+            let mut change = |index: &QuadIndex, n: usize| -> Vec<(Key, bool)> {
+                let quads: std::collections::BTreeSet<Key> = (0..n).map(|_| quad()).collect();
+                quads
+                    .into_iter()
+                    .map(|q| (q, !index.contains(&q)))
+                    .collect()
+            };
+            for _ in 0..round % 3 {
+                let changes = change(&before, 40);
+                before.fold_in(&mut changes.into_iter().collect());
+            }
+            for (q, added) in change(&before, 30 * (round as usize % 4)) {
+                if added {
+                    before.insert(q);
+                } else {
+                    before.remove(q);
+                }
+            }
+            runs += before.perms[0].runs.len();
+            let changes = change(&before, 50 + 37 * round as usize);
+            let fold = |from: usize| {
+                SEQUENTIAL_FOLD_FROM_IN_TESTS.with(|c| c.set(from));
+                let mut index = before.clone();
+                let mut list: NetChanges = changes.iter().copied().collect();
+                let folded = index.fold_in(&mut list);
+                SEQUENTIAL_FOLD_FROM_IN_TESTS.with(|c| c.set(SEQUENTIAL_FOLD_FROM));
+                (index, list, folded.rewritten.len())
+            };
+            let (a, _, a_rewritten) = fold(usize::MAX);
+            // One permutation at a time, or two, four or all of them at once.
+            let from = [
+                0,
+                changes.len() / 4 + 1,
+                changes.len() / 2 + 1,
+                changes.len(),
+            ];
+            let (b, list, b_rewritten) = fold(from[round as usize / 4 % 4]);
+            assert_eq!(a.len, b.len, "round {round}");
+            assert_eq!(b.delta_len(), 0);
+            for perm in 0..PERMS {
+                let keys = |i: &QuadIndex| -> Vec<Key> {
+                    i.perms[perm].stored_range([0; 4], [u64::MAX; 4]).collect()
+                };
+                assert_eq!(keys(&a), keys(&b), "round {round} perm {perm}");
+                assert_eq!(a.stats(perm), b.stats(perm), "round {round} perm {perm}");
+            }
+            assert_eq!(a_rewritten, b_rewritten, "round {round}");
+            let mut list: Vec<(Key, bool)> = list.iter().collect();
+            list.sort_unstable();
+            assert_eq!(list, changes, "round {round}");
+        }
+        assert!(runs > 20, "{runs}");
+    }
+
+    /// A list with a change that changes nothing, which a commit should not hold, leaves no
+    /// quad twice (#1563).
+    #[test]
+    fn a_change_that_is_not_net_is_left_out_of_a_large_fold() {
+        let base: Vec<Key> = (0..500u64).map(|i| [i % 97, i % 7, i, i % 4]).collect();
+        let mut index = QuadIndex::from_quads(base.clone());
+        let mut changes: Vec<(Key, bool)> =
+            (0..300u64).map(|i| ([900 + i, 1, i, 0], true)).collect();
+        changes.push((base[3], true));
+        changes.push(([5000, 1, 1, 1], false));
+        SEQUENTIAL_FOLD_FROM_IN_TESTS.with(|c| c.set(1));
+        index.fold_in(&mut changes.into_iter().collect());
+        SEQUENTIAL_FOLD_FROM_IN_TESTS.with(|c| c.set(SEQUENTIAL_FOLD_FROM));
+        assert_eq!(index.len, 800);
+        for perm in &index.perms {
+            assert_eq!(perm.stored_range([0; 4], [u64::MAX; 4]).count(), 800);
+        }
     }
 }
 
@@ -2810,7 +2975,9 @@ mod tests {
                     model.remove(q);
                 }
             }
-            index.fold_in(&changes).rewritten
+            index
+                .fold_in(&mut changes.iter().copied().collect())
+                .rewritten
         };
         for from in (0..1_500).step_by(500) {
             let mut changes: Vec<_> = (from..from + 500).map(|i| (graph(i), true)).collect();
@@ -2880,7 +3047,7 @@ mod tests {
                 }
             }
             let changes: Vec<(Key, bool)> = changes.into_iter().collect();
-            index.fold_in(&changes);
+            index.fold_in(&mut changes.iter().copied().collect());
             assert_same(&index, &model, &format!("round {round}"));
             match merge.take() {
                 None if next(3) == 0 && index.has_unmerged_runs() => {
@@ -3290,7 +3457,7 @@ mod tests {
                 for q in &gone {
                     all.remove(q);
                 }
-                index.fold_in(&changes);
+                index.fold_in(&mut changes.iter().copied().collect());
             }
             all.extend(&extra);
             assert!(index.merges_in(10_000));
@@ -3352,7 +3519,7 @@ mod tests {
                     model.remove(*q);
                 }
             }
-            index.fold_in(&batch.into_iter().collect::<Vec<_>>());
+            index.fold_in(&mut batch.into_iter().collect());
             assert_eq!(index.delta_len(), 0);
             assert_eq!(index.len(), model.len());
             model.compact();

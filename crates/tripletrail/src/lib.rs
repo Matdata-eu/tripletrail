@@ -37,6 +37,7 @@ mod misspelt;
 #[doc(hidden)]
 pub use idtree::id_path_edges_read;
 pub use misspelt::nearest_name;
+mod one_graph;
 mod owltime;
 pub use measures::warmed as measures_warmed;
 pub mod path;
@@ -1640,6 +1641,21 @@ impl Engine {
         })
     }
 
+    /// Samples of the Facade-X graph that `SERVICE <iri>` reads, one of each size: whole
+    /// records, from the root down. The source is read once.
+    pub fn sample_fx(
+        &self,
+        iri: &str,
+        sizes: &[tripletrail_fx::SampleSize],
+    ) -> Result<Vec<tripletrail_fx::Sample>, Error> {
+        let fx = self
+            .fx
+            .as_ref()
+            .ok_or_else(|| Error::Request("This engine reads no Facade-X sources".to_owned()))?;
+        fx.sample(iri, sizes)
+            .map_err(|e| Error::Request(e.to_string()))
+    }
+
     /// The same engine, reading `GRAPH <iri>` as `SERVICE <service>` for each `(iri, service)`
     /// of `graphs` (named virtual graphs, #216): a query names a Facade-X source as a graph,
     /// without writing the SERVICE. Not for callers with access to only some graphs, who may
@@ -2112,6 +2128,22 @@ impl Engine {
         self.query_with_options(query, QueryOptions::default())
     }
 
+    /// [`Engine::query_with_options`] for a query already parsed, without the result cache: the
+    /// constraints of a validation, whose focus nodes are in the query (#1706).
+    pub(crate) fn query_algebra(
+        &self,
+        query: spargebra::Query,
+        options: QueryOptions,
+    ) -> Result<QueryResults<'static>, Error> {
+        let hints = Hints {
+            result_cache_off: true,
+            ..Hints::default()
+        };
+        let reading = self.reading();
+        self.scope(hints, || self.query_parsed(query, options))
+            .map(|(r, _)| Self::holding(self.in_crs_setting(r), reading))
+    }
+
     /// Evaluates a query with [`QueryOptions`]: another dataset than the store's default
     /// one, and variables bound to values before evaluation.
     pub fn query_with_options(
@@ -2454,7 +2486,7 @@ impl Engine {
         options: QueryOptions,
     ) -> Result<QueryResults<'static>, Error> {
         self.bind_join(&mut query, &options)?;
-        let dataset = options.dataset.filter(|d| !d.is_default_dataset());
+        let mut dataset = options.dataset.filter(|d| !d.is_default_dataset());
         if names_stored_default_graph(&query, dataset.as_ref()) {
             // `<urn:x-arq:DefaultGraph>` in `GRAPH`, `FROM` or the protocol's dataset (#706):
             // the store reads it as the stored default graph, which the rewrites and shortcuts
@@ -2465,6 +2497,11 @@ impl Engine {
                     .flatten()
             });
             return self.run_query_with(query, dataset.as_ref(), options.substitutions, false);
+        }
+        // `FROM` one graph as `GRAPH` (#1707). Not for a caller who may read only some graphs:
+        // their dataset is what limits them.
+        if options.readable.is_none() && one_graph::rewrite(&mut query, dataset.as_ref()) {
+            dataset = None;
         }
         if dataset.is_none()
             && !has_own_dataset(&query)
@@ -3691,6 +3728,9 @@ impl Engine {
         };
         // As evaluate: a query naming the stored default graph (#706) goes to the evaluator.
         let plain = names_stored_default_graph(&query, narrowed.as_ref());
+        if !plain && readable.is_none() {
+            one_graph::rewrite(&mut query, None);
+        }
         if !plain && let (Some(readable), Some(dataset)) = (readable, &narrowed) {
             query = self.scoped_spatial_rewrite(query, readable, dataset)?;
             stats = self.last_spatial_stats();
@@ -4844,6 +4884,100 @@ impl Engine {
         Some(out)
     }
 
+    /// The side of a spatial join that a sub-select and `triples` make, for
+    /// [`SpatialContext::side_ids_each`] (#1688): the sub-select is evaluated on its own, and
+    /// its rows, as term ids, are extended by the triples, up to about `bytes` of them at a
+    /// time. `None` also when one of its values is unbound or no term of the store.
+    fn side_from_sub_select(
+        &self,
+        store: &tripletrail_store::Store,
+        (sub_select, triples): (
+            &spargebra::algebra::GraphPattern,
+            &[spargebra::term::TriplePattern],
+        ),
+        var: &Variable,
+        tests: Option<&spargebra::algebra::Expression>,
+        bytes: usize,
+        each: &mut dyn FnMut(tripletrail_spatial::IdSide) -> bool,
+    ) -> Option<bool> {
+        use tripletrail_store::{GraphSelector, IdRows, TermId};
+        let mut variables = Vec::new();
+        sub_select.on_in_scope_variable(|v| {
+            if !variables.contains(v) {
+                variables.push(v.clone());
+            }
+        });
+        let bound = variables.len();
+        if bound == 0 {
+            return None;
+        }
+        let query = spargebra::Query::Select {
+            dataset: None,
+            pattern: sub_select.clone(),
+            base_iri: None,
+        };
+        let QueryResults::Solutions(solutions) = self.execute_in(query, None, None)? else {
+            return None;
+        };
+        let mut seed: Vec<TermId> = Vec::new();
+        for solution in solutions {
+            let solution = solution.ok()?;
+            for v in &variables[..bound] {
+                seed.push(store.term_id(solution.get(v)?.as_ref())?);
+            }
+        }
+        // Under the union default graph (#784) `side_of` makes the rows distinct, which would
+        // lose the copies a sub-select without DISTINCT may give.
+        let graph = if self.union_default_graph() {
+            let mut rows = HashSet::new();
+            if !seed.chunks_exact(bound).all(|r| rows.insert(r)) {
+                return None;
+            }
+            GraphSelector::All
+        } else {
+            GraphSelector::Default
+        };
+        side_variables(var, triples, &mut variables);
+        let geometry = variables.iter().position(|v| v == var)?;
+        let snapshot = store.snapshot();
+        let compiled = snapshot.compile_bgp(triples, &variables)?;
+        if compiled.empty {
+            seed.clear();
+        }
+        let columns = compiled.columns.len();
+        let per_row = columns * size_of::<TermId>() + tripletrail_spatial::GEOMETRY_BYTES;
+        let part = (bytes / per_row).max(1).saturating_mul(bound);
+        let cancelled = || self.is_cancelled();
+        // The geometry's column first, as `side_of` reads it.
+        let mut named = variables.clone();
+        named.swap(0, geometry);
+        // Without rows, one empty part: the join has its variables.
+        let parts = seed
+            .chunks(part)
+            .chain(seed.is_empty().then_some(&seed[..]));
+        for part in parts {
+            let mut ids = Vec::with_capacity(part.len() / bound * columns);
+            for row in part.chunks_exact(bound) {
+                ids.extend_from_slice(row);
+                ids.resize(ids.len() + columns - bound, TermId(0));
+            }
+            let mut rows = IdRows {
+                width: columns,
+                ids,
+            };
+            if !triples.is_empty() && !part.is_empty() {
+                rows = snapshot.join_ids_from(&compiled.triples, rows, bound, graph, &cancelled)?;
+            }
+            for row in rows.ids.chunks_exact_mut(columns) {
+                row.swap(0, geometry);
+            }
+            if !each(self.side_of(store, &snapshot, rows, &named, graph, tests)?) {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
     fn prepare(&self, query: spargebra::Query) -> oxigraph::sparql::PreparedSparqlQuery {
         let mut prepared = self.evaluator().for_query(query);
         if let Some(d) = self.union_dataset() {
@@ -5902,8 +6036,21 @@ impl SpatialContext for Engine {
             } => (&**inner, Some(n)),
             _ => (pattern, None),
         };
-        let mut triples = Vec::new();
-        if !plain_triples(pattern, &mut triples) || triples.is_empty() {
+        let (mut triples, mut sub_select) = (Vec::new(), None);
+        if !side_parts(pattern, &mut triples, &mut sub_select) {
+            return None;
+        }
+        if let Some(sub_select) = sub_select {
+            // In a named graph, the sub-select reads that graph too: not done here.
+            return match named {
+                None => {
+                    let parts = (sub_select, &triples[..]);
+                    self.side_from_sub_select(store, parts, var, tests, bytes, each)
+                }
+                Some(_) => None,
+            };
+        }
+        if triples.is_empty() {
             return None;
         }
         // A graph the store doesn't hold matches nothing.
@@ -5915,22 +6062,8 @@ impl SpatialContext for Engine {
             None => Some(tripletrail_store::GraphSelector::Default),
         };
         // The side's variables, the geometry's first.
-        let mut variables = vec![var.clone()];
-        for t in &triples {
-            let mut add = |v: &Variable| {
-                if !variables.contains(v) {
-                    variables.push(v.clone());
-                }
-            };
-            for p in [&t.subject, &t.object] {
-                if let spargebra::term::TermPattern::Variable(v) = p {
-                    add(v);
-                }
-            }
-            if let spargebra::term::NamedNodePattern::Variable(v) = &t.predicate {
-                add(v);
-            }
-        }
+        let mut variables = Vec::new();
+        side_variables(var, &triples, &mut variables);
         let snapshot = store.snapshot();
         let compiled = snapshot.compile_bgp(&triples, &variables)?;
         let width = variables.len();
@@ -6216,6 +6349,10 @@ impl SpatialContext for Scoped<'_> {
     fn cancelled(&self) -> bool {
         self.engine.is_cancelled()
     }
+
+    fn query_memory(&self) -> Option<usize> {
+        self.engine.query_memory()
+    }
 }
 
 /// Whether a query, or the dataset it is evaluated on, names the stored default graph
@@ -6282,19 +6419,48 @@ fn json_string(s: &str) -> String {
     out
 }
 
-/// The triples of a pattern made of basic graph patterns and joins only, into `out`; `false`
-/// for anything else.
-fn plain_triples(
-    p: &spargebra::algebra::GraphPattern,
-    out: &mut Vec<spargebra::term::TriplePattern>,
+/// Adds the geometry's variable `var` and those the triples name to `variables`, once each.
+fn side_variables(
+    var: &Variable,
+    triples: &[spargebra::term::TriplePattern],
+    variables: &mut Vec<Variable>,
+) {
+    use spargebra::term::{NamedNodePattern, TermPattern};
+    let mut add = |v: &Variable| {
+        if !variables.contains(v) {
+            variables.push(v.clone());
+        }
+    };
+    add(var);
+    for t in triples {
+        for p in [&t.subject, &t.object] {
+            if let TermPattern::Variable(v) = p {
+                add(v);
+            }
+        }
+        if let NamedNodePattern::Variable(v) = &t.predicate {
+            add(v);
+        }
+    }
+}
+
+/// The triples of a pattern made of basic graph patterns and joins, into `triples`, and the
+/// one sub-select among them; `false` for anything else.
+fn side_parts<'p>(
+    p: &'p spargebra::algebra::GraphPattern,
+    triples: &mut Vec<spargebra::term::TriplePattern>,
+    sub_select: &mut Option<&'p spargebra::algebra::GraphPattern>,
 ) -> bool {
-    use spargebra::algebra::GraphPattern;
+    use spargebra::algebra::GraphPattern as G;
     match p {
-        GraphPattern::Bgp { patterns } => {
-            out.extend(patterns.iter().cloned());
+        G::Join { left, right } => {
+            side_parts(left, triples, sub_select) && side_parts(right, triples, sub_select)
+        }
+        G::Bgp { patterns } => {
+            triples.extend(patterns.iter().cloned());
             true
         }
-        GraphPattern::Join { left, right } => plain_triples(left, out) && plain_triples(right, out),
+        p if tripletrail_spatial::is_sub_select(p) => sub_select.replace(p).is_none(),
         _ => false,
     }
 }

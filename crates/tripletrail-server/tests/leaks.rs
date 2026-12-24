@@ -571,6 +571,9 @@ fn paths() -> Vec<String> {
             "/ds/search/labels?q=secret",
             "/ds/search/labels?q=geheim",
             "/ds/search/labels?q=label&class=Feature",
+            // Only those with a geometry the caller may read, for a search's place (#1669).
+            "/ds/search/labels?q=label&geometry=true",
+            "/ds/search/labels?q=hid&geometry=true",
             "/ds/ogc/collections?f=html",
             // Map facets (#139, #92): counts per key, of one collection or several, and
             // filtered by map area, graph and text.
@@ -624,10 +627,26 @@ fn paths() -> Vec<String> {
         r#"{"class":"Feature","where":[{"any":[{"key":"kind","op":"is","value":"wip"},{"key":"n","op":"ge","value":"1"}]}],"show":["kind"]}"#,
         r#"{"class":"Secret"}"#,
         r#"{"class":"Person"}"#,
+        // By area (#1645): a hidden resource's IRI answers as one that does not exist.
+        r#"{"class":"Feature","area":{"geometry":"urn:x:wip0"}}"#,
+        r#"{"class":"Feature","area":{"geometry":"urn:x:rel1","rel":"dwithin","dist":500000}}"#,
+        r#"{"class":"Feature","area":{"geometry":[2,2,7,7],"rel":"disjoint"}}"#,
+        // Near another (#1677): a hidden resource lets none through.
+        r#"{"class":"Feature","near":{"class":"Feature","dist":200000}}"#,
+        r#"{"class":"Feature","near":{"class":"Feature","dist":1000000,"where":[{"key":"kind","op":"is","value":"wip"}]}}"#,
     ] {
         paths.push(format!("/ds/search/results?limit=1000&m={}", encode(m)));
         paths.push(format!("/ds/search/sparql?m={}", encode(m)));
-        for key in ["kind", "n", "label", "sfWithin", "part"] {
+        for key in [
+            "kind",
+            "n",
+            "label",
+            "sfWithin",
+            "part",
+            "%40geometry",
+            "%40length",
+            "%40area",
+        ] {
             paths.push(format!(
                 "/ds/search/values?limit=100&key={key}&m={}",
                 encode(m)
@@ -1002,6 +1021,14 @@ fn compare(pair: &Pair) {
         ("GET", "/$/datasets/ds/shapes", None),
         ("GET", "/$/datasets/ds/validate", None),
         ("GET", "/$/datasets/ds/infer", None),
+        // Whether a graph exists is not told to a caller who may not read it (#1709).
+        ("GET", "/$/datasets/ds/validate?shapes=urn:wip", None),
+        ("GET", "/$/datasets/ds/infer?shapes=urn:wip", None),
+        (
+            "GET",
+            "/$/datasets/ds/validate?shapes=urn:release&graph=urn:wip",
+            None,
+        ),
         ("GET", "/$/validate/query?query=SELECT%20*%20%7B%7D", None),
         ("POST", "/$/datasets", None),
         ("POST", "/$/datasets/ds/swap", None),
