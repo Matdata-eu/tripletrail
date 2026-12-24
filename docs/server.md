@@ -4356,12 +4356,17 @@ dataset answers 405.
 - `GET /{ds}/import`: `{"maxBytes", "kept", "schemaTools"}`, the largest file it takes
   (`--max-body`, at most 256 MiB), how many files it keeps, and whether the server runs the
   schema tools (`--schema-tools`).
-- `POST /{ds}/import?name=NAME[&options=…][&namespace=IRI]`: the file as the body. `NAME`
+- `POST /{ds}/import?name=NAME[&file=ENTRY][&options=…][&namespace=IRI]`: the file as the body. `NAME`
   (ASCII letters, digits, `.`, `-`, `_`; other names are refused) chooses the format as a file name does; `options` are
   Facade-X options (`csv.headers=true` by default for `.csv` and `.tsv`,
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
-  Answers 201 with `id`, `name`, `bytes`, `options`, `location` (`upload:NAME`), `tree` (the
+  Of an archive, `file` names the file in it to read. Without it, a zip or tar with Shapefiles
+  is read as its first `.shp`, and another archive gives the names of its files (as one with
+  Shapefiles does with the option `archive.matches`, `media-type` or `triplifier`). A `.shp`,
+  `.shx` or `.dbf` on its own is a 422 that says to send them in one zip.
+  Answers 201 with `id`, `name`, `bytes`, `options`, `file` (the file read in an archive, else
+  `null`), `shapefiles` (the `.shp` files in it), `location` (`upload:NAME`), `tree` (the
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
   `kinds`, `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
@@ -4395,7 +4400,8 @@ From the first records of the file's Facade-X graph it finds the kinds of record
 rows of a table (named after the file), the XML elements of one name, the objects under one
 JSON or YAML key, and the document itself when it has keys. Each kind becomes a class, each
 column, key or attribute a property, and records in records links under the key or element
-name that holds them. All are named in `namespace` (`https://data.example.org/src/{file}/`
+name that holds them. A feature's geometry (Shapefile, KML, GPX) becomes `geo:hasGeometry` with
+its `geo:asWKT`, named `{record}/geometry`. All are named in `namespace` (`https://data.example.org/src/{file}/`
 when none is given; one that ends in neither `/` nor `#` gets a `/`), the odd name
 percent-encoded. Values the file gives only as text (CSV cells, XML attributes) are typed by
 what all those of the column look like: `xsd:integer` (not with a leading zero), `xsd:decimal`,

@@ -7,17 +7,81 @@ use crate::FxError;
 use encoding_rs::Encoding;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The files next to a `.shp` that are read with it.
-pub(crate) const SIBLINGS: [&str; 5] = ["shx", "dbf", "DBF", "cpg", "CPG"];
+pub(crate) const SIBLINGS: [&str; 6] = ["shx", "SHX", "dbf", "DBF", "cpg", "CPG"];
 
-/// The file next to `path` with this extension, in lower or upper case.
-fn sibling(path: &Path, ext: &str) -> Option<PathBuf> {
-    [ext.to_owned(), ext.to_ascii_uppercase()]
-        .iter()
-        .map(|e| path.with_extension(e))
-        .find(|p| p.is_file())
+pub(crate) trait Input: Read + Seek {}
+impl<T: Read + Seek> Input for T {}
+
+/// A `.shp` file with the files next to it.
+pub(crate) enum Files<'a> {
+    Disk(&'a Path),
+    /// Read from an archive.
+    Memory {
+        name: &'a str,
+        shp: &'a [u8],
+        /// The files of the same name with one of the extensions [`SIBLINGS`].
+        beside: &'a [(String, Vec<u8>)],
+    },
+}
+
+/// One of the files, by its name (for errors).
+pub(crate) type Opened<'a> = (String, BufReader<Box<dyn Input + 'a>>);
+
+fn on_disk<'a>(path: &Path) -> Result<Opened<'a>, FxError> {
+    let name = path.display().to_string();
+    match File::open(path) {
+        Ok(f) => Ok((name, BufReader::new(Box::new(f)))),
+        Err(source) => Err(FxError::Read { path: name, source }),
+    }
+}
+
+impl<'a> Files<'a> {
+    pub(crate) fn shp(&self) -> Result<Opened<'a>, FxError> {
+        match *self {
+            Self::Disk(path) => on_disk(path),
+            Self::Memory { name, shp, .. } => Ok((
+                name.to_owned(),
+                BufReader::new(Box::new(std::io::Cursor::new(shp))),
+            )),
+        }
+    }
+
+    /// The file with this extension, in lower or upper case, if there is one.
+    pub(crate) fn sibling(&self, ext: &str) -> Result<Option<Opened<'a>>, FxError> {
+        match *self {
+            Self::Disk(path) => [ext.to_owned(), ext.to_ascii_uppercase()]
+                .iter()
+                .map(|e| path.with_extension(e))
+                .find(|p| p.is_file())
+                .map(|p| on_disk(&p))
+                .transpose(),
+            Self::Memory { beside, .. } => Ok(beside
+                .iter()
+                .find(|(name, _)| has_extension(name, ext))
+                .map(|(name, bytes)| {
+                    let bytes: Box<dyn Input + 'a> = Box::new(std::io::Cursor::new(&bytes[..]));
+                    (name.clone(), BufReader::new(bytes))
+                })),
+        }
+    }
+
+    fn dbf(&self) -> Result<Opened<'a>, FxError> {
+        match (self.sibling("dbf")?, self) {
+            (Some(file), _) => Ok(file),
+            (None, Self::Disk(path)) => on_disk(&path.with_extension("dbf")),
+            (None, Self::Memory { name, .. }) => Err(FxError::Option(format!(
+                "the archive holds {name} without its .dbf file, which has the attributes"
+            ))),
+        }
+    }
+}
+
+pub(crate) fn has_extension(name: &str, ext: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, e)| e.eq_ignore_ascii_case(ext))
 }
 
 // --- Encodings ---------------------------------------------------------------------------
@@ -117,7 +181,7 @@ struct Charset {
 
 impl Charset {
     /// The `charset` option, else the `.cpg` file, else the language byte, else UTF-8.
-    fn of(path: &Path, option: Option<&str>, language: u8) -> Result<Self, FxError> {
+    fn of(files: &Files<'_>, option: Option<&str>, language: u8) -> Result<Self, FxError> {
         if let Some(name) = option {
             let decoder = Decoder::from_name(name.trim())
                 .ok_or_else(|| FxError::Option(format!("charset {name}: not a known encoding")))?;
@@ -126,14 +190,11 @@ impl Charset {
                 source: format!("{name}, as the charset option says"),
             });
         }
-        if let Some(cpg) = sibling(path, "cpg") {
+        if let Some((path, cpg)) = files.sibling("cpg")? {
             let mut bytes = Vec::new();
-            File::open(&cpg)
-                .and_then(|f| f.take(1024).read_to_end(&mut bytes))
-                .map_err(|source| FxError::Read {
-                    path: cpg.display().to_string(),
-                    source,
-                })?;
+            cpg.take(1024)
+                .read_to_end(&mut bytes)
+                .map_err(|source| FxError::Read { path, source })?;
             let text = String::from_utf8_lossy(&bytes);
             let name = text.trim_start_matches('\u{feff}').trim();
             if !name.is_empty() {
@@ -220,8 +281,8 @@ struct Field {
     decimals: u8,
 }
 
-pub(crate) struct Table {
-    source: BufReader<File>,
+pub(crate) struct Table<'a> {
+    source: BufReader<Box<dyn Input + 'a>>,
     path: String,
     charset: Charset,
     fields: Vec<Field>,
@@ -231,21 +292,19 @@ pub(crate) struct Table {
     buffer: Vec<u8>,
 }
 
-impl Table {
-    /// The table next to the `.shp` file `shp`.
-    pub(crate) fn open(shp: &Path, charset: Option<&str>) -> Result<Self, FxError> {
-        let path = sibling(shp, "dbf").unwrap_or_else(|| shp.with_extension("dbf"));
-        let name = path.display().to_string();
+impl<'a> Table<'a> {
+    /// The table next to the `.shp` file.
+    pub(crate) fn open(files: &Files<'a>, charset: Option<&str>) -> Result<Self, FxError> {
+        let (name, mut source) = files.dbf()?;
         let io = |source| FxError::Read {
             path: name.clone(),
             source,
         };
-        let mut source = BufReader::new(File::open(&path).map_err(io)?);
         let mut header = [0; 32];
         source.read_exact(&mut header).map_err(io)?;
         let records = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
         let first = u16::from_le_bytes([header[8], header[9]]);
-        let charset = Charset::of(shp, charset, header[29])?;
+        let charset = Charset::of(files, charset, header[29])?;
         let mut fields = Vec::new();
         for _ in 0..(first.saturating_sub(33) / 32) {
             let mut field = [0; 32];
