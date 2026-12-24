@@ -818,6 +818,35 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 "label":"Brussels-South"
 ```
 
+With an `area` or a `near`, the results can come nearest first: `sort` by the `distance` to the
+`area`, or to the nearest resource of `near`. Each row then has its `distance` in metres. These
+are the stations by their distance from Mechelen, up to 30 km:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
+  "class": "Station",
+  "area": {"geometry": "https://example.org/rail#MEC", "rel": "dwithin", "dist": 30000},
+  "sort": {"distance": "area"}}' \
+  | grep -o '"distance":[0-9]*\|"label":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"distance":0
+"label":"Mechelen"
+"distance":19503
+"label":"Brussels-North"
+"distance":21086
+"label":"Brussels-Central"
+"distance":22323
+"label":"Leuven"
+"distance":22611
+"label":"Antwerp-Central"
+"distance":22755
+"label":"Brussels-South"
+```
+
 A long polygon does not fit in an address: send the same parameters as a form instead, with
 `--data-urlencode` and no `-G`.
 
