@@ -1155,35 +1155,114 @@ fn simplify_preserve(g: &Geometry<f64>, tol: f64) -> Geometry<f64> {
     }
 }
 
-/// Snaps the vertices of `g` to the vertices of `to` within `tol`, else to its segments.
+/// Snaps the vertices and segments of `g` to the vertices of `to` nearer than `tol`, as PostGIS
+/// (GEOS) does: see [`snap_line`].
 fn snap(g: &Geometry<f64>, to: &Geometry<f64>, tol: f64) -> Geometry<f64> {
-    let targets: Vec<Coord<f64>> = to.coords_iter().collect();
-    let segs = segments(to);
-    let one = |c: Coord<f64>| -> Coord<f64> {
-        let best = targets
-            .iter()
-            .map(|&t| (Euclidean.distance(c, t), t))
-            .filter(|(d, _)| *d <= tol)
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, t)) = best {
-            return t;
-        }
-        segs.iter()
-            .filter_map(|s| match geo::ClosestPoint::closest_point(s, &Point(c)) {
-                geo::Closest::Intersection(p) | geo::Closest::SinglePoint(p) => Some(p.0),
-                geo::Closest::Indeterminate => None,
-            })
-            .map(|p| (Euclidean.distance(c, p), p))
-            .filter(|(d, _)| *d <= tol)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map_or(c, |(_, p)| p)
+    // Each vertex once.
+    let mut seen = std::collections::HashSet::new();
+    let targets: Vec<Coord<f64>> = to
+        .coords_iter()
+        .filter(|c| seen.insert([(c.x + 0.0).to_bits(), (c.y + 0.0).to_bits()]))
+        .collect();
+    snap_to(g, &targets, tol)
+}
+
+fn snap_to(g: &Geometry<f64>, targets: &[Coord<f64>], tol: f64) -> Geometry<f64> {
+    let point = |p: &Point<f64>| {
+        let mut c = vec![p.0];
+        snap_line(&mut c, targets, tol, false);
+        Point(c[0])
     };
-    let snapped = map_lines(g, &|c, ring| {
-        remove_repeated(&c.iter().map(|&c| one(c)).collect::<Vec<_>>(), 0.0, ring)
-    });
-    match snapped {
-        Geometry::Point(p) => Geometry::Point(Point(one(p.0))),
-        other => other,
+    match g {
+        Geometry::Point(p) => Geometry::Point(point(p)),
+        Geometry::MultiPoint(m) => {
+            Geometry::MultiPoint(MultiPoint(m.0.iter().map(point).collect()))
+        }
+        Geometry::GeometryCollection(c) => Geometry::GeometryCollection(GeometryCollection(
+            c.0.iter().map(|g| snap_to(g, targets, tol)).collect(),
+        )),
+        other => map_lines(other, &|c, ring| {
+            let mut c = c.to_vec();
+            let closed = ring || (c.len() > 1 && c.first() == c.last());
+            snap_line(&mut c, targets, tol, closed);
+            remove_repeated(&c, 0.0, ring)
+        }),
+    }
+}
+
+/// Snaps a line to `targets`. First each target takes the place of the nearest vertex within
+/// the tolerance. Then each target that is no vertex yet becomes one, in the nearest segment
+/// within the tolerance. `closed` lines stay closed.
+fn snap_line(line: &mut Vec<Coord<f64>>, targets: &[Coord<f64>], tol: f64, closed: bool) {
+    let nearest = |distances: &mut dyn Iterator<Item = f64>| {
+        distances
+            .enumerate()
+            .filter(|(_, d)| *d < tol)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    };
+    for &t in targets {
+        let open = line.len() - usize::from(closed);
+        let mut distances = line[..open].iter().map(|&c| Euclidean.distance(c, t));
+        if let Some(i) = nearest(&mut distances) {
+            line[i] = t;
+            if i == 0 && closed {
+                line[open] = t;
+            }
+        }
+    }
+    for &t in targets {
+        if line.contains(&t) {
+            continue;
+        }
+        let to_segment = |c: Coord<f64>, a: Coord<f64>, b: Coord<f64>| {
+            Euclidean.distance(&Point(c), &Line::new(a, b))
+        };
+        let mut distances = line.windows(2).map(|s| to_segment(t, s[0], s[1]));
+        let Some(i) = nearest(&mut distances) else {
+            continue;
+        };
+        let (a, b) = (line[i], line[i + 1]);
+        let along = b - a;
+        let at = ((t.x - a.x) * along.x + (t.y - a.y) * along.y)
+            / (along.x * along.x + along.y * along.y);
+        if at > 0.0 && at < 1.0 {
+            line.insert(i + 1, t);
+            continue;
+        }
+        // Beyond an end of the segment, which another target has taken: this target gets the
+        // end, and that one the nearer of the two segments that meet there.
+        let end = if at >= 1.0 { i + 1 } else { i };
+        let old = line[end];
+        line[end] = t;
+        let last = line.len() - 1;
+        if closed && (end == 0 || end == last) {
+            line[0] = t;
+            line[last] = t;
+        }
+        // The segments before and after the end, by where they start.
+        let before = match end {
+            0 if closed => Some(last - 1),
+            0 => None,
+            end => Some(end - 1),
+        };
+        let after = match end {
+            end if end < last => Some(end),
+            _ if closed => Some(0),
+            _ => None,
+        };
+        let distance = |s: usize| to_segment(old, line[s], line[s + 1]);
+        let (own, other) = if at >= 1.0 {
+            (before, after)
+        } else {
+            (after, before)
+        };
+        let into = match (own, other) {
+            (Some(own), Some(other)) if distance(other) < distance(own) => other,
+            (Some(own), _) => own,
+            (None, _) => continue,
+        };
+        line.insert(into + 1, old);
     }
 }
 
@@ -1222,14 +1301,16 @@ fn geometric_median(pts: &[Coord<f64>], tol: f64, max_iter: usize) -> Option<Coo
     Some(y)
 }
 
+/// The geometry of a WKT text, of one of the types `expected` (any for none), in the CRS of
+/// `srid_arg`. SRID 0 is PostGIS's "not given": the text's own CRS, or CRS84.
 pub(crate) fn typed_text(text: &str, expected: &[&str], srid_arg: Option<&Term>) -> Option<Term> {
     let t: Term = Literal::new_typed_literal(text, crate::literal::WKT_LITERAL).into();
     let g = geom(&t)?;
     let kind = crate::postgis::postgis_type(&g.geometry);
     (expected.is_empty() || expected.contains(&kind)).then_some(())?;
-    let crs = match srid_arg {
-        Some(s) => crs_of_srid(int(s)?)?,
-        None => g.crs.clone(),
+    let crs = match srid_arg.map(int) {
+        None | Some(Some(0)) => g.crs.clone(),
+        Some(s) => crs_of_srid(s?)?,
     };
     Some(geom_literal(&Geom {
         geometry: g.geometry.clone(),
@@ -1244,6 +1325,7 @@ pub(crate) fn typed_text(text: &str, expected: &[&str], srid_arg: Option<&Term>)
 pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
     // --- Constructors from text and binary ----------------------------------------------
     for (name, kinds) in [
+        ("ST_GeomFromText", &[][..]),
         ("ST_GeometryFromText", &[][..]),
         ("ST_WKTToSQL", &[][..]),
         ("ST_PointFromText", &["POINT"][..]),

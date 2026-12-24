@@ -2,14 +2,14 @@ use crate::cost::{self, Estimator};
 use crate::index::{IndexedPredicates, Search, SpatialIndex};
 use crate::sweep;
 use geo::BoundingRect;
-use oxigraph::model::{Literal, Term};
+use oxigraph::model::{Literal, NamedNode, Term};
 use oxigraph::sparql::Variable;
 use rstar::AABB;
 use spargebra::Query;
 use spargebra::algebra::{Expression, Function, GraphPattern};
 use spargebra::term::{GroundTerm, NamedNodePattern, TermPattern, TriplePattern};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::{
     Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, ST, geom_predicate, is_supported_crs,
@@ -642,6 +642,18 @@ impl Plan {
             Cmp::LessOrEqual(d) => v <= d,
         }
         .then_some(v)
+    }
+
+    /// Whether the test holds between two empty geometries, as `sfEquals` does (#1712). Those
+    /// are in no index and have no box, so a join looks for them apart.
+    fn joins_empties(&self) -> bool {
+        static EMPTY: LazyLock<Option<Arc<Geom>>> = LazyLock::new(|| {
+            parse_wkt_literal(&Term::Literal(Literal::new_typed_literal(
+                "POINT EMPTY",
+                NamedNode::new_unchecked(format!("{GEO}wktLiteral")),
+            )))
+        });
+        EMPTY.as_ref().is_some_and(|g| self.accepts_one(g))
     }
 
     /// The distance call this plan compares (`geof:distance(?a, ?b, unit) < d`), if it is one.
@@ -1522,6 +1534,24 @@ impl RowsByGeometry {
         let g = geometry as usize;
         &self.rows[self.starts[g] as usize..self.starts[g + 1] as usize]
     }
+}
+
+/// The rows of a side whose geometry is empty, by geometry, for the ones that pass `tests`.
+fn empty_rows(side: &IdSide, tests: &[&Plan]) -> Vec<(Arc<Geom>, Vec<usize>)> {
+    let mut rows: HashMap<TermId, Vec<usize>> = HashMap::new();
+    for (r, row) in side.rows.ids.chunks_exact(side.rows.width).enumerate() {
+        let id = row[side.geometry];
+        // Neither empty geometries nor values that are none are among the side's geometries.
+        if side.geometries.binary_search_by_key(&id, |g| g.id).is_err() {
+            rows.entry(id).or_default().push(r);
+        }
+    }
+    rows.into_iter()
+        .filter_map(|(id, rows)| Some(((side.load)(id)?, rows)))
+        .filter(|(g, _)| {
+            g.geometry.bounding_rect().is_none() && tests.iter().all(|p| p.accepts_one(g))
+        })
+        .collect()
 }
 
 impl IndexKey for TermId {
@@ -2988,6 +3018,21 @@ impl<'a> Rewriter<'a> {
             let (ga, gb) = pair(f);
             total += rows_a.of(ga).len() * rows_b.of(gb).len();
         }
+        // The pairs of empty geometries, which have no box to sweep (#1712).
+        let mut empties: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+        if plan.joins_empties() {
+            let empties_b = empty_rows(side_b, &tests(b));
+            if !empties_b.is_empty() {
+                for (geom_a, ra) in empty_rows(side_a, &tests(a)) {
+                    for (geom_b, rb) in &empties_b {
+                        if plan.accepts(&|v: &Variable| if v == a { &geom_a } else { geom_b }) {
+                            total += ra.len() * rb.len();
+                            empties.push((ra.clone(), rb.clone()));
+                        }
+                    }
+                }
+            }
+        }
         if total.saturating_mul(width).saturating_add(ids.len()) > MAX_TABLE_IDS {
             return None;
         }
@@ -3014,7 +3059,16 @@ impl<'a> Rewriter<'a> {
                 }
             }
         }
-        Some(Some((found.len(), total)))
+        // No distances here: the distance of an empty geometry is an error.
+        for (ra, rb) in &empties {
+            for &x in ra {
+                for &y in rb {
+                    ids.extend_from_slice(&side_a.rows.ids[x * wa..(x + 1) * wa]);
+                    ids.extend_from_slice(&side_b.rows.ids[y * wb..(y + 1) * wb]);
+                }
+            }
+        }
+        Some(Some((found.len() + empties.len(), total)))
     }
 
     fn join_values(
@@ -3197,8 +3251,26 @@ impl<'a> Rewriter<'a> {
                 }
             })
         };
+        // The empty geometries each side may take, when the test holds between them (#1712).
+        let empties: Vec<(&Literal, Arc<Geom>)> = if plan.joins_empties() {
+            index
+                .unreadable()
+                .iter()
+                .filter_map(|l| Some((l, ctx.geometry(l)?)))
+                .filter(|(_, g)| g.geometry.bounding_rect().is_none())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let empties_of = |var: &Variable, set: Option<&LiteralSet>| -> Vec<(&Literal, &Geom)> {
+            empties
+                .iter()
+                .filter(|(l, g)| set.is_none_or(|s| s.contains(*l)) && passes(var, g))
+                .map(|(l, g)| (*l, &**g))
+                .collect()
+        };
         let pairing = Instant::now();
-        let pairs: Vec<(&Literal, &Literal)> = if sweep {
+        let mut pairs: Vec<(&Literal, &Literal)> = if sweep {
             let limit = if global { MAX_SWEEP_PAIRS } else { usize::MAX };
             let Some(found) = sweep_pairs(
                 &index,
@@ -3249,6 +3321,14 @@ impl<'a> Rewriter<'a> {
             .flatten()
             .collect()
         };
+        let other_empties = empties_of(other_var, other.as_ref());
+        for (p, probe_geom) in empties_of(probe_var, probe_set.as_ref()) {
+            for &(o, other_geom) in &other_empties {
+                if accepts(probe_geom, other_geom) {
+                    pairs.push((p, o));
+                }
+            }
+        }
         self.stats.lookup += start.elapsed();
         self.stats.pairing += pairing.elapsed();
         if ctx.cancelled() {
@@ -3749,11 +3829,47 @@ impl<'a> Rewriter<'a> {
         let (virtuals, patterns): (Vec<_>, Vec<_>) = patterns
             .into_iter()
             .partition(|t| virtual_function(t).is_some());
+        // The computed triples are patterns of their own: a blank node that links them to the
+        // others (`?f geo:hasGeometry/geo:hasMetricLength ?l`) would be another one in each
+        // (#1743). As variables, blank nodes link them; the query's `SELECT` leaves them out.
+        let (virtuals, patterns) = if virtuals.is_empty() {
+            (virtuals, patterns)
+        } else {
+            let mut blank = HashMap::new();
+            let virtuals = self.blank_nodes_named(virtuals, &mut blank);
+            (virtuals, self.blank_nodes_named(patterns, &mut blank))
+        };
         let mut out = self.relation_bgp(patterns, seeds);
         for t in virtuals {
             out = join(out, self.virtual_property(&t));
         }
         out
+    }
+
+    /// `patterns` with each blank node as a fresh variable, the same one wherever `blank` has
+    /// its label already.
+    fn blank_nodes_named(
+        &mut self,
+        patterns: Vec<TriplePattern>,
+        blank: &mut HashMap<String, Variable>,
+    ) -> Vec<TriplePattern> {
+        let mut named = |t: TermPattern| match t {
+            TermPattern::BlankNode(b) => TermPattern::Variable(
+                blank
+                    .entry(b.as_str().to_owned())
+                    .or_insert_with(|| self.fresh())
+                    .clone(),
+            ),
+            other => other,
+        };
+        patterns
+            .into_iter()
+            .map(|t| TriplePattern {
+                subject: named(t.subject),
+                predicate: t.predicate,
+                object: named(t.object),
+            })
+            .collect()
     }
 
     /// A virtual property triple (`?g geo:hasMetricLength ?l`): the value is computed from the
@@ -3850,23 +3966,7 @@ impl<'a> Rewriter<'a> {
         // Blank nodes as variables of their own (#1542): the DISTINCT below keeps the rows
         // that differ in them alone apart, and they are projected away after it.
         let mut blank: HashMap<String, Variable> = HashMap::new();
-        let mut named = |t: TermPattern, this: &mut Self| match t {
-            TermPattern::BlankNode(b) => TermPattern::Variable(
-                blank
-                    .entry(b.as_str().to_owned())
-                    .or_insert_with(|| this.fresh())
-                    .clone(),
-            ),
-            other => other,
-        };
-        let patterns: Vec<TriplePattern> = patterns
-            .into_iter()
-            .map(|t| TriplePattern {
-                subject: named(t.subject, self),
-                predicate: t.predicate,
-                object: named(t.object, self),
-            })
-            .collect();
+        let patterns = self.blank_nodes_named(patterns, &mut blank);
         let hidden: HashSet<Variable> = blank.into_values().collect();
         let original = seeded(bgp(patterns.clone()));
         let visible: Vec<Variable> = {

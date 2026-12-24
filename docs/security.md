@@ -151,8 +151,12 @@ TripleTrail cannot do these for you:
 - **Host names:** `--allowed-host` with the names the server is reached by, and `--cors`
   with exact origins only.
 - **The proxy:**
-  - `trustedProxies` set to your proxy's addresses only.
+  - `auth.trustedProxies` set to your proxy's addresses only, so that failed sign-ins and
+    limits are counted per client: see [behind a reverse
+    proxy](server.md#behind-a-reverse-proxy).
   - The proxy strips user and group headers that clients send.
+- **Replicas:** the same `--auth-config`, policy files and `--limits` as the leader. A replica
+  copies the data and [enforces only its own configuration](server.md#read-replicas).
 - **Least privilege:**
   - A `--fx-connection` role with `SELECT` on what callers may see, and nothing more.
   - `--service-allow` with only the endpoints you need.

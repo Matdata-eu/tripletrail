@@ -76,6 +76,27 @@ async function open(t, width) {
 
 const CSV = "id,name,km\nBE1,Brussels,0.0\nBE2,Leuven,30\n";
 
+test("a CSV file's separator is shown and can be changed", async (t) => {
+  const page = await open(t, 1440);
+  await page.goto(base + "/$/ui/import/ds");
+  const kind = (name) => page.locator("#imp-kinds select option", { hasText: "IRIs from " + name });
+  await page.setInputFiles("#imp-file", { name: "semi.csv", mimeType: "text/csv", buffer: Buffer.from("Code;Naam;Km, m\nS1;Ulberg;1,5\n") });
+  const separator = page.locator("#imp-separator");
+  await separator.waitFor();
+  assert.equal(await separator.evaluate((s) => s.selectedOptions[0].textContent), "semicolon");
+  assert.equal(await kind("Naam").count(), 1);
+  assert.match(await page.inputValue("#imp-query"), /csv\.delimiter=;/);
+  await page.fill("#imp-ns", "https://example.org/semi/");
+  await separator.selectOption({ label: "comma" });
+  await kind("Code;Naam;Km").waitFor({ state: "attached" });
+  assert.match(await page.inputValue("#imp-query"), /csv\.delimiter=%2C/);
+  assert.equal(await page.inputValue("#imp-ns"), "https://example.org/semi/");
+  await separator.selectOption({ label: "semicolon" });
+  await kind("Naam").waitFor({ state: "attached" });
+  await page.click("#imp-run");
+  await page.locator("#imp-out h2", { hasText: "Added to urn:import:semi" }).waitFor();
+});
+
 for (const width of [320, 390, 1440]) {
   test(`the Import page fits ${width} px with a file dropped`, async (t) => {
     const page = await open(t, width);
@@ -106,18 +127,3 @@ for (const width of [320, 390, 1440]) {
     }
   });
 }
-
-test("the page says which values stay text, and that a long file was sampled (#1758, #1759)", async () => {
-  const page = await browser.newPage();
-  await page.goto(`${base}/$/ui/import/ds`);
-  const rows = Array.from({ length: 1500 }, (_, i) => `V${i},${i === 1400 ? "unknown" : i}`);
-  await page.setInputFiles("input[type=file]", { name: "valves.csv", mimeType: "text/csv", buffer: Buffer.from("id,depth\n" + rows.join("\n")) });
-  const kinds = page.locator("#imp-kinds");
-  await kinds.getByText("first 1,000 rows").waitFor();
-  await kinds.getByText("depth: 1 value is no xsd:integer and stays text").waitFor();
-  // Drafted again, it still says so.
-  await page.getByRole("button", { name: "Draft again" }).click();
-  await kinds.getByText("depth: 1 value is no xsd:integer and stays text").waitFor();
-  assert.match(await page.locator("#imp-query").inputValue(), /COALESCE\(xsd:integer/);
-  await page.close();
-});

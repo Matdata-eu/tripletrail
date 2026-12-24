@@ -13,6 +13,10 @@ pub(crate) struct GraphUse {
     /// The IRI asked for, as the name of a `GRAPH` or as a constant of `VALUES` or of an
     /// expression (a value a `GRAPH ?g` may then be bound to).
     pub names: bool,
+    /// A `SERVICE`.
+    pub service: bool,
+    /// An `EXISTS`.
+    pub exists: bool,
 }
 
 enum Node<'a> {
@@ -23,8 +27,17 @@ enum Node<'a> {
 /// What `pattern` (with its sub-selects and `EXISTS` patterns) does with graphs, and whether it
 /// names `iri`.
 pub(crate) fn graph_use(pattern: &GraphPattern, iri: &str) -> GraphUse {
+    walk(Node::Pattern(pattern), iri)
+}
+
+/// Whether `e` has an `EXISTS` anywhere.
+pub(crate) fn has_exists(e: &Expression) -> bool {
+    walk(Node::Expression(e), "").exists
+}
+
+fn walk(from: Node<'_>, iri: &str) -> GraphUse {
     let mut found = GraphUse::default();
-    let mut todo = vec![Node::Pattern(pattern)];
+    let mut todo = vec![from];
     while let Some(node) = todo.pop() {
         match node {
             Node::Pattern(p) => match p {
@@ -94,8 +107,11 @@ pub(crate) fn graph_use(pattern: &GraphPattern, iri: &str) -> GraphUse {
                 GraphPattern::Project { inner, .. }
                 | GraphPattern::Distinct { inner }
                 | GraphPattern::Reduced { inner }
-                | GraphPattern::Slice { inner, .. }
-                | GraphPattern::Service { inner, .. } => todo.push(Node::Pattern(inner)),
+                | GraphPattern::Slice { inner, .. } => todo.push(Node::Pattern(inner)),
+                GraphPattern::Service { inner, .. } => {
+                    found.service = true;
+                    todo.push(Node::Pattern(inner));
+                }
             },
             Node::Expression(e) => match e {
                 Expression::NamedNode(n) => {
@@ -126,7 +142,10 @@ pub(crate) fn graph_use(pattern: &GraphPattern, iri: &str) -> GraphUse {
                     todo.push(Node::Expression(a));
                     todo.extend(list.iter().map(Node::Expression));
                 }
-                Expression::Exists(p) => todo.push(Node::Pattern(p)),
+                Expression::Exists(p) => {
+                    found.exists = true;
+                    todo.push(Node::Pattern(p));
+                }
                 Expression::If(a, b, c) => {
                     todo.push(Node::Expression(a));
                     todo.push(Node::Expression(b));
@@ -163,28 +182,33 @@ mod tests {
             of("SELECT * { GRAPH ?g { ?s ?p ?o } }"),
             GraphUse {
                 graph: true,
-                names: false
+                names: false,
+                ..none
             }
         );
         assert_eq!(
             of("SELECT * { ?a ?b ?c FILTER EXISTS { GRAPH <urn:x> { ?s ?p ?o } } }"),
             GraphUse {
                 graph: true,
-                names: true
+                names: true,
+                exists: true,
+                ..none
             }
         );
         assert_eq!(
             of("SELECT * { VALUES ?g { <urn:x> } GRAPH ?g { ?s ?p ?o } }"),
             GraphUse {
                 graph: true,
-                names: true
+                names: true,
+                ..none
             }
         );
         assert_eq!(
             of("SELECT * { { SELECT ?g { BIND(<urn:x> AS ?g) } } GRAPH ?g { ?s ?p ?o } }"),
             GraphUse {
                 graph: true,
-                names: true
+                names: true,
+                ..none
             }
         );
     }

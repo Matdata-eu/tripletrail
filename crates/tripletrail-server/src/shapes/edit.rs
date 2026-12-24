@@ -18,7 +18,7 @@ use tripletrail::oxigraph::model::{
     Graph, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
     Triple,
 };
-use tripletrail::shapes;
+use tripletrail::shapes::{self, common_datatype, datatypes_of};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 
@@ -977,8 +977,7 @@ fn profiled(a: &Active, p: &NamedOrBlankNode) -> Vec<&'static str> {
 /// Takes from `p` in `g` the profiled constraints (with their lists), except `keep`, the one a
 /// change sets: copied into an own file, they would be checked (#1186).
 fn drop_profiled(g: &mut Graph, p: NamedOrBlankNodeRef<'_>, keep: &NamedNode) {
-    for name in PROFILED {
-        let predicate = sh(name);
+    for predicate in shapes::profiled_predicates() {
         if predicate == *keep {
             continue;
         }
@@ -1056,12 +1055,13 @@ pub(crate) fn outline_and_shapes(
                         Value::Object(constraints::of(&all, p.as_ref())),
                     );
                     // What it links to or holds, for the diagram: sh:class, else sh:datatype.
-                    for (key, predicate) in [("class", "class"), ("datatype", "datatype")] {
-                        if let Some(TermRef::NamedNode(t)) =
-                            all.object_for_subject_predicate(&p, &sh(predicate))
-                        {
-                            v.insert(key.into(), json!(t.as_str()));
-                        }
+                    if let Some(TermRef::NamedNode(t)) =
+                        all.object_for_subject_predicate(&p, &sh("class"))
+                    {
+                        v.insert("class".into(), json!(t.as_str()));
+                    }
+                    if let Some(d) = common_datatype(&datatypes_of(&all, p.as_ref())) {
+                        v.insert("datatype".into(), json!(d.as_str()));
                     }
                     if let NamedOrBlankNode::NamedNode(iri) = &p {
                         v.insert("iri".into(), json!(iri.as_str()));
@@ -1693,14 +1693,8 @@ fn change_in(g: &mut Graph, c: &Change, layers: &mut Layers<'_>) -> Result<(), H
     let range = c
         .constraint
         .is_some_and(|(n, _)| constraints::RANGE.contains(&n));
-    let typed = |g: &Graph| {
-        subject(g, c).and_then(
-            |s| match g.object_for_subject_predicate(&s, &sh("datatype")) {
-                Some(TermRef::NamedNode(d)) => Some(d.into_owned()),
-                _ => None,
-            },
-        )
-    };
+    let typed =
+        |g: &Graph| subject(g, c).and_then(|s| common_datatype(&datatypes_of(g, s.as_ref())));
     let datatype = if range {
         typed(g).or_else(|| layers.read().ok().and_then(|(_, from)| typed(from)))
     } else {

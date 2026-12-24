@@ -111,7 +111,7 @@
     integer: "whole number", int: "whole number", long: "whole number", short: "whole number",
     nonNegativeInteger: "whole number", positiveInteger: "whole number",
     decimal: "number", double: "number", float: "number", boolean: "yes / no", date: "date",
-    dateTime: "date and time", string: "text", langString: "text", anyURI: "address",
+    dateTime: "date and time", gYear: "year", gYearMonth: "month", string: "text", langString: "text", anyURI: "address",
   };
   const local = (iri) => String(iri || "").replace(/^.*[#/]/, "");
 
@@ -402,7 +402,7 @@
       const missing = props.filter((k) => !s.chosen.includes(k.key) && (k.required || (k.kind === "geometry" && !geoUsed().length)));
       // The geometry's columns count before its coordinate system is given too: the Geometry
       // section asks for it, and Next waits (#1577).
-      const used = s.chosen.filter(Boolean).length + geoUsed().length;
+      const used = columnsUsed();
       body.replaceChildren(
         el("div", { class: "ri-by" }, el("label", { for: "records-import-by" }, "Rows find their record by"), by,
           el("span", { class: "muted small" }, hasId ? "A row with an empty or unknown id becomes a new record." : "No column goes to the id, so every row is a new record.")),
@@ -414,9 +414,16 @@
           `. New records are written without ${missing.length === 1 ? "it" : "them"}${missing.some((k) => k.required) ? " and break a shape" : ""}; existing records keep theirs.`) : "",
         geoWritable ? geometryPicker() : "");
       next.textContent = "Next: review";
-      next.disabled = !used || (s.geo && s.geo.form && !geoSet());
+      columnsNext();
       note.textContent = `${used} of ${plural(p.header.length, "column")} are imported. Review checks every row against the shapes.`;
     }
+
+    const columnsUsed = () => s.chosen.filter(Boolean).length + geoUsed().length;
+    /** Next is there once a column is used and the geometry, when there is one, is complete. */
+    function columnsNext() { next.disabled = !columnsUsed() || !!(s.geo && s.geo.form && !geoSet()); }
+    /** What the geometry still needs, as a warning, or nothing. */
+    const geoMissing = () => (!s.geo.form || geoSet() ? [] : [el("p", { class: "ri-warn", id: "records-import-geo-missing" },
+      s.geo.form === "xy" && !(s.geo.crs || "").trim() ? "Give the coordinate system of X and Y." : "Choose a column for each part of the geometry.")]);
 
     /** Where the records' geometry comes from (#1496): none, Lat + Lon, X + Y in a CRS, or WKT. */
     const CRSS = [["EPSG:4326", "WGS 84"], ["EPSG:31370", "Belgian Lambert 72"], ["EPSG:3812", "Belgian Lambert 2008"],
@@ -455,7 +462,9 @@
       };
       const crs = el("input", { id: "records-import-geo-crs", list: "records-import-crs-list", value: g.crs || "", autocomplete: "off",
         placeholder: g.form === "wkt" ? "WGS 84 (or the cell's own <…>)" : "EPSG:31370", "aria-describedby": "records-import-geo-hint",
-        onchange: () => { g.crs = crs.value; redo(); } });
+        // The field stays while it is typed in: only the warning and Next follow (#1764).
+        oninput: () => { g.crs = crs.value; s.report = null; geoWarn.replaceChildren(...geoMissing()); columnsNext(); drawHead(); },
+        onchange: redo });
       const parts = g.form === "latlon" ? [column("lat", "Latitude"), column("lon", "Longitude")]
         : g.form === "xy" ? [column("x", "X (easting)"), column("y", "Y (northing)"), el("label", { class: "ri-geo-part" }, el("span", { class: "small muted" }, "Coordinate system (EPSG code)"), crs)]
           : g.form === "wkt" ? [column("wkt", "WKT"), el("label", { class: "ri-geo-part" }, el("span", { class: "small muted" }, "Coordinate system (EPSG code, optional)"), crs)] : [];
@@ -463,13 +472,13 @@
         : g.form === "xy" ? "Numbers in the system's unit, such as 149000 and 170000 in Belgian Lambert 72."
           : g.form === "wkt" ? "Such as POINT(4.3571 50.8453) or LINESTRING(…): X or longitude first, also in EPSG:4326. A cell's own <…> keeps the order of a GeoSPARQL literal."
             : "Existing records keep their geometry; new ones get none.";
-      const missing = g.form && !geoSet();
+      const geoWarn = el("div", { role: "status" }, geoMissing());
       return el("fieldset", { class: "ri-geo", id: "records-import-geometry" },
         el("legend", {}, "Geometry"),
         el("div", { class: "ri-geo-row" }, el("label", { for: "records-import-geo-form" }, "Comes from"), form, ...parts),
         el("datalist", { id: "records-import-crs-list" }, CRSS.map(([v, l]) => el("option", { value: v }, l))),
         el("p", { class: "muted small", id: "records-import-geo-hint" }, hint, " Shown in WGS 84 and stored as the class keeps it."),
-        missing ? el("p", { class: "ri-warn", id: "records-import-geo-missing" }, g.form === "xy" && !(g.crs || "").trim() ? "Give the coordinate system of X and Y." : "Choose a column for each part of the geometry.") : "");
+        geoWarn);
     }
 
     /** "matched by the Station's code / label / IRI" under a link column (#1495). */
@@ -552,7 +561,8 @@
     const idOf = (row) => { const i = s.chosen.indexOf("id"); return i >= 0 && s.by === "id" ? row.cells[i].trim() : ""; };
 
     const kind = (x) => (x.r.action === "reject" ? "bad" : x.r.action === "update" ? "chg" : "new");
-    const breaks = (x) => (x.r.violations || []).length > 0;
+    const notChecked = (r) => window.TripleTrailRecordEdit.notChecked(r.violations);
+    const breaks = (x) => (x.r.violations || []).length > 0 && !notChecked(x.r);
     const FILTERS = [["all", "All", () => true], ["new", "New", (x) => kind(x) === "new"], ["chg", "Changed", (x) => kind(x) === "chg"],
       ["bad", "Needs a fix", (x) => kind(x) === "bad"], ["warn", "Breaks a shape", breaks]];
 
@@ -573,10 +583,11 @@
       const cols = s.parsed.header.map((h, i) => ({ i, key: s.chosen[i] })).filter((c) => c.key && c.key !== "id");
       const geo = geoSet();
       const shown = all.filter(FILTERS.find((f) => f[0] === s.filter)[2]);
+      const unchecked = all.map((x) => notChecked(x.r)).find(Boolean);
       const chips = el("div", { class: "ri-chips", role: "group", "aria-label": "Show rows" },
         FILTERS.map(([id, label, keep]) => el("button", { type: "button", class: "ri-filter", "aria-pressed": String(s.filter === id),
           onclick: () => { s.filter = id; drawReview(); } }, label + " ", el("b", {}, String(all.filter(keep).length)))),
-        el("span", { class: "muted small ri-checked" }, "Checked against the shapes · nothing written yet"));
+        el("span", { class: "muted small ri-checked" }, unchecked ? "Nothing written yet" : "Checked against the shapes · nothing written yet"));
       const PILL = { new: "New", chg: "Change", bad: "Needs a fix" };
       const rows = shown.flatMap((x) => {
         const k = kind(x);
@@ -617,6 +628,7 @@
           geo ? el("th", {}, "Geometry") : null)),
         el("tbody", {}, rows.length ? rows : el("tr", {}, el("td", { colspan: String(cols.length + 3 + (geo ? 1 : 0)), class: "muted" }, "No row here.")))));
       const out = [chips, table];
+      if (unchecked) out.unshift(el("p", { class: "warn", role: "status", id: "records-import-unchecked" }, unchecked));
       if (bad.length) {
         const box = el("input", { type: "checkbox", id: "records-import-skip", checked: s.skip ? "" : null,
           onchange: () => { s.skip = box.checked; drawReview(); } });
@@ -652,7 +664,7 @@
       try { r = await send(false, keep.map((x) => x.row)); } catch (e) { note.textContent = "Nothing was written: " + e.message; next.disabled = false; return; }
       if (!r.written) { note.textContent = "Nothing was written: " + (r.detail || "a row cannot be written"); s.report = null; drawReview(); return; }
       const ids = r.rows.map((x, i) => x.id || idOf(keep[i].row)).filter(Boolean);
-      s.done = { created: r.created || 0, updated: r.updated || 0, flagged: r.rows.filter((x) => (x.violations || []).length).length, skipped, ids };
+      s.done = { created: r.created || 0, updated: r.updated || 0, flagged: r.rows.filter((x) => (x.violations || []).length && !notChecked(x)).length, unchecked: r.rows.map(notChecked).find(Boolean), skipped, ids };
       if (ctx.imported) ctx.imported(null);
       go(4);
     }
@@ -667,6 +679,7 @@
       const out = [el("span", { class: "ri-tick", "aria-hidden": "true" }, "✓"),
         el("h3", { id: "records-import-done" }, plural(n, "record") + " imported"),
         el("p", { class: "muted" }, parts.join(" ")),
+        x.unchecked ? el("p", { class: "warn" }, x.unchecked) : null,
         x.flagged ? el("p", { class: "muted" }, plural(x.flagged, "record") + ` ${x.flagged === 1 ? "breaks" : "break"} a shape: listed under Validation too.`) : null,
         el("div", { class: "row ri-done-actions" },
           x.ids.length && ctx.show ? el("button", { type: "button", class: "btn primary", id: "records-import-show", onclick: () => { d.close(); ctx.show(x.ids); } }, "Show them in the grid") : null,

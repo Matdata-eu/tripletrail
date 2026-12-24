@@ -12,6 +12,7 @@
 use crate::ShaclError;
 use crate::graph::DataGraph;
 use crate::path::Path;
+use crate::validate::SPARQL_BATCH;
 use crate::vocab::sh;
 use oxigraph::model::{BlankNode, NamedNode, NamedNodeRef, Term, Triple};
 use oxigraph::sparql::{QueryResults, QuerySolution, SparqlEvaluator, Variable};
@@ -62,6 +63,15 @@ pub trait Evaluator: Sync {
     /// (#1032). `None` otherwise: the query then runs on the data graph with
     /// [`Evaluator::evaluator`].
     fn select_check(&self, _query: &Query) -> Option<Result<Vec<QuerySolution>, String>> {
+        None
+    }
+
+    /// The solutions of a SPARQL-based constraint's or validator's `SELECT` (its focus nodes
+    /// injected) on the evaluator's own store, when that is where the data graph is, nothing is
+    /// inferred and the store has not changed since the data graph was read (#1706). `None`
+    /// otherwise, and when the store cannot answer it: the query then runs on the data graph
+    /// with [`Evaluator::evaluator`].
+    fn select_constraint(&self, _query: &Query) -> Option<Result<Vec<QuerySolution>, String>> {
         None
     }
 
@@ -225,6 +235,22 @@ impl Bindings {
         }
     }
 
+    /// Without the variables that `text`, a query, does not mention: `$currentShape`, often a
+    /// blank node, say.
+    fn used_in(&self, text: &str) -> Self {
+        let used: Vec<usize> = (0..self.variables.len())
+            .filter(|&i| mentions(text, self.variables[i].as_str()))
+            .collect();
+        Self {
+            variables: used.iter().map(|&i| self.variables[i].clone()).collect(),
+            rows: self
+                .rows
+                .iter()
+                .map(|r| used.iter().map(|&i| r[i].clone()).collect())
+                .collect(),
+        }
+    }
+
     fn pattern(&self) -> GraphPattern {
         GraphPattern::Values {
             variables: self.variables.clone(),
@@ -235,6 +261,11 @@ impl Bindings {
                 .collect(),
         }
     }
+}
+
+/// Whether a row of [`Bindings`] binds a blank node, which a query cannot name.
+fn has_blank(row: &[Option<Term>]) -> bool {
+    row.iter().any(|t| matches!(t, Some(Term::BlankNode(_))))
 }
 
 /// `query` with `variables` pre-bound to `values` (SHACL's pre-binding: a one-row `VALUES`
@@ -933,32 +964,79 @@ impl Runner<'_> {
         bindings: Bindings,
     ) -> Result<Vec<QuerySolution>, ShaclError> {
         let bindings = self.bind(q, bindings);
-        // Constants the query does not use (`$currentShape`, often a blank node) are left out.
-        let text = q.query.to_string();
-        let used: Vec<usize> = (0..bindings.variables.len())
-            .filter(|&i| mentions(&text, bindings.variables[i].as_str()))
-            .collect();
-        let only_used = Bindings {
-            variables: used
-                .iter()
-                .map(|&i| bindings.variables[i].clone())
-                .collect(),
-            rows: bindings
-                .rows
-                .iter()
-                .map(|r| used.iter().map(|&i| r[i].clone()).collect())
-                .collect(),
-        };
-        let blank = only_used
-            .rows
-            .iter()
-            .flatten()
-            .any(|t| matches!(t, Some(Term::BlankNode(_))));
+        let only_used = bindings.used_in(&q.query.to_string());
+        let blank = only_used.rows.iter().any(|r| has_blank(r));
         if !blank && let Some(solutions) = self.evaluator.select_check(&self.query(q, &only_used)?)
         {
             return solutions.map_err(ShaclError::Query);
         }
         self.select(q, bindings)
+    }
+
+    /// The solutions of the SELECT query of a SPARQL-based constraint or validator: on the
+    /// evaluator's own store when it can (see [`Evaluator::select_constraint`], #1706), else as
+    /// [`Runner::select`]. A query cannot name a blank node, so with `batch` (each row of
+    /// `bindings` has solutions of its own) the rows with one run apart from the others.
+    ///
+    /// Not on the store: a query with `GRAPH`, where the only named graph is the shapes graph; a
+    /// `SERVICE`; and `LIMIT` or `OFFSET`, which keep other rows in another order.
+    pub fn select_constraint(
+        &self,
+        q: &ShapeQuery,
+        bindings: Bindings,
+        batch: bool,
+    ) -> Result<Vec<QuerySolution>, ShaclError> {
+        let text = q.query.to_string();
+        if ["GRAPH ", "SERVICE ", "LIMIT ", "OFFSET "]
+            .iter()
+            .any(|w| text.contains(w))
+        {
+            return self.select_batches(q, bindings, batch);
+        }
+        let mut bindings = self.bind(q, bindings);
+        let mut only_used = bindings.used_in(&text);
+        let blank: Vec<bool> = only_used.rows.iter().map(|r| has_blank(r)).collect();
+        if blank.iter().all(|b| *b) || (!batch && blank.contains(&true)) {
+            return self.select_batches(q, bindings, batch);
+        }
+        let mut keep = blank.iter().map(|b| !b);
+        only_used.rows.retain(|_| keep.next().unwrap_or(false));
+        let Some(solutions) = self
+            .evaluator
+            .select_constraint(&self.query(q, &only_used)?)
+        else {
+            return self.select_batches(q, bindings, batch);
+        };
+        let mut solutions = solutions.map_err(ShaclError::Query)?;
+        if blank.contains(&true) {
+            let mut keep = blank.iter();
+            bindings
+                .rows
+                .retain(|_| keep.next().copied().unwrap_or(false));
+            solutions.extend(self.select_batches(q, bindings, batch)?);
+        }
+        Ok(solutions)
+    }
+
+    /// As [`Runner::select`], with `batch` on [`SPARQL_BATCH`] rows of `bindings` at a time.
+    fn select_batches(
+        &self,
+        q: &ShapeQuery,
+        bindings: Bindings,
+        batch: bool,
+    ) -> Result<Vec<QuerySolution>, ShaclError> {
+        if !batch || bindings.rows.len() <= SPARQL_BATCH {
+            return self.select(q, bindings);
+        }
+        let mut solutions = Vec::new();
+        for rows in bindings.rows.chunks(SPARQL_BATCH) {
+            let part = Bindings {
+                variables: bindings.variables.clone(),
+                rows: rows.to_vec(),
+            };
+            solutions.extend(self.select(q, part)?);
+        }
+        Ok(solutions)
     }
 
     /// The solutions of a SELECT query.

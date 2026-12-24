@@ -550,6 +550,86 @@ fn builder_results_are_limited_and_counted() {
     assert_eq!(answer["more"], false);
 }
 
+/// #1777: a year compares as a number, a month as a date, and a comparison that no value of a
+/// key can meet is refused.
+#[test]
+fn years_and_months_are_no_text() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            ex:p1 a ex:Painting ; ex:year "1650"^^xsd:gYear ; ex:seen "2026-04"^^xsd:gYearMonth ; ex:note "a" ; ex:sold true .
+            ex:p2 a ex:Painting ; ex:year "1920"^^xsd:gYear ; ex:seen "2026-06"^^xsd:gYearMonth ; ex:note "b" ; ex:sold false .
+            ex:p3 a ex:Painting ; ex:year "1700Z"^^xsd:gYear ; ex:mixed 5 .
+            ex:p4 a ex:Painting ; ex:year "-0044"^^xsd:gYear ; ex:mixed "five" .
+            "#
+            .as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let (_, _, classes) = get(&format!("{base}/net/search/classes"), &[]);
+    let classes: Value = serde_json::from_str(&classes).unwrap();
+    let kind = |key: &str| {
+        classes["classes"][0]["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["key"] == key)
+            .unwrap()["kind"]
+            .clone()
+    };
+    assert_eq!(kind("year"), "year");
+    assert_eq!(kind("seen"), "date");
+    let of = |key: &str, op: &str, value: &str| {
+        let m = json!({"class": "Painting", "where": [{"key": key, "op": op, "value": value}]});
+        find(&base, &m, None)
+    };
+    let count = |key: &str, op: &str, value: &str| {
+        let (code, answer, body) = of(key, op, value);
+        assert_eq!(code, 200, "{key} {op} {value}: {body}");
+        answer["count"].as_u64().unwrap()
+    };
+    assert_eq!(count("year", "gt", "1900"), 1);
+    assert_eq!(count("year", "between", "1600..1700"), 2);
+    assert_eq!(count("year", "eq", "1700"), 1);
+    assert_eq!(count("year", "ne", "1700"), 3);
+    assert_eq!(count("year", "lt", "0"), 1);
+    assert_eq!(count("seen", "after", "2026-05"), 1);
+    assert_eq!(count("seen", "before", "2026-05"), 1);
+    // The number among a key's mixed values is found; a text, a date or a boolean is no number.
+    assert_eq!(count("mixed", "ge", "5"), 1);
+    for (key, says) in [("note", "contains"), ("seen", "before"), ("sold", "true")] {
+        for (op, value) in [("gt", "1900"), ("eq", "5"), ("between", "1..2")] {
+            let (code, _, body) = of(key, op, value);
+            assert_eq!(code, 422, "{key} {op}: {body}");
+            assert!(body.contains(says), "{body}");
+        }
+    }
+    // The bars of the year facet.
+    let m = json!({"class": "Painting", "where": [{"key": "year", "op": "gt", "value": 0}]});
+    let bars = suggest(&base, &m, &[("key", "year"), ("buckets", "3")]);
+    assert_eq!(bars["kind"], "year");
+    assert_eq!(
+        (&bars["min"], &bars["max"]),
+        (&json!(1650.0), &json!(1920.0))
+    );
+    let counts: Vec<_> = bars["buckets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["count"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, [2, 0, 1]);
+}
+
 #[test]
 fn bad_builder_searches_are_refused() {
     let base = network();
@@ -1037,6 +1117,35 @@ fn records_are_sorted_paged_filtered_and_downloaded() {
     assert_eq!(get(&url, &[("m", &m.to_string()), ("f", "xml")]).0, 400);
 }
 
+/// #1789: a CSV without a `limit` has every row, not the first 100 of a page.
+#[test]
+fn a_csv_without_a_limit_has_all_rows() {
+    let engine = Engine::new_tripletrail();
+    let turtle: String = (0..250)
+        .map(|i| format!("<urn:t{i}> a <http://example.com/Thing> .\n"))
+        .collect();
+    engine.load(RdfFormat::Turtle, turtle.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let url = format!("http://{}/net/search/results", server.address());
+    server.spawn();
+    let m = json!({"class": "Thing"}).to_string();
+    let lines = |params: &[(&str, &str)]| {
+        let (code, _, csv) = get(&url, params);
+        assert_eq!(code, 200, "{csv}");
+        csv.lines().count() - 1
+    };
+    assert_eq!(lines(&[("m", &m), ("f", "csv")]), 250);
+    assert_eq!(lines(&[("m", &m), ("f", "csv"), ("limit", "20")]), 20);
+    let (_, _, page) = get(&url, &[("m", &m)]);
+    let page: Value = serde_json::from_str(&page).unwrap();
+    assert_eq!(page["rows"].as_array().unwrap().len(), 100);
+}
+
 #[test]
 fn the_describe_view_reads_for_the_forms_reader() {
     let base = network();
@@ -1110,6 +1219,15 @@ fn class_counts_follow_the_graphs_a_query_reads() {
         assert_eq!(results["count"], expected, "union {union}");
         let items = get(&format!("{base}/kg/ogc/collections/{id}/items?f=json"));
         assert_eq!(items["numberMatched"], expected, "union {union}");
+        // The REST index says what each class's list gives (#1738).
+        let index = get(&format!("{base}/kg/api/v1"));
+        let datasets = index["datasets"].as_array().unwrap();
+        assert!(datasets.iter().any(|d| d["count"] == expected), "{index}");
+        for d in datasets {
+            let list = get(d["href"].as_str().unwrap());
+            let listed = list["@graph"].as_array().unwrap().len();
+            assert_eq!(d["count"], listed, "union {union}: {d}");
+        }
     }
 }
 
@@ -1930,6 +2048,162 @@ fn a_bad_near_of_a_search_is_refused() {
     assert_eq!(find(&base, &none, None).0, 200);
 }
 
+/// #1679: the rows by their distance to the area or to the nearest of another class are in the
+/// order of a plain GeoSPARQL query, with its distances, and pages neither repeat nor skip rows.
+#[test]
+fn a_search_is_sorted_by_distance() {
+    let base = signals_and_crossings();
+    // To the millimetre: the last digit is lost in reading the JSON.
+    let mm = |metres: f64| (metres * 1000.0).round() as u64;
+    let zone = "POLYGON((4.05 50.05, 4.12 50.05, 4.12 50.12, 4.05 50.12, 4.05 50.05))";
+    let far = json!({ "geometry": zone, "rel": "disjoint" });
+    let around = json!({ "geometry": zone, "rel": "dwithin", "dist": 6_000 });
+    let near = json!({ "class": "Crossing", "dist": 2_500,
+        "where": [{ "key": "kind", "op": "is", "value": "open" }] });
+    let to_zone = format!("BIND(\"{zone}\"^^geo:wktLiteral AS ?b)");
+    let to_open = "?n a ex:Crossing ; ex:kind \"open\" ; geo:hasGeometry/geo:asWKT ?b .";
+    for (model, side, other, most) in [
+        (json!({ "area": far }), "area", to_zone.as_str(), None),
+        (json!({ "area": around }), "area", &to_zone, Some(6_000)),
+        (json!({ "near": near }), "near", to_open, Some(2_500)),
+        // Both: each side sorts, and the other only keeps.
+        (
+            json!({ "near": near, "area": { "geometry": [4, 50, 5, 51] } }),
+            "near",
+            to_open,
+            Some(2_500),
+        ),
+    ] {
+        for desc in [false, true] {
+            let mut model = model.clone();
+            model["class"] = "Signal".into();
+            model["sort"] = json!({ "distance": side, "desc": desc });
+            let (status, _, answer) = get(
+                &format!("{base}/net/query"),
+                &[(
+                    "query",
+                    &format!(
+                        "#pragma tt.spatial-rewrite off\n\
+                         PREFIX ex: <http://example.com/>\n\
+                         PREFIX geo: <http://www.opengis.net/ont/geosparql#>\n\
+                         PREFIX geof: <http://www.opengis.net/def/function/geosparql/>\n\
+                         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n\
+                         SELECT ?s (MIN(?m) AS ?d) WHERE {{ \
+                           ?s a ex:Signal ; rdfs:label ?l ; geo:hasGeometry/geo:asWKT ?a . {other} \
+                           BIND(geof:distance(?a, ?b, \
+                             <http://www.opengis.net/def/uom/OGC/1.0/metre>) AS ?m) }} \
+                         GROUP BY ?s ?l {} ORDER BY {}(?d) LCASE(?l)",
+                        match (most, side) {
+                            (Some(most), _) => format!("HAVING(MIN(?m) <= {most})"),
+                            // Disjoint.
+                            (None, _) => "HAVING(MIN(?m) > 0)".to_owned(),
+                        },
+                        if desc { "DESC" } else { "ASC" },
+                    ),
+                )],
+            );
+            assert_eq!(status, 200, "{answer}");
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            let expected: Vec<(String, u64)> = answer["results"]["bindings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    (
+                        r["s"]["value"].as_str().unwrap().to_owned(),
+                        mm(r["d"]["value"].as_str().unwrap().parse().unwrap()),
+                    )
+                })
+                .collect();
+            assert!(expected.len() > 20, "{model}: {}", expected.len());
+            let rows = |found: &Value| -> Vec<(String, u64)> {
+                let row = |r: &Value| {
+                    (
+                        r["iri"].as_str().unwrap().to_owned(),
+                        mm(r["distance"].as_f64().unwrap()),
+                    )
+                };
+                found["rows"].as_array().unwrap().iter().map(row).collect()
+            };
+            let (status, found, body) = find(&base, &model, Some("200"));
+            assert_eq!(status, 200, "{model}: {body}");
+            assert_eq!(rows(&found), expected, "{model}");
+            assert_eq!(found["count"], expected.len(), "{model}");
+            // In pages: within 6 km, many are in the zone, all at 0.
+            let mut paged = Vec::new();
+            while paged.len() < expected.len() {
+                let (status, _, page) = get(
+                    &format!("{base}/net/search/results"),
+                    &[
+                        ("m", &model.to_string()),
+                        ("limit", "7"),
+                        ("offset", &paged.len().to_string()),
+                    ],
+                );
+                assert_eq!(status, 200, "{page}");
+                let page = rows(&serde_json::from_str(&page).unwrap());
+                assert!(!page.is_empty());
+                paged.extend(page);
+            }
+            assert_eq!(paged, expected, "{model}");
+            // The facets count the same resources, and the SPARQL shown gives this order.
+            let kinds = suggest(&base, &model, &[("key", "kind")]);
+            let sum: u64 = pairs(&kinds).iter().map(|(_, n)| n).sum();
+            assert_eq!(sum, expected.len() as u64, "{model}");
+            let (_, _, sparql) = get(
+                &format!("{base}/net/search/sparql"),
+                &[("m", &model.to_string()), ("limit", "200")],
+            );
+            let (status, _, answer) = get(&format!("{base}/net/query"), &[("query", &sparql)]);
+            assert_eq!(status, 200, "{sparql}: {answer}");
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            let shown: Vec<&str> = answer["results"]["bindings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["s"]["value"].as_str().unwrap())
+                .collect();
+            let iris: Vec<&str> = expected.iter().map(|(iri, _)| iri.as_str()).collect();
+            assert_eq!(shown, iris, "{sparql}");
+        }
+    }
+    // As CSV, the distance comes last; a search in another order has none.
+    let model = json!({ "class": "Signal", "show": ["kind"], "area": around,
+        "sort": { "distance": "area" } });
+    let csv = |model: &Value| {
+        let m = model.to_string();
+        let url = format!("{base}/net/search/results");
+        get(&url, &[("m", &m), ("f", "csv"), ("limit", "1")]).2
+    };
+    let text = csv(&model);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "iri,label,kind,distance (m)");
+    assert!(
+        lines[1].ends_with(",0") || lines[1].ends_with(",0.0"),
+        "{text}"
+    );
+    let by_label = json!({ "class": "Signal", "show": ["kind"], "area": around });
+    assert_eq!(csv(&by_label).lines().next(), Some("iri,label,kind"));
+    assert!(
+        find(&base, &by_label, None).1["rows"][0]
+            .get("distance")
+            .is_none()
+    );
+    // A side the search does not have, and other mistakes.
+    for (sort, reason) in [
+        (json!({ "distance": "area" }), "no area"),
+        (json!({ "distance": "near" }), "no near"),
+        (json!({ "distance": "Mechelen" }), "\"area\" or \"near\""),
+        (json!({ "distance": "area", "key": "kind" }), "not both"),
+        (json!({ "desc": true }), "no key"),
+    ] {
+        let model = json!({ "class": "Signal", "sort": sort });
+        let (status, _, body) = find(&base, &model, None);
+        assert_eq!(status, 422, "{model}: {body}");
+        assert!(body.contains(reason), "{model}: {body}");
+    }
+}
+
 /// Places of every kind of geometry: two lines of about 1 and 5 km in Belgium's Lambert 72, one
 /// of about 111 km in degrees, a square of 1 km² in Lambert 72, points, one resource with a
 /// point and a line, and two without a geometry.
@@ -2108,4 +2382,102 @@ fn a_class_without_a_geometry_has_no_geometry_facets() {
     }
     let wrong = json!({"class": "Place", "where": [{"key": "@volume", "op": "exists"}]});
     assert_eq!(find(&base, &wrong, None).0, 422);
+}
+
+/// The keys of a class as `key kind target`, those marked as inferred apart.
+fn keys_of(base: &str, class: &str) -> (Vec<String>, Vec<String>) {
+    let answer = ureq::get(&format!("{base}/net/search/classes"))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    let class = answer["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == class)
+        .unwrap();
+    let (mut said, mut inferred) = (Vec::new(), Vec::new());
+    for p in class["properties"].as_array().unwrap() {
+        let key = format!(
+            "{} {} {}",
+            p["key"].as_str().unwrap(),
+            p["kind"].as_str().unwrap(),
+            p["target"].as_str().unwrap_or("-")
+        );
+        if p["inferred"] == true {
+            inferred.push(key);
+        } else {
+            said.push(key);
+        }
+    }
+    said.sort();
+    inferred.sort();
+    (said, inferred)
+}
+
+/// Under a kept entailment a class has the keys its data has without one, links included, and
+/// what is inferred of its own records, marked: none of its sibling classes (#1773).
+#[test]
+fn a_kept_entailment_leaves_the_keys_of_a_class_as_they_are() {
+    use tripletrail::oxigraph::model::NamedNode;
+    use tripletrail::store::entail::Regime;
+    let ttl = "@prefix ex: <http://example.com/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+ex:Asset a owl:Class . ex:Person a owl:Class .
+ex:Bridge a owl:Class ; rdfs:subClassOf ex:Asset .
+ex:Signal a owl:Class ; rdfs:subClassOf ex:Asset .
+ex:title a owl:DatatypeProperty ; rdfs:subPropertyOf rdfs:label ; rdfs:domain ex:Asset .
+ex:maker a owl:ObjectProperty ; rdfs:domain ex:Asset ; rdfs:range ex:Person .
+ex:architect a owl:ObjectProperty ; rdfs:subPropertyOf ex:maker ; rdfs:domain ex:Bridge ; rdfs:range ex:Person .
+ex:operator a owl:ObjectProperty ; rdfs:domain ex:Signal ; rdfs:range ex:Person .
+ex:familyName a owl:DatatypeProperty ; rdfs:domain ex:Person .
+ex:anna a ex:Person ; rdfs:label \"Anna Peeters\" ; ex:familyName \"Peeters\" .
+ex:b1 a ex:Bridge ; ex:title \"North bridge\" ; ex:architect ex:anna .
+ex:b2 a ex:Bridge ; ex:title \"South bridge\" ; ex:architect ex:anna .
+ex:s1 a ex:Signal ; ex:title \"Signal 1\" ; ex:operator ex:anna .
+";
+    let base = |regime: Option<Regime>| {
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        if let Some(regime) = regime {
+            let graph = NamedNode::new("urn:tripletrail:inferred").unwrap();
+            engine.set_entailment(Some(graph), regime).unwrap();
+            engine.set_union_default_graph(true);
+        }
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("net".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        base
+    };
+    let plain = base(None);
+    let (bridge, none) = keys_of(&plain, "Bridge");
+    assert_eq!(bridge, ["architect reference Person", "title text -"]);
+    assert_eq!(none, [""; 0]);
+    let (signal, _) = keys_of(&plain, "Signal");
+    let (person, _) = keys_of(&plain, "Person");
+    for regime in [Regime::Rdfs, Regime::OwlRl] {
+        let kept = base(Some(regime));
+        let (said, inferred) = keys_of(&kept, "Bridge");
+        assert_eq!(said, bridge, "{regime:?}");
+        assert_eq!(inferred, ["label text -", "maker reference Person"]);
+        let (said, inferred) = keys_of(&kept, "Signal");
+        assert_eq!(said, signal, "{regime:?}");
+        assert_eq!(inferred, ["label text -"]);
+        let (said, inferred) = keys_of(&kept, "Person");
+        assert_eq!(said, person, "{regime:?}");
+        assert_eq!(inferred, [""; 0]);
+        // The link shows the person's name.
+        let model = json!({ "class": "Bridge", "where": [], "show": ["architect"] });
+        let (status, answer, _) = find(&kept, &model, None);
+        assert_eq!(status, 200);
+        assert!(answer.to_string().contains("Anna Peeters"), "{answer}");
+    }
 }

@@ -658,6 +658,11 @@ fn one_byte(name: &str, value: &str) -> Result<u8, FxError> {
     match value {
         "\\t" => Ok(b'\t'),
         v if v.len() == 1 => Ok(v.as_bytes()[0]),
+        // `%09`, `%2C`, `%7C`: a tab, a comma and a bar cannot be written as they are in the
+        // IRI of a SERVICE or in its list of options (#1733).
+        v if v.len() == 3 && v.starts_with('%') && percent_decode(v).len() == 1 => {
+            Ok(percent_decode(v).as_bytes()[0])
+        }
         v => Err(FxError::Option(format!(
             "{name} must be one ASCII character, not {v:?}"
         ))),

@@ -3380,7 +3380,7 @@ fn serve(args: ServeArgs) -> Result<()> {
         return Err("--read-only opens datasets of --location".into());
     }
     // `--pack [NAME=]DIR` (#148): the first --dataset without a name.
-    let packs: Vec<(String, PathBuf)> = packs
+    let mut packs: Vec<(String, PathBuf)> = packs
         .iter()
         .map(|p| match p.split_once('=') {
             Some((name, dir)) if !name.contains(['/', '\\']) => {
@@ -3717,13 +3717,56 @@ fn serve(args: ServeArgs) -> Result<()> {
     watch_license(&server);
     let handle = server.handle();
     handle.set_starting(true);
+    // A dataset that the admin API removed with its files stays away, though the start flags
+    // still name it (#1818).
+    let removed = match &location {
+        Some(base) => handle.removed_since(
+            datasets
+                .iter()
+                .map(|name| (name.clone(), base.join(name)))
+                .chain(
+                    attached
+                        .iter()
+                        .map(|(name, dir, _)| (name.clone(), dir.clone())),
+                )
+                .collect(),
+        ),
+        None => Default::default(),
+    };
+    for name in &removed {
+        eprintln!(
+            "dataset {name} is not served: a start flag names it, but it was removed with its \
+             files through the admin API; take it out of the flags, or make it again with \
+             POST /$/datasets"
+        );
+    }
+    // --load fills the first --dataset, not the one after it.
+    let load = if datasets.first().is_some_and(|name| removed.contains(name)) {
+        for file in &load {
+            eprintln!(
+                "--load {}: not loaded: its dataset was removed",
+                file.display()
+            );
+        }
+        Vec::new()
+    } else {
+        load
+    };
+    datasets.retain(|name| !removed.contains(name));
+    attached.retain(|(name, ..)| !removed.contains(name));
+    packs.retain(|(name, _)| !removed.contains(name));
     // Before any request is answered: the names served below are not free meanwhile (#1580).
     handle.set_opening(
         datasets
             .iter()
             .chain(attached.iter().map(|(name, ..)| name))
             .map(|name| (name.clone(), name.clone()))
-            .chain(alias_pairs.iter().cloned()),
+            .chain(
+                alias_pairs
+                    .iter()
+                    .filter(|(_, target)| !removed.contains(target))
+                    .cloned(),
+            ),
     );
     #[cfg(feature = "replication")]
     handle.set_opening(
@@ -3894,6 +3937,10 @@ fn serve(args: ServeArgs) -> Result<()> {
                              through the admin API"
                         );
                     }
+                    continue;
+                }
+                if removed.contains(target) && !names.contains(target) {
+                    eprintln!("--alias {alias}={target}: not set: {target} was removed");
                     continue;
                 }
                 if !names.contains(target) {
@@ -5357,7 +5404,10 @@ fn read_functions(files: &[PathBuf]) -> Result<tripletrail::udf::Functions> {
         )
         .ok_or_else(|| format!("{}: unknown RDF format", file.display()))?;
         let reader = std::io::BufReader::new(std::fs::File::open(file)?);
-        for quad in RdfParser::from_format(format).for_reader(reader) {
+        for quad in RdfParser::from_format(format)
+            .for_reader(reader)
+            .with_document_loader(tripletrail::store::no_remote_context)
+        {
             let q = quad.map_err(|e| format!("{}: {e}", file.display()))?;
             triples.push(tripletrail::oxigraph::model::Triple::new(
                 q.subject,

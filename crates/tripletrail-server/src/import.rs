@@ -22,7 +22,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tiny_http::{Method, Request};
 use tripletrail::Engine;
-use tripletrail::fx::{FxGraph, Sample, SampleSize};
+use tripletrail::fx::{Sample, SampleSize};
 use tripletrail::oxigraph::model::Term;
 use tripletrail::oxigraph::sparql::QueryResults;
 
@@ -54,6 +54,42 @@ struct Upload {
     entry: Option<String>,
     bytes: Arc<[u8]>,
     used: Mutex<Instant>,
+}
+
+/// The options a CSV file is read with: its first row names its columns, and the cells are
+/// separated by what that row has most of outside quotes, of comma, semicolon (what a
+/// spreadsheet writes where the comma is the decimal sign) and tab (#1733). `tab`: a `.tsv`
+/// file, whose separator is a tab unless its first row has none.
+fn csv_options(bytes: &[u8], tab: bool) -> String {
+    let (mut commas, mut semicolons, mut tabs) = (0, 0, 0);
+    let mut quoted = false;
+    for b in bytes {
+        match b {
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b'\n' | b'\r' => break,
+            b',' => commas += 1,
+            b';' => semicolons += 1,
+            b'\t' => tabs += 1,
+            _ => {}
+        }
+    }
+    let mut options = "csv.headers=true".to_owned();
+    let most = commas.max(semicolons).max(tabs);
+    // Percent-encoded where the IRI or its list of options needs it.
+    let delimiter = match (tab, most) {
+        (_, 0) => None,
+        (true, _) if tabs > 0 => None,
+        (true, _) if commas == most => Some("%2C"),
+        (false, _) if commas == most => None,
+        _ if semicolons == most => Some(";"),
+        _ => Some("%09"),
+    };
+    if let Some(d) = delimiter {
+        options.push_str(",csv.delimiter=");
+        options.push_str(d);
+    }
+    options
 }
 
 impl Upload {
@@ -191,15 +227,13 @@ pub(crate) fn route(
                 .with_upload(&upload.name, Arc::clone(&upload.bytes))
                 .map_err(|e| HttpError::bad_request(e.to_string()))?;
             let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let graph = read(&reading, &upload)?;
-            let [sample, _] = samples(&graph)?;
+            let [sample, _] = samples(&reading, &upload)?;
             let d = crate::import_draft::draft(
                 upload.file(),
                 &upload.service(),
                 &namespace,
                 &keys,
                 &sample,
-                &graph,
             );
             let body = serde_json::json!({
                 "namespace": namespace,
@@ -236,7 +270,8 @@ pub(crate) fn route(
                     .iter()
                     .any(|e| name.to_ascii_lowercase().ends_with(e)) =>
                 {
-                    "csv.headers=true".to_owned()
+                    let tab = name.to_ascii_lowercase().ends_with(".tsv");
+                    csv_options(&bytes, tab)
                 }
                 // A schema is read as what it is written in, for the schema tools (#276).
                 None if name.to_ascii_lowercase().ends_with(".xsd") => {
@@ -299,8 +334,7 @@ pub(crate) fn route(
                 .with_upload(&upload.name, Arc::clone(&upload.bytes))
                 .map_err(|e| HttpError::bad_request(e.to_string()))?;
             let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let graph = read(&reading, &upload)?;
-            let [sample, shown] = samples(&graph)?;
+            let [sample, shown] = samples(&reading, &upload)?;
             let namespace = match params.get("namespace") {
                 Some(n) => checked_namespace(n)?,
                 None => crate::import_draft::default_namespace(upload.file()),
@@ -311,7 +345,6 @@ pub(crate) fn route(
                 &namespace,
                 &std::collections::HashMap::new(),
                 &sample,
-                &graph,
             );
             let id = random_id()?;
             let body = serde_json::json!({
@@ -644,17 +677,12 @@ fn random_id() -> Result<String, HttpError> {
     }))
 }
 
-/// The upload's Facade-X graph.
-fn read(engine: &Engine, upload: &Upload) -> Result<FxGraph, HttpError> {
-    engine
-        .fx_graph(&upload.service())
-        .map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))
-}
-
-/// What the query is drafted from, and what is shown.
-fn samples(graph: &FxGraph) -> Result<[Sample; 2], HttpError> {
-    graph
-        .sample(&[DRAFTED, SHOWN])
+/// The upload's Facade-X graph: what the query is drafted from, and what is shown.
+fn samples(engine: &Engine, upload: &Upload) -> Result<[Sample; 2], HttpError> {
+    let samples = engine
+        .sample_fx(&upload.service(), &[DRAFTED, SHOWN])
+        .map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))?;
+    samples
         .try_into()
         .map_err(|_| HttpError(500, "A sample is missing".to_owned()))
 }
@@ -757,6 +785,30 @@ fn schema(bytes: &[u8]) -> Option<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
+    /// #1733: the separator of a CSV file is what its header has most of, outside quotes.
+    #[test]
+    fn the_header_tells_the_separator() {
+        let of = |text: &str, tab| super::csv_options(text.as_bytes(), tab);
+        let plain = "csv.headers=true";
+        assert_eq!(
+            of("Code;Naam;Km\nS1;Ulberg;1,5\n", false),
+            "csv.headers=true,csv.delimiter=;"
+        );
+        assert_eq!(
+            of("code\tname\r\nS1\tUlberg", false),
+            "csv.headers=true,csv.delimiter=%09"
+        );
+        assert_eq!(of("code,name\nS1,a;b;c;d\n", false), plain);
+        assert_eq!(of("code,\"name; or; label\",km\n", false), plain);
+        assert_eq!(of("\"a\nb;c;d\",e\n", false), plain);
+        assert_eq!(of("code\n1;2\n", false), plain);
+        assert_eq!(of("code\tname, in full, as written\n", true), plain);
+        assert_eq!(
+            of("code,name\n", true),
+            "csv.headers=true,csv.delimiter=%2C"
+        );
+    }
+
     #[test]
     fn a_query_naming_the_file_reads_the_upload() {
         let q = "SERVICE <x-sparql-anything:location=a.csv,csv.headers=true> {} \

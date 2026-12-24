@@ -30,7 +30,7 @@ pub use atlas::{ATLAS, VALIDITY, from_atlas};
 pub use layers::{
     Override, QUALITY_KEY, SetFile, Upgrade, add_quality, add_rollups, check, check_select,
     files_of, hide_generated, inline_select, keep_profile, load, mark_most_specific, overlay,
-    upgrade,
+    profiled_predicates, upgrade,
 };
 pub use turtle::to_turtle;
 
@@ -38,6 +38,8 @@ pub use turtle::to_turtle;
 pub const TTS: &str = "http://w3id.org/tripletrail/shapes#";
 /// The shapes vocabulary, in Turtle.
 pub const VOCABULARY: &str = include_str!("tts.ttl");
+/// What the IRI of every generated shape starts with.
+const GENERATED_SHAPE: &str = "urn:tripletrail:shape:";
 /// The generated shape set.
 pub const GENERATED_SET: &str = "urn:tripletrail:shapes:generated";
 
@@ -171,7 +173,7 @@ impl Reader {
 
 /// The IRI of the generated node shape of `class`: stable, so a customised set can override it.
 pub fn generated_shape(class: &NamedNode) -> NamedNode {
-    NamedNode::new_unchecked(format!("urn:tripletrail:shape:{}", encode(class.as_str())))
+    NamedNode::new_unchecked(format!("{GENERATED_SHAPE}{}", encode(class.as_str())))
 }
 
 fn property_shape(node: &NamedNode, property: &NamedNode) -> NamedNode {
@@ -267,6 +269,72 @@ fn is_range_datatype(datatype: NamedNodeRef<'_>) -> bool {
     .contains(&datatype)
 }
 
+fn all_numeric(datatypes: &[NamedNode]) -> bool {
+    !datatypes.is_empty()
+        && datatypes
+            .iter()
+            .all(|d| crate::idtree::is_numeric_datatype(d.as_ref()))
+}
+
+/// Orders numeric datatypes from the narrowest a number is read as: whole numbers, decimals,
+/// then floating point.
+fn number_width(datatype: &NamedNode) -> (u8, String) {
+    let width = match datatype.as_ref() {
+        xsd::INTEGER => 0,
+        xsd::DECIMAL => 2,
+        xsd::DOUBLE => 3,
+        xsd::FLOAT => 4,
+        _ => 1,
+    };
+    (width, datatype.as_str().to_owned())
+}
+
+/// The datatypes a property shape gives its values: its `sh:datatype`, or the numeric ones of
+/// a list (#1715), the narrowest first. Empty for none, and for a list of others.
+pub fn datatypes_of(shapes: &Graph, property: NamedOrBlankNodeRef<'_>) -> Vec<NamedNode> {
+    let mut cell = match shapes.object_for_subject_predicate(property, &sh("datatype")) {
+        Some(TermRef::NamedNode(n)) if n != rdf::NIL => return vec![n.into_owned()],
+        Some(TermRef::BlankNode(b)) => b,
+        _ => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    // The bound ends a list that runs in a circle.
+    for _ in 0..64 {
+        match shapes.object_for_subject_predicate(cell, rdf::FIRST) {
+            Some(TermRef::NamedNode(n)) => out.push(n.into_owned()),
+            _ => return Vec::new(),
+        }
+        match shapes.object_for_subject_predicate(cell, rdf::REST) {
+            Some(TermRef::BlankNode(b)) => cell = b,
+            _ => break,
+        }
+    }
+    if out.len() > 1 && !all_numeric(&out) {
+        return Vec::new();
+    }
+    out.sort_by_key(number_width);
+    out.dedup();
+    out
+}
+
+/// The one datatype that says what kind of values `datatypes` ([`datatypes_of`]) are: the
+/// only one, or for several numeric ones the type that holds them all.
+pub fn common_datatype(datatypes: &[NamedNode]) -> Option<NamedNode> {
+    let widest = match datatypes {
+        [] => return None,
+        [one] => return Some(one.clone()),
+        many => many.iter().map(|d| number_width(d).0).max()?,
+    };
+    Some(
+        match widest {
+            0 | 1 => xsd::INTEGER,
+            2 => xsd::DECIMAL,
+            _ => xsd::DOUBLE,
+        }
+        .into_owned(),
+    )
+}
+
 /// Datatypes of text a map searches in (`tts:Facet-Text`).
 fn is_text_datatype(datatype: NamedNodeRef<'_>) -> bool {
     [xsd::STRING, rdf::LANG_STRING].contains(&datatype)
@@ -289,6 +357,8 @@ pub fn generate(profile: &DatasetProfile) -> Graph {
             integer(generation),
         ));
     }
+    let classes: HashMap<&NamedNode, &ClassProfile> =
+        profile.classes.iter().map(|c| (&c.class, c)).collect();
     let mut node_keys = HashSet::new();
     let mut colours = PALETTE.iter().cycle();
     // SHACL's own classes (the shapes in the data) are never records (#1499).
@@ -299,6 +369,7 @@ pub fn generate(profile: &DatasetProfile) -> Graph {
             &mut graph,
             &set,
             class,
+            &classes,
             off_map,
             &mut node_keys,
             &mut colours,
@@ -345,6 +416,7 @@ fn node_shape<'a>(
     graph: &mut Graph,
     set: &NamedNode,
     class: &ClassProfile,
+    classes: &HashMap<&NamedNode, &ClassProfile>,
     off_map: bool,
     node_keys: &mut HashSet<String>,
     colours: &mut impl Iterator<Item = &'a &'static str>,
@@ -444,6 +516,7 @@ fn node_shape<'a>(
             graph,
             &shape,
             property,
+            classes,
             order,
             whole.then_some(class.sampled),
             &mut property_keys,
@@ -451,10 +524,85 @@ fn node_shape<'a>(
     }
 }
 
+/// The class a link leads to: one that every value looked up has (#1729). Of several, the
+/// most specific by `rdfs:subClassOf` in the data (a kept entailment gives a value its class's
+/// superclasses too, #1773), then the one with the most instances, then the first by IRI.
+/// `owl:Thing`, `rdfs:Resource` and `owl:NamedIndividual`, which say nothing of a value, only
+/// when it has no other.
+fn link_class<'a>(
+    property: &'a PropertyProfile,
+    classes: &HashMap<&NamedNode, &ClassProfile>,
+) -> Option<&'a NamedNode> {
+    let looked_up = (property.iris + property.blank_nodes).min(CLASS_LOOKUPS as u64);
+    let shared: Vec<&NamedNode> = property
+        .classes
+        .iter()
+        .filter(|(_, n)| *n >= looked_up)
+        .map(|(c, _)| c)
+        .collect();
+    let telling: Vec<&NamedNode> = shared
+        .iter()
+        .copied()
+        .filter(|c| !says_nothing(c))
+        .collect();
+    let candidates = if telling.is_empty() { shared } else { telling };
+    if candidates.len() < 2 {
+        return candidates.first().copied();
+    }
+    let above: Vec<HashSet<&NamedNode>> =
+        candidates.iter().map(|c| ancestors(c, classes)).collect();
+    // Equivalent classes are each above the other: neither is the more specific.
+    let general = |i: usize| {
+        (0..candidates.len()).any(|j| {
+            i != j && above[j].contains(candidates[i]) && !above[i].contains(candidates[j])
+        })
+    };
+    (0..candidates.len())
+        .filter(|i| !general(*i))
+        .map(|i| candidates[i])
+        .min_by_key(|c| {
+            let instances = classes.get(c).map_or(0, |p| p.instances);
+            (std::cmp::Reverse(instances), c.as_str())
+        })
+}
+
+/// A class every resource has, or may have, whatever it is.
+fn says_nothing(class: &NamedNode) -> bool {
+    [
+        "http://www.w3.org/2002/07/owl#Thing",
+        "http://www.w3.org/2002/07/owl#NamedIndividual",
+        "http://www.w3.org/2000/01/rdf-schema#Resource",
+    ]
+    .contains(&class.as_str())
+}
+
+/// The superclasses of `class`, and theirs, among the profiled classes.
+fn ancestors<'a>(
+    class: &NamedNode,
+    classes: &HashMap<&NamedNode, &'a ClassProfile>,
+) -> HashSet<&'a NamedNode> {
+    let mut found = HashSet::new();
+    let mut todo: Vec<&NamedNode> = vec![class];
+    while let Some(c) = todo.pop() {
+        for s in classes.get(c).into_iter().flat_map(|p| &p.superclasses) {
+            if found.insert(s) {
+                todo.push(s);
+            }
+        }
+    }
+    found
+}
+
+/// Whether the property shape is one the generator made (or a copy of it under its IRI).
+fn is_generated(shape: NamedOrBlankNodeRef<'_>) -> bool {
+    matches!(shape, NamedOrBlankNodeRef::NamedNode(n) if n.as_str().starts_with(GENERATED_SHAPE))
+}
+
 fn property_shape_of(
     graph: &mut Graph,
     shape: &NamedNode,
     property: &PropertyProfile,
+    classes: &HashMap<&NamedNode, &ClassProfile>,
     order: usize,
     whole: Option<u64>,
     keys: &mut HashSet<String>,
@@ -483,16 +631,26 @@ fn property_shape_of(
     if let Some(kind) = kind {
         add(graph, sh("nodeKind"), sh(kind).into());
     }
-    if literals > 0 && iris + blanks == 0 && property.datatypes.len() == 1 {
-        add(
-            graph,
-            sh("datatype"),
-            property.datatypes[0].0.clone().into(),
-        );
+    if literals > 0 && iris + blanks == 0 {
+        let mut datatypes: Vec<NamedNode> =
+            property.datatypes.iter().map(|(d, _)| d.clone()).collect();
+        if let [one] = datatypes.as_slice() {
+            add(graph, sh("datatype"), one.clone().into());
+        } else if all_numeric(&datatypes) {
+            // Whole numbers and decimals side by side, as Turtle's `12` and `3.5` are: still
+            // numbers (#1715), as SHACL 1.2's list of datatypes.
+            datatypes.sort_by_key(number_width);
+            let head = list(graph, datatypes.into_iter().map(Term::from));
+            add(graph, sh("datatype"), head);
+        }
     }
-    let looked_up = (iris + blanks).min(CLASS_LOOKUPS as u64);
-    if literals == 0 && property.classes.len() == 1 && property.classes[0].1 >= looked_up {
-        add(graph, sh("class"), property.classes[0].0.clone().into());
+    if literals == 0
+        && let Some(class) = link_class(property, classes)
+    {
+        add(graph, sh("class"), class.clone().into());
+    }
+    if property.inferred {
+        add(graph, tts("inferred"), Literal::from(true).into());
     }
     if let Some(sampled) = whole
         && property.instances == sampled
@@ -682,7 +840,8 @@ const NOT_A_CHECK: [&str; 13] = [
 /// What `reader` reads of `shapes` with `profiles` active (all node shapes when none is):
 /// hidden and deactivated shapes left out, and for the readers other than validation the
 /// property shapes of the superclasses' node shapes added to each node shape (unless it has
-/// one for that path or of that key), as validation already applies those through their own
+/// one for that path or of that key; the generated ones not to a node shape with generated
+/// ones of its own), as validation already applies those through their own
 /// targets.
 ///
 /// For those readers too, a plain SHACL constraint shape (only SHACL, RDF and RDFS) of a class
@@ -812,6 +971,10 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
         if reader.is_some_and(|r| r != Reader::Validation) {
             let paths: HashSet<Term> = own.iter().filter_map(path_of).collect();
             let keys: HashSet<String> = own.iter().filter_map(key_of).collect();
+            // A class whose generated property shapes are here has one for each property its
+            // own instances use: a generated one of a superclass is of a property only other
+            // classes use (#1773).
+            let profiled = own.iter().any(|p| is_generated(p.as_ref()));
             let mut seen = HashSet::new();
             let mut todo: Vec<Term> = shapes
                 .objects_for_subject_predicate(*node, &sh("targetClass"))
@@ -831,6 +994,7 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
                         for p in properties_of(parent.as_ref()) {
                             if path_of(&p).is_none_or(|path| !paths.contains(&path))
                                 && key_of(&p).is_none_or(|key| !keys.contains(&key))
+                                && !(profiled && is_generated(p.as_ref()))
                             {
                                 own.push(p);
                             }
@@ -913,6 +1077,36 @@ fn copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_numeric_datatypes_have_a_common_one() {
+        let turtle = "@prefix sh: <http://www.w3.org/ns/shacl#> .
+            @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            <urn:one> sh:datatype xsd:date .
+            <urn:mixed> sh:datatype ( xsd:decimal xsd:integer ) .
+            <urn:whole> sh:datatype ( xsd:int xsd:integer ) .
+            <urn:floating> sh:datatype ( xsd:float xsd:integer ) .
+            <urn:text> sh:datatype ( xsd:string xsd:integer ) .
+            <urn:none> sh:minCount 1 .";
+        let mut graph = Graph::new();
+        for quad in oxigraph::io::RdfParser::from_format(oxigraph::io::RdfFormat::Turtle)
+            .for_slice(turtle.as_bytes())
+        {
+            graph.insert(&Triple::from(quad.unwrap()));
+        }
+        let of = |shape: &str| {
+            let shape = NamedNode::new_unchecked(shape);
+            let datatypes = datatypes_of(&graph, shape.as_ref().into());
+            (datatypes.first().cloned(), common_datatype(&datatypes))
+        };
+        let is = |d: NamedNodeRef<'_>| Some(d.into_owned());
+        assert_eq!(of("urn:one"), (is(xsd::DATE), is(xsd::DATE)));
+        assert_eq!(of("urn:mixed"), (is(xsd::INTEGER), is(xsd::DECIMAL)));
+        assert_eq!(of("urn:whole"), (is(xsd::INTEGER), is(xsd::INTEGER)));
+        assert_eq!(of("urn:floating"), (is(xsd::INTEGER), is(xsd::DOUBLE)));
+        assert_eq!(of("urn:text"), (None, None));
+        assert_eq!(of("urn:none"), (None, None));
+    }
 
     #[test]
     fn keys_and_names() {

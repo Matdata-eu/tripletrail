@@ -3,7 +3,7 @@
 use oxigraph::model::{Dataset, Graph};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use std::path::Path;
-use tripletrail_fx::{FxConfig, FxService};
+use tripletrail_fx::{FxConfig, FxService, SampleSize};
 
 /// The triples of the source the option triples name, as sorted N-Triples lines.
 fn triples(base: &Path, options: &str) -> Vec<String> {
@@ -724,11 +724,16 @@ fn a_shapefiles_prj_gives_its_crs() {
             ..FxConfig::default()
         };
         let fx = FxService::new(config, SparqlEvaluator::new);
-        let graph = fx
-            .graph(&format!("x-sparql-anything:location=p.shp{options}"))
-            .unwrap();
+        let iri = format!("x-sparql-anything:location=p.shp{options}");
+        let size = SampleSize {
+            items: 100,
+            triples: 1000,
+        };
+        let graph = fx.sample(&iri, &[size]).unwrap().remove(0);
+        assert!(graph.whole);
         let wkt = graph
-            .triples()
+            .triples
+            .iter()
             .find(|t| t.predicate.as_str().ends_with("#asWKT"))
             .map(|t| t.object.to_string())
             .unwrap();
