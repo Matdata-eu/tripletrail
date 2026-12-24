@@ -303,7 +303,6 @@ pub(crate) fn add_aliases(table: &mut FunctionTable) {
         ("ST_AsGeoJSON", format!("{GEOF}asGeoJSON")),
         ("ST_AsGML", format!("{GEOF}asGML")),
         ("ST_AsKML", format!("{GEOF}asKML")),
-        ("ST_Point", format!("{ST}ST_MakePoint")),
         ("ST_NumPoints", format!("{ST}ST_NPoints")),
         ("ST_DistanceSpheroid", format!("{GEOF}distance")),
         ("ST_Length2D", format!("{ST}ST_Length")),

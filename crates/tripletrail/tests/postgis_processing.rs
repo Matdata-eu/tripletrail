@@ -142,6 +142,54 @@ fn formats() {
     );
 }
 
+/// Every `*FromText` constructor keeps an SRID given beside the text (#1744).
+#[test]
+fn text_constructors_take_an_srid() {
+    let e = Engine::new().unwrap();
+    for (name, text) in [
+        ("ST_GeomFromText", "POINT(172000 173000)"),
+        ("ST_GeometryFromText", "POINT(172000 173000)"),
+        ("ST_WKTToSQL", "POINT(172000 173000)"),
+        ("ST_PointFromText", "POINT(172000 173000)"),
+        ("ST_LineFromText", "LINESTRING(0 0,1 1)"),
+        ("ST_PolygonFromText", "POLYGON((0 0,1 0,1 1,0 0))"),
+        ("ST_MPointFromText", "MULTIPOINT((0 0),(1 1))"),
+        ("ST_MLineFromText", "MULTILINESTRING((0 0,1 1),(2 2,3 3))"),
+        ("ST_MPolyFromText", "MULTIPOLYGON(((0 0,1 0,1 1,0 0)))"),
+        ("ST_GeomCollFromText", "GEOMETRYCOLLECTION(POINT(0 0))"),
+        ("ST_BdPolyFromText", "MULTILINESTRING((0 0,1 0,1 1,0 0))"),
+        ("ST_BdMPolyFromText", "MULTILINESTRING((0 0,1 0,1 1,0 0))"),
+    ] {
+        let srid = |s: &str| value(&e, &format!("st:ST_SRID(st:{name}(\"{text}\"{s}))"));
+        assert_eq!(srid(", 31370").as_deref(), Some("31370"), "{name}");
+        // As in PostGIS, 0 is no SRID.
+        assert_eq!(srid(", 0").as_deref(), Some("4326"), "{name}");
+        if !name.starts_with("ST_Bd") {
+            assert_eq!(srid("").as_deref(), Some("4326"), "{name}");
+        }
+    }
+    check(
+        &e,
+        &[
+            (
+                "st:ST_Distance(st:ST_GeomFromText(\"POINT(0 0)\", 31370), \
+                 st:ST_GeomFromText(\"POINT(30 40)\", 31370))"
+                    .into(),
+                Some("50"),
+            ),
+            (
+                "st:ST_AsText(st:ST_GeomFromText(\"POINT(1 2)\"))".into(),
+                Some("POINT(1 2)"),
+            ),
+            (
+                "st:ST_M(st:ST_GeomFromText(\"POINT ZM(1 2 3 4)\", 31370))".into(),
+                Some("4"),
+            ),
+            ("st:ST_GeomFromText(\"POINT(1 2)\", \"x\")".into(), None),
+        ],
+    );
+}
+
 #[test]
 fn constructors_and_accessors() {
     let e = Engine::new().unwrap();
