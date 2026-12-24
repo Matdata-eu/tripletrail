@@ -22,7 +22,10 @@ const bin =
 // The guide's sample network and 120 made-up poles, enough to page through.
 const network = join(mkdtempSync(join(tmpdir(), "tt-map-")), "data.ttl");
 writeFileSync(network, readFileSync(join(workspace, "docs", "guide", "data", "network.ttl"), "utf8") +
-  Array.from({ length: 120 }, (_, i) => `ex:P${String(i).padStart(3, "0")} a ex:Pole ; rdfs:label "Pole ${String(i).padStart(3, "0")}" ; ex:height ${i % 7} .`).join("\n") + "\n");
+  Array.from({ length: 120 }, (_, i) => `ex:P${String(i).padStart(3, "0")} a ex:Pole ; rdfs:label "Pole ${String(i).padStart(3, "0")}" ; ex:height ${i % 7} .`).join("\n") +
+  // Two buoys on both sides of the antimeridian, and one far away.
+  [["West", 179.99], ["East", -179.99], ["Far", 170]].map(([n, x]) => `\nex:B${n} a ex:Buoy ; rdfs:label "${n} buoy" ;
+    geo:hasGeometry [ geo:asWKT "POINT(${x} -17)"^^geo:wktLiteral ] .`).join("") + "\n");
 const EX = "https://example.org/rail#";
 
 let server;
@@ -136,7 +139,7 @@ test("Map view: the same rows as the table, and Open on the Map page carries the
   assert.deepEqual(q.getAll("Section.maxSpeed"), ["160", "120"]);
   assert.equal(q.get("Section.lengthKm.min"), "20");
   assert.equal(q.get("Section.lengthKm.max"), "60");
-  assert.equal(q.get("hide"), "Station");
+  assert.equal(q.get("hide"), "Buoy,Station");
   assert.equal(await page.locator(".sb-map-left").innerText(), "");
   // The Map page opens with those filters: the same 9 sections.
   await to.click();
@@ -155,4 +158,156 @@ test("Map view: the same rows as the table, and Open on the Map page carries the
   await note.waitFor();
   assert.equal(await note.innerText(), "The Map page can't filter by this, so it shows more: from is Brussels-South or from is Mechelen");
   assert.equal(await page.locator("#sb-map-page").getAttribute("aria-describedby"), await note.getAttribute("id"));
+});
+
+/** The Map view of a class once its map is ready to draw on, and the map's box on the page. */
+async function onMap(page, m, drawn) {
+  await page.goto(link({ ...m, view: "map" }));
+  await page.locator(`.sb-map[data-drawn='${drawn}'][data-ready]`).waitFor();
+  return page.locator(".sb-map").boundingBox();
+}
+const chips = (page) => page.locator("#sb-chips");
+const panel = (page) => page.locator("#sb-map-tools");
+
+test("Drawing: a rectangle is the area, on the same map; it takes a relation, and Clear removes it", async (t) => {
+  const page = await open(t);
+  const box = await onMap(page, { class: "Station" }, 10);
+  await page.locator(".sb-map").evaluate((x) => { x.dataset.same = "yes"; });
+  await page.getByText("which needs no pointer").waitFor();
+  await page.getByRole("button", { name: "Map tools" }).click();
+  // Only the area's tools: no measuring here.
+  assert.equal(await panel(page).getByRole("heading", { name: "Measure" }).count(), 0);
+  const rect = panel(page).getByRole("button", { name: "Rectangle" });
+  await rect.click();
+  assert.equal(await rect.getAttribute("aria-pressed"), "true");
+  // Escape stops it, and nothing was drawn.
+  await page.mouse.click(box.x + 20, box.y + 20);
+  await page.keyboard.press("Escape");
+  assert.equal(await rect.getAttribute("aria-pressed"), "false");
+  assert.equal((await model(page)).area, undefined);
+  // The west half of the map.
+  await rect.click();
+  await page.mouse.click(box.x + 5, box.y + 5);
+  await page.waitForTimeout(300);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height - 40);
+  await chips(page).filter({ hasText: "meets the polygon given" }).waitFor();
+  const { geometry, rel } = (await model(page)).area;
+  assert.match(geometry, /^POLYGON\(\(/);
+  assert.equal(rel, "intersects");
+  const inside = await page.waitForFunction(() => { const n = Number(document.querySelector("#sb-count b")?.textContent); return n && n < 10 ? n : 0; });
+  const n = await inside.jsonValue();
+  await page.locator(`.sb-map[data-drawn='${n}'][data-same]`).waitFor();
+  assert.equal(await page.locator(".sb-maplist li").count(), n);
+  // The Where facet shows it, and its relation follows on both sides.
+  await page.locator("#sb-facet-where > summary").click();
+  assert.equal(await page.locator("#sb-where-text").inputValue(), geometry);
+  await page.locator("#sb-where-rel").selectOption("disjoint");
+  await count(page).filter({ hasText: `${10 - n} of 10 Station` }).waitFor();
+  assert.equal(await panel(page).locator("select").inputValue(), "disjoint");
+  await panel(page).getByRole("button", { name: "Clear area" }).click();
+  await count(page).filter({ hasText: "10 of 10 Station" }).waitFor();
+  assert.equal((await model(page)).area, undefined);
+  assert.equal(await page.locator("#sb-where-way").inputValue(), "geometry");
+});
+
+test("Drawing: a circle's radius can be changed, and a polygon and a corridor search too", async (t) => {
+  const page = await open(t);
+  const box = await onMap(page, { class: "Station" }, 10);
+  const at = (x, y) => page.mouse.click(box.x + box.width * x, box.y + box.height * y);
+  await page.getByRole("button", { name: "Map tools" }).click();
+  await panel(page).getByRole("button", { name: "Circle" }).click();
+  await at(0.3, 0.5);
+  await page.waitForTimeout(300);
+  await at(0.35, 0.5);
+  await chips(page).filter({ hasText: /within .* km of/ }).waitFor();
+  await panel(page).getByLabel("Distance in metres").fill("500000");
+  await panel(page).getByLabel("Distance in metres").press("Tab");
+  await chips(page).filter({ hasText: "within 500 km of" }).waitFor();
+  await count(page).filter({ hasText: "10 of 10 Station" }).waitFor();
+  assert.equal(await page.locator("#sb-where-radius").inputValue(), "500000");
+  await panel(page).getByRole("button", { name: "Polygon" }).click();
+  for (const [x, y] of [[0.02, 0.02], [0.5, 0.02], [0.02, 0.9]]) { await at(x, y); await page.waitForTimeout(300); }
+  await page.keyboard.press("Enter");
+  await chips(page).filter({ hasText: "the polygon given" }).waitFor();
+  await panel(page).getByRole("button", { name: "Corridor" }).click();
+  await at(0.02, 0.02);
+  await page.waitForTimeout(300);
+  await at(0.5, 0.9);
+  await page.keyboard.press("Enter");
+  await chips(page).filter({ hasText: /within .* of the line given/ }).waitFor();
+});
+
+test("Search in this view: across the antimeridian too", async (t) => {
+  const page = await open(t);
+  await onMap(page, { class: "Buoy", q: "West" }, 1);
+  await page.getByLabel("Search as I move the map").check();
+  await chips(page).filter({ hasText: "In the map area" }).waitFor();
+  for (let i = 0; i < 4; i++) { await page.getByRole("button", { name: "Zoom out" }).click(); await page.waitForTimeout(500); }
+  await page.locator("#sb-chips").getByRole("button", { name: "Remove the search text" }).click();
+  await count(page).filter({ hasText: "2 of 3 Buoy" }).waitFor();
+  const [w, , e] = (await model(page)).area;
+  assert.ok(w > 179 && w < 180 && e < -179 && e > -180, `${w} to ${e}`);
+  await page.waitForFunction(() => new URLSearchParams(document.getElementById("sb-map-page").href.split("?")[1]).get("area")?.startsWith("MULTIPOLYGON((("));
+  // The view as an area, once: moving the map no longer searches.
+  await page.getByLabel("Search as I move the map").uncheck();
+  await page.getByRole("button", { name: "Search in this view" }).click();
+  const before = (await model(page)).area;
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await page.waitForTimeout(900);
+  assert.deepEqual((await model(page)).area, before);
+});
+
+test("Search as I move the map: off by default, one search when the movement stops, and the newest answer wins", async (t) => {
+  const page = await open(t);
+  const box = await onMap(page, { class: "Station" }, 10);
+  const asked = [];
+  let hold = null;
+  await page.route(/\/ds\/search\/results\?.*limit=50/, async (route) => {
+    asked.push(route.request().url());
+    const wait = hold;
+    hold = null;
+    if (wait) await wait;
+    await route.continue();
+  });
+  // Starts where the whole drag stays on the map.
+  const drag = async (dx, steps) => {
+    const from = box.x + (dx > 0 ? 40 : box.width - 80);
+    await page.mouse.move(from, box.y + 240);
+    await page.mouse.down();
+    for (let i = 1; i <= steps; i++) { await page.mouse.move(from + (dx * i) / steps, box.y + 240); await page.waitForTimeout(40); }
+    await page.waitForTimeout(400);
+    await page.mouse.up();
+  };
+  const toggle = page.getByLabel("Search as I move the map");
+  assert.equal(await toggle.isChecked(), false);
+  await drag(60, 3);
+  await page.waitForTimeout(700);
+  assert.equal(asked.length, 0);
+  await toggle.check();
+  await page.waitForTimeout(900);
+  assert.equal(asked.length, 1);
+  // A long drag, slower than the page waits after a change: one search, at its end.
+  await drag(200, 12);
+  await page.waitForTimeout(900);
+  assert.equal(asked.length, 2);
+  // An answer held back does not replace the one of a later movement.
+  let release;
+  hold = new Promise((r) => { release = r; });
+  const all = await flat(count(page));
+  await drag(-500, 6);
+  await page.waitForTimeout(500);
+  assert.equal(asked.length, 3);
+  await drag(500, 6);
+  await page.waitForTimeout(900);
+  assert.equal(asked.length, 4);
+  const shown = await flat(count(page));
+  release();
+  await page.waitForTimeout(500);
+  assert.equal(await flat(count(page)), shown);
+  assert.equal(shown, all, "back where it was");
+  assert.doesNotMatch(shown, /Searching/);
+  // Taking the area away turns the switch off.
+  await page.getByRole("button", { name: "Remove the map area" }).click();
+  await count(page).filter({ hasText: "10 of 10 Station" }).waitFor();
+  assert.equal(await toggle.isChecked(), false);
 });

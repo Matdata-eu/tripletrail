@@ -631,6 +631,18 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 A long geometry makes a long link: the page keeps such a search behind the `#` of its address,
 which opens as before and is not sent to the server as part of it.
 
+In the results' **Map** view the area can come from the map itself:
+
+- The **tools** button on the map opens the Map page's drawing tools: a rectangle, a polygon, a
+  circle or a corridor along a line. Click the tool, then the map; the tool that is on is
+  highlighted, and Esc stops it. The drawing becomes the area in **Where**, where its relation
+  and distance can be changed; drawing again replaces it, and **Clear area** takes it away.
+- **Search in this view** takes what the map shows as the area, also across the antimeridian.
+- **Search as I move the map**, off at first, does that each time the map comes to rest. Taking
+  the area away, or giving another, turns it off.
+
+Drawing needs a pointer; a place, a point and a pasted geometry give the same areas by keyboard.
+
 When the place of a link was deleted, or you may not read it, the page says so and offers to
 search anywhere.
 

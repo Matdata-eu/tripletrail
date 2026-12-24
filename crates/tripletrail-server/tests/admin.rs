@@ -2501,7 +2501,7 @@ fn the_web_ui_and_its_embedded_matgui() {
         .unwrap()
         .into_string()
         .unwrap();
-    assert!(map.contains("export { render, leave }"));
+    assert!(map.contains("export { render, leave"));
     // The map's tools (#33), which the map imports.
     assert!(map.contains("from \"./map-tools.js\""));
     assert!(

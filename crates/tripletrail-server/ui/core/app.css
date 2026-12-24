@@ -860,7 +860,13 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-maplist a { color: var(--brand); text-decoration: none; }
 .sb-map { height: 480px; border: 1px solid var(--border); border-radius: 6px; }
 .sb-map-status { margin: 4px 0 0; }
-@media (max-width: 860px) { .sb-mapview { grid-template-columns: 1fr; } .sb-maplist { max-height: 200px; } .sb-map { height: 360px; } }
+/* Above the map (#1670): its view as the area, and what else sets one. */
+.sb-mapbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-bottom: 8px; }
+.sb-mapbar[hidden] { display: none; }
+.sb-mapbar p { margin: 0; }
+.sb-map .map-tools { max-height: 370px; }
+.sb-map .maplibregl-ctrl-attrib a { text-decoration: underline; }
+@media (max-width: 860px) { .sb-mapview { grid-template-columns: 1fr; } .sb-maplist { max-height: 200px; } .sb-map { height: 360px; } .sb-map .map-tools { max-height: 235px; } }
 .sb-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 0 0; }
 .sb-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
 .sb-cardx { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
@@ -1338,7 +1344,7 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 /* Not the map control group's square buttons. */
 .map-tools .btn { width: auto; height: 26px; display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--surface); }
 .map-tools .btn:hover { background: var(--surface-2); }
-.map-tools .btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--yasgui-on-brand, #fff); }
+.map-tools .btn.primary, .map-tools .btn.primary:hover { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--yasgui-on-brand, #fff); }
 .map-tools .icon-btn { width: auto; height: auto; }
 .map-tools-rel { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0; }
 .map-tools-rel select { max-width: 100%; }

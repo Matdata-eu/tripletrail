@@ -139,8 +139,8 @@ function sentence(area) {
 const gone = (e, area) => !!area && isPlace(parts(area).geometry) && e.status === 400 && /no geometry of it to read/.test(e.message);
 
 // ---------- the facet (browser only) ----------
-/** The relation and distance the next place or geometry is given with, kept while the page is
- *  open. */
+/** The relation and distance the next place, geometry or drawing is given with, kept while the
+ *  page is open. */
 const next = { rel: "intersects", dist: DEFAULT_DIST };
 
 /** `text` as a distance in metres, or null when it is none the server takes. */
@@ -153,6 +153,8 @@ const BAD_DISTANCE = `Give a distance from 0 to ${MAX_DIST.toLocaleString("en")}
  */
 function body({ el, find, get, set }) {
   let way = get() ? wayOf(get()) : "place";
+  // The next area is given as the one there is, so that a drawing keeps its relation.
+  if (get() && way !== "point") { const m = parts(get()); next.rel = m.rel; if (m.rel === "dwithin") next.dist = m.dist; }
   /** The area there is, when it was given the way that is shown. */
   const mine = () => (get() && wayOf(get()) === way ? parts(get()) : null);
   const rel = () => (mine() || next).rel;
@@ -231,7 +233,26 @@ function body({ el, find, get, set }) {
     box.reset();
   }
   sync();
-  return [now, row("By", ways), placeRow, point, geometry, wrong, relRow, farRow, anywhere];
+  /** Shows the area again after it was set elsewhere (drawn on the map). */
+  const refresh = () => { if (get()) way = wayOf(get()); text.value = ""; sync(); };
+  const nodes = [now, row("By", ways), placeRow, point, geometry, wrong, relRow, farRow, anywhere];
+  return { nodes, refresh };
+}
+
+/** The area as the map's tools read it, `{area, rel, dist, label}`: `boxWkt` writes a box as the
+ *  polygon to draw. */
+function toTools(area, boxWkt) {
+  if (!area) return null;
+  const { geometry, rel, dist, label } = parts(area);
+  return { area: isBox(geometry) ? boxWkt(geometry) : geometry, rel, dist, label };
+}
+/** The model's area from the tools' (null: none): one they only gave another relation keeps
+ *  its geometry and its name. */
+function fromTools(made, before, boxWkt) {
+  if (!made) return undefined;
+  const was = toTools(before, boxWkt);
+  const same = was && was.area === made.area;
+  return make(same ? parts(before).geometry : made.area, made.rel || "intersects", Number(made.dist), same ? was.label : undefined);
 }
 
 /** The place's search field: a type-ahead over the names of the resources with a geometry, with
@@ -298,4 +319,4 @@ function placeBox(el, find, shown, pick) {
   return { input, element: el("div", { class: "sb-pick sb-where-pick" }, input, list, status), reset: () => { input.value = shown(); } };
 }
 
-export { RELATIONS, isBox, isPlace, read, make, parts, sent, sentence, place, wayOf, pointWkt, pasted, gone, body };
+export { RELATIONS, isBox, isPlace, read, make, parts, sent, sentence, place, wayOf, pointWkt, pasted, gone, body, next, toTools, fromTools };
