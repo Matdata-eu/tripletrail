@@ -3,7 +3,7 @@
 //! by the requests that name it. Writers only, as running a mapping writes the dataset.
 //!
 //! - `GET /{ds}/import`: `{maxBytes}`, the largest file it takes.
-//! - `POST /{ds}/import?name=FILE[&options=…][&namespace=IRI]` with the file as the body: keeps
+//! - `POST /{ds}/import?name=FILE[&file=ENTRY][&options=…][&namespace=IRI]` with the file as the body: keeps
 //!   it for an hour and answers `{id, name, bytes, options, location, tree, triples, truncated,
 //!   namespace, whole, kinds, schema, query}`: the first records of its Facade-X graph and a
 //!   CONSTRUCT that lifts it in its own vocabulary under `namespace` (#275, see `import_draft`).
@@ -50,6 +50,8 @@ struct Upload {
     name: String,
     /// The Facade-X options it is read with (`csv.headers=true`, …), joined with commas.
     options: String,
+    /// The file read in it, when it is an archive: a Shapefile's `.shp`, or the one asked for.
+    entry: Option<String>,
     bytes: Arc<[u8]>,
     used: Mutex<Instant>,
 }
@@ -57,12 +59,25 @@ struct Upload {
 impl Upload {
     /// `upload:NAME` with its options, as the SERVICE IRI names it.
     fn service(&self) -> String {
-        let mut iri = format!("x-sparql-anything:location=upload:{}", self.name);
+        let mut iri = match &self.entry {
+            Some(entry) => format!(
+                "x-sparql-anything:from-archive=upload:{},location={}",
+                self.name,
+                encoded(entry)
+            ),
+            None => format!("x-sparql-anything:location=upload:{}", self.name),
+        };
         if !self.options.is_empty() {
             iri.push(',');
             iri.push_str(&self.options);
         }
         iri
+    }
+
+    /// The name of the file that is read, without the folders it is in.
+    fn file(&self) -> &str {
+        let entry = self.entry.as_deref().and_then(|e| e.rsplit('/').next());
+        entry.unwrap_or(&self.name)
     }
 
     fn idle(&self) -> Duration {
@@ -72,6 +87,21 @@ impl Upload {
             .elapsed()
     }
 }
+
+/// The name of a file in an archive as an option in a SERVICE IRI can hold it.
+fn encoded(entry: &str) -> String {
+    entry.bytes().fold(String::new(), |mut out, b| {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+        out
+    })
+}
+
+/// Facade-X options that say what an archive is read as: its Shapefile is then not looked for.
+const ARCHIVE_KEYS: [&str; 3] = ["archive.matches", "media-type", "triplifier"];
 
 /// Facade-X options that choose the source, which an upload's options may not set.
 const SOURCE_KEYS: [&str; 7] = [
@@ -149,7 +179,7 @@ pub(crate) fn route(
                     .map_err(|e| HttpError::bad_request(format!("The body: {e}")))?;
             let namespace = match body.get("namespace").and_then(|n| n.as_str()) {
                 Some(n) => checked_namespace(n)?,
-                None => crate::import_draft::default_namespace(&upload.name),
+                None => crate::import_draft::default_namespace(upload.file()),
             };
             let mut keys = std::collections::HashMap::new();
             if let Some(given) = body.get("keys").and_then(|k| k.as_object()) {
@@ -164,7 +194,7 @@ pub(crate) fn route(
             let graph = read(&reading, &upload)?;
             let [sample, _] = samples(&graph)?;
             let d = crate::import_draft::draft(
-                &upload.name,
+                upload.file(),
                 &upload.service(),
                 &namespace,
                 &keys,
@@ -235,10 +265,33 @@ pub(crate) fn route(
                     "options: {key} names another source; the upload is the source"
                 )));
             }
+            let lower = name.to_ascii_lowercase();
+            if [".shp", ".shx", ".dbf"].iter().any(|e| lower.ends_with(e)) {
+                return Err(HttpError(
+                    422,
+                    format!(
+                        "{name} is one of the files of a Shapefile: put its .shp, .shx and .dbf \
+                         files (and its .cpg, if it has one) in one zip, and upload that"
+                    ),
+                ));
+            }
+            // A zipped Shapefile is read, where another archive gives the names in it.
+            let shapefiles = if options
+                .split(',')
+                .any(|o| ARCHIVE_KEYS.contains(&o.split('=').next().unwrap_or(o).trim()))
+            {
+                Vec::new()
+            } else {
+                tripletrail::fx::shapefiles(name, &bytes)
+            };
             let upload = Upload {
                 dataset: entry.id,
                 name: name.to_owned(),
                 options,
+                entry: params
+                    .get("file")
+                    .map(str::to_owned)
+                    .or_else(|| shapefiles.first().cloned()),
                 bytes,
                 used: Mutex::new(Instant::now()),
             };
@@ -250,10 +303,10 @@ pub(crate) fn route(
             let [sample, shown] = samples(&graph)?;
             let namespace = match params.get("namespace") {
                 Some(n) => checked_namespace(n)?,
-                None => crate::import_draft::default_namespace(&upload.name),
+                None => crate::import_draft::default_namespace(upload.file()),
             };
             let d = crate::import_draft::draft(
-                &upload.name,
+                upload.file(),
                 &upload.service(),
                 &namespace,
                 &std::collections::HashMap::new(),
@@ -266,6 +319,8 @@ pub(crate) fn route(
                 "name": upload.name,
                 "bytes": upload.bytes.len(),
                 "options": upload.options,
+                "file": upload.entry,
+                "shapefiles": shapefiles,
                 "location": format!("upload:{}", upload.name),
                 "tree": shown.triples.iter().map(|t| format!("{t} .\n")).collect::<String>(),
                 "triples": shown.triples.len(),
@@ -313,7 +368,7 @@ pub(crate) fn route(
                 Some(n) => tripletrail::oxigraph::model::NamedNode::new(n)
                     .map_err(|e| HttpError::bad_request(format!("namespace: {e}")))?
                     .into_string(),
-                None => crate::import_draft::default_namespace(&upload.name),
+                None => crate::import_draft::default_namespace(upload.file()),
             };
             let write = body.get("write").and_then(|w| w.as_bool()).unwrap_or(false);
             // The tool reads a file: the upload, under its own name, in a folder of its own.
