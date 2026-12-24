@@ -4829,6 +4829,16 @@ impl Snapshot {
         self.quads.graph_ids().into_iter().map(TermId).collect()
     }
 
+    /// Whether `graph` is a named graph that holds a quad this view shows: one seek.
+    pub fn holds_named_graph(&self, graph: TermId) -> bool {
+        graph != TermId::DEFAULT_GRAPH
+            && graph.kind() != Kind::Ephemeral
+            && self
+                .quad_ids_for_pattern(None, None, None, GraphSelector::Graph(graph))
+                .next()
+                .is_some()
+    }
+
     /// Ranks of the stored IRIs, blank nodes and `xsd:string` literals in the order of their
     /// texts (issue #171): comparing ranks of one kind compares the terms. Built on first
     /// use (one sort of those terms, holding the dictionary's read lock), and built again once
