@@ -151,6 +151,8 @@ version by name. No change to the store format is planned between this candidate
   `ł`, `ß` (`ss`), `æ` (`ae`), `œ` (`oe`) and Greek accents, so `strasse` finds "Straße" and
   `μαρμαρο` finds "μάρμαρο". The label search of the map, the Search page and the REST API do the
   same. The index is made in memory, so there is nothing to rebuild (#1769).
+- CONSTRUCT, DESCRIBE and a Graph Store GET of one graph answer JSON-LD (`Accept:
+  application/ld+json` or `format=jsonld`), as the documentation said. They answered 406 (#1767).
 
 ## 0.7.0 - 2026-12-23
 

@@ -58,8 +58,10 @@ for Fuseki or oxigraph-server work unchanged:
   CONSTRUCT/DESCRIBE as
   Turtle (default), N-Triples, RDF/XML, JSON-LD, RDF/JSON (`application/rdf+json`), TriX
   (`application/trix`), RDF Thrift (`application/rdf+thrift`) or RDF Protobuf
-  (`application/rdf+protobuf`)... SELECT results also come as Jena's Thrift
-  (`application/sparql-results+thrift`) and Protobuf (`application/sparql-results+protobuf`),
+  (`application/rdf+protobuf`), by `Accept` or
+  `?format=turtle|nt|rdfxml|jsonld|rdfjson|trix|thrift|protobuf`. JSON-LD is
+  `application/ld+json`: `application/json` asks for a SELECT's results only. SELECT results also
+  come as Jena's Thrift (`application/sparql-results+thrift`) and Protobuf (`application/sparql-results+protobuf`),
   or `?format=thrift|protobuf`; an unbound value is `UNDEF`. A syntax error, or a wrong
   parameter of one of TripleTrail's own services (`path:`, `pgr:`, `window:`, `st:`), is answered
   400 with the reason. A syntax error gives its line and column and names the mistake where it
@@ -96,7 +98,7 @@ for Fuseki or oxigraph-server work unchanged:
   literal (a blank node is refused: its label means nothing to the server). `/{ds}/explain`,
   `/{ds}/why-empty` and RDF Patch take none.
 - `/{ds}/data`: Graph Store Protocol. `?graph=<iri>` or `?default` for one graph, nothing for
-  the whole dataset (N-Quads/TriG/TriX/Thrift/Protobuf). Besides Oxigraph's formats it reads
+  the whole dataset (N-Quads/TriG/JSON-LD/TriX/Thrift/Protobuf). Besides Oxigraph's formats it reads
   and writes Jena's RDF/JSON (`application/rdf+json`, one graph), TriX (`application/trix`),
   RDF Thrift (`application/rdf+thrift`) and RDF Protobuf (`application/rdf+protobuf`), the
   last three for a graph or the dataset, by `Content-Type`, `Accept` or
