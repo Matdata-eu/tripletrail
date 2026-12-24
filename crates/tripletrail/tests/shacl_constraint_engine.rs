@@ -65,8 +65,10 @@ fn data(mut seed: u64, nodes: u64) -> String {
     let mut ttl = String::from("@prefix ex: <http://example.org/> .\n");
     for i in 0..nodes {
         writeln!(ttl, "{} a ex:Node .", name(i)).unwrap();
-        if i < 5 {
-            writeln!(ttl, "{} a ex:Few .", name(i)).unwrap();
+        // The one focus node of the constraint with a `LIMIT`: among several, a tie between
+        // them would leave open which one is reported.
+        if i == 1 {
+            writeln!(ttl, "{} a ex:Few ; ex:level 9 .", name(i)).unwrap();
         }
         for _ in 0..next(3) {
             writeln!(ttl, "{} ex:level {} .", name(i), next(10)).unwrap();
@@ -125,7 +127,7 @@ fn constraints_on_the_engine_report_as_on_the_evaluator() {
             e
         };
         let ours = load(Engine::new_tripletrail());
-        let evaluator = load(Engine::new().unwrap());
+        let evaluator = load(Engine::new_oxigraph().unwrap());
         for graph in [GraphNameRef::DefaultGraph, named.as_ref().into()] {
             let (a, b) = (report(&ours, graph), report(&evaluator, graph));
             for shape in [
@@ -163,7 +165,7 @@ fn many_focus_nodes_report_the_same() {
     };
     let ours = load(Engine::new_tripletrail());
     assert!(ours.len() > 5_000);
-    assert_eq!(ours, load(Engine::new().unwrap()));
+    assert_eq!(ours, load(Engine::new_oxigraph().unwrap()));
 }
 
 /// A write while a validation runs changes nothing in its report: it reads one snapshot, also
