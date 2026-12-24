@@ -40,7 +40,7 @@ pub(crate) const SPARQL_BATCH: usize = 4096;
 /// As [`SPARQL_BATCH`], for a query on the evaluator's own store
 /// ([`Runner::select_constraint`], #1706): its engine may read a whole predicate for each query,
 /// so fewer, larger ones cost less.
-const STORE_BATCH: usize = 65_536;
+const STORE_BATCH: usize = 262_144;
 
 /// Checks focus nodes against [`Shapes`], reading a data graph. Keeps caches (subclass
 /// lookups, SPARQL results and targets), so make one per thread and reuse it for many nodes.
