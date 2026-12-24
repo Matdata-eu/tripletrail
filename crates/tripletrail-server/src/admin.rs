@@ -1136,6 +1136,10 @@ pub(crate) fn route(
             // A read of the dataset: it takes a turn under the dataset's limits, like a query.
             crate::use_dataset(state, context, &entry)?;
             context.operation = Some(Operation::Read);
+            crate::graph_exists(&entry.engine, &shapes)?;
+            if let tripletrail::oxigraph::model::GraphName::NamedNode(g) = &data {
+                crate::graph_exists(&entry.engine, g)?;
+            }
             let target = crate::reason::Target {
                 engine: &entry.engine,
                 shapes,

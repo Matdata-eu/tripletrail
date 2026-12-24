@@ -36,7 +36,7 @@ function mapQuery(model, collection, facets, others) {
   const q = new URLSearchParams();
   const left = [];
   const facet = (key) => (facets || []).find((f) => f.key === key);
-  const say = (w) => [w.key, w.op, w.label || w.value].filter((x) => x != null && x !== "").join(" ");
+  const say = (w) => [String(w.key).replace(/^@/, ""), w.op, w.label || w.value].filter((x) => x != null && x !== "").join(" ");
   const put = (w) => {
     const f = facet(w.key);
     if (!f) return false;
@@ -86,6 +86,7 @@ function mapQuery(model, collection, facets, others) {
   if (q.has("area") && rel === "dwithin") q.set("dist", String(dist));
   // The place's name, which the Map page shows and gives back (#1671).
   if (q.has("area") && model.areaLabel) q.set("area-label", model.areaLabel);
+  if (model.nearSaid) left.push(model.nearSaid);
   const hide = (others || []).filter((id) => id !== collection);
   if (hide.length) q.set("hide", hide.join(","));
   return { query: q.toString(), left };

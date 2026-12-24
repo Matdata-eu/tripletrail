@@ -572,6 +572,8 @@ The **filter panel** left of the results has a facet for each property of the cl
   highlighted.
 - **Where**, the first facet of a class with geometries, keeps the results by where they are:
   see [below](#searching-by-place).
+- **Geometry**, for the same classes, keeps the results by what they are on the map:
+  see [below](#searching-by-geometry).
 - **Filter properties** finds a facet by its name. The first four facets are open; the others
   open with a click, and only then ask the server for their values.
 - On a narrow screen the panel folds into a **Filters (n)** button above the results.
@@ -595,6 +597,16 @@ it (the default), are inside it, within a distance of it in metres, contain it, 
 cross it, partly overlap it, or are outside it (a pasted geometry takes the same relations). The count, the other facets, the table, the
 cards and the map follow, and the chip reads as a sentence, such as "within 20 km of Mechelen".
 **Search anywhere**, or × on the chip, takes the place away.
+
+**Near another class**, lower in the same facet, keeps the results that lie near something else in
+the data, such as the signals near a level crossing. Pick the **Class**, which lists the classes
+with geometries and offers the search's own as "Another …", and type how many **Metres away** it
+may be. Below it are the facets of that other class: they narrow what the results must be near,
+their numbers count that class, and a line tells how many of it are left. The chip reads "within
+50 m of a level crossing whose status is open", and × on it takes the filter away. With a place
+as well, results must be near the one and lie as asked to the other; the other class's own
+resources may be outside the place. The page's link, a saved search and the SPARQL keep all of
+it. The Map page has no such filter, so **Open on the Map page** says that it shows more.
 
 The place is found with the search by name, where `geometry=true` keeps the resources that have
 a geometry:
@@ -644,6 +656,37 @@ Drawing needs a pointer; a place, a point and a pasted geometry give the same ar
 When the place of a link was deleted, or you may not read it, the page says so and offers to
 search anywhere.
 
+#### Searching by geometry
+
+Open **Geometry** to see the types of geometry the class has, each with how many results it would
+leave. The first line, **no geometry**, finds the resources that no map shows: tick it to list
+them and repair the data. A resource with two geometries counts under the type of each.
+
+A class with lines also has **Length (m)**, and one with polygons **Area (m²)**, each with a bar
+chart and a from and to pair like any number. They are measured on the ellipsoid, in metres and
+square metres, whatever the coordinate system of the data.
+
+On a class with a million resources these counts take some seconds. When one takes longer than
+the server allows, the facet says that it was left out; **no geometry** still works.
+
+The sections longer than 40 km, for programs:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
+  "class": "Section",
+  "where": [{"key": "@length", "op": "gt", "value": 40000}]}' \
+  | grep -o '"iri":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"iri":"https://example.org/rail#S07"
+"iri":"https://example.org/rail#S08"
+"iri":"https://example.org/rail#S11"
+"iri":"https://example.org/rail#S12"
+```
+
 #### Other conditions
 
 **Other conditions**, at the bottom of the panel, holds the conditions no facet shows, such as
@@ -686,7 +729,7 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
 - **Copy link** gives a link that opens the same search, the class, text, conditions,
   columns, sort and view included.
 - **Download ▾ CSV** downloads the matching results with the shown columns, up to 10,000 rows
-  (the `f=csv` answer below).
+  (the `f=csv` answer below). When more match, the page says how many of them the file has.
 - **SPARQL ▾** shows the SPARQL of the search, with a button to copy it, and **Open in Query**
   puts it in a new tab of the Query page, to refine it there.
 
@@ -764,9 +807,9 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 "label":"Mechelen"
 ```
 
-`near` keeps the resources that lie within a distance of those of another class, or of others of
-the same class. It takes that class, a distance in metres and, in its own `where`, the
-conditions the others meet. These are the stations with another station named after Brussels
+The **Near another class** filter above is `near`, which keeps the resources that lie within a
+distance of those of another class, or of others of the same class. It takes that class, a
+distance in metres and, in its own `where`, the conditions the others meet. These are the stations with another station named after Brussels
 at most 3 km away:
 
 <!-- test: run -->
@@ -782,6 +825,35 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 ```text
 "label":"Brussels-Central"
 "label":"Brussels-North"
+"label":"Brussels-South"
+```
+
+With an `area` or a `near`, the results can come nearest first: `sort` by the `distance` to the
+`area`, or to the nearest resource of `near`. Each row then has its `distance` in metres. These
+are the stations by their distance from Mechelen, up to 30 km:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
+  "class": "Station",
+  "area": {"geometry": "https://example.org/rail#MEC", "rel": "dwithin", "dist": 30000},
+  "sort": {"distance": "area"}}' \
+  | grep -o '"distance":[0-9]*\|"label":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"distance":0
+"label":"Mechelen"
+"distance":19503
+"label":"Brussels-North"
+"distance":21086
+"label":"Brussels-Central"
+"distance":22323
+"label":"Leuven"
+"distance":22611
+"label":"Antwerp-Central"
+"distance":22755
 "label":"Brussels-South"
 ```
 
@@ -1051,7 +1123,9 @@ When you may write the dataset (on a server with tokens, see
 [Access control](12-access-control.md)), the grid has **+ New** and a record has **Edit**. Both open the record as a form of
 the keys you can write: a box per value, drawn by its editor (a checkbox for a boolean, a date
 picker for a date, a number box for a number), a row per language for text with a language,
-and **+ Add** for a key that takes several values. The form is headed by the record's name
+and **+ Add** for a key that takes several values. A date and time has its time zone beside it:
+an existing value keeps the zone it has (`Z`, `+01:00` or none), a new one starts with your
+browser's, and you can pick UTC or no zone. The form is headed by the record's name
 (*Edit Brussels-Central*). A reference shows the record it holds by name, `S05` for a section
 without a label, with its IRI when you hover the box. A reference to another record is found by
 its name: type a few letters and pick it from the list. A name typed in full is taken when you
@@ -2244,12 +2318,18 @@ curl -s http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.org%2Frail
 {"detail":"No record https://example.org/rail#NOPE in Station","status":404,"title":"Not Found","type":"about:blank"}
 ```
 
+A key that holds whole numbers and decimals side by side (`12` and `3.5`) is a number too: `18` is
+stored as a whole number and `3.5` as a decimal, also when they are sent as text, and `"heavy"` is
+refused.
+
 The generated shapes describe the data as it is, so they only decide how values are read. Once
 the dataset has shapes of its own, every write is checked against the record's shape:
 `sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s. A record
 that breaks its shape is written all the same, and flagged: the answer has a
 `TripleTrail-Violations` header with how many violations it has, and a dry run (below) lists
-them. GraphQL mutations return the record with the violations as an error beside it. A record
+them. If the shapes themselves have a mistake and can't be used, that list holds one item with
+the constraint `notChecked` and the reason. GraphQL mutations return the record with the
+violations as an error beside it. A record
 comes with an `ETag`: send it back as `If-Match`, and the write is refused (412) if someone
 changed the record since you read it. A tag that is no longer the record's is refused:
 

@@ -1037,6 +1037,35 @@ fn records_are_sorted_paged_filtered_and_downloaded() {
     assert_eq!(get(&url, &[("m", &m.to_string()), ("f", "xml")]).0, 400);
 }
 
+/// #1789: a CSV without a `limit` has every row, not the first 100 of a page.
+#[test]
+fn a_csv_without_a_limit_has_all_rows() {
+    let engine = Engine::new_tripletrail();
+    let turtle: String = (0..250)
+        .map(|i| format!("<urn:t{i}> a <http://example.com/Thing> .\n"))
+        .collect();
+    engine.load(RdfFormat::Turtle, turtle.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let url = format!("http://{}/net/search/results", server.address());
+    server.spawn();
+    let m = json!({"class": "Thing"}).to_string();
+    let lines = |params: &[(&str, &str)]| {
+        let (code, _, csv) = get(&url, params);
+        assert_eq!(code, 200, "{csv}");
+        csv.lines().count() - 1
+    };
+    assert_eq!(lines(&[("m", &m), ("f", "csv")]), 250);
+    assert_eq!(lines(&[("m", &m), ("f", "csv"), ("limit", "20")]), 20);
+    let (_, _, page) = get(&url, &[("m", &m)]);
+    let page: Value = serde_json::from_str(&page).unwrap();
+    assert_eq!(page["rows"].as_array().unwrap().len(), 100);
+}
+
 #[test]
 fn the_describe_view_reads_for_the_forms_reader() {
     let base = network();
@@ -1928,6 +1957,162 @@ fn a_bad_near_of_a_search_is_refused() {
     }
     let none = json!({ "class": "Signal", "near": null });
     assert_eq!(find(&base, &none, None).0, 200);
+}
+
+/// #1679: the rows by their distance to the area or to the nearest of another class are in the
+/// order of a plain GeoSPARQL query, with its distances, and pages neither repeat nor skip rows.
+#[test]
+fn a_search_is_sorted_by_distance() {
+    let base = signals_and_crossings();
+    // To the millimetre: the last digit is lost in reading the JSON.
+    let mm = |metres: f64| (metres * 1000.0).round() as u64;
+    let zone = "POLYGON((4.05 50.05, 4.12 50.05, 4.12 50.12, 4.05 50.12, 4.05 50.05))";
+    let far = json!({ "geometry": zone, "rel": "disjoint" });
+    let around = json!({ "geometry": zone, "rel": "dwithin", "dist": 6_000 });
+    let near = json!({ "class": "Crossing", "dist": 2_500,
+        "where": [{ "key": "kind", "op": "is", "value": "open" }] });
+    let to_zone = format!("BIND(\"{zone}\"^^geo:wktLiteral AS ?b)");
+    let to_open = "?n a ex:Crossing ; ex:kind \"open\" ; geo:hasGeometry/geo:asWKT ?b .";
+    for (model, side, other, most) in [
+        (json!({ "area": far }), "area", to_zone.as_str(), None),
+        (json!({ "area": around }), "area", &to_zone, Some(6_000)),
+        (json!({ "near": near }), "near", to_open, Some(2_500)),
+        // Both: each side sorts, and the other only keeps.
+        (
+            json!({ "near": near, "area": { "geometry": [4, 50, 5, 51] } }),
+            "near",
+            to_open,
+            Some(2_500),
+        ),
+    ] {
+        for desc in [false, true] {
+            let mut model = model.clone();
+            model["class"] = "Signal".into();
+            model["sort"] = json!({ "distance": side, "desc": desc });
+            let (status, _, answer) = get(
+                &format!("{base}/net/query"),
+                &[(
+                    "query",
+                    &format!(
+                        "#pragma tt.spatial-rewrite off\n\
+                         PREFIX ex: <http://example.com/>\n\
+                         PREFIX geo: <http://www.opengis.net/ont/geosparql#>\n\
+                         PREFIX geof: <http://www.opengis.net/def/function/geosparql/>\n\
+                         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n\
+                         SELECT ?s (MIN(?m) AS ?d) WHERE {{ \
+                           ?s a ex:Signal ; rdfs:label ?l ; geo:hasGeometry/geo:asWKT ?a . {other} \
+                           BIND(geof:distance(?a, ?b, \
+                             <http://www.opengis.net/def/uom/OGC/1.0/metre>) AS ?m) }} \
+                         GROUP BY ?s ?l {} ORDER BY {}(?d) LCASE(?l)",
+                        match (most, side) {
+                            (Some(most), _) => format!("HAVING(MIN(?m) <= {most})"),
+                            // Disjoint.
+                            (None, _) => "HAVING(MIN(?m) > 0)".to_owned(),
+                        },
+                        if desc { "DESC" } else { "ASC" },
+                    ),
+                )],
+            );
+            assert_eq!(status, 200, "{answer}");
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            let expected: Vec<(String, u64)> = answer["results"]["bindings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    (
+                        r["s"]["value"].as_str().unwrap().to_owned(),
+                        mm(r["d"]["value"].as_str().unwrap().parse().unwrap()),
+                    )
+                })
+                .collect();
+            assert!(expected.len() > 20, "{model}: {}", expected.len());
+            let rows = |found: &Value| -> Vec<(String, u64)> {
+                let row = |r: &Value| {
+                    (
+                        r["iri"].as_str().unwrap().to_owned(),
+                        mm(r["distance"].as_f64().unwrap()),
+                    )
+                };
+                found["rows"].as_array().unwrap().iter().map(row).collect()
+            };
+            let (status, found, body) = find(&base, &model, Some("200"));
+            assert_eq!(status, 200, "{model}: {body}");
+            assert_eq!(rows(&found), expected, "{model}");
+            assert_eq!(found["count"], expected.len(), "{model}");
+            // In pages: within 6 km, many are in the zone, all at 0.
+            let mut paged = Vec::new();
+            while paged.len() < expected.len() {
+                let (status, _, page) = get(
+                    &format!("{base}/net/search/results"),
+                    &[
+                        ("m", &model.to_string()),
+                        ("limit", "7"),
+                        ("offset", &paged.len().to_string()),
+                    ],
+                );
+                assert_eq!(status, 200, "{page}");
+                let page = rows(&serde_json::from_str(&page).unwrap());
+                assert!(!page.is_empty());
+                paged.extend(page);
+            }
+            assert_eq!(paged, expected, "{model}");
+            // The facets count the same resources, and the SPARQL shown gives this order.
+            let kinds = suggest(&base, &model, &[("key", "kind")]);
+            let sum: u64 = pairs(&kinds).iter().map(|(_, n)| n).sum();
+            assert_eq!(sum, expected.len() as u64, "{model}");
+            let (_, _, sparql) = get(
+                &format!("{base}/net/search/sparql"),
+                &[("m", &model.to_string()), ("limit", "200")],
+            );
+            let (status, _, answer) = get(&format!("{base}/net/query"), &[("query", &sparql)]);
+            assert_eq!(status, 200, "{sparql}: {answer}");
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            let shown: Vec<&str> = answer["results"]["bindings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["s"]["value"].as_str().unwrap())
+                .collect();
+            let iris: Vec<&str> = expected.iter().map(|(iri, _)| iri.as_str()).collect();
+            assert_eq!(shown, iris, "{sparql}");
+        }
+    }
+    // As CSV, the distance comes last; a search in another order has none.
+    let model = json!({ "class": "Signal", "show": ["kind"], "area": around,
+        "sort": { "distance": "area" } });
+    let csv = |model: &Value| {
+        let m = model.to_string();
+        let url = format!("{base}/net/search/results");
+        get(&url, &[("m", &m), ("f", "csv"), ("limit", "1")]).2
+    };
+    let text = csv(&model);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "iri,label,kind,distance (m)");
+    assert!(
+        lines[1].ends_with(",0") || lines[1].ends_with(",0.0"),
+        "{text}"
+    );
+    let by_label = json!({ "class": "Signal", "show": ["kind"], "area": around });
+    assert_eq!(csv(&by_label).lines().next(), Some("iri,label,kind"));
+    assert!(
+        find(&base, &by_label, None).1["rows"][0]
+            .get("distance")
+            .is_none()
+    );
+    // A side the search does not have, and other mistakes.
+    for (sort, reason) in [
+        (json!({ "distance": "area" }), "no area"),
+        (json!({ "distance": "near" }), "no near"),
+        (json!({ "distance": "Mechelen" }), "\"area\" or \"near\""),
+        (json!({ "distance": "area", "key": "kind" }), "not both"),
+        (json!({ "desc": true }), "no key"),
+    ] {
+        let model = json!({ "class": "Signal", "sort": sort });
+        let (status, _, body) = find(&base, &model, None);
+        assert_eq!(status, 422, "{model}: {body}");
+        assert!(body.contains(reason), "{model}: {body}");
+    }
 }
 
 /// Places of every kind of geometry: two lines of about 1 and 5 km in Belgium's Lambert 72, one

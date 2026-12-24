@@ -1119,6 +1119,16 @@ fn term(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Term, S
         }
         _ => return Err("Expects a string, a number or a boolean".to_owned()),
     };
+    // Among numbers of several datatypes (#1715), the narrowest that takes the text: 18 stays a
+    // whole number beside 3.5.
+    if let Some(literal) = field
+        .numbers
+        .iter()
+        .map(|d| Literal::new_typed_literal(lexical.as_str(), d.clone()))
+        .find(|l| tripletrail::shacl::has_datatype(l, l.datatype().as_str()))
+    {
+        return Ok(literal.into());
+    }
     let datatype = match (&field.datatype, value) {
         (Some(d), _) => d.clone(),
         (None, Value::Number(n)) if n.is_i64() || n.is_u64() => xsd::INTEGER.into_owned(),
@@ -1202,9 +1212,14 @@ fn checked(literal: Literal) -> Result<Term, String> {
 /// The header that counts the violations of a record written that breaks its shapes.
 pub(crate) const VIOLATIONS: &str = "TripleTrail-Violations";
 
+/// The `constraint` of the one item that stands for the violations when the shapes can't be
+/// compiled, so that nothing was checked.
+const NOT_CHECKED: &str = "notChecked";
+
 /// The violations of each of `records` (its dataset and the record) as the data would be once
 /// `removed` is taken away and `added` added, against its node shape in the dataset's own
-/// shapes, as errors by key (empty when it conforms). The shapes are compiled once for all.
+/// shapes, as errors by key (empty when it conforms; one [`NOT_CHECKED`] item when the shapes
+/// don't compile). The shapes are compiled once for all.
 pub(crate) fn violations(
     state: &State,
     entry: &Entry,
@@ -1223,8 +1238,20 @@ pub(crate) fn violations(
     let mut roots: Vec<Term> = records.iter().map(|(set, _)| set.node.clone()).collect();
     roots.sort_by_key(ToString::to_string);
     roots.dedup();
-    let Ok(compiled) = Shapes::compile_with(&shapes, &roots) else {
-        return Ok(out);
+    let compiled = match Shapes::compile_with(&shapes, &roots) {
+        Ok(compiled) => compiled,
+        // Never an empty list, which reads as "conforms" (#1723): the records were not checked.
+        Err(e) => {
+            for errors in &mut out {
+                errors.push(json!({
+                    "constraint": NOT_CHECKED,
+                    "message": format!(
+                        "Not checked against the shapes, because they can't be used: {e}"
+                    ),
+                }));
+            }
+            return Ok(out);
+        }
     };
     let union = entry.engine.union_default_graph();
     let store = entry.engine.store();

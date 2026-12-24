@@ -7,6 +7,21 @@
 /** The tick that stands for "has no value". */
 const MISSING = "\u0000missing";
 
+/** What a class's geometries are (#1680), filtered as its properties are: the type, with "no
+ *  geometry" for its missing value, and the measures the server takes on the ellipsoid. */
+const GEOMETRY = { key: "@geometry", title: "Geometry", kind: "text", description: "The type of the geometry, or no geometry" };
+const LENGTH = { key: "@length", title: "Length (m)", kind: "number", description: "The length of each line, in metres" };
+const AREA = { key: "@area", title: "Area (m²)", kind: "number", description: "The area of each polygon, in square metres" };
+
+/** What a class can be filtered by: its geometry, when it has one, and its properties. */
+const filters = (c) => (c.geometry ? [GEOMETRY, LENGTH, AREA] : []).concat(c.properties.filter((p) => facetKind(p)));
+
+/** The measures that geometries of these types have: lines a length, polygons an area. */
+const measuresOf = (types) => [
+  ...(types.some((t) => /Line|Curve/.test(t)) ? [LENGTH] : []),
+  ...(types.some((t) => /Polygon|Surface|Triangle|TIN/i.test(t)) ? [AREA] : []),
+];
+
 /** How a property is filtered: by ticking its values, by a from/to range, or not at all. */
 function facetKind(p) {
   if (p.kind === "number" || p.kind === "date") return "range";
@@ -109,7 +124,7 @@ function setRange(model, p, from, to) {
 
 /** Whether condition `i` of the model is shown by some facet of class `c`. */
 function shownByFacet(model, c, i) {
-  return c.properties.some((p) => facetKind(p) && owned(model, p).includes(i));
+  return filters(c).some((p) => owned(model, p).includes(i));
 }
 
-export { MISSING, facetKind, owns, owned, ticked, setTicked, range, setRange, shownByFacet };
+export { MISSING, GEOMETRY, LENGTH, AREA, filters, measuresOf, facetKind, owns, owned, ticked, setTicked, range, setRange, shownByFacet };
