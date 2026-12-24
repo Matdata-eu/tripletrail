@@ -7,9 +7,12 @@
 /** The tick that stands for "has no value". */
 const MISSING = "\u0000missing";
 
+/** Whether a property's values compare as numbers: a year (#1777) does too. */
+const numeric = (p) => p.kind === "number" || p.kind === "year";
+
 /** How a property is filtered: by ticking its values, by a from/to range, or not at all. */
 function facetKind(p) {
-  if (p.kind === "number" || p.kind === "date") return "range";
+  if (numeric(p) || p.kind === "date") return "range";
   if (p.kind === "text" || p.kind === "reference" || p.kind === "iri" || p.kind === "boolean") return "values";
   return null;
 }
@@ -30,7 +33,7 @@ function owns(p, w) {
     return tickOf(p, w) != null;
   }
   if (kind === "range" && !Array.isArray(w.any) && w.key === p.key && String(w.value ?? "").trim() !== "") {
-    return p.kind === "number" ? ["between", "ge", "le"].includes(w.op) : ["after", "before"].includes(w.op);
+    return numeric(p) ? ["between", "ge", "le"].includes(w.op) : ["after", "before"].includes(w.op);
   }
   return false;
 }
@@ -98,7 +101,7 @@ function setRange(model, p, from, to) {
   const f = String(from ?? "").trim();
   const t = String(to ?? "").trim();
   let made;
-  if (p.kind === "number") {
+  if (numeric(p)) {
     made = f && t ? [{ key: p.key, op: "between", value: f + ".." + t }]
       : f ? [{ key: p.key, op: "ge", value: f }] : t ? [{ key: p.key, op: "le", value: t }] : [];
   } else {
@@ -112,4 +115,4 @@ function shownByFacet(model, c, i) {
   return c.properties.some((p) => facetKind(p) && owned(model, p).includes(i));
 }
 
-export { MISSING, facetKind, owns, owned, ticked, setTicked, range, setRange, shownByFacet };
+export { MISSING, numeric, facetKind, owns, owned, ticked, setTicked, range, setRange, shownByFacet };

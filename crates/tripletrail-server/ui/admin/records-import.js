@@ -111,7 +111,7 @@
     integer: "whole number", int: "whole number", long: "whole number", short: "whole number",
     nonNegativeInteger: "whole number", positiveInteger: "whole number",
     decimal: "number", double: "number", float: "number", boolean: "yes / no", date: "date",
-    dateTime: "date and time", string: "text", langString: "text", anyURI: "address",
+    dateTime: "date and time", gYear: "year", gYearMonth: "month", string: "text", langString: "text", anyURI: "address",
   };
   const local = (iri) => String(iri || "").replace(/^.*[#/]/, "");
 

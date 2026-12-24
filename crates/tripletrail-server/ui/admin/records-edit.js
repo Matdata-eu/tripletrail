@@ -126,7 +126,8 @@
       single: !!p.single,
       required: !!p.required,
       lang: datatype === "langString",
-      datatype: p.kind === "boolean" ? "boolean" : p.kind === "date" ? (/^dateTime/.test(datatype || "") ? "dateTime" : "date") : datatype,
+      datatype: p.kind === "boolean" ? "boolean" : p.kind !== "date" ? datatype
+        : /^dateTime/.test(datatype || "") ? "dateTime" : datatype === "gYearMonth" ? datatype : "date",
       class: p.kind === "reference" || p.kind === "iri" ? p.target || "iri" : null,
     };
   }

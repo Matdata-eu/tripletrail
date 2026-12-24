@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tripletrail::oxigraph::model::vocab::xsd;
 use tripletrail::oxigraph::model::{NamedNode, Term};
 use tripletrail::shapes::Reader;
 
@@ -542,6 +543,13 @@ fn kind(sets: &[ApiSet], f: &Field) -> (&'static str, Option<String>) {
     if f.lang() {
         return ("text", None);
     }
+    // Their JSON is a string without a format, but they are no text (#1777): a year compares as
+    // a number, a month as a date does, by its text.
+    match f.datatype.as_ref().map(NamedNode::as_ref) {
+        Some(xsd::G_YEAR) => return ("year", None),
+        Some(xsd::G_YEAR_MONTH) => return ("date", None),
+        _ => {}
+    }
     match (
         f.schema.get("type").and_then(|t| t.as_str()),
         f.schema.get("format").and_then(|t| t.as_str()),
@@ -756,6 +764,12 @@ fn condition<'a>(
         .ok_or_else(|| bad(format!("{} has no key {}", set.title, w.key)))?;
     let (kind, _) = kind(sets, f);
     let path = &f.path;
+    // What a number compares with: a year by its number, so that no lexical form or time zone
+    // of an xsd:gYear matters.
+    let n = match kind {
+        "year" => format!("YEAR({v})"),
+        _ => v.to_owned(),
+    };
     let value = w.value.trim();
     // A text to find may be a space; other values are read without their spaces around.
     let exact = matches!(w.op.as_str(), "has" | "matches");
@@ -785,6 +799,27 @@ fn condition<'a>(
             None => format!("CONTAINS(LCASE(STR({v})), {})", lower()),
         };
         return Ok((format!("?s {path} {v} . FILTER({text})"), Some(f)));
+    }
+    // A comparison with a number that no value can meet would find nothing without a word
+    // (#1777). A key without a datatype holds values of several, maybe numbers.
+    if matches!(
+        w.op.as_str(),
+        "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "between"
+    ) {
+        let instead = match kind {
+            "number" | "year" => None,
+            "text" if f.datatype.is_none() => None,
+            "text" => Some("holds text: use contains, starts or is"),
+            "date" => Some("holds dates: use before, after or on"),
+            "boolean" => Some("holds yes or no: use true or false"),
+            _ => Some("holds no numbers"),
+        };
+        if let Some(instead) = instead {
+            return Err(bad(format!(
+                "{} compares numbers, and {} {instead}",
+                w.op, w.key
+            )));
+        }
     }
     let filter = match w.op.as_str() {
         "exists" => {
@@ -820,7 +855,7 @@ fn condition<'a>(
                 .split_once("..")
                 .and_then(|(a, b)| Some((number(a)?, number(b)?)))
                 .ok_or_else(|| bad(format!("Give {} as two numbers, like 10..20", w.key)))?;
-            format!("{v} >= {a} && {v} <= {b}")
+            format!("{n} >= {a} && {n} <= {b}")
         }
         op => {
             let sign = match op {
@@ -832,8 +867,8 @@ fn condition<'a>(
                 "ge" => ">=",
                 _ => return Err(bad(format!("Unknown operator {op}"))),
             };
-            let n = number(value).ok_or_else(|| bad(format!("{} needs a number", w.key)))?;
-            format!("{v} {sign} {n}")
+            let to = number(value).ok_or_else(|| bad(format!("{} needs a number", w.key)))?;
+            format!("{n} {sign} {to}")
         }
     };
     Ok((format!("?s {path} {v} . FILTER({filter})"), Some(f)))
@@ -1122,12 +1157,15 @@ pub(crate) fn values(
         .ok_or_else(|| HttpError(422, format!("{} has no key {key}", set.title)))?;
     let (kind, _) = kind(&sets, field);
     if let Some(n) = buckets {
-        if kind != "number" {
-            return Err(HttpError(422, format!("{key} is not a number")));
+        match kind {
+            "number" => pattern.push(format!("?s {} ?v . FILTER(isNumeric(?v))", field.path)),
+            "year" => pattern.push(format!(
+                "?s {} ?vy . BIND(YEAR(?vy) AS ?v) FILTER(BOUND(?v))",
+                field.path
+            )),
+            _ => return Err(HttpError(422, format!("{key} is not a number"))),
         }
-        pattern.push(format!("?s {} ?v . FILTER(isNumeric(?v))", field.path));
-        let body = histogram(entry, &pattern, n, timeout, view)?;
-        let mut body = body;
+        let mut body = histogram(entry, &pattern, n, timeout, view)?;
         body["key"] = key.into();
         body["kind"] = kind.into();
         return Ok(Reply::bytes(
