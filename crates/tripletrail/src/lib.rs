@@ -37,6 +37,7 @@ mod misspelt;
 #[doc(hidden)]
 pub use idtree::id_path_edges_read;
 pub use misspelt::nearest_name;
+mod one_graph;
 mod owltime;
 pub use measures::warmed as measures_warmed;
 pub mod path;
@@ -2454,7 +2455,7 @@ impl Engine {
         options: QueryOptions,
     ) -> Result<QueryResults<'static>, Error> {
         self.bind_join(&mut query, &options)?;
-        let dataset = options.dataset.filter(|d| !d.is_default_dataset());
+        let mut dataset = options.dataset.filter(|d| !d.is_default_dataset());
         if names_stored_default_graph(&query, dataset.as_ref()) {
             // `<urn:x-arq:DefaultGraph>` in `GRAPH`, `FROM` or the protocol's dataset (#706):
             // the store reads it as the stored default graph, which the rewrites and shortcuts
@@ -2465,6 +2466,11 @@ impl Engine {
                     .flatten()
             });
             return self.run_query_with(query, dataset.as_ref(), options.substitutions, false);
+        }
+        // `FROM` one graph as `GRAPH` (#1707). Not for a caller who may read only some graphs:
+        // their dataset is what limits them.
+        if options.readable.is_none() && one_graph::rewrite(&mut query, dataset.as_ref()) {
+            dataset = None;
         }
         if dataset.is_none()
             && !has_own_dataset(&query)
@@ -3691,6 +3697,9 @@ impl Engine {
         };
         // As evaluate: a query naming the stored default graph (#706) goes to the evaluator.
         let plain = names_stored_default_graph(&query, narrowed.as_ref());
+        if !plain && readable.is_none() {
+            one_graph::rewrite(&mut query, None);
+        }
         if !plain && let (Some(readable), Some(dataset)) = (readable, &narrowed) {
             query = self.scoped_spatial_rewrite(query, readable, dataset)?;
             stats = self.last_spatial_stats();
