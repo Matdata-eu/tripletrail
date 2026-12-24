@@ -163,9 +163,25 @@ impl Pending {
         NetChanges::from_signed(self.list)
     }
 
-    /// Whether an operation on the quads of `pattern` goes into the list ([`BULK_FROM`]).
-    pub(crate) fn takes_in_bulk(&self, base: &QuadIndex, pattern: Pattern) -> bool {
-        base.estimate(pattern) + self.len() >= limits().1
+    /// The quads of the graphs that `pattern` selects as the transaction sees them, read from
+    /// `base` and the changes: a [`crate::Transaction::view`] would apply every change to a
+    /// copy of the index first, which after a large insert took most of a `MOVE` (#1534).
+    ///
+    /// `None` when there are [`BULK_FROM`] or more: the operation then writes to the list. How
+    /// many changes there are does not decide it, as each operation that writes to the list
+    /// passes over all of it, and an update may drop thousands of small graphs.
+    pub(crate) fn few_quads(&self, base: &QuadIndex, pattern: Pattern) -> Option<Vec<Key>> {
+        let from = limits().1;
+        if base.estimate(pattern) >= from {
+            return None;
+        }
+        let stored = base.scan(pattern).filter(|q| self.get(q) != Some(false));
+        let added = self
+            .iter()
+            .filter(|(q, added)| *added && selects(pattern, q))
+            .map(|(q, _)| q);
+        let quads: Vec<Key> = stored.chain(added).take(from).collect();
+        (quads.len() < from).then_some(quads)
     }
 
     /// Whether `n` changes go into the list ([`BULK_FROM`]).
@@ -289,7 +305,7 @@ fn find(list: &[(Key, i64)], q: &Key) -> Option<i64> {
 }
 
 /// Whether `q` is in a graph that `pattern` (of graphs only) selects.
-pub(crate) fn selects(pattern: Pattern, q: &Key) -> bool {
+fn selects(pattern: Pattern, q: &Key) -> bool {
     match pattern.g {
         Some(g) => q[3] == g,
         None => pattern.all_graphs || q[3] != 0,
@@ -308,6 +324,28 @@ mod tests {
             o: None,
             g,
             all_graphs,
+        }
+    }
+
+    /// A small graph goes quad by quad, however many changes there are, and a large one in
+    /// bulk, wherever its quads are.
+    #[test]
+    fn the_size_of_the_graph_decides_what_goes_in_bulk() {
+        let quad = |i: u64, g: u64| [i + 1, 1, 1, g];
+        let base = QuadIndex::from_quads((0..100).map(|i| quad(i, 1)).collect());
+        let mut pending = Pending::default();
+        for i in 0..BULK_FROM as u64 {
+            pending.change(quad(i, 2), true);
+        }
+        pending.change(quad(0, 3), true);
+        for listed in [false, true] {
+            if listed {
+                pending.merge_map();
+            }
+            assert!(pending.few_quads(&base, graphs(Some(1), false)).is_some());
+            assert!(pending.few_quads(&base, graphs(Some(2), false)).is_none());
+            assert!(pending.few_quads(&base, graphs(Some(3), false)).is_some());
+            assert!(pending.few_quads(&base, graphs(None, true)).is_none());
         }
     }
 
@@ -387,7 +425,7 @@ mod tests {
                         for q in &cleared {
                             now.remove(q);
                         }
-                        if pending.takes_in_bulk(&base, pattern) {
+                        if pending.few_quads(&base, pattern).is_none() {
                             assert_eq!(pending.clear_graphs(&base, pattern), cleared.len());
                         } else {
                             cleared.iter().for_each(|q| pending.change(*q, false));
@@ -404,7 +442,12 @@ mod tests {
                             .filter(|q| selects(pattern, q))
                             .copied()
                             .collect();
-                        let bulk = pending.takes_in_bulk(&base, pattern);
+                        let few = pending.few_quads(&base, pattern);
+                        let bulk = few.is_none();
+                        if let Some(mut few) = few {
+                            few.sort_unstable();
+                            assert_eq!(few, read);
+                        }
                         if bulk {
                             let head = pending.append_graphs(&base, pattern);
                             assert_eq!(pending.appended(head).len(), read.len());

@@ -4001,25 +4001,6 @@ impl<'a> Transaction<'a> {
         term_id(&self.store().inner.d().dict.read_unpoisoned(), term).map(|id| id.0)
     }
 
-    /// The quads of the graphs `pattern` selects as this transaction sees them, as ids, read
-    /// from the transaction's start and its changes: [`Transaction::view`] would apply every
-    /// change to a copy of the index first, which after a large insert took most of a
-    /// `MOVE` (#1534).
-    fn graph_quads(&self, pattern: index::Pattern) -> Vec<[u64; 4]> {
-        let mut quads: Vec<[u64; 4]> = self
-            .base
-            .scan(pattern)
-            .filter(|q| self.pending.get(q) != Some(false))
-            .collect();
-        quads.extend(
-            self.pending
-                .iter()
-                .filter(|(q, added)| *added && pending::selects(pattern, q))
-                .map(|(q, _)| q),
-        );
-        quads
-    }
-
     fn graph_pattern(g: Option<u64>, all_graphs: bool) -> index::Pattern {
         index::Pattern {
             s: None,
@@ -4051,10 +4032,9 @@ impl<'a> Transaction<'a> {
             },
             None => Self::graph_pattern(None, !named_only),
         };
-        if self.pending.takes_in_bulk(&self.base, pattern) {
+        let Some(quads) = self.pending.few_quads(&self.base, pattern) else {
             return self.pending.clear_graphs(&self.base, pattern);
-        }
-        let quads = self.graph_quads(pattern);
+        };
         for &q in &quads {
             self.remove_ids(q);
         }
@@ -4078,7 +4058,7 @@ impl<'a> Transaction<'a> {
                 None => return 0,
             }
         };
-        if self.pending.takes_in_bulk(&self.base, pattern) {
+        let Some(quads) = self.pending.few_quads(&self.base, pattern) else {
             let head = self.pending.append_graphs(&self.base, pattern);
             let read = self.pending.appended(head).len();
             if read == 0 {
@@ -4096,8 +4076,7 @@ impl<'a> Transaction<'a> {
             }
             self.pending.settle_added(&self.base, head);
             return read;
-        }
-        let quads = self.graph_quads(pattern);
+        };
         if quads.is_empty() {
             return 0;
         }
