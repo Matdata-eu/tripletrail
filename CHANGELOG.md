@@ -97,6 +97,9 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- The index of the REST API (`/{ds}/api/v1`) counts the records that each class's list gives. It
+  counted those of every graph, so a class with records only in named graphs had a count there and
+  an empty list. Classes with a shape of the dataset's own have a `count` now too (#1738).
 
 ## 0.7.0 - 2026-12-23
 
