@@ -237,6 +237,33 @@ test("Drawing: a circle's radius can be changed, and a polygon and a corridor se
   await chips(page).filter({ hasText: /within .* of the line given/ }).waitFor();
 });
 
+test("Drawing: a distance being typed stays when the answer of the search before it arrives", async (t) => {
+  const page = await open(t);
+  const box = await onMap(page, { class: "Station" }, 10);
+  await page.getByRole("button", { name: "Map tools" }).click();
+  await panel(page).getByRole("button", { name: "Circle" }).click();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  await page.route(/\/ds\/search\/results\?.*limit=50/, async (route) => { await held; await route.continue(); });
+  await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.5);
+  await page.waitForTimeout(300);
+  await page.mouse.click(box.x + box.width * 0.35, box.y + box.height * 0.5);
+  await chips(page).filter({ hasText: /within .* km of/ }).waitFor();
+  const metres = panel(page).getByLabel("Distance in metres");
+  await metres.fill("");
+  await metres.pressSequentially("500");
+  const same = await metres.elementHandle();
+  release();
+  await count(page).filter({ hasNotText: "10 of 10 Station" }).waitFor();
+  await page.waitForFunction(() => document.querySelector(".sb-map").dataset.drawn !== "10");
+  assert.ok(await same.evaluate((f) => f.isConnected && f === document.activeElement), "the field was replaced");
+  await page.keyboard.type("000");
+  await page.keyboard.press("Tab");
+  await chips(page).filter({ hasText: "within 500 km of" }).waitFor();
+  await count(page).filter({ hasText: "10 of 10 Station" }).waitFor();
+  assert.equal(await metres.inputValue(), "500000");
+});
+
 test("Search in this view: across the antimeridian too", async (t) => {
   const page = await open(t);
   await onMap(page, { class: "Buoy", q: "West" }, 1);
