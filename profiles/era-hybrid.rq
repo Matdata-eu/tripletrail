@@ -30,6 +30,8 @@
 # ?c_level, on points and links:
 #   ?c_level, ?c_track, ?c_trackType (era:RunningTrack or era:Siding), ?c_section, ?c_country,
 #   ?c_manager and ?c_speed (km/h). ?c_track of an element is each track that names it.
+# An element that two tracks name is then two rows with one ?id: one edge, which a constraint or a
+# rule leaves out when it refuses either track.
 # A constraint keeps an edge without a value only when it says so:
 #   pgr:constraint "COALESCE(?c_speed, 100) >= 80"
 #

@@ -809,7 +809,8 @@ the train is not checked against the element's.
 `era-hybrid.rq` puts these together: the micro topology with reversals in stations where it is
 published, the running tracks of the sections of line elsewhere, and links between the networks.
 Two operational points with the same `era:uopid` are taken to be one place, which is how the
-networks on both sides of a border name the same border point. No distance is used:
+networks on both sides of a border name the same border point. The network is directed: with
+`pgr:directed false` a route could enter and leave a point against that. No distance is used:
 in the data of December 2026 border points of different networks within 300 m of each other
 connect nothing that a shared identifier does not. A route goes
 from `"<operational point>#in"` to `"<operational point>#out"`:
