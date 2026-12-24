@@ -4440,7 +4440,9 @@ dataset answers 405.
   schema tools (`--schema-tools`).
 - `POST /{ds}/import?name=NAME[&options=…][&namespace=IRI]`: the file as the body. `NAME`
   (ASCII letters, digits, `.`, `-`, `_`; other names are refused) chooses the format as a file name does; `options` are
-  Facade-X options (`csv.headers=true` by default for `.csv` and `.tsv`,
+  Facade-X options (by default `csv.headers=true` for `.csv` and `.tsv`, with the separator the
+  first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
+  a tab, or `%2C` for commas in a `.tsv`, #1733;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
   Answers 201 with `id`, `name`, `bytes`, `options`, `location` (`upload:NAME`), `tree` (the

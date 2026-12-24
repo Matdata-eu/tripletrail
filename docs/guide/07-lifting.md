@@ -316,6 +316,9 @@ like (`10` as an `xsd:integer`, `3.2170` as an `xsd:decimal`, dates as `xsd:date
 unique and named like an id (`code` here), or chosen under the kind; without one, from its row
 number. The draft looks at the first 1,000 records of a long file, and a comment in the query
 then says so. Nothing is interpreted or dropped: mapping it to your own classes is the next step.
+The cells of a CSV file may be separated by commas, semicolons or tabs: the page finds out from the
+first row, shows it beside the file's name (**Cells separated by**), and drafts the query again when
+you choose another.
 Edit the query, **Preview** the triples it makes, and **Add to the graph** puts them in the
 named graph you give.
 
