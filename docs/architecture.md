@@ -285,7 +285,7 @@ As in the plan: the core sees only pgRouting-shaped edge sets (`?id ?source ?tar
 sub-select (cached by its algebra until the data changes) or a named network (`pgr:Network`
 with `pgr:edgeQuery`). The plan's `CREATE NETWORK` Update syntax was replaced by the RDF
 description ⬜. Profiles shipped: `era-micro`, `era-micro-reversing`,
-`era-micro-stations`, `era-sol`, `era-sol-tracks`, `generic-triples`,
+`era-micro-stations`, `era-sol`, `era-sol-tracks`, `era-hybrid`, `generic-triples`,
 `rinf-compatibility.ttl`; RTM, OSM railway and OpenTNF ⬜.
 
 ### 6.3 Graph build ✅
