@@ -1130,12 +1130,11 @@ fn component_sizes(p: GraphPattern) -> GraphPattern {
     if service.as_str() != tripletrail_pgr::PGR_SERVICE {
         return p;
     }
-    let pgr = |local: &str| format!("{}{local}", tripletrail_pgr::PGR);
-    let predicate = |t: &TriplePattern, local: &str| matches!(&t.predicate, NamedNodePattern::NamedNode(n) if n.as_str() == pgr(local));
+    let predicate = |t: &TriplePattern, local: &str| matches!(&t.predicate, NamedNodePattern::NamedNode(n) if tripletrail_pgr::local_name(n.as_str()) == Some(local));
     let components = patterns.iter().any(|t| {
         predicate(t, "function")
             && matches!(&t.object, TermPattern::NamedNode(f)
-            if f.as_str().strip_prefix(tripletrail_pgr::PGR).is_some_and(|l| {
+            if tripletrail_pgr::local_name(f.as_str()).is_some_and(|l| {
                 matches!(
                     l.strip_prefix("pgr_").unwrap_or(l),
                     "connectedComponents" | "strongComponents"
@@ -1180,8 +1179,9 @@ fn component_sizes(p: GraphPattern) -> GraphPattern {
     let mut patterns = patterns.clone();
     patterns[*node_triple] = TriplePattern {
         subject: patterns[*node_triple].subject.clone(),
-        predicate: NamedNodePattern::NamedNode(spargebra::term::NamedNode::new_unchecked(pgr(
-            "size",
+        predicate: NamedNodePattern::NamedNode(spargebra::term::NamedNode::new_unchecked(format!(
+            "{}size",
+            tripletrail_pgr::PGR
         ))),
         object: TermPattern::Variable(size.clone()),
     };

@@ -19,7 +19,7 @@
 # detour than reverse once. Change it in the one VALUES line that sets it. With a cost in another
 # unit (seconds, say), change every ?cost, and ?reversal to that unit.
 #
-# Use it as the edge sub-select of a pgr SERVICE call, or as the pgr:edgeQuery of a named network.
+# Use it as the edge sub-select of a pgr SERVICE call, or as the tt:edgeQuery of a named network.
 # To route from element E in either direction, pass both "E#fwd" and "E#bwd" as start_vid.
 #
 # Property names and navigability concepts match RINF data published with ERA ontology 3.1

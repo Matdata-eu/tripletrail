@@ -20,7 +20,7 @@ fn road(call: &str) -> Result<String, String> {
     let e = Engine::new_tripletrail();
     e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
     let q = format!(
-        "PREFIX ex: <http://example.org/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX rail: <http://w3id.org/tripletrail/rail#>
+        "PREFIX ex: <http://example.org/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX tt: <http://w3id.org/tripletrail/fn#>
         SELECT ?road WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
           [] pgr:edge ?road ; {call} .
           {{ SELECT ?id ?source ?target ?cost (-1 AS ?reverse_cost) ?c_h ?c_w WHERE {{
@@ -37,24 +37,24 @@ fn road(call: &str) -> Result<String, String> {
     Ok(row.get("road").unwrap().to_string())
 }
 
-const FORTH: &str = "pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:A ; pgr:end_vid ex:B";
-const BACK: &str = "pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:B ; pgr:end_vid ex:A";
+const FORTH: &str = "tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:A ; pgr:end_vid ex:B";
+const BACK: &str = "tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:B ; pgr:end_vid ex:A";
 
 #[test]
 fn a_second_constraint_is_refused() {
     for (a, b) in [("?c_h >= 4", "?c_w >= 26"), ("?c_w >= 26", "?c_h >= 4")] {
         let message = road(&format!(
-            "{FORTH} ; pgr:constraint \"{a}\" ; pgr:constraint \"{b}\""
+            "{FORTH} ; tt:constraint \"{a}\" ; tt:constraint \"{b}\""
         ))
         .unwrap_err();
         assert!(
-            message.contains("pgr:constraint is given two different values")
+            message.contains("tt:constraint is given two different values")
                 && message.contains("join the conditions with &&"),
             "{message}"
         );
     }
     let both = road(&format!(
-        "{FORTH} ; pgr:constraint \"?c_h >= 4 && ?c_w >= 26\""
+        "{FORTH} ; tt:constraint \"?c_h >= 4 && ?c_w >= 26\""
     ));
     assert_eq!(both.unwrap(), "<http://example.org/good>");
 }
@@ -66,10 +66,10 @@ fn a_parameter_that_takes_one_value_refuses_another() {
         "pgr:distance 1000 ; pgr:max_cost 0.5",
         "pgr:K 4 ; pgr:k 2",
         "pgr:directed true ; pgr:directed false",
-        "pgr:vehicle ex:v1, ex:v2",
-        "pgr:rules ex:r1, ex:r2",
-        "pgr:shapes ex:s1 ; rail:shapes ex:s2",
-        "pgr:function rail:isochrone",
+        "tt:vehicle ex:v1, ex:v2",
+        "tt:rules ex:r1, ex:r2",
+        "tt:shapes ex:s1 ; tt:shapes ex:s2",
+        "tt:function tt:isochrone",
     ] {
         let message = road(&format!("{FORTH} ; {call}")).unwrap_err();
         assert!(
@@ -113,7 +113,7 @@ fn a_boolean_parameter_is_true_or_false() {
         for value in ["yes", "True", "FALSE", "2", ""] {
             let message = road(&format!("{BACK} ; pgr:{name} \"{value}\"")).unwrap_err();
             assert!(
-                message.contains(&format!("pgr:{name} must be true or false")),
+                message.contains(&format!(":{name} must be true or false")),
                 "{message}"
             );
         }
