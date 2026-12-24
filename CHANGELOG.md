@@ -11,6 +11,11 @@ Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `relea
 the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
 
+### Fixed
+
+- The Helm chart of a release installs that release's image. Without `image.tag` it installed the
+  image `main`, the next release as it stands (#1631).
+
 ## 1.0.0-rc.1 - 2026-12-24
 
 The first release candidate of 1.0: 0.7.0 with fixes and speed, and no new features. Please try it
