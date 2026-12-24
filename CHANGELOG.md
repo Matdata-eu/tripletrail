@@ -11,6 +11,11 @@ Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `relea
 the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
 
+### Fixed
+
+- The web UI shows its "What's new" dot for a final release to a browser that has seen a release
+  candidate of it (#1626).
+
 ## 1.0.0-rc.1 - 2026-12-24
 
 The first release candidate of 1.0: 0.7.0 with fixes and speed, and no new features. Please try it
