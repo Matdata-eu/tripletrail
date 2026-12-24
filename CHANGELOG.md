@@ -61,6 +61,9 @@ version by name. No change to the store format is planned between this candidate
 - OGC API: a collection whose shapes mark no time says so in its `description`, and its items
   answer a `datetime` with the header `TripleTrail-Ignored: datetime`, as every feature is kept
   (#1792).
+- OGC API: `datetime` keeps the features of a collection that have no time, as OGC API – Features
+  Part 1 asks (requirement 26 C). They were left out. The map's tiles and facets, `tt:validAt` and
+  `tt:validDuring` still leave them out (#1932).
 
 ### Performance
 
