@@ -1456,4 +1456,4 @@ function leave() {
   shown = null;
 }
 
-export { render, leave };
+export { render, leave, icon };
