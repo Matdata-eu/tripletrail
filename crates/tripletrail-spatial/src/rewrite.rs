@@ -1560,6 +1560,46 @@ fn block_rows(p: &GraphPattern) -> usize {
     }
 }
 
+/// The bytes a block of `VALUES` holds, those of its unions and joins included.
+fn block_bytes(p: &GraphPattern) -> usize {
+    match p {
+        GraphPattern::Values {
+            variables,
+            bindings,
+        } => {
+            let text = |t: &Option<GroundTerm>| match t {
+                Some(GroundTerm::NamedNode(n)) => n.as_str().len(),
+                Some(GroundTerm::Literal(l)) => l.value().len() + l.datatype().as_str().len(),
+                _ => 0,
+            };
+            let row = size_of::<Vec<Option<GroundTerm>>>()
+                + variables.len() * size_of::<Option<GroundTerm>>();
+            bindings.len() * row + bindings.iter().flatten().map(text).sum::<usize>()
+        }
+        GraphPattern::Union { left, right } | GraphPattern::Join { left, right } => {
+            block_bytes(left) + block_bytes(right)
+        }
+        _ => 0,
+    }
+}
+
+/// Whether `p` is a sub-select.
+pub fn is_sub_select(p: &GraphPattern) -> bool {
+    use GraphPattern as G;
+    matches!(
+        p,
+        G::Project { .. } | G::Distinct { .. } | G::Reduced { .. } | G::Slice { .. }
+    )
+}
+
+/// Whether a sub-select is an operand of the joins of `p`.
+fn has_sub_select(p: &GraphPattern) -> bool {
+    match p {
+        GraphPattern::Join { left, right } => has_sub_select(left) || has_sub_select(right),
+        p => is_sub_select(p),
+    }
+}
+
 /// Above this many bytes of literals, pairs are written per geometry (see [`pairs_pattern`]).
 const MAX_PAIRS_BYTES: usize = 64 << 20;
 
@@ -2256,6 +2296,9 @@ const MAX_SIDE_ROWS: f64 = 100_000.0;
 /// side's rows: below it, looking the side up from each pair's geometry is cheaper than the
 /// evaluator encoding the side's values in every row of the block.
 const MIN_REUSE: usize = 4;
+/// A side with a sub-select this many times smaller than the other probes the index with its
+/// few geometries: reading all of the other side for a join on term ids takes longer.
+const FEW_RATIO: f64 = 50.0;
 
 impl<'a> Rewriter<'a> {
     fn new(ctx: &'a dyn SpatialContext) -> Self {
@@ -2769,6 +2812,17 @@ impl<'a> Rewriter<'a> {
         Some(Some((table, vec![pa.clone(), pb.clone()])))
     }
 
+    /// Whether one side has a sub-select (`LIMIT 10`, say) and is far smaller than the other
+    /// ([`FEW_RATIO`]).
+    fn few_from_sub_select(&mut self, a: &GraphPattern, b: &GraphPattern) -> bool {
+        let few = match (self.rows(a), self.rows(b)) {
+            (Some(x), Some(y)) if x * FEW_RATIO <= y => a,
+            (Some(x), Some(y)) if y * FEW_RATIO <= x => b,
+            _ => return false,
+        };
+        has_sub_select(few)
+    }
+
     /// Ends a join on ids past the query memory `budget` (#811): the query fails with the
     /// memory error.
     fn over_memory(
@@ -2975,9 +3029,14 @@ impl<'a> Rewriter<'a> {
         self.side_rows.clear();
         let (side_a, side_b) = (side(inner, a, b), side(inner, b, a));
         // On term ids, the join reads the sides' boxes, not the index.
-        if !known.contains_key(a)
-            && !known.contains_key(b)
-            && let (Some(pa), Some(pb)) = (&side_a, &side_b)
+        let on_ids = match (&side_a, &side_b) {
+            (Some(pa), Some(pb)) if !known.contains_key(a) && !known.contains_key(b) => {
+                Some((pa, pb))
+            }
+            _ => None,
+        };
+        if let Some((pa, pb)) = on_ids
+            && !self.few_from_sub_select(pa, pb)
             && let Some(found) = self.join_on_ids(plan, (a, b), (pa, pb), left, conjuncts, start)
         {
             return found;
@@ -3194,13 +3253,32 @@ impl<'a> Rewriter<'a> {
         if ctx.cancelled() {
             return None;
         }
-        self.stats.joins += 1;
-        self.stats.candidates += pairs.len();
-        let found = match self.materialized((probe_var, other_var), &pairs) {
-            Some(found) => found,
-            None => (pairs_pattern((probe_var, other_var), &pairs), Vec::new()),
-        };
+        // Within the query memory (#1688): a block of values holds a term or two a row, and is
+        // copied on its way to the evaluator. At least one term a pair, before it is made, then
+        // what it holds.
+        let budget = self.ctx.query_memory();
+        let past = |bytes: usize| budget.is_some_and(|b| bytes.saturating_mul(VALUES_COPIES) > b);
+        let count = pairs.len();
+        let found = (!past(count.saturating_mul(size_of::<Option<GroundTerm>>())))
+            .then(|| match self.materialized((probe_var, other_var), &pairs) {
+                Some(found) => found,
+                None => (pairs_pattern((probe_var, other_var), &pairs), Vec::new()),
+            })
+            .filter(|(block, _)| !past(block_bytes(block)));
         self.side_rows.clear();
+        let Some(found) = found else {
+            drop(pairs);
+            // Joined on term ids after all, in far less memory, where that is possible.
+            if let Some((pa, pb)) = on_ids
+                && let Some(found) =
+                    self.join_on_ids(plan, (a, b), (pa, pb), left, conjuncts, start)
+            {
+                return found;
+            }
+            return self.over_memory(budget, start).flatten();
+        };
+        self.stats.joins += 1;
+        self.stats.candidates += count;
         Some(found)
     }
 
