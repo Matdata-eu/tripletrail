@@ -1139,6 +1139,15 @@ fn class_counts_follow_the_graphs_a_query_reads() {
         assert_eq!(results["count"], expected, "union {union}");
         let items = get(&format!("{base}/kg/ogc/collections/{id}/items?f=json"));
         assert_eq!(items["numberMatched"], expected, "union {union}");
+        // The REST index says what each class's list gives (#1738).
+        let index = get(&format!("{base}/kg/api/v1"));
+        let datasets = index["datasets"].as_array().unwrap();
+        assert!(datasets.iter().any(|d| d["count"] == expected), "{index}");
+        for d in datasets {
+            let list = get(d["href"].as_str().unwrap());
+            let listed = list["@graph"].as_array().unwrap().len();
+            assert_eq!(d["count"], listed, "union {union}: {d}");
+        }
     }
 }
 

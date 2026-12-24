@@ -255,9 +255,10 @@ pub(crate) fn route(
         [] | ["v1"] => {
             only(&["f"])?;
             let sets = sets(state, entry, view)?;
+            let counts = search::rest_counts(state, entry, view, &sets)?;
             Ok(reply(
                 false,
-                &index(base, &sets, state.options.ui, state.options.tools),
+                &index(base, &sets, &counts, state.options.ui, state.options.tools),
             ))
         }
         ["openapi.json"] => {
@@ -584,11 +585,12 @@ pub(crate) fn write_keys(
     }))
 }
 
-/// `/{ds}/api/v1`: the datasets.
-fn index(base: &str, sets: &[ApiSet], ui: bool, tools: bool) -> Value {
+/// `/{ds}/api/v1`: the datasets, each with the number of its records.
+fn index(base: &str, sets: &[ApiSet], counts: &[Option<u64>], ui: bool, tools: bool) -> Value {
     let datasets: Vec<Value> = sets
         .iter()
-        .map(|s| {
+        .zip(counts)
+        .map(|(s, count)| {
             let mut d = json!({
                 "id": s.slug,
                 "title": s.title,
@@ -598,8 +600,8 @@ fn index(base: &str, sets: &[ApiSet], ui: bool, tools: bool) -> Value {
             if let Some(description) = &s.description {
                 d["description"] = description.as_str().into();
             }
-            if let Some(n) = s.instances {
-                d["count"] = n.into();
+            if let Some(n) = count {
+                d["count"] = (*n).into();
             }
             d
         })
