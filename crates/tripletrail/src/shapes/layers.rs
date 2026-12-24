@@ -420,39 +420,117 @@ struct Meeting {
     replacing: Vec<NamedOrBlankNode>,
 }
 
+/// Whether node shape `node` of `set` refines the shapes below it: it says `tts:refines true`,
+/// or its only `tts:` annotation puts it in profiles (#1419), which chooses where its class
+/// shows and nothing else, so the lower shape keeps its geometry and properties.
+fn is_refining(set: &Graph, node: NamedOrBlankNodeRef<'_>) -> bool {
+    let in_profile = tts("inProfile");
+    let mut annotations = set
+        .triples_for_subject(node)
+        .filter(|t| t.predicate.as_str().starts_with(TTS))
+        .peekable();
+    (annotations.peek().is_some() && annotations.all(|t| t.predicate == in_profile.as_ref()))
+        || set
+            .object_for_subject_predicate(node, &tts("refines"))
+            .is_some_and(|v| matches!(v, TermRef::Literal(l) if l.value() == "true"))
+}
+
+/// The classes that node shape `node` of `set` targets.
+fn target_classes(set: &Graph, node: NamedOrBlankNodeRef<'_>) -> Vec<NamedNode> {
+    set.objects_for_subject_predicate(node, &sh("targetClass"))
+        .filter_map(|c| match c {
+            TermRef::NamedNode(c) => Some(c.into_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `upper` with each shape that refines the lower shapes of several classes (#1916) said once
+/// per class: as a refinement of each of those lower shapes, under its IRI. Merged into the
+/// one shape, the classes would be one class to the readers, with the properties of all. What
+/// `upper` says about a lower shape itself stays. The key and the names of the shape are its
+/// own, and its node-level checks stay with it. `None` when `upper` has no such shape.
+fn per_class(lower: &Graph, upper: &Graph) -> Option<Graph> {
+    let (property, path, refines) = (sh("property"), sh("path"), tts("refines"));
+    let own_only = [tts("refines"), tts("key"), tts("instances"), tts("inSet")];
+    let words = [sh("order"), sh("description")];
+    let mut shared: Vec<(NamedOrBlankNode, Vec<NamedNode>)> = node_shapes(upper)
+        .into_iter()
+        .filter(|n| is_refining(upper, n.as_ref()) && lower.triples_for_subject(n).next().is_none())
+        .map(|n| {
+            let classes = target_classes(upper, n.as_ref());
+            (n, classes)
+        })
+        .filter(|(_, classes)| classes.len() > 1)
+        .collect();
+    if shared.is_empty() {
+        return None;
+    }
+    shared.sort_by_cached_key(|(n, _)| n.to_string());
+    let below = node_shapes(lower);
+    let mut out = upper.clone();
+    for (node, classes) in &shared {
+        for host in &below {
+            if !matches!(host, NamedOrBlankNode::NamedNode(_))
+                || !target_classes(lower, host.as_ref())
+                    .iter()
+                    .any(|c| classes.contains(c))
+            {
+                continue;
+            }
+            let said = out.triples_for_subject(host).next().is_some();
+            if said && !is_refining(&out, host.as_ref()) {
+                continue;
+            }
+            let has: HashSet<NamedNode> = out
+                .triples_for_subject(host)
+                .map(|t| t.predicate.into_owned())
+                .collect();
+            let paths: HashSet<oxigraph::model::Term> = out
+                .objects_for_subject_predicate(host, &property)
+                .filter_map(subject_of)
+                .filter_map(|p| out.object_for_subject_predicate(p, &path))
+                .map(TermRef::into_owned)
+                .collect();
+            out.insert(TripleRef::new(
+                host,
+                &refines,
+                &oxigraph::model::Literal::from(true),
+            ));
+            for t in upper.triples_for_subject(node) {
+                let predicate = t.predicate.into_owned();
+                let give = if predicate == property {
+                    subject_of(t.object)
+                        .and_then(|p| upper.object_for_subject_predicate(p, &path))
+                        .is_none_or(|p| !paths.contains(&p.into_owned()))
+                } else {
+                    !has.contains(&predicate)
+                        && !own_only.contains(&predicate)
+                        && (!is_plain(t.predicate) || words.contains(&predicate))
+                };
+                if give {
+                    out.insert(TripleRef::new(host, t.predicate, t.object));
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 fn meetings(lower: &Graph, upper: &Graph) -> Vec<Meeting> {
     let (target, only) = (sh("targetClass"), tts("onlyFor"));
-    let refines = tts("refines");
-    let in_profile = tts("inProfile");
-    // A shape whose only `tts:` annotation puts it in profiles (#1419) chooses where its class
-    // shows and nothing else: it refines the lower shape, which keeps its geometry and
-    // properties, rather than replacing it.
-    let profile_only = |node: NamedOrBlankNodeRef<'_>| {
-        let mut annotations = upper
-            .triples_for_subject(node)
-            .filter(|t| t.predicate.as_str().starts_with(TTS))
-            .peekable();
-        annotations.peek().is_some() && annotations.all(|t| t.predicate == in_profile.as_ref())
-    };
-    let is_refining = |node: NamedOrBlankNodeRef<'_>| {
-        profile_only(node)
-            || upper
-                .object_for_subject_predicate(node, &refines)
-                .is_some_and(|v| matches!(v, TermRef::Literal(l) if l.value() == "true"))
-    };
+    let is_refining = |node: NamedOrBlankNodeRef<'_>| is_refining(upper, node);
     // The classes `upper` has a shape for, and those shapes. A refining shape (`tts:refines`)
     // replaces none: it changes the lower shape of its IRI, or else those of its classes.
     let mut targeted: HashMap<NamedNode, Vec<NamedOrBlankNode>> = HashMap::new();
     let mut refined: HashMap<NamedNode, NamedOrBlankNode> = HashMap::new();
     for node in node_shapes(upper) {
         if is_refining(node.as_ref()) {
-            if lower.triples_for_subject(&node).next().is_none() {
-                for class in upper.objects_for_subject_predicate(&node, &target) {
-                    if let TermRef::NamedNode(class) = class {
-                        refined
-                            .entry(class.into_owned())
-                            .or_insert_with(|| node.clone());
-                    }
+            let classes = target_classes(upper, node.as_ref());
+            // One for several classes refines the shape of each under its IRI (`per_class`).
+            if classes.len() == 1 && lower.triples_for_subject(&node).next().is_none() {
+                for class in classes {
+                    refined.entry(class).or_insert_with(|| node.clone());
                 }
             }
             continue;
@@ -594,9 +672,10 @@ pub fn lend(all: &Graph, generated: &Graph, uppers: &[&Graph]) -> Graph {
             })
             .collect()
     };
-    // A plain shape of a layer that a higher one refines, or only puts in profiles.
+    // A plain shape of a layer that a higher one refines, or only puts in profiles; or a shape
+    // that refines those of several classes (#1916), which `overlay` had each of them say.
     let refined = |node: &NamedOrBlankNode| {
-        uppers.iter().any(|g| is_plain_constraint(g, node.as_ref()))
+        (uppers.iter().any(|g| is_plain_constraint(g, node.as_ref())) || classes(node).len() > 1)
             && (all.contains(TripleRef::new(
                 node,
                 &tts("refines"),
@@ -631,7 +710,11 @@ pub fn lend(all: &Graph, generated: &Graph, uppers: &[&Graph]) -> Graph {
                 return;
             }
             if *predicate != hidden {
-                if !has.is_empty() && has != values(generated, to) {
+                // What this shape gave it in a lower set gives way to what it says now.
+                if !has.is_empty()
+                    && has != values(generated, to)
+                    && !uppers.iter().any(|g| values(g, from) == has)
+                {
                     return;
                 }
                 for v in &has {
@@ -727,6 +810,8 @@ pub fn lend(all: &Graph, generated: &Graph, uppers: &[&Graph]) -> Graph {
 /// shapes replace those of `lower` with the same `sh:path`, and the rest of `lower`'s shape
 /// stays, so properties added to the data later still show.
 pub fn overlay(lower: &Graph, upper: &Graph) -> Graph {
+    let split = per_class(lower, upper);
+    let upper = split.as_ref().unwrap_or(upper);
     let (property, instances) = (sh("property"), tts("instances"));
     let path = sh("path");
     let mut dropped: HashSet<NamedOrBlankNode> = HashSet::new();
@@ -1655,6 +1740,78 @@ mod tests {
             graph.insert(&Triple::from(quad.unwrap()));
         }
         graph
+    }
+
+    /// #1916: a shape that refines those of two classes changes each of them and merges none; a
+    /// change to it in a higher set reaches both, but not what a class's own shape says.
+    #[test]
+    fn a_refining_shape_of_several_classes_refines_each() {
+        const PREFIXES: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+            @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+            @prefix ex: <http://example.org/> .\n";
+        let set = |text: &str| parse(&format!("{PREFIXES}{text}"));
+        let generated = set(
+            "<urn:tripletrail:shape:A> a sh:NodeShape ; sh:targetClass ex:A ; tts:key \"A\" ;\n\
+               sh:property [ sh:path ex:a ; tts:key \"a\" ] .\n\
+             <urn:tripletrail:shape:B> a sh:NodeShape ; sh:targetClass ex:B ; tts:key \"B\" ;\n\
+               sh:property [ sh:path ex:b ; tts:key \"b\" ] .\n",
+        );
+        let data = set(
+            "ex:S a sh:NodeShape ; sh:targetClass ex:A, ex:B ; tts:inProfile ex:P ;\n\
+               sh:property [ sh:path ex:year ; sh:maxCount 1 ] .\n",
+        );
+        // What the map reads of each class: its key, profiles and paths.
+        let read = |own: Option<&Graph>| -> Vec<String> {
+            let mut all = overlay(&generated, &data);
+            let mut uppers = vec![&data];
+            if let Some(own) = own {
+                all = overlay(&all, own);
+                uppers.push(own);
+            }
+            let all = lend(&all, &generated, &uppers);
+            let all = crate::shapes::project(&all, Some(Reader::OgcFeatures), &[]);
+            let said = |s: NamedOrBlankNodeRef<'_>, p: &NamedNode| -> Vec<String> {
+                let mut v: Vec<String> = all
+                    .objects_for_subject_predicate(s, p)
+                    .map(|o| match o {
+                        TermRef::NamedNode(n) => n.as_str().replace("http://example.org/", ""),
+                        TermRef::Literal(l) => l.value().to_owned(),
+                        _ => "_".to_owned(),
+                    })
+                    .collect();
+                v.sort();
+                v
+            };
+            let mut out: Vec<String> = node_shapes(&all)
+                .iter()
+                .map(|n| {
+                    let mut paths: Vec<String> = all
+                        .objects_for_subject_predicate(n, &sh("property"))
+                        .filter_map(subject_of)
+                        .flat_map(|p| said(p, &sh("path")))
+                        .collect();
+                    paths.sort();
+                    paths.dedup();
+                    format!(
+                        "{} {} {}",
+                        said(n.as_ref(), &tts("key")).join(","),
+                        said(n.as_ref(), &tts("inProfile")).join(","),
+                        paths.join(",")
+                    )
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        assert_eq!(read(None), ["A P a,year", "B P b,year"]);
+        let own = set("ex:S tts:refines true ; tts:inProfile ex:Q .\n\
+             ex:S a sh:NodeShape ; sh:targetClass ex:A, ex:B .\n");
+        assert_eq!(read(Some(&own)), ["A Q a,year", "B Q b,year"]);
+        let own = set(
+            "<urn:tripletrail:shape:A> a sh:NodeShape ; sh:targetClass ex:A ;\n\
+               tts:refines true ; tts:inProfile ex:R .\n",
+        );
+        assert_eq!(read(Some(&own)), ["A R a,year", "B P b,year"]);
     }
 
     const GENERATED: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
