@@ -28,6 +28,12 @@ as results, and stop at about 1,000 per focus node and targeted shape. The serve
 (`/$/datasets/NAME/validate`) give them as `details`. SHACL-AF rules of the shapes graph run
 first, in memory.
 
+A `LIMIT` or `OFFSET` in the SPARQL of a shape counts the rows of one focus node (#1860), in a
+SPARQL-based constraint, a SPARQL validator and a rule: `ORDER BY ?value LIMIT 1` reports the
+first value of every focus node that has one. A query runs for up to 4,096 focus nodes at once,
+but a rule with a limit, and any query with a limit in a sub-select that returns `$this`, runs once
+per focus node, which is slower on many of them.
+
 The SHACL 1.2 list constraints (#725) check values that are RDF lists: `sh:minListLength` and
 `sh:maxListLength` bound the number of members, `sh:uniqueMembers true` forbids a member twice,
 and `sh:memberShape` checks every member against a node shape. Each gives one result per value
