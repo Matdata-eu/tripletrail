@@ -2188,6 +2188,22 @@ commits. Queries see nothing of it until that commit, and a replica stopped befo
 the transaction again from its start. A read is given up when the leader sends nothing for
 `--follow-wait` and 5 seconds more, not for taking long over a slow link.
 
+**What a replica takes over.** It copies the dataset's data, and nothing of how the leader is
+configured: not its `--auth-config` and policies, nor its `--limits`. It enforces only its own, so
+give it the same files when the leader has them:
+
+```sh
+tripletrail serve --location /replica --follow kg=http://leader:7878/kg --follow-token "$TOKEN" \
+  --auth-config auth.json --limits limits.json
+```
+
+Policies are named by dataset, so when the replica serves the dataset under another name, name
+that one in its copy of the file. A change to the leader's files does not reach the replica: change
+both. The leader's answers say who may read the dataset there (`X-TripleTrail-Readers`: `anyone`,
+`signed-in` for every caller with credentials, or `policies`). When the replica lets more
+people read than that, it says so in its log as it starts to follow, and still serves the copy.
+It compares only these three: that both have policies does not tell that they are the same.
+
 `/$/status` and `GET /$/datasets/{name}` show a `replica` object for a followed dataset:
 `state` (`copying`, `following`, `error`, or `stopped` once the dataset served under the name
 is no longer the copy, as after it was replaced through the admin API; the last two with
