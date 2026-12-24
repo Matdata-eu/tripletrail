@@ -335,27 +335,11 @@ impl Segment {
         block: usize,
         spill: Option<&Spill>,
     ) -> Self {
-        let mut out = Builder::new(spill);
-        let mut stats = StatsBuilder::default();
-        let mut chunk: Vec<Key> = Vec::with_capacity(block);
+        let mut out = SortedWriter::with_block(block, spill);
         for q in quads {
-            debug_assert!(
-                chunk.last().is_none_or(|p| *p < q),
-                "quads are sorted and unique"
-            );
-            stats.push(&q);
-            chunk.push(q);
-            if chunk.len() == block {
-                out.block(&chunk);
-                chunk.clear();
-            }
+            out.push(q);
         }
-        if !chunk.is_empty() {
-            out.block(&chunk);
-        }
-        let segment = out.finish();
-        let _ = segment.stats.set(Arc::new(stats.finish()));
-        segment
+        out.finish()
     }
 
     /// A segment saved by an earlier version (varint-delta blocks of `block` quads, or of
@@ -658,6 +642,52 @@ struct Builder {
     /// Block bytes written to `run` (they come before `bytes`).
     written: u64,
     run: Option<RunWriter>,
+}
+
+/// Builds a segment, with its counts, from quads given one at a time in order.
+pub(crate) struct SortedWriter {
+    out: Builder,
+    stats: StatsBuilder,
+    chunk: Vec<Key>,
+    block: usize,
+}
+
+impl SortedWriter {
+    pub(crate) fn new(spill: Option<&Spill>) -> Self {
+        Self::with_block(BLOCK, spill)
+    }
+
+    fn with_block(block: usize, spill: Option<&Spill>) -> Self {
+        Self {
+            out: Builder::new(spill),
+            stats: StatsBuilder::default(),
+            chunk: Vec::with_capacity(block),
+            block,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, q: Key) {
+        debug_assert!(
+            self.chunk.last().is_none_or(|p| *p < q),
+            "quads are sorted and unique"
+        );
+        self.stats.push(&q);
+        self.chunk.push(q);
+        if self.chunk.len() == self.block {
+            self.out.block(&self.chunk);
+            self.chunk.clear();
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> Segment {
+        if !self.chunk.is_empty() {
+            self.out.block(&self.chunk);
+        }
+        let segment = self.out.finish();
+        let _ = segment.stats.set(Arc::new(self.stats.finish()));
+        segment
+    }
 }
 
 /// Block bytes a [`Builder`] collects before writing them to its file.

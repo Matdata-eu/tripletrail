@@ -19,7 +19,8 @@
 #   }
 #
 # The focus node is the running track behind each edge (pgr:focus "c_track"); an edge with
-# several tracks is routable only when every one of them is compatible. A rule is checked only
+# several tracks is routable only when every one of them is compatible (era-sol-tracks.rq makes
+# an edge of each track instead). A rule is checked only
 # when the vehicle type has a value for it. A track without a value passes (the atlas calls
 # it "unknown"), except where compat:whenMissing compat:Fail says otherwise.
 #

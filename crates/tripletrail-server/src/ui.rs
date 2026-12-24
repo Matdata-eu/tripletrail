@@ -56,6 +56,7 @@ const KIT_JS: &str = include_str!("../ui/core/kit.js");
 const QUERY_JS: &str = include_str!("../ui/tools/query.js");
 const MODULES_JS: &str = include_str!("../ui/admin/modules.js");
 const TEXT_JS: &str = include_str!("../ui/core/text.js");
+const WKT_JS: &str = include_str!("../ui/core/wkt.js");
 const TOOLS_HTML: &str = include_str!("../ui/tools/index.html");
 const SHELL_JS: &str = include_str!("../ui/tools/shell.js");
 const SIGN_IN_JS: &str = include_str!("../ui/tools/sign-in.js");
@@ -69,6 +70,7 @@ const MODULES: &[(&str, &str, &str)] = &[
     ("core", "kit.js", KIT_JS),
     ("core", "text.js", TEXT_JS),
     ("core", "forms.js", FORMS_JS),
+    ("core", "wkt.js", WKT_JS),
     ("core", "map-share.js", MAP_SHARE_JS),
     ("tools", "ai.js", AI_JS),
     ("tools", "query.js", QUERY_JS),
@@ -1184,6 +1186,7 @@ mod tests {
             ("query.js", super::QUERY_JS),
             ("modules.js", super::MODULES_JS),
             ("text.js", super::TEXT_JS),
+            ("wkt.js", super::WKT_JS),
             ("tools/index.html", super::TOOLS_HTML),
             ("shell.js", super::SHELL_JS),
             ("sign-in.js", super::SIGN_IN_JS),

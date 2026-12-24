@@ -878,6 +878,7 @@ fn area_geometry(entry: &Entry, view: &View, area: &str) -> Result<geo::Geometry
         return crate::lon_lat::lon_lat_of(
             &Literal::new_typed_literal(area, NamedNode::new_unchecked(WKT)).into(),
         )
+        // The Search page knows this message (ui/tools/builder.js).
         .ok_or_else(|| HttpError::bad_request(format!("area: not a WKT geometry: {area}")));
     }
     let iri =
@@ -897,6 +898,7 @@ fn area_geometry(entry: &Entry, view: &View, area: &str) -> Result<geo::Geometry
         .filter_map(|w| crate::lon_lat::lon_lat_of(&w))
         .collect();
     match parts.len() {
+        // The Search page knows a place that is gone by this message (ui/tools/search-where.js).
         0 => Err(HttpError::bad_request(format!(
             "area {area}: no geometry of it to read"
         ))),
