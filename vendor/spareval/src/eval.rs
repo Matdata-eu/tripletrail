@@ -15,7 +15,7 @@ use json_event_parser::{JsonEvent, WriterJsonSerializer};
 use oxiri::Iri;
 use oxrdf::vocab::xsd;
 #[cfg(feature = "sparql-12")]
-use oxrdf::{BaseDirection, NamedOrBlankNode};
+use oxrdf::NamedOrBlankNode;
 use oxrdf::{BlankNode, GraphName, Literal, NamedNode, Term, Triple, Variable};
 use oxsdatatypes::{DateTime, DayTimeDuration, Decimal, Double, Float, Integer};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
@@ -2369,8 +2369,9 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 }
                 AggregateFunction::GroupConcat { separator } => {
                     let separator = Rc::from(separator.as_deref().unwrap_or(" "));
+                    // tripletrail (#1794): a stored number with the text it was written with.
                     let evaluator =
-                        self.expression_evaluator(expr, encoded_variables, stat_children)?;
+                        self.bound_expression_evaluator(expr, encoded_variables, stat_children)?;
                     if *distinct {
                         Box::new(move || AccumulatorWrapper::DistinctExpression {
                             evaluator: Rc::clone(&evaluator),
@@ -2700,40 +2701,6 @@ impl<'a, D: QueryableDataset<'a>> ExpressionEvaluatorContext<'a>
             handler(name, &mut self.evaluator.custom_functions.keys());
         }
         true
-    }
-}
-
-#[cfg(feature = "sparql-12")]
-type LanguageWithMaybeBaseDirection = (String, Option<BaseDirection>);
-#[cfg(not(feature = "sparql-12"))]
-type LanguageWithMaybeBaseDirection = String;
-
-#[cfg(feature = "sparql-12")]
-fn to_string_and_language(
-    term: ExpressionTerm,
-) -> Option<(String, Option<LanguageWithMaybeBaseDirection>)> {
-    match term {
-        ExpressionTerm::StringLiteral(value) => Some((value, None)),
-        ExpressionTerm::LangStringLiteral { value, language } => {
-            Some((value, Some((language, None))))
-        }
-        ExpressionTerm::DirLangStringLiteral {
-            value,
-            language,
-            direction,
-        } => Some((value, Some((language, Some(direction))))),
-        _ => None,
-    }
-}
-
-#[cfg(not(feature = "sparql-12"))]
-fn to_string_and_language(
-    term: ExpressionTerm,
-) -> Option<(String, Option<LanguageWithMaybeBaseDirection>)> {
-    match term {
-        ExpressionTerm::StringLiteral(value) => Some((value, None)),
-        ExpressionTerm::LangStringLiteral { value, language } => Some((value, Some(language))),
-        _ => None,
     }
 }
 
@@ -3122,6 +3089,8 @@ impl Accumulator for MaxAccumulator {
 
 /// tripletrail: `GROUP_CONCAT` gives a simple literal, also when every value has the same
 /// language tag (W3C agg-groupconcat-04 and 06, and Jena). Upstream kept the common tag.
+/// Any literal gives its lexical form, an IRI its text and a blank node its label, as in Jena
+/// (#1794); upstream took strings only, and any other value made the aggregate an error.
 struct GroupConcatAccumulator {
     concat: Option<String>,
     first: bool,
@@ -3143,9 +3112,15 @@ impl Accumulator for GroupConcatAccumulator {
         let Some(concat) = self.concat.as_mut() else {
             return 0;
         };
-        let Some((value, _)) = to_string_and_language(element) else {
-            self.concat = None;
-            return 0;
+        let value = match Term::from(element) {
+            Term::NamedNode(iri) => iri.into_string(),
+            Term::BlankNode(node) => node.to_string(),
+            Term::Literal(literal) => literal.destruct().0,
+            #[cfg(feature = "sparql-12")]
+            Term::Triple(_) => {
+                self.concat = None;
+                return 0;
+            }
         };
         let before = concat.capacity();
         if !self.first {

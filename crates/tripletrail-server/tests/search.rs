@@ -550,6 +550,86 @@ fn builder_results_are_limited_and_counted() {
     assert_eq!(answer["more"], false);
 }
 
+/// #1777: a year compares as a number, a month as a date, and a comparison that no value of a
+/// key can meet is refused.
+#[test]
+fn years_and_months_are_no_text() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            ex:p1 a ex:Painting ; ex:year "1650"^^xsd:gYear ; ex:seen "2026-04"^^xsd:gYearMonth ; ex:note "a" ; ex:sold true .
+            ex:p2 a ex:Painting ; ex:year "1920"^^xsd:gYear ; ex:seen "2026-06"^^xsd:gYearMonth ; ex:note "b" ; ex:sold false .
+            ex:p3 a ex:Painting ; ex:year "1700Z"^^xsd:gYear ; ex:mixed 5 .
+            ex:p4 a ex:Painting ; ex:year "-0044"^^xsd:gYear ; ex:mixed "five" .
+            "#
+            .as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let (_, _, classes) = get(&format!("{base}/net/search/classes"), &[]);
+    let classes: Value = serde_json::from_str(&classes).unwrap();
+    let kind = |key: &str| {
+        classes["classes"][0]["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["key"] == key)
+            .unwrap()["kind"]
+            .clone()
+    };
+    assert_eq!(kind("year"), "year");
+    assert_eq!(kind("seen"), "date");
+    let of = |key: &str, op: &str, value: &str| {
+        let m = json!({"class": "Painting", "where": [{"key": key, "op": op, "value": value}]});
+        find(&base, &m, None)
+    };
+    let count = |key: &str, op: &str, value: &str| {
+        let (code, answer, body) = of(key, op, value);
+        assert_eq!(code, 200, "{key} {op} {value}: {body}");
+        answer["count"].as_u64().unwrap()
+    };
+    assert_eq!(count("year", "gt", "1900"), 1);
+    assert_eq!(count("year", "between", "1600..1700"), 2);
+    assert_eq!(count("year", "eq", "1700"), 1);
+    assert_eq!(count("year", "ne", "1700"), 3);
+    assert_eq!(count("year", "lt", "0"), 1);
+    assert_eq!(count("seen", "after", "2026-05"), 1);
+    assert_eq!(count("seen", "before", "2026-05"), 1);
+    // The number among a key's mixed values is found; a text, a date or a boolean is no number.
+    assert_eq!(count("mixed", "ge", "5"), 1);
+    for (key, says) in [("note", "contains"), ("seen", "before"), ("sold", "true")] {
+        for (op, value) in [("gt", "1900"), ("eq", "5"), ("between", "1..2")] {
+            let (code, _, body) = of(key, op, value);
+            assert_eq!(code, 422, "{key} {op}: {body}");
+            assert!(body.contains(says), "{body}");
+        }
+    }
+    // The bars of the year facet.
+    let m = json!({"class": "Painting", "where": [{"key": "year", "op": "gt", "value": 0}]});
+    let bars = suggest(&base, &m, &[("key", "year"), ("buckets", "3")]);
+    assert_eq!(bars["kind"], "year");
+    assert_eq!(
+        (&bars["min"], &bars["max"]),
+        (&json!(1650.0), &json!(1920.0))
+    );
+    let counts: Vec<_> = bars["buckets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["count"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, [2, 0, 1]);
+}
+
 #[test]
 fn bad_builder_searches_are_refused() {
     let base = network();
@@ -1139,6 +1219,15 @@ fn class_counts_follow_the_graphs_a_query_reads() {
         assert_eq!(results["count"], expected, "union {union}");
         let items = get(&format!("{base}/kg/ogc/collections/{id}/items?f=json"));
         assert_eq!(items["numberMatched"], expected, "union {union}");
+        // The REST index says what each class's list gives (#1738).
+        let index = get(&format!("{base}/kg/api/v1"));
+        let datasets = index["datasets"].as_array().unwrap();
+        assert!(datasets.iter().any(|d| d["count"] == expected), "{index}");
+        for d in datasets {
+            let list = get(d["href"].as_str().unwrap());
+            let listed = list["@graph"].as_array().unwrap().len();
+            assert_eq!(d["count"], listed, "union {union}: {d}");
+        }
     }
 }
 
@@ -2293,4 +2382,102 @@ fn a_class_without_a_geometry_has_no_geometry_facets() {
     }
     let wrong = json!({"class": "Place", "where": [{"key": "@volume", "op": "exists"}]});
     assert_eq!(find(&base, &wrong, None).0, 422);
+}
+
+/// The keys of a class as `key kind target`, those marked as inferred apart.
+fn keys_of(base: &str, class: &str) -> (Vec<String>, Vec<String>) {
+    let answer = ureq::get(&format!("{base}/net/search/classes"))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    let class = answer["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == class)
+        .unwrap();
+    let (mut said, mut inferred) = (Vec::new(), Vec::new());
+    for p in class["properties"].as_array().unwrap() {
+        let key = format!(
+            "{} {} {}",
+            p["key"].as_str().unwrap(),
+            p["kind"].as_str().unwrap(),
+            p["target"].as_str().unwrap_or("-")
+        );
+        if p["inferred"] == true {
+            inferred.push(key);
+        } else {
+            said.push(key);
+        }
+    }
+    said.sort();
+    inferred.sort();
+    (said, inferred)
+}
+
+/// Under a kept entailment a class has the keys its data has without one, links included, and
+/// what is inferred of its own records, marked: none of its sibling classes (#1773).
+#[test]
+fn a_kept_entailment_leaves_the_keys_of_a_class_as_they_are() {
+    use tripletrail::oxigraph::model::NamedNode;
+    use tripletrail::store::entail::Regime;
+    let ttl = "@prefix ex: <http://example.com/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+ex:Asset a owl:Class . ex:Person a owl:Class .
+ex:Bridge a owl:Class ; rdfs:subClassOf ex:Asset .
+ex:Signal a owl:Class ; rdfs:subClassOf ex:Asset .
+ex:title a owl:DatatypeProperty ; rdfs:subPropertyOf rdfs:label ; rdfs:domain ex:Asset .
+ex:maker a owl:ObjectProperty ; rdfs:domain ex:Asset ; rdfs:range ex:Person .
+ex:architect a owl:ObjectProperty ; rdfs:subPropertyOf ex:maker ; rdfs:domain ex:Bridge ; rdfs:range ex:Person .
+ex:operator a owl:ObjectProperty ; rdfs:domain ex:Signal ; rdfs:range ex:Person .
+ex:familyName a owl:DatatypeProperty ; rdfs:domain ex:Person .
+ex:anna a ex:Person ; rdfs:label \"Anna Peeters\" ; ex:familyName \"Peeters\" .
+ex:b1 a ex:Bridge ; ex:title \"North bridge\" ; ex:architect ex:anna .
+ex:b2 a ex:Bridge ; ex:title \"South bridge\" ; ex:architect ex:anna .
+ex:s1 a ex:Signal ; ex:title \"Signal 1\" ; ex:operator ex:anna .
+";
+    let base = |regime: Option<Regime>| {
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        if let Some(regime) = regime {
+            let graph = NamedNode::new("urn:tripletrail:inferred").unwrap();
+            engine.set_entailment(Some(graph), regime).unwrap();
+            engine.set_union_default_graph(true);
+        }
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("net".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        base
+    };
+    let plain = base(None);
+    let (bridge, none) = keys_of(&plain, "Bridge");
+    assert_eq!(bridge, ["architect reference Person", "title text -"]);
+    assert_eq!(none, [""; 0]);
+    let (signal, _) = keys_of(&plain, "Signal");
+    let (person, _) = keys_of(&plain, "Person");
+    for regime in [Regime::Rdfs, Regime::OwlRl] {
+        let kept = base(Some(regime));
+        let (said, inferred) = keys_of(&kept, "Bridge");
+        assert_eq!(said, bridge, "{regime:?}");
+        assert_eq!(inferred, ["label text -", "maker reference Person"]);
+        let (said, inferred) = keys_of(&kept, "Signal");
+        assert_eq!(said, signal, "{regime:?}");
+        assert_eq!(inferred, ["label text -"]);
+        let (said, inferred) = keys_of(&kept, "Person");
+        assert_eq!(said, person, "{regime:?}");
+        assert_eq!(inferred, [""; 0]);
+        // The link shows the person's name.
+        let model = json!({ "class": "Bridge", "where": [], "show": ["architect"] });
+        let (status, answer, _) = find(&kept, &model, None);
+        assert_eq!(status, 200);
+        assert!(answer.to_string().contains("Anna Peeters"), "{answer}");
+    }
 }

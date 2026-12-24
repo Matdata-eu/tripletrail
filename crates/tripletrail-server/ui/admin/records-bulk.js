@@ -20,7 +20,7 @@
   /** Whether key `p` takes a value from Set value: a key with one value that the grid edits. */
   const settable = (p) => !!p.single;
   /** Whether key `p` takes Find and replace: a text key with one value. */
-  const replaceable = (p) => !!p.single && (p.kind === "text" || p.kind === "date");
+  const replaceable = (p) => !!p.single && (p.kind === "text" || p.kind === "date" || p.kind === "year");
 
   /**
    * The text to find as a search condition and as a JavaScript expression: `regex` reads

@@ -2128,6 +2128,22 @@ impl Engine {
         self.query_with_options(query, QueryOptions::default())
     }
 
+    /// [`Engine::query_with_options`] for a query already parsed, without the result cache: the
+    /// constraints of a validation, whose focus nodes are in the query (#1706).
+    pub(crate) fn query_algebra(
+        &self,
+        query: spargebra::Query,
+        options: QueryOptions,
+    ) -> Result<QueryResults<'static>, Error> {
+        let hints = Hints {
+            result_cache_off: true,
+            ..Hints::default()
+        };
+        let reading = self.reading();
+        self.scope(hints, || self.query_parsed(query, options))
+            .map(|(r, _)| Self::holding(self.in_crs_setting(r), reading))
+    }
+
     /// Evaluates a query with [`QueryOptions`]: another dataset than the store's default
     /// one, and variables bound to values before evaluation.
     pub fn query_with_options(
