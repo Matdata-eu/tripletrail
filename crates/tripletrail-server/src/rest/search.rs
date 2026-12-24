@@ -971,7 +971,10 @@ fn pattern<'a>(
             let v = format!("?w{i}");
             let (p, f) = condition(sets, set, w, &v, i)?;
             pattern.push(p);
-            if let Some(field) = f {
+            // A property is one column, however many conditions name it (#1790).
+            if let Some(field) = f
+                && !columns.iter().any(|c: &Column| c.field.key == field.key)
+            {
                 columns.push(Column {
                     var: v,
                     field,
