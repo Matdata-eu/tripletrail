@@ -121,6 +121,10 @@ version by name. No change to the store format is planned between this candidate
   (#1797).
 - `st:ST_SnapToGrid` writes clean decimals on a grid such as 0.000001: `50.942883`, not
   `50.942882999999995` (#1798).
+- A query in which an `st:` function gets geometries in two coordinate systems says so: the
+  answer has a `TripleTrail-Warning` header that names the two systems, the server's log has the
+  same line, and the Query page shows it above the results. Until now the rows were left out
+  without a word ([#1763](https://github.com/Matdata-eu/tripletrail/issues/1763)).
 - On a phone, Records' **Import CSV…** shows the table that matches columns to keys, and the
   sentence above its buttons is readable. With X and Y chosen, the step no longer says that the
   geometry is missing from the file until the coordinate system is filled in (#1577).

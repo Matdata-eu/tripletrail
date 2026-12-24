@@ -320,8 +320,12 @@ Mixing CRSs: a `geof:` function of two geometries in different CRSs (a relation,
 and computes there, as GeoSPARQL 1.1 asks: `geof:distance(?lambert72, ?crs84, uom:metre)` is
 measured in Lambert 72 (on the ground if the first is in Web Mercator), and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
 (#525). A pair that cannot be transformed (a CRS the list below does not have) is still an error,
-which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does. The
-spatial index answers these tests the same way (see
+which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does. In a FILTER that leaves the row
+out, so the server says so: an answer for which an `st:` function got two coordinate systems has
+a `TripleTrail-Warning` header that names both, the log has the same line, and the Query page
+shows it above the results (#1763). A test that the spatial index answers warns when it finds
+nothing and the data has geometries in another system. The header tells what happened before the
+answer began, so for a long, streamed answer it can miss what a later row does. The spatial index answers these tests the same way (see
 [spatial-index.md](spatial-index.md#crss)). `serve --strict-crs` (`TRIPLETRAIL_STRICT_CRS`) makes
 every mix an error again on every dataset, as before 0.4.0; in the library,
 `engine.with_strict_crs(true)` gives an engine that does (#564). The setting is that engine's

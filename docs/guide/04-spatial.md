@@ -113,7 +113,8 @@ second geometry into the first's system and measures there, so the Atomium given
 Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. Only Web Mercator
 (EPSG:3857), the system of web maps, has no true metres to measure in: a distance in metres from
 a geometry in it is taken on the ground. The `st:` functions refuse two systems instead,
-as PostGIS does, and `tripletrail serve --strict-crs` makes the `geof:` ones refuse them too:
+as PostGIS does (the row is left out, and the Query page shows a warning that names the two
+systems), and `tripletrail serve --strict-crs` makes the `geof:` ones refuse them too:
 
 <!-- test: query -->
 ```sparql
