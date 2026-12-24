@@ -67,6 +67,12 @@ version by name. No change to the store format is planned between this candidate
   [reference](docs/server.md#read-replicas) and the guide now say so, with an example.
 - The Rust function `tripletrail::text::fold` is gone. `tripletrail::text::folded` takes its place;
   it folds a whole text at once, as an accent can be a character of its own (#1769).
+- What is asked in metres of a geometry in Web Mercator (EPSG:3857) is now measured on the ground,
+  as for CRS84: `geof:distance`, `geof:metricLength`, `geof:metricArea`, `geof:metricPerimeter`,
+  `geof:metricSize`, their forms with a unit, `geof:buffer`, `st:ST_DistanceSphere`,
+  `st:ST_DWithinSphere` and `st:ST_LengthSpheroid`. Before, they gave the units of the projection
+  as metres: 59% too much for a distance in Belgium, and another answer with the two geometries
+  the other way round (#1795).
 
 ### Performance
 

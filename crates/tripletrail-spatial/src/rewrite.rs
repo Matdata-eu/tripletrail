@@ -488,6 +488,19 @@ impl Margin {
                 };
                 (dx, dy)
             }
+            // On the ground (#1795): a metre is 1/cos(latitude) units, and up to 0.7% more
+            // to the north for the ellipsoid, at the latitude the margin reaches.
+            Margin::Metres(d) if tripletrail_geo::is_web_mercator(crs) => {
+                let lat = y0.abs().max(y1.abs());
+                let lat =
+                    tripletrail_geo::web_mercator_latitude(lat) + d.max(0.0) / METRES_PER_DEGREE;
+                let d = if lat >= 89.0 {
+                    1e30
+                } else {
+                    d * 1.01 / lat.to_radians().cos()
+                };
+                (d, d)
+            }
             // In the CRS's own unit (#529); a CRS of unknown unit gives no distance at all,
             // so any box will do.
             Margin::Metres(d) => {

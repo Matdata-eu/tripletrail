@@ -293,6 +293,14 @@ not known (one `geof:transform` cannot convert either, or a unit PROJ does not l
 value rather than a number in the wrong unit. `st:ST_Distance` and `st:ST_DWithin` stay in the CRS's
 unit, as in PostGIS.
 
+Web Mercator (EPSG:3857) is the exception: its unit is a metre at the equator only, 1.6 to a metre
+on the ground in Brussels and 2.9 in Tromsø. What is asked in metres, square metres or kilometres
+of a geometry in it is measured on the ground, as for CRS84: `geof:distance` (whichever geometry
+comes first), `geof:metricLength`, `metricPerimeter`, `metricArea` and `metricSize`, their forms
+with a unit, `geof:buffer`, `st:ST_DistanceSphere` and `st:ST_DWithinSphere` (#1795).
+`st:ST_Distance`, `ST_DWithin`, `ST_Length`, `ST_Area` and `ST_Buffer` stay in its plane, as in
+PostGIS, and so does Jena's `spatialf:distance`, as in Jena.
+
 GeoSPARQL 1.1's measures with a unit, `geof:length(?g, uom:metre)`, `geof:perimeter`,
 `geof:area` and `geof:size`, give what `geof:metricLength`, `metricPerimeter`, `metricArea` and
 `metricSize` give, on a projected CRS as on CRS84 (#786; before, the form with a unit was
@@ -304,7 +312,7 @@ metres and square metres. Another unit gives no value, as for `geof:distance` (w
 Mixing CRSs: a `geof:` function of two geometries in different CRSs (a relation, `geof:distance`,
 `geof:intersection` and the other set operations) transforms the second into the first's CRS
 and computes there, as GeoSPARQL 1.1 asks: `geof:distance(?lambert72, ?crs84, uom:metre)` is
-measured in Lambert 72, and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
+measured in Lambert 72 (on the ground if the first is in Web Mercator), and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
 (#525). A pair that cannot be transformed (a CRS the list below does not have) is still an error,
 which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does. The
 spatial index answers these tests the same way (see
