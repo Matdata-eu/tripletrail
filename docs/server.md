@@ -2530,10 +2530,12 @@ The methods are tried in order, as in sparql-guard:
 1. **API keys**, sent as `Authorization: Bearer <key>` or `X-API-Key: <key>`. Only the SHA-256
    hash is stored: `tripletrail hash-key` prints it (it reads the key from standard input when not
    given). Several keys may share an agent, for rotation. A key that matches nothing, or has
-   expired, is a 401, never a fall-through to anonymous. After 10 unknown keys in a minute, an
-   address gets 429 for the rest of that minute. Behind a proxy listed in `trustedProxies`,
-   the address counted is the last one in `X-Forwarded-For`, so one bad client does not lock
-   out everyone behind the same proxy. TripleTrail adds `datasets` (the datasets the key
+   expired, is a 401, never a fall-through to anonymous. After 10 unknown keys in a minute, the
+   next unknown ones from that address get 429 for the rest of that minute. A key that is
+   known always works, because many callers can share an address. So make keys long and random
+   (`openssl rand -hex 32`): the limit does not stand between a guess and a short key.
+   [Behind a proxy](#behind-a-reverse-proxy), list it, so that each client is counted by its
+   own address. TripleTrail adds `datasets` (the datasets the key
    may use: others are 403, also through their Linked Data IRIs; a name ending in `*` covers
    every dataset whose name starts with the rest, #1535. Under `/$/` the key gets the dataset
    list and, for the datasets it administers, their admin routes, tasks and backups, and no
@@ -2548,7 +2550,9 @@ The methods are tried in order, as in sparql-guard:
    clear are hashed). A user has `name` (no `:`), `password`, `groups`, and optionally
    `agent` (by default `urn:sparql-guard:user:` and the name), `datasets` and `expires`, as
    keys have. A wrong password, an unknown user or an expired one is a 401, never a
-   fall-through; guesses count towards the same 429 as unknown keys. A checked password is
+   fall-through. After 10 wrong passwords in a minute, every password from that address gets
+   429 for the rest of that minute, the right one too, so that no answer tells which guess was
+   right. Unknown keys do not count towards it, and keys keep working. A checked password is
    remembered for 15 minutes (by a keyed hash, in memory), so clients that send it with every
    request do not pay for the slow hash each time. With users, a 401 also carries
    `WWW-Authenticate: Basic`, so browsers and curl ask for them. Without users, a Basic
@@ -2575,6 +2579,28 @@ and `tripletrail:admin` may change things under `/$/`. A request with no identit
 `WWW-Authenticate: Bearer`, and `Basic` when there are users), an identity that is not enough is 403. `/$/ping`, `/$/role/{name}` and `/$/ready`
 stay open for health checks. `--update-token` and `--admin-token` keep working as two built-in
 keys (agent `urn:tripletrail:admin`, groups `tripletrail:writer` and `tripletrail:admin`).
+
+### Behind a reverse proxy
+
+A reverse proxy or a Kubernetes ingress makes every request come from its own address. List it
+in `auth.trustedProxies` (addresses or CIDR ranges), and the server takes the last address in
+`X-Forwarded-For`, which is the one the proxy added, as the client's:
+
+```json
+{ "auth": { "anonymous": true, "trustedProxies": ["10.244.0.0/16"], "apiKeys": [ … ] } }
+```
+
+- Unknown keys and wrong passwords are counted per client, anonymous callers have their own
+  limits (`callers` in [`--limits`](#operations)), and the audit log names the client. Without
+  the list, everyone behind the proxy counts as one client. The server says so once in its log
+  when that makes it answer 429.
+- These proxies are believed about the client's address and nothing else. A proxy that also
+  signs users in goes in `trustedHeaders.trustedProxies` instead (see above), which covers
+  both. Don't list a proxy there that does not strip the user and group headers clients send:
+  anyone could then name themselves.
+- With several proxies in a row, the last address is that of the one before the last. Have the
+  outer proxies' addresses resolved by the inner one (`real_ip` in nginx,
+  `use-forwarded-headers` in ingress-nginx).
 
 ### Single sign-on (OIDC)
 

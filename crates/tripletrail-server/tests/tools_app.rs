@@ -464,8 +464,10 @@ fn the_config_says_whether_a_key_was_accepted() {
             ask(ureq::get(&format!("{base}/~/config.json")).set("Authorization", "Bearer guess"));
     }
     let throttled =
-        ask(ureq::get(&format!("{base}/~/config.json")).set("Authorization", "Bearer reader-key"));
+        ask(ureq::get(&format!("{base}/~/config.json")).set("Authorization", "Bearer guess"));
     assert_eq!(throttled.0, 429, "{}", throttled.2);
+    // A good key still signs in.
+    assert_eq!(config(Some("reader-key"))["signedIn"], true);
     let page = ask(ureq::get(&format!("{base}/~/"))
         .set("Accept", "text/html")
         .set("Authorization", "Bearer reader-key"));
