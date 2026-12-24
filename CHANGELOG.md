@@ -11,6 +11,10 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
 [`changelog.d/`](changelog.d/README.md): while `Cargo.toml` names a released version,
 `.github/scripts/release-notes.sh --check` refuses entries left there.
 
+## 0.7.1 - 2026-12-24
+
+Three fixes: faster filtered feature lists on the map, a rare crash during an online compaction, and a replica that said too early that it was caught up. The store format is unchanged: 0.7.1 opens 0.7.0 datasets as they are.
+
 ### Fixed
 
 - The map's feature list (`/{ds}/tiles/features`) of a large area with a facet filter or a named
@@ -200,7 +204,7 @@ Read this first.
 - Shapes held in the data are read once after a write, however many requests ask for them at the same
   time. Before, each request read them itself. With 2,000 shapes, eight requests at once now take 19%
   less time.
-- `COPY`, `MOVE` and `ADD`, and `DROP` and `CLEAR`, work on term ids instead of decoding
+- `DROP` and `CLEAR`, and the drop in a `MOVE` or `COPY`, work on term ids instead of decoding
   every quad of the graph, and a commit of more than about a million changes builds its
   indexes one after another. A `MOVE` of a 3-million-quad graph took 11 s and 0.9 GB more than
   the idle store, down from 71 s and 2.6 GB. Building the indexes one at a time makes the
