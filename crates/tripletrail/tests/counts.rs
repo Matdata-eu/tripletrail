@@ -556,8 +556,8 @@ fn grouped_counts_match_the_rows() {
             "(MIN(?v) AS ?lo)",
             false,
         ),
-        // Not a count, MIN, MAX or SAMPLE.
-        ("?s a ?c", "?c", "(GROUP_CONCAT(?s) AS ?n)", false),
+        // The text of IRIs, joined (#1794).
+        ("?s a ?c", "?c", "(GROUP_CONCAT(?s) AS ?n)", true),
     ];
     for (p, keys, a, answered) in cases {
         let group = if keys.is_empty() {

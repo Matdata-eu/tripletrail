@@ -417,8 +417,11 @@ fn lookup(
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     // A key of one datatype: each value as that literal, which the store joins on its index.
     // Texts by language (or a key of no known datatype) are compared by their text, which
-    // reads every value of the key, so those keep to that.
-    let exact = field.datatype.as_ref().filter(|_| !field.lang());
+    // reads every value of the key, so those keep to that, and so do numbers of several.
+    let exact = field
+        .datatype
+        .as_ref()
+        .filter(|_| !field.lang() && field.numbers.is_empty());
     for chunk in values.chunks(500) {
         let query = match exact {
             Some(dt) => {

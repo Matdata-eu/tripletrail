@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 use tripletrail::Engine;
+use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
+use tripletrail::oxigraph::model::{NamedOrBlankNode, Term};
 use tripletrail_server::{Options, Server};
 
 fn start(datasets: &[&str], timeout: Option<Duration>) -> String {
@@ -297,6 +299,71 @@ fn graph_store_and_construct_speak_rdf_json_and_trix() {
         ),
         406
     );
+    // JSON-LD, by Accept and by ?format=, for one graph as for the dataset (#1767): it parses
+    // back to the same triples.
+    let triples = |r: ureq::Response, format: RdfFormat| {
+        let mut all: Vec<String> = RdfParser::from_format(format)
+            .for_slice(body(r).as_bytes())
+            .map(|q| {
+                let q = q.unwrap();
+                // Blank nodes have other names in each answer.
+                let object = match &q.object {
+                    Term::BlankNode(_) => "_".to_owned(),
+                    o => o.to_string(),
+                };
+                let subject = match &q.subject {
+                    NamedOrBlankNode::BlankNode(_) => "_".to_owned(),
+                    s => s.to_string(),
+                };
+                format!("{subject} {} {object} {}", q.predicate, q.graph_name)
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    let json_ld = RdfFormat::from_extension("jsonld").unwrap();
+    let query = |q: &str, name: &str, value: &str| {
+        let r = ureq::get(&format!("{base}/kg/query")).query("query", q);
+        let r = match name {
+            "Accept" => r.set(name, value),
+            _ => r.query(name, value),
+        };
+        r.call().unwrap()
+    };
+    for q in [
+        "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH <http://e/g> { ?s ?p ?o } }",
+        "DESCRIBE <http://e/s> FROM <http://e/h>",
+    ] {
+        let turtle = triples(query(q, "Accept", "text/turtle"), RdfFormat::Turtle);
+        assert!(!turtle.is_empty(), "{q}");
+        for (name, value) in [("Accept", "application/ld+json"), ("format", "jsonld")] {
+            let r = query(q, name, value);
+            assert_eq!(r.content_type(), "application/ld+json", "{q}");
+            assert_eq!(triples(r, json_ld), turtle, "{q}");
+        }
+        // `application/json` stays the results of a SELECT.
+        let r = query(q, "Accept", "application/json, text/turtle;q=0.5");
+        assert_eq!(r.content_type(), "text/turtle");
+    }
+    let data = |target: &str, accept: &str| {
+        ureq::get(&format!("{base}/kg/data{target}"))
+            .set("Accept", accept)
+            .call()
+            .unwrap()
+    };
+    for (target, other) in [
+        ("?graph=http://e/g", RdfFormat::NTriples),
+        ("?default", RdfFormat::NTriples),
+        ("", RdfFormat::NQuads),
+    ] {
+        let r = data(target, "application/ld+json");
+        assert_eq!(r.content_type(), "application/ld+json", "{target}");
+        assert_eq!(
+            triples(r, json_ld),
+            triples(data(target, other.media_type()), other),
+            "{target}"
+        );
+    }
     // A document that isn't RDF/JSON is a 400 that says why, and changes nothing.
     let bad = ureq::post(&format!("{base}/kg/data?default"))
         .set("Content-Type", "application/rdf+json")

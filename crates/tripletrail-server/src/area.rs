@@ -338,6 +338,12 @@ impl Area {
         }
     }
 
+    /// The metres from a geometry `w` (a variable, as SPARQL text) to the area, as SPARQL.
+    pub(crate) fn distance_from(&self, w: &str) -> String {
+        let area = Literal::new_typed_literal(&self.wkt, NamedNode::new_unchecked(WKT));
+        format!("<{GEOF}distance>({w}, {area}, <{METRE}>)")
+    }
+
     /// Whether the area keeps resources that have no geometry in it (`disjoint`): a reader that
     /// does not bind the geometries then asks for one itself.
     pub(crate) fn is_disjoint(&self) -> bool {

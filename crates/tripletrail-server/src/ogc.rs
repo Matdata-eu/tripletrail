@@ -18,7 +18,7 @@ use tripletrail::oxigraph::model::{
     Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
 };
 use tripletrail::oxigraph::sparql::{CancellationToken, QueryResults};
-use tripletrail::shapes::Reader;
+use tripletrail::shapes::{Reader, common_datatype, datatypes_of};
 
 mod cql2;
 mod html;
@@ -992,10 +992,8 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
     if let Some(TermRef::Literal(l)) = shapes.object_for_subject_predicate(p, &sh("description")) {
         out.insert("description".into(), l.value().into());
     }
-    let xsd_type = match shapes.object_for_subject_predicate(p, &sh("datatype")) {
-        Some(TermRef::NamedNode(n)) => n.as_str().strip_prefix(XSD).map(str::to_owned),
-        _ => None,
-    };
+    let xsd_type = common_datatype(&datatypes_of(shapes, p))
+        .and_then(|n| n.as_str().strip_prefix(XSD).map(str::to_owned));
     let (kind, format) = match xsd_type.as_deref() {
         Some("boolean") => ("boolean", None),
         Some(
@@ -2170,10 +2168,8 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
                         path: path.clone(),
                         range: kind == TermRef::from(tts("Facet-Range").as_ref()),
                         text: kind == TermRef::from(tts("Facet-Text").as_ref()),
-                        datatype: match shapes.object_for_subject_predicate(p, &sh("datatype")) {
-                            Some(TermRef::NamedNode(d)) => Some(d.as_str().to_owned()),
-                            _ => None,
-                        },
+                        datatype: common_datatype(&datatypes_of(shapes, p))
+                            .map(|d| d.as_str().to_owned()),
                         unit: match shapes.object_for_subject_predicate(
                             p,
                             &NamedNode::new_unchecked("http://qudt.org/schema/qudt/hasUnit"),
@@ -2904,7 +2900,7 @@ fn items(
         .map(|w| format!("FILTER(<{GEOF}sfIntersects>(?w, \"{w}\"^^<{WKT}>))"))
         .unwrap_or_default();
     let mut filter = String::new();
-    // Property filters: a value of the property, compared as text.
+    // Property filters: a value of the property, compared as text, or as a number (#1751).
     for (i, (name, value)) in params.0.iter().enumerate() {
         if !collection.filters.contains(name) {
             continue;
@@ -2912,7 +2908,7 @@ fn items(
         let Some((_, path)) = collection.properties.iter().find(|(k, _)| k == name) else {
             continue;
         };
-        let text = crate::json_string(value);
+        let same = crate::numbers::one_of(&format!("?q{i}"), &[value.as_str()]);
         // An IRI value is shown as its label (#356): that label finds it too (#368).
         let named: Vec<String> =
             labelled(entry, collection, path, value, lang, timeout, view, version)?
@@ -2924,9 +2920,7 @@ fn items(
         } else {
             format!(" || ?q{i} IN ({})", named.join(", "))
         };
-        filter.push_str(&format!(
-            " ?f {path} ?q{i} . FILTER(STR(?q{i}) = {text}{named})"
-        ));
+        filter.push_str(&format!(" ?f {path} ?q{i} . FILTER({same}{named})"));
     }
     if let Some(datetime) = params.get("datetime") {
         filter.push_str(&collection.time_filter(datetime)?);

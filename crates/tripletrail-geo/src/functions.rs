@@ -1320,17 +1320,6 @@ pub fn function_table() -> FunctionTable {
             Some(Literal::from(crate::wkt_out::string(&g.geometry)).into())
         }),
     );
-    add(
-        ST,
-        "ST_GeomFromText",
-        func(|args| {
-            let Term::Literal(l) = args.first()? else {
-                return None;
-            };
-            let t: Term = Literal::new_typed_literal(l.value(), crate::literal::WKT_LITERAL).into();
-            geom(&t).map(|g| wkt_literal(&g.geometry, &g.crs))
-        }),
-    );
 
     // Processing.
     let envelope: Func = func(|args| {

@@ -128,6 +128,10 @@ version the rest of the workspace uses).
    - booleans compare, `false < true` (`partial_cmp_literals`);
    - an integer outside the range of its derived type (`"300"^^xsd:byte`) is ill-typed, with no
      numeric value (`src/dataset.rs`, `in_derived_integer_range`, also used by the id executor).
+19. **`GROUP_CONCAT` takes every value, not only strings** (#1794, `src/eval.rs`,
+   `GroupConcatAccumulator`): a literal gives its lexical form as stored (`01`, `1.0`), an IRI its
+   text and a blank node `_:label`, as Jena 5.6 and 6.4 do; one number made the whole aggregate an
+   error. An unbound value or an error still does, as in Jena.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

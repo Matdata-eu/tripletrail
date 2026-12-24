@@ -153,7 +153,7 @@ pub(crate) fn classes(
 ) -> Result<Reply, HttpError> {
     let until = std::time::Instant::now() + SETS_WAIT;
     let sets = super::sets_kept_or_fresh(state, entry, view, Reader::Search, until)?;
-    let counts = counts(state, entry, view, &sets, COUNT_WAIT);
+    let counts = counts(state, entry, view, &sets, Reader::Search, COUNT_WAIT);
     // Where a record is written (#82): the REST API's dataset of the same class.
     let rest = if writable {
         Some(super::sets_kept_or_fresh(
@@ -376,16 +376,16 @@ impl Counting {
 }
 
 /// The fill for the data version, and the last finished fill of an older one, per (grants'
-/// fingerprint, shapes profiles) of one dataset; kept on the dataset's entry (#1445).
+/// fingerprint, reader, shapes profiles) of one dataset; kept on the dataset's entry (#1445).
 pub(crate) type CountCache = HashMap<
-    (Option<u64>, Vec<String>),
+    (Option<u64>, &'static str, Vec<String>),
     (
         crate::ogc::DataVersion,
         Arc<Counting>,
         Option<Arc<Counting>>,
     ),
 >;
-// The records of each class per (grants' fingerprint, shapes profiles), with the data version
+// The records of each class per (grants' fingerprint, reader, shapes profiles), with the data version
 // they were counted for: a fill counts the classes of the request that started it, which a
 // profile chooses (#1367).
 /// Sets of grants whose counts are kept, per dataset.
@@ -404,7 +404,7 @@ pub(crate) fn counts_bytes(cache: &CountCache) -> usize {
     };
     cache
         .iter()
-        .map(|((_, profiles), (_, now, before))| {
+        .map(|((_, _, profiles), (_, now, before))| {
             64 + profiles.iter().map(String::capacity).sum::<usize>()
                 + counting(now)
                 + before.as_deref().map_or(0, counting)
@@ -429,12 +429,13 @@ const COUNT_TIMEOUT: Duration = Duration::from_secs(60);
 /// [`count_classes`]). Requests that come while it counts share that one fill. A class not
 /// counted yet has the count of the last finished fill, else the profile's; one whose count
 /// fails or times out has the profile's. Without a data version (a store with no generation)
-/// every count is the profile's.
+/// every count is the profile's. `reader` is the one `sets` are of.
 fn counts(
     state: &State,
     entry: &Entry,
     view: &View,
     sets: &[ApiSet],
+    reader: Reader,
     wait: Duration,
 ) -> Vec<Option<(u64, bool)>> {
     let Some(version) = crate::ogc::data_version(state, entry) else {
@@ -443,11 +444,11 @@ fn counts(
             .map(|s| s.instances.map(|n| (n, false)))
             .collect();
     };
-    let profiles = crate::shapes::asked_profiles(Reader::Search)
+    let profiles = crate::shapes::asked_profiles(reader)
         .into_iter()
         .map(NamedNode::into_string)
         .collect();
-    let key = (view.fingerprint(), profiles);
+    let key = (view.fingerprint(), reader.name(), profiles);
     let (counting, previous, started) = {
         let mut cache = entry
             .readers
@@ -482,7 +483,6 @@ fn counts(
         let view = view.clone();
         let queries: Vec<(NamedNode, String)> = sets
             .iter()
-            .filter(|s| !s.class.as_str().starts_with(SH))
             .map(|s| (s.class.clone(), s.members("?s")))
             .collect();
         std::thread::spawn(move || {
@@ -534,12 +534,49 @@ fn counts(
         .collect()
 }
 
+/// The number of records of each of `sets`, the REST API's, for its index (#1738): as its lists
+/// give them, which is as the search counts them. The counts are the search's own while every
+/// class has the same members there, so that a large dataset is counted once; shapes that say
+/// otherwise per reader have a fill of their own.
+pub(super) fn rest_counts(
+    state: &State,
+    entry: &Entry,
+    view: &View,
+    sets: &[ApiSet],
+) -> Result<Vec<Option<u64>>, HttpError> {
+    let search = sets_for(state, entry, view, Reader::Search)?;
+    let at: HashMap<&NamedNode, usize> = search
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (&s.class, i))
+        .collect();
+    let shared: Option<Vec<usize>> = sets
+        .iter()
+        .map(|s| {
+            at.get(&s.class)
+                .copied()
+                .filter(|&i| search[i].excludes == s.excludes)
+        })
+        .collect();
+    let number = |count: Option<(u64, bool)>| count.map(|(n, _)| n);
+    Ok(match shared {
+        Some(at) => {
+            let counts = counts(state, entry, view, &search, Reader::Search, COUNT_WAIT);
+            at.into_iter().map(|i| number(counts[i])).collect()
+        }
+        None => counts(state, entry, view, sets, Reader::RestApi, COUNT_WAIT)
+            .into_iter()
+            .map(number)
+            .collect(),
+    })
+}
+
 /// Counts the records of each class for the search's class list (#577), as the map warm-up
 /// does once the dataset is open: waits for the counts until `timeout`.
 pub(crate) fn count_classes(state: &State, entry: &Entry, timeout: Duration) -> Result<(), String> {
     let view = View::default();
     let sets = sets_for(state, entry, &view, Reader::Search).map_err(|e| e.1)?;
-    counts(state, entry, &view, &sets, timeout);
+    counts(state, entry, &view, &sets, Reader::Search, timeout);
     Ok(())
 }
 
@@ -603,13 +640,42 @@ struct Model {
     area: Option<AreaSpec>,
     /// Another class whose resources the search's lie near (#1677).
     near: Option<Near>,
-    /// The key the rows are sorted by (`label` by default) and whether descending (#81).
-    sort: Option<(String, bool)>,
+    /// What the rows are sorted by (their label by default).
+    sort: Option<Sort>,
     /// Words the resource's label holds, case aside (#81).
     q: Option<String>,
     /// Only these resources (#1494: the records an import wrote), at most [`MAX_ROWS`].
     ids: Vec<NamedNode>,
 }
+
+/// The order of a search's rows.
+struct Sort {
+    by: By,
+    desc: bool,
+}
+
+#[derive(PartialEq)]
+enum By {
+    /// `label`, or a condition's or shown property (#81).
+    Key(String),
+    /// The distance to the search's area (#1679).
+    Area,
+    /// The distance to the nearest resource of the search's `near` (#1679).
+    Near,
+}
+
+impl Model {
+    /// The side whose distance the rows are sorted by, and show.
+    fn distance(&self) -> Option<&By> {
+        self.sort
+            .as_ref()
+            .map(|s| &s.by)
+            .filter(|by| matches!(by, By::Area | By::Near))
+    }
+}
+
+/// The variable of a row's distance.
+const DISTANCE: &str = "?distance";
 
 /// The `near` of a search (#1677): the resources with a geometry at most `dist` metres from one
 /// of another resource, of a class of its own (or the same) and under conditions of its own.
@@ -716,14 +782,14 @@ fn model(params: &Params) -> Result<Model, HttpError> {
     };
     let sort = match m.get("sort") {
         None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(key)) => Some((key.clone(), false)),
-        Some(o) => Some((
-            o.get("key")
-                .and_then(|k| k.as_str())
-                .ok_or_else(|| HttpError(422, "sort has no key".to_owned()))?
-                .to_owned(),
-            o.get("desc").and_then(|d| d.as_bool()).unwrap_or(false),
-        )),
+        Some(serde_json::Value::String(key)) => Some(Sort {
+            by: By::Key(key.clone()),
+            desc: false,
+        }),
+        Some(o) => Some(Sort {
+            by: sort_by(o, area.is_some(), near.is_some())?,
+            desc: o.get("desc").and_then(|d| d.as_bool()).unwrap_or(false),
+        }),
     };
     let q = m
         .get("q")
@@ -756,6 +822,26 @@ fn model(params: &Params) -> Result<Model, HttpError> {
         q,
         ids,
     })
+}
+
+/// What the `sort` object of a search names: a `key`, or the side of a `distance` (#1679) the
+/// search must have.
+fn sort_by(sort: &Value, area: bool, near: bool) -> Result<By, HttpError> {
+    let bad = |message: &str| Err(HttpError(422, message.to_owned()));
+    match (sort.get("key"), sort.get("distance")) {
+        (Some(_), Some(_)) => bad("sort takes a key or a distance, not both"),
+        (None, Some(side)) => match side.as_str() {
+            Some("area") if area => Ok(By::Area),
+            Some("near") if near => Ok(By::Near),
+            Some("area") => bad("Sort by the distance to the area: the search has no area"),
+            Some("near") => bad("Sort by the distance to the nearest: the search has no near"),
+            _ => bad("The distance of sort is \"area\" or \"near\""),
+        },
+        (key, None) => match key.and_then(Value::as_str) {
+            Some(key) => Ok(By::Key(key.to_owned())),
+            None => bad("sort has no key"),
+        },
+    }
 }
 
 /// The `near` of a search (#1677): `{"class", "where", "dist"}`.
@@ -1117,7 +1203,8 @@ fn pattern<'a>(
             None => set.members("?s"),
         };
         let narrow = m.area.is_some() || !m.ids.is_empty();
-        pattern.push(near_pattern(sets, set, of, mine, narrow, run)?);
+        let nearest = m.distance() == Some(&By::Near);
+        pattern.push(near_pattern(sets, set, of, mine, narrow, nearest, run)?);
     }
     let (kept, columns) = condition_patterns(sets, set, &m.conditions, skip)?;
     pattern.extend(kept);
@@ -1174,11 +1261,13 @@ fn near_pattern(
     of: &Near,
     mine: String,
     narrow: bool,
+    nearest: bool,
     run: Option<Run<'_>>,
 ) -> Result<String, HttpError> {
     let other = sets
         .iter()
         .find(|s| s.slug == of.class || s.class.as_str() == of.class)
+        // The Search page knows this message by its text (search-near.js).
         .ok_or_else(|| HttpError::bad_request(format!("near: no class {} to search", of.class)))?;
     let side = |set: &'_ ApiSet| {
         set.geometry.clone().ok_or_else(|| {
@@ -1203,6 +1292,7 @@ fn near_pattern(
         },
         dist: of.dist,
         narrow,
+        nearest,
     };
     match run {
         Some(run) => Ok(near.values(run.entry, run.view, run.left())?.to_string()),
@@ -1295,12 +1385,43 @@ fn sparql<'a>(
             _ => select.push(format!("(MIN({0}) AS {0}_)", c.var)),
         }
     }
+    // The distance to sort by, last, so that the columns keep their places: the least of the
+    // resource's geometries, or the nearest resource's.
+    match (m.distance(), area, &set.geometry) {
+        (Some(By::Area), Some(area), Some(ways)) => {
+            pattern.push(format!(
+                "{} BIND({} AS ?areaD)",
+                ways.pattern("?s", "?areaDW"),
+                area.distance_from("?areaDW")
+            ));
+            select.push(format!("(MIN(?areaD) AS {DISTANCE})"));
+        }
+        (Some(By::Near), ..) => {
+            select.push(format!(
+                "(MIN({}) AS {DISTANCE})",
+                crate::near::DISTANCE_VAR
+            ));
+        }
+        _ => {}
+    }
     // By label, or by a column with one value per row (#81), then by label and IRI so that
     // pages follow each other.
     let by = match &m.sort {
         None => String::new(),
-        Some((key, _)) if key == "label" => String::new(),
-        Some((key, desc)) => {
+        Some(Sort {
+            by: By::Area | By::Near,
+            desc,
+        }) => match desc {
+            true => format!("DESC({DISTANCE}) "),
+            false => format!("{DISTANCE} "),
+        },
+        Some(Sort {
+            by: By::Key(key), ..
+        }) if key == "label" => String::new(),
+        Some(Sort {
+            by: By::Key(key),
+            desc,
+        }) => {
             let Some(c) = columns.iter().find(|c| &c.field.key == key) else {
                 return Err(bad(format!(
                     "Sort by {key}: it is no condition's or shown property"
@@ -1322,7 +1443,7 @@ fn sparql<'a>(
             }
         }
     };
-    let label_desc = matches!(&m.sort, Some((k, true)) if k == "label");
+    let label_desc = matches!(&m.sort, Some(Sort { by: By::Key(k), desc: true }) if k == "label");
     let label_order = if label_desc {
         "DESC(LCASE(STR(?l))) ?s"
     } else {
@@ -1359,6 +1480,51 @@ fn number(s: &str) -> Option<String> {
 
 /// The most values `/search/values` gives.
 const MAX_VALUES: usize = 100;
+/// The values of a number key it reads to put a number written in several ways together.
+const MAX_NUMBERS: usize = 10_000;
+
+/// The rows of [`values`] (a value, its resources, its label) with a number written in several
+/// ways once (#1751), counted again over `body` so that a resource with two of them counts once.
+fn by_number(
+    entry: &Entry,
+    found: Vec<Vec<Option<Term>>>,
+    body: &str,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Vec<Vec<Option<Term>>>, HttpError> {
+    let count = |t: &Option<Term>| match t {
+        Some(Term::Literal(l)) => l.value().parse::<u64>().unwrap_or(0),
+        _ => 0,
+    };
+    let counted = found
+        .into_iter()
+        .map(|mut r| {
+            let n = count(&r[1]);
+            (r.swap_remove(0), n)
+        })
+        .collect();
+    let mut merged = crate::numbers::merged(counted);
+    if !merged.several.is_empty() {
+        let query = format!(
+            "SELECT ?same (COUNT(DISTINCT ?s) AS ?n) WHERE {{ {} {body} }} GROUP BY ?same",
+            crate::numbers::same_values(&merged.several, "?v")
+        );
+        for r in crate::ogc::run(entry, &query, timeout, view)? {
+            if let Some(c) = merged.counted.get_mut(count(&r[0]) as usize) {
+                c.1 = count(&r[1]);
+            }
+        }
+        merged.counted.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    }
+    Ok(merged
+        .counted
+        .into_iter()
+        .map(|(v, n)| {
+            let n = tripletrail::oxigraph::model::Literal::from(n);
+            vec![v, Some(n.into()), None]
+        })
+        .collect())
+}
 
 /// `GET /{ds}/search/values?m=&key=&at=&q=&limit=`: the values `key` takes among the
 /// resources the search finds, most frequent first, with how many resources have each (and a
@@ -1486,12 +1652,20 @@ pub(crate) fn values(
             literal(&q.to_lowercase())
         ));
     }
+    let body = pattern.join("\n  ");
     let query = format!(
-        "SELECT ?v (COUNT(DISTINCT ?s) AS ?n) (MIN(?vl) AS ?l) WHERE {{\n  {}\n}}\nGROUP BY ?v\nORDER BY DESC(?n) ?v\nLIMIT {}",
-        pattern.join("\n  "),
-        limit + 1
+        "SELECT ?v (COUNT(DISTINCT ?s) AS ?n) (MIN(?vl) AS ?l) WHERE {{\n  {body}\n}}\nGROUP BY ?v\nORDER BY DESC(?n) ?v\nLIMIT {}",
+        // Numbers are listed by their value: another way to write one may lie beyond the cut.
+        if kind == "number" {
+            MAX_NUMBERS
+        } else {
+            limit + 1
+        }
     );
-    let found = crate::ogc::run(entry, &query, timeout, view)?;
+    let mut found = crate::ogc::run(entry, &query, timeout, view)?;
+    if kind == "number" {
+        found = by_number(entry, found, &body, timeout, view)?;
+    }
     let more = found.len() > limit;
     let values: Vec<_> = found
         .iter()
@@ -1503,7 +1677,7 @@ pub(crate) fn values(
             };
             let mut v = match r[0].as_ref()? {
                 Term::NamedNode(n) => json!({"value": n.as_str(), "iri": true}),
-                Term::Literal(l) => json!({"value": l.value()}),
+                t @ Term::Literal(_) => json!({"value": crate::numbers::value_text(t)}),
                 other => json!({"value": other.to_string()}),
             };
             if let Some(Term::Literal(l)) = &r[2] {
@@ -1700,18 +1874,18 @@ pub(crate) fn query_text(
 }
 
 fn rows(params: &Params) -> Result<usize, HttpError> {
-    rows_up_to(params, MAX_ROWS)
+    rows_up_to(params, MAX_ROWS, DEFAULT_ROWS)
 }
 
-/// `limit`, from 1 to `max`, or [`DEFAULT_ROWS`].
-fn rows_up_to(params: &Params, max: usize) -> Result<usize, HttpError> {
+/// `limit`, from 1 to `max`, or `default`.
+fn rows_up_to(params: &Params, max: usize, default: usize) -> Result<usize, HttpError> {
     match params.get("limit") {
         Some(l) => l
             .parse::<usize>()
             .ok()
             .filter(|l| (1..=max).contains(l))
             .ok_or_else(|| HttpError::bad_request(format!("limit is a number from 1 to {max}"))),
-        None => Ok(DEFAULT_ROWS),
+        None => Ok(default),
     }
 }
 
@@ -1744,7 +1918,13 @@ pub(crate) fn results(
             )));
         }
     };
-    let limit = rows_up_to(params, if csv { MAX_CSV_ROWS } else { MAX_ROWS })?;
+    // A CSV is a file to keep, not a page: nothing in it would say that it stopped at 100 rows
+    // (#1789).
+    let limit = if csv {
+        rows_up_to(params, MAX_CSV_ROWS, MAX_CSV_ROWS)?
+    } else {
+        rows(params)?
+    };
     let offset = match params.get("offset") {
         None => 0,
         Some(o) => o
@@ -1945,6 +2125,13 @@ pub(crate) fn results(
                 "describe": describe_link(origin, ds, s.as_str()),
                 "values": values,
             });
+            // In metres, the last column when the rows are sorted by it.
+            if m.distance().is_some()
+                && let Some(Some(Term::Literal(l))) = r.last()
+                && let Ok(metres) = l.value().parse::<f64>()
+            {
+                row["distance"] = metres.into();
+            }
             if !left_out.is_empty() {
                 row["moreValues"] = left_out.into();
             }
@@ -1962,7 +2149,8 @@ pub(crate) fn results(
         })
         .collect();
     if csv {
-        return Ok(csv_reply(&set.slug, &columns, &rows));
+        let distance = m.distance().is_some();
+        return Ok(csv_reply(&set.slug, &columns, &rows, distance));
     }
     let body = json!({
         "class": set.slug,
@@ -1987,8 +2175,9 @@ pub(crate) fn results(
 
 /// The rows of a search as CSV (#81): `iri`, `label`, then a column per key; a resource is its
 /// IRI, several values are joined with ` | `, and a cell that a spreadsheet would run as a
-/// formula gets a `'` before it, as the REST API's CSV does.
-fn csv_reply(class: &str, columns: &[serde_json::Value], rows: &[serde_json::Value]) -> Reply {
+/// formula gets a `'` before it, as the REST API's CSV does. With `distance`, the metres the
+/// rows are sorted by come last.
+fn csv_reply(class: &str, columns: &[Value], rows: &[Value], distance: bool) -> Reply {
     fn cell(v: &serde_json::Value) -> String {
         match v {
             serde_json::Value::Null => String::new(),
@@ -2021,6 +2210,7 @@ fn csv_reply(class: &str, columns: &[serde_json::Value], rows: &[serde_json::Val
     let header: Vec<String> = ["iri", "label"]
         .into_iter()
         .chain(keys.iter().copied())
+        .chain(distance.then_some("distance (m)"))
         .map(quote)
         .collect();
     out.push_str(&header.join(","));
@@ -2029,6 +2219,9 @@ fn csv_reply(class: &str, columns: &[serde_json::Value], rows: &[serde_json::Val
         let mut line = vec![quote(&cell(&row["iri"])), quote(&cell(&row["label"]))];
         for k in &keys {
             line.push(quote(&cell(&row["values"][*k])));
+        }
+        if distance {
+            line.push(quote(&cell(&row["distance"])));
         }
         out.push_str(&line.join(","));
         out.push_str("\r\n");

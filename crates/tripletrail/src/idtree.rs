@@ -929,14 +929,15 @@ impl Eval<'_> {
 
     /// `GRAPH name { inner }`: `inner` in the graph `name`, or for a variable in each graph
     /// that holds quads, its rows joined with the graph's name. `None` for a graph the store
-    /// doesn't know, or more than [`MAX_GRAPHS`] graphs.
+    /// doesn't know, or more than [`MAX_GRAPHS`] graphs to read.
     fn named(&self, name: &NamedNodePattern, inner: &GraphPattern) -> Option<Table> {
         self.named_from(name, inner, None)
     }
 
     /// [`Self::named`], with `inner` in each graph looked up from the rows of `seed` when it
     /// has some (#1200): `VALUES ?f { … } GRAPH ?g { ?f a ?c }` reads the types of the block's
-    /// values in each graph, not every type of every graph first.
+    /// values in each graph, not every type of every graph first. Rows that all bind the
+    /// graph's variable name the graphs to read, each from its own rows (#1708).
     fn named_from(
         &self,
         name: &NamedNodePattern,
@@ -965,17 +966,31 @@ impl Eval<'_> {
             }
             NamedNodePattern::Variable(v) => v,
         };
-        // A seed that binds the graph's variable is joined afterwards, as before.
+        // The rows of each graph, for a seed that binds the variable in every row. One that
+        // may leave it unbound is joined afterwards.
+        let of_graphs = seed.and_then(|t| {
+            let c = t.col(v).filter(|&c| !t.maybe[c])?;
+            Some(rows_by(t, c))
+        });
         let seed = seed.filter(|t| t.col(v).is_none());
-        let graphs = snapshot.graph_ids();
+        let graphs: Vec<TermId> = match &of_graphs {
+            Some(rows) => {
+                let mut graphs: Vec<TermId> = rows.keys().copied().collect();
+                graphs.sort_unstable();
+                graphs.retain(|&g| snapshot.holds_named_graph(g));
+                graphs
+            }
+            None => snapshot.graph_ids(),
+        };
         if graphs.is_empty() || graphs.len() > MAX_GRAPHS {
             return None;
         }
         let mut all: Option<Table> = None;
         for g in graphs {
-            let mut t = match seed {
-                Some(seed) => within(g).right(seed, inner)?,
-                None => within(g).eval(inner)?,
+            let own = of_graphs.as_ref().map(|rows| &rows[&g]);
+            let mut t = match own.or(seed) {
+                Some(seed) if !seed.vars.is_empty() => within(g).right(seed, inner)?,
+                _ => within(g).eval(inner)?,
             };
             match t.col(v) {
                 // The pattern binds the variable too: rows where it is the graph's name (an
@@ -1745,7 +1760,8 @@ impl Eval<'_> {
     /// path between them, not the product of all sections and all values (#257). With
     /// `seed`, only those compatible with its rows ([`Self::right`]): the first part is one
     /// that shares a variable with them, looked up from their values, and the others follow
-    /// from it (#987).
+    /// from it (#987). A `VALUES` that names the graphs of a `GRAPH ?g` goes before it, so
+    /// only those graphs are read (#1708).
     fn join_parts(&self, p: &GraphPattern, seed: Option<&Table>) -> Option<Table> {
         let shares = |part: &GraphPattern, t: &Table| {
             let mut shared = false;
@@ -1763,12 +1779,14 @@ impl Eval<'_> {
                     .iter()
                     .position(|part| shares(part, seed))
                     .unwrap_or(0);
+                let first = names_graphs(&parts, first, Some(seed)).unwrap_or(first);
                 self.right(seed, &parts.remove(first))?
             }
-            None => self.eval(&parts.remove(0))?,
+            None => self.eval(&parts.remove(names_graphs(&parts, 0, None).unwrap_or(0)))?,
         };
         while !parts.is_empty() {
             let next = parts.iter().position(|part| shares(part, &t)).unwrap_or(0);
+            let next = names_graphs(&parts, next, Some(&t)).unwrap_or(next);
             let part = parts.remove(next);
             let r = self.right(&t, &part)?;
             t = join(&t, &r, self.cancelled)?;
@@ -4062,6 +4080,59 @@ const MAX_GRAPHS: usize = 256;
 /// The most row pairs a join on variables that may be unbound checks one by one (`VALUES`
 /// with `UNDEF`, a value an `OPTIONAL` may leave unbound).
 const LOOSE_PAIRS: usize = 1 << 24;
+
+/// The most rows a `VALUES` of graphs gives beside the rows it shares no variable with.
+const GRAPH_ROWS: usize = 1 << 16;
+
+/// When the part `next` of a join is a `GRAPH ?g` and the rows so far (`t`) don't bind `?g`:
+/// the part that is a `VALUES` of `?g`, unless it gives too many rows beside those of `t`.
+fn names_graphs(
+    parts: &[std::borrow::Cow<'_, GraphPattern>],
+    next: usize,
+    t: Option<&Table>,
+) -> Option<usize> {
+    let GraphPattern::Graph {
+        name: NamedNodePattern::Variable(g),
+        ..
+    } = &**parts.get(next)?
+    else {
+        return None;
+    };
+    if t.is_some_and(|t| t.col(g).is_some()) {
+        return None;
+    }
+    let rows = t.map_or(1, Table::len);
+    parts.iter().position(|part| {
+        matches!(&**part, GraphPattern::Values { variables, bindings }
+            if variables.contains(g) && bindings.len().saturating_mul(rows) <= GRAPH_ROWS)
+    })
+}
+
+/// The rows of `t` by their value in column `c`, without that column.
+fn rows_by(t: &Table, c: usize) -> HashMap<TermId, Table> {
+    let without = |list: &[bool]| -> Vec<bool> {
+        let kept = list.iter().enumerate().filter(|&(i, _)| i != c);
+        kept.map(|(_, &m)| m).collect()
+    };
+    let vars: Vec<Variable> = (t.vars.iter().enumerate())
+        .filter(|&(i, _)| i != c)
+        .map(|(_, v)| v.clone())
+        .collect();
+    let mut by: HashMap<TermId, Table> = HashMap::default();
+    for r in 0..t.len() {
+        let row = t.row(r);
+        let of = by.entry(row[c]).or_insert_with(|| Table {
+            vars: vars.clone(),
+            ids: Vec::new(),
+            maybe: without(&t.maybe),
+            ones: 0,
+        });
+        of.ids.extend_from_slice(&row[..c]);
+        of.ids.extend_from_slice(&row[c + 1..]);
+        of.ones += 1;
+    }
+    by
+}
 
 /// Whether rows `x` of `a` and `y` of `b` agree on the `loose` columns: equal, or unbound on
 /// one side.

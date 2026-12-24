@@ -72,6 +72,7 @@ mod memory;
 mod metrics;
 mod native_terms;
 mod near;
+mod numbers;
 mod ogc;
 #[cfg(feature = "otel")]
 pub mod otel;
@@ -987,6 +988,18 @@ impl Handle {
                 }
             }
         }
+    }
+
+    /// Takes the datasets that the start flags name, each with its directory, and answers those
+    /// that the program must not open: the admin API removed them with their files (a swap with
+    /// `release=true&delete-files=true`, or `DELETE …?delete-files=true`), as `.datasets.json`
+    /// remembers, and opening them would make them again, empty (#1818). One whose directory
+    /// holds a store again is served. Call it before [`Handle::set_opening`].
+    pub fn removed_since(
+        &self,
+        flags: Vec<(String, std::path::PathBuf)>,
+    ) -> std::collections::BTreeSet<String> {
+        self.state.kept.lock_unpoisoned().flags(flags)
     }
 
     /// Serves the datasets and aliases made through the admin API that the server's
@@ -3249,10 +3262,15 @@ fn route(
         }
         context.caller = Some(caller);
     }
-    if !matches!(
-        segments.as_slice(),
-        ["$", "ping" | "ready"] | ["$", "role", _]
-    ) {
+    // Health checks are never limited, nor are the web UIs' own files: one page is some fifty of
+    // them at once, which a limit meant for the API would leave half loaded (#1805).
+    let unlimited = match segments.as_slice() {
+        ["$", "ping" | "ready"] | ["$", "role", _] => true,
+        ["$", "ui", ..] => matches!(method, Method::Get | Method::Head),
+        ["~", ..] => state.options.tools && matches!(method, Method::Get | Method::Head),
+        _ => false,
+    };
+    if !unlimited {
         let caller = context.caller.as_ref();
         match limits::admit_caller(
             state,
@@ -5217,10 +5235,8 @@ fn shacl_service(
         Some("union") => (None, true),
         Some(g) => (Some(iri("graph", g)?), false),
     };
-    if let Some(g) = &graph
-        && !engine.store().contains_named_graph(g.as_ref())?
-    {
-        return Err(HttpError(404, format!("No graph {g}")));
+    if let Some(g) = &graph {
+        graph_exists(engine, g)?;
     }
     let focus = params
         .get("target")
@@ -5244,6 +5260,19 @@ fn shacl_service(
         })
         .map_err(crate::reason::shacl_error)?;
     crate::reason::rdf_reply(out, &triples)
+}
+
+/// A `404` naming the graph when the store does not have it: a misspelt name must not read as a
+/// graph without anything to report (#1709).
+pub(crate) fn graph_exists(
+    engine: &Engine,
+    graph: &tripletrail::oxigraph::model::NamedNode,
+) -> Result<(), HttpError> {
+    if engine.store().contains_named_graph(graph.as_ref())? {
+        Ok(())
+    } else {
+        Err(HttpError(404, format!("No graph {graph}")))
+    }
 }
 
 pub(crate) fn read_body(request: &mut Request, limit: Option<usize>) -> Result<String, HttpError> {
@@ -5456,8 +5485,11 @@ fn rdf_format(
     default: RdfFormat,
     quads: bool,
 ) -> Result<RdfFormat, HttpError> {
-    let pick =
-        |f: RdfFormat| (quads || !f.supports_datasets() || f == RdfFormat::TriG).then_some(f);
+    // JSON-LD holds one graph as well as a dataset, as TriG does.
+    let pick = |f: RdfFormat| {
+        (quads || !f.supports_datasets() || matches!(f, RdfFormat::TriG | RdfFormat::JsonLd { .. }))
+            .then_some(f)
+    };
     if let Some(f) = params.get("format").or_else(|| params.get("output")) {
         let format = match f.to_ascii_lowercase().as_str() {
             "turtle" | "ttl" => Some(RdfFormat::Turtle),
@@ -5465,6 +5497,7 @@ fn rdf_format(
             "nq" | "nquads" | "n-quads" => Some(RdfFormat::NQuads),
             "trig" => Some(RdfFormat::TriG),
             "xml" | "rdfxml" | "rdf/xml" => Some(RdfFormat::RdfXml),
+            "jsonld" | "json-ld" => RdfFormat::from_extension("jsonld"),
             other => RdfFormat::from_media_type(other),
         };
         return format
@@ -5476,6 +5509,11 @@ fn rdf_format(
         return Ok(default);
     }
     for t in &types {
+        // A client that asks for `application/json` means a SELECT's results: one graph is
+        // answered in the next format it names (#1767).
+        if t == "application/json" && !quads {
+            continue;
+        }
         if let Some(f) = RdfFormat::from_media_type(t).and_then(pick) {
             return Ok(f);
         }
