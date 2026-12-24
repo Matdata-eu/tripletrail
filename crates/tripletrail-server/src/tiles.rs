@@ -2603,6 +2603,11 @@ fn facet_filter(
                     return Ok(None);
                 };
                 range_bound(v, facet.datatype.as_deref())
+                    .map(|b| match b.rsplit_once("^^") {
+                        // Compared as text, below.
+                        Some((text, _)) if facet.mixed_dates => text.to_owned(),
+                        _ => b,
+                    })
                     .map(Some)
                     .ok_or_else(|| {
                         HttpError::bad_request(format!("{bare_name}: {v} is not a bound of it"))
@@ -2637,11 +2642,21 @@ fn facet_filter(
                 _ => tests = None,
             }
             let mut conditions = Vec::new();
+            let v = if facet.mixed_dates {
+                format!("STR(?facet{i})")
+            } else {
+                format!("?facet{i}")
+            };
             if let Some(min) = &min {
-                conditions.push(format!("?facet{i} >= {min}"));
+                conditions.push(format!("{v} >= {min}"));
             }
             if let Some(max) = &max {
-                conditions.push(format!("?facet{i} <= {max}"));
+                // To a day includes the times of that day.
+                conditions.push(if facet.mixed_dates {
+                    format!("SUBSTR({v}, 1, STRLEN({max})) <= {max}")
+                } else {
+                    format!("{v} <= {max}")
+                });
             }
             if missing {
                 sparql.push_str(&format!(
@@ -4625,8 +4640,9 @@ fn counted_facets(
         if facet.range {
             // The span of the values, under the other facets' filters; numbers as numbers.
             // `?ttNone` is never bound: the features without a number are not counted.
+            let v = if facet.mixed_dates { "STR(?v)" } else { "?v" };
             let query = format!(
-                "SELECT (MIN(?v) AS ?min) (MAX(?v) AS ?max) (COUNT(DISTINCT ?f) AS ?n) \
+                "SELECT (MIN({v}) AS ?min) (MAX({v}) AS ?max) (COUNT(DISTINCT ?f) AS ?n) \
                    (COUNT(DISTINCT IF(isNumeric(?v), ?f, ?ttNone)) AS ?features) WHERE {{ \
                    {members}{facet_where} FILTER(isLiteral(?v)) }}",
             );

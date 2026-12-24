@@ -1119,10 +1119,10 @@ fn term(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Term, S
         }
         _ => return Err("Expects a string, a number or a boolean".to_owned()),
     };
-    // Among numbers of several datatypes (#1715), the narrowest that takes the text: 18 stays a
-    // whole number beside 3.5.
+    // Among several datatypes (#1715, #1839), the narrowest that takes the text: 18 stays a
+    // whole number beside 3.5, and 2026-12-24 a date beside 2026-12-24T08:00:00Z.
     if let Some(literal) = field
-        .numbers
+        .several
         .iter()
         .map(|d| Literal::new_typed_literal(lexical.as_str(), d.clone()))
         .find(|l| tripletrail::shacl::has_datatype(l, l.datatype().as_str()))
@@ -1138,6 +1138,11 @@ fn term(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Term, S
     };
     if datatype == xsd::STRING && !value.is_string() {
         return Err("Expects a string".to_owned());
+    }
+    if field.dates_and_times() {
+        return Err(format!(
+            "{lexical} is not a date (2026-12-24) or a date and time (2026-12-24T08:00:00Z)"
+        ));
     }
     checked(Literal::new_typed_literal(lexical, datatype))
 }

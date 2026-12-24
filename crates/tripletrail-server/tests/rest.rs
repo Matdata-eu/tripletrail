@@ -2396,3 +2396,112 @@ fn whole_numbers_beside_decimals_are_numbers() {
         "http://www.w3.org/2001/XMLSchema#integer"
     );
 }
+
+/// #1839: a property with dates and dates with a time holds dates to every reader, and a write
+/// of it stores the one that its text is.
+#[test]
+fn dates_beside_dates_with_a_time_are_dates() {
+    let engine = Engine::new_tripletrail();
+    let mut taps = String::from(
+        "@prefix ex: <http://example.com/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+         ex:t1 ex:seen \"2026-12-24\"^^xsd:date .
+         ex:t2 ex:seen \"2026-12-24T08:00:00Z\"^^xsd:dateTime .
+         ex:t3 ex:seen \"2026-12-25T08:00:00Z\"^^xsd:dateTime .
+         ex:t4 ex:seen \"2025-01-02\"^^xsd:date .\n",
+    );
+    for i in 1..60 {
+        taps.push_str(&format!(
+            "ex:t{i} a ex:Tap ; geo:hasGeometry [ geo:asWKT \"POINT(4.{i:02} 50)\"^^geo:wktLiteral ] .\n"
+        ));
+        if i > 4 {
+            taps.push_str(&format!(
+                "ex:t{i} ex:seen \"2025-01-01T00:{i:02}:00Z\"^^xsd:dateTime .\n"
+            ));
+        }
+    }
+    engine.load(RdfFormat::Turtle, taps.as_bytes()).unwrap();
+    let base = start(engine);
+    let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+
+    let (_, _, api) = get(&format!("{base}/kg/api/openapi.json"));
+    let seen = &api["components"]["schemas"]["Tap"]["properties"]["seen"];
+    let seen = if seen["type"] == "array" {
+        &seen["items"]
+    } else {
+        seen
+    };
+    assert_eq!(
+        seen["anyOf"],
+        json!([{ "format": "date" }, { "format": "date-time" }]),
+        "{seen}"
+    );
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let key = classes["classes"][0]["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "seen")
+        .unwrap()
+        .clone();
+    assert_eq!(key["kind"], "date", "{key}");
+    assert_eq!(key["datatypes"].as_array().unwrap().len(), 2, "{key}");
+
+    // Both kinds are found, by Search and by the map's range, whose last day is a whole one.
+    let model = json!({ "class": "Tap", "where": [{ "key": "seen", "op": "after", "value": "2026-12-01" }] });
+    let (_, _, found) = get(&format!(
+        "{base}/kg/search/results?m={}",
+        encode(&model.to_string())
+    ));
+    assert_eq!(found["count"], 3, "{found}");
+    for (range, n) in [
+        ("seen.min=2026-12-24&seen.max=2026-12-24", 2),
+        ("seen.min=2026-12-24", 3),
+        ("seen.max=2026-12-24", 58),
+        ("seen.min=2026-12-24T00:00:00Z", 2),
+    ] {
+        let (code, _, facets) = get(&format!("{base}/kg/tiles/facets/Tap?{range}"));
+        assert_eq!(
+            (code, &facets["features"]),
+            (200, &json!(n)),
+            "{range}: {facets}"
+        );
+        let seen = &facets["facets"][0];
+        assert_eq!(seen["max"], "2026-12-25T08:00:00Z", "{facets}");
+    }
+
+    let stored = || {
+        let q = "SELECT ?w (DATATYPE(?w) AS ?d) WHERE { <http://example.com/t1> <http://example.com/seen> ?w }";
+        let (_, _, r) = get(&format!("{base}/kg/query?query={}", encode(q)));
+        let row = &r["results"]["bindings"][0];
+        (
+            row["w"]["value"].as_str().unwrap().to_owned(),
+            row["d"]["value"]
+                .as_str()
+                .unwrap()
+                .rsplit('#')
+                .next()
+                .unwrap()
+                .to_owned(),
+        )
+    };
+    let t1 = format!("{base}/kg/api/v1/Tap/http%3A%2F%2Fexample.com%2Ft1");
+    for (text, datatype) in [("2026-12-26T09:30:00Z", "dateTime"), ("2026-12-27", "date")] {
+        let (code, _, body) = write("PATCH", &t1, &json!({ "seen": text }));
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(stored(), (text.to_owned(), datatype.to_owned()));
+    }
+    let (code, _, body) = write("PATCH", &t1, &json!({ "seen": "last week" }));
+    assert_eq!(code, 422, "{body}");
+    assert!(
+        body.to_string().contains("last week is not a date"),
+        "{body}"
+    );
+    for (text, datatype) in [("2026-12-28T09:30:00Z", "dateTime"), ("2026-12-29", "date")] {
+        let csv = format!("id,seen\nhttp://example.com/t1,{text}\n");
+        let body = json!({ "dataset": "Tap", "csv": csv });
+        let (code, _, body) = write("POST", &format!("{base}/kg/api/import"), &body);
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(stored(), (text.to_owned(), datatype.to_owned()));
+    }
+}
