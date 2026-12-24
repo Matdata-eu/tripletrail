@@ -39,6 +39,8 @@ version by name. No change to the store format is planned between this candidate
 - A compaction that gave up no longer reports success (#1618): its task in `/$/tasks` ends with
   `"success": false`, and its `message` says why. It changed nothing; ask again later. See
   [the server](docs/server.md#operations), also for datasets that are written to all the time.
+- The Rust function `tripletrail::text::fold` is gone. `tripletrail::text::folded` takes its place;
+  it folds a whole text at once, as an accent can be a character of its own (#1769).
 
 ### Performance
 
