@@ -572,6 +572,8 @@ The **filter panel** left of the results has a facet for each property of the cl
   highlighted.
 - **Where**, the first facet of a class with geometries, keeps the results by where they are:
   see [below](#searching-by-place).
+- **Geometry**, for the same classes, keeps the results by what they are on the map:
+  see [below](#searching-by-geometry).
 - **Filter properties** finds a facet by its name. The first four facets are open; the others
   open with a click, and only then ask the server for their values.
 - On a narrow screen the panel folds into a **Filters (n)** button above the results.
@@ -643,6 +645,37 @@ Drawing needs a pointer; a place, a point and a pasted geometry give the same ar
 
 When the place of a link was deleted, or you may not read it, the page says so and offers to
 search anywhere.
+
+#### Searching by geometry
+
+Open **Geometry** to see the types of geometry the class has, each with how many results it would
+leave. The first line, **no geometry**, finds the resources that no map shows: tick it to list
+them and repair the data. A resource with two geometries counts under the type of each.
+
+A class with lines also has **Length (m)**, and one with polygons **Area (m²)**, each with a bar
+chart and a from and to pair like any number. They are measured on the ellipsoid, in metres and
+square metres, whatever the coordinate system of the data.
+
+On a class with a million resources these counts take some seconds. When one takes longer than
+the server allows, the facet says that it was left out; **no geometry** still works.
+
+The sections longer than 40 km, for programs:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
+  "class": "Section",
+  "where": [{"key": "@length", "op": "gt", "value": 40000}]}' \
+  | grep -o '"iri":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"iri":"https://example.org/rail#S07"
+"iri":"https://example.org/rail#S08"
+"iri":"https://example.org/rail#S11"
+"iri":"https://example.org/rail#S12"
+```
 
 #### Other conditions
 

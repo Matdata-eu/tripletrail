@@ -35,10 +35,12 @@ let asked = 0;
 const page = () => document.getElementById("page-search");
 const el = (...a) => ui.el(...a);
 
-const opsOf = (p) => OPS[p.kind] || OPS.other;
+/** How the geometry's operators read, where a property "has no value". */
+const GEOMETRY_OPS = { exists: "is present", missing: "is missing" };
+const opsOf = (p) => p === Facets.GEOMETRY ? OPS.text.map(([k, t]) => [k, GEOMETRY_OPS[k] || t]) : OPS[p.kind] || OPS.other;
 /** A class by its id, or by its IRI (as the Map page links it). */
 const classOf = (id) => shown.classes.find((c) => c.id === id) || shown.classes.find((c) => c.class === id);
-const propOf = (c, key) => c && c.properties.find((p) => p.key === key);
+const propOf = (c, key) => c && (c.properties.find((p) => p.key === key) || Facets.filters(c).find((p) => p.key === key));
 const iriOk = (s) => /^[a-z][a-z0-9+.-]*:[^\s<>"{}|^`\\]*$/i.test(s);
 /** The id of proposed shapes the page reads (`?preview=`, from the Shapes page), or null. */
 const previewId = () => { const p = new URLSearchParams(location.search).get("preview"); return p && /^[0-9a-f]{32}$/.test(p) ? p : null; };
@@ -118,6 +120,7 @@ async function render(shared, args) {
   // records, then the largest, and an ontology's own classes (OWL, SKOS…) last. The first tab
   // is the one most likely asked for.
   shown = { ds, classes, total: null };
+  geometryTypes.clear();
   meaning = null;
   const linked = readModel();
   model = linked && classOf(linked.class) ? { ...linked, class: classOf(linked.class).id } : { class: (classes[0] || {}).id, where: [], show: [] };
@@ -334,18 +337,50 @@ function facets() {
   if (!list) return;
   const c = classOf(model.class);
   const props = c.properties.filter((p) => Facets.facetKind(p));
+  const own = Facets.filters(c).filter((p) => Facets.owned(model, p).length);
   if (!openFacets) {
     openFacets = new Set(props.slice(0, OPEN_FACETS).map((p) => p.key));
-    for (const p of props) if (Facets.owned(model, p).length) openFacets.add(p.key);
+    for (const p of own) openFacets.add(p.key);
+    if (own.some(measure)) openFacets.add(Facets.GEOMETRY.key);
     if (model.area) openFacets.add(WHERE);
   }
-  const found = props.filter((p) => !facetFind || p.title.toLowerCase().includes(facetFind) || p.key.toLowerCase().includes(facetFind));
+  // Its geometry is asked only once opened: on a large class counting the types takes seconds.
+  const found = [...(c.geometry ? [Facets.GEOMETRY] : []), ...props].filter((p) => !facetFind || (p === Facets.GEOMETRY && [Facets.LENGTH, Facets.AREA].some((x) => x.title.toLowerCase().includes(facetFind))) || p.title.toLowerCase().includes(facetFind) || p.key.toLowerCase().includes(facetFind));
   // Where comes first, for a class with geometries.
   whereNow = () => {};
   const where = c.geometry && (!facetFind || "where".includes(facetFind)) ? [whereFacet()] : [];
   list.replaceChildren(...where, ...found.map(facet),
     ...(found.length || where.length ? [] : [el("p", { class: "muted small" }, props.length ? "No property matches." : "This class has no properties to filter by.")]));
   facetsCount();
+}
+
+/** Whether `p` is a length or an area, whose facet is inside the geometry's. */
+const measure = (p) => p === Facets.LENGTH || p === Facets.AREA;
+/** The types of geometry of each class seen on this page, whatever the conditions. */
+const geometryTypes = new Map();
+/** Puts the length and the area, when the class has lines or polygons, in the open facet `d` of
+ *  its geometry, and loads those that are open. One in use is shown whatever the types. */
+async function loadMeasures(d) {
+  const c = classOf(model.class);
+  if (!geometryTypes.has(c.id)) {
+    const r = await ask("values", { class: c.id, where: [], show: [] }, { key: Facets.GEOMETRY.key, limit: TYPES }).catch(() => ({ values: [] })); // not asked again and again when it takes too long
+    geometryTypes.set(c.id, Facets.measuresOf(r.values.map((x) => x.value)));
+  }
+  if (!d.isConnected || classOf(model.class) !== c) return;
+  const body = d.querySelector(".sb-facet-body");
+  const has = geometryTypes.get(c.id) || [];
+  for (const p of [Facets.LENGTH, Facets.AREA]) {
+    const there = [...body.querySelectorAll(".sb-facet")].find((x) => x.dataset.key === p.key);
+    if (there) { if (there.open) loadFacet(p); } else if (has.includes(p) || Facets.owned(model, p).length) body.append(facet(p));
+  }
+}
+/** The types of geometry listed: there are fewer. */
+const TYPES = 50;
+
+/** The dot of a facet that filters; the geometry's stands for its length and area too. */
+function dot(p) {
+  const on = (p === Facets.GEOMETRY ? [p, Facets.LENGTH, Facets.AREA] : [p]).some((x) => Facets.owned(model, x).length);
+  return on ? el("span", { class: "sb-facet-on", "aria-label": "filtered" }, " •") : "";
 }
 
 /** The Where facet's place among the open facets: no property has this key. */
@@ -376,8 +411,7 @@ function facet(p) {
     ontoggle: (e) => {
       if (e.target.open) { openFacets.add(p.key); loadFacet(p); } else openFacets.delete(p.key);
     } },
-    el("summary", { class: "sb-facet-head", title: p.description || null }, p.title,
-      Facets.owned(model, p).length ? el("span", { class: "sb-facet-on", "aria-label": "filtered" }, " •") : null),
+    el("summary", { class: "sb-facet-head", title: p.description || null }, p.title, dot(p)),
     body);
   if (kind === "range") {
     // A number's values as bars (#1270), filled in by loadFacet.
@@ -416,8 +450,9 @@ function rangeInputs(p) {
 /** Loads the values of every open facet again (after a change elsewhere). */
 function refreshFacets() {
   const c = classOf(model.class);
-  for (const p of c.properties) {
-    if (!openFacets || !openFacets.has(p.key)) continue;
+  for (const p of Facets.filters(c)) {
+    // The geometry's facet loads the length and the area with it.
+    if (!openFacets || !openFacets.has(p.key) || measure(p)) continue;
     const kind = Facets.facetKind(p);
     if (kind === "values" || (kind === "range" && p.kind === "number")) loadFacet(p);
   }
@@ -447,8 +482,8 @@ async function loadBars(p, d) {
   } catch (e) {
     if (facetAsked.get(p.key) !== mine) return;
     box.removeAttribute("aria-busy");
-    box.replaceChildren();
-    box.hidden = true;
+    box.replaceChildren(...(measure(p) ? [el("p", { class: "muted small", role: "status" }, "The chart is left out: " + e.message)] : []));
+    box.hidden = !measure(p);
     return;
   }
   if (facetAsked.get(p.key) !== mine) return;
@@ -504,6 +539,10 @@ async function loadFacet(p, all) {
   if (d && Facets.facetKind(p) === "range") return p.kind === "number" ? loadBars(p, d) : undefined;
   const box = d && d.querySelector(".sb-facet-values");
   if (!box) return;
+  const geometry = p === Facets.GEOMETRY;
+  // The first time the types are asked once, for the list; the measures then wait for it.
+  const waits = geometry && !geometryTypes.has(model.class);
+  if (geometry && !waits) loadMeasures(d);
   const mine = (facetAsked.get(p.key) || 0) + 1;
   facetAsked.set(p.key, mine);
   const sent = sentModel();
@@ -513,7 +552,8 @@ async function loadFacet(p, all) {
   box.setAttribute("aria-busy", "true");
   try {
     const [r, none] = await Promise.all([
-      ask("values", sent, { key: p.key, at, q: d.dataset.q, limit: all ? 100 : FACET_VALUES }),
+      ask("values", sent, { key: p.key, at, q: d.dataset.q, limit: geometry ? TYPES : all ? 100 : FACET_VALUES })
+        .catch((e) => { if (geometry) return { values: [], failed: e.message }; throw e; }),
       ask("results", withMissing, { limit: 1 }).catch(() => null),
     ]);
     if (facetAsked.get(p.key) !== mine) return;
@@ -525,11 +565,13 @@ async function loadFacet(p, all) {
     // A ticked value the list leaves out (past the first few, or narrowed away) stays shown.
     const rows = [...r.values.map((x) => [String(x.value), x.label || null, x.count]),
       ...[...ticks].filter(([v]) => v !== Facets.MISSING && !listed.has(v)).map(([v, label]) => [v, label, null])];
-    if (none && none.count) rows.push([Facets.MISSING, null, none.count]);
-    const word = (v, label) => v === Facets.MISSING ? "no value" : p.kind === "boolean" ? (v === "true" ? "yes" : "no") : label || (iriOk(v) ? short(v) : v);
+    // No geometry comes first: these are the resources that no map shows.
+    if (none && none.count) rows[geometry ? "unshift" : "push"]([Facets.MISSING, null, none.count]);
+    else if (geometry && ticks.has(Facets.MISSING)) rows.unshift([Facets.MISSING, null, none ? 0 : null]);
+    const word = (v, label) => v === Facets.MISSING ? (geometry ? "no geometry" : "no value") : p.kind === "boolean" ? (v === "true" ? "yes" : "no") : label || (iriOk(v) ? short(v) : v);
     box.replaceChildren(...rows.map(([v, label, n]) => {
       const text = word(v, label);
-      return el("label", { class: "sb-fv" + (v === Facets.MISSING ? " muted" : "") },
+      return el("label", { class: "sb-fv" + (v === Facets.MISSING && !geometry ? " muted" : "") },
         el("input", { type: "checkbox", checked: ticks.has(v), "aria-label": n == null ? text : `${text}, ${ui.fmtNum(n)} results`,
           onchange: (e) => {
             const now = Facets.ticked(model, p);
@@ -541,25 +583,27 @@ async function loadFacet(p, all) {
         el("span", { class: "sb-fv-text", title: iriOk(v) ? v : null }, text),
         el("span", { class: "sb-fv-n", "aria-hidden": "true" }, n == null ? "" : ui.fmtNum(n)));
     }),
-    ...(rows.length ? [] : [el("p", { class: "muted small" }, "No values here.")]),
+    ...(r.failed ? [el("p", { class: "muted small", role: "status" }, "The types are left out: " + r.failed)]
+      : rows.length ? [] : [el("p", { class: "muted small" }, "No values here.")]),
     ...(r.more && !all ? [el("button", { type: "button", class: "btn-link small", onclick: () => loadFacet(p, true) }, "Show more")] : []));
   } catch (e) {
     if (facetAsked.get(p.key) !== mine) return;
     box.removeAttribute("aria-busy");
     box.replaceChildren(el("p", { class: "error small" }, e.message));
   }
+  if (waits && facetAsked.get(p.key) === mine) loadMeasures(d);
 }
 /** Marks a facet as filtering, or not, and counts the filters, without drawing it again. */
 function markFacet(p) {
   const d = [...document.querySelectorAll("#sb-facet-list .sb-facet")].find((x) => x.dataset.key === p.key);
-  if (d) d.querySelector(".sb-facet-head").replaceChildren(p.title,
-    Facets.owned(model, p).length ? el("span", { class: "sb-facet-on", "aria-label": "filtered" }, " •") : "");
+  if (d) d.querySelector(".sb-facet-head").replaceChildren(p.title, dot(p));
+  if (measure(p)) markFacet(Facets.GEOMETRY);
   facetsCount();
 }
 /** Keeps the Filters (n) button in step without redrawing the facets. */
 function facetsCount() {
   const c = classOf(model.class);
-  const active = c.properties.filter((p) => Facets.facetKind(p) && Facets.owned(model, p).length).length + (model.area ? 1 : 0);
+  const active = Facets.filters(c).filter((p) => Facets.owned(model, p).length).length + (model.area ? 1 : 0);
   const btn = document.getElementById("sb-filters-btn");
   if (btn) btn.textContent = active ? `Filters (${active})` : "Filters";
 }
@@ -577,7 +621,7 @@ function condition(c, w, wordText, at, set, remove, or, changed, alt) {
   const word = el("span", { class: "sb-word" + (alt ? " sb-or" : "") }, wordText);
   const redo = () => { builder(); changed(); };
   const prop = el("select", { class: "sb-prop", "aria-label": "Property", onchange: (e) => { set(blank(c, e.target.value)); redo(); } },
-    c.properties.map((q) => el("option", { value: q.key, selected: q.key === p.key, title: q.description || null }, q.title)));
+    [...c.properties, ...(c.properties.includes(p) ? [] : [p])].map((q) => el("option", { value: q.key, selected: q.key === p.key, title: q.description || null }, q.title)));
   const op = el("select", { "aria-label": "Operator", onchange: (e) => { w.op = e.target.value; redo(); } },
     opsOf(p).map(([k, t]) => el("option", { value: k, selected: k === w.op }, t)));
   const orBtn = el("button", { class: "sb-x sb-or-btn", type: "button", title: "Add an alternative: either this or that",

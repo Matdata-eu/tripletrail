@@ -56,3 +56,21 @@ test("conditions of an old link no facet can show stay other conditions", () => 
   F.setTicked(m, from, new Map([["urn:d", null]]));
   assert.deepStrictEqual(m.where.slice(2), [{ key: "from", op: "is", value: "urn:d" }, { key: "from", op: "is", value: "urn:c" }]);
 });
+
+test("a class with a geometry is filtered by its type, length and area too", () => {
+  const c = { geometry: true, properties: [from, geom] };
+  assert.deepStrictEqual(F.filters(c).map((p) => p.key), ["@geometry", "@length", "@area", "from"]);
+  assert.deepStrictEqual(F.filters({ properties: [from] }), [from]);
+  const m = { class: "Section", where: [{ key: "@geometry", op: "missing" }, { key: "@length", op: "ge", value: "100" }, { key: "@area", op: "gt", value: "5" }] };
+  assert.deepStrictEqual(m.where.map((_, i) => F.shownByFacet(m, c, i)), [true, true, false]);
+  assert.deepStrictEqual([...F.ticked(m, F.GEOMETRY)], [[F.MISSING, null]]);
+  assert.deepStrictEqual(F.range(m, F.LENGTH), { from: "100", to: "" });
+});
+
+test("only lines have a length and only polygons an area", () => {
+  const keys = (...types) => F.measuresOf(types).map((p) => p.key);
+  assert.deepStrictEqual(keys("Point", "MultiPoint"), []);
+  assert.deepStrictEqual(keys("Point", "MultiLineString"), ["@length"]);
+  assert.deepStrictEqual(keys("Polygon"), ["@area"]);
+  assert.deepStrictEqual(keys("LineString", "MultiPolygon"), ["@length", "@area"]);
+});
