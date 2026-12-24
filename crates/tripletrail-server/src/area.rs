@@ -1,5 +1,5 @@
-//! The spatial filter of the map and the OGC API's items (#33): the features with a geometry
-//! in a relation to an area.
+//! The spatial filter of the map, the OGC API's items (#33) and the search (#1645): the features
+//! with a geometry in a relation to an area.
 //!
 //! - `area`: a geometry, as WKT (CRS84 unless it names its CRS first, as a `geo:wktLiteral`
 //!   does), or the IRI of a resource whose geometry (`geo:asWKT`, or through
@@ -16,6 +16,7 @@
 //! exact test runs on those only.
 
 use crate::admin::Entry;
+use crate::geometry_ways::Ways;
 use crate::ogc::{Collection, run};
 use crate::{HttpError, Params, View};
 use geo::BoundingRect;
@@ -144,100 +145,200 @@ pub(crate) fn area_filter(
         }
         return Ok(None);
     };
-    let rel = Rel::parse(params.get("rel").unwrap_or_default())?;
-    let dist = match (rel, params.get("dist")) {
-        (Rel::DWithin, Some(d)) => match d.trim().parse::<f64>() {
-            Ok(d) if (0.0..=MAX_DIST).contains(&d) => d,
-            _ => {
-                return Err(HttpError::bad_request(format!(
-                    "dist={d}: metres, from 0 to {MAX_DIST}"
-                )));
-            }
-        },
-        (Rel::DWithin, None) => return Err(HttpError::bad_request("rel=dwithin needs a dist")),
-        (_, Some(_)) => return Err(HttpError::bad_request("dist goes only with rel=dwithin")),
-        (_, None) => 0.0,
-    };
-    if let Some(id) = area.trim().strip_prefix(LAYER) {
+    let spec = AreaSpec::parse(area, params.get("rel"), params.get("dist"))?;
+    if let Some(id) = spec.layer() {
         let on = LayerArea {
             collection,
             layers,
             window,
         };
-        return layer_filter(entry, view, &on, id.trim(), rel, dist, params, timeout).map(Some);
+        return layer_filter(entry, view, &on, id, spec.rel, spec.dist, params, timeout).map(Some);
     }
-    let geometry = area_geometry(entry, view, area.trim())?;
-    let Term::Literal(literal) = wkt_literal(&geometry, &Crs::Crs84) else {
-        unreachable!("a WKT literal")
-    };
-    let wkt = literal.value().to_owned();
-    // The candidates: the area's box, widened by dist for dwithin.
-    let window = match rel {
-        Rel::DWithin => widened_box(&geometry, dist),
-        _ => wkt.clone(),
-    };
-    let ways = collection.geometry.near(entry, view, "?f", &window);
-    let area_term = Literal::new_typed_literal(&wkt, NamedNode::new_unchecked(WKT)).to_string();
-    let test = match rel {
-        Rel::DWithin => format!("<{GEOF}distance>(?areaW, {area_term}, <{METRE}>) <= {dist:?}"),
-        _ => format!("<{GEOF}{}>(?areaW, {area_term})", rel.function()),
-    };
-    // The candidates' geometries meet the window: beside each way, so that the spatial index
-    // finds them, as for `bbox` (#881: `rel=within` read every feature's geometries, 50 times
-    // slower). Not for disjoint, whose geometries need not meet it, nor for dwithin, whose
-    // widened box stops at the antimeridian.
-    let near = match rel {
-        Rel::Disjoint | Rel::DWithin => String::new(),
-        _ => format!(
-            "FILTER(<{GEOF}sfIntersects>(?areaW, {}))",
-            Literal::new_typed_literal(&window, NamedNode::new_unchecked(WKT))
-        ),
-    };
-    let meeting = format!(
-        "SELECT DISTINCT ?f WHERE {{ {} FILTER({test}) }}",
-        ways.filtered("?f", "?areaW", &near)
-    );
-    // Disjoint: the features that meet the area taken away, all at once for many features,
-    // or tested on each of a few (a tile's, a page's: 10 to 50 times faster there). The
-    // tiles, facets and items read only features with a geometry, so one without any is
-    // never kept.
-    let sparql = match rel {
-        Rel::Disjoint if many => format!(" MINUS {{ {meeting} }}"),
-        Rel::Disjoint => format!(
-            " FILTER NOT EXISTS {{ {} FILTER({test}) }}",
-            ways.pattern("?f", "?areaW")
-        ),
-        _ => format!(" {{ {meeting} }}"),
-    };
-    let area_wkt = wkt.clone();
-    // The area itself in the key while it is short, its hash beyond.
-    let area_key = if wkt.len() <= 256 {
-        wkt
-    } else {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        wkt.hash(&mut h);
-        format!("#{:016x}:{}", h.finish(), wkt.len())
-    };
-    let mut signature = format!("area={area_key}&rel={}", rel.name());
-    if rel == Rel::DWithin {
-        signature.push_str(&format!("&dist={dist:?}"));
+    let area = spec.read(entry, view)?;
+    Ok(Some(area.filter(
+        &collection.geometry,
+        "?f",
+        many,
+        Some((entry, view)),
+    )))
+}
+
+/// An area, a relation to it and a distance, as asked for: the `area`, `rel` and `dist` of the
+/// map and the OGC API's items, and the `area` object of a search (#1645).
+#[derive(Clone, Debug)]
+pub(crate) struct AreaSpec {
+    /// WKT, a resource's IRI, or `layer:{id}`.
+    area: String,
+    rel: Rel,
+    /// Metres; 0 but for `dwithin`.
+    dist: f64,
+}
+
+impl AreaSpec {
+    pub(crate) fn parse(
+        area: &str,
+        rel: Option<&str>,
+        dist: Option<&str>,
+    ) -> Result<Self, HttpError> {
+        let rel = Rel::parse(rel.unwrap_or_default())?;
+        let dist = match (rel, dist) {
+            (Rel::DWithin, Some(d)) => match d.trim().parse::<f64>() {
+                Ok(d) if (0.0..=MAX_DIST).contains(&d) => d,
+                _ => {
+                    return Err(HttpError::bad_request(format!(
+                        "dist={d}: metres, from 0 to {MAX_DIST}"
+                    )));
+                }
+            },
+            (Rel::DWithin, None) => {
+                return Err(HttpError::bad_request("rel=dwithin needs a dist"));
+            }
+            (_, Some(_)) => return Err(HttpError::bad_request("dist goes only with rel=dwithin")),
+            (_, None) => 0.0,
+        };
+        Ok(Self {
+            area: area.trim().to_owned(),
+            rel,
+            dist,
+        })
     }
-    let test = AreaTest {
-        function: match rel {
-            Rel::DWithin => format!("{GEOF}distance"),
-            _ => format!("{GEOF}{}", rel.function()),
-        },
-        dist: (rel == Rel::DWithin).then_some(dist),
-        disjoint: rel == Rel::Disjoint,
-        wkt: area_wkt,
-        window,
-    };
-    Ok(Some(AreaFilter {
-        sparql,
-        signature,
-        test: Some(test),
-    }))
+
+    /// The collection an area `layer:{id}` names.
+    pub(crate) fn layer(&self) -> Option<&str> {
+        self.area.strip_prefix(LAYER).map(str::trim)
+    }
+
+    /// The area with its geometry: its WKT, or that of the resource its IRI names, read under
+    /// `view`.
+    pub(crate) fn read(&self, entry: &Entry, view: &View) -> Result<Area, HttpError> {
+        let geometry = area_geometry(entry, view, &self.area)?;
+        let Term::Literal(literal) = wkt_literal(&geometry, &Crs::Crs84) else {
+            unreachable!("a WKT literal")
+        };
+        let wkt = literal.value().to_owned();
+        // The candidates: the area's box, widened by dist for dwithin.
+        let window = match self.rel {
+            Rel::DWithin => widened_box(&geometry, self.dist),
+            _ => wkt.clone(),
+        };
+        Ok(Area {
+            wkt,
+            window,
+            rel: self.rel,
+            dist: self.dist,
+        })
+    }
+}
+
+/// An area whose geometry is read ([`AreaSpec::read`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Area {
+    /// CRS84 WKT.
+    wkt: String,
+    /// Where the features that may pass are (see [`AreaTest::window`]).
+    window: String,
+    rel: Rel,
+    dist: f64,
+}
+
+impl Area {
+    /// The filter on `s` (a variable, as SPARQL text), whose geometries `ways` gives. With
+    /// `near`, a line way reads only the lines near the area ([`Ways::near`]) and the area's box
+    /// stands beside each way for the spatial index; without it, the SPARQL is plain, to be
+    /// read and to run elsewhere. `many`: see [`area_filter`].
+    pub(crate) fn filter(
+        &self,
+        ways: &Ways,
+        s: &str,
+        many: bool,
+        near: Option<(&Entry, &View)>,
+    ) -> AreaFilter {
+        let Self {
+            wkt,
+            window,
+            rel,
+            dist,
+        } = self;
+        let (rel, dist) = (*rel, *dist);
+        let hinted = near.is_some();
+        let ways = match near {
+            Some((entry, view)) => ways.near(entry, view, s, window),
+            None => ways.clone(),
+        };
+        let area_term = Literal::new_typed_literal(wkt, NamedNode::new_unchecked(WKT)).to_string();
+        let test = match rel {
+            Rel::DWithin => format!("<{GEOF}distance>(?areaW, {area_term}, <{METRE}>) <= {dist:?}"),
+            _ => format!("<{GEOF}{}>(?areaW, {area_term})", rel.function()),
+        };
+        // The candidates' geometries meet the window: beside each way, so that the spatial index
+        // finds them, as for `bbox` (#881: `rel=within` read every feature's geometries, 50 times
+        // slower). Not for disjoint, whose geometries need not meet it, nor for dwithin, whose
+        // widened box stops at the antimeridian.
+        let beside = match rel {
+            // The test itself is that one.
+            Rel::Intersects => format!("FILTER({test})"),
+            Rel::Disjoint | Rel::DWithin => String::new(),
+            _ if !hinted => String::new(),
+            _ => format!(
+                "FILTER(<{GEOF}sfIntersects>(?areaW, {}))",
+                Literal::new_typed_literal(window, NamedNode::new_unchecked(WKT))
+            ),
+        };
+        let after = match rel {
+            Rel::Intersects => String::new(),
+            _ => format!(" FILTER({test})"),
+        };
+        let meeting = format!(
+            "SELECT DISTINCT {s} WHERE {{ {}{after} }}",
+            ways.filtered(s, "?areaW", &beside)
+        );
+        // Disjoint: the features that meet the area taken away, all at once for many features,
+        // or tested on each of a few (a tile's, a page's: 10 to 50 times faster there). The
+        // tiles, facets and items read only features with a geometry, so one without any is
+        // never kept.
+        let sparql = match rel {
+            Rel::Disjoint if many => format!(" MINUS {{ {meeting} }}"),
+            Rel::Disjoint => format!(
+                " FILTER NOT EXISTS {{ {} FILTER({test}) }}",
+                ways.pattern(s, "?areaW")
+            ),
+            _ => format!(" {{ {meeting} }}"),
+        };
+        // The area itself in the key while it is short, its hash beyond.
+        let area_key = if wkt.len() <= 256 {
+            wkt.clone()
+        } else {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            wkt.hash(&mut h);
+            format!("#{:016x}:{}", h.finish(), wkt.len())
+        };
+        let mut signature = format!("area={area_key}&rel={}", rel.name());
+        if rel == Rel::DWithin {
+            signature.push_str(&format!("&dist={dist:?}"));
+        }
+        let test = AreaTest {
+            function: match rel {
+                Rel::DWithin => format!("{GEOF}distance"),
+                _ => format!("{GEOF}{}", rel.function()),
+            },
+            dist: (rel == Rel::DWithin).then_some(dist),
+            disjoint: rel == Rel::Disjoint,
+            wkt: wkt.clone(),
+            window: window.clone(),
+        };
+        AreaFilter {
+            sparql,
+            signature,
+            test: Some(test),
+        }
+    }
+
+    /// Whether the area keeps resources that have no geometry in it (`disjoint`): a reader that
+    /// does not bind the geometries then asks for one itself.
+    pub(crate) fn is_disjoint(&self) -> bool {
+        self.rel == Rel::Disjoint
+    }
 }
 
 /// What an `area=layer:{id}` filters: the features of `collection`, among `layers`, within

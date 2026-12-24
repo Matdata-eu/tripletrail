@@ -669,6 +669,28 @@ curl -s -G http://localhost:7878/ds/search/results \
 "label":"Brussels-South"
 ```
 
+An area can also be any geometry, as WKT or as the IRI of a resource that has one, with a
+relation to it: `intersects`, `within`, `contains`, `touches`, `crosses`, `overlaps`, `disjoint`
+or `dwithin` (within `dist` metres), as on the map. These are the stations at most 20 km from
+Mechelen, itself included:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
+  "class": "Station",
+  "area": {"geometry": "https://example.org/rail#MEC", "rel": "dwithin", "dist": 20000}}' \
+  | grep -o '"label":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"label":"Brussels-North"
+"label":"Mechelen"
+```
+
+A long polygon does not fit in an address: send the same parameters as a form instead, with
+`--data-urlencode` and no `-G`.
+
 The facets' values and the suggestions come from `/ds/search/values`. `at` names the condition
 to leave out, the facet's own, so each count is what that value alone would give with the other
 filters. Here a facet of the stations sections leave from, with Brussels-South ticked and the

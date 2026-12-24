@@ -3398,13 +3398,13 @@ fn route(
         }
     };
     let asked = segments.first().copied().unwrap_or_default();
-    // `search/similar`, `search/results` and `search/sparql` read as a GET also when their parameters come as
-    // a form.
+    // `search/similar`, `search/results`, `search/values` and `search/sparql` read as a GET also
+    // when their parameters come as a form.
     let reads = matches!(method, Method::Get | Method::Head)
         || (service == "ogc" && method == Method::Options)
         || (service == "search"
             && method == Method::Post
-            && matches!(segments.get(2..), Some([w]) if matches!(*w, "similar" | "results" | "sparql")));
+            && matches!(segments.get(2..), Some([w]) if matches!(*w, "similar" | "results" | "values" | "sparql")));
     // A caller that may read only some graphs gets the services that keep to them.
     let partial_ok = matches!(
         service,
@@ -3781,9 +3781,10 @@ fn route(
             match method {
                 Method::Get | Method::Head => {}
                 // A long query vector (768 numbers make 17 KB) does not fit in a URL behind
-                // most proxies: `similar` also takes its parameters as a form; so does
-                // `results` and `sparql`, whose model may list up to 1,000 `ids` (#1494).
-                Method::Post if matches!(what, "similar" | "results" | "sparql") => {
+                // most proxies: `similar` also takes its parameters as a form; so do
+                // `results`, `values` and `sparql`, whose model may list up to 1,000 `ids`
+                // (#1494) or hold a long area (#1645).
+                Method::Post if matches!(what, "similar" | "results" | "values" | "sparql") => {
                     let kind = request_header(request, "Content-Type")
                         .and_then(|t| t.split(';').next())
                         .map(str::trim);
