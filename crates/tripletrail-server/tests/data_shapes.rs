@@ -133,3 +133,79 @@ fn a_dataset_can_run_on_the_shapes_in_its_data_alone() {
     let only = classes(&base);
     assert_eq!(only, vec!["http://example.com/Station".to_owned()]);
 }
+
+/// A dry change of a track to 900 km/h: its violations.
+fn violations(base: &str) -> Vec<serde_json::Value> {
+    let track = "https%3A%2F%2Fexample.org%2Frail%23T1";
+    let r = ureq::request("PATCH", &format!("{base}/kg/api/v1/Track/{track}?dry=true"))
+        .set("Content-Type", "application/merge-patch+json")
+        .send_string(r#"{"maxSpeed":900}"#)
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+    answer["violations"].as_array().unwrap().clone()
+}
+
+/// A SPARQL constraint in the data takes its prefixes from an ontology (#1723): the record is
+/// checked, and the effective set compiles on its own. When the prefix is missing, the answer
+/// says that nothing was checked, and is not an empty list.
+#[test]
+fn a_record_is_checked_with_the_prefixes_of_the_data_or_said_not_to_be() {
+    let dir = tripletrail_testdir::tempdir("data-shapes-prefixes");
+    let base = start(&dir);
+    update(
+        &base,
+        r#"PREFIX ex: <https://example.org/rail#> PREFIX sh: <http://www.w3.org/ns/shacl#>
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX owl: <http://www.w3.org/2002/07/owl#>
+        INSERT DATA {
+          ex:onto a owl:Ontology ;
+            sh:declare [ sh:prefix "ex" ; sh:namespace "https://example.org/rail#"^^xsd:anyURI ] .
+          ex:TrackShape a sh:NodeShape ; sh:targetClass ex:Track ;
+            sh:property [ sh:path ex:maxSpeed ; sh:maxInclusive 250 ] ;
+            sh:sparql [ sh:prefixes ex:onto ; sh:message "Ends before it starts" ;
+              sh:select "SELECT $this WHERE { $this ex:kmFrom ?a ; ex:kmTo ?b FILTER(?b <= ?a) }" ] .
+          ex:T1 a ex:Track ; ex:maxSpeed 120 ; ex:kmFrom 1.0 ; ex:kmTo 2.5 . }"#,
+    );
+    let found = violations(&base);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["constraint"], "sh:maxInclusive");
+    assert_eq!(found[0]["key"], "maxSpeed");
+
+    // "Validate before and after" on the Shapes page runs too: at 100 km/h the track breaks it.
+    let r = ureq::post(&format!(
+        "{base}/$/datasets/kg/shapes/edit?dry=true&validate=true"
+    ))
+    .set("Content-Type", "application/json")
+    .send_string(
+        r#"{"changes":[{"shape":"https://example.org/rail#TrackShape",
+            "path":"https://example.org/rail#maxSpeed","constraint":"maxInclusive","value":100}]}"#,
+    )
+    .unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+    let new = answer["validation"]["newResults"].as_array().unwrap();
+    assert_eq!(new.len(), 1, "{answer}");
+
+    // The whole set as Turtle holds the declaration: it compiles elsewhere too.
+    let turtle = ureq::get(&format!("{base}/$/datasets/kg/shapes"))
+        .set("Accept", "text/turtle")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    let mut graph = tripletrail::oxigraph::model::Graph::new();
+    for q in tripletrail::oxigraph::io::RdfParser::from_format(RdfFormat::Turtle)
+        .for_slice(turtle.as_bytes())
+    {
+        graph.insert(&tripletrail::oxigraph::model::Triple::from(q.unwrap()));
+    }
+    tripletrail::shacl::Shapes::compile(&graph).unwrap();
+
+    update(
+        &base,
+        "DELETE WHERE { ?o <http://www.w3.org/ns/shacl#declare> ?d }",
+    );
+    let found = violations(&base);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["constraint"], "notChecked");
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(message.contains("unknown prefix ex:"), "{message}");
+}
