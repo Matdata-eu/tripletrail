@@ -258,6 +258,10 @@ jobs:
       # workspace builds it (a patched dependency: `cargo test --all` leaves it out).
       - name: Tests of the vendored SPARQL evaluator
         run: cargo test -p spareval --lib
+      # A project outside the workspace, made from docs/library.md, builds and runs (#1724): Cargo
+      # ignores the workspace's [patch] section there.
+      - name: The project of docs/library.md
+        run: python3 -I .github/scripts/library-project.py
       # A venv keeps the job's packages out of the runner's own Python.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: runner.environment == 'github-hosted'
