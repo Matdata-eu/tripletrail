@@ -1583,20 +1583,16 @@ impl QuadIndex {
         self.fold_spog(quads.iter().map(|q| (*q, 1)).collect());
     }
 
-    /// Moves the deltas into runs before a large fold, which decides whether a permutation is
-    /// written again in full: a segment that has runs, or is large enough to get them, is
-    /// not rewritten here, so that the fold does not write it a second time (#1563).
-    fn compact_before_fold(&mut self) {
+    /// Moves the deltas into runs before a large fold (#1563), never writing a segment again:
+    /// the fold that follows counts the runs when it decides whether to, so that no
+    /// permutation is written twice.
+    fn delta_to_runs(&mut self) {
         if self.delta_len() == 0 {
             return;
         }
         let spill = self.spill.clone();
-        let pinned = self.pinned;
         self.perms.par_iter_mut().for_each(|perm| {
-            let keep = pinned
-                || !perm.runs.is_empty()
-                || perm.segment.len >= RUNS_FROM.load(Ordering::Relaxed);
-            *perm = perm.folded(&perm.flat().merged(), spill.as_deref(), keep).0;
+            *perm = perm.folded(&perm.flat().merged(), spill.as_deref(), true).0;
         });
     }
 
@@ -1608,10 +1604,22 @@ impl QuadIndex {
     /// Many changes are folded in place, without a copy of the list (#1563): they are the same
     /// after, in another order.
     pub(crate) fn fold_in(&mut self, changes: &mut NetChanges) -> Folded {
-        if changes.len() >= sequential_fold_from() {
-            return self.fold_in_place(changes);
-        }
         let start = std::time::Instant::now();
+        // A commit's changes are net against the quads it started from, so each changes
+        // something. Looked up all the same, as one that does not would leave a quad twice
+        // in a segment: then the list is copied without it, below.
+        if changes.len() >= sequential_fold_from()
+            && changes
+                .signed()
+                .par_iter()
+                .all(|(q, sign)| (*sign > 0) != self.contains(q))
+        {
+            let looked_up = start.elapsed();
+            return Folded {
+                looked_up,
+                rewritten: self.fold_in_place(changes),
+            };
+        }
         let current = self.perms[0].flat().merged();
         // Which changes change anything, looked up in parallel: a large write is mostly
         // misses in the segment, each a seek (#292).
@@ -1650,18 +1658,11 @@ impl QuadIndex {
         }
     }
 
-    /// [`Self::fold_in`] in the list itself. The changes are taken as they are: a commit's are
-    /// net against the quads it started from, so looking each of them up finds nothing.
-    fn fold_in_place(&mut self, changes: &mut NetChanges) -> Folded {
+    /// [`Self::fold_in`] in the list itself, whose changes each change something.
+    fn fold_in_place(&mut self, changes: &mut NetChanges) -> Vec<Rewrite> {
         // Not into the list, which holds this commit's changes and nothing else.
-        self.compact_before_fold();
+        self.delta_to_runs();
         let delta = changes.signed_mut();
-        debug_assert!(
-            delta
-                .par_iter()
-                .all(|(q, sign)| (*sign > 0) != self.contains(q)),
-            "each change of a commit changes something"
-        );
         self.len = (self.len as i64 + delta.iter().map(|c| c.1).sum::<i64>()) as usize;
         delta.par_sort_unstable();
         let rewritten = self.fold_one_by_one(delta);
@@ -1669,10 +1670,7 @@ impl QuadIndex {
         delta
             .par_iter_mut()
             .for_each(|(q, _)| *q = permute(q, &back));
-        Folded {
-            looked_up: std::time::Duration::ZERO,
-            rewritten,
-        }
+        rewritten
     }
 
     /// Folds `delta`, the sorted SPOG changes relative to the segments, into the permutations
@@ -2816,6 +2814,25 @@ mod fold_in_place {
             assert_eq!(list, changes, "round {round}");
         }
         assert!(runs > 20, "{runs}");
+    }
+
+    /// A list with a change that changes nothing, which a commit should not hold, leaves no
+    /// quad twice (#1563).
+    #[test]
+    fn a_change_that_is_not_net_is_left_out_of_a_large_fold() {
+        let base: Vec<Key> = (0..500u64).map(|i| [i % 97, i % 7, i, i % 4]).collect();
+        let mut index = QuadIndex::from_quads(base.clone());
+        let mut changes: Vec<(Key, bool)> =
+            (0..300u64).map(|i| ([900 + i, 1, i, 0], true)).collect();
+        changes.push((base[3], true));
+        changes.push(([5000, 1, 1, 1], false));
+        SEQUENTIAL_FOLD_FROM_IN_TESTS.with(|c| c.set(1));
+        index.fold_in(&mut changes.into_iter().collect());
+        SEQUENTIAL_FOLD_FROM_IN_TESTS.with(|c| c.set(SEQUENTIAL_FOLD_FROM));
+        assert_eq!(index.len, 800);
+        for perm in &index.perms {
+            assert_eq!(perm.stored_range([0; 4], [u64::MAX; 4]).count(), 800);
+        }
     }
 }
 
