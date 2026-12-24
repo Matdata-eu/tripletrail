@@ -3470,12 +3470,16 @@ impl<'a> Rewriter<'a> {
                             }
                         }
                     }
+                    // A block left out below takes its distances with it: its BIND stays, and
+                    // that of an earlier join's block is still bound there.
+                    let bound = self.distance_bound.clone();
                     if let Some((values, sides)) =
                         self.join_values(plan, (&a, &b), &inner, &given, &left, &conjuncts)
                     {
                         // The block must bind what links it, or the join would not hold.
                         let scope = in_scope(&values);
                         if !linked.iter().all(|v| scope.contains(v)) {
+                            self.distance_bound = bound;
                             continue;
                         }
                         let rows = block_rows(&values);
@@ -3484,8 +3488,7 @@ impl<'a> Rewriter<'a> {
                             note_slow(started, || {
                                 format!("{} left to the FILTER: {rows} more pairs", plan.conjunct)
                             });
-                            // Without its block, the join's distances are nowhere: the BIND stays.
-                            self.distance_bound = None;
+                            self.distance_bound = bound;
                             continue;
                         }
                         pairs_total = pairs_total.saturating_add(rows);
