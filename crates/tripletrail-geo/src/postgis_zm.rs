@@ -1210,6 +1210,19 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             point_zm(num(x)?, num(y)?, None, Some(num(m)?), Crs::Crs84)
         }),
     );
+    // The third argument is the SRID, as in PostGIS: only `ST_MakePoint` takes a height there.
+    add(
+        ST,
+        "ST_Point",
+        func(|args| {
+            let (x, y, srid) = match args {
+                [x, y] => (x, y, None),
+                [x, y, srid] => (x, y, Some(srid)),
+                _ => return None,
+            };
+            point_zm(num(x)?, num(y)?, None, None, srid_arg(srid)?)
+        }),
+    );
     add(
         ST,
         "ST_PointZ",
