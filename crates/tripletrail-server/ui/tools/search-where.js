@@ -68,7 +68,7 @@ const metres = (m) => (m < 1000 ? m + " m" : Math.round(m) / 1000 + " km");
 
 /** A `POINT` as the facet writes it (longitude, latitude), as numbers, or null. */
 function pointOf(geometry) {
-  const m = typeof geometry === "string" && /^\s*POINT\s*\(\s*(-?[\d.]+)\s+(-?[\d.]+)\s*\)\s*$/i.exec(geometry);
+  const m = typeof geometry === "string" && /^\s*POINT\s*\(\s*(-?[\d.]+(?:e-?\d+)?)\s+(-?[\d.]+(?:e-?\d+)?)\s*\)\s*$/i.exec(geometry);
   return m ? [Number(m[1]), Number(m[2])] : null;
 }
 

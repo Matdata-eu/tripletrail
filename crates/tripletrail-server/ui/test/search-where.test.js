@@ -56,6 +56,7 @@ test("the way an area was given", () => {
   assert.equal(W.wayOf(BOX), "place");
   assert.equal(W.wayOf({ geometry: BXS, rel: "within" }), "place");
   assert.equal(W.wayOf({ geometry: "POINT(4 50)", rel: "dwithin", dist: 5 }), "point");
+  assert.equal(W.wayOf({ geometry: W.pointWkt("1e-7", "50"), rel: "dwithin", dist: 5 }), "point");
   assert.equal(W.wayOf({ geometry: "POINT(4 50)", rel: "intersects" }), "geometry");
   assert.equal(W.wayOf({ geometry: "LINESTRING(4 50, 5 51)", rel: "dwithin", dist: 5 }), "geometry");
 });
