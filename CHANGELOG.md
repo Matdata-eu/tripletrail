@@ -97,6 +97,10 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- A JSON-LD file that names a remote context (`"@context": "https://schema.org/"`) is refused with a
+  message that names the context and says what to do: TripleTrail does not fetch it, so put the
+  context in the file, or convert the file to Turtle or N-Triples first. Before, the message was "No
+  LoadDocumentCallback has been set to load remote contexts" (#1768).
 
 ## 0.7.0 - 2026-12-23
 

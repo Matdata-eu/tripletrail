@@ -43,6 +43,7 @@ fn an_upload_names_the_remote_context_and_the_way_out() {
         ureq::post(url)
             .set("Content-Type", "application/ld+json")
             .send_string(body)
+            .map_err(Box::new)
     };
     // The Graph Store Protocol (a graph, the dataset) and RDF4J's statements.
     for url in [
@@ -51,7 +52,7 @@ fn an_upload_names_the_remote_context_and_the_way_out() {
         format!("{root}/repositories/ds/statements"),
     ] {
         for body in [REMOTE, &large] {
-            match send(&url, body) {
+            match send(&url, body).map_err(|e| *e) {
                 Err(ureq::Error::Status(400, r)) => clear(&r.into_string().unwrap()),
                 other => panic!("{url}: {other:?}"),
             }
