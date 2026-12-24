@@ -93,6 +93,7 @@ function mapQuery(model, layers, others) {
   if (q.has("area") && rel === "dwithin") q.set("dist", String(dist));
   // The place's name, which the Map page shows and gives back (#1671).
   if (q.has("area") && model.areaLabel) q.set("area-label", model.areaLabel);
+  if (model.nearSaid) left.push(model.nearSaid);
   const hide = (others || []).filter((id) => !layers.some((l) => l.id === id));
   if (hide.length) q.set("hide", hide.join(","));
   return { query: q.toString(), left };

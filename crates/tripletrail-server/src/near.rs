@@ -197,6 +197,7 @@ impl Near<'_> {
                 if before.is_none() {
                     bytes += s.as_str().len() + if self.nearest { 28 } else { 3 };
                     if bytes > list_bytes {
+                        // The Search page knows this message by its text (search-near.js).
                         return Err(HttpError(
                             503,
                             format!(

@@ -598,6 +598,16 @@ cross it, partly overlap it, or are outside it (a pasted geometry takes the same
 cards and the map follow, and the chip reads as a sentence, such as "within 20 km of Mechelen".
 **Search anywhere**, or × on the chip, takes the place away.
 
+**Near another class**, lower in the same facet, keeps the results that lie near something else in
+the data, such as the signals near a level crossing. Pick the **Class**, which lists the classes
+with geometries and offers the search's own as "Another …", and type how many **Metres away** it
+may be. Below it are the facets of that other class: they narrow what the results must be near,
+their numbers count that class, and a line tells how many of it are left. The chip reads "within
+50 m of a level crossing whose status is open", and × on it takes the filter away. With a place
+as well, results must be near the one and lie as asked to the other; the other class's own
+resources may be outside the place. The page's link, a saved search and the SPARQL keep all of
+it. The Map page has no such filter, so **Open on the Map page** says that it shows more.
+
 The place is found with the search by name, where `geometry=true` keeps the resources that have
 a geometry:
 
@@ -721,7 +731,7 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
 - **Copy link** gives a link that opens the same search, the class, text, conditions,
   columns, sort and view included.
 - **Download ▾ CSV** downloads the matching results with the shown columns, up to 10,000 rows
-  (the `f=csv` answer below).
+  (the `f=csv` answer below). When more match, the page says how many of them the file has.
 - **SPARQL ▾** shows the SPARQL of the search, with a button to copy it, and **Open in Query**
   puts it in a new tab of the Query page, to refine it there.
 
@@ -799,9 +809,9 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 "label":"Mechelen"
 ```
 
-`near` keeps the resources that lie within a distance of those of another class, or of others of
-the same class. It takes that class, a distance in metres and, in its own `where`, the
-conditions the others meet. These are the stations with another station named after Brussels
+The **Near another class** filter above is `near`, which keeps the resources that lie within a
+distance of those of another class, or of others of the same class. It takes that class, a
+distance in metres and, in its own `where`, the conditions the others meet. These are the stations with another station named after Brussels
 at most 3 km away:
 
 <!-- test: run -->
@@ -1115,7 +1125,9 @@ When you may write the dataset (on a server with tokens, see
 [Access control](12-access-control.md)), the grid has **+ New** and a record has **Edit**. Both open the record as a form of
 the keys you can write: a box per value, drawn by its editor (a checkbox for a boolean, a date
 picker for a date, a number box for a number), a row per language for text with a language,
-and **+ Add** for a key that takes several values. The form is headed by the record's name
+and **+ Add** for a key that takes several values. A date and time has its time zone beside it:
+an existing value keeps the zone it has (`Z`, `+01:00` or none), a new one starts with your
+browser's, and you can pick UTC or no zone. The form is headed by the record's name
 (*Edit Brussels-Central*). A reference shows the record it holds by name, `S05` for a section
 without a label, with its IRI when you hover the box. A reference to another record is found by
 its name: type a few letters and pick it from the list. A name typed in full is taken when you

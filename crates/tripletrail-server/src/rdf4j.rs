@@ -58,6 +58,9 @@ const DEFAULT_NAMESPACES: [(&str, &str); 10] = [
     ("geof", "http://www.opengis.net/def/function/geosparql/"),
     ("sf", "http://www.opengis.net/ont/sf#"),
 ];
+/// GraphDB's names for the asserted and the inferred statements, in `FROM`.
+const GRAPHDB_EXPLICIT: &str = "http://www.ontotext.com/explicit";
+const GRAPHDB_IMPLICIT: &str = "http://www.ontotext.com/implicit";
 /// Where a dataset directory keeps its namespaces.
 const NAMESPACES_FILE: &str = "namespaces.json";
 
@@ -751,6 +754,9 @@ fn query_reply(
         params,
         entry.engine.union_default_graph() || declares_dataset(&query),
     )?;
+    if let Some(dataset) = inference_dataset(&entry.engine, params, &query, &options)? {
+        options.dataset = Some(dataset);
+    }
     options.readable = readable;
     options.row_rules = row_rules;
     loop {
@@ -783,6 +789,117 @@ fn query_reply(
             other => other,
         });
     }
+}
+
+/// Whether the request's `infer` parameter asks for inferred statements too, as it does
+/// without one. RDF4J's server reads anything but `true` as `false`.
+fn infers(params: &Params) -> bool {
+    params
+        .get("infer")
+        .is_none_or(|v| v.is_empty() || v.eq_ignore_ascii_case("true"))
+}
+
+/// The graph of the kept entailment, when the request leaves inferred statements out.
+fn left_out(engine: &Engine, params: &Params) -> Option<NamedNode> {
+    if infers(params) {
+        return None;
+    }
+    engine.kept_entailment().map(|(graph, _)| graph)
+}
+
+/// The dataset of a query that says which statements it reads by how they came about: with
+/// `infer=false` the one it would read without the graph of the kept entailment, and with
+/// GraphDB's `FROM onto:explicit` or `onto:implicit` everything but that graph, or only it.
+/// `None` for other queries, which keep the dataset they have.
+fn inference_dataset(
+    engine: &Engine,
+    params: &Params,
+    query: &str,
+    options: &tripletrail::QueryOptions,
+) -> Result<Option<tripletrail::oxigraph::sparql::QueryDataset>, HttpError> {
+    use tripletrail::oxigraph::sparql::{QueryDataset, SparqlEvaluator};
+    // The names may be written with a prefix.
+    let graphdb = |text: &str| text.contains("http://www.ontotext.com/");
+    let hidden = left_out(engine, params);
+    if hidden.is_none() && !graphdb(query) && !params.0.iter().any(|(_, v)| graphdb(v)) {
+        return Ok(None);
+    }
+    // The graphs the request or the query names; the request's come first, as in SPARQL.
+    let named_in = |d: &QueryDataset| {
+        (
+            d.default_graph_graphs().map(<[_]>::to_vec),
+            d.available_named_graphs().map(<[_]>::to_vec),
+        )
+    };
+    let (default, named) = match &options.dataset {
+        Some(dataset) => named_in(dataset),
+        None if declares_dataset(query) => {
+            let malformed = |e: String| HttpError::bad_request(format!("MALFORMED QUERY: {e}"));
+            tripletrail::complexity::check_nesting(query).map_err(|e| malformed(e.to_string()))?;
+            let defined = tripletrail::without_defines(query).map_err(malformed)?;
+            let query = defined.as_ref().map_or(query, |(rest, _)| rest.as_str());
+            named_in(
+                SparqlEvaluator::new()
+                    .parse_query(query)
+                    .map_err(|e| malformed(e.to_string()))?
+                    .dataset(),
+            )
+        }
+        None => (None, None),
+    };
+    let is = |g: &GraphName, iri: &str| matches!(g, GraphName::NamedNode(n) if n.as_str() == iri);
+    let by_origin = default
+        .iter()
+        .flatten()
+        .any(|g| is(g, GRAPHDB_EXPLICIT) || is(g, GRAPHDB_IMPLICIT));
+    if hidden.is_none() && !by_origin {
+        return Ok(None);
+    }
+    let inferred = engine.kept_entailment().map(|(graph, _)| graph);
+    let asserted: Vec<NamedOrBlankNode> = engine
+        .store()
+        .named_graphs()?
+        .into_iter()
+        .filter(|g| !matches!((g, &inferred), (NamedOrBlankNode::NamedNode(g), Some(i)) if g == i))
+        .collect();
+    let explicit =
+        || std::iter::once(GraphName::DefaultGraph).chain(asserted.iter().cloned().map(Into::into));
+    let mut graphs: Vec<GraphName> = Vec::new();
+    match default {
+        None => graphs.extend(explicit()),
+        Some(default) => {
+            for graph in default {
+                if is(&graph, GRAPHDB_EXPLICIT) {
+                    graphs.extend(explicit());
+                } else if is(&graph, GRAPHDB_IMPLICIT) {
+                    graphs.extend(inferred.clone().map(GraphName::from));
+                } else {
+                    graphs.push(graph);
+                }
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    graphs
+        .retain(|g| !hidden.as_ref().is_some_and(|h| is(g, h.as_str())) && seen.insert(g.clone()));
+    let mut dataset = QueryDataset::new();
+    dataset.set_default_graph(graphs);
+    match named {
+        None => {
+            dataset.set_available_named_graphs(asserted);
+            // `GRAPH` still reads the default graph by its name.
+            dataset.set_unlisted_named_graphs(vec![
+                NamedNode::new_unchecked(tripletrail::store::STORED_DEFAULT_GRAPH).into(),
+            ]);
+        }
+        Some(mut named) => {
+            named.retain(
+                |g| !matches!((g, &hidden), (NamedOrBlankNode::NamedNode(g), Some(h)) if g == h),
+            );
+            dataset.set_available_named_graphs(named);
+        }
+    }
+    Ok(Some(dataset))
 }
 
 /// Whether a query has a `FROM` (or `FROM NAMED`) clause.
@@ -1188,7 +1305,7 @@ fn term(params: &Params, name: &str) -> Result<Option<Term>, HttpError> {
 
 /// `GET .../statements`: the matching statements, as a quad format when the client takes one.
 /// The statements matching the `subj`, `pred`, `obj` and `context` parameters, in the
-/// `readable` graphs only when given (#203).
+/// `readable` graphs only when given (#203), and without the inferred ones with `infer=false`.
 fn statements(
     engine: &Engine,
     request: &Request,
@@ -1211,6 +1328,7 @@ fn statements(
     let graphs = contexts(params)?;
     let format = crate::rdf_format(request, params, RdfFormat::NQuads, true)?;
     let store = engine.store().clone();
+    let hidden = left_out(engine, params).map(GraphName::from);
     Reply::stream(format.media_type(), move |out| {
         let mut serializer = RdfSerializer::from_format(format).for_writer(out);
         let graphs: Vec<Option<GraphName>> = match graphs {
@@ -1236,6 +1354,7 @@ fn statements(
                 if !readable
                     .as_ref()
                     .is_none_or(|r| r.contains(quad.graph_name.as_ref()))
+                    || hidden.as_ref() == Some(&quad.graph_name)
                 {
                     continue;
                 }
