@@ -23,6 +23,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
 use tripletrail_server::auth::{sha256, to_hex};
@@ -630,6 +631,9 @@ fn paths() -> Vec<String> {
         r#"{"class":"Feature","area":{"geometry":"urn:x:wip0"}}"#,
         r#"{"class":"Feature","area":{"geometry":"urn:x:rel1","rel":"dwithin","dist":500000}}"#,
         r#"{"class":"Feature","area":{"geometry":[2,2,7,7],"rel":"disjoint"}}"#,
+        // Near another (#1677): a hidden resource lets none through.
+        r#"{"class":"Feature","near":{"class":"Feature","dist":200000}}"#,
+        r#"{"class":"Feature","near":{"class":"Feature","dist":1000000,"where":[{"key":"kind","op":"is","value":"wip"}]}}"#,
     ] {
         paths.push(format!("/ds/search/results?limit=1000&m={}", encode(m)));
         paths.push(format!("/ds/search/sparql?m={}", encode(m)));
@@ -686,6 +690,24 @@ fn paths() -> Vec<String> {
     paths
 }
 
+/// Asks the server at `base` for the OGC API's collections until each has its extent. They are
+/// made on a thread, and an answer comes without those that take longer than a moment: one
+/// server of a pair would then have an extent that the other lacks (#1651).
+fn wait_for_extents(base: &str) {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (status, _, body) = ask(base, "GET", "/ds/ogc/collections?f=json", None);
+        assert_eq!(status, 200, "{body}");
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        let collections = answer["collections"].as_array().unwrap();
+        if collections.iter().all(|c| c["extent"].is_object()) {
+            return;
+        }
+        assert!(Instant::now() < until, "no extents after a minute: {body}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Asks both servers of `pair` everything, twice, and fails with the answers that differ.
 fn compare(pair: &Pair) {
     let shortcuts = pair.engine.view_shortcuts_taken();
@@ -724,6 +746,8 @@ fn compare(pair: &Pair) {
             panic!("{path}: {e}");
         }
     }
+    wait_for_extents(&pair.a);
+    wait_for_extents(&pair.b);
     // Twice: the second time from the caches.
     let mut answered = 0;
     for _ in 0..2 {
