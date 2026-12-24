@@ -4391,7 +4391,7 @@ dataset answers 405.
 
 The drafted lift (#275) is the file in its own vocabulary, mechanically: nothing is
 interpreted, and nothing is dropped but empty values (interpreting it is the uplift's work).
-From the first 2,000 triples of the file's Facade-X graph it finds the kinds of records: the
+From the first records of the file's Facade-X graph it finds the kinds of records: the
 rows of a table (named after the file), the XML elements of one name, the objects under one
 JSON or YAML key, and the document itself when it has keys. Each kind becomes a class, each
 column, key or attribute a property, and records in records links under the key or element
