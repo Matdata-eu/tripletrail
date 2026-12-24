@@ -5,12 +5,15 @@
 //! settings that have no home of their own (its directory when not `<location>/<name>`, its
 //! mode, its union default graph and its kept entailment), and every alias as it stands. The
 //! datasets of the start flags are not recorded: the flags bring them back, and win over the
-//! file for a name they give. It is written whole after each change, to a temporary file that
+//! file for a name they give. One of theirs that the admin API removed with its files is recorded
+//! as removed (#1818): the flags, which still name it, would make it again, empty. The file is
+//! written whole after each change, to a temporary file that
 //! is then renamed over it, so that a crash leaves the old state or the new one.
 
 use crate::State;
 use crate::admin::{Alias, Mode, parse_time, rfc3339};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -51,16 +54,21 @@ pub(crate) struct Aliased {
 pub(crate) struct Kept {
     pub(crate) datasets: Vec<Dataset>,
     pub(crate) aliases: Vec<Aliased>,
+    /// The datasets of the start flags that the admin API removed with their files (#1818).
+    pub(crate) removed: BTreeSet<String>,
 }
 
 /// What the server keeps in the file: the datasets it records, and the entries read from the
 /// file that it does not serve (not yet, while it starts, or because their directory or target
 /// is missing). Those are written back as they were, so that no change made meanwhile drops
 /// them; serving a dataset or alias of that name, or removing it through the admin API, does.
+/// `unserved.removed` holds the removed datasets of the start flags, those of this run too.
 #[derive(Debug, Default)]
 pub(crate) struct Book {
-    pub(crate) recorded: std::collections::BTreeSet<String>,
+    pub(crate) recorded: BTreeSet<String>,
     pub(crate) unserved: Kept,
+    /// The datasets that the start flags name.
+    flags: BTreeSet<String>,
 }
 
 impl Book {
@@ -68,9 +76,26 @@ impl Book {
     /// it.
     pub(crate) fn read(location: &Path) -> Result<Self, String> {
         Ok(Self {
-            recorded: std::collections::BTreeSet::new(),
             unserved: read(location)?,
+            ..Self::default()
         })
+    }
+
+    /// Takes the datasets that the start flags name, each with its directory, and answers those
+    /// not to serve: removed with their files through the admin API, and not there again since
+    /// (a `tripletrail load` may have made it anew).
+    pub(crate) fn flags(&mut self, flags: Vec<(String, PathBuf)>) -> BTreeSet<String> {
+        for (name, dir) in flags {
+            if is_store(&dir) {
+                self.unserved.removed.remove(&name);
+            }
+            self.flags.insert(name);
+        }
+        self.unserved
+            .removed
+            .intersection(&self.flags)
+            .cloned()
+            .collect()
     }
 
     /// The names of the entries not served, each with the dataset it means.
@@ -92,6 +117,21 @@ pub(crate) fn forget(state: &State, name: &str) -> bool {
     book.unserved.datasets.retain(|d| d.name != name);
     book.unserved.aliases.retain(|a| a.name != name);
     before != book.unserved.datasets.len() + book.unserved.aliases.len()
+}
+
+/// Whether `dir` holds a store: its lock file is there from its first open, its `CURRENT` only
+/// from its first checkpoint. Opening anything else would start an empty store.
+fn is_store(dir: &Path) -> bool {
+    dir.join("LOCK").is_file() || dir.join("CURRENT").is_file()
+}
+
+/// Notes that the admin API removes the dataset `name` with its files: when the start flags
+/// name it, the next start must not make it again (#1818).
+pub(crate) fn note_removed(state: &State, name: &str) {
+    let mut book = state.kept.lock_unpoisoned();
+    if book.flags.contains(name) {
+        book.unserved.removed.insert(name.to_owned());
+    }
 }
 
 /// The file's text for `kept`.
@@ -134,13 +174,16 @@ pub(crate) fn render(kept: &Kept) -> String {
             Value::Object(v)
         })
         .collect();
-    let mut text = serde_json::to_string_pretty(&json!({
+    let mut file = json!({
         "version": VERSION,
         "writtenBy": concat!("TripleTrail ", env!("CARGO_PKG_VERSION")),
         "datasets": datasets,
         "aliases": aliases,
-    }))
-    .unwrap_or_default();
+    });
+    if !kept.removed.is_empty() {
+        file["removed"] = json!(kept.removed);
+    }
+    let mut text = serde_json::to_string_pretty(&file).unwrap_or_default();
     text.push('\n');
     text
 }
@@ -211,6 +254,14 @@ pub(crate) fn parse(text: &str) -> Result<Kept, String> {
             since: a["since"].as_str().and_then(parse_time),
             name,
         });
+    }
+    for name in v["removed"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        let name = name.as_str().ok_or("\"removed\" holds names")?;
+        kept.removed.insert(name.to_owned());
     }
     Ok(kept)
 }
@@ -286,7 +337,11 @@ fn current(state: &State, book: &mut Book) -> Kept {
     aliases.extend(book.unserved.aliases.iter().cloned());
     datasets.sort_by(|a, b| a.name.cmp(&b.name));
     aliases.sort_by(|a, b| a.name.cmp(&b.name));
-    Kept { datasets, aliases }
+    Kept {
+        datasets,
+        aliases,
+        removed: book.unserved.removed.clone(),
+    }
 }
 
 /// Writes the file from the registry as it is now, if the server has a `--location`. The
@@ -313,11 +368,9 @@ pub(crate) fn save_or_500(state: &State) -> Result<(), crate::HttpError> {
 /// Notes that the dataset `name`, just made or attached through the admin API, is kept in the
 /// file from now on.
 pub(crate) fn record(state: &State, name: &str) {
-    state
-        .kept
-        .lock_unpoisoned()
-        .recorded
-        .insert(name.to_owned());
+    let mut book = state.kept.lock_unpoisoned();
+    book.unserved.removed.remove(name);
+    book.recorded.insert(name.to_owned());
 }
 
 /// Serves the datasets and aliases of the file under the server's `--location` (#1570):
@@ -355,9 +408,7 @@ pub(crate) fn restore(handle: &crate::Handle) -> Result<Vec<String>, String> {
             continue;
         }
         let dir = d.location.clone().unwrap_or_else(|| location.join(&d.name));
-        // A store's directory: its lock file is there from its first open, its CURRENT
-        // only from its first checkpoint. Opening anything else would start an empty store.
-        if !dir.join("LOCK").is_file() && !dir.join("CURRENT").is_file() {
+        if !is_store(&dir) {
             eprintln!(
                 "warning: {}: dataset {} is not served: no dataset directory at {}",
                 location.join(FILE).display(),
@@ -492,6 +543,7 @@ mod tests {
                 previous: Some("net-1".into()),
                 since: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_766_400_000)),
             }],
+            removed: BTreeSet::from(["net-1".to_owned()]),
         }
     }
 

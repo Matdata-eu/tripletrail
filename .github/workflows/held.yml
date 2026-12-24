@@ -1,0 +1,49 @@
+name: Test when no longer held
+
+# CI doesn't test a pull request with the label `do-not-merge`, and its required check `test`
+# fails (#1897). When the label is taken off, this starts the CI run of the last commit again,
+# which reads the labels anew. ci.yml doesn't listen to labels itself: each label, whichever it
+# is, would then start a run, and its skipped `test` would count as passed.
+#
+# On a pull request from a fork the token cannot start a run: start CI again by hand.
+
+on:
+  pull_request:
+    types: [unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Start CI again
+    if: github.event.label.name == 'do-not-merge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # To cancel a run and start it again.
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUNS: repos/${{ github.repository }}/actions
+      SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Start the CI run of the last commit again
+        run: |
+          run=$(gh api "$RUNS/workflows/ci.yml/runs?event=pull_request&head_sha=$SHA&per_page=1" \
+            --jq '.workflow_runs[0].id // empty')
+          if [ -z "$run" ]; then
+            echo "::error::No CI run of $SHA: push a commit to start one"
+            exit 1
+          fi
+          status() { gh api "$RUNS/runs/$run" --jq .status; }
+          # A run that hasn't ended may have read the label already, and cannot start again.
+          if [ "$(status)" != completed ]; then
+            gh api -X POST "$RUNS/runs/$run/cancel" || true
+            for _ in $(seq 60); do
+              [ "$(status)" = completed ] && break
+              sleep 10
+            done
+          fi
+          gh api -X POST "$RUNS/runs/$run/rerun"
+          echo "Started $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run again"
