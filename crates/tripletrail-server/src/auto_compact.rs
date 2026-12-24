@@ -1,5 +1,6 @@
 //! Compacting the dictionary of a dataset by itself (#760, decision record 0013 §5 and §6):
-//! at an idle moment, the server counts the terms no quad uses any more (when a delete
+//! at an idle moment, or beside the writes when a dataset has had none for long (#1628), the
+//! server counts the terms no quad uses any more (when a delete
 //! happened since the last count and the dictionary grew by 5 % or more, or 5 % of the quads
 //! were removed), and when they pass the
 //! threshold, compacts the dataset online, as `POST /$/compact/{ds}` does, inside the
@@ -7,7 +8,7 @@
 
 use crate::State;
 use crate::admin::Entry;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 use tripletrail::geo::sync::{LockUnpoisoned, RwLockUnpoisoned};
@@ -23,14 +24,18 @@ pub struct Options {
     pub min_share: f64,
     /// And the bytes their keys and geometries take, at least.
     pub min_bytes: u64,
-    /// Only inside this window of the day, in the server's local time; `None`: at any idle
-    /// moment.
+    /// Only inside this window of the day, in the server's local time; `None`: at any time.
     pub window: Option<Window>,
     /// How long a dataset must go without writes to count as idle.
     pub idle: Duration,
+    /// After how long without an idle moment a dataset is counted and compacted beside its
+    /// writes. With a [`window`](Options::window), half of the window without one is enough.
+    pub busy_after: Duration,
     /// How often the datasets are looked at.
     pub every: Duration,
 }
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl Default for Options {
     fn default() -> Self {
@@ -40,6 +45,7 @@ impl Default for Options {
             min_bytes: 64 << 20,
             window: None,
             idle: Duration::from_secs(60),
+            busy_after: DAY,
             every: Duration::from_secs(60),
         }
     }
@@ -78,6 +84,63 @@ impl Window {
             minute >= self.from || minute < self.to
         }
     }
+
+    /// The minutes from `minute` of the day until `to`, across midnight if need be.
+    fn minutes_until(minute: u32, to: u32) -> u32 {
+        (to + DAY_MINUTES - minute % DAY_MINUTES) % DAY_MINUTES
+    }
+
+    /// Half its length (00:00-24:00 is a whole day).
+    fn half(self) -> u32 {
+        match Self::minutes_until(self.from, self.to) {
+            0 => DAY_MINUTES / 2,
+            n => n / 2,
+        }
+    }
+
+    /// How long it has been open at `minute` of the day; `None` while it is closed.
+    fn open_for(self, minute: u32) -> Option<u32> {
+        self.contains(minute)
+            .then(|| Self::minutes_until(self.from, minute))
+    }
+}
+
+const DAY_MINUTES: u32 = 24 * 60;
+
+fn minutes(n: u32) -> Duration {
+    Duration::from_secs(u64::from(n) * 60)
+}
+
+/// Whether a dataset that is being written to now, and had its last idle moment
+/// `since_idle` ago, is counted and compacted all the same: when it had none for
+/// [`Options::busy_after`], or for half of the window that is open.
+fn busy_for_long(options: &Options, since_idle: Duration, minute: u32) -> bool {
+    since_idle >= options.busy_after
+        || options.window.is_some_and(|w| {
+            w.open_for(minute)
+                .is_some_and(|open| open >= w.half() && since_idle >= minutes(w.half()))
+        })
+}
+
+/// How long until a dataset that is being written to is compacted at the latest, if it goes
+/// on having no idle moment ([`busy_for_long`]).
+fn busy_wait(options: &Options, since_idle: Duration, minute: u32) -> Duration {
+    match options.window {
+        None => options.busy_after.saturating_sub(since_idle),
+        Some(w) => minutes(Window::minutes_until(
+            minute,
+            (w.from + w.half()) % DAY_MINUTES,
+        )),
+    }
+}
+
+/// How long to wait after `failed` compactions in a row that gave up: ten intervals, twice
+/// as long each time from the third on, up to a day. Each try costs a full build.
+fn retry_wait(every: Duration, failed: u32) -> Duration {
+    let first = every * 10;
+    first
+        .saturating_mul(1 << failed.saturating_sub(2).min(16))
+        .min(DAY.max(first))
 }
 
 /// The minute of the day now, in the server's local time (UTC where it is not known): what
@@ -149,18 +212,50 @@ impl Count {
     }
 }
 
+/// Why the automatic compaction leaves a dataset as it is for now, for `/$/stats`.
+#[derive(Clone, Debug)]
+pub(crate) struct Waiting {
+    /// `idle`, `window`, `disk`, `retry`, `writer` or `turn`.
+    pub(crate) reason: &'static str,
+    pub(crate) message: String,
+    /// When that ends at the latest, where known.
+    pub(crate) until: Option<SystemTime>,
+}
+
 /// A dataset's compactions, kept with it, for `/$/stats` and `/$/metrics`.
 #[derive(Default)]
 pub(crate) struct DatasetState {
     pub(crate) count: Mutex<Option<Count>>,
     /// Not before this instant does it try again after it gave up or skipped.
     retry_after: Mutex<Option<Instant>>,
+    /// The compactions that gave up or failed since the last one that ended well.
+    failed_in_row: AtomicU32,
+    /// When it was last seen idle, or first looked at.
+    last_idle: Mutex<Option<Instant>>,
+    pub(crate) waiting: Mutex<Option<Waiting>>,
     pub(crate) runs: AtomicU64,
     pub(crate) gave_up: AtomicU64,
     pub(crate) skipped: AtomicU64,
     pub(crate) bytes_freed: AtomicU64,
     pub(crate) nanos: AtomicU64,
     pub(crate) last_cutover_millis: AtomicU64,
+}
+
+impl DatasetState {
+    fn wait(&self, reason: &'static str, message: String, left: Option<Duration>) {
+        *self.waiting.lock_unpoisoned() = Some(Waiting {
+            reason,
+            message,
+            until: left.map(|d| SystemTime::now() + d),
+        });
+    }
+
+    /// Notes a compaction that ended well: nothing to wait for or to try again.
+    fn done(&self) {
+        self.failed_in_row.store(0, Ordering::Relaxed);
+        *self.retry_after.lock_unpoisoned() = None;
+        *self.waiting.lock_unpoisoned() = None;
+    }
 }
 
 /// The server's one compaction at a time.
@@ -228,11 +323,15 @@ fn note(entry: &Entry, outcome: &tripletrail::store::OnlineOutcome) {
             );
             s.last_cutover_millis
                 .store(c.cutover_millis, Ordering::Relaxed);
+            s.done();
             s.runs.fetch_add(1, Ordering::Release);
         }
         // The count was stale (terms in use again): it now says so, rather than starting
         // the same compaction every ten intervals until a delete makes it count again.
-        OnlineOutcome::NothingToDo(c) => fresh_count(entry, c.terms_after),
+        OnlineOutcome::NothingToDo(c) => {
+            fresh_count(entry, c.terms_after);
+            s.done();
+        }
         OnlineOutcome::GaveUp(_) => {
             s.gave_up.fetch_add(1, Ordering::Relaxed);
         }
@@ -308,10 +407,21 @@ fn look_at(state: &State, entry: &Entry) {
     if !store.is_persistent() || store.is_read_only() || is_follower(state, &entry.name) {
         return;
     }
-    if store.idle_for() < options.idle || store.is_compacting() {
+    let s = &entry.compaction;
+    // Whether to go ahead is decided here, once: a write after this stops neither the count
+    // nor the compaction, or a dataset whose idle moments are short would never get to it.
+    let idle = store.idle_for() >= options.idle;
+    let since_idle = {
+        let mut last = s.last_idle.lock_unpoisoned();
+        if idle {
+            *last = Some(Instant::now());
+        }
+        last.get_or_insert_with(Instant::now).elapsed()
+    };
+    if store.is_compacting() {
         return;
     }
-    let s = &entry.compaction;
+    // What it waits for stays as noted until then.
     if s.retry_after
         .lock_unpoisoned()
         .is_some_and(|at| Instant::now() < at)
@@ -319,16 +429,41 @@ fn look_at(state: &State, entry: &Entry) {
         return;
     }
     // 1. The count, when the last one is stale.
-    let due = match &*s.count.lock_unpoisoned() {
-        None => true,
+    let past = |c: &Count| {
+        c.dead.dead > 0 && c.share() >= options.min_share && c.bytes() >= options.min_bytes
+    };
+    let (due, wanted) = match &*s.count.lock_unpoisoned() {
+        None => (true, true),
         Some(c) => {
             let removed = store.removed_quads().saturating_sub(c.removed);
-            c.epoch != store.data_epoch()
+            let due = c.epoch != store.data_epoch()
                 || removed > 0
                     && (store.dictionary_len() as f64 >= c.dict_len as f64 * 1.05
-                        || removed as f64 >= c.quads as f64 * 0.05)
+                        || removed as f64 >= c.quads as f64 * 0.05);
+            (due, due || past(c))
         }
     };
+    if !wanted {
+        *s.waiting.lock_unpoisoned() = None;
+        return;
+    }
+    let minute = local_minute();
+    if !idle && !busy_for_long(options, since_idle, minute) {
+        s.wait(
+            "idle",
+            format!(
+                "waits for {} s without a write to {}",
+                options.idle.as_secs(),
+                if due {
+                    "count the dead terms"
+                } else {
+                    "compact"
+                }
+            ),
+            Some(busy_wait(options, since_idle, minute)),
+        );
+        return;
+    }
     if due {
         let (dict_len, quads, removed, epoch) = (
             store.dictionary_len(),
@@ -336,11 +471,7 @@ fn look_at(state: &State, entry: &Entry) {
             store.removed_quads(),
             store.data_epoch(),
         );
-        let started = Instant::now();
-        // Cancelled by a write (or the server stopping).
-        let cancelled =
-            || store.idle_for() < started.elapsed() || state.stopping.load(Ordering::Relaxed);
-        let Some(dead) = store.dead_terms(&cancelled) else {
+        let Some(dead) = store.dead_terms(&|| state.stopping.load(Ordering::Relaxed)) else {
             return;
         };
         *s.count.lock_unpoisoned() = Some(Count {
@@ -356,21 +487,32 @@ fn look_at(state: &State, entry: &Entry) {
     let Some(count) = s.count.lock_unpoisoned().clone() else {
         return;
     };
-    if count.dead.dead == 0
-        || count.share() < options.min_share
-        || count.bytes() < options.min_bytes
+    if !past(&count) {
+        *s.waiting.lock_unpoisoned() = None;
+        return;
+    }
+    let minute = local_minute();
+    if let Some(w) = options.window
+        && !w.contains(minute)
     {
+        s.wait(
+            "window",
+            "waits for the window of --auto-compact-window".to_owned(),
+            Some(minutes(Window::minutes_until(minute, w.from))),
+        );
         return;
     }
-    if options.window.is_some_and(|w| !w.contains(local_minute())) {
-        return;
-    }
-    let retry_later = || {
-        *s.retry_after.lock_unpoisoned() = Some(Instant::now() + options.every * 10);
+    let retry_in = |wait: Duration| {
+        *s.retry_after.lock_unpoisoned() = Some(Instant::now() + wait);
     };
-    // Not while a write or a bulk load holds the writer lock: the other datasets' turn would
-    // wait for it (and a load is no idle moment).
-    let Some((dir, bytes)) = store.checkpoint_size() else {
+    // Not while one long write or a bulk load holds the writer lock: the other datasets' turn
+    // would wait for it. Many short writes leave it free in between.
+    let Some((dir, bytes)) = store.checkpoint_size(Duration::from_secs(5)) else {
+        s.wait(
+            "writer",
+            "waits for a long write or a bulk load to end".to_owned(),
+            None,
+        );
         return;
     };
     let needed = bytes.saturating_sub(count.bytes()).saturating_mul(6) / 5;
@@ -378,18 +520,29 @@ fn look_at(state: &State, entry: &Entry) {
         && free < needed
     {
         s.skipped.fetch_add(1, Ordering::Relaxed);
-        eprintln!(
-            "automatic compaction of dataset {} skipped: {} free on disk, it needs {}",
-            entry.name,
+        let why = format!(
+            "{} free on disk, it needs {}",
             tripletrail::store::bytes_text(free),
             tripletrail::store::bytes_text(needed),
         );
-        retry_later();
+        eprintln!(
+            "automatic compaction of dataset {} skipped: {why}",
+            entry.name
+        );
+        let wait = options.every * 10;
+        s.wait("disk", why, Some(wait));
+        retry_in(wait);
         return;
     }
     let Some(_turn) = state.compaction.take() else {
+        s.wait(
+            "turn",
+            "waits for another compaction on this server to end".to_owned(),
+            None,
+        );
         return;
     };
+    *s.waiting.lock_unpoisoned() = None;
     eprintln!(
         "automatic compaction of dataset {}: {} of {} terms dead ({})",
         entry.name,
@@ -408,8 +561,14 @@ fn look_at(state: &State, entry: &Entry) {
         ),
     };
     eprintln!("automatic {line}");
-    if !matches!(done, Ok(tripletrail::store::OnlineOutcome::Compacted(_))) {
-        retry_later();
+    if matches!(
+        done,
+        Err(_) | Ok(tripletrail::store::OnlineOutcome::GaveUp(_))
+    ) {
+        let failed = s.failed_in_row.fetch_add(1, Ordering::Relaxed) + 1;
+        let wait = retry_wait(options.every, failed);
+        retry_in(wait);
+        s.wait("retry", line.clone(), Some(wait));
     }
     let quads = entry.engine.store().len().ok().map(|n| n as u64);
     crate::admin::finish_task(&task, success, line, quads);
@@ -443,6 +602,50 @@ mod tests {
         for bad in ["", "1-2", "25:00-01:00", "01:00-01:00", "01:00"] {
             assert!(Window::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    /// A dataset without idle moments is compacted beside its writes after a day, or once half
+    /// of its window has passed without one, also across midnight; not before (#1628).
+    #[test]
+    fn a_busy_dataset_waits_for_a_day_or_half_of_the_window() {
+        let hours = |n: u32| minutes(60 * n);
+        let mut options = Options::default();
+        assert!(!busy_for_long(&options, hours(23), 0));
+        assert_eq!(busy_wait(&options, hours(23), 0), hours(1));
+        assert!(busy_for_long(&options, hours(24), 0));
+
+        options.window = Some(Window::parse("22:00-06:00").unwrap());
+        // Closed; open for less than half; idle inside it; and none for its first half.
+        assert!(!busy_for_long(&options, hours(20), 12 * 60));
+        assert!(!busy_for_long(&options, hours(20), 60));
+        assert!(!busy_for_long(&options, hours(3), 3 * 60));
+        assert!(busy_for_long(&options, hours(4), 2 * 60));
+        assert!(busy_for_long(&options, hours(20), 5 * 60));
+        assert_eq!(busy_wait(&options, hours(20), 60), hours(1));
+        assert_eq!(busy_wait(&options, hours(1), 3 * 60), hours(23));
+        assert_eq!(Window::parse("00:00-24:00").unwrap().half(), 12 * 60);
+        // After a day without one, as soon as the window opens.
+        assert!(busy_for_long(&options, hours(24), 22 * 60));
+    }
+
+    #[test]
+    fn it_waits_longer_after_several_compactions_that_gave_up() {
+        let waits = [1, 2, 3, 4, 5, 9, 10, 40]
+            .map(|n| retry_wait(Duration::from_secs(60), n).as_secs() / 60);
+        assert_eq!(waits, [10, 10, 20, 40, 80, 1280, 1440, 1440]);
+    }
+
+    /// Several that gave up are forgotten once one ends well, with the wait they left.
+    #[test]
+    fn a_compaction_that_ends_well_clears_the_wait() {
+        let s = DatasetState::default();
+        s.failed_in_row.store(5, Ordering::Relaxed);
+        *s.retry_after.lock_unpoisoned() = Some(Instant::now() + DAY);
+        s.wait("retry", String::new(), Some(DAY));
+        s.done();
+        assert_eq!(s.failed_in_row.load(Ordering::Relaxed), 0);
+        assert!(s.retry_after.lock_unpoisoned().is_none());
+        assert!(s.waiting.lock_unpoisoned().is_none());
     }
 
     /// A finished compaction stores its fresh dead-term count before it counts the run, so
