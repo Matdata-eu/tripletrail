@@ -284,8 +284,13 @@ geometry, the haversine distance (earth radius 6,371,008.77 m) between the two g
 nearest points in longitude and latitude; on a projected one, the planar distance.
 
 CRS: CRS84 (default) and EPSG:4326 (axis order handled) are geographic; metric functions on them
-are geodesic for points and lengths, and use a local projection for distance and buffer between
-other geometries. Any other CRS gets planar operations. On a projected
+are geodesic for points and lengths, and use a local projection for distance between other
+geometries. A `geof:buffer` in metres is made in a transverse Mercator projection centred on the
+geometry, so its edge lies at the distance `geof:distance` measures, to about 0.1 % for a geometry
+up to 500 km wide (#1797); past 90 degrees of longitude it is a rough one. Its round corners are drawn
+with straight pieces whose ends are at the distance, so a point just inside a rounding can be within
+the distance and outside the buffer: search by distance when the edge matters. A buffer of one part is
+a `POLYGON`, as in PostGIS. Any other CRS gets planar operations. On a projected
 CRS a distance or buffer asked in metres or kilometres (`geof:distance`, `geof:buffer`,
 `st:ST_DistanceSphere`, `st:ST_DWithinSphere`) is converted from the CRS's own unit, which its
 definition gives (`+units` or `+to_meter`: US survey feet for EPSG:2263, say). A CRS whose unit is
