@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-site-name="{{SITE_NAME}}" data-support-url="{{SUPPORT}}" data-docs-url="{{DOCS}}" data-contact-email="{{CONTACT}}" data-ui-home="{{UI_HOME}}" data-ui-theme="{{UI_THEME}}" data-default-dataset="{{DEFAULT_DATASET}}" data-map-view="{{MAP_VIEW}}" data-map-views="{{MAP_VIEWS}}">
+<html lang="en" data-site-name="{{SITE_NAME}}" data-support-url="{{SUPPORT}}" data-docs-url="{{DOCS}}" data-contact-email="{{CONTACT}}" data-ui-home="{{UI_HOME}}" data-ui-theme="{{UI_THEME}}" data-default-dataset="{{DEFAULT_DATASET}}" data-map-view="{{MAP_VIEW}}" data-map-views="{{MAP_VIEWS}}" data-auth="{{AUTH}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -164,6 +164,8 @@
   <section class="page" id="page-server" hidden>
     <div class="toolbar"><h1>Server</h1><span class="muted small" id="server-updated" aria-live="polite"></span><button class="btn small server-refresh" id="server-refresh" type="button">Refresh</button></div>
     <p class="page-intro muted">Figures the server already keeps, refreshed every 10 seconds while this page is open. <a data-docs="guide/13-production#monitoring" target="_blank" rel="noopener">Monitoring, in the guide</a></p>
+    <p class="card empty muted" id="server-refused" role="status" hidden></p>
+    <div id="server-body">
     <dl class="ds-stats server-stats" id="server-stats"></dl>
     <h2 class="server-h">Datasets</h2>
     <div class="card table-wrap">
@@ -185,6 +187,7 @@
     <p class="muted small server-legend">Requests / min counts every request to the dataset between the last two refreshes. Cache hits is the share of cacheable SELECT and ASK queries answered from the result cache since the server started. Last backup is the newest file of the dataset in the backup folder.</p>
     <h2 class="server-h">Settings</h2>
     <div class="card"><dl class="kv" id="server-kv"></dl></div>
+    </div>
     <p class="muted small">MatGUI is used under the MIT license (<a href="{{MATGUI}}LICENSE" target="_blank" rel="noopener">license</a>); the Workbench uses CodeMirror (<a href="/$/ui/vendor/codemirror/LICENSES.txt" target="_blank" rel="noopener">licenses</a>) and Tabulator (<a href="/$/ui/vendor/tabulator/LICENSE" target="_blank" rel="noopener">license</a>), both MIT. TripleTrail {{VERSION}}.</p>
   </section>
 </main>
@@ -325,7 +328,7 @@
 
 <dialog class="dlg" id="token-dialog">
   <form method="dialog" id="token-form">
-    <div class="dlg-head"><h2>Admin token</h2><button class="icon-btn close" type="button" data-close aria-label="Close">✕</button></div>
+    <div class="dlg-head"><h2 id="token-title">Admin token</h2><button class="icon-btn close" type="button" data-close aria-label="Close">✕</button></div>
     <div class="dlg-body">
       <div id="sso-box" hidden>
         <p class="small" id="sso-who"></p>
@@ -333,7 +336,7 @@
         <p class="muted small">Or use a token:</p>
       </div>
       <p class="muted small" id="token-why">Changes to datasets need the server's admin token. It is kept in this browser only.</p>
-      <label class="field">Token <input name="token" type="password" autocomplete="current-password"></label>
+      <label class="field"><span id="token-label">Token</span> <input name="token" type="password" autocomplete="current-password"></label>
     </div>
     <div class="dlg-foot"><button class="btn" type="button" id="token-clear">Forget</button><button class="btn primary" type="submit">Save</button></div>
   </form>
