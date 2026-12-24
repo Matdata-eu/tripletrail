@@ -785,6 +785,8 @@ BIND(IRI(STRBEFORE(?edge, " ")) AS ?section)
 BIND(IRI(STRAFTER(?edge, " ")) AS ?track)
 ```
 
+For a section without a track, `STRAFTER(?edge, " ")` is the empty string.
+
 The cost is the section's length in metres, the same for each of its tracks. To prefer the
 faster track of two, change the cost to the running time in seconds, here with 50 km/h where no
 speed is published:
