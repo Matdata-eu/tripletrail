@@ -598,6 +598,16 @@ cross it, partly overlap it, or are outside it (a pasted geometry takes the same
 cards and the map follow, and the chip reads as a sentence, such as "within 20 km of Mechelen".
 **Search anywhere**, or × on the chip, takes the place away.
 
+**Near another class**, lower in the same facet, keeps the results that lie near something else in
+the data, such as the signals near a level crossing. Pick the **Class**, which lists the classes
+with geometries and offers the search's own as "Another …", and type how many **Metres away** it
+may be. Below it are the facets of that other class: they narrow what the results must be near,
+their numbers count that class, and a line tells how many of it are left. The chip reads "within
+50 m of a level crossing whose status is open", and × on it takes the filter away. With a place
+as well, results must be near the one and lie as asked to the other; the other class's own
+resources may be outside the place. The page's link, a saved search and the SPARQL keep all of
+it. The Map page has no such filter, so **Open on the Map page** says that it shows more.
+
 The place is found with the search by name, where `geometry=true` keeps the resources that have
 a geometry:
 
@@ -797,9 +807,9 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 "label":"Mechelen"
 ```
 
-`near` keeps the resources that lie within a distance of those of another class, or of others of
-the same class. It takes that class, a distance in metres and, in its own `where`, the
-conditions the others meet. These are the stations with another station named after Brussels
+The **Near another class** filter above is `near`, which keeps the resources that lie within a
+distance of those of another class, or of others of the same class. It takes that class, a
+distance in metres and, in its own `where`, the conditions the others meet. These are the stations with another station named after Brussels
 at most 3 km away:
 
 <!-- test: run -->

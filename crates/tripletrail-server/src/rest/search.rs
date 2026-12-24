@@ -1230,6 +1230,7 @@ fn near_pattern(
     let other = sets
         .iter()
         .find(|s| s.slug == of.class || s.class.as_str() == of.class)
+        // The Search page knows this message by its text (search-near.js).
         .ok_or_else(|| HttpError::bad_request(format!("near: no class {} to search", of.class)))?;
     let side = |set: &'_ ApiSet| {
         set.geometry.clone().ok_or_else(|| {
