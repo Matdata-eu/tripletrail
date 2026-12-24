@@ -200,8 +200,15 @@ fn local_name(iri: &str) -> &str {
         .unwrap_or(iri)
 }
 
-/// A key from a name: letters, digits, `_` and `-`, made unique among `taken`.
-fn key(name: &str, taken: &mut HashSet<String>) -> String {
+/// The key of a property without `tts:key`: its local name as written, with a `_` for what is
+/// no ASCII letter, digit, `_` or `-`. The generated shapes give this key, and the REST API gives
+/// it to the property shapes of a dataset's own, so a property has one key in both (#1755).
+pub fn property_key(property: &str) -> String {
+    plain_key(local_name(property))
+}
+
+/// `name` as a key: see [`property_key`].
+fn plain_key(name: &str) -> String {
     let mut base: String = name
         .chars()
         .map(|c| {
@@ -215,6 +222,12 @@ fn key(name: &str, taken: &mut HashSet<String>) -> String {
     if base.is_empty() || base.starts_with(|c: char| c.is_ascii_digit()) {
         base.insert(0, '_');
     }
+    base
+}
+
+/// A key from a name ([`plain_key`]), made unique among `taken`.
+fn key(name: &str, taken: &mut HashSet<String>) -> String {
+    let base = plain_key(name);
     let mut key = base.clone();
     let mut n = 2;
     while !taken.insert(key.clone()) {

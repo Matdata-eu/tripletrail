@@ -3797,6 +3797,8 @@ renderer for this, the ES module `/$/ui/core/forms.js` (before v0.6.0, `/$/ui/fo
 Shapes you already have, plain SHACL without a `tts:` annotation (like the one in
 [chapter 6](06-validation-and-reasoning.md)), can be the dataset's own shapes as they are. Such
 a constraint shape is no class of its own: its rules join the shape of the class it targets.
+The names of the properties in records, the REST API and GraphQL stay as they were: a rule changes
+none of them.
 This one says every section must say whether it is electrified:
 
 <!-- test: file rules.ttl -->

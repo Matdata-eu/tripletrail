@@ -4622,7 +4622,8 @@ the dataset's DASH shapes when it has them (#140).
   A path other than a property or its inverse is followed from the resource reading at most
   100,000 triples (a path of more than 256 nodes, counting shared named paths each time they
   are used, gives no row), and its row's tooltip (and `path` in the JSON) gives it in SPARQL syntax;
-  without `sh:name` the row is labelled with that path in local names. A path that is not well
+  without `sh:name` the row is labelled with that path in local names, and an inverse property's
+  with an arrow (`← from`, #1735). A path that is not well
   formed (a sequence of one, a list that does not end) gives no row. A named node with path
   triples (`ex:parts sh:alternativePath ( ... )`) is that path wherever a path goes, so shape
   files can share paths. Two shapes with the same `tts:key` (or path; for a row of the
@@ -5864,16 +5865,22 @@ curl http://localhost:7878/kg/api/openapi.json
 - **Datasets.** `/{ds}/api/v1` lists one dataset per node shape with an `sh:targetClass`: its
   `id` (the shape's `tts:key`, else the class's local name in kebab case), title, class, URL
   and, for generated shapes, `count`. Generated shapes give every class and property an
-  `tts:key`, its local name as written (`OperationalPoint`, `hasTrackCount`); the kebab-case
-  and camel-case names below are for shapes of the dataset's own that set no key.
+  `tts:key`, its local name as written (`OperationalPoint`, `hasTrackCount`). A property of the
+  dataset's own shapes that sets no key has that same key.
 - **Records.** `GET /{ds}/api/v1/{dataset}` gives a page of the class's instances (IRIs only,
   in the store's order), `GET /{ds}/api/v1/{dataset}/{id}` one of them; `id` is the
   percent-encoded IRI, its slashes too. Under `tts:mostSpecificOnly` (see
   [OGC API Features](#ogc-api--features)), an instance of a more specific dataset's class is a
   record of that dataset only, and a 404 in the others (#534); a `POST` or `PUT` of it to a
   less specific dataset is a 409 that names the more specific one, and `PATCH` and `DELETE` a 404. A record has `id`, `type` (the class) and a key per property shape: its
-  `tts:key`, else the predicate's local name without a leading `has` or `is`, in lower camel
-  case (`id`, `type`, `truncated` and the list parameters get a `_` after them). With `sh:maxCount 1` a key
+  `tts:key`, else the predicate's local name as written, with a `_` for a character that is no
+  ASCII letter, digit, `_` or `-` (`hasTrackGauge`). An inverse path has that name with `_inverse`
+  (`from_inverse`, titled `← from` without a `sh:name`), and another path its `sh:name` in lower camel case
+  (`"lock code"` is `lockCode`), else the key of its last property (`asWKT`); a path that gives no
+  key this way, such as `sh:alternativePath` without a name, or whose key is taken, is left out. `id`,
+  `type`, `truncated` and the list parameters get a `_` after them. The keys are the same at every
+  load, and a property shape without a key on a path that has one adds none and changes none
+  (#1735, #1753, #1755). With `sh:maxCount 1` a key
   has one value, otherwise a list. Numbers and booleans are JSON's own; an IRI whose
   `sh:class` is another dataset's class is a reference `{id, type, label}` (the label from that
   dataset's `tts:labelPath`); `rdf:langString` values are a language map (`{"en": …, "fr": …}`).
