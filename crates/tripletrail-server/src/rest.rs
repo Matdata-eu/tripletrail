@@ -123,6 +123,8 @@ struct Field {
     /// `sh:minCount` of 1 or more (#82), in a shape that is not generated (#576): a key a
     /// write that leaves it out is flagged for.
     required: bool,
+    /// `tts:inferred`: every value the data has is a kept entailment's (#1773).
+    inferred: bool,
     datatype: Option<NamedNode>,
     /// Values are IRIs (`sh:nodeKind sh:IRI` or `sh:class`).
     iri: bool,
@@ -1042,6 +1044,7 @@ fn fields_of(
             predicate,
             single: text(p, &sh("maxCount")).is_some_and(|n| n.trim() == "1"),
             required,
+            inferred: text(p, &tts("inferred")).is_some_and(|b| b == "true"),
             datatype: common_datatype(&datatypes),
             numbers: if datatypes.len() > 1 {
                 datatypes
