@@ -1297,7 +1297,10 @@ fn read_statements(
                         .with_base_iri(base.trim_matches(|c| c == '<' || c == '>'))
                         .map_err(|e| malformed(e.to_string()))?;
                 }
-                for quad in parser.for_slice(&document) {
+                for quad in parser
+                    .for_slice(&document)
+                    .with_document_loader(tripletrail::store::no_remote_context)
+                {
                     parsed.push(quad.map_err(|e| malformed(e.to_string()))?);
                 }
             }

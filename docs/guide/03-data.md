@@ -65,6 +65,28 @@ tripletrail load --location db --dataset stations missing.ttl
 Error: missing.ttl does not exist
 ```
 
+The same goes for a JSON-LD file whose `@context` is a web address, as in most published JSON-LD.
+TripleTrail makes no requests for a file it reads, so it does not fetch such a context:
+
+<!-- test: file remote.jsonld -->
+```json
+{"@context": "https://schema.org/", "@id": "https://example.org/rail#S01", "name": "Brussels"}
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail load --location db --dataset stations remote.jsonld
+```
+
+<!-- test: output contains -->
+```text
+Failed to load remote context https://schema.org/: TripleTrail does not fetch remote JSON-LD contexts.
+```
+
+Put the context itself in the file, in place of its address (`"@context": {"name":
+"https://schema.org/name"}`), or convert the file to Turtle or N-Triples with a tool that fetches
+contexts.
+
 `tripletrail serve` says the same of an address it cannot listen on, such as a port another
 program has: `Error: cannot listen on 127.0.0.1:7878: address already in use`.
 
