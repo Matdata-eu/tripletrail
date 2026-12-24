@@ -565,8 +565,8 @@ The **filter panel** left of the results has a facet for each property of the cl
   many results it would leave given the other filters. Ticking values keeps the results with any
   of them, and **no value** keeps those without one. A link's facet has a box to find a value by
   name, and **Show more** lists more values.
-- A number has a from and to pair (both ends included), and a date an after and before pair.
-  Above a number's pair, a small bar chart shows how its values spread among the results the
+- A number or a year has a from and to pair (both ends included), and a date an after and
+  before pair. Above the pair of a number or a year, a small bar chart shows how its values spread among the results the
   other filters leave: click a bar, or drag over several, to set the range to them (an end at
   the lowest or highest value leaves that side open). The bars of the chosen range are
   highlighted.
@@ -597,6 +597,16 @@ it (the default), are inside it, within a distance of it in metres, contain it, 
 cross it, partly overlap it, or are outside it (a pasted geometry takes the same relations). The count, the other facets, the table, the
 cards and the map follow, and the chip reads as a sentence, such as "within 20 km of Mechelen".
 **Search anywhere**, or × on the chip, takes the place away.
+
+**Near another class**, lower in the same facet, keeps the results that lie near something else in
+the data, such as the signals near a level crossing. Pick the **Class**, which lists the classes
+with geometries and offers the search's own as "Another …", and type how many **Metres away** it
+may be. Below it are the facets of that other class: they narrow what the results must be near,
+their numbers count that class, and a line tells how many of it are left. The chip reads "within
+50 m of a level crossing whose status is open", and × on it takes the filter away. With a place
+as well, results must be near the one and lie as asked to the other; the other class's own
+resources may be outside the place. The page's link, a saved search and the SPARQL keep all of
+it. The Map page has no such filter, so **Open on the Map page** says that it shows more.
 
 The place is found with the search by name, where `geometry=true` keeps the resources that have
 a geometry:
@@ -681,7 +691,7 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 
 **Other conditions**, at the bottom of the panel, holds the conditions no facet shows, such as
 "line contains 2" or "from is Brussels-South *or* maxSpeed = 300". **+ Condition** adds one:
-each property offers the operators that fit it (comparisons and ranges for numbers and dates,
+each property offers the operators that fit it (comparisons and ranges for numbers, years and dates,
 contains and starts with for text, yes or no for booleans, and a list to pick from for links to
 other resources), and a value box suggests the values the property takes.
 
@@ -719,7 +729,7 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
 - **Copy link** gives a link that opens the same search, the class, text, conditions,
   columns, sort and view included.
 - **Download ▾ CSV** downloads the matching results with the shown columns, up to 10,000 rows
-  (the `f=csv` answer below).
+  (the `f=csv` answer below). When more match, the page says how many of them the file has.
 - **SPARQL ▾** shows the SPARQL of the search, with a button to copy it, and **Open in Query**
   puts it in a new tab of the Query page, to refine it there.
 
@@ -797,9 +807,9 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 "label":"Mechelen"
 ```
 
-`near` keeps the resources that lie within a distance of those of another class, or of others of
-the same class. It takes that class, a distance in metres and, in its own `where`, the
-conditions the others meet. These are the stations with another station named after Brussels
+The **Near another class** filter above is `near`, which keeps the resources that lie within a
+distance of those of another class, or of others of the same class. It takes that class, a
+distance in metres and, in its own `where`, the conditions the others meet. These are the stations with another station named after Brussels
 at most 3 km away:
 
 <!-- test: run -->
@@ -1113,7 +1123,9 @@ When you may write the dataset (on a server with tokens, see
 [Access control](12-access-control.md)), the grid has **+ New** and a record has **Edit**. Both open the record as a form of
 the keys you can write: a box per value, drawn by its editor (a checkbox for a boolean, a date
 picker for a date, a number box for a number), a row per language for text with a language,
-and **+ Add** for a key that takes several values. The form is headed by the record's name
+and **+ Add** for a key that takes several values. A date and time has its time zone beside it:
+an existing value keeps the zone it has (`Z`, `+01:00` or none), a new one starts with your
+browser's, and you can pick UTC or no zone. The form is headed by the record's name
 (*Edit Brussels-Central*). A reference shows the record it holds by name, `S05` for a section
 without a label, with its IRI when you hover the box. A reference to another record is found by
 its name: type a few letters and pick it from the list. A name typed in full is taken when you
@@ -1131,6 +1143,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   the shape's message (its `sh:message`, else "Breaks the shapes") under each value concerned,
   for a record saved that way and for one loaded so. The page runs the edit form's check with
   no change for it (`PATCH {}` with `?dry=true`); a record that breaks nothing shows nothing new.
+- On a dataset that keeps its RDFS or OWL entailment, a value that only follows from another key
+  is shown without a box, with where it comes from: "Derived from title: change it there." Save
+  a new title, and the label follows.
 - **Save** sends only the keys you changed. If someone saved the record since you opened it, a
   dialog shows their values beside yours: **Keep mine** saves yours over theirs (the keys you
   did not change keep theirs), **Take theirs** opens the record as it is now.

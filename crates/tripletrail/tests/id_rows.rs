@@ -1269,8 +1269,8 @@ const GROUPS: &[(&str, bool)] = &[
         "SELECT ?c (COUNT(DISTINCT ?k) AS ?n) WHERE { ?o ex:by ?c ; ex:q ?q BIND(?q / 2 AS ?k) } GROUP BY ?c",
         false,
     ),
-    // `GROUP_CONCAT` of strings, in order of their text on ids (SPARQL leaves the order open;
-    // the evaluator's follows its plan); anything else is the evaluator's.
+    // `GROUP_CONCAT` of any values, in order of their text on ids (SPARQL leaves the order open;
+    // the evaluator's follows its plan); over an unbound one it is the evaluator's.
     (
         "SELECT ?c (GROUP_CONCAT(?l) AS ?g) WHERE { ?o ex:by ?c ; ex:label ?l } GROUP BY ?c",
         true,
@@ -1305,11 +1305,11 @@ const GROUPS: &[(&str, bool)] = &[
     ),
     (
         "SELECT ?c (GROUP_CONCAT(?q) AS ?g) WHERE { ?o ex:by ?c ; ex:q ?q } GROUP BY ?c",
-        false,
+        true,
     ),
     (
         "SELECT ?c (GROUP_CONCAT(?o) AS ?g) WHERE { ?o ex:by ?c } GROUP BY ?c",
-        false,
+        true,
     ),
     (
         "SELECT ?c (GROUP_CONCAT(?x) AS ?g) WHERE { ?o ex:by ?c ; ex:label ?l OPTIONAL { ?o ex:other ?x } } GROUP BY ?c",

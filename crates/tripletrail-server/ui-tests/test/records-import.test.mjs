@@ -291,9 +291,16 @@ test("the geometry comes from Lat/Lon, X/Y in a coordinate system, or WKT column
   assert.equal(await page.inputValue("#records-import-geo-form"), "xy");
   assert.match(await page.locator("#records-import-geo-missing").innerText(), /coordinate system/);
   assert.equal(await page.locator("#records-import-next").isDisabled(), true);
-  await page.fill("#records-import-geo-crs", "EPSG:31370");
-  await page.locator("#records-import-geo-crs").dispatchEvent("change");
+  // Typing the code is enough: the field has the focus still, and clearing it asks again (#1764).
+  const crs = page.locator("#records-import-geo-crs");
+  await crs.pressSequentially("EPSG:31370");
   await page.locator("#records-import-geo-missing").waitFor({ state: "detached" });
+  assert.equal(await page.locator("#records-import-next").isDisabled(), false);
+  assert.equal(await crs.evaluate((x) => x === document.activeElement), true);
+  await crs.fill("");
+  await page.locator("#records-import-geo-missing").waitFor();
+  assert.equal(await page.locator("#records-import-next").isDisabled(), true);
+  await crs.pressSequentially("EPSG:31370");
   await page.click("#records-import-next");
   await page.locator("#records-import-rows").waitFor();
   assert.match(await page.locator('#records-import-rows tr[data-line="2"]').innerText(), /50\.8\d+, 4\.3\d+/);
