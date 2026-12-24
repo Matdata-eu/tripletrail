@@ -32,6 +32,8 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 tar = { version = "0.4", default-features = false }
 lzma-rs = "0.3"
 regex = "1"
+# The encodings of a Shapefile's attributes ((Apache-2.0 OR MIT) AND BSD-3-Clause).
+encoding_rs = "0.8"
 shapefile = { version = "0.9", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false }
 geo-traits = "0.3.0"

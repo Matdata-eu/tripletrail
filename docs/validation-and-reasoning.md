@@ -171,7 +171,17 @@ RINF shapes without their SPARQL constraints on the RINF data of Norway (1.7 mil
 with the ERA vocabulary and code lists, 408 shapes, 3 million focus node checks) validate in
 1.3 s instead of 3.0 s (the median of five runs, the same report); with their SPARQL
 constraints, which run as queries, in 10.4 s instead of 11.8 s. Data read with Oxigraph's
-store, or with rules' inferred triples, is read by terms as before. From Python,
+store, or with rules' inferred triples, is read by terms as before.
+
+SPARQL-based constraints (`sh:sparql`) and the SPARQL validators of constraint components run on
+the query engine, with the focus nodes bound (#1706), so a constraint takes about as long as its
+query does on its own, in the default graph and in a named one. They run on the validator's own
+SPARQL evaluator, which can be several times slower, when rules inferred triples, with lookup
+graphs or a union default graph, for focus nodes that are blank nodes, for a query with `GRAPH`,
+`SERVICE`, `LIMIT` or `OFFSET`, and once the store was written to after the validation began: a
+validation reads one snapshot. The report is the same either way. One difference: a constraint
+that itself uses a property function of the engine, such as `tt:hasPeriod`, finds matches on the
+engine only. From Python,
 `Engine.validate(shapes_graph, *, data_graph=None, report_graph=None)` returns a report with
 `conforms`, `results` (dicts, ready for `pandas.DataFrame`) and `serialize()`.
 
