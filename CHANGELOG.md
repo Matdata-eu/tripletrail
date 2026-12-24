@@ -97,6 +97,10 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- `infer=false` on the RDF4J endpoints (queries and `statements`) leaves out the inferred
+  triples of a dataset that keeps its entailment (`--rdfs`, `--owl-rl`), so an export of the
+  asserted data holds only that. It was ignored. GraphDB's `FROM <http://www.ontotext.com/explicit>`
+  and `…/implicit` work there too (#1772).
 
 ## 0.7.0 - 2026-12-23
 
