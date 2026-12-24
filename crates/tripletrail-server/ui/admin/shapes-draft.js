@@ -38,20 +38,27 @@
   }
 
   /**
-   * The draft in two (#1512): the changes of shapes that `inGraph(iri)` says are changed in
-   * their graph of the data, by shape, and the rest, which goes to the own set. A property
-   * shape the draft makes is the own set's, and so is what the draft sets on it.
+   * The draft in two (#1512): what is saved to graphs of the data, by shape
+   * (`{changes, properties}`), and the rest, which goes to the own set. `inGraph(iri)` says
+   * whether a shape is changed in its graph, and `addsTo(iri)` whether the property shapes made
+   * on it go there too (#1647); what the draft sets on one goes where it goes.
    */
-  function split(d, inGraph) {
+  function split(d, inGraph, addsTo) {
     const made = new Set((d.properties || []).map((p) => JSON.stringify([p.shape, p.path])));
     const graph = new Map();
-    const rest = [];
-    for (const [k, c] of d.changes) {
-      if (!inGraph(c.shape) || (c.path && made.has(JSON.stringify([c.shape, c.path])))) { rest.push([k, c]); continue; }
-      if (!graph.has(c.shape)) graph.set(c.shape, []);
-      graph.get(c.shape).push(c);
+    const of = (iri) => {
+      if (!graph.has(iri)) graph.set(iri, { changes: [], properties: [] });
+      return graph.get(iri);
+    };
+    const rest = { ...d, changes: [], properties: [] };
+    for (const p of d.properties || []) {
+      if (!p.delete && addsTo(p.shape)) of(p.shape).properties.push(p); else rest.properties.push(p);
     }
-    return { graph, rest: { ...d, changes: rest } };
+    for (const [k, c] of d.changes) {
+      const there = c.path && made.has(JSON.stringify([c.shape, c.path])) ? addsTo : inGraph;
+      if (there(c.shape)) of(c.shape).changes.push(c); else rest.changes.push([k, c]);
+    }
+    return { graph, rest };
   }
 
   const tail = (iri) => String(iri || "").replace(/^.*[/#:]/, "");
