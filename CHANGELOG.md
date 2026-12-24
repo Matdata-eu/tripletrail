@@ -97,6 +97,10 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- `pgr_findCloseEdges` refuses a point in another coordinate system than the edges, with an error
+  that names both systems and says how to transform the point. It compared their bare numbers,
+  so it found nothing, or a wrong edge
+  ([#1924](https://github.com/Matdata-eu/tripletrail/issues/1924)).
 
 ## 0.7.0 - 2026-12-23
 

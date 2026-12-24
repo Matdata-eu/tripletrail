@@ -368,7 +368,39 @@ pub(crate) fn node_network(t: &Table, tol: f64) -> Result<Vec<Row>, PgrError> {
         .collect())
 }
 
+/// Whether coordinates in the two systems can be compared: one system, or both longitude and
+/// latitude.
+fn one_space(a: &Crs, b: &Crs) -> bool {
+    a == b || (a.is_geographic() && b.is_geographic())
+}
+
+/// The name of a coordinate system in a message, and its EPSG code when it has one.
+fn named(crs: &Crs) -> (String, Option<&str>) {
+    match crs
+        .iri()
+        .strip_prefix("http://www.opengis.net/def/crs/EPSG/0/")
+    {
+        Some(code) => (format!("EPSG:{code}"), Some(code)),
+        None if *crs == Crs::Crs84 => ("CRS84".to_owned(), Some("4326")),
+        None => (format!("<{}>", crs.iri()), None),
+    }
+}
+
+/// The error for a point in another coordinate system than the edges (#1924): its numbers
+/// would find nothing, or a wrong edge.
+fn other_system(point: &Crs, edges: &Crs) -> PgrError {
+    let ((point, _), (edges, code)) = (named(point), named(edges));
+    let how = match code {
+        Some(code) => format!("transform the point with st:ST_Transform(?point, {code})"),
+        None => "give the point in the system of the edges".to_owned(),
+    };
+    PgrError::Request(format!(
+        "pgr_findCloseEdges: a point is in {point} and the edges are in {edges}: {how}"
+    ))
+}
+
 /// pgr_findCloseEdges: for every point, the edges within `tol`, closest first, at most `cap`.
+/// A point in a system that no edge has is an error.
 pub(crate) fn find_close_edges(
     t: &Table,
     points: &[(Term, Term)],
@@ -376,15 +408,26 @@ pub(crate) fn find_close_edges(
     cap: usize,
 ) -> Result<Vec<Row>, PgrError> {
     let edges = geo_edges(t)?;
+    let mut systems: Vec<&Crs> = Vec::new();
+    for e in &edges {
+        if !systems.iter().any(|s| one_space(s, &e.crs)) {
+            systems.push(&e.crs);
+        }
+    }
     let tree = index(&edges);
     let mut rows = Vec::new();
     for (pid, geom) in points {
-        let Some(p) = parse_wkt_literal(geom).and_then(|g| match &g.geometry {
-            Geometry::Point(p) => Some(p.0),
-            _ => None,
-        }) else {
+        let Some(g) = parse_wkt_literal(geom) else {
             continue;
         };
+        let Geometry::Point(Point(p)) = g.geometry else {
+            continue;
+        };
+        if let Some(first) = systems.first()
+            && !systems.iter().any(|s| one_space(s, &g.crs))
+        {
+            return Err(other_system(&g.crs, first));
+        }
         let probe = AABB::from_corners([p.x - tol, p.y - tol], [p.x + tol, p.y + tol]);
         let mut found: Vec<(f64, usize, Coord, f64, char)> = tree
             .locate_in_envelope_intersecting(probe)
@@ -770,5 +813,63 @@ mod tests {
         assert_eq!(r[1][1..5], ["b", "0.25", "r", "1.5"]);
         let r = find_close_edges(&t, &[(p.clone(), p)], 1.0, 5).unwrap();
         assert_eq!(r.len(), 1);
+    }
+
+    /// A point in another coordinate system than the edges is an error (#1924).
+    #[test]
+    fn close_edges_in_one_coordinate_system() {
+        const EPSG: &str = "http://www.opengis.net/def/crs/EPSG/0/";
+        let point = |wkt: &str| -> (Term, Term) {
+            let p: Term = Literal::new_typed_literal(wkt, WKT_LITERAL).into();
+            (p.clone(), p)
+        };
+        let close = |edges: &[(&str, &str)], points: &[&(Term, Term)]| {
+            let points: Vec<_> = points.iter().map(|&p| p.clone()).collect();
+            find_close_edges(&table(edges), &points, 1.0, 5)
+                .map(|rows| rows.len())
+                .map_err(|e| e.to_string())
+        };
+        let lambert = format!("<{EPSG}31370> LINESTRING(0 0, 4 0)");
+        let own = "<http://example.com/crs> LINESTRING(0 0, 4 0)";
+        let (plain, in_lambert, in_utm) = (
+            point("POINT(1 0.5)"),
+            point(&format!("<{EPSG}31370> POINT(1 0.5)")),
+            point(&format!("<{EPSG}25831> POINT(1 0.5)")),
+        );
+
+        assert_eq!(close(&[("a", &lambert)], &[&in_lambert]), Ok(1));
+        assert_eq!(
+            close(&[("a", &lambert)], &[&in_lambert, &plain]),
+            Err(
+                "pgr: pgr_findCloseEdges: a point is in CRS84 and the edges are in EPSG:31370: \
+                 transform the point with st:ST_Transform(?point, 31370)"
+                    .to_owned()
+            )
+        );
+        // Without a system: CRS84, one space with EPSG:4326 (latitude first).
+        let edges = [("a", "LINESTRING(0 0, 4 0)")];
+        let latitude_first = point(&format!("<{EPSG}4326> POINT(0.5 1)"));
+        assert_eq!(close(&edges, &[&plain, &latitude_first]), Ok(2));
+        assert_eq!(
+            close(&edges, &[&in_utm]),
+            Err(
+                "pgr: pgr_findCloseEdges: a point is in EPSG:25831 and the edges are in CRS84: \
+                 transform the point with st:ST_Transform(?point, 4326)"
+                    .to_owned()
+            )
+        );
+        let error = close(&[("a", own)], &[&plain]).unwrap_err();
+        assert!(
+            error.contains("<http://example.com/crs>: give the point"),
+            "{error}"
+        );
+        // No edges, or no point: nothing to compare.
+        assert_eq!(close(&[], &[&in_utm]), Ok(0));
+        let line = point(&format!("<{EPSG}25831> LINESTRING(0 0, 1 1)"));
+        assert_eq!(close(&edges, &[&line]), Ok(0));
+        // Edges in several systems: only a point in none of them is an error.
+        let mixed = [("a", "LINESTRING(0 0, 4 0)"), ("b", lambert.as_str())];
+        assert!(close(&mixed, &[&plain, &in_lambert]).is_ok());
+        assert!(close(&mixed, &[&in_utm]).is_err());
     }
 }
