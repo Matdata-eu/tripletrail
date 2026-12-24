@@ -2222,6 +2222,22 @@ commits. Queries see nothing of it until that commit, and a replica stopped befo
 the transaction again from its start. A read is given up when the leader sends nothing for
 `--follow-wait` and 5 seconds more, not for taking long over a slow link.
 
+**What a replica takes over.** It copies the dataset's data, and nothing of how the leader is
+configured: not its `--auth-config` and policies, nor its `--limits`. It enforces only its own, so
+give it the same files when the leader has them:
+
+```sh
+tripletrail serve --location /replica --follow kg=http://leader:7878/kg --follow-token "$TOKEN" \
+  --auth-config auth.json --limits limits.json
+```
+
+Policies are named by dataset, so when the replica serves the dataset under another name, name
+that one in its copy of the file. A change to the leader's files does not reach the replica: change
+both. The leader's answers say who may read the dataset there (`X-TripleTrail-Readers`: `anyone`,
+`signed-in` for every caller with credentials, or `policies`). When the replica lets more
+people read than that, it says so in its log as it starts to follow, and still serves the copy.
+It compares only these three: that both have policies does not tell that they are the same.
+
 `/$/status` and `GET /$/datasets/{name}` show a `replica` object for a followed dataset:
 `state` (`copying`, `following`, `error`, or `stopped` once the dataset served under the name
 is no longer the copy, as after it was replaced through the admin API; the last two with
@@ -4947,7 +4963,8 @@ reader's shapes, and a limited caller sees only what it can read.
   records; `blankNodes`: true when the class has members but all are blank nodes), `geometry`,
   and `properties`, each with `key`, `title` (its property shape's `sh:name`: with names in
   several languages, the one for `lang=…`, or else for the first of `Accept-Language`, #1736),
-  `path` (SPARQL), `single`, and `kind`: `text`, `number`, `boolean`, `date`,
+  `path` (SPARQL), `single`, and `kind`: `text`, `number`, `year`
+  (`xsd:gYear`, #1777), `boolean`, `date` (a date, a date-time or an `xsd:gYearMonth`),
   `reference` (with the `target` class's id), `iri`, `object` or `geometry` (the first step of
   the way the map draws the class's geometry, unless it links to another class: a mast's
   `onSection`, whose section the mast is drawn with, stays a `reference`, #1378), and `required`
@@ -4996,7 +5013,8 @@ reader's shapes, and a limited caller sees only what it can read.
   The operators:
   - `exists`, `missing`: the property has a value, or none;
   - `eq`, `ne`, `lt`, `le`, `gt`, `ge` with a number, and `between` with `"10..20"` (both
-    ends included);
+    ends included). An `xsd:gYear` compares by its year (`"1900"`, `"1600..1700"`). On a key
+    whose datatype is no number, such as a text or a date, they are a 422;
   - `contains`, `starts`: in the value's text, case aside (`contains` on a reference or IRI:
     in its IRI or in its label, #1217); `is`: the text is exactly `value`, or, for a
     reference or IRI, the value is the IRI `value`;
@@ -5120,7 +5138,7 @@ reader's shapes, and a limited caller sees only what it can read.
   (the one being edited); `q` keeps the values whose text, or label, contains it, case aside;
   `limit` is 20 by default and at most 100, and `more` says whether there are more. A
   geometry or embedded object has no values to list (422).
-  With `buckets=N` (1 to 50, #1270) a `number` key's values come in `N` equal-width buckets
+  With `buckets=N` (1 to 50, #1270) a `number` or `year` key's values come in `N` equal-width buckets
   instead, for the Search page's bar chart: `{"key", "kind", "min", "max", "total", "buckets":
   [{"from", "to", "count"}]}`, with `total` the resources with a numeric value. A bucket is
   `[from, to)`, the last `[from, to]`, and its `count` is what a `between` of it finds: a
@@ -5128,7 +5146,7 @@ reader's shapes, and a limited caller sees only what it can read.
   `total` when each has one value. When every value is a whole number and they span fewer
   than `N`, a bucket per value (`from` = `to`); one value, one bucket; none, `min` and `max`
   null and no buckets. `at` works as above; `q` or `limit` with it is a 400, and a key that is
-  not a number a 422. Two aggregate queries, under the request's timeout.
+  no number or year a 422. Two aggregate queries, under the request's timeout.
   `@geometry` lists the types of the geometries; `@length` and `@area` take `buckets`, and the
   answer then has their `unit`, `m` or `m2`. A resource with several geometries counts for each.
 
