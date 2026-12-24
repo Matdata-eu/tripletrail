@@ -36,6 +36,7 @@ mod json;
 mod markdown;
 pub mod options;
 pub mod remote;
+mod sample;
 pub mod sources;
 mod spreadsheet;
 mod tree;
@@ -51,6 +52,7 @@ pub use database::{
 };
 pub use functions::{Function, functions};
 pub use options::{Options, SCHEME};
+pub use sample::{Sample, SampleSize};
 
 use oxigraph::model::{NamedNode, Quad, Term, Variable};
 use oxigraph::sparql::{
@@ -59,6 +61,7 @@ use oxigraph::sparql::{
 };
 use oxiri::Iri;
 use spargebra::algebra::GraphPattern;
+use spargebra::term::TriplePattern;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tree::{Common, Sink};
@@ -473,6 +476,26 @@ impl FxService {
             Ok(Message::Done) => unreachable!("the variables or an error come first"),
             Err(_) => Err(FxError::Option("slice: the reading thread stopped".into())),
         }
+    }
+
+    /// Samples of the graph that `SERVICE <iri> { ?s ?p ?o }` matches, one of each size: whole
+    /// records, from the root down. The source is read once.
+    pub fn sample(&self, iri: &str, sizes: &[SampleSize]) -> Result<Vec<Sample>, FxError> {
+        let any = |name| Variable::new_unchecked(name);
+        let pattern = GraphPattern::Bgp {
+            patterns: vec![TriplePattern {
+                subject: any("s").into(),
+                predicate: any("p").into(),
+                object: any("o").into(),
+            }],
+        };
+        let call = options::prepare(iri, &pattern)?;
+        if self.config.fixed_limits {
+            fixed_limits(&call.options)?;
+        }
+        let quads = self.triplify(&call.options, &call.needs, None)?;
+        let mut sampler = sample::Sampler::new(&quads);
+        Ok(sizes.iter().map(|&size| sampler.take(size)).collect())
     }
 
     /// The options every format shares, with the root: `root`, else the location's IRI, else
