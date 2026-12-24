@@ -56,6 +56,8 @@ version by name. No change to the store format is planned between this candidate
 - `tripletrail --help` has one short line per command; `tripletrail COMMAND --help` keeps the long
   text (#1819). `tripletrail load` ends with the number of quads in the dataset, and writes its
   `load step` lines only for a file that took 10 seconds or more, or with the new `--verbose`.
+- Every command but `lift` takes several files after one `--data`, `--shapes` or `--lookup`, as
+  `query` and `update` did: `tripletrail validate --data a.ttl b.ttl --shapes s.ttl` (#1799).
 
 ### Performance
 
@@ -226,6 +228,8 @@ version by name. No change to the store format is planned between this candidate
 - `pgr:directed` and the other true-or-false routing parameters answer 400 for any value but `true`,
   `false`, `1` and `0`. Before, `"yes"` or `"True"` meant false, so a route could go against a
   one-way street (#1718).
+- A load into Oxigraph's store (`--store oxigraph`), and `read_target` of the RML crate, name a
+  JSON-LD file's remote context and what to do about it, as the other loads do (#1896).
 
 ## 0.7.0 - 2026-12-23
 

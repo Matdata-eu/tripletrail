@@ -47,6 +47,7 @@ SHACL 1.2 draft's [SHACL-for-SHACL](https://www.w3.org/ns/shacl-shacl) shapes, w
 
 ```sh
 tripletrail validate --data kg.ttl --shapes shapes.ttl --report report.ttl   # in memory
+tripletrail validate --data kg.ttl more.ttl --shapes shapes.ttl              # several files after one option
 tripletrail validate --location /data/tripletrail --dataset kg --shapes-graph https://example.com/shapes
 ```
 
