@@ -3484,6 +3484,8 @@ impl<'a> Rewriter<'a> {
                             note_slow(started, || {
                                 format!("{} left to the FILTER: {rows} more pairs", plan.conjunct)
                             });
+                            // Without its block, the join's distances are nowhere: the BIND stays.
+                            self.distance_bound = None;
                             continue;
                         }
                         pairs_total = pairs_total.saturating_add(rows);
@@ -4048,6 +4050,18 @@ impl<'a> Rewriter<'a> {
                 } else {
                     fixed.substitute(&expr)
                 };
+                // The FILTER now reads the geometries of those distances too, beside the BINDs
+                // (#1690): one more mention each, or a join would leave out a geometry that
+                // only a BIND reads, and the BIND would leave its variable unbound.
+                let mut read = HashSet::new();
+                for call in fixed.distances.values() {
+                    expression_variables(call, &mut read);
+                }
+                for v in read {
+                    if let Some(n) = self.mentions.get_mut(v.as_str()) {
+                        *n += 1;
+                    }
+                }
                 let inner = self.walk(*inner);
                 // A FILTER applies to its whole group, BINDs included: the BINDs it does not
                 // read are applied after it, so the tests see the group's join itself (and its

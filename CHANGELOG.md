@@ -69,6 +69,10 @@ version by name. No change to the store format is planned between this candidate
 
 ### Fixed
 
+- A distance bound with `BIND` and tested in the `FILTER` of a join came back empty in every
+  row when one side of the join was a sub-select and most of its resources had several matches.
+  An `ORDER BY` or `MIN` of that distance was then wrong too, and a second test of it could leave
+  out every row (#1690).
 - On a phone, Records' **Import CSV…** shows the table that matches columns to keys, and the
   sentence above its buttons is readable. With X and Y chosen, the step no longer says that the
   geometry is missing from the file until the coordinate system is filled in (#1577).
