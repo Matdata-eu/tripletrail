@@ -641,6 +641,17 @@ fn filters_are_kept_by_the_vehicles_values() {
         "(ex:length 10) (ex:height 4.0) (ex:weight 30)"
     )));
     assert!(!built(&format!("pgr:vehicle ex:mine ; {}", given(HEAVY))));
+    // Next to shapes too.
+    let shape = b"@prefix ex: <http://example.com/> . @prefix sh: <http://www.w3.org/ns/shacl#> .
+        ex:HasStart a sh:NodeShape ; sh:property [ sh:path ex:from ; sh:minCount 1 ] .";
+    e.load_into(graph_iri("starts"), RdfFormat::Turtle, shape.as_slice())
+        .unwrap();
+    let both = format!(
+        "pgr:shapes ex:starts ; pgr:shape ex:HasStart ; {}",
+        given(HEAVY)
+    );
+    assert!(built(&both));
+    assert!(!built(&both));
     // A stored vehicle, and another with the same values.
     e.update(&format!(
         "{PREFIXES} INSERT DATA {{ ex:twin ex:weight 30 ; ex:height 4.0 ; ex:length 10 }}"

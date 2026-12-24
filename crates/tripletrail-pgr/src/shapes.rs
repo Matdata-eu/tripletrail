@@ -129,10 +129,9 @@ pub(crate) fn filter_key(
         }
         None => None,
     };
-    let named = request
-        .shapes
-        .as_ref()
-        .map(|_| (&request.vehicle, &request.given));
+    // A vehicle without a name is a new node in every request: what is given says it all.
+    let vehicle = request.vehicle.as_ref().filter(|v| v.is_named_node());
+    let named = request.shapes.as_ref().map(|_| (vehicle, &request.given));
     let key = format!(
         "{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
         request.constraint,
