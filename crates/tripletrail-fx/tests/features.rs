@@ -710,3 +710,51 @@ fn a_shapefile_is_read_from_an_archive() {
     let error = try_triples(&dir, options).unwrap_err();
     assert!(error.contains("a.shp without its .dbf"), "{error}");
 }
+
+/// Belgian Lambert 72 as ArcGIS writes it.
+const LAMBERT: &str = r#"PROJCS["Belge_Lambert_1972",GEOGCS["GCS_Belge_1972",DATUM["D_Belge_1972",SPHEROID["International_1924",6378388.0,297.0]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic"],PARAMETER["False_Easting",150000.013],PARAMETER["False_Northing",5400088.438],PARAMETER["Central_Meridian",4.367486666666666],PARAMETER["Standard_Parallel_1",49.8333339],PARAMETER["Standard_Parallel_2",51.16666723333333],PARAMETER["Latitude_Of_Origin",90.0],UNIT["Meter",1.0]]"#;
+
+#[test]
+fn a_shapefiles_prj_gives_its_crs() {
+    let dir = tripletrail_testdir::tempdir("fx-prj");
+    write_points(&dir, "p", 0, &[("name", b'C', 5, 0)], &[&[b"a    "]]);
+    let read = |options: &str| {
+        let config = FxConfig {
+            base: dir.to_path_buf(),
+            ..FxConfig::default()
+        };
+        let fx = FxService::new(config, SparqlEvaluator::new);
+        let graph = fx
+            .graph(&format!("x-sparql-anything:location=p.shp{options}"))
+            .unwrap();
+        let wkt = graph
+            .triples()
+            .find(|t| t.predicate.as_str().ends_with("#asWKT"))
+            .map(|t| t.object.to_string())
+            .unwrap();
+        (wkt, fx.take_warnings())
+    };
+    let lambert = "\"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(0 1)\"";
+    let (wkt, warnings) = read("");
+    assert!(wkt.starts_with("\"POINT(0 1)\""), "{wkt}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // In upper case, as some programs write it.
+    std::fs::write(dir.join("p.PRJ"), LAMBERT).unwrap();
+    let (wkt, warnings) = read("");
+    assert!(wkt.starts_with(lambert), "{wkt}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (wkt, _) = read(",geo.crs=EPSG:3812");
+    assert!(wkt.contains("/3812> POINT(0 1)"), "{wkt}");
+    std::fs::remove_file(dir.join("p.PRJ")).unwrap();
+
+    std::fs::write(dir.join("p.prj"), LAMBERT.replace("150000.013", "1.0")).unwrap();
+    let (wkt, warnings) = read("");
+    assert!(wkt.starts_with("\"POINT(0 1)\""), "{wkt}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("p.shp: the .prj file names a coordinate system")
+            && warnings[0].contains("Belge_Lambert_1972"),
+        "{warnings:?}"
+    );
+}

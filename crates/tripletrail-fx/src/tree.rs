@@ -32,6 +32,8 @@ pub(crate) struct Sink<'a> {
     needs: &'a Needs,
     graph: NamedNode,
     pub quads: Vec<Quad>,
+    /// What the reader of the source should know, though it was read ([`crate::Warnings`]).
+    pub warnings: Vec<String>,
 }
 
 impl<'a> Sink<'a> {
@@ -41,6 +43,7 @@ impl<'a> Sink<'a> {
             needs,
             graph: NamedNode::new_unchecked(&common.root),
             quads: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 

@@ -4868,18 +4868,23 @@ fn run() -> Result<()> {
                     pipeline.steps[i].name,
                     pipeline.steps[i].kind.name()
                 ),
-                Some(r) => eprintln!(
-                    "step {}/{total} {}: {} in {:.1} s, {} quads{}",
-                    i + 1,
-                    r.name,
-                    r.status.label(),
-                    r.seconds,
-                    r.quads_after,
-                    r.error
-                        .as_ref()
-                        .map(|e| format!(": {e}"))
-                        .unwrap_or_default()
-                ),
+                Some(r) => {
+                    for warning in &r.warnings {
+                        eprintln!("warning: {warning}");
+                    }
+                    eprintln!(
+                        "step {}/{total} {}: {} in {:.1} s, {} quads{}",
+                        i + 1,
+                        r.name,
+                        r.status.label(),
+                        r.seconds,
+                        r.quads_after,
+                        r.error
+                            .as_ref()
+                            .map(|e| format!(": {e}"))
+                            .unwrap_or_default()
+                    )
+                }
             });
             let json = serde_json::to_string_pretty(&result.to_json())?;
             match report {
