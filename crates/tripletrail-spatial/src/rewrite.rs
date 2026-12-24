@@ -2999,15 +2999,16 @@ impl<'a> Rewriter<'a> {
             let (ga, gb) = pair(f);
             let rb = rows_b.of(gb);
             // The distance as the BIND would give it: an `xsd:double` (see `double` in
-            // tripletrail-geo's functions), the same for every row of the pair.
-            let distance = Term::from(Literal::from(f.2));
+            // tripletrail-geo's functions), the same for every row of the pair. Written out only
+            // for a column of them: the text takes longer than the pair's rows (#1700).
+            let distance = distances.is_some().then(|| Term::from(Literal::from(f.2)));
             for &x in rows_a.of(ga) {
                 let x = x as usize;
                 for &y in rb {
                     let y = y as usize;
                     ids.extend_from_slice(&side_a.rows.ids[x * wa..(x + 1) * wa]);
                     ids.extend_from_slice(&side_b.rows.ids[y * wb..(y + 1) * wb]);
-                    if let Some(d) = distances.as_mut() {
+                    if let (Some(d), Some(distance)) = (distances.as_mut(), &distance) {
                         d.push(distance.clone());
                     }
                 }
