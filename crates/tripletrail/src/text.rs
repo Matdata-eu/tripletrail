@@ -19,8 +19,9 @@
 //! literal matches if it holds any of them (a word ending in `*` matches the words it starts),
 //! and literals holding more of them, and rarer ones, score higher.
 //!
-//! Words are runs of letters and digits, lower-cased, with the accents of Latin letters
-//! taken off (`é` is `e`; `ø`, `æ` and `å` stay letters of their own).
+//! Words are runs of letters and digits, lower-cased, with the accents of Latin and Greek
+//! letters taken off ([`folded`]): `é` is `e`, whether it is stored as one character or as a
+//! letter and a combining accent, `å` is `a` and `ß` is `ss`.
 //!
 //! The index is built on the first search, from the store, and brought up to date on the
 //! first search after each change to the data: the pairs added and removed are patched in. The query's pattern is replaced, before evaluation, by a
@@ -33,6 +34,8 @@ use spargebra::term::{NamedNodePattern, TermPattern, TriplePattern, Variable};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tripletrail_store::{GraphSelector, IdRows, Snapshot, TermId};
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::decompose_canonical;
 
 /// `tt:search`.
 pub const SEARCH: &str = "http://w3id.org/tripletrail/fn#search";
@@ -1088,17 +1091,25 @@ impl TextQuery {
     }
 }
 
-/// The words of `text`: runs of letters and digits, lower-cased, Latin accents taken off.
+/// The words of `text`: runs of letters and digits, [`folded`].
 pub fn words(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut out = String::with_capacity(w.len());
-            for c in w.chars().flat_map(char::to_lowercase) {
-                out.push(fold(c));
-            }
-            out
-        })
+    words_as_written(text).map(folded).filter(|w| !w.is_empty())
+}
+
+/// The words of `text` as it writes them. An accent on its own (a decomposed `é` is `e` and
+/// U+0301) belongs to the word of the letter before it (#1769).
+pub fn words_as_written(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c| !in_word(c)).filter(|w| !w.is_empty())
+}
+
+/// Whether `c` is part of a word: a letter, a digit or a combining accent.
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || is_accent(c)
+}
+
+/// Whether `c` is a combining accent (the block Combining Diacritical Marks).
+fn is_accent(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}')
 }
 
 /// What starts the index entry of a stem, so that no word is one.
@@ -1157,29 +1168,44 @@ impl Stemmer {
     }
 }
 
-/// A Latin letter without its accent (`é` → `e`); other characters as they are.
-pub fn fold(c: char) -> char {
+/// `text` lower-cased, as search compares it (#1769): Latin and Greek letters without their
+/// accents, in composed and decomposed text alike (`é` → `e`, `ά` → `α`), `ł`, `ø` and the like
+/// as their plain letter, `ß`, `æ` and `œ` as `ss`, `ae` and `oe`, and `ς` as `σ`. Letters of
+/// other scripts keep the marks that make them another letter (`й` is not `и`).
+pub fn folded(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(text.len());
+    // Composed first, so that a mark that belongs to a letter of another script stays with it.
+    for c in text.chars().flat_map(char::to_lowercase).nfc() {
+        match c {
+            c if c.is_ascii() => out.push(c),
+            // Latin, Greek, and their extended blocks.
+            '\u{c0}'..='\u{24f}' | '\u{370}'..='\u{3ff}' | '\u{1e00}'..='\u{1fff}' => {
+                decompose_canonical(c, |part| fold_letter(part, &mut out));
+            }
+            c => fold_letter(c, &mut out),
+        }
+    }
+    out
+}
+
+/// Adds a decomposed letter to `out` as [`folded`] writes it; an accent adds nothing.
+fn fold_letter(c: char, out: &mut String) {
     match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'ā' | 'ă' | 'ą' => 'a',
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
-        'ď' | 'đ' => 'd',
-        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
-        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
-        'ĥ' | 'ħ' => 'h',
-        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
-        'ĵ' => 'j',
-        'ķ' => 'k',
-        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => 'l',
-        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ō' | 'ŏ' | 'ő' => 'o',
-        'ŕ' | 'ŗ' | 'ř' => 'r',
-        'ś' | 'ŝ' | 'ş' | 'š' => 's',
-        'ţ' | 'ť' | 'ŧ' => 't',
-        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
-        'ŵ' => 'w',
-        'ý' | 'ÿ' | 'ŷ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
-        c => c,
+        c if is_accent(c) => {}
+        'ß' => out.push_str("ss"),
+        'æ' => out.push_str("ae"),
+        'œ' => out.push_str("oe"),
+        'ø' => out.push('o'),
+        'đ' => out.push('d'),
+        'ħ' => out.push('h'),
+        'ı' => out.push('i'),
+        'ł' | 'ŀ' => out.push('l'),
+        'ŧ' => out.push('t'),
+        'ς' => out.push('σ'),
+        c => out.push(c),
     }
 }
 
@@ -1323,7 +1349,7 @@ impl Highlight {
             .char_indices()
             .chain(std::iter::once((text.len(), ' ')))
         {
-            match (c.is_alphanumeric(), at) {
+            match (in_word(c), at) {
                 (true, None) => at = Some(i),
                 (false, Some(from)) => {
                     let word: String = words(&text[from..i]).collect();
@@ -3452,9 +3478,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn words_are_lower_cased_runs_without_latin_accents() {
-        let w: Vec<String> = words("Brussel-Zuid, Trasé 12B; Ålesund").collect();
-        assert_eq!(w, ["brussel", "zuid", "trase", "12b", "ålesund"]);
+    fn words_are_lower_cased_runs_without_accents() {
+        let of = |text: &str| words(text).collect::<Vec<_>>();
+        assert_eq!(
+            of("Brussel-Zuid, Trasé 12B; Ålesund"),
+            ["brussel", "zuid", "trase", "12b", "alesund"]
+        );
+        assert_eq!(
+            of("Straße Ærøskøbing Œuvre Łódź İstanbul Việt"),
+            [
+                "strasse",
+                "aeroskobing",
+                "oeuvre",
+                "lodz",
+                "istanbul",
+                "viet"
+            ]
+        );
+        assert_eq!(of("ΜΆΡΜΑΡΟΣ μάρμαρος ΐ"), ["μαρμαροσ", "μαρμαροσ", "ι"]);
+    }
+
+    /// Text in composed and decomposed form has the same words (#1769).
+    #[test]
+    fn decomposed_text_has_the_words_of_composed_text() {
+        for text in [
+            "Étude à l'aquarelle",
+            "Ångström, Gießen",
+            "μάρμαρο",
+            "Việt Nam",
+            "Чайковский",
+        ] {
+            let decomposed: String = text.nfd().collect();
+            assert_ne!(decomposed, text);
+            assert_eq!(
+                words(&decomposed).collect::<Vec<_>>(),
+                words(text).collect::<Vec<_>>()
+            );
+        }
+        // Another script's letters stay what they are; a stress mark is not a letter.
+        assert_eq!(folded("Чайковский"), "чайковский");
+        assert_eq!(folded("за\u{301}мок"), "замок");
+        assert_eq!(words("a \u{301} b").collect::<Vec<_>>(), ["a", "b"]);
     }
 
     /// What the rewrite reads the strings of a query variable from (#188): the patterns
