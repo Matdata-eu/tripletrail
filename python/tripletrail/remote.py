@@ -207,7 +207,8 @@ class RemoteValidationReport:
         self.coverage = answer.get("coverage")
         self.results = []
         for r in answer.get("results", []):
-            messages = [_term(m) for m in r.get("messages", [])]
+            # The server gives the texts, without their languages (#1711).
+            messages = [Literal(m) if isinstance(m, str) else _term(m) for m in r.get("messages", [])]
             self.results.append(
                 {
                     "focus_node": _term(r.get("focusNode")),

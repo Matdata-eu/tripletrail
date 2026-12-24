@@ -153,6 +153,8 @@ ds.update("INSERT …"); ds.load(path="extra.nt", to_graph=tripletrail.NamedNode
 ds.validate(tripletrail.NamedNode("http://…/shapes"))
 ```
 
+A report of a server has the texts of `sh:message` without their languages.
+
 - `connect(url, workspace=None, *, dataset=None, token=None, create=False, timeout=None)`:
   a `Workspace` (by id or name; `create=True` makes it) or a `RemoteDataset`. `token` (or
   `TRIPLETRAIL_TOKEN`) goes as `Authorization: Bearer`.

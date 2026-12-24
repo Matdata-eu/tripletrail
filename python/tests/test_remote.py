@@ -152,6 +152,30 @@ def test_dataset(server):
         ds.query("SELECT nonsense")
 
 
+def test_validation_messages(server):
+    """A shape's `sh:message` is on its results (#1725), as the validator in process has it."""
+    ds = tripletrail.connect(server, dataset="ds")
+    ds.update("DROP SILENT ALL")
+    ds.load(DATA, "ttl")
+    shapes = tripletrail.NamedNode(E + "message-shapes")
+    ds.load(
+        """@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix e: <http://e/> .
+        e:A a sh:NodeShape ; sh:targetNode e:x ;
+          sh:property [ sh:path e:km ; sh:maxInclusive 1 ; sh:message "Too long" ] .
+        e:B a sh:NodeShape ; sh:targetNode e:y ;
+          sh:property [ sh:path e:name ; sh:minCount 1 ; sh:message "No name"@en , "Geen naam"@nl ] .""",
+        "text/turtle",
+        to_graph=shapes,
+    )
+    report = ds.validate(shapes)
+    by_node = {r["focus_node"]: r for r in report.results}
+    plain = by_node[tripletrail.NamedNode(E + "x")]
+    assert plain["message"] == tripletrail.Literal("Too long") and len(plain["messages"]) == 1
+    tagged = by_node[tripletrail.NamedNode(E + "y")]
+    assert {m.value for m in tagged["messages"]} == {"No name", "Geen naam"}
+    assert tagged["message"] in tagged["messages"]
+
+
 def test_substitutions(server):
     ds = tripletrail.connect(server, dataset="ds")
     ds.update("DROP SILENT ALL")
