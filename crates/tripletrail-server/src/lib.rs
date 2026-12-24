@@ -1908,7 +1908,7 @@ fn takes_writer_lock(request: &Request) -> bool {
                     .starts_with("application/sparql-update")
         });
     match service {
-        "update" | "patch" | "data" | "api" => true,
+        "update" | "patch" | "data" | "api" | "data-shape" => true,
         "sparql" => sparql_update,
         _ => segments.len() == 1 && sparql_update,
     }
@@ -3409,7 +3409,7 @@ fn route(
     let partial_ok = matches!(
         service,
         "query" | "sparql" | "update" | "patch" | "data" | "explain" | "why-empty" | "graphql"
-            | "mcp"
+            | "mcp" | "data-shape"
     )
         || (service == "void" && matches!(method, Method::Get | Method::Head))
         || (matches!(
@@ -3967,6 +3967,8 @@ fn route(
             .map(|reply| gzipped(request, reply));
         }
         "shacl" => return shacl_service(state, request, &params, &method, context, engine),
+        // A node shape that a graph of the data holds, changed there (#1512).
+        "data-shape" => return data_shape(state, request, &params, &method, context, read_only),
         // The Query page's examples and default query text (#262): the operator's files, the
         // same for every caller who may read the dataset.
         "examples" => {
@@ -5112,6 +5114,64 @@ fn may_write_by_rights(
         401,
         "Writes need the update token: Authorization: Bearer <token>".to_owned(),
     ))
+}
+
+/// `GET` and `PATCH /{ds}/data-shape?shape=IRI` (#1512), see [`shapes::in_data`].
+fn data_shape(
+    state: &State,
+    request: &mut Request,
+    params: &Params,
+    method: &Method,
+    context: &mut Context,
+    read_only: bool,
+) -> Result<Reply, HttpError> {
+    let reading = matches!(method, Method::Get | Method::Head);
+    if !reading && *method != Method::Patch {
+        let mut reply = Reply::bytes(
+            405,
+            "text/plain; charset=utf-8",
+            b"GET or PATCH a shape here".to_vec(),
+        );
+        reply.headers.push(("Allow", "GET, HEAD, PATCH".to_owned()));
+        return Ok(reply);
+    }
+    context.operation = Some(if reading {
+        Operation::Read
+    } else {
+        Operation::Update
+    });
+    let entry = context
+        .dataset
+        .clone()
+        .ok_or_else(|| internal("a dataset's service without its dataset"))?;
+    let view = View::of(context);
+    let rights = shapes::in_data::Rights {
+        writable: context.writable.as_ref(),
+        deletable: context.deletable.as_ref(),
+    };
+    if reading {
+        let refused = if read_only {
+            Some("The dataset is read-only".to_owned())
+        } else {
+            may_write_as(state, request, context).err().map(|e| e.1)
+        };
+        return shapes::in_data::read(&entry, params, &view, &rights, refused);
+    }
+    if read_only {
+        return Err(HttpError(405, "The dataset is read-only".to_owned()));
+    }
+    may_write_as(state, request, context)?;
+    let body = read_body(request, state.options.max_body)?;
+    shapes::in_data::change(
+        state,
+        &entry,
+        params,
+        &view,
+        &rights,
+        request_header(request, "If-Match"),
+        &body,
+        &|| within_quota(context),
+    )
 }
 
 /// `POST /{ds}/shacl` (#829), Fuseki's SHACL service: validates graph `graph` (`default`,
