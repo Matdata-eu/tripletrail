@@ -148,6 +148,9 @@ version by name. No change to the store format is planned between this candidate
 - Python: the rdflib store gives a string back as `Literal("oak")`, as rdflib's own stores do. It
   gave `Literal("oak", datatype=XSD.string)`, which rdflib does not treat as equal, so a
   comparison or a lookup in a set found nothing (#1783).
+- The index of the REST API (`/{ds}/api/v1`) counts the records that each class's list gives. It
+  counted those of every graph, so a class with records only in named graphs had a count there and
+  an empty list. Classes with a shape of the dataset's own have a `count` now too (#1738).
 
 ## 0.7.0 - 2026-12-23
 
