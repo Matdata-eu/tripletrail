@@ -1,6 +1,7 @@
 // Accessibility of the tools app at /~/ (#46), against WCAG 2.1 AA: each tool and its main
 // states, in the light and the dark theme, pass the checks of ../a11y.mjs (names, labels,
-// contrast, visible focus, language) and axe-core's WCAG 2.0 and 2.1 A and AA rules; the map
+// contrast, visible focus, language) and axe-core's WCAG 2.0 and 2.1 A and AA rules, as do the
+// items of the OGC API as HTML and the admin UI's Server and Records pages under axe; the map
 // and the Explore graph have text alternatives (the features in view, the graph as a list)
 // that the keyboard works; and the pages work by keyboard alone. `TRIPLETRAIL_BIN` names the
 // `tripletrail` binary (`target/debug/tripletrail` by default).
@@ -38,7 +39,7 @@ let dir;
 before(async () => {
   assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
   dir = mkdtempSync(join(tmpdir(), "ui-tools-a11y-"));
-  server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", network, "--ui", "tools"], {
+  server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", network, "--ui", "admin,tools"], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   base = await new Promise((done, fail) => {
@@ -91,8 +92,8 @@ async function open(t, theme = "light") {
 /** Fails with every problem the check and axe find on the page as it is (a frame: the check only,
  * since axe takes the page's frames along). */
 async function passes(page, where, options = {}) {
-  const { axeKnown = [], ...rest } = options;
-  const problems = [...new Set(await check(page, rest))];
+  const { axeKnown = [], axeOnly = false, ...rest } = options;
+  const problems = axeOnly ? [] : [...new Set(await check(page, rest))];
   if (typeof page.mainFrame === "function") {
     const { violations } = await new AxeBuilder({ page }).withTags(AXE_TAGS).disableRules(axeKnown).analyze();
     for (const v of violations) {
@@ -128,6 +129,10 @@ for (const theme of ["light", "dark"]) {
     await page.locator(".map-inview-list button").first().click();
     await page.locator("#map-detail:not([hidden])").waitFor();
     await passes(page, "map, a feature");
+    // A layer switched off (#1820): its name stays readable.
+    await page.locator("#map-layers .map-eye").first().click();
+    await page.locator("#map-layers .map-layer.map-hidden").first().waitFor();
+    await passes(page, "map, a layer off");
     // Explore, with the graph as a list.
     await page.goto(base + "/~/ds/explore?iri=" + BXS);
     await page.locator(".ex-node", { hasText: "S01" }).first().waitFor();
@@ -166,6 +171,38 @@ for (const theme of ["light", "dark"]) {
     await passes(page, "sign in");
   });
 }
+
+/** Loads `url` and runs axe on it once `ready` shows, in both themes (#1820), and again after
+ *  each of `more`: what the page does then, and its name. */
+function axePasses(where, url, ready, more = []) {
+  for (const theme of ["light", "dark"]) {
+    test(`${where} passes axe (${theme})`, async (t) => {
+      const page = await open(t, theme);
+      await page.goto(base + url);
+      await page.locator(ready).first().waitFor();
+      await passes(page, where, { axeOnly: true });
+      for (const [state, act] of more) {
+        await act(page);
+        await page.locator(ready).first().waitFor();
+        await passes(page, `${where}, ${state}`, { axeOnly: true });
+      }
+    });
+  }
+}
+
+axePasses("the OGC items page", "/ds/ogc/collections/Station/items?f=html", "svg.sketch a");
+axePasses("the Server page", "/$/ui/server", "#server-stats dd");
+axePasses("the Records grid", "/$/ui/records/ds/Station", "#records-table .tabulator-row .tabulator-cell", [
+  ["in pages", async (page) => {
+    await page.evaluate(() => localStorage.setItem("tripletrail-records-paging", "pages"));
+    await page.reload();
+    await page.locator("#records-table .tabulator-paginator").waitFor();
+  }],
+  ["edited", async (page) => {
+    await page.click("#records-edit-cells");
+    await page.locator("#records-table .tabulator-range-overlay").waitFor({ state: "attached" });
+  }],
+]);
 
 test("the features in view list the map as text, and open one by keyboard", async (t) => {
   const page = await open(t);

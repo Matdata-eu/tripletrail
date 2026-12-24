@@ -173,4 +173,20 @@ function showCurrentTab(nav) {
   nav.scrollLeft += t.left - n.left - (n.width - t.width) / 2;
 }
 
-export { showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };
+/** Tabulator's grid in `holder`, once built, for a screen reader (#1820): its rows are in the
+ *  row groups a grid needs. As Tabulator makes them, the header is a group in a group, and the
+ *  body's group is inside a scroll box without a role. */
+function gridRoles(holder) {
+  holder.querySelector(".tabulator-header-contents")?.setAttribute("role", "presentation");
+  holder.querySelector(".tabulator-tableholder")?.setAttribute("role", "rowgroup");
+  holder.querySelector(".tabulator-table")?.setAttribute("role", "presentation");
+  // A grid holds rows only: the footer's page buttons are in a cell of a row.
+  const pages = holder.querySelector(".tabulator-paginator");
+  if (pages) {
+    pages.setAttribute("role", "gridcell");
+    pages.closest(".tabulator-footer-contents")?.setAttribute("role", "row");
+    pages.closest(".tabulator-footer")?.setAttribute("role", "rowgroup");
+  }
+}
+
+export { gridRoles, showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };

@@ -199,6 +199,10 @@ version by name. No change to the store format is planned between this candidate
 - The Helm chart's ServiceMonitor scrapes each pod once with `failover.enabled` (#1809). It matched
   all three Services, so figures summed over the pods counted double or triple. Each Service has an
   `app.kubernetes.io/component` label now.
+- Four accessibility findings of axe (WCAG 2.1 AA) are gone (#1820): the name of a map layer that is
+  switched off is readable, the Server page's figures are a proper list, the Records grid has the
+  roles a screen reader needs, and the links in the sketch of an OGC items page, and in the network
+  drawings of describe pages, can be reached.
 
 ## 0.7.0 - 2026-12-23
 

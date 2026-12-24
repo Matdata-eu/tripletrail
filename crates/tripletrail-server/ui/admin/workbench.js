@@ -927,6 +927,7 @@ ex:OrderShape a sh:NodeShape ;
   function table(name, holder, options) {
     if (tables[name]) { try { tables[name].destroy(); } catch (e) { /* gone */ } }
     tables[name] = new window.Tabulator(holder, { layout: "fitDataStretch", maxHeight: "100%", placeholder: "Nothing", ...options });
+    tables[name].on("tableBuilt", () => window.TripleTrailKit.gridRoles(holder));
     return tables[name];
   }
   // Tabulator puts a string a formatter returns into the page as HTML: text from the data goes in
