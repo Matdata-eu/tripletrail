@@ -164,6 +164,16 @@ pub(crate) fn area_filter(
     )))
 }
 
+/// A `dist`: metres, from 0 to [`MAX_DIST`].
+pub(crate) fn metres(dist: &str) -> Result<f64, HttpError> {
+    match dist.trim().parse::<f64>() {
+        Ok(d) if (0.0..=MAX_DIST).contains(&d) => Ok(d),
+        _ => Err(HttpError::bad_request(format!(
+            "dist={dist}: metres, from 0 to {MAX_DIST}"
+        ))),
+    }
+}
+
 /// An area, a relation to it and a distance, as asked for: the `area`, `rel` and `dist` of the
 /// map and the OGC API's items, and the `area` object of a search (#1645).
 #[derive(Clone, Debug)]
@@ -183,14 +193,7 @@ impl AreaSpec {
     ) -> Result<Self, HttpError> {
         let rel = Rel::parse(rel.unwrap_or_default())?;
         let dist = match (rel, dist) {
-            (Rel::DWithin, Some(d)) => match d.trim().parse::<f64>() {
-                Ok(d) if (0.0..=MAX_DIST).contains(&d) => d,
-                _ => {
-                    return Err(HttpError::bad_request(format!(
-                        "dist={d}: metres, from 0 to {MAX_DIST}"
-                    )));
-                }
-            },
+            (Rel::DWithin, Some(d)) => metres(d)?,
             (Rel::DWithin, None) => {
                 return Err(HttpError::bad_request("rel=dwithin needs a dist"));
             }
@@ -699,6 +702,16 @@ fn widened(r: geo::Rect<f64>, metres: f64) -> geo::Rect<f64> {
     if metres <= 0.0 {
         return r;
     }
+    let ((x1, x2), (y1, y2)) = grown_by(&r, metres);
+    geo::Rect::new(
+        geo::coord! { x: x1.max(-180.0), y: y1 },
+        geo::coord! { x: x2.min(180.0), y: y2 },
+    )
+}
+
+/// The longitudes and latitudes `r` reaches when it grows by `metres`: longitudes past the
+/// antimeridian too.
+fn grown_by(r: &geo::Rect<f64>, metres: f64) -> ((f64, f64), (f64, f64)) {
     let metres = metres * 1.01;
     let dy = metres / 110_000.0;
     let (y1, y2) = ((r.min().y - dy).max(-90.0), (r.max().y + dy).min(90.0));
@@ -708,10 +721,29 @@ fn widened(r: geo::Rect<f64>, metres: f64) -> geo::Rect<f64> {
     } else {
         metres / (110_000.0 * widest.to_radians().cos())
     };
-    geo::Rect::new(
-        geo::coord! { x: (r.min().x - dx).max(-180.0), y: y1 },
-        geo::coord! { x: (r.max().x + dx).min(180.0), y: y2 },
-    )
+    ((r.min().x - dx, r.max().x + dx), (y1, y2))
+}
+
+/// `r` grown by `metres` as [`widened`], and what of it is across the antimeridian.
+pub(crate) fn grown(r: geo::Rect<f64>, metres: f64) -> [Option<geo::Rect<f64>>; 2] {
+    if metres <= 0.0 {
+        return [Some(r), None];
+    }
+    let ((x1, x2), (y1, y2)) = grown_by(&r, metres);
+    let part = |a: f64, b: f64| {
+        Some(geo::Rect::new(
+            geo::coord! { x: a.max(-180.0), y: y1 },
+            geo::coord! { x: b.min(180.0), y: y2 },
+        ))
+    };
+    let across = match (x1 < -180.0, x2 > 180.0) {
+        // All the way round.
+        (true, true) => return [part(-180.0, 180.0), None],
+        (true, false) => part(x1 + 360.0, 180.0),
+        (false, true) => part(-180.0, x2 - 360.0),
+        (false, false) => None,
+    };
+    [part(x1, x2), across]
 }
 
 /// The other layer's boxes in a grid of cells, each box in the cells it covers; a box over
