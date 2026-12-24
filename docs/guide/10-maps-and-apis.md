@@ -578,11 +578,21 @@ The **filter panel** left of the results has a facet for each property of the cl
 
 #### Searching by place
 
-Open **Where** and type a name under **Place**: it lists the resources of any class that have a
+Open **Where** and choose how to give the area under **By**:
+
+- **A place by its name**: type a name under **Place**, as told below.
+- **Near a point**: type a longitude, a latitude and a distance in metres, and press Enter or
+  **Use this point**. The chip reads "within 5 km of 50.8355° N, 4.3357° E".
+- **A pasted geometry**: paste WKT, or GeoJSON (a geometry, a Feature or a FeatureCollection),
+  and click **Use this geometry**. WKT is in longitude and latitude unless it names its CRS
+  first, as a `geo:wktLiteral` does. When it cannot be read, the page says what is wrong and
+  where, and your text stays to be corrected.
+
+A place's name lists the resources of any class that have a
 geometry you may read. Pick one with a click, or with the arrow keys and Enter; a resource
 without a name can be given by its IRI. **A result** says how the results lie to it: they meet
 it (the default), are inside it, within a distance of it in metres, contain it, touch its edge,
-cross it, partly overlap it, or are outside it. The count, the other facets, the table, the
+cross it, partly overlap it, or are outside it (a pasted geometry takes the same relations). The count, the other facets, the table, the
 cards and the map follow, and the chip reads as a sentence, such as "within 20 km of Mechelen".
 **Search anywhere**, or × on the chip, takes the place away.
 
@@ -598,6 +608,26 @@ curl -s 'http://localhost:7878/ds/search/labels?q=mech&geometry=true' | grep -o 
 ```text
 "label":"Mechelen"
 ```
+
+The **Near a point** search above is this one, for programs:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
+  "class": "Station",
+  "area": {"geometry": "POINT(4.3357 50.8355)", "rel": "dwithin", "dist": 5000}}' \
+  | grep -o '"label":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"label":"Brussels-Central"
+"label":"Brussels-North"
+"label":"Brussels-South"
+```
+
+A long geometry makes a long link: the page keeps such a search behind the `#` of its address,
+which opens as before and is not sent to the server as part of it.
 
 When the place of a link was deleted, or you may not read it, the page says so and offers to
 search anywhere.
