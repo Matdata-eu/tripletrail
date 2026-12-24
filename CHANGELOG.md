@@ -7,9 +7,96 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
-Changes after 0.7.0. Fixes that also ship in 0.7.x are backported to `release/0.7.x`. Until the
-release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
+Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `release/0.7.x`. Until
+the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
+
+## 1.0.0-rc.1 - 2026-12-24
+
+The first release candidate of 1.0: 0.7.0 with fixes and speed, and no new features. Please try it
+beside your current version, on a copy of your data, and report what you find. It is a pre-release:
+the `latest` image, npm's `latest` and `pip install tripletrail` stay on 0.7.x, so ask for this
+version by name. No change to the store format is planned between this candidate and 1.0.0.
+
+### Upgrading from 0.7.x
+
+- **Store format.** Unchanged: 1.0.0-rc.1 opens 0.7.x datasets as they are, with no upgrade step.
+- **Behaviour that changes.** Check your scripts and monitoring for these:
+  - `serve` starts at least 8 worker threads by default, also on fewer cores (#1575). Set
+    `--threads` to keep another number.
+  - A compaction that gave up ends with `"success": false` in `/$/tasks`, where it said `true`
+    (#1618). A script that compacts should read `message` and ask again later.
+  - While a server opens its datasets after a start, a request for one that isn't open yet answers
+    `503` with `Retry-After`, where it answered `404` (#1580).
+  - A read replica's `behindBytes` is null until its leader has told it how long the log is, where
+    it was 0 (#1610).
+
+### Changed
+
+- `serve` starts at least 8 worker threads by default (`--threads`), also on a machine or
+  container with fewer cores, where it started one per core. With one core, a long request held
+  up every other request until it was done (#1575).
+- A compaction that gave up no longer reports success (#1618): its task in `/$/tasks` ends with
+  `"success": false`, and its `message` says why. It changed nothing; ask again later. See
+  [the server](docs/server.md#operations), also for datasets that are written to all the time.
+
+### Performance
+
+- Deleting recently added quads from a store of more than 16.8 million no longer rewrites every
+  index in one commit while a merge runs in the background (#1576). Adding a graph of 500,000 quads
+  to a store of 18 million and deleting it again in commits of 2,000, on one core, the longest
+  commit took 2.6 s rather than 11.9 s. The log line of a slow commit now says how many indexes
+  the commit rewrote in full, and why.
+- After a large write, the spatial index compares the changed geometries by id and reads only
+  those that are new or gone (#1595). A `MOVE` or `COPY` of a graph decodes none of them. With
+  1 million polygons and the index built, `MOVE` takes 18 s (was 36 s) with a peak of 0.8 GB of
+  extra memory (was 2.3 GB), `COPY` 17 s (was 30 s) and `DROP GRAPH` 6 s (was 24 s). Inserting
+  1 million new polygons takes 33 s (was 43 s), with 0.9 GB instead of 1.9 GB.
+- Counts per value over one class (`SELECT ?v (COUNT(?x) AS ?n) { ?x a <C> ; <p> ?v } GROUP BY
+  ?v`, the query behind most facets) read only the class's part of a property that many classes
+  share: 3 to 6 times faster for 37,000 of 329,000 subjects. For a large class, the count is
+  shared out over the cores (#1596).
+- An online compaction catches up with the writes made meanwhile without decoding their whole
+  log in memory first. After a large commit that took about ten times the log's size; the
+  catch-up now takes about a third of the memory (#1597).
+- `COPY`, `MOVE` and `ADD` sent to the server copy the graph by term id again, as #1534 meant
+  them to: only updates limited to some graphs did. A commit of more than 65,000 changes also
+  writes them to the write-ahead log in the order of the dictionary (#1602).
+- The map's feature list (`/{ds}/tiles/features`) of a large area with a facet filter or a named
+  graph no longer runs a query over the area's features once the map is warmed up: the filters are
+  tested in the map's facet index, as its facets do (#1619). Since 0.7.0 such a list could take
+  several times longer, once that query passed its share of the query memory.
+
+### Fixed
+
+- On a phone, Records' **Import CSV…** shows the table that matches columns to keys, and the
+  sentence above its buttons is readable. With X and Y chosen, the step no longer says that the
+  geometry is missing from the file until the coordinate system is filled in (#1577).
+- On a phone, the whole **+ Filter** form of the Records page is inside the window, with its
+  **Add filter** button (#1578).
+- A syntax error in a large N-Triples or N-Quads file is reported with its line in the file, not
+  its line in the part of the file that was parsed on its own (#1579). `tripletrail load` and
+  `serve --load` also name the file: `Error: bad.nt: Parser error at line 150001 …`.
+- While a server opens its datasets after a start, a request for one that isn't open yet, or for
+  an alias of it, answers `503` with `Retry-After` instead of `404`, so a client can tell "not
+  yet" from "no such dataset". The paths without a dataset name (`/query`, `/update`) no longer
+  go to the first of several datasets that opens (#1580).
+- The GraphQL page's first examples leave out the keys the first records have no value for, such
+  as a geometry that is a blank node, and the schema describes what `hasGeometry` holds (#1582).
+- On a phone, the row of tabs is scrolled to the page you are on, in the admin UI and in the
+  tools app (#1583).
+- A read replica gets past a transaction of any length. One whose log was longer than 1 GiB kept
+  it asking its leader for the same bytes again and again, without an error, until it copied a
+  new base. It now collects a long transaction in a file (`NAME.replica-log`) and applies it from
+  there in one commit, without holding its text in memory; `collectedBytes` in its status says
+  how far it is. A read over a slow link no longer fails for taking longer than `--follow-wait`
+  and 5 seconds, and a log that ends inside a transaction is reported as an error (#1594).
+- A read replica no longer says that it is caught up (`behindBytes` and `lagSeconds` 0) before its
+  leader has told it how long the log is that it reads next: after a new base, a checkpoint of the
+  leader, or a restart. `behindBytes` is null until then (#1610).
+- An online compaction waits for a build of the spatial index and for the end of a write, as it
+  does for queries. Before, a build in the background could panic when the compaction replaced
+  the data under it (#1611).
 
 ## 0.7.0 - 2026-12-23
 
