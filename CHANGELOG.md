@@ -175,6 +175,10 @@ version by name. No change to the store format is planned between this candidate
   only listed the names of the files. A `.shp` alone gets a message that says what to upload.
   Lift queries read a shapefile in an archive too, with `from-archive`. The drafts of KML and GPX
   files now have their geometries as well (#1760).
+- `st:ST_Snap` adds a vertex where a segment comes within the tolerance of a vertex of the other
+  geometry, as PostGIS does, so a valve in the middle of a pipe's segment gets connected. Before,
+  the line came back unchanged. A vertex no longer moves to the other geometry's segments, which
+  PostGIS doesn't do either (#1750).
 
 ## 0.7.0 - 2026-12-23
 
