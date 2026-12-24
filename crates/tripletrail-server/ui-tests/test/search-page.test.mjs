@@ -5,7 +5,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -25,9 +26,9 @@ let server;
 let browser;
 let base;
 
-/** Starts `tripletrail serve` with the sample network on a free port, and waits until it is ready. */
-async function start() {
-  const child = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", network], {
+/** Starts `tripletrail serve` with a file (the sample network) on a free port, and waits until it is ready. */
+async function start(file = network) {
+  const child = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", file], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   const address = await new Promise((resolve, reject) => {
@@ -65,11 +66,11 @@ after(async () => {
  * first-visit tour, and reaching only the test's server (the map's base tiles are refused, so
  * the tests need no network). Errors thrown on the page fail the test.
  */
-async function open(t) {
+async function open(t, at = base) {
   const context = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
   await context.route("**/*", (route) =>
-    route.request().url().startsWith(base) ? route.continue() : route.abort());
+    route.request().url().startsWith(at) ? route.continue() : route.abort());
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -196,6 +197,27 @@ test("Search: a dataset with no classes says so and links to the Datasets page",
   await page.goto(base + "/$/ui/search/ds");
   await page.locator("#sb-results", { hasText: "This dataset has no classes to search yet" }).waitFor();
   assert.equal(await page.getByRole("link", { name: "Add data on the Datasets page" }).getAttribute("href"), "/$/ui/datasets/ds");
+});
+
+test("Search: Download CSV has all matching rows, and says so when it cannot (#1789)", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tt-search-csv-"));
+  const file = join(dir, "many.ttl");
+  const some = (cls, n) => Array.from({ length: n }, (_, i) => `<urn:${cls}${i}> a <${EX}${cls}> .`).join("\n");
+  writeFileSync(file, some("Lamp", 300) + "\n" + some("Post", 10050) + "\n");
+  const { child, address } = await start(file);
+  t.after(() => { child.kill(); rmSync(dir, { recursive: true, force: true }); });
+  const page = await open(t, address);
+  const rows = async (cls, matches) => {
+    await page.goto(address + "/$/ui/search/ds?m=" + encodeURIComponent(JSON.stringify({ class: cls, where: [], show: [] })));
+    await count(page).filter({ hasText: matches }).waitFor();
+    await page.locator("#sb-download summary").click();
+    const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("menuitem", { name: "CSV" }).click()]);
+    return readFileSync(await file.path(), "utf8").trim().split(/\r?\n/).length - 1;
+  };
+  assert.equal(await rows("Lamp", "300 of 300"), 300);
+  assert.equal(await page.locator("#toasts .toast").count(), 0);
+  assert.equal(await rows("Post", "10,050 of 10,050"), 10000);
+  await page.locator("#toasts .toast", { hasText: "The file has the first 10,000 of 10,050 rows." }).waitFor();
 });
 
 test("Search: a server error shows with Retry", async (t) => {

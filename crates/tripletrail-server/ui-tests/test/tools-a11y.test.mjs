@@ -130,6 +130,11 @@ for (const theme of ["light", "dark"]) {
       if (way === "geometry") await page.locator("#sb-where-wrong:not(:empty)").waitFor();
       await passes(page, "search, a " + way);
     }
+    // Near another class, with one of its own facets open.
+    await page.locator("#sb-near-class").selectOption({ label: "Station" });
+    await page.locator("#sb-near .sb-facet > summary", { hasText: "code" }).click();
+    await page.locator("#sb-near .sb-fv").first().waitFor();
+    await passes(page, "search, near another class");
     // The results on a map, with its drawing tools and one of them on.
     await page.getByRole("radio", { name: "Map" }).click();
     await page.locator(".sb-map[data-ready]").waitFor();
