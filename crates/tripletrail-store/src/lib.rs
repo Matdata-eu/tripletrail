@@ -6343,8 +6343,6 @@ impl<'a> QueryableDataset<'a> for Snapshot {
 mod tests {
     use super::*;
 
-    /// #1576: a store killed while a merge in the background is folding in quads that were
-    /// deleted meanwhile opens with the right quads, and so does one closed after the merge.
     /// #1563: a large commit folds its list of changes in place. What it returns is still
     /// what the log says, and a store opened from that log holds the same quads.
     #[test]
@@ -6406,6 +6404,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// #1576: a store killed while a merge in the background is folding in quads that were
+    /// deleted meanwhile opens with the right quads, and so does one closed after the merge.
     #[test]
     fn a_store_killed_during_a_merge_and_a_delete_reopens() {
         let quad = |i: usize, graph: &str| {
