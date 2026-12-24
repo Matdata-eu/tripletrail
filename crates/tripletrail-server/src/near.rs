@@ -39,7 +39,12 @@ pub(crate) struct Near<'a> {
     /// `mine` are few or in one area: where they are is read first, and of `theirs` only what is
     /// near that.
     pub(crate) narrow: bool,
+    /// Each resource with its distance to the nearest, as [`DISTANCE_VAR`] (#1679).
+    pub(crate) nearest: bool,
 }
+
+/// The variable of the metres to the nearest resource of the other class.
+pub(crate) const DISTANCE_VAR: &str = "?nearD";
 
 /// Most bytes of geometries held at once, and at most half of the request's query memory.
 const PART_BYTES: usize = 128 << 20;
@@ -59,21 +64,31 @@ const KEPT_BYTES: usize = 64 << 20;
 impl Near<'_> {
     /// The filter in plain GeoSPARQL on `?s`, to be read and to run elsewhere.
     pub(crate) fn sparql(&self) -> String {
-        format!(
-            "{{ SELECT DISTINCT ?s WHERE {{ {{ SELECT DISTINCT (?s AS ?near) WHERE {{ {} }} }} \
-             {} {} {} \
-             FILTER(?s != ?near && <{DISTANCE}>(?areaW, ?nearW, <{METRE}>) <= {:?}) }} }}",
+        let pairs = format!(
+            "{{ SELECT DISTINCT (?s AS ?near) WHERE {{ {} }} }} {} {} {}",
             self.theirs.members,
             self.theirs.ways.pattern("?near", "?nearW"),
             self.mine.members,
             self.mine.ways.pattern("?s", "?areaW"),
-            self.dist
-        )
+        );
+        let distance = format!("<{DISTANCE}>(?areaW, ?nearW, <{METRE}>)");
+        let dist = self.dist;
+        if self.nearest {
+            format!(
+                "{{ SELECT ?s (MIN({distance}) AS {DISTANCE_VAR}) WHERE {{ {pairs} \
+                 FILTER(?s != ?near && {distance} <= {dist:?}) }} GROUP BY ?s }}"
+            )
+        } else {
+            format!(
+                "{{ SELECT DISTINCT ?s WHERE {{ {pairs} \
+                 FILTER(?s != ?near && {distance} <= {dist:?}) }} }}"
+            )
+        }
     }
 
-    /// `VALUES ?s { … }` of the resources found, within `timeout`. Kept for the store's version
-    /// and the caller's view: the rows, the count and every facet of a search ask for the same
-    /// list. Those that ask while it is made wait for it.
+    /// `VALUES` of the resources found (with their distances for `nearest`), within `timeout`.
+    /// Kept for the store's version and the caller's view: the rows, the count and every facet
+    /// of a search ask for the same list. Those that ask while it is made wait for it.
     pub(crate) fn values(
         &self,
         entry: &Entry,
@@ -131,28 +146,56 @@ impl Near<'_> {
         let test = tripletrail::geo::function(DISTANCE)
             .ok_or_else(|| HttpError(500, format!("no function {DISTANCE}")))?;
         let metre: Term = NamedNode::new_unchecked(METRE).into();
-        let near = |a: &Term, b: &Term| {
-            matches!(test(&[a.clone(), b.clone(), metre.clone()]), Some(Term::Literal(l))
-                if l.value().parse::<f64>().is_ok_and(|m| m <= self.dist))
+        // The metres between two geometries, when they are near.
+        let metres = |a: &Term, b: &Term| match test(&[a.clone(), b.clone(), metre.clone()]) {
+            Some(Term::Literal(l)) => l.value().parse::<f64>().ok().filter(|m| *m <= self.dist),
+            _ => None,
         };
-        let mut found: HashSet<NamedNode> = HashSet::new();
+        let radii = self.radii();
+        // The resources found, with the distance of the nearest so far (0 when not asked for).
+        let mut found: HashMap<NamedNode, f64> = HashMap::new();
         let mut bytes = 0;
         let mut steps = 0u32;
         let mut pass = |part: &[Held]| -> Result<(), HttpError> {
-            let grid = Grid::new(part, self.dist);
+            let grids: Vec<Grid<'_>> = radii.iter().map(|r| Grid::new(part, *r)).collect();
             self.mine.read(entry, view, end, None, |s, w, r| {
-                if found.contains(&s) {
+                let before = found.get(&s).copied();
+                if before.is_some() && !self.nearest {
                     return Ok(());
                 }
-                let hit = grid.any(&r, |b| {
-                    steps += 1;
-                    if steps.is_multiple_of(STEPS_PER_CHECK) {
-                        end.check()?;
+                let mut nearest = before;
+                for (grid, radius) in grids.iter().zip(&radii) {
+                    if nearest == Some(0.0) {
+                        break;
                     }
-                    Ok(b.of != s && near(&w, &b.wkt))
-                })?;
-                if hit {
-                    bytes += s.as_str().len() + 3;
+                    grid.any(&r, |b| {
+                        steps += 1;
+                        if steps.is_multiple_of(STEPS_PER_CHECK) {
+                            end.check()?;
+                        }
+                        if b.of == s {
+                            return Ok(false);
+                        }
+                        let Some(m) = metres(&w, &b.wkt) else {
+                            return Ok(false);
+                        };
+                        if !self.nearest {
+                            nearest = Some(0.0);
+                            return Ok(true);
+                        }
+                        nearest = Some(nearest.map_or(m, |n| n.min(m)));
+                        Ok(false)
+                    })?;
+                    // All that is within the radius was in its grid.
+                    if nearest.is_some_and(|m| m <= *radius) {
+                        break;
+                    }
+                }
+                let Some(nearest) = nearest else {
+                    return Ok(());
+                };
+                if before.is_none() {
+                    bytes += s.as_str().len() + if self.nearest { 28 } else { 3 };
                     if bytes > list_bytes {
                         return Err(HttpError(
                             503,
@@ -163,8 +206,8 @@ impl Near<'_> {
                             ),
                         ));
                     }
-                    found.insert(s);
                 }
+                found.insert(s, nearest);
                 Ok(())
             })
         };
@@ -194,11 +237,18 @@ impl Near<'_> {
             }
             pass(&part)
         })?;
-        let mut values = String::with_capacity(bytes + 16);
-        values.push_str("VALUES ?s {");
-        for s in found {
-            values.push(' ');
-            values.push_str(&s.to_string());
+        let mut values = String::with_capacity(bytes + 32);
+        if self.nearest {
+            values.push_str(&format!("VALUES (?s {DISTANCE_VAR}) {{"));
+            for (s, metres) in found {
+                values.push_str(&format!(" ({s} {metres:e})"));
+            }
+        } else {
+            values.push_str("VALUES ?s {");
+            for s in found.into_keys() {
+                values.push(' ');
+                values.push_str(&s.to_string());
+            }
         }
         values.push_str(" }");
         Ok(values)
@@ -206,6 +256,18 @@ impl Near<'_> {
 }
 
 impl Near<'_> {
+    /// How far to look, in turns: at once, or for the nearest from close by outwards, so that a
+    /// resource with many near it is compared with the closest few only.
+    fn radii(&self) -> Vec<f64> {
+        let mut radii = vec![self.dist];
+        // The narrowest cells are about 100 m wide.
+        while self.nearest && radii[radii.len() - 1] > 100.0 {
+            radii.push(radii[radii.len() - 1] / 4.0);
+        }
+        radii.reverse();
+        radii
+    }
+
     /// The box (CRS84 WKT) that everything near one of `mine` meets: `None` when they have no
     /// geometry, `Some(None)` when it is not one box, across the antimeridian. Their whole
     /// geometries count, which may reach far out of a search's area.
@@ -606,6 +668,7 @@ mod tests {
                     theirs: side(theirs, &ways),
                     dist,
                     narrow: false,
+                    nearest: false,
                 };
                 let expected = by_pairs(&entry, &near);
                 sizes.push(expected.len());
@@ -616,6 +679,7 @@ mod tests {
                         theirs: side(theirs, &ways),
                         dist,
                         narrow,
+                        nearest: false,
                     };
                     let view = View {
                         query_memory,
@@ -632,6 +696,64 @@ mod tests {
         }
         assert!(sizes.iter().any(|n| (1..100).contains(n)), "{sizes:?}");
         assert!(sizes.iter().any(|n| *n > 150), "{sizes:?}");
+    }
+
+    /// With `nearest`, each resource has the least distance of all its pairs.
+    #[test]
+    fn the_nearest_is_that_of_every_pair() {
+        let entry = entry(&data(240));
+        let ways = Ways::of_paths(&["<http://www.opengis.net/ont/geosparql#asWKT>"]);
+        for dist in [0.0, 900.0, 5_000.0] {
+            for theirs in ["A", "B"] {
+                let near = Near {
+                    mine: side("A", &ways),
+                    theirs: side(theirs, &ways),
+                    dist,
+                    narrow: false,
+                    nearest: true,
+                };
+                let read = |query: &str, query_memory| -> Vec<(String, f64)> {
+                    let view = View {
+                        query_memory,
+                        ..View::default()
+                    };
+                    let mut rows: Vec<_> = crate::ogc::run(&entry, query, None, &view)
+                        .unwrap()
+                        .into_iter()
+                        .map(|r| {
+                            let Some(Term::Literal(m)) = &r[1] else {
+                                panic!("no distance: {r:?}")
+                            };
+                            let name = r[0].as_ref().unwrap().to_string();
+                            (name, m.value().parse().unwrap())
+                        })
+                        .collect();
+                    rows.sort_by(|a, b| a.0.cmp(&b.0));
+                    rows
+                };
+                let select = format!("SELECT ?s {DISTANCE_VAR} WHERE");
+                let expected = read(
+                    &format!(
+                        "#pragma tt.spatial-rewrite off\n{select} {{ {} }}",
+                        near.sparql()
+                    ),
+                    None,
+                );
+                for query_memory in [None, Some(100 << 10)] {
+                    let view = View {
+                        query_memory,
+                        ..View::default()
+                    };
+                    let end = End {
+                        at: None,
+                        view: &view,
+                    };
+                    let list = near.find(&entry, &view, &end).unwrap();
+                    let found = read(&format!("{select} {{ {list} }}"), None);
+                    assert_eq!(found, expected, "{dist} m of {theirs}");
+                }
+            }
+        }
     }
 
     /// A geometry is in the grid on both sides of the antimeridian.
@@ -651,6 +773,7 @@ mod tests {
                     theirs: side(theirs, &ways),
                     dist,
                     narrow,
+                    nearest: false,
                 };
                 let view = View::default();
                 let found = near(300.0).values(&entry, &view, None).unwrap();
@@ -673,6 +796,7 @@ mod tests {
             theirs: side("B", &ways),
             dist: 5_000.0,
             narrow: false,
+            nearest: false,
         };
         let (stop, _deadline) = crate::stop::Stop::new(None);
         stop.token().cancel();
