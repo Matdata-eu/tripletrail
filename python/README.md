@@ -236,7 +236,8 @@ ds.parse("kg.ttl")
 A string comes back as `Literal("oak")`, as from rdflib's own stores, also when it was written with
 the datatype `xsd:string`.
 
-The GIL is released during updates, loads and `explain`.
+The GIL is released during queries (also while their results are read), updates, loads and
+`explain`, so other Python threads go on meanwhile.
 
 ## Install
 

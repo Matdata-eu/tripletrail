@@ -162,6 +162,9 @@ version by name. No change to the store format is planned between this candidate
   message that names the context and says what to do: TripleTrail does not fetch it, so put the
   context in the file, or convert the file to Turtle or N-Triples first. Before, the message was "No
   LoadDocumentCallback has been set to load remote contexts" (#1768).
+- Python: other threads run while `Engine.query` evaluates a query. It held the GIL until the query
+  was evaluated, so one slow query stopped every other request of a threaded web application, and
+  queries on several threads ran one after another (#1720).
 
 ## 0.7.0 - 2026-12-23
 
