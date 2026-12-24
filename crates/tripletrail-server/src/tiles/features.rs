@@ -273,6 +273,108 @@ fn corners(r: Rect<f64>) -> [f64; 4] {
     [r.min().x, r.min().y, r.max().x, r.max().y]
 }
 
+/// The features a box keeps and the filters still to test on them, when the facet index does
+/// not hold all their values (#1624).
+struct Rest {
+    met: Vec<u32>,
+    /// The filters' SPARQL over `?f`, without the parts tested already.
+    sparql: String,
+    /// Whether it holds a search or an area that each query would find again as a whole.
+    joins: bool,
+}
+
+/// Reads the features of a query's first column within a time limit.
+type ReadWithin<'a> =
+    dyn Fn(&str, Option<Duration>, &mut Vec<Arc<str>>) -> Result<(), HttpError> + 'a;
+
+impl Rest {
+    /// Of the features `met`, those that the area and the search of `scope` keep too, when
+    /// `index` can tell: it does so for the data `version` it was made for only (None: not
+    /// that data). `sparql` is every filter but the box.
+    #[allow(clippy::too_many_arguments)]
+    fn of(
+        entry: &Entry,
+        scope: &super::Scope,
+        index: &crate::facet_index::Index,
+        mut met: Vec<u32>,
+        mut sparql: String,
+        view: &View,
+        version: Option<DataVersion>,
+        timeout: Option<Duration>,
+    ) -> Result<Self, HttpError> {
+        let mut joins = scope.other_layer;
+        if let Some((test, part)) = &scope.area {
+            let deadline = timeout.map(|t| Instant::now() + t);
+            let related = match version {
+                Some(_) => index.related(test, deadline)?,
+                None => None,
+            };
+            match related {
+                Some(related) => {
+                    met.retain(|i| related.binary_search(i).is_ok());
+                    sparql = sparql.replacen(part.as_str(), "", 1);
+                }
+                None => joins = true,
+            }
+        }
+        if let Some((search, part)) = &scope.search {
+            let found = match version {
+                Some(v) => super::matches::shared(entry, view, v, search, timeout)?,
+                None => None,
+            };
+            match found {
+                Some(found) => {
+                    met.retain(|&i| found.contains(index.iri(i)));
+                    sparql = sparql.replacen(part.as_str(), "", 1);
+                }
+                None => joins = true,
+            }
+        }
+        Ok(Self { met, sparql, joins })
+    }
+
+    /// Reads the features that pass into `iris`, named [`NAMED_CHUNK`] at a time, however many
+    /// the box holds: one query that tests the box again on every feature took 5 s for RINF's
+    /// running tracks, once its candidates passed the query memory (#1624). False when one
+    /// query of every filter is better: each chunk would find a whole search or area again.
+    fn read(
+        self,
+        index: &crate::facet_index::Index,
+        members: &str,
+        timeout: Option<Duration>,
+        read: &ReadWithin<'_>,
+        iris: &mut Vec<Arc<str>>,
+    ) -> Result<bool, HttpError> {
+        if self.sparql.trim().is_empty() {
+            iris.extend(self.met.iter().map(|&i| Arc::clone(index.iri(i))));
+            return Ok(true);
+        }
+        if self.joins && self.met.len() > KEPT_INDEXED_WINDOW {
+            return Ok(false);
+        }
+        // The time limit is that of all the chunks together.
+        let deadline = timeout.map(|t| Instant::now() + t);
+        for chunk in self.met.chunks(NAMED_CHUNK) {
+            let left = match deadline.map(|d| d.checked_duration_since(Instant::now())) {
+                None => None,
+                Some(Some(left)) if !left.is_zero() => Some(left),
+                Some(_) => return Err(HttpError(503, crate::TIMED_OUT.to_owned())),
+            };
+            let names: Vec<String> = chunk.iter().map(|&i| index.name(i)).collect();
+            read(
+                &format!(
+                    "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{} }}",
+                    names.join(" "),
+                    self.sparql
+                ),
+                left,
+                iris,
+            )?;
+        }
+        Ok(true)
+    }
+}
+
 /// The features of `collection` that the filters of `params` keep, as its facets count them,
 /// with those without a geometry (unless a filter on the geometry leaves them out), sorted by
 /// IRI. Kept for the data version when there is one.
@@ -328,13 +430,14 @@ fn kept(
                 index
             })
         });
-    let read_iris = |query: &str, iris: &mut Vec<Arc<str>>| {
-        crate::ogc::each_row(entry, query, filtered, view, |row| {
+    let read_within = |query: &str, within: Option<Duration>, iris: &mut Vec<Arc<str>>| {
+        crate::ogc::each_row(entry, query, within, view, |row| {
             if let Some(Some(Term::NamedNode(f))) = row.first() {
                 iris.push(f.as_str().into());
             }
         })
     };
+    let read_iris = |query: &str, iris: &mut Vec<Arc<str>>| read_within(query, filtered, iris);
     let mut iris: Vec<Arc<str>> = Vec::new();
     // A text filter's features, found once for the data as it is and shared with the tiles
     // and facets (#935), tested with the other filters in the index of this version: those
@@ -414,21 +517,19 @@ fn kept(
                     if let Some(kept) = tested {
                         iris.extend(kept.iter().map(|&i| Arc::clone(index.iri(i))));
                         true
-                    } else if met.len() > KEPT_INDEXED_WINDOW {
-                        false
                     } else {
                         let rest = all.sparql.replacen(part.as_str(), "", 1);
-                        for chunk in met.chunks(NAMED_CHUNK) {
-                            let names: Vec<String> = chunk.iter().map(|&i| index.name(i)).collect();
-                            read_iris(
-                                &format!(
-                                    "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{rest} }}",
-                                    names.join(" ")
-                                ),
-                                &mut iris,
-                            )?;
-                        }
-                        true
+                        let left = Rest::of(
+                            entry,
+                            &scope,
+                            index,
+                            met,
+                            rest,
+                            view,
+                            version.filter(|_| !stale),
+                            filtered,
+                        )?;
+                        left.read(index, &members, filtered, &read_within, &mut iris)?
                     }
                 }
                 None => false,
