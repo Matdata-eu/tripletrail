@@ -3476,6 +3476,11 @@ version.
   with 503 like a hash join (#811). Beyond the limit it holds, while it reads a part, the
   values of the part's key (8 bytes each), and the geometries of the candidates it tests,
   parsed (#811).
+  A side may hold a sub-select among its triples (`{ SELECT DISTINCT ?x { … } }`): it is
+  evaluated on its own, and its rows join as term ids. A side of another shape (a `UNION`, an
+  `OPTIONAL`), or a sub-select far smaller than the other side, gives the join's pairs as a
+  `VALUES` block. When that block, counted four times, would pass the limit, the join is made
+  on term ids where that is possible, else the query fails with 503 (#1688).
   A test against a constant geometry (`geof:sfIntersects(?w, "POLYGON(…)")`) puts its index
   candidates in the query as a `VALUES` block of their literals. When that block, about four
   times its literals' text on its way to the evaluator, would pass the limit (#1551), the
