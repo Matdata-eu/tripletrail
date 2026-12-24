@@ -2700,8 +2700,8 @@ next sign-in. It is off by default for two reasons:
 This is OpenID Connect's
 [RP-initiated logout](https://openid.net/specs/openid-connect-rpinitiated-1_0.html). The provider
 offers it when its discovery document names an `end_session_endpoint`; when it does not, or
-cannot be reached, signing out ends the session here only, and the log says so once at start. The
-server keeps the session's ID token in memory to sign out with (`id_token_hint`), until the
+cannot be reached, signing out ends the session here only, and the log says so once at start (not
+when the option is turned on in a running server). The server keeps the session's ID token in memory to sign out with (`id_token_hint`), until the
 session ends; one longer than 4 KiB is left out, and the provider may then ask the person to
 confirm. The provider is not told which page the browser goes back to: the server keeps that,
 for 10 minutes, and it is always one of its own. Changing the option signs everyone out here
@@ -2780,7 +2780,8 @@ In the Entra admin center, under *App registrations*:
    `redirectUri`. Under *Certificates & secrets*, add a client secret for `clientSecret`. The
    `clientId` is the application id. App roles and the groups claim are in ID tokens too. For
    [`signOutAtProvider`](#signing-out-at-the-provider-too), add
-   `https://<your server>/$/sso/signed-out` as a second redirect URI of the *Web* platform.
+   `https://<your server>/$/sso/signed-out` as a second redirect URI of the *Web* platform. That
+   option is tested against Keycloak, not yet against Entra ID.
 
 The issuer is `https://login.microsoftonline.com/<tenant-id>/v2.0`. Use `{oid}` for the agent:
 `oid` is the person's (or application's) object id, the same in every application of the

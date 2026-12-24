@@ -317,6 +317,11 @@ test("Sign out goes by the provider when the server says so, and comes back (ent
     // Nothing left to do at the provider, so the page does not ask for it.
     if (!anonymous) assert.equal(await page.locator("#signed-out-elsewhere").isVisible(), false);
     assert.deepEqual(asked, ["POST /$/sso/logout?return=" + encodeURIComponent(back)]);
+    // For that one visit: a later session in this tab may end in another way.
+    if (!anonymous) {
+      await page.reload();
+      await page.locator("#signed-out-elsewhere").waitFor();
+    }
   }
 });
 

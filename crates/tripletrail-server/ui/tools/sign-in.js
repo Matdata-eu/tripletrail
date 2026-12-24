@@ -61,9 +61,14 @@ function away(back, login) {
   return true;
 }
 const LEFT = "tripletrail-tools-sso-left";
-/** Whether this tab's last sign-out went by the provider too. */
+let left = null;
+/** Whether the sign-out that led to this page went by the provider too. The mark is for that one
+ *  visit: a session that ends by itself later, in the same tab, did not. */
 function leftProvider() {
-  try { return !!sessionStorage.getItem(LEFT); } catch (e) { return false; }
+  if (left === null) {
+    try { left = !!sessionStorage.getItem(LEFT); sessionStorage.removeItem(LEFT); } catch (e) { left = false; }
+  }
+  return left;
 }
 /** Ends this browser's single sign-on session, then loads the page again, or goes to `then`
  *  (the signed-out page, when the page would sign in again at once: enterprise#200). When the
@@ -76,7 +81,7 @@ async function endSession(logout, then) {
     const r = await fetch(logout + "?return=" + encodeURIComponent(back), { method: "POST" });
     if (r.status === 200) at = (await r.json()).signOutAtProvider;
   } catch (e) { /* signed out or not, the page loads again */ }
-  try { if (at) sessionStorage.setItem(LEFT, "1"); else sessionStorage.removeItem(LEFT); } catch (e) { /* storage off */ }
+  try { if (at && then) sessionStorage.setItem(LEFT, "1"); else sessionStorage.removeItem(LEFT); } catch (e) { /* storage off */ }
   if (at) location.replace(at); else if (then) location.replace(then); else location.reload();
 }
 
