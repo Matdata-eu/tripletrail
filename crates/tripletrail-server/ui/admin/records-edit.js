@@ -118,6 +118,8 @@
   function formField(p) {
     const datatype = p.datatype ? p.datatype.replace(/^.*[#/]/, "") : null;
     return {
+      // Dates with and without a time in one key (#1839): a text box takes either.
+      editor: p.datatypes ? "TextFieldEditor" : null,
       key: p.key,
       label: p.title || p.key,
       description: p.description || null,
