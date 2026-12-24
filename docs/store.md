@@ -604,7 +604,8 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
      that, let them through and try again, four times at most (`holds`). The lock comes last
      because an update sent to the server is a read too, also while it waits for that lock: with
      the lock taken first, several clients that wrote without a pause made the cutover give up
-     (#1616). Once it has the lock and no read runs: apply the rest of the log, write the result
+     (#1616). Reads begun in a transaction, as the engine's own writes do, are waited for with
+     the lock, when no other write can begin one. Once it has the lock and no read runs: apply the rest of the log, write the result
      as the next checkpoint (linking the scratch files), replace the data, bumping the
      generation and `Store::data_epoch`, and let reads through again.
 

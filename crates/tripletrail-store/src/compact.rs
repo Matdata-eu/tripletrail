@@ -359,6 +359,8 @@ pub(crate) struct ReadGate {
 struct GateState {
     /// The running reads, by the order they began in.
     running: std::collections::BTreeSet<u64>,
+    /// Those of them begun in a transaction: they never wait for the writer lock.
+    in_transaction: std::collections::BTreeSet<u64>,
     next: u64,
     closed: bool,
 }
@@ -416,7 +418,8 @@ impl ReadGate {
     /// A read begins: its ticket.
     fn enter(&self) -> u64 {
         let mut state = self.state.lock_unpoisoned();
-        if HELD.with(|h| h.get()) == 0 && IN_TRANSACTION.with(|t| t.get()) != self.address() {
+        let in_transaction = IN_TRANSACTION.with(|t| t.get()) == self.address();
+        if HELD.with(|h| h.get()) == 0 && !in_transaction {
             while state.closed {
                 state = self.wait(state, None);
             }
@@ -424,12 +427,16 @@ impl ReadGate {
         let ticket = state.next;
         state.next += 1;
         state.running.insert(ticket);
+        if in_transaction {
+            state.in_transaction.insert(ticket);
+        }
         ticket
     }
 
     fn leave(&self, ticket: u64) {
         let mut state = self.state.lock_unpoisoned();
         state.running.remove(&ticket);
+        state.in_transaction.remove(&ticket);
         self.changed.notify_all();
     }
 
@@ -448,13 +455,17 @@ impl ReadGate {
         true
     }
 
-    /// Holds new reads back and waits until `deadline` at most for those running to end:
-    /// true once none runs (the gate stays closed until [`ReadGate::open`]), false (and open
-    /// again) past it.
-    fn close(&self, deadline: Instant) -> bool {
+    /// Holds new reads back and waits until `deadline` at most for those running to end, or
+    /// with `but_in_transactions` only for those not begun in a transaction: true once none
+    /// runs (the gate stays closed until [`ReadGate::open`]), false (and open again) past it.
+    fn close(&self, but_in_transactions: bool, deadline: Instant) -> bool {
         let mut state = self.state.lock_unpoisoned();
         state.closed = true;
-        while !state.running.is_empty() {
+        let others = |state: &GateState| match but_in_transactions {
+            true => state.running.len() > state.in_transaction.len(),
+            false => !state.running.is_empty(),
+        };
+        while others(&state) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 state.closed = false;
@@ -774,7 +785,9 @@ impl Store {
         // to end. Then it holds new reads back for `hold` at most while the last ones end,
         // and only then takes the writer lock: a request that writes is a read too, from
         // before it waits for that lock (an update's WHERE), so with the lock held it would
-        // never end (#1616). Past `hold`, it lets the reads through and tries again.
+        // never end (#1616). Reads begun in a transaction pass the closed gate, and writers
+        // that follow each other always have one, so those are waited for with the lock, when
+        // no other can begin. Past `hold`, it lets the reads through and tries again.
         progress("replacing the data");
         let deadline = Instant::now() + options.drain;
         let mut tries = 0;
@@ -787,13 +800,11 @@ impl Store {
             }
             let until = Instant::now() + options.hold;
             let mut long_write = false;
-            if inner.gate.close(until) {
+            if inner.gate.close(true, until) {
                 let gate = Reopen(&inner.gate);
                 let held = Instant::now();
                 match self.lock_writer_until(until).map_err(Err)? {
-                    // The write that had the lock until now may have begun a read in its
-                    // transaction, which it ends right after.
-                    Some(writer) if inner.gate.close(until) => break (gate, writer, held),
+                    Some(writer) if inner.gate.close(false, until) => break (gate, writer, held),
                     Some(_) => {}
                     None => long_write = true,
                 }
