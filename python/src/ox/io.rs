@@ -84,7 +84,9 @@ pub fn parse(
         parser = parser.lenient();
     }
     Ok(PyQuadParser {
-        inner: parser.for_reader(input),
+        inner: parser
+            .for_reader(input)
+            .with_document_loader(tripletrail::store::no_remote_context),
         file_path: path,
     })
 }

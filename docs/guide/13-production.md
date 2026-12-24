@@ -11,6 +11,8 @@ encryption at rest. Each section is a starting point; the [server reference](../
   On any address but loopback the server refuses to start while writes or admin calls are
   open: it needs `--auth-config`, or both `--update-token` and `--admin-token`, or `--open`.
 - HTTPS, from a reverse proxy or the server itself.
+- The addresses of a reverse proxy or ingress in the auth configuration: see
+  [behind a reverse proxy](#behind-a-reverse-proxy-or-an-ingress).
 - `--timeout` so that no query holds the server for long, and limits per dataset or caller
   if many people share it.
 - Backups on a schedule, kept somewhere else.
@@ -139,7 +141,11 @@ server with `--location` records each dataset on disk that `POST /$/datasets` ma
 attached, and every alias as it was last swapped, in `.datasets.json` in that folder. At the
 next start it serves them again after the datasets of its start flags. A flag that names the
 same dataset wins. `--alias` only gives an alias its first target, so a restart doesn't undo
-the last swap. A dataset whose folder is gone is left out with a warning in the log. Datasets
+the last swap. A version that a swap or a `DELETE` removed with its files stays away after a
+restart, even when a unit file or a Helm value still says `--dataset rail_v1`: the log says that it
+is not served, and `POST /$/datasets` can make a dataset of that name again. A version that was
+only released, without `delete-files=true`, still has its files, so its flag serves it again:
+take it out of the flags. A dataset whose folder is gone is left out with a warning in the log. Datasets
 in memory, and those on a server without `--location`, are not kept, and the answer to
 `POST /$/datasets` says so with `"kept": false`.
 
@@ -221,6 +227,17 @@ applies each of its transactions, in order:
 ```sh
 tripletrail serve --location /replica --follow rail=http://leader:7878/rail --follow-token "$ADMIN_TOKEN"
 ```
+
+A replica takes over the data, not the leader's configuration. If the leader has an
+`--auth-config` with policies ([chapter 12](12-access-control.md)) or `--limits`, start the
+replica with the same files, or it lets everyone read the whole copy:
+
+```sh
+tripletrail serve --location /replica --follow rail=http://leader:7878/rail --follow-token "$ADMIN_TOKEN" \
+  --auth-config auth.json --limits limits.json
+```
+
+The replica's log has a warning when it lets more people read than its leader does.
 
 A replica answers queries only. `/$/status` shows how far behind it is. Leave room in its
 `--location` for the largest transaction the leader commits: the replica collects a long one in a
@@ -589,6 +606,48 @@ tripletrail serve --location /data --dataset rail \
   --tls-cert /etc/letsencrypt/live/kg.example.org/fullchain.pem \
   --tls-key /etc/letsencrypt/live/kg.example.org/privkey.pem
 ```
+
+## Behind a reverse proxy or an ingress
+
+To the server, every request that a reverse proxy or a Kubernetes ingress passes on comes from
+one address: the proxy's. The server counts failed sign-ins and the limits of anonymous callers
+by address, so tell it which addresses are proxies. It then takes the client's address from
+the `X-Forwarded-For` header the proxy adds. Save as `proxy-auth.json`, with your proxy's
+address or range (this one is for a proxy on the same machine):
+
+<!-- test: file proxy-auth.json -->
+```json
+{ "auth": { "anonymous": true, "apiKeys": [], "trustedProxies": ["127.0.0.1"] } }
+```
+
+Here one client sends twelve requests with a key that isn't known, and another sends one:
+
+<!-- test: run -->
+```sh
+tripletrail serve --bind 127.0.0.1:7880 --dataset rail --load network.ttl \
+  --auth-config proxy-auth.json >/dev/null 2>&1 &
+until curl -s 'http://localhost:7880/$/ready' | grep '"ready":true' > /dev/null; do sleep 0.1; done
+try() {
+  curl -s -o /dev/null -w '%{http_code}\n' -H "X-Forwarded-For: $1" -H 'X-API-Key: old-key' \
+    'http://localhost:7880/rail/sparql?query=ASK%7B%7D'
+}
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do try 198.51.100.7; done | uniq -c | sed 's/^ *//'
+echo "another client: $(try 198.51.100.8)"
+kill %1
+```
+
+<!-- test: output -->
+```text
+10 401
+2 429
+another client: 401
+```
+
+After ten failures in a minute the first client has to wait. The other has a count of its own,
+and a key that is known works from either address. On Kubernetes, list the range the ingress
+controller's pods run in: the [chart's README](../../deploy/helm/tripletrail/README.md#access)
+has an example. [Behind a reverse proxy](../server.md#behind-a-reverse-proxy) tells what the
+server believes of a listed proxy.
 
 ## Under a path behind a reverse proxy
 

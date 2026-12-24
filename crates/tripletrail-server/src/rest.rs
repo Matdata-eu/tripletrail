@@ -43,7 +43,7 @@ use std::time::Duration;
 use tripletrail::oxigraph::model::{
     Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
 };
-use tripletrail::shapes::Reader;
+use tripletrail::shapes::{Reader, common_datatype, datatypes_of};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 const TTS: &str = "http://w3id.org/tripletrail/shapes#";
@@ -123,11 +123,16 @@ struct Field {
     /// `sh:minCount` of 1 or more (#82), in a shape that is not generated (#576): a key a
     /// write that leaves it out is flagged for.
     required: bool,
+    /// `tts:inferred`: every value the data has is a kept entailment's (#1773).
+    inferred: bool,
     datatype: Option<NamedNode>,
     /// Values are IRIs (`sh:nodeKind sh:IRI` or `sh:class`).
     iri: bool,
     /// `sh:class`.
     class: Option<NamedNode>,
+    /// The datatypes of a number whose values are of several (#1715), the narrowest first;
+    /// `datatype` is then the one that holds them all. Empty for any other key.
+    numbers: Vec<NamedNode>,
     /// The JSON Schema of one value.
     schema: Value,
     /// The keys of the values' node shape: blank nodes, and IRIs that are no dataset's
@@ -252,9 +257,10 @@ pub(crate) fn route(
         [] | ["v1"] => {
             only(&["f"])?;
             let sets = sets(state, entry, view)?;
+            let counts = search::rest_counts(state, entry, view, &sets)?;
             Ok(reply(
                 false,
-                &index(base, &sets, state.options.ui, state.options.tools),
+                &index(base, &sets, &counts, state.options.ui, state.options.tools),
             ))
         }
         ["openapi.json"] => {
@@ -581,11 +587,12 @@ pub(crate) fn write_keys(
     }))
 }
 
-/// `/{ds}/api/v1`: the datasets.
-fn index(base: &str, sets: &[ApiSet], ui: bool, tools: bool) -> Value {
+/// `/{ds}/api/v1`: the datasets, each with the number of its records.
+fn index(base: &str, sets: &[ApiSet], counts: &[Option<u64>], ui: bool, tools: bool) -> Value {
     let datasets: Vec<Value> = sets
         .iter()
-        .map(|s| {
+        .zip(counts)
+        .map(|(s, count)| {
             let mut d = json!({
                 "id": s.slug,
                 "title": s.title,
@@ -595,8 +602,8 @@ fn index(base: &str, sets: &[ApiSet], ui: bool, tools: bool) -> Value {
             if let Some(description) = &s.description {
                 d["description"] = description.as_str().into();
             }
-            if let Some(n) = s.instances {
-                d["count"] = n.into();
+            if let Some(n) = count {
+                d["count"] = (*n).into();
             }
             d
         })
@@ -994,6 +1001,7 @@ fn fields_of(
             Some(TermRef::NamedNode(n)) => Some(n.into_owned()),
             _ => None,
         };
+        let datatypes = datatypes_of(shapes, p);
         let class = named("class");
         let iri = class.is_some() || named("nodeKind").is_some_and(|k| k == sh("IRI"));
         // The shape of the values: `sh:node` when it has keys, else their class's.
@@ -1036,7 +1044,13 @@ fn fields_of(
             predicate,
             single: text(p, &sh("maxCount")).is_some_and(|n| n.trim() == "1"),
             required,
-            datatype: named("datatype"),
+            inferred: text(p, &tts("inferred")).is_some_and(|b| b == "true"),
+            datatype: common_datatype(&datatypes),
+            numbers: if datatypes.len() > 1 {
+                datatypes
+            } else {
+                Vec::new()
+            },
             iri,
             class,
             embed,
@@ -1154,9 +1168,11 @@ fn key_terms(sets: &[ApiSet], fields: &[Field], ctx: &mut Map<String, Value>) {
             }
         } else if let Some(d) = &field.datatype {
             // JSON's own numbers and booleans, and plain strings, need no type.
-            let native = ["string", "boolean", "integer", "double"]
-                .iter()
-                .any(|t| d.as_str() == format!("{XSD}{t}"));
+            // Numbers of several datatypes have no one type to give.
+            let native = !field.numbers.is_empty()
+                || ["string", "boolean", "integer", "double"]
+                    .iter()
+                    .any(|t| d.as_str() == format!("{XSD}{t}"));
             if !native {
                 term.insert("@type".into(), d.as_str().into());
             }
@@ -1194,10 +1210,10 @@ fn list(
         let Some(field) = set.fields.iter().find(|f| &f.key == name) else {
             continue;
         };
-        let text = crate::json_string(wanted);
         filter.push_str(&format!(
-            " ?f {} ?q{i} . FILTER(STR(?q{i}) = {text})",
-            field.path
+            " ?f {} ?q{i} . FILTER({})",
+            field.path,
+            crate::numbers::one_of(&format!("?q{i}"), &[wanted.as_str()])
         ));
     }
     if let Some(q) = params.get("q").filter(|q| !q.trim().is_empty()) {

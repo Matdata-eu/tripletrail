@@ -284,6 +284,15 @@ impl StoreGraph {
         Self { inner }
     }
 
+    /// The generation of the tripletrail store this graph was read at: while the store's own is
+    /// the same, a query on the store sees the same data.
+    pub fn generation(&self) -> Option<u64> {
+        match &self.inner {
+            Inner::TripleTrail { snapshot, .. } => snapshot.generation(),
+            Inner::Oxigraph { .. } => None,
+        }
+    }
+
     /// Every graph of the store read as one: the default graph and every named graph, a
     /// triple in several of them once (#949), as the union default graph reads them.
     pub fn all(dataset: &Dataset) -> Self {

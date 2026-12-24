@@ -509,3 +509,131 @@ fn unread_expected_bodies_keep_the_connection_usable() {
     reader.read_line(&mut status).unwrap();
     assert!(status.starts_with("HTTP/1.1 200"), "{status}");
 }
+
+/// `infer=false` leaves out the graph of a kept entailment (#1772), and GraphDB's names for
+/// the asserted and the inferred statements work in `FROM`.
+#[test]
+fn infer_false_reads_the_asserted_statements_only() {
+    let server = Server::bind(
+        "127.0.0.1:0",
+        Vec::new(),
+        Options {
+            threads: 2,
+            update_token: Some(TOKEN.to_owned()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    engine
+        .update(
+            "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA {
+               <urn:Painting> rdfs:subClassOf <urn:Object> .
+               <urn:painter> rdfs:subPropertyOf <urn:creator> .
+               <urn:p1> a <urn:Painting> .
+               GRAPH <urn:g> { <urn:p1> <urn:painter> <urn:anna> } }",
+        )
+        .unwrap();
+    let inferred =
+        tripletrail::oxigraph::model::NamedNode::new_unchecked("urn:tripletrail:inferred");
+    engine.set_rdfs_entailment(Some(inferred)).unwrap();
+    server.handle().attach("kg", engine, None);
+    // The same data without a kept entailment.
+    let plain = Engine::new_tripletrail();
+    plain
+        .update("INSERT DATA { <urn:p1> a <urn:Painting> }")
+        .unwrap();
+    server.handle().attach("plain", plain, None);
+    let base = format!("http://{}/repositories", server.address());
+    server.spawn();
+
+    let ask = |id: &str, query: &str, params: &[(&str, &str)]| -> String {
+        let mut request = ureq::get(&format!("{base}/{id}"))
+            .set("Accept", "text/csv")
+            .query("query", query);
+        for (k, v) in params {
+            request = request.query(k, v);
+        }
+        let body = request.call().unwrap().into_string().unwrap();
+        body.lines().skip(1).collect::<Vec<_>>().join(" ")
+    };
+    let no = [("infer", "false")];
+    let count = "SELECT (COUNT(*) AS ?n) { <urn:p1> ?p ?o }";
+    // p1 is a Painting and has a painter; inferred: it is an Object and has a creator.
+    assert_eq!(ask("kg", count, &[]), "4");
+    assert_eq!(ask("kg", count, &[("infer", "true")]), "4");
+    assert_eq!(ask("kg", count, &no), "2");
+    assert_eq!(ask("plain", count, &no), "1");
+
+    // The named graphs too, whether the query names them or not.
+    let graphs = "SELECT DISTINCT ?g { GRAPH ?g { <urn:p1> ?p ?o } } ORDER BY ?g";
+    assert_eq!(ask("kg", graphs, &[]), "urn:g urn:tripletrail:inferred");
+    assert_eq!(ask("kg", graphs, &no), "urn:g");
+    let from =
+        "SELECT (COUNT(*) AS ?n) FROM <urn:g> FROM <urn:tripletrail:inferred> { <urn:p1> ?p ?o }";
+    assert_eq!(ask("kg", from, &[]), "3");
+    assert_eq!(ask("kg", from, &no), "1");
+    assert_eq!(
+        ask(
+            "kg",
+            count,
+            &[
+                ("infer", "false"),
+                ("default-graph-uri", "urn:tripletrail:inferred")
+            ]
+        ),
+        "0"
+    );
+
+    // GraphDB's names, in full or with a prefix, and as a parameter.
+    let of = |graph: &str| {
+        format!(
+            "PREFIX onto: <http://www.ontotext.com/> \
+             SELECT (COUNT(*) AS ?n) FROM {graph} {{ <urn:p1> ?p ?o }}"
+        )
+    };
+    assert_eq!(ask("kg", &of("onto:explicit"), &[]), "2");
+    assert_eq!(ask("kg", &of("onto:implicit"), &[]), "2");
+    assert_eq!(ask("kg", &of("onto:implicit"), &no), "0");
+    assert_eq!(
+        ask("kg", &of("<http://www.ontotext.com/explicit>"), &[]),
+        "2"
+    );
+    assert_eq!(ask("kg", &of("onto:explicit FROM onto:implicit"), &[]), "4");
+    assert_eq!(ask("plain", &of("onto:explicit"), &[]), "1");
+    assert_eq!(ask("plain", &of("onto:implicit"), &[]), "0");
+    let explicit = [("default-graph-uri", "http://www.ontotext.com/explicit")];
+    assert_eq!(ask("kg", count, &explicit), "2");
+
+    let lines = |query: &str| {
+        ureq::get(&format!("{base}/kg/statements?subj=%3Curn:p1%3E{query}"))
+            .set("Accept", "application/n-triples")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(lines(""), 4);
+    assert_eq!(lines("&infer=true"), 4);
+    assert_eq!(lines("&infer=false"), 2);
+    assert_eq!(
+        lines("&infer=false&context=%3Curn:tripletrail:inferred%3E"),
+        0
+    );
+
+    // In a transaction as well.
+    let begun = write("POST", &format!("{base}/kg/transactions"))
+        .call()
+        .unwrap();
+    let location = begun.header("Location").unwrap().to_owned();
+    let n = write("PUT", &format!("{location}?action=QUERY&infer=false"))
+        .set("Accept", "text/csv")
+        .set("Content-Type", "application/sparql-query")
+        .send_string(count)
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert_eq!(n.lines().nth(1), Some("2"));
+}

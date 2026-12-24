@@ -25,6 +25,9 @@
 //! The record's triples are in the default graph; when the default graph is the union of all
 //! graphs, a key's values are removed from every graph that holds them, and new values go to
 //! the graph of the record's type triple (`graph`, or the default graph, for a new record).
+//! What a kept RDFS or OWL 2 RL entailment infers is no value of its own (#1774): the inferred
+//! graph is never written, a value that is only inferred can't be changed or removed (422, with
+//! the key it follows from), and sent back as it was read it is not asserted.
 //! The write is one transaction (on other stores than tripletrail, one SPARQL update), under
 //! the caller's write rights. REST writes to a dataset
 //! take turns, from reading the record to writing it; a SPARQL update at the same time is not
@@ -244,6 +247,11 @@ pub(crate) fn flagged_write(
         });
         if request.method == Method::Delete {
             answer["referencedBy"] = referenced_by(entry, &named, timeout, view)?.into();
+        } else {
+            let inferred = inferred_values(entry, set, &named, view)?;
+            if !inferred.is_empty() {
+                answer["inferred"] = inferred.into();
+            }
         }
         return Ok(Reply::bytes(
             200,
@@ -427,10 +435,8 @@ pub(crate) fn plan(
             problems.push(json!({ "key": "type", "value": given, "message": format!("Records of {} are of type {class}", set.slug) }));
         }
     }
-    // The keys the write changes, with their new values.
-    let mut changed: Vec<(&Field, Vec<Term>)> = Vec::new();
-    // The triples of new embedded objects.
-    let mut embedded: Vec<Triple> = Vec::new();
+    // The keys the write changes, with their new values and the triples of new embedded objects.
+    let mut changed: Vec<(&Field, Vec<Term>, Vec<Triple>)> = Vec::new();
     for (key, value) in body {
         if matches!(key.as_str(), "id" | "type" | "@context") {
             continue;
@@ -451,11 +457,12 @@ pub(crate) fn plan(
             .predicate
             .as_ref()
             .is_some_and(|(_, inverse)| *inverse);
+        let mut embedded = Vec::new();
         match terms(field, value, &mut embedded) {
             Ok(values) if inverse && values.iter().any(|v| node(v).is_none()) => {
                 problems.push(json!({ "key": key, "value": value, "message": "Expects IRIs: the record is their object" }));
             }
-            Ok(values) => changed.push((field, values)),
+            Ok(values) => changed.push((field, values, embedded)),
             Err(message) => {
                 problems.push(json!({ "key": key, "value": value, "message": message }));
             }
@@ -467,8 +474,8 @@ pub(crate) fn plan(
     // A key PUT leaves out loses its values; DELETE takes them all.
     if matches!(op.method, Method::Replace | Method::Delete) {
         for field in &set.fields {
-            if field.predicate.is_some() && !changed.iter().any(|(f, _)| f.key == field.key) {
-                changed.push((field, Vec::new()));
+            if field.predicate.is_some() && !changed.iter().any(|(f, _, _)| f.key == field.key) {
+                changed.push((field, Vec::new(), Vec::new()));
             }
         }
     }
@@ -563,11 +570,13 @@ pub(crate) fn plan(
     let readable = |g: GraphNameRef<'_>| -> bool {
         (union || g.is_default_graph()) && view.graphs.as_ref().is_none_or(|r| r.contains(g))
     };
-    let type_quads = |object: TermRef<'_>| -> Result<Vec<GraphName>, HttpError> {
+    // The graph the dataset's entailment is kept in: made from the data, never written here.
+    let inferred = entry.engine.rdfs_entailment().map(GraphName::NamedNode);
+    let type_quads = |object: Option<TermRef<'_>>| -> Result<Vec<GraphName>, HttpError> {
         let mut graphs = Vec::new();
-        for q in store.quads_for_pattern(Some(subject), Some(rdf::TYPE), Some(object), None) {
+        for q in store.quads_for_pattern(Some(subject), Some(rdf::TYPE), object, None) {
             let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
-            if readable(q.graph_name.as_ref()) {
+            if readable(q.graph_name.as_ref()) && inferred.as_ref() != Some(&q.graph_name) {
                 graphs.push(q.graph_name);
             }
         }
@@ -575,10 +584,11 @@ pub(crate) fn plan(
         Ok(graphs)
     };
     let class_term: Term = set.class.clone().into();
-    // Where new values go: the graph of the record's type triple.
+    // Where new values go: the graph of the record's type triple, or of the type it follows from.
     let target = match (exists, op.graph) {
-        (true, _) => type_quads(class_term.as_ref())?
+        (true, _) => type_quads(Some(class_term.as_ref()))?
             .into_iter()
+            .chain(type_quads(None)?)
             .next()
             .unwrap_or(GraphName::DefaultGraph),
         (false, None) => GraphName::DefaultGraph,
@@ -595,45 +605,95 @@ pub(crate) fn plan(
     };
     // The triples the write takes away (by graph) and adds.
     let mut removed: Vec<(GraphName, Triple)> = Vec::new();
-    let mut added: Vec<Triple> = std::mem::take(&mut embedded);
+    let mut added: Vec<Triple> = Vec::new();
     // The embedded blank nodes whose links the write takes away.
     let mut blanks: Vec<BlankNode> = Vec::new();
     let subject_term: Term = named.clone().into();
-    for (field, values) in &changed {
+    for (field, values, embedded) in changed {
+        let given = body.contains_key(&field.key);
         let (predicate, inverse) = field
             .predicate
             .as_ref()
             .ok_or_else(|| crate::internal("a written field without a path"))?;
-        let quads = if *inverse {
-            store.quads_for_pattern(
-                None,
-                Some(predicate.as_ref()),
-                Some(subject_term.as_ref()),
-                None,
-            )
-        } else {
-            store.quads_for_pattern(Some(subject), Some(predicate.as_ref()), None, None)
-        };
-        for q in quads {
-            let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
-            if readable(q.graph_name.as_ref()) {
-                if let (Term::BlankNode(b), false, Some(_)) = (&q.object, inverse, &field.embed) {
-                    blanks.push(b.clone());
-                }
-                removed.push((q.graph_name, Triple::new(q.subject, q.predicate, q.object)));
-            }
+        let held = held(
+            store,
+            inferred.as_ref(),
+            &named,
+            (predicate, *inverse),
+            &readable,
+            view,
+        )?;
+        // A value that is only inferred stays whatever is written here: left out by a PUT it is
+        // kept in silence, but a body that gives the key without it means to change it.
+        let blank = held
+            .inferred
+            .iter()
+            .any(|v| matches!(v, Term::BlankNode(_)));
+        let lost: Vec<&Term> = held
+            .inferred
+            .iter()
+            .filter(|i| !values.iter().any(|v| same_value(v, i)))
+            .collect();
+        // A record without the inferred graph in its default graph is read without them: beside
+        // a value of its own, which the caller did see, they are no reason to refuse.
+        let known = union || held.asserted.is_empty();
+        if given && known && !lost.is_empty() && !(blank && op.method == Method::Replace) {
+            let from = sources(
+                store,
+                set,
+                inferred.as_ref(),
+                &named,
+                *inverse,
+                &lost,
+                &readable,
+            )?;
+            let shown: Vec<String> = lost.iter().take(3).map(|t| shown(t)).collect();
+            let change = if from.is_empty() {
+                String::new()
+            } else {
+                format!(": change {} instead", from.join(" or "))
+            };
+            problems.push(json!({
+                "key": field.key,
+                "value": body.get(&field.key),
+                "message": format!(
+                    "{} {} inferred by the entailment the dataset keeps, and can't be changed or removed here{change}",
+                    shown.join(", "),
+                    if lost.len() == 1 { "is" } else { "are" },
+                ),
+            }));
+            continue;
         }
+        for q in held.asserted {
+            if let (Term::BlankNode(b), false, Some(_)) = (&q.object, inverse, &field.embed) {
+                blanks.push(b.clone());
+            }
+            removed.push((q.graph_name, Triple::new(q.subject, q.predicate, q.object)));
+        }
+        if blank && union {
+            // An embedded object read and sent back: it is inferred, so nothing is written.
+            continue;
+        }
+        added.extend(embedded);
         for v in values {
+            // Inferred, and sent back as it was read: not asserted.
+            if union && held.inferred.iter().any(|i| same_value(&v, i)) {
+                continue;
+            }
             added.push(if *inverse {
                 Triple::new(
-                    node(v).ok_or_else(|| crate::internal("an inverse value that is a literal"))?,
+                    node(&v)
+                        .ok_or_else(|| crate::internal("an inverse value that is a literal"))?,
                     predicate.clone(),
                     named.clone(),
                 )
             } else {
-                Triple::new(named.clone(), predicate.clone(), v.clone())
+                Triple::new(named.clone(), predicate.clone(), v)
             });
         }
+    }
+    if !problems.is_empty() {
+        return refuse("The record cannot be written", problems);
     }
     if let Some(edit) = geometry {
         geometry_change(store, &named, edit, &readable, &mut removed, &mut added)?;
@@ -650,7 +710,7 @@ pub(crate) fn plan(
     };
     match op.method {
         Method::Delete => {
-            for g in type_quads(class_term.as_ref())? {
+            for g in type_quads(Some(class_term.as_ref()))? {
                 removed.push((g, Triple::new(named.clone(), rdf::TYPE, set.class.clone())));
             }
         }
@@ -679,6 +739,169 @@ pub(crate) fn plan(
         target,
         violations,
     })
+}
+
+/// The values of one key of a record.
+struct Held {
+    /// The quads of its own values.
+    asserted: Vec<Quad>,
+    /// The values that are only in the graph of the kept entailment (#1774).
+    inferred: Vec<Term>,
+}
+
+/// What `named` holds of a key, the `predicate` or its inverse: its values in the graphs
+/// `readable`, and those that are inferred when `view` has the graph of the entailment, whether
+/// or not it is part of the default graph.
+fn held(
+    store: &tripletrail::store::Dataset,
+    inferred: Option<&GraphName>,
+    named: &NamedNode,
+    (predicate, inverse): (&NamedNode, bool),
+    readable: &dyn Fn(GraphNameRef<'_>) -> bool,
+    view: &View,
+) -> Result<Held, HttpError> {
+    let quads = if inverse {
+        store.quads_for_pattern(None, Some(predicate.as_ref()), Some(named.into()), None)
+    } else {
+        store.quads_for_pattern(Some(named.into()), Some(predicate.as_ref()), None, None)
+    };
+    let mut asserted: Vec<Quad> = Vec::new();
+    let mut only: Vec<Quad> = Vec::new();
+    for q in quads {
+        let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
+        if inferred == Some(&q.graph_name) {
+            let graph = q.graph_name.as_ref();
+            if view.graphs.as_ref().is_none_or(|r| r.contains(graph)) {
+                only.push(q);
+            }
+        } else if readable(q.graph_name.as_ref()) {
+            asserted.push(q);
+        }
+    }
+    only.retain(|i| {
+        !asserted
+            .iter()
+            .any(|a| a.subject == i.subject && a.object == i.object)
+    });
+    let inferred = only
+        .into_iter()
+        .map(|q| if inverse { q.subject.into() } else { q.object })
+        .collect();
+    Ok(Held { asserted, inferred })
+}
+
+/// Whether two values are the same as a record's JSON gives them: the same term, or the same
+/// number (`400.0` is read as a number, and sent back as `400`).
+fn same_value(a: &Term, b: &Term) -> bool {
+    if a == b {
+        return true;
+    }
+    let number = |t: &Term| match t {
+        Term::Literal(l) if l.datatype() != xsd::STRING && l.language().is_none() => {
+            l.value().parse::<f64>().ok()
+        }
+        _ => None,
+    };
+    number(a).is_some_and(|a| number(b) == Some(a))
+}
+
+/// The keys (or IRIs) of the record's own properties with the values `lost`: what those values,
+/// inferred for another key, follow from when that is a sub-property's or an inverse's.
+fn sources(
+    store: &tripletrail::store::Dataset,
+    set: &ApiSet,
+    inferred: Option<&GraphName>,
+    named: &NamedNode,
+    inverse: bool,
+    lost: &[&Term],
+    readable: &dyn Fn(GraphNameRef<'_>) -> bool,
+) -> Result<Vec<String>, HttpError> {
+    let mut out: Vec<String> = Vec::new();
+    for value in lost {
+        let own = (Some(named.into()), Some(value.as_ref()));
+        let link = subject(value).map(|v| (Some(v), Some(TermRef::from(named))));
+        let ways = if inverse {
+            [link.map(|l| (l, true)), None]
+        } else {
+            [Some((own, false)), link.map(|l| (l, true))]
+        };
+        for ((s, o), inverse) in ways.into_iter().flatten() {
+            for q in store.quads_for_pattern(s, None, o, None) {
+                let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
+                if inferred == Some(&q.graph_name) || !readable(q.graph_name.as_ref()) {
+                    continue;
+                }
+                let key = set
+                    .fields
+                    .iter()
+                    .find(|f| f.predicate.as_ref() == Some(&(q.predicate.clone(), inverse)))
+                    .map_or_else(|| q.predicate.to_string(), |f| f.key.clone());
+                if !out.contains(&key) {
+                    out.push(key);
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// A value in a message.
+fn shown(t: &Term) -> String {
+    match t {
+        Term::Literal(l) => format!("“{}”", l.value()),
+        t => t.to_string(),
+    }
+}
+
+/// The values of the record that are only inferred (#1774), per key: the `values` as text, the
+/// keys they follow from (`from`), and whether the key has no value of its own (`only`).
+fn inferred_values(
+    entry: &Entry,
+    set: &ApiSet,
+    named: &NamedNode,
+    view: &View,
+) -> Result<Map<String, Value>, HttpError> {
+    let mut out = Map::new();
+    let Some(graph) = entry.engine.rdfs_entailment().map(GraphName::NamedNode) else {
+        return Ok(out);
+    };
+    let store = entry.engine.store();
+    let union = entry.engine.union_default_graph();
+    let readable = |g: GraphNameRef<'_>| -> bool {
+        (union || g.is_default_graph()) && view.graphs.as_ref().is_none_or(|r| r.contains(g))
+    };
+    for field in &set.fields {
+        let Some((predicate, inverse)) = &field.predicate else {
+            continue;
+        };
+        let held = held(
+            store,
+            Some(&graph),
+            named,
+            (predicate, *inverse),
+            &readable,
+            view,
+        )?;
+        if held.inferred.is_empty() {
+            continue;
+        }
+        let lost: Vec<&Term> = held.inferred.iter().collect();
+        let from = sources(store, set, Some(&graph), named, *inverse, &lost, &readable)?;
+        let values: Vec<String> = lost
+            .iter()
+            .map(|t| match t {
+                Term::Literal(l) => l.value().to_owned(),
+                Term::NamedNode(n) => n.as_str().to_owned(),
+                t => t.to_string(),
+            })
+            .collect();
+        out.insert(
+            field.key.clone(),
+            json!({ "values": values, "from": from, "only": held.asserted.is_empty() }),
+        );
+    }
+    Ok(out)
 }
 
 /// Refuses `plan` when it changes a graph the caller may not write.
@@ -1119,6 +1342,16 @@ fn term(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Term, S
         }
         _ => return Err("Expects a string, a number or a boolean".to_owned()),
     };
+    // Among numbers of several datatypes (#1715), the narrowest that takes the text: 18 stays a
+    // whole number beside 3.5.
+    if let Some(literal) = field
+        .numbers
+        .iter()
+        .map(|d| Literal::new_typed_literal(lexical.as_str(), d.clone()))
+        .find(|l| tripletrail::shacl::has_datatype(l, l.datatype().as_str()))
+    {
+        return Ok(literal.into());
+    }
     let datatype = match (&field.datatype, value) {
         (Some(d), _) => d.clone(),
         (None, Value::Number(n)) if n.is_i64() || n.is_u64() => xsd::INTEGER.into_owned(),
@@ -1202,9 +1435,14 @@ fn checked(literal: Literal) -> Result<Term, String> {
 /// The header that counts the violations of a record written that breaks its shapes.
 pub(crate) const VIOLATIONS: &str = "TripleTrail-Violations";
 
+/// The `constraint` of the one item that stands for the violations when the shapes can't be
+/// compiled, so that nothing was checked.
+const NOT_CHECKED: &str = "notChecked";
+
 /// The violations of each of `records` (its dataset and the record) as the data would be once
 /// `removed` is taken away and `added` added, against its node shape in the dataset's own
-/// shapes, as errors by key (empty when it conforms). The shapes are compiled once for all.
+/// shapes, as errors by key (empty when it conforms; one [`NOT_CHECKED`] item when the shapes
+/// don't compile). The shapes are compiled once for all.
 pub(crate) fn violations(
     state: &State,
     entry: &Entry,
@@ -1223,8 +1461,20 @@ pub(crate) fn violations(
     let mut roots: Vec<Term> = records.iter().map(|(set, _)| set.node.clone()).collect();
     roots.sort_by_key(ToString::to_string);
     roots.dedup();
-    let Ok(compiled) = Shapes::compile_with(&shapes, &roots) else {
-        return Ok(out);
+    let compiled = match Shapes::compile_with(&shapes, &roots) {
+        Ok(compiled) => compiled,
+        // Never an empty list, which reads as "conforms" (#1723): the records were not checked.
+        Err(e) => {
+            for errors in &mut out {
+                errors.push(json!({
+                    "constraint": NOT_CHECKED,
+                    "message": format!(
+                        "Not checked against the shapes, because they can't be used: {e}"
+                    ),
+                }));
+            }
+            return Ok(out);
+        }
     };
     let union = entry.engine.union_default_graph();
     let store = entry.engine.store();

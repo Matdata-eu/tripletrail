@@ -15,7 +15,9 @@
 //!   [`promote`]).
 //!
 //! Every answer of these carries the dataset's epoch (`X-TripleTrail-Epoch`, see
-//! [`crate::failover`]): a follower refuses a leader of a lower epoch than it has seen.
+//! [`crate::failover`]): a follower refuses a leader of a lower epoch than it has seen. The
+//! leader's also carry who may read the dataset there (`X-TripleTrail-Readers`, see
+//! [`Readers`]): a follower that lets more people read says so in its log.
 //!
 //! A follower's read of the log names the follower (`follower=…`) and the position it has
 //! applied, so the leader knows how far each follower is. While it collects a transaction
@@ -29,6 +31,7 @@
 //! behind it is.
 
 use crate::admin::{Entry, Mode};
+use crate::auth::Readers;
 use crate::failover::{self, Epoch, Lease, LeaseBackend, Timing};
 use crate::{Handle, HttpError, Params, Reply, State, json_reply};
 use serde_json::{Value, json};
@@ -392,7 +395,19 @@ pub(crate) fn route(
         other => other?,
     };
     reply.headers.push((EPOCH_HEADER, epoch.to_string()));
+    let readers = readers(state, &[name, &entry.name]);
+    reply
+        .headers
+        .push((READERS_HEADER, readers.name().to_owned()));
     Ok(reply)
+}
+
+/// Who may read a dataset on this server.
+fn readers(state: &State, names: &[&str]) -> Readers {
+    state
+        .auth
+        .as_ref()
+        .map_or(Readers::Anyone, |auth| auth.readers(names))
 }
 
 /// The file of a store directory that lists the timelines it was promoted from (#217): a
@@ -664,6 +679,9 @@ fn epoch_of(state: &State, entry: &Entry) -> Epoch {
 
 /// The header that carries a leader's epoch.
 const EPOCH_HEADER: &str = "X-TripleTrail-Epoch";
+
+/// The header that says who may read the dataset on the leader ([`Readers::name`]).
+const READERS_HEADER: &str = "X-TripleTrail-Readers";
 
 /// The answer to a write under `--failover` that fewer than `--sync-replicas` replicas hold
 /// in time (#779): not acknowledged, though it is on the leader's disk.
@@ -1423,6 +1441,24 @@ fn leader_epoch<B>(response: &ureq::http::Response<B>) -> Epoch {
         .unwrap_or(0)
 }
 
+/// The line a replica logs when it lets more people read its copy (`here`) than the leader at
+/// `url` lets read the dataset (`there`): a replica takes over the data, not the access rules.
+fn wider_than_leader(url: &str, there: Readers, here: Readers) -> Option<String> {
+    let there = match there {
+        _ if here >= there => return None,
+        Readers::Policies => "policies decide who reads what",
+        _ => "only callers with credentials may read",
+    };
+    let here = if here == Readers::Anyone {
+        "anyone who reaches it"
+    } else {
+        "every caller with credentials"
+    };
+    Some(format!(
+        "warning: on {url} {there}, but this replica lets {here} read the whole copy. A replica enforces only its own --auth-config: start it with the leader's configuration and policy files"
+    ))
+}
+
 /// Refuses the leader at `url`, of epoch `leader`, when this follower has seen a higher
 /// epoch (`seen`): it is an old leader, which a newer one has replaced (#778).
 fn refuse_lower(url: &str, leader: Epoch, seen: Epoch) -> Result<(), BoxError> {
@@ -1450,6 +1486,10 @@ struct Follower {
     id: String,
     /// The failures logged so far (#842).
     log: RetryLog,
+    /// Whether the leader has answered a read of the log since this server started.
+    answered: bool,
+    /// Who may read the dataset on the leader, as far as it said.
+    leader_readers: Option<Readers>,
 }
 
 /// How often a follower that cannot read from the leader logs it (#842): it retries every
@@ -1632,6 +1672,8 @@ fn start_following(
                 collected: None,
                 id: follower_id(),
                 log: RetryLog::default(),
+                answered: false,
+                leader_readers: None,
             }
             .run();
         })?;
@@ -2062,10 +2104,35 @@ impl Follower {
             .is_some_and(|e| e.location.as_deref() == Some(dir.as_path()))
     }
 
+    /// Says so when this server lets more people read the copy than the leader does: at the
+    /// leader's first answer, and when what it says changes.
+    fn compare_readers<B>(&mut self, response: &ureq::http::Response<B>) {
+        let there = response
+            .headers()
+            .get(READERS_HEADER)
+            .and_then(|v| Readers::parse(v.to_str().ok()?));
+        if there == self.leader_readers {
+            return;
+        }
+        self.leader_readers = there;
+        let name = &self.follow.name;
+        if let Some(line) = there.and_then(|there| {
+            let here = readers(&self.handle.state, &[name]);
+            wider_than_leader(self.follow.url(), there, here)
+        }) {
+            eprintln!("{name}: {line}");
+        }
+    }
+
     fn step(&mut self) -> Result<Next, BoxError> {
         let p = &self.position;
         let from = p.offset + self.collected.as_ref().map_or(0, |c| c.len);
-        let wait = self.follow.wait.as_millis().to_string();
+        // The first read does not wait for a commit: its answer says who may read on the leader.
+        let wait = if self.answered {
+            self.follow.wait.as_millis().to_string()
+        } else {
+            "0".to_owned()
+        };
         // A leader that went away without closing the connection (its machine down) is given
         // up on soon after its wait, so that another of its URLs can be tried. That holds for
         // the time without a byte from it, not for the whole read: over a slow link a read
@@ -2119,6 +2186,8 @@ impl Follower {
             code if code >= 400 => return Err(ureq::Error::StatusCode(code).into()),
             _ => {}
         }
+        self.answered = true;
+        self.compare_readers(&response);
         let header = |name: &str| {
             response
                 .headers()

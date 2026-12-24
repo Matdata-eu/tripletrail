@@ -89,7 +89,8 @@ More PostGIS functions:
   `ST_GeometryN`, `ST_Dimension`, `ST_CoordDim`, `ST_NDims`, `ST_ZMin`, `ST_ZMax`,
   `ST_IsClosed`, `ST_IsRing`, `ST_IsSimple`, `ST_IsEmpty`, `ST_IsValid`, `ST_IsValidReason`,
   `ST_IsCollection`, `ST_OrderingEquals`.
-- Constructors: `ST_Point`, `ST_MakeLine` (two geometries, or as an aggregate: see below),
+- Constructors: `ST_Point` (`x, y` and an optional SRID; for a height use `ST_MakePoint` or
+  `ST_PointZ`), `ST_MakeLine` (two geometries, or as an aggregate: see below),
   `ST_LineFromMultiPoint`, `ST_MakePolygon`,
   `ST_MakeEnvelope`, `ST_Collect`, `ST_Multi`, `ST_CollectionExtract`, `ST_Points`,
   `ST_GeomFromGeoJSON`, `ST_GeomFromGML`, `ST_GeomFromKML`, `ST_AsGeoJSON`, `ST_AsGML`,
@@ -106,9 +107,9 @@ More PostGIS functions:
 - CRS: `ST_SetSRID`, `ST_Transform` (SRIDs are EPSG codes; 4326 means CRS84 order).
 - Formats: `ST_AsEWKT`, `ST_GeomFromEWKT`, `ST_AsBinary`/`ST_AsWKB`/`ST_AsEWKB` (WKB as
   `xsd:hexBinary`, Z and M kept), `ST_AsHEXEWKB`, `ST_GeomFromWKB`/`ST_GeomFromEWKB`/
-  `ST_WKBToSQL` (hex), `ST_GeometryFromText`, `ST_WKTToSQL` and the typed `ST_PointFromText`,
-  `ST_LineFromText`, `ST_PolygonFromText`, `ST_MPointFromText`, `ST_MLineFromText`,
-  `ST_MPolyFromText`, `ST_GeomCollFromText` (optional SRID), `ST_GeoHash`,
+  `ST_WKBToSQL` (hex), `ST_GeomFromText`, `ST_GeometryFromText`, `ST_WKTToSQL` and the typed
+  `ST_PointFromText`, `ST_LineFromText`, `ST_PolygonFromText`, `ST_MPointFromText`,
+  `ST_MLineFromText`, `ST_MPolyFromText`, `ST_GeomCollFromText` (each with an optional SRID), `ST_GeoHash`,
   `ST_PointFromGeoHash`, `ST_GeomFromGeoHash`, `ST_Box2dFromGeoHash`, `ST_AsEncodedPolyline`,
   `ST_LineFromEncodedPolyline`, `ST_AsSVG`, `ST_AsLatLonText`, `ST_MakeBox2D`, `ST_Polygon`,
   `ST_TileEnvelope` (EPSG:3857).
@@ -117,7 +118,8 @@ More PostGIS functions:
   `ST_PointInsideCircle`, `ST_Angle`, `ST_LongestLine`, `ST_Length2D`, `ST_Perimeter2D`.
 - More editors: `ST_ForceCollection`, `ST_ForceRHR`, `ST_SwapOrdinates` (x and y),
   `ST_RemoveRepeatedPoints`, `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
-  collection), `ST_Snap` (to vertices, else to segments),
+  collection), `ST_Snap` (vertices, then segments, which get a
+  vertex, to the vertices of the other geometry, as GEOS),
   `ST_Affine` (the 2-D part of the 3-D form), `ST_TransScale`, `ST_ShiftLongitude`.
 - Validation and processing: `ST_MakeValid` (its rings start at their least vertex, by x then
   y, and its polygons come in that order, so the same input gives the same answer, #911), `ST_SimplifyPreserveTopology` (Douglas-Peucker,
@@ -139,7 +141,8 @@ More PostGIS functions:
   two-argument functions).
 
 - Z and M: `ST_MakePoint` with 3 or 4 ordinates, `ST_MakePointM`, `ST_PointZ`, `ST_PointM`,
-  `ST_PointZM`, `ST_HasZ`, `ST_HasM`, `ST_Force3D`/`ST_Force3DZ`/`ST_Force3DM`/`ST_Force4D`,
+  `ST_PointZM` (these three take an optional SRID last), `ST_HasZ`, `ST_HasM`,
+  `ST_Force3D`/`ST_Force3DZ`/`ST_Force3DM`/`ST_Force4D`,
   `ST_RotateX`/`ST_RotateY`/`ST_RotateZ`, `ST_FilterByM`, `ST_SetEffectiveArea` (the
   Visvalingam-Whyatt area as M).
 - Measures along lines: `ST_AddMeasure`, `ST_InterpolatePoint`, `ST_LocateAlong`,

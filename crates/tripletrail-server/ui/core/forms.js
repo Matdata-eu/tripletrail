@@ -110,11 +110,49 @@ registerEditor("TextFieldEditor", (f, ctx) => {
 });
 registerEditor("TextFieldWithLangEditor", editors.get("TextFieldEditor"));
 
-registerEditor("DatePickerEditor", (f, ctx) =>
-  ctx.el("input", { ...common(f, ctx), type: "date", value: ctx.value == null ? "" : String(ctx.value).slice(0, 10), onchange: (e) => ctx.set(e.target.value) }));
-registerEditor("DateTimePickerEditor", (f, ctx) =>
-  ctx.el("input", { ...common(f, ctx), type: "datetime-local", step: 1, value: ctx.value == null ? "" : String(ctx.value).replace(/(Z|[+-]\d\d:\d\d)$/, "").slice(0, 19),
-    onchange: (e) => ctx.set(e.target.value) }));
+/** The zone a date or date-time ends in (`Z`, `+01:00`), else "". */
+const zoneOf = (text) => (/(?:Z|[+-]\d\d:\d\d)$/.exec(text.replace(/^-?\d+-\d\d-\d\d/, "")) || [""])[0];
+/** This browser's offset from UTC at the local time `text`: `+01:00`. */
+function offsetAt(text) {
+  const at = text ? new Date(text) : new Date();
+  const minutes = isNaN(at) ? 0 : -at.getTimezoneOffset();
+  const two = (n) => String(Math.floor(n)).padStart(2, "0");
+  return (minutes < 0 ? "-" : "+") + two(Math.abs(minutes) / 60) + ":" + two(Math.abs(minutes) % 60);
+}
+/** What a `datetime-local` box holds, as xsd:dateTime writes it: browsers leave out seconds
+ *  that are zero. */
+const withSeconds = (text) => (/T\d\d:\d\d$/.test(text) ? text + ":00" : text);
+
+registerEditor("DatePickerEditor", (f, ctx) => {
+  const was = ctx.value == null ? "" : String(ctx.value);
+  return ctx.el("input", { ...common(f, ctx), type: "date", value: was.slice(0, 10),
+    // The box has no zone: a date that had one keeps it.
+    onchange: (e) => ctx.set(e.target.value && e.target.value + zoneOf(was)) });
+});
+
+// A date and time with its zone beside it: the value's own, or for a new value this browser's.
+registerEditor("DateTimePickerEditor", (f, ctx) => {
+  const was = ctx.value == null ? "" : String(ctx.value);
+  const zone = zoneOf(was);
+  const shown = was.slice(0, was.length - zone.length).slice(0, 19);
+  const change = () => {
+    if (!box.checkValidity()) { box.reportValidity(); return; }
+    here.textContent = offsetAt(box.value) + " (this browser)";
+    const time = withSeconds(box.value);
+    // Left as it was, also with parts the box does not show, such as fractions of a second.
+    if (time === shown && zones.value === start) { ctx.set(was); return; }
+    ctx.set(time && time + (zones.value === "here" ? offsetAt(box.value) : zones.value));
+  };
+  const box = ctx.el("input", { ...common(f, ctx), type: "datetime-local", step: 1, value: shown, "aria-label": ctx.name || null, onchange: change });
+  const start = was ? zone : "here";
+  const here = ctx.el("option", { value: "here", selected: start === "here" }, offsetAt(shown) + " (this browser)");
+  const zones = ctx.el("select", { disabled: ctx.editable === false, "aria-label": "Time zone of " + (ctx.name || f.label || "the value"), onchange: change },
+    zone && zone !== "Z" ? ctx.el("option", { value: zone, selected: true }, zone) : null,
+    ctx.el("option", { value: "Z", selected: start === "Z" }, "UTC (Z)"),
+    here,
+    ctx.el("option", { value: "", selected: start === "" }, "no time zone"));
+  return ctx.el("span", { class: "form-datetime" }, box, " ", zones);
+});
 
 registerEditor("URIEditor", (f, ctx) =>
   ctx.el("input", { ...common(f, ctx), type: "url", size: 40, value: ctx.value == null ? "" : ctx.value,

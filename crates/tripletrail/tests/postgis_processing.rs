@@ -142,6 +142,54 @@ fn formats() {
     );
 }
 
+/// Every `*FromText` constructor keeps an SRID given beside the text (#1744).
+#[test]
+fn text_constructors_take_an_srid() {
+    let e = Engine::new().unwrap();
+    for (name, text) in [
+        ("ST_GeomFromText", "POINT(172000 173000)"),
+        ("ST_GeometryFromText", "POINT(172000 173000)"),
+        ("ST_WKTToSQL", "POINT(172000 173000)"),
+        ("ST_PointFromText", "POINT(172000 173000)"),
+        ("ST_LineFromText", "LINESTRING(0 0,1 1)"),
+        ("ST_PolygonFromText", "POLYGON((0 0,1 0,1 1,0 0))"),
+        ("ST_MPointFromText", "MULTIPOINT((0 0),(1 1))"),
+        ("ST_MLineFromText", "MULTILINESTRING((0 0,1 1),(2 2,3 3))"),
+        ("ST_MPolyFromText", "MULTIPOLYGON(((0 0,1 0,1 1,0 0)))"),
+        ("ST_GeomCollFromText", "GEOMETRYCOLLECTION(POINT(0 0))"),
+        ("ST_BdPolyFromText", "MULTILINESTRING((0 0,1 0,1 1,0 0))"),
+        ("ST_BdMPolyFromText", "MULTILINESTRING((0 0,1 0,1 1,0 0))"),
+    ] {
+        let srid = |s: &str| value(&e, &format!("st:ST_SRID(st:{name}(\"{text}\"{s}))"));
+        assert_eq!(srid(", 31370").as_deref(), Some("31370"), "{name}");
+        // As in PostGIS, 0 is no SRID.
+        assert_eq!(srid(", 0").as_deref(), Some("4326"), "{name}");
+        if !name.starts_with("ST_Bd") {
+            assert_eq!(srid("").as_deref(), Some("4326"), "{name}");
+        }
+    }
+    check(
+        &e,
+        &[
+            (
+                "st:ST_Distance(st:ST_GeomFromText(\"POINT(0 0)\", 31370), \
+                 st:ST_GeomFromText(\"POINT(30 40)\", 31370))"
+                    .into(),
+                Some("50"),
+            ),
+            (
+                "st:ST_AsText(st:ST_GeomFromText(\"POINT(1 2)\"))".into(),
+                Some("POINT(1 2)"),
+            ),
+            (
+                "st:ST_M(st:ST_GeomFromText(\"POINT ZM(1 2 3 4)\", 31370))".into(),
+                Some("4"),
+            ),
+            ("st:ST_GeomFromText(\"POINT(1 2)\", \"x\")".into(), None),
+        ],
+    );
+}
+
 #[test]
 fn constructors_and_accessors() {
     let e = Engine::new().unwrap();
@@ -304,6 +352,57 @@ fn editors() {
                     wkt("POINT(10 0)")
                 ),
                 Some("LINESTRING(0 0,10 0)"),
+            ),
+            // What GEOS gives: a target that no vertex is near becomes one (#1750).
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Snap({}, {}, 0.5))",
+                    wkt("LINESTRING(0 0,10 0)"),
+                    wkt("POINT(5 0.1)")
+                ),
+                Some("LINESTRING(0 0,5 0.1,10 0)"),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Snap({}, {}, 2))",
+                    wkt("LINESTRING(5.7 1.2,4.0 6.2)"),
+                    wkt("POINT(4.3 3.1)")
+                ),
+                Some("LINESTRING(5.7 1.2,4.3 3.1,4 6.2)"),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Snap({}, {}, 2))",
+                    wkt("LINESTRING(3.2 0.6,0.2 4.6,8.5 1.6,7.9 3.2)"),
+                    wkt("LINESTRING(7.3 1.6,2.0 0.2,2.3 0.8)")
+                ),
+                Some("LINESTRING(2 0.2,2.3 0.8,0.2 4.6,7.3 1.6,7.9 3.2)"),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Snap({}, {}, 0.5))",
+                    wkt("POLYGON ((1.8 2.6, 1.8 4.7, 3.8 8.4, 9.4 9.5, 5.5 4.2, 1.8 2.6))"),
+                    wkt("LINESTRING(7.1 6.2,9.5 1.2)")
+                ),
+                Some("POLYGON((1.8 2.6,1.8 4.7,3.8 8.4,9.4 9.5,7.1 6.2,5.5 4.2,1.8 2.6))"),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Snap({}, {}, 2))",
+                    wkt("POLYGON ((7.5 0.8, 1.1 5.3, 4.6 9.6, 8.5 9.4, 9.1 4.9, 7.5 0.8))"),
+                    wkt("LINESTRING(7.0 3.8,8.4 2.9,9.3 7.1)")
+                ),
+                Some(
+                    "POLYGON((7.5 0.8,1.1 5.3,4.6 9.6,8.5 9.4,9.3 7.1,9.1 4.9,7 3.8,8.4 2.9,7.5 0.8))",
+                ),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Snap({}, {}, 2))",
+                    wkt("MULTIPOINT((0.8 1.5),(6.9 10.0),(1.6 0.5))"),
+                    wkt("POLYGON ((9.2 0.3, 3.3 2.1, 1.3 9, 1.5 9.8, 6.4 8, 9.8 5.6, 9.2 0.3))")
+                ),
+                Some("MULTIPOINT((0.8 1.5),(6.9 10),(1.6 0.5))"),
             ),
             (
                 format!(

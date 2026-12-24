@@ -2291,3 +2291,263 @@ fn no_write_lands_on_a_store_that_refuses_its_own_writes() {
         assert_ne!(quads(), was, "{method} {url}");
     }
 }
+
+/// #1774: a value that only the kept entailment gives is no value of the record's own: it can't
+/// be changed through another key, and sent back as read it is not asserted.
+#[test]
+fn inferred_values_are_not_written() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.org/> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            ex:Painting rdfs:subClassOf ex:Object .
+            ex:title rdfs:subPropertyOf rdfs:label .
+            ex:painter rdfs:subPropertyOf ex:creator .
+            ex:height rdfs:subPropertyOf ex:size .
+            ex:anna a ex:Person ; rdfs:label "Anna" .
+            ex:piet a ex:Person ; rdfs:label "Piet" .
+            ex:p1 a ex:Painting ; ex:title "Sunset" ; ex:painter ex:anna ; ex:height "40.0"^^xsd:double .
+            ex:p2 a ex:Painting ; ex:title "Sunrise" ; rdfs:label "Sunrise", "Dawn" ; ex:painter ex:anna .
+            "#
+            .as_bytes(),
+        )
+        .unwrap();
+    engine
+        .set_rdfs_entailment(Some(
+            tripletrail::oxigraph::model::NamedNode::new("urn:tripletrail:inferred").unwrap(),
+        ))
+        .unwrap();
+    engine.set_union_default_graph(true);
+    let base = start(engine);
+    let api = format!("{base}/kg/api/v1/Painting");
+    let url = |id: &str| format!("{api}/http%3A%2F%2Fexample.org%2F{id}");
+    let send = |method: &str, url: &str, body: &Value| -> (u16, Value) {
+        let r = match ureq::request(method, url)
+            .set("Content-Type", "application/json")
+            .send_string(&body.to_string())
+        {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => panic!("{e}"),
+        };
+        let code = r.status();
+        let text = r.into_string().unwrap();
+        (code, serde_json::from_str(&text).unwrap_or(Value::Null))
+    };
+    // The record's own triples: those outside the inferred graph.
+    let own = |id: &str| -> Vec<String> {
+        let text = ureq::get(&format!("{base}/kg/data"))
+            .set("Accept", "application/n-quads")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let mut lines: Vec<String> = text
+            .lines()
+            .filter(|l| l.starts_with(&format!("<http://example.org/{id}>")))
+            .filter(|l| !l.contains("<urn:tripletrail:inferred>"))
+            .map(str::to_owned)
+            .collect();
+        lines.sort();
+        lines
+    };
+    let before = own("p1");
+    let (_, _, read) = get(&url("p1"));
+    assert_eq!(read["label"], json!(["Sunset"]), "{read}");
+
+    // Changing or clearing an inferred value is refused, and says where it comes from.
+    for body in [json!({"label": "Dusk"}), json!({"label": null})] {
+        let (code, out) = send("PATCH", &url("p1"), &body);
+        assert_eq!(code, 422, "{out}");
+        let message = out["errors"][0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("“Sunset”") && message.contains("change title"),
+            "{message}"
+        );
+    }
+    let (code, out) = send(
+        "PATCH",
+        &url("p1"),
+        &json!({"creator": "http://example.org/piet"}),
+    );
+    assert_eq!(code, 422, "{out}");
+    assert!(out.to_string().contains("change painter instead"), "{out}");
+    // A dry run lists them.
+    let (code, dry) = send("PATCH", &format!("{}?dry=true", url("p1")), &json!({}));
+    assert_eq!(code, 200);
+    assert_eq!(
+        dry["inferred"]["label"],
+        json!({"values": ["Sunset"], "from": ["title"], "only": true}),
+        "{dry}"
+    );
+
+    // The record as it was read, sent back: nothing inferred is asserted.
+    let mut same = read.clone();
+    same.as_object_mut().unwrap().remove("@context");
+    let (code, out) = send("PUT", &url("p1"), &same);
+    assert_eq!(code, 200, "{out}");
+    assert_eq!(own("p1"), before);
+    // The title changes, and the inferred label with it.
+    let (code, out) = send("PATCH", &url("p1"), &json!({"title": "Dusk"}));
+    assert_eq!((code, &out["label"]), (200, &json!(["Dusk"])), "{out}");
+
+    // A key with values of its own stays editable, also when one is inferred too.
+    let (code, out) = send(
+        "PATCH",
+        &url("p2"),
+        &json!({"label": ["Sunrise", "Morning"]}),
+    );
+    assert_eq!(code, 200, "{out}");
+    let label = own("p2")
+        .into_iter()
+        .filter(|l| l.contains("rdf-schema#label"))
+        .count();
+    assert_eq!(label, 2, "{:?}", own("p2"));
+}
+
+/// The same without the inferred graph in the default graph (`--rdfs` alone): the record is read
+/// without its inferred label, which a write must not double all the same.
+#[test]
+fn inferred_values_outside_the_default_graph_are_not_doubled() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.org/> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            ex:title rdfs:subPropertyOf rdfs:label .
+            ex:p1 a ex:Painting ; ex:title "Sunset" .
+            ex:p2 a ex:Painting ; ex:title "Dawn" ; rdfs:label "Morning" .
+            "#
+            .as_bytes(),
+        )
+        .unwrap();
+    engine
+        .set_rdfs_entailment(Some(
+            tripletrail::oxigraph::model::NamedNode::new("urn:tripletrail:inferred").unwrap(),
+        ))
+        .unwrap();
+    let base = start(engine);
+    let patch = |id: &str, body: &Value| -> (u16, String) {
+        let url = format!("{base}/kg/api/v1/Painting/http%3A%2F%2Fexample.org%2F{id}");
+        match ureq::request("PATCH", &url).send_string(&body.to_string()) {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let (code, out) = patch("p1", &json!({"label": "Dusk"}));
+    assert_eq!(code, 422, "{out}");
+    assert!(out.contains("change title instead"), "{out}");
+    let (code, out) = patch("p1", &json!({"title": "Dusk"}));
+    assert_eq!(code, 200, "{out}");
+    // A label of its own is what the record shows: it is edited as ever.
+    let (code, out) = patch("p2", &json!({"label": "Evening"}));
+    assert_eq!(code, 200, "{out}");
+}
+
+/// #1715: a property with whole numbers and decimals, as Turtle's `12` and `3.5` are, is a
+/// number to every reader, and a write of it stores one.
+#[test]
+fn whole_numbers_beside_decimals_are_numbers() {
+    let engine = Engine::new_tripletrail();
+    let mut trucks = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         ex:t1 a ex:Truck ; ex:weightT 12 .\nex:t2 a ex:Truck ; ex:weightT 3.5 .\n",
+    );
+    for i in 3..60 {
+        trucks.push_str(&format!("ex:t{i} a ex:Truck ; ex:weightT {} .\n", i + 20));
+    }
+    engine.load(RdfFormat::Turtle, trucks.as_bytes()).unwrap();
+    let base = start(engine);
+
+    // The shape says both datatypes, so the data conforms to it.
+    let shapes = ureq::get(&format!("{base}/$/datasets/kg/shapes"))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(
+        shapes.contains("sh:datatype ( xsd:integer xsd:decimal )"),
+        "{shapes}"
+    );
+    let (_, _, api) = get(&format!("{base}/kg/api/openapi.json"));
+    let types: Vec<&Value> = api["components"]["schemas"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|s| s["properties"]["weightT"].get("type"))
+        .collect();
+    assert!(!types.is_empty() && types.iter().all(|t| *t == "number"));
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let key = classes["classes"][0]["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "weightT")
+        .unwrap()
+        .clone();
+    assert_eq!(key["kind"], "number", "{key}");
+    assert_eq!(key["datatype"], "http://www.w3.org/2001/XMLSchema#decimal");
+    let model: String =
+        form_urlencoded::byte_serialize(json!({ "class": "Truck" }).to_string().as_bytes())
+            .collect();
+    let (code, _, body) = get(&format!(
+        "{base}/kg/search/values?m={model}&key=weightT&buckets=5"
+    ));
+    assert_eq!((code, &body["min"]), (200, &json!(3.5)), "{body}");
+    let (_, body) = send(
+        "POST",
+        &format!("{base}/kg/graphql"),
+        Some(&json!({ "query": "{ __type(name: \"Truck\") { fields { name type { name } } } }" })),
+    );
+    assert!(body.to_string().contains("\"Float\""), "{body}");
+
+    // Text and numbers alike are stored as numbers: whole ones stay whole.
+    let query = |filter: &str| {
+        let q = format!(
+            "SELECT ?w (DATATYPE(?w) AS ?d) WHERE {{ <http://example.com/t1> <http://example.com/weightT> ?w {filter} }}"
+        );
+        let (_, _, r) = get(&format!(
+            "{base}/kg/query?query={}",
+            form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>()
+        ));
+        r["results"]["bindings"][0].clone()
+    };
+    let t1 = format!("{base}/kg/api/v1/Truck/http%3A%2F%2Fexample.com%2Ft1");
+    for (written, value, datatype) in [
+        (json!("18"), "18", "integer"),
+        (json!(17), "17", "integer"),
+        (json!("16.5"), "16.5", "decimal"),
+        (json!(15.25), "15.25", "decimal"),
+    ] {
+        let (code, _, body) = write("PATCH", &t1, &json!({ "weightT": written }));
+        assert_eq!(code, 200, "{body}");
+        let row = query("FILTER(?w < 20)");
+        assert_eq!(row["w"]["value"], value);
+        assert_eq!(
+            row["d"]["value"],
+            format!("http://www.w3.org/2001/XMLSchema#{datatype}")
+        );
+    }
+    let (code, _, body) = write("PATCH", &t1, &json!({ "weightT": "heavy" }));
+    assert_eq!(code, 422);
+    assert!(
+        body.to_string()
+            .contains("heavy is not a valid http://www.w3.org/2001/XMLSchema#decimal"),
+        "{body}"
+    );
+    assert_eq!(query("")["w"]["value"], "15.25");
+
+    // A CSV import too.
+    let body = json!({ "dataset": "Truck", "csv": "id,weightT\nhttp://example.com/t1,14\n" });
+    let (code, _, body) = write("POST", &format!("{base}/kg/api/import"), &body);
+    assert_eq!(code, 200, "{body}");
+    let row = query("FILTER(?w < 20)");
+    assert_eq!(row["w"]["value"], "14");
+    assert_eq!(
+        row["d"]["value"],
+        "http://www.w3.org/2001/XMLSchema#integer"
+    );
+}

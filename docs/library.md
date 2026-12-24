@@ -6,6 +6,67 @@ going through HTTP. This page covers the Rust API; the Python package has the sa
 
 ## Rust
 
+### Add it to your project
+
+The crate is not on crates.io: it builds on patched copies of six Oxigraph crates, in `vendor/`.
+Take it from the Git repository, at the tag of a release, and give your project the same six
+patches. Cargo ignores the `[patch]` section of a dependency, so without them the build stops with
+errors such as ``unresolved import `sparopt::estimate` ``. In `Cargo.toml`:
+
+<!-- library-project: Cargo.toml -->
+```toml
+[dependencies]
+tripletrail = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+
+[patch.crates-io]
+spargebra = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+sparopt = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+spareval = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+oxrdfxml = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+oxttl = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+sparesults = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+```
+
+- Give all seven lines the same tag. To move to another release, change them all.
+- The `[patch]` section belongs in the `Cargo.toml` at the root of your workspace. It replaces
+  these six crates for your whole build, also where you use them, or `oxigraph`, yourself. Use the
+  engine's own `tripletrail::oxigraph` rather than a second `oxigraph` dependency.
+- It needs Rust 1.95 or later. Optional features of the crate: `geoparquet` (GeoParquet import and
+  export) and `remote-service` (`SERVICE` to remote endpoints).
+
+A first program, in `src/main.rs`, which prints `<urn:station>`:
+
+<!-- library-project: src/main.rs -->
+```rust
+use tripletrail::Engine;
+use tripletrail::oxigraph::io::RdfFormat;
+use tripletrail::oxigraph::sparql::QueryResults;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = Engine::new()?;
+    let data = r#"
+        @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+        <urn:station> geo:asWKT "POINT(4.36 50.85)"^^geo:wktLiteral .
+    "#;
+    engine.load(RdfFormat::Turtle, data.as_bytes())?;
+    let query = "
+        PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+        PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+        SELECT ?s WHERE {
+            ?s geo:asWKT ?w
+            FILTER(geof:sfWithin(?w, 'POLYGON((4 50, 5 50, 5 51, 4 51, 4 50))'^^geo:wktLiteral))
+        }";
+    if let QueryResults::Solutions(rows) = engine.query(query)? {
+        for row in rows {
+            println!("{}", row?.get("s").ok_or("no ?s")?);
+        }
+    }
+    Ok(())
+}
+```
+
+### The engine
+
 ```rust
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
@@ -97,7 +158,9 @@ a predicate with more than about four million triples is left alone.
 
 Each graph has value indexes of its own: inside `GRAPH <g>`, the range filter and the top-k read
 the index of `<g>`'s triples (#533), so a query scoped to one graph is as fast as the same query
-on the default graph. `GRAPH ?g` and queries with `FROM` don't use them.
+on the default graph. A query `FROM` one graph (or with one `default-graph-uri`) is read as that
+query inside `GRAPH <g>` (#1707), so it is as fast. `GRAPH ?g`, and queries `FROM` several graphs,
+which have to leave out the copies of a triple, don't use them.
 
 ## Saving and opening datasets
 
