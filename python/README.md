@@ -232,7 +232,8 @@ ds.parse("kg.ttl")
 
 `tripletrail.rdflib.to_tripletrail` and `from_tripletrail` convert terms between the two libraries.
 
-The GIL is released during updates, loads and `explain`.
+The GIL is released during queries (also while their results are read), updates, loads and
+`explain`, so other Python threads go on meanwhile.
 
 ## Install
 
