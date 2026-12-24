@@ -151,6 +151,9 @@ version by name. No change to the store format is planned between this candidate
 - The index of the REST API (`/{ds}/api/v1`) counts the records that each class's list gives. It
   counted those of every graph, so a class with records only in named graphs had a count there and
   an empty list. Classes with a shape of the dataset's own have a `count` now too (#1738).
+- The documentation says how a Rust project depends on the `tripletrail` crate: from Git at a
+  release's tag, with six `[patch.crates-io]` lines. Without those it does not compile (#1724, see
+  [the library](docs/library.md#add-it-to-your-project)).
 
 ## 0.7.0 - 2026-12-23
 
