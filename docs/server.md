@@ -1146,7 +1146,11 @@ Such a plain shape (only SHACL, RDF and RDFS on it and its property shapes, so n
 a reader) is no class of its own for the readers when its classes have another node shape: its
 property shapes and node-level constraints join each of those, so the REST and GraphQL APIs,
 the search and the record forms list the class once, require what it requires, and check a
-write against it (#658); validation applies it through its own target. A replacing shape without `tts:instances`
+write against it (#658); validation applies it through its own target. The `sh:name` and
+`sh:description` it gives a property are those of the property in each of its classes, in place
+of the generated ones (#1736); a name that a class's own shape gives stays. So are the settings
+(`tts:`, a unit) that a change on the Shapes page or a refining shape of the same IRI adds to a
+plain shape, for every class it targets: it stays no class of its own (#1778). A replacing shape without `tts:instances`
 takes the generated shape's count. A shape with the same IRI and `tts:refines true` changes the
 shape below instead of replacing it: what it says about the node shape replaces the lower
 values of those predicates, each of its property shapes replaces the lower one with the same
@@ -4551,7 +4555,9 @@ the dataset's DASH shapes when it has them (#140).
   title. The rinf-describe terms load as they are: `rd:key` (as `tts:key`), `rd:unit` (written
   after the values; without it, `qudt:hasUnit` as a symbol such as `km/h`), `rd:tab` on a group (the overview first, then each tab as a heading over
   its groups; with groups of the dataset's own shapes, the generic *Attributes* and *Links*
-  groups go to an *Other properties* tab), `rd:class` (only the values of that class), `rd:hidden`, and
+  groups go to an *Other properties* tab; property shapes that only check the data, without
+  `sh:group`, `sh:order` or a term of another vocabulary than SHACL, add their rows to
+  *Attributes* or *Links* and move nothing, #1737), `rd:class` (only the values of that class), `rd:hidden`, and
   `rd:over` with `rd:aggregate` (`count`, `distinct-count`, `range` or `sum` of the path's
   values on the resources `rd:over` reaches, read as rinf-describe reads them: `count` counts
   those resources, a distinct count ends with `none (n)` for the ones without a value, so it
@@ -4806,8 +4812,9 @@ reader's shapes, and a limited caller sees only what it can read.
   one the Records page's **Add a column…** adds a property shape to through
   `POST /$/datasets/{ds}/shapes/edit` with `properties`), `count` of instances with an IRI (#1382: blank nodes are not
   records; `blankNodes`: true when the class has members but all are blank nodes), `geometry`,
-  and `properties`, each with `key`,
-  `title`, `path` (SPARQL), `single`, and `kind`: `text`, `number`, `year`
+  and `properties`, each with `key`, `title` (its property shape's `sh:name`: with names in
+  several languages, the one for `lang=…`, or else for the first of `Accept-Language`, #1736),
+  `path` (SPARQL), `single`, and `kind`: `text`, `number`, `year`
   (`xsd:gYear`, #1777), `boolean`, `date` (a date, a date-time or an `xsd:gYearMonth`),
   `reference` (with the `target` class's id), `iri`, `object` or `geometry` (the first step of
   the way the map draws the class's geometry, unless it links to another class: a mast's
@@ -5464,7 +5471,8 @@ contain (generated for other plain and language-tagged strings, such as names):
   filter, which keeps only features with a geometry: ask without it to count them), and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
   from `rdfs:label` or `skos:prefLabel`: the one in the request's language, `lang=…` or else
   the first of `Accept-Language`, then English, then one without a language, then any, without
-  what the shapes' `tts:labelStrip` matches (#260); `count`), with `more` when it has others. A facet's
+  what the shapes' `tts:labelStrip` matches (#260); `count`; the facet's `title` is its shape's
+  `sh:name` in the same language, #1736), with `more` when it has others. A facet's
   counts are under the filters of the other facets only, so they show what choosing another of
   its values gives. A range facet instead has `range: true` and the `min` and `max` of its
   values, with `count`, the features that have one, `withValue`, the features that have a

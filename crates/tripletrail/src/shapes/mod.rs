@@ -29,7 +29,7 @@ mod turtle;
 pub use atlas::{ATLAS, VALIDITY, from_atlas};
 pub use layers::{
     Override, QUALITY_KEY, SetFile, Upgrade, add_quality, add_rollups, check, check_select,
-    files_of, hide_generated, inline_select, keep_profile, load, mark_most_specific, overlay,
+    files_of, hide_generated, inline_select, keep_profile, lend, load, mark_most_specific, overlay,
     upgrade,
 };
 pub use turtle::to_turtle;
@@ -722,20 +722,34 @@ fn in_profiles(shapes: &Graph, shape: NamedOrBlankNodeRef<'_>, profiles: &[Named
         || tagged.any(|p| profiles.iter().any(|q| TermRef::from(q.as_ref()) == p))
 }
 
-/// Whether `node` is a plain SHACL constraint shape of a class (#658): it targets a class,
-/// and it and its property shapes say nothing but SHACL, RDF and RDFS, so it is not written
-/// for a reader (no `tts:` annotation, nor rinf-describe's or DASH's).
-pub(crate) fn is_plain_constraint(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> bool {
+/// Whether `predicate` is of SHACL, RDF or RDFS, which every shape may use: it says nothing to
+/// one reader in particular.
+fn is_plain(predicate: NamedNodeRef<'_>) -> bool {
     const PLAIN: [&str; 3] = [
         SH,
         "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
         "http://www.w3.org/2000/01/rdf-schema#",
     ];
-    let plain = |s: NamedOrBlankNodeRef<'_>| {
-        shapes
-            .triples_for_subject(s)
-            .all(|t| PLAIN.iter().any(|ns| t.predicate.as_str().starts_with(ns)))
-    };
+    PLAIN.iter().any(|ns| predicate.as_str().starts_with(ns))
+}
+
+/// Whether property shape `p` says anything of where or how a page shows its values: an order,
+/// a group, or a word of any other vocabulary than SHACL, RDF and RDFS (#1737).
+pub fn has_layout(shapes: &Graph, p: NamedOrBlankNodeRef<'_>) -> bool {
+    shapes.triples_for_subject(p).any(|t| {
+        !is_plain(t.predicate)
+            || [sh("order"), sh("group")]
+                .iter()
+                .any(|l| t.predicate == l.as_ref())
+    })
+}
+
+/// Whether `node` is a plain SHACL constraint shape of a class (#658): it targets a class,
+/// and it and its property shapes say nothing but SHACL, RDF and RDFS, so it is not written
+/// for a reader (no `tts:` annotation, nor rinf-describe's or DASH's).
+pub(crate) fn is_plain_constraint(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> bool {
+    let plain =
+        |s: NamedOrBlankNodeRef<'_>| shapes.triples_for_subject(s).all(|t| is_plain(t.predicate));
     shapes
         .object_for_subject_predicate(node, &sh("targetClass"))
         .is_some()

@@ -3587,7 +3587,9 @@ renderer for this, the ES module `/$/ui/core/forms.js` (before v0.6.0, `/$/ui/fo
 
 Shapes you already have, plain SHACL without a `tts:` annotation (like the one in
 [chapter 6](06-validation-and-reasoning.md)), can be the dataset's own shapes as they are. Such
-a constraint shape is no class of its own: its rules join the shape of the class it targets.
+a constraint shape is no class of its own: its rules join the shape of the class it targets, or
+of each of them when it targets several. A `sh:name` in it names the property in Records, Search
+and the map too, in the reader's language when it has several.
 This one says every section must say whether it is electrified:
 
 <!-- test: file rules.ttl -->
