@@ -1,0 +1,42 @@
+# Edge query for RINF macro topology with one edge per running track: the sections of line
+# between operational points, where every running track of a section is an edge of its own
+# (parallel tracks are parallel edges), so a route names the track it uses and a rule judges
+# that track instead of the whole section. Cost in metres (era:lengthOfSectionOfLine is in km).
+#
+# ?id is a string: the section's IRI, a space, and the track's IRI (nothing after the space for
+# a section that publishes no running track, which stays one edge, so the network connects
+# everything era-sol.rq connects). A track may run over several sections, so its IRI alone does
+# not name one edge. To get the track and the section of a route's edge back:
+#   BIND(IRI(STRAFTER(?edge, " ")) AS ?track)
+#   BIND(IRI(STRBEFORE(?edge, " ")) AS ?section)
+#
+# Columns for pgr:constraint and pgr:focus (unbound where nothing is published):
+#   ?c_track    the running track: pgr:focus "c_track" makes a rule judge it
+#   ?c_section  the section of line
+#   ?c_country  era:inCountry of the section
+#   ?c_manager  era:infrastructureManager of the section
+#   ?c_speed    era:maximumPermittedSpeed of the track, in km/h
+#
+# The tracks of a section have the same length, so they cost the same. To prefer the faster of
+# two tracks, take the running time in seconds, with 50 km/h where no speed (or 0) is published:
+#   BIND(?km * 3600 / IF(COALESCE(?c_speed, 0) > 0, ?c_speed, 50) AS ?cost)
+#
+# Every track may be used both ways: era:trackDirection is the normal direction only.
+PREFIX era: <http://data.europa.eu/949/>
+SELECT ?id ?source ?target ?cost ?reverse_cost ?c_track ?c_section ?c_country ?c_manager ?c_speed WHERE {
+  ?c_section a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+             era:lengthOfSectionOfLine ?km .
+  OPTIONAL {
+    # Published from the section, from the track or both: DISTINCT keeps one edge per track.
+    { SELECT DISTINCT ?c_section ?c_track WHERE {
+        { ?c_section era:hasPart ?c_track } UNION { ?c_track era:isPartOf ?c_section }
+        ?c_track a era:RunningTrack .
+    } }
+    OPTIONAL { ?c_track era:maximumPermittedSpeed ?c_speed }
+  }
+  OPTIONAL { ?c_section era:inCountry ?c_country }
+  OPTIONAL { ?c_section era:infrastructureManager ?c_manager }
+  BIND(CONCAT(STR(?c_section), " ", COALESCE(STR(?c_track), "")) AS ?id)
+  BIND(?km * 1000 AS ?cost)
+  BIND(?cost AS ?reverse_cost)
+}

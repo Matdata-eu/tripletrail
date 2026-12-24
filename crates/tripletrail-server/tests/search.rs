@@ -49,6 +49,42 @@ fn labels(answer: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// `geometry=true` keeps the resources an `area` can name, before the 5 of a class are taken (#1669).
+#[test]
+fn labels_of_resources_with_a_geometry() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:z a ex:Stop ; rdfs:label \"Stop far\" ; geo:hasGeometry [ geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral ] .\n\
+         ex:direct a ex:Zone ; rdfs:label \"Stop zone\" ; geo:asWKT \"POINT(4 51)\"^^geo:wktLiteral .\n",
+    );
+    for i in 0..10 {
+        ttl.push_str(&format!("ex:a{i} a ex:Stop ; rdfs:label \"Stop {i}\" .\n"));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let placed = search(&base, "q=stop&geometry=true");
+    let mut found = labels(&placed);
+    found.sort_unstable();
+    assert_eq!(found, ["Stop far", "Stop zone"], "{placed}");
+    assert_eq!(labels(&search(&base, "q=stop&geometry=false")).len(), 6);
+    assert!(labels(&search(&base, "q=nothing&geometry=true")).is_empty());
+    match ureq::get(&format!("{base}/kg/search/labels?q=stop&geometry=yes")).call() {
+        Err(ureq::Error::Status(400, r)) => {
+            assert!(r.into_string().unwrap().contains("true or false"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn resources_are_found_by_their_labels() {
     let base = start();
@@ -1617,21 +1653,13 @@ fn a_bad_area_of_a_search_is_refused() {
             assert!(body.contains(reason), "{what}, {reason}: {body}");
         }
     }
-    // A class without a geometry, before its area is looked at; and what is to come.
+    // A class without a geometry, before its area is looked at.
     let (status, _, body) = find(
         &base,
         &json!({ "class": "Operator", "area": { "geometry": "http://example.com/nowhere" } }),
         None,
     );
     assert_eq!(status, 422, "{body}");
-    let near = json!({ "class": "Place", "near": { "class": "Zone", "dist": 50 } });
-    let (status, _, body) = find(&base, &near, None);
-    assert_eq!(status, 422, "{body}");
-    assert!(body.contains("near"), "{body}");
-    assert_eq!(
-        find(&base, &json!({ "class": "Place", "near": null }), None).0,
-        200
-    );
 }
 
 /// #1645: the facet counts take a long area as a form too, as the results do.
@@ -1657,6 +1685,247 @@ fn a_long_area_goes_in_a_form() {
     assert_eq!(names(&found), ["both", "equal", "inside", "line-inside"]);
     let sum: u64 = pairs(&post("values")).iter().map(|(_, n)| n).sum();
     assert_eq!(sum, 4);
+}
+
+/// A server on random points, lines and polygons of two classes around Brussels, some with two
+/// geometries and some with none.
+fn signals_and_crossings() -> String {
+    let mut seed = 7u64;
+    let mut random = move |below: u64| {
+        // An xorshift generator: the same data in every run.
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         ex:rail a ex:Operator ; rdfs:label \"Rail\" .\n",
+    );
+    for (class, name, count) in [("Signal", "s", 150), ("Crossing", "c", 60)] {
+        for i in 0..count {
+            let kind = ["open", "closed", "planned"][random(3) as usize];
+            ttl.push_str(&format!(
+                "ex:{name}{i} a ex:{class} ; rdfs:label \"{name} {i}\" ; ex:kind \"{kind}\" .\n"
+            ));
+            let geometries = match i % 10 {
+                0 => 0,
+                1 => 2,
+                _ => 1,
+            };
+            for _ in 0..geometries {
+                let x = 4.0 + random(20_000) as f64 / 100_000.0;
+                let y = 50.0 + random(20_000) as f64 / 100_000.0;
+                let (dx, dy) = (
+                    random(800) as f64 / 100_000.0,
+                    random(800) as f64 / 100_000.0 + 0.0001,
+                );
+                let wkt = match random(3) {
+                    0 => format!("POINT({x:.5} {y:.5})"),
+                    1 => format!("LINESTRING({x:.5} {y:.5}, {:.5} {:.5})", x + dx, y + dy),
+                    _ => format!(
+                        "POLYGON(({x:.5} {y:.5}, {:.5} {y:.5}, {x:.5} {:.5}, {x:.5} {y:.5}))",
+                        x + dx + 0.0001,
+                        y + dy
+                    ),
+                };
+                ttl.push_str(&format!(
+                    "ex:{name}{i} geo:hasGeometry [ geo:asWKT \"{wkt}\"^^geo:wktLiteral ] .\n"
+                ));
+            }
+        }
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    base
+}
+
+/// The names of the `?s` a SPARQL query answers, sorted.
+fn asked(base: &str, sparql: &str) -> Vec<String> {
+    let (status, _, answer) = get(&format!("{base}/net/query"), &[("query", sparql)]);
+    assert_eq!(status, 200, "{sparql}: {answer}");
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    let mut names: Vec<String> = answer["results"]["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let iri = r["s"]["value"].as_str().unwrap();
+            iri.trim_start_matches("http://example.com/").to_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// #1677: the resources near those of another class are those that a plain GeoSPARQL query
+/// finds by testing every pair, and the count, facet counts and SPARQL agree with them.
+#[test]
+fn a_search_keeps_the_resources_near_another_class() {
+    let base = signals_and_crossings();
+    let area = "POLYGON((4 50, 4.12 50, 4.12 50.12, 4 50.12, 4 50))";
+    let mut kept = Vec::new();
+    for dist in [0.0, 50.0, 400.0, 1_500.5] {
+        for (class, other) in [("Signal", "Crossing"), ("Signal", "Signal")] {
+            for (theirs, own, within) in [
+                (None, None, false),
+                (Some("open"), None, false),
+                (Some("open"), Some("closed"), false),
+                (None, None, true),
+                (Some("closed"), Some("planned"), true),
+            ] {
+                let is = |kind: &str| json!([{ "key": "kind", "op": "is", "value": kind }]);
+                let mut model = json!({ "class": class, "near": { "class": other, "dist": dist } });
+                let mut test = String::new();
+                if let Some(kind) = theirs {
+                    model["near"]["where"] = is(kind);
+                    test.push_str(&format!("?n ex:kind \"{kind}\" . "));
+                }
+                if let Some(kind) = own {
+                    model["where"] = is(kind);
+                    test.push_str(&format!("?s ex:kind \"{kind}\" . "));
+                }
+                if within {
+                    model["area"] = json!({ "geometry": area, "rel": "within" });
+                    test.push_str(&format!(
+                        "?s geo:hasGeometry/geo:asWKT ?w . \
+                         FILTER(geof:sfWithin(?w, \"{area}\"^^geo:wktLiteral)) "
+                    ));
+                }
+                let expected = asked(
+                    &base,
+                    &format!(
+                        "#pragma tt.spatial-rewrite off\n\
+                         PREFIX ex: <http://example.com/>\n\
+                         PREFIX geo: <http://www.opengis.net/ont/geosparql#>\n\
+                         PREFIX geof: <http://www.opengis.net/def/function/geosparql/>\n\
+                         SELECT DISTINCT ?s WHERE {{ \
+                           ?s a ex:{class} ; geo:hasGeometry/geo:asWKT ?a . \
+                           ?n a ex:{other} ; geo:hasGeometry/geo:asWKT ?b . {test} \
+                           FILTER(?s != ?n) \
+                           FILTER(geof:distance(?a, ?b, \
+                             <http://www.opengis.net/def/uom/OGC/1.0/metre>) <= {dist:?}) }}"
+                    ),
+                );
+                kept.push(expected.len());
+                let (status, found, body) = find(&base, &model, Some("200"));
+                assert_eq!(status, 200, "{model}: {body}");
+                assert_eq!(names(&found), expected, "{model}");
+                assert_eq!(found["count"], expected.len(), "{model}");
+                // Every signal has one kind; the facet leaves out no condition here.
+                let kinds = suggest(&base, &model, &[("key", "kind")]);
+                let sum: u64 = pairs(&kinds).iter().map(|(_, n)| n).sum();
+                assert_eq!(sum, expected.len() as u64, "{model}: {kinds}");
+                let (status, _, sparql) = get(
+                    &format!("{base}/net/search/sparql"),
+                    &[("m", &model.to_string()), ("limit", "200")],
+                );
+                assert_eq!(status, 200, "{sparql}");
+                assert_eq!(asked(&base, &sparql), expected, "{sparql}");
+                assert!(!sparql.contains("tripletrail"), "{sparql}");
+            }
+        }
+    }
+    // The cases hold something, and not everything (135 signals have a geometry).
+    assert!(
+        kept.iter().filter(|n| (1..135).contains(*n)).count() > 20,
+        "{kept:?}"
+    );
+}
+
+/// #1677: a mistake in `near` is refused with the map's words, never ignored.
+#[test]
+fn a_bad_near_of_a_search_is_refused() {
+    let base = signals_and_crossings();
+    let open = json!([{ "key": "kind", "op": "is", "value": "open" }]);
+    for (class, near, expected, reason) in [
+        ("Signal", json!(5), 400, "near is an object"),
+        ("Signal", json!({ "dist": 50 }), 400, "near needs a class"),
+        (
+            "Signal",
+            json!({ "class": "Crossing" }),
+            400,
+            "near needs a dist",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Crossing", "dist": -1 }),
+            400,
+            "metres, from 0 to",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Crossing", "dist": 1_000_001 }),
+            400,
+            "metres, from 0 to",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Crossing", "dist": "5 km" }),
+            400,
+            "metres, from 0 to",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Bridge", "dist": 50 }),
+            400,
+            "no class Bridge",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Crossing", "distance": 50 }),
+            400,
+            "Unknown member distance",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Crossing", "dist": 50, "where": open[0] }),
+            400,
+            "list of conditions",
+        ),
+        (
+            "Signal",
+            json!({ "class": "Crossing", "dist": 50,
+                "where": [{ "key": "colour", "op": "is", "value": "red" }] }),
+            422,
+            "Crossing has no key colour",
+        ),
+        // A class without a geometry, on either side.
+        (
+            "Signal",
+            json!({ "class": "Operator", "dist": 50 }),
+            422,
+            "Operator has no geometry",
+        ),
+        (
+            "Operator",
+            json!({ "class": "Signal", "dist": 50 }),
+            422,
+            "Operator has no geometry",
+        ),
+    ] {
+        let model = json!({ "class": class, "near": near }).to_string();
+        for what in ["results", "values", "sparql"] {
+            let (status, _, body) = get(
+                &format!("{base}/net/search/{what}"),
+                &[("m", &model), ("key", "kind")],
+            );
+            assert_eq!(status, expected, "{what}, {model}: {body}");
+            assert!(body.contains(reason), "{what}, {model}: {body}");
+        }
+    }
+    let none = json!({ "class": "Signal", "near": null });
+    assert_eq!(find(&base, &none, None).0, 200);
 }
 
 /// Places of every kind of geometry: two lines of about 1 and 5 km in Belgium's Lambert 72, one

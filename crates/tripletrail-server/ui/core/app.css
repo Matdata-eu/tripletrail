@@ -790,6 +790,21 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-bar:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .sb-bars-axis { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
 .sb-range { width: 0; flex: 1 1 0; }
+/* The Where facet (#1669): a place, the relation to it and a distance, one per row. */
+.sb-where-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.sb-where-row[hidden] { display: none; }
+.sb-where-row > :first-child:is(label) { flex: 0 0 auto; }
+.sb-where-way { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.sb-where-way[hidden] { display: none; }
+.sb-where-way textarea { width: 100%; box-sizing: border-box; resize: vertical; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); padding: 6px 8px; font: 12px ui-monospace, monospace; }
+.sb-where-way .btn { align-self: flex-start; }
+.sb-where-row select { flex: 1 1 0; min-width: 0; height: 30px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); padding: 0 6px; font: inherit; }
+.sb-where-pick { flex: 1 1 0; min-width: 0; }
+.sb-where-pick input { width: 100%; box-sizing: border-box; }
+.sb-facet .sb-where-pick .top-search-list { left: auto; min-width: 230px; max-height: 240px; z-index: 5; }
+.sb-where-now, .sb-where-wrong { margin: 0; }
+.sb-where-wrong:empty { display: none; }
+#sb-where-clear { align-self: flex-start; }
 .sb-other { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .sb-other .sb-builder { gap: 6px; }
 .sb-other .sb-line { flex-wrap: wrap; }

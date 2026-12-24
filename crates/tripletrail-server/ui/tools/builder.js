@@ -12,6 +12,7 @@
 // its describe page; /{ds}/search/sparql gives the query to open on the Query page.
 import * as Facets from "./search-facets.js";
 import * as SearchMap from "./search-map.js";
+import * as Where from "./search-where.js";
 import * as AI from "./ai.js";
 
 
@@ -40,14 +41,21 @@ const iriOk = (s) => /^[a-z][a-z0-9+.-]*:[^\s<>"{}|^`\\]*$/i.test(s);
 /** The id of proposed shapes the page reads (`?preview=`, from the Shapes page), or null. */
 const previewId = () => { const p = new URLSearchParams(location.search).get("preview"); return p && /^[0-9a-f]{32}$/.test(p) ? p : null; };
 const withPreview = () => (previewId() ? "&preview=" + previewId() : "");
-const searchUrl = (what, extra) => "/" + encodeURIComponent(shown.ds) + "/search/" + what + "?m=" + encodeURIComponent(JSON.stringify(sentModel())) + withPreview() + (extra || "");
+/** The longest model kept in an address: proxies refuse one much over 8,000 characters. */
+const LONG = 6000;
+/** Asks `/{ds}/search/{what}` about the search `m`: a long one (a pasted geometry) as a form. */
+function ask(what, m, more) {
+  const all = Object.entries({ m: JSON.stringify(m), preview: previewId(), ...more }).filter(([, v]) => v != null && v !== "");
+  const path = "/" + encodeURIComponent(shown.ds) + "/search/" + what;
+  return encodeURIComponent(all[0][1]).length > LONG ? ui.api("POST", path, { form: all }) : ui.api("GET", path, { params: Object.fromEntries(all) });
+}
 
 // ---------- the link ----------
 function readModel() {
   try {
-    const m = JSON.parse(new URLSearchParams(location.search).get("m") || "null");
+    const m = JSON.parse(new URLSearchParams(location.search).get("m") || new URLSearchParams(location.hash.slice(1)).get("m") || "null");
     if (m && typeof m.class === "string") {
-      const area = Array.isArray(m.area) && m.area.length === 4 && m.area.every(Number.isFinite) ? m.area : undefined;
+      const area = Where.read(m.area);
       return { class: m.class, where: Array.isArray(m.where) ? m.where : [], show: Array.isArray(m.show) ? m.show : [], area,
         q: typeof m.q === "string" && m.q ? m.q : undefined, sort: m.sort && typeof m.sort.key === "string" ? m.sort : undefined,
         view: typeof m.view === "string" ? m.view : undefined, mode: m.mode === "meaning" ? "meaning" : undefined };
@@ -56,7 +64,9 @@ function readModel() {
   return null;
 }
 function writeModel() {
-  const url = location.pathname + "?m=" + encodeURIComponent(JSON.stringify(model)) + withPreview();
+  const m = "m=" + encodeURIComponent(JSON.stringify(model));
+  // A long one goes behind the #, which stays in the browser: no server or proxy cuts it off.
+  const url = location.pathname + (m.length > LONG ? (previewId() ? "?preview=" + previewId() : "") + "#" + m : "?" + m + withPreview());
   history.replaceState(null, "", url);
 }
 
@@ -252,8 +262,8 @@ const complete = (x) => Array.isArray(x.any) ? x.any.some(complete) : NO_VALUE.h
 /** The model as the server is asked it: conditions still being typed are left out. */
 function sentModel() {
   const where = model.where.map((w) => Array.isArray(w.any) ? { any: w.any.filter(complete) } : w).filter(complete);
-  const { view, mode, ...rest } = model;
-  return { ...rest, where };
+  const { view, mode, area, ...rest } = model;
+  return { ...rest, where, area: Where.sent(area) };
 }
 
 /** The active conditions as chips, each with ×, and Clear all. */
@@ -266,7 +276,7 @@ function chips() {
   const list = [];
   if (model.q && model.q.trim()) list.push(chip("Name: “" + model.q.trim() + "”", "the search text", () => { model.q = undefined; document.getElementById("sb-q").value = ""; }));
   model.where.forEach((w, i) => { if (complete(w)) { const t = said(c, w); list.push(chip(t, t, () => model.where.splice(i, 1))); } });
-  if (model.area) list.push(chip("In the map area", "the map area", () => { model.area = undefined; }));
+  if (model.area) list.push(chip(Where.sentence(model.area), Where.isBox(model.area) ? "the map area" : Where.sentence(model.area), () => { model.area = undefined; }));
   if (list.length > 1) {
     list.push(el("button", { type: "button", class: "btn-link small sb-clear", onclick: () => {
       model = { class: model.class, where: [], show: model.show };
@@ -322,15 +332,30 @@ function facets() {
   if (!openFacets) {
     openFacets = new Set(props.slice(0, OPEN_FACETS).map((p) => p.key));
     for (const p of props) if (Facets.owned(model, p).length) openFacets.add(p.key);
+    if (model.area) openFacets.add(WHERE);
   }
   const found = props.filter((p) => !facetFind || p.title.toLowerCase().includes(facetFind) || p.key.toLowerCase().includes(facetFind));
-  const area = model.area ? el("div", { class: "sb-facet sb-facet-area" },
-    el("p", { class: "sb-facet-head" }, "Area"),
-    el("span", { class: "chip sb-chip", title: "West, south, east, north (longitude and latitude)" }, model.area.map((x) => x.toFixed(3)).join(", "),
-      el("button", { class: "sb-x", type: "button", "aria-label": "Search everywhere", onclick: () => { model.area = undefined; draw(); changed(); } }, "×"))) : null;
-  list.replaceChildren(...found.map(facet), ...(area ? [area] : []),
-    ...(found.length ? [] : [el("p", { class: "muted small" }, props.length ? "No property matches." : "This class has no properties to filter by.")]));
+  // Where comes first, for a class with geometries.
+  const where = c.geometry && (!facetFind || "where".includes(facetFind)) ? [whereFacet()] : [];
+  list.replaceChildren(...where, ...found.map(facet),
+    ...(found.length || where.length ? [] : [el("p", { class: "muted small" }, props.length ? "No property matches." : "This class has no properties to filter by.")]));
   facetsCount();
+}
+
+/** The Where facet's place among the open facets: no property has this key. */
+const WHERE = "\u0000where";
+/** The Where facet (#1669): the area the results are in, or in another relation to. */
+function whereFacet() {
+  const on = () => (model.area ? el("span", { class: "sb-facet-on", "aria-label": "filtered" }, " •") : "");
+  const head = el("summary", { class: "sb-facet-head" }, "Where", on());
+  const ds = encodeURIComponent(shown.ds);
+  return el("details", { class: "sb-facet", id: "sb-facet-where", open: openFacets.has(WHERE) || null,
+    ontoggle: (e) => { if (e.target.open) openFacets.add(WHERE); else openFacets.delete(WHERE); } },
+    head,
+    el("div", { class: "sb-facet-body" }, Where.body({ el,
+      find: async (q) => (await ui.api("GET", "/" + ds + "/search/labels", { params: { q, geometry: "true" } })).results,
+      get: () => model.area,
+      set: (area) => { model.area = area; head.replaceChildren("Where", on()); facetsCount(); changed(); } })));
 }
 
 function facet(p) {
@@ -408,8 +433,7 @@ async function loadBars(p, d) {
   box.setAttribute("aria-busy", "true");
   let r;
   try {
-    r = await ui.api("GET", "/" + encodeURIComponent(shown.ds) + "/search/values?m=" + encodeURIComponent(JSON.stringify(sent)) + withPreview(),
-      { params: { key: p.key, at, buckets: BARS } });
+    r = await ask("values", sent, { key: p.key, at, buckets: BARS });
   } catch (e) {
     if (facetAsked.get(p.key) !== mine) return;
     box.removeAttribute("aria-busy");
@@ -476,13 +500,11 @@ async function loadFacet(p, all) {
   const own = Facets.owned(sent, p);
   const at = own.length ? own[0] : null;
   const withMissing = { ...sent, where: [...sent.where.filter((_, i) => i !== at), { key: p.key, op: "missing" }] };
-  const base = "/" + encodeURIComponent(shown.ds) + "/search/";
   box.setAttribute("aria-busy", "true");
   try {
     const [r, none] = await Promise.all([
-      ui.api("GET", base + "values?m=" + encodeURIComponent(JSON.stringify(sent)) + withPreview(),
-        { params: { key: p.key, at, q: d.dataset.q || "", limit: all ? 100 : FACET_VALUES } }),
-      ui.api("GET", base + "results?m=" + encodeURIComponent(JSON.stringify(withMissing)) + withPreview() + "&limit=1").catch(() => null),
+      ask("values", sent, { key: p.key, at, q: d.dataset.q, limit: all ? 100 : FACET_VALUES }),
+      ask("results", withMissing, { limit: 1 }).catch(() => null),
     ]);
     if (facetAsked.get(p.key) !== mine) return;
     box.removeAttribute("aria-busy");
@@ -591,10 +613,9 @@ function picker(p, w, at, changed, ref) {
     // The other complete conditions narrow the list; this one (`at`) is left out.
     const done = (x) => Array.isArray(x.any) ? x.any.every(done) : NO_VALUE.has(x.op) || String(x.value || "").trim() !== "";
     const kept = model.where.map((x, k) => [x, k]).filter(([x, k]) => k === at || done(x));
-    const others = { class: model.class, where: kept.map(([x]) => x), show: [], area: model.area };
-    const url = "/" + encodeURIComponent(shown.ds) + "/search/values?m=" + encodeURIComponent(JSON.stringify(others)) + withPreview();
+    const others = { class: model.class, where: kept.map(([x]) => x), show: [], area: Where.sent(model.area) };
     try {
-      const r = await ui.api("GET", url, { params: { key: p.key, at: kept.findIndex(([, k]) => k === at), q, limit: 12 } });
+      const r = await ask("values", others, { key: p.key, at: kept.findIndex(([, k]) => k === at), q, limit: 12 });
       if (mine !== n || document.activeElement !== input) return;
       list.replaceChildren(...r.values.map((x) => el("a", { class: "top-search-item", href: "#", role: "option",
         onmousedown: (e) => e.preventDefault(), onclick: (e) => { e.preventDefault(); choose(x); } },
@@ -648,7 +669,7 @@ async function run(more) {
   if (!more) { count.className = "sb-count muted small"; count.textContent = "Searching…"; }
   const sent = sentModel();
   try {
-    const r = await ui.api("GET", searchUrl("results", "&limit=" + PAGE + (offset ? "&offset=" + offset : "")));
+    const r = await ask("results", sent, { limit: PAGE, offset: offset || null });
     if (mine !== asked) return; // a newer search is on its way
     box.removeAttribute("aria-busy");
     count.className = "sb-count";
@@ -663,7 +684,12 @@ async function run(more) {
     if (more) { ui.toast(e.message, "bad"); return; }
     count.textContent = "";
     found = null;
-    box.replaceChildren(el("p", { class: "error sb-none", role: "alert" }, e.message, " ",
+    const gone = Where.gone(e, model.area);
+    box.replaceChildren(el("p", { class: "error sb-none", role: "alert" },
+      gone ? `${Where.place(model.area)} has no geometry to search by: it may be gone, or you may not read it.`
+        // The server's own words repeat the whole geometry.
+        : /^area: not a WKT geometry/.test(e.message) ? "The server cannot read the geometry given under Where: check its coordinates and its CRS." : e.message, " ",
+      gone ? [el("button", { class: "btn small", type: "button", onclick: () => { model.area = undefined; draw(); changed(); } }, "Search anywhere"), " "] : null,
       el("button", { class: "btn small", type: "button", onclick: () => run() }, "Retry")));
   }
 }
@@ -1049,7 +1075,7 @@ function openSaved(x) {
   const c = classOf(x.m.class);
   if (!c) { ui.toast(`"${x.name}" searches ${x.m.class}, which this dataset has no more.`, "bad"); return; }
   model = { class: c.id, where: Array.isArray(x.m.where) ? x.m.where : [], show: Array.isArray(x.m.show) ? x.m.show : [],
-    area: x.m.area, q: x.m.q, sort: x.m.sort, view: x.m.view };
+    area: Where.read(x.m.area), q: x.m.q, sort: x.m.sort, view: x.m.view };
   openFacets = null;
   document.getElementById("sb-q").value = model.q || "";
   writeModel();
@@ -1112,7 +1138,7 @@ function savedMenu() {
 /** The search as CSV: the matching rows with the shown columns (`f=csv`). */
 async function downloadCsv() {
   let text;
-  try { text = await ui.api("GET", searchUrl("results", "&f=csv")); } catch (e) { ui.toast(e.message, "bad"); return; }
+  try { text = await ask("results", sentModel(), { f: "csv" }); } catch (e) { ui.toast(e.message, "bad"); return; }
   const c = classOf(model.class);
   const a = el("a", { href: URL.createObjectURL(new Blob([typeof text === "string" ? text : JSON.stringify(text)], { type: "text/csv" })),
     download: (c.title || "search").replace(/[^\w.-]+/g, "-") + ".csv" });
@@ -1127,7 +1153,7 @@ async function copyLink() {
 }
 async function openInQuery() {
   let q;
-  try { q = await ui.api("GET", searchUrl("sparql")); } catch (e) { ui.toast(e.message, "bad"); return; }
+  try { q = await ask("sparql", sentModel()); } catch (e) { ui.toast(e.message, "bad"); return; }
   try { sessionStorage.setItem("tripletrail-open-query", q); } catch (e) { /* the query page opens empty */ }
   ui.go("query/" + encodeURIComponent(shown.ds));
 }

@@ -220,6 +220,9 @@ fn add(x: &mut u64, d: i64) {
     *x = x.wrapping_add_signed(d);
 }
 
+/// How many changes [`SegStats::with_delta`] counts at a time.
+const PART: usize = if cfg!(test) { 16 } else { 1 << 18 };
+
 impl SegStats {
     /// These counts (those of `segment`) with a delta applied: `delta` holds the delta's
     /// keys in order, `1` for a quad added (not in `segment`) and `-1` for one removed (in
@@ -258,58 +261,69 @@ impl SegStats {
         // large insert of new terms).
         let mut had = vec![true; delta.len()];
         for len in 1..=3 {
-            // The range counts of a level first, in parallel: on a store larger than memory
-            // each can be a read from disk, and a fold of 70k changes takes ~140k of them per
-            // permutation (#437).
-            let runs: Vec<(usize, &[(Key, i64)])> = delta
-                .chunk_by(|a, b| a.0[..len] == b.0[..len])
-                .scan(0, |at, run| {
-                    let start = *at;
-                    *at += run.len();
-                    Some((start, run))
-                })
-                .collect();
-            let olds: Vec<i64> = runs
-                .par_iter()
-                .with_min_len(64)
-                .map(|&(at, run)| {
-                    if had[at] {
-                        let k = run[0].0;
-                        let (mut low, mut high) = ([0; 4], [u64::MAX; 4]);
-                        low[..len].copy_from_slice(&k[..len]);
-                        high[..len].copy_from_slice(&k[..len]);
-                        count(low, high) as i64
-                    } else {
-                        0
-                    }
-                })
-                .collect();
-            for (&(at, run), old) in runs.iter().zip(olds) {
-                let k = run[0].0;
-                let net: i64 = run.iter().map(|(_, d)| d).sum();
-                had[at..at + run.len()].fill(old > 0);
-                let new = old + net;
-                // A prefix that comes or goes.
-                let change = i64::from(new > 0) - i64::from(old > 0);
-                add(&mut s.distinct[len - 1], change);
-                match (len, groups.as_mut()) {
-                    (1, groups) => {
-                        add(&mut s.kinds0.distinct[kind(k[0])], change);
-                        if let Some(groups) = groups {
-                            let i = group(groups, k[0]);
-                            add(&mut groups[i].rows, net);
+            // In parts, cut where the prefix changes: the lists of a level take 32 bytes for
+            // each of its prefixes, which for the changes of a large `MOVE` or `DROP` was
+            // nearly the size of the changes themselves (#1563).
+            let mut start = 0;
+            while start < delta.len() {
+                let mut end = (start + PART).min(delta.len());
+                let last = &delta[end - 1].0[..len];
+                end += delta[end..].partition_point(|(k, _)| k[..len] == *last);
+                let part = &delta[start..end];
+                // The range counts of a level first, in parallel: on a store larger than memory
+                // each can be a read from disk, and a fold of 70k changes takes ~140k of them per
+                // permutation (#437).
+                let runs: Vec<(usize, &[(Key, i64)])> = part
+                    .chunk_by(|a, b| a.0[..len] == b.0[..len])
+                    .scan(start, |at, run| {
+                        let from = *at;
+                        *at += run.len();
+                        Some((from, run))
+                    })
+                    .collect();
+                let olds: Vec<i64> = runs
+                    .par_iter()
+                    .with_min_len(64)
+                    .map(|&(at, run)| {
+                        if had[at] {
+                            let k = run[0].0;
+                            let (mut low, mut high) = ([0; 4], [u64::MAX; 4]);
+                            low[..len].copy_from_slice(&k[..len]);
+                            high[..len].copy_from_slice(&k[..len]);
+                            count(low, high) as i64
+                        } else {
+                            0
                         }
+                    })
+                    .collect();
+                for (&(at, run), old) in runs.iter().zip(olds) {
+                    let k = run[0].0;
+                    let net: i64 = run.iter().map(|(_, d)| d).sum();
+                    had[at..at + run.len()].fill(old > 0);
+                    let new = old + net;
+                    // A prefix that comes or goes.
+                    let change = i64::from(new > 0) - i64::from(old > 0);
+                    add(&mut s.distinct[len - 1], change);
+                    match (len, groups.as_mut()) {
+                        (1, groups) => {
+                            add(&mut s.kinds0.distinct[kind(k[0])], change);
+                            if let Some(groups) = groups {
+                                let i = group(groups, k[0]);
+                                add(&mut groups[i].rows, net);
+                            }
+                        }
+                        (2, Some(groups)) => {
+                            let i = group(groups, k[0]);
+                            let g = &mut groups[i];
+                            add(&mut g.distinct1, change);
+                            add(&mut g.kinds1.distinct[kind(k[1])], change);
+                            add(&mut g.kinds1.rows[kind(k[1])], net);
+                            add(&mut g.square1, new * new - old * old);
+                        }
+                        _ => {}
                     }
-                    (2, Some(groups)) => {
-                        let i = group(groups, k[0]);
-                        let g = &mut groups[i];
-                        add(&mut g.distinct1, change);
-                        add(&mut g.kinds1.distinct[kind(k[1])], change);
-                        add(&mut g.kinds1.rows[kind(k[1])], net);
-                        add(&mut g.square1, new * new - old * old);
-                    }
-                    _ => {}
                 }
+                start = end;
             }
         }
         s.groups = groups
