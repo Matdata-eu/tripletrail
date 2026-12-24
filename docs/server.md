@@ -1106,7 +1106,9 @@ import or copy step. Their node shapes (typed `sh:NodeShape`, or the subject of
 `sh:targetClass` or `sh:property`) are read from the default graph and every named graph,
 whatever `unionDefaultGraph` says, with what they reach through blank nodes, RDF lists and the
 objects of `sh:property`, `sh:node`, `sh:qualifiedValueShape`, `sh:and`, `sh:or`, `sh:xone`
-and `sh:not`; a shape in several graphs is their union. The layers are overlaid as generated
+and `sh:not`, and of `sh:sparql` and `sh:target`; the prefixes that `sh:prefixes` takes from
+another node, such as an ontology, come along with their `sh:declare` (#1723). A shape in
+several graphs is their union. The layers are overlaid as generated
 < [pack](#shape-packs) < **data** < [own set](#a-datasets-own-shapes), with the rules below for
 the own set: the data's model goes over a generic pack, and what the Shapes page writes still
 wins over both.
@@ -5809,7 +5811,10 @@ curl http://localhost:7878/kg/api/openapi.json
   with a violation is written all the same, and flagged (#624): the write's answer has
   `TripleTrail-Violations` with the number of violations (exposed to other origins by CORS),
   and a dry run lists them in `violations`, each with its `key`, `value`, `constraint`
-  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one) and `shape`. What
+  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one) and `shape`. When the
+  shapes can't be used, such as for a SPARQL constraint with a prefix that nothing declares,
+  the record is not checked, and the answer says so in place of an empty list (#1723): one
+  item with `constraint` `notChecked` and the reason in `message`. What
   cannot be written at all is refused with 422, `application/problem+json`, with `errors` of
   the same form: an unknown or read-only key, a value that is not of its key's datatype (a
   text in an `xsd:integer` key), a wrong `id` or `type`. (Refusing a write that breaks the
