@@ -311,7 +311,8 @@ vocabulary, under a source namespace (`https://data.example.org/src/stations/` f
 `stations.csv`; change it and **Draft again**): a class for each kind of record (the rows of a
 table, the elements of one name in XML, the objects under one key in JSON), a property for each
 column or key, links from records to the records inside them, values typed by what they look
-like (`10` as an `xsd:integer`, `3.2170` as an `xsd:decimal`, dates as `xsd:date`), and
+like (`10` as an `xsd:integer`, `3.2170` as an `xsd:decimal`, dates as `xsd:date`; a value that doesn't fit its column's
+type, such as `unknown` among numbers, stays text, and the page says how many do), and
 `prov:wasDerivedFrom` the file. A record's IRI comes from its key column, found when one is
 unique and named like an id (`code` here), or chosen under the kind; without one, from its row
 number. The draft looks at the first 1,000 records of a long file, and a comment in the query
