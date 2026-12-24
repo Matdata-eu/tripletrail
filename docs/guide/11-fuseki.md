@@ -659,8 +659,7 @@ Keep the cron job for a dataset that is written to all the time. The server wait
 minute without writes before it counts the dead terms and compacts by itself, so there it
 never starts, and `deadTerms` stays `null`. Call `/$/compact/kg` every night, say, and check
 `success`: it works beside a steady stream of small updates. If it keeps giving up, because
-several clients write without a pause or very large updates follow each other, pause the
-writes while it runs, or stop the server and run `tripletrail store compact` (below).
+very large updates follow each other without a pause, pause the writes while it runs, or stop the server and run `tripletrail store compact` (below).
 
 The syntax checks the Fuseki UI calls are there too, under `/$/validate/` (`query`, `update`,
 `data`, `iri` and `langtag`):

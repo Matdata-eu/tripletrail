@@ -1550,7 +1550,10 @@ impl Store {
         let mut writer = self.lock_writer_as(from_leader)?;
         let locked = start.elapsed();
         let mut txn = Transaction::new(self);
-        let result = f(&mut txn)?;
+        let result = {
+            let _in = compact::InTransaction::new(&self.inner.gate);
+            f(&mut txn)?
+        };
         // What the caller changed, before the store keeps its entailment up to date.
         self.check_grant(txn.pending.iter().map(|(q, added)| (*q, *added)))?;
         if !txn.entailed
