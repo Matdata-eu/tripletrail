@@ -524,6 +524,7 @@ window.TripleTrailRecords = (function () {
       ],
     });
     table.on("tableBuilt", () => {
+      window.TripleTrailKit.gridRoles(holder);
       holder.querySelector(".tabulator-page-size")?.setAttribute("aria-label", "Records per page");
     });
     // Ctrl+click (⌘ on a Mac) on an IRI describes it in place, in the record panel, and
