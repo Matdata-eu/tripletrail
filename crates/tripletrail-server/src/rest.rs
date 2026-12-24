@@ -131,6 +131,8 @@ struct Field {
     /// The datatypes of a number whose values are of several (#1715), the narrowest first;
     /// `datatype` is then the one that holds them all. Empty for any other key.
     numbers: Vec<NamedNode>,
+    /// Its names by language ([`crate::ogc::names_of`]); the schema's title is the first.
+    names: Vec<(Option<String>, String)>,
     /// The JSON Schema of one value.
     schema: Value,
     /// The keys of the values' node shape: blank nodes, and IRIs that are no dataset's
@@ -143,6 +145,13 @@ impl Field {
         self.datatype
             .as_ref()
             .is_some_and(|d| d.as_str() == LANG_STRING)
+    }
+
+    /// Its name for a reader of `lang` (#1736), else its key.
+    fn title(&self, lang: &str) -> &str {
+        crate::ogc::name_for(&self.names, lang)
+            .or_else(|| self.schema.get("title")?.as_str())
+            .unwrap_or(&self.key)
     }
 }
 
@@ -1035,6 +1044,7 @@ fn fields_of(
         };
         fields.push(Field {
             schema: property_schema(shapes, p, &key),
+            names: crate::ogc::names_of(shapes, p),
             key,
             path,
             predicate,

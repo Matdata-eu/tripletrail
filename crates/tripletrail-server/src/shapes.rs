@@ -1352,6 +1352,19 @@ fn active(
     if pack.is_some() || data.is_some() || own.is_some() {
         all = shapes::keep_profile(&all, &generated);
     }
+    let uppers: Vec<&Graph> = pack
+        .iter()
+        .map(|(_, g)| g)
+        .chain(data.as_ref().map(|d| &d.graph))
+        .chain(own.as_ref())
+        .collect();
+    // What plain constraint shapes say to a reader, said by the classes' own shapes (#1736,
+    // #1778). A describe page reads every shape of a class itself.
+    if !uppers.is_empty()
+        && reader.is_some_and(|r| !matches!(r, Reader::Validation | Reader::Describe))
+    {
+        all = shapes::lend(&all, &generated, &uppers);
+    }
     // A higher set may keep the generated shapes it does not take over from some readers.
     // The dataset may show only the classes that have a shape (#1481): then every reader.
     let shown = folder.as_deref().is_none_or(generated_shown);
@@ -1359,12 +1372,6 @@ fn active(
         true => Vec::new(),
         false => Reader::ALL.iter().map(|r| r.iri()).collect(),
     };
-    let uppers: Vec<&Graph> = pack
-        .iter()
-        .map(|(_, g)| g)
-        .chain(data.as_ref().map(|d| &d.graph))
-        .chain(own.as_ref())
-        .collect();
     let all = shapes::hide_generated(&all, &generated, &uppers, &every);
     // A set that files each instance under its most specific class only (#448).
     let all = shapes::mark_most_specific(&all, &uppers);

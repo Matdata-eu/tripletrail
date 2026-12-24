@@ -3819,6 +3819,12 @@ fn route(
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
             let view = View::of(context);
+            // The language of the names of the keys (#1736), as for the map's facets.
+            let lang = params
+                .get("lang")
+                .map(str::to_owned)
+                .or_else(|| first_language(request))
+                .unwrap_or_else(|| "en".to_owned());
             match what {
                 "classes" => {
                     // Whether the caller may write the records (#82): the Records page edits
@@ -3826,7 +3832,7 @@ fn route(
                     let writable = !read_only
                         && view.rows.is_none()
                         && may_write_as(state, request, context).is_ok();
-                    return rest::search::classes(state, &entry, &view, writable);
+                    return rest::search::classes(state, &entry, &view, writable, &lang);
                 }
                 // The properties that Meaning searches (#1354).
                 "vectors" => return rest::search::vectors(state, &entry, &params, &view),
@@ -3845,6 +3851,7 @@ fn route(
                         segments[0],
                         timeout,
                         &view,
+                        &lang,
                     );
                 }
                 _ => {}

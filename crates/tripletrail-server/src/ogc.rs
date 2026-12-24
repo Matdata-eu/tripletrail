@@ -376,6 +376,8 @@ pub(crate) struct Collection {
 pub(crate) struct Facet {
     pub(crate) key: String,
     pub(crate) title: String,
+    /// Its names by language ([`names_of`]), of which `title` is the first.
+    pub(crate) names: Vec<(Option<String>, String)>,
     /// The property's path, in SPARQL.
     pub(crate) path: String,
     /// `tts:Facet-Range` (numbers and dates) rather than `tts:Facet-Values`.
@@ -979,15 +981,53 @@ fn queryables(
     })
 }
 
+/// The names of a property shape by language (`None`: without one), the one for a reader whose
+/// language is not known first: without a language, else English (#1736).
+pub(crate) fn names_of(
+    shapes: &Graph,
+    p: NamedOrBlankNodeRef<'_>,
+) -> Vec<(Option<String>, String)> {
+    let name = NamedNode::new_unchecked(format!("{SH}name"));
+    let mut out: Vec<(Option<String>, String)> = shapes
+        .objects_for_subject_predicate(p, &name)
+        .filter_map(|o| match o {
+            TermRef::Literal(l) if !l.value().trim().is_empty() => {
+                Some((l.language().map(str::to_owned), l.value().to_owned()))
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort_by_cached_key(|(l, text)| {
+        (
+            l.is_some(),
+            l.as_deref() != Some("en"),
+            l.clone(),
+            text.clone(),
+        )
+    });
+    out
+}
+
+/// Of `names`, the one that suits a reader of `lang` best, when there is a choice.
+pub(crate) fn name_for<'a>(names: &'a [(Option<String>, String)], lang: &str) -> Option<&'a str> {
+    if names.len() < 2 {
+        return None;
+    }
+    names
+        .iter()
+        .min_by_key(|(l, _)| crate::tiles::label_rank(l.as_deref(), lang))
+        .map(|(_, text)| text.as_str())
+}
+
 /// The JSON Schema of a property shape: its title and the type its `sh:datatype` or
 /// `sh:nodeKind` gives.
 pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &str) -> Value {
     let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
     let mut out = Map::new();
-    let title = match shapes.object_for_subject_predicate(p, &sh("name")) {
-        Some(TermRef::Literal(l)) => l.value().to_owned(),
-        _ => key.to_owned(),
-    };
+    let title = names_of(shapes, p)
+        .into_iter()
+        .next()
+        .map_or_else(|| key.to_owned(), |(_, name)| name);
     out.insert("title".into(), title.into());
     if let Some(TermRef::Literal(l)) = shapes.object_for_subject_predicate(p, &sh("description")) {
         out.insert("description".into(), l.value().into());
@@ -2162,8 +2202,12 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
                     && let Some(kind) = facet
                 {
                     filters.push(key.clone());
+                    let names = names_of(shapes, p);
                     facets.push(Facet {
-                        title: text(p, &sh("name")).unwrap_or_else(|| key.clone()),
+                        title: names
+                            .first()
+                            .map_or_else(|| key.clone(), |(_, name)| name.clone()),
+                        names,
                         key: key.clone(),
                         path: path.clone(),
                         range: kind == TermRef::from(tts("Facet-Range").as_ref()),

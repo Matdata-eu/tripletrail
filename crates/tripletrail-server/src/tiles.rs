@@ -1398,7 +1398,8 @@ pub(crate) fn route(
             each.extend(at.into_iter().zip(answers));
         }
         each.sort_by_key(|(i, _)| *i);
-        let each: Vec<serde_json::Value> = each.into_iter().map(|(_, c)| c).collect();
+        let mut each: Vec<serde_json::Value> = each.into_iter().map(|(_, c)| c).collect();
+        name_facets(&mut each, &collections, lang);
         let stale = each.iter().any(|c| c["stale"] == true);
         let mut counts = combine_facets(each);
         if stale {
@@ -1480,6 +1481,7 @@ pub(crate) fn route(
             // As for several collections (#502, #508).
             if stale { made_for } else { now },
         )?;
+        name_facets(std::slice::from_mut(&mut counts), &collections, lang);
         let mut reply = Reply::bytes(200, "application/json", counts.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
         with_tile_version(&mut reply, state, entry);
@@ -2218,6 +2220,29 @@ pub(crate) fn label_rank(lang: Option<&str>, wanted: &str) -> u8 {
         Some(l) if primary(l) == "en" => 2,
         None => 3,
         Some(_) => 4,
+    }
+}
+
+/// Names the facets of `answers` (each one collection's [`facet_counts`]) in `lang`, where
+/// their shapes have names in several languages (#1736). The counts are kept with the name for
+/// any reader.
+fn name_facets(answers: &mut [serde_json::Value], collections: &[Collection], lang: &str) {
+    for answer in answers {
+        let Some(c) = collections
+            .iter()
+            .find(|c| answer["collection"].as_str() == Some(c.id.as_str()))
+        else {
+            continue;
+        };
+        for facet in answer["facets"].as_array_mut().into_iter().flatten() {
+            let known = c
+                .facets
+                .iter()
+                .find(|f| facet["key"].as_str() == Some(f.key.as_str()));
+            if let Some(name) = known.and_then(|f| crate::ogc::name_for(&f.names, lang)) {
+                facet["title"] = name.into();
+            }
+        }
     }
 }
 
