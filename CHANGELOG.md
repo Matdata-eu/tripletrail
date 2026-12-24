@@ -39,6 +39,13 @@ version by name. No change to the store format is planned between this candidate
 - A compaction that gave up no longer reports success (#1618): its task in `/$/tasks` ends with
   `"success": false`, and its `message` says why. It changed nothing; ask again later. See
   [the server](docs/server.md#operations), also for datasets that are written to all the time.
+- A known API key or token now works also while its address is sending too many unknown ones:
+  after ten in a minute, only the next unknown ones get 429. Wrong passwords are counted apart
+  from unknown keys. See [authentication](docs/server.md#authentication).
+- `auth.trustedProxies` lists reverse proxies whose `X-Forwarded-For` names the client, without
+  trusting them to sign users in. List your ingress there, so that failed sign-ins and the limits
+  of anonymous callers are counted per client. See
+  [behind a reverse proxy](docs/server.md#behind-a-reverse-proxy).
 
 ### Performance
 

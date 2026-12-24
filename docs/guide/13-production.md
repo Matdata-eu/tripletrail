@@ -11,6 +11,8 @@ encryption at rest. Each section is a starting point; the [server reference](../
   On any address but loopback the server refuses to start while writes or admin calls are
   open: it needs `--auth-config`, or both `--update-token` and `--admin-token`, or `--open`.
 - HTTPS, from a reverse proxy or the server itself.
+- The addresses of a reverse proxy or ingress in the auth configuration: see
+  [behind a reverse proxy](#behind-a-reverse-proxy-or-an-ingress).
 - `--timeout` so that no query holds the server for long, and limits per dataset or caller
   if many people share it.
 - Backups on a schedule, kept somewhere else.
@@ -589,6 +591,48 @@ tripletrail serve --location /data --dataset rail \
   --tls-cert /etc/letsencrypt/live/kg.example.org/fullchain.pem \
   --tls-key /etc/letsencrypt/live/kg.example.org/privkey.pem
 ```
+
+## Behind a reverse proxy or an ingress
+
+To the server, every request that a reverse proxy or a Kubernetes ingress passes on comes from
+one address: the proxy's. The server counts failed sign-ins and the limits of anonymous callers
+by address, so tell it which addresses are proxies. It then takes the client's address from
+the `X-Forwarded-For` header the proxy adds. Save as `proxy-auth.json`, with your proxy's
+address or range (this one is for a proxy on the same machine):
+
+<!-- test: file proxy-auth.json -->
+```json
+{ "auth": { "anonymous": true, "apiKeys": [], "trustedProxies": ["127.0.0.1"] } }
+```
+
+Here one client sends twelve requests with a key that isn't known, and another sends one:
+
+<!-- test: run -->
+```sh
+tripletrail serve --bind 127.0.0.1:7880 --dataset rail --load network.ttl \
+  --auth-config proxy-auth.json >/dev/null 2>&1 &
+until curl -s 'http://localhost:7880/$/ready' | grep '"ready":true' > /dev/null; do sleep 0.1; done
+try() {
+  curl -s -o /dev/null -w '%{http_code}\n' -H "X-Forwarded-For: $1" -H 'X-API-Key: old-key' \
+    'http://localhost:7880/rail/sparql?query=ASK%7B%7D'
+}
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do try 198.51.100.7; done | uniq -c | sed 's/^ *//'
+echo "another client: $(try 198.51.100.8)"
+kill %1
+```
+
+<!-- test: output -->
+```text
+10 401
+2 429
+another client: 401
+```
+
+After ten failures in a minute the first client has to wait. The other has a count of its own,
+and a key that is known works from either address. On Kubernetes, list the range the ingress
+controller's pods run in: the [chart's README](../../deploy/helm/tripletrail/README.md#access)
+has an example. [Behind a reverse proxy](../server.md#behind-a-reverse-proxy) tells what the
+server believes of a listed proxy.
 
 ## Under a path behind a reverse proxy
 
