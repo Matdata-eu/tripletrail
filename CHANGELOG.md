@@ -45,6 +45,13 @@ version by name. No change to the store format is planned between this candidate
     and `0` (#1718). Such calls answered before, with a value ignored or taken as false.
   - Validating, or inferring from, a graph that does not exist answers `404`, where it answered
     that the data conforms (#1709).
+  - A property that holds both dates and dates with a time is a date in the REST and GraphQL APIs,
+    OpenAPI and Search, where it was text (#1839).
+  - A shape with `tts:` settings that targets several classes lists each class, where it listed one.
+    Where such a shape replaces the generated ones, a class is named by its own local name in URLs,
+    not by the shape's `tts:key` (#1916).
+  - A class of GeoSPARQL geometries that all belong to other resources is no OGC API collection
+    and no class to search (#1815).
 
 ### Changed
 
@@ -84,6 +91,40 @@ version by name. No change to the store format is planned between this candidate
 
 ### Fixed
 
+- The Import page and `POST /{ds}/import` read CSV files whose cells are separated by semicolons or
+  tabs, as spreadsheets write them in much of Europe. The page shows the separator it found and lets
+  you change it (#1733).
+- The `sh:name` that a plain SHACL shape gives a property is used in Search, the Records grid, the
+  CSV import and the Map's facets, as it already was on describe pages, and in the reader's
+  language when there are several. The property's key stays the same (#1736).
+- A SHACL shape that only checks the data no longer moves the other properties of a describe page to
+  an *Other properties* tab: its row joins *Attributes* or *Links* (#1737).
+- The Shapes page names a property shape without an IRI in the validation results by its node shape and
+  its name or path ("Section › Maximum speed"), not by the end of its Turtle (#1741).
+- The Shapes page says in words which shapes are in use ("4 shapes from the data · 13 generated"), and shows
+  the number of instances for a shape in the data that targets one class (#1742).
+- Search, the Records page, the REST and GraphQL APIs show the label of a linked resource, and of a
+  row, in the reader's language (`Accept-Language`, or `lang` for the search), as the map and the
+  describe pages do, not the first in the alphabet of all languages. Rows and values are sorted
+  by the label shown (#1775).
+- Changing a plain SHACL shape of the data on the Shapes page no longer adds a class named after the
+  shape. The change applies to every class the shape targets (#1778).
+- A search with two conditions on one property, such as a range of dates, shows its column once, in the
+  table and in the CSV (#1790).
+- The geometry nodes of features (`geo:hasGeometry [ a geo:Geometry ; geo:asWKT … ]`) are no longer an
+  empty `Geometry` layer in OGC API Features, nor a class on the Search page. Features that are
+  themselves typed as a geometry still are (#1815).
+- The web UI labels sizes with the units they are counted in, `KiB`, `MiB` and `GiB`: a quota of `200MB`
+  shows as `191 MiB`, not as `191 MB` (#1817).
+- A property that holds both dates and dates with a time (`xsd:date` and `xsd:dateTime`) is a date
+  in the REST and GraphQL APIs, OpenAPI, Records, CSV import, Search and the Map's range filter.
+  Before, it was taken as text, so an edit stored a string, which date filters then left out. The
+  generated shape lists both datatypes: `sh:datatype ( xsd:date xsd:dateTime )` (#1839).
+- A shape with `tts:` settings that targets several classes, such as one that puts two classes in a
+  profile, no longer hides all but one of them: Search, the Records page, the REST and GraphQL
+  APIs and the map list each class with its own records and properties. Where such a shape
+  replaces the generated ones, each class goes by its own local name, not by the `tts:key` and
+  name of the shape (#1916).
 - In Records, a date and time with whole minutes, as the browser's picker gives it, can be saved, in
   the form and in the grid, and an edited value keeps its time zone, which the field now shows and
   lets you change. Before, the first was refused and the second lost its `Z` or offset (#1716).
