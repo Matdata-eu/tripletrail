@@ -1300,9 +1300,9 @@ struct ServeQueryArgs {
     /// copy on disk, and may read from the commit. 0 for no limit.
     #[arg(long, env = "TRIPLETRAIL_GIT_FETCH_MB", default_value_t = 256)]
     git_fetch_mb: u64,
-    /// Memory, in MiB, that the routing networks built from inline edge sub-selects may take
-    /// per dataset; past it the least recently used are dropped. Named networks
-    /// (pgr:network) are always kept. 0 for no limit.
+    /// Memory, in MiB, that the routing networks built from inline edge sub-selects, and the
+    /// filtered graphs of every network, may take per dataset; past it the least recently
+    /// used are dropped. Named networks (pgr:network) are always kept. 0 for no limit.
     #[arg(long, env = "TRIPLETRAIL_NETWORK_CACHE_MB", default_value_t = 2048)]
     network_cache_mb: usize,
     /// Memory, in MiB, that repeated SELECT and ASK results may take per dataset, answered
