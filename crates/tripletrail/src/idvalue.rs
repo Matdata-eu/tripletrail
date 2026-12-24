@@ -14,6 +14,8 @@ use oxigraph::model::{Literal, vocab::xsd};
 use oxigraph::sparql::Variable;
 use spargebra::algebra::{Expression, Function};
 use std::cmp::Ordering;
+use std::sync::Arc;
+use tripletrail_geo::{Accessor, Geom, parse_wkt_literal};
 use tripletrail_store::{Kind, Snapshot, TermId};
 
 use crate::idtree::Table;
@@ -338,6 +340,29 @@ pub(crate) fn compile<'k>(
                 Some(Ok(Value::Integer(i64::from(is))))
             })
         }
+        // The dimension, length or area of a geometry (#1692), from the store's parsed one.
+        E::FunctionCall(f, args) if of_geometry(f, args).is_some() => {
+            let (v, what) = of_geometry(f, args)?;
+            let c = t.col(v);
+            Box::new(move |row| {
+                let Some(g) = geometry(snapshot, row[c?]) else {
+                    return Some(Err(()));
+                };
+                let double = |d: f64| {
+                    if d.is_finite() {
+                        Ok(Value::Double(d))
+                    } else {
+                        Err(())
+                    }
+                };
+                Some(match what {
+                    Accessor::Dimension => Ok(Value::Integer(g.dimension())),
+                    Accessor::MetricLength => double(g.metric_length()),
+                    Accessor::MetricArea => double(g.metric_area()),
+                    Accessor::GeometryType | Accessor::IsEmpty => return None,
+                })
+            })
+        }
         // `xsd:float` of a number (#1326), as the evaluator casts: by value, to the nearest
         // float (BSBM BI Q3's `xsd:float(?count) / ?other`).
         E::FunctionCall(Function::Custom(f), args) if f.as_ref() == xsd::FLOAT => {
@@ -568,18 +593,85 @@ fn string_of<T>(snapshot: &Snapshot, id: TermId, f: impl Fn(&str) -> T) -> Optio
     }
 }
 
+/// `geof:dimension(?g)` and the other functions of one geometry (#1692): the variable and
+/// what is asked of it.
+pub(crate) fn accessor<'e>(
+    f: &Function,
+    args: &'e [Expression],
+) -> Option<(&'e Variable, Accessor)> {
+    match (f, args) {
+        (Function::Custom(f), [Expression::Variable(v)]) => Some((v, Accessor::of(f.as_str())?)),
+        _ => None,
+    }
+}
+
+/// [`accessor`], of those whose value is a number.
+pub(crate) fn of_geometry<'e>(
+    f: &Function,
+    args: &'e [Expression],
+) -> Option<(&'e Variable, Accessor)> {
+    accessor(f, args).filter(|(_, a)| !matches!(a, Accessor::GeometryType | Accessor::IsEmpty))
+}
+
+/// Whether `e` measures a geometry: a row then costs a pass over its coordinates.
+fn measures(e: &Expression) -> bool {
+    let own = matches!(e, Expression::FunctionCall(f, args) if of_geometry(f, args).is_some());
+    let mut inside = own;
+    crate::udf::expression_children_ref(e, &mut |c| inside = inside || measures(c));
+    inside
+}
+
+/// [`tripletrail_store::par::chunks`] of `rows` rows for `e`, on several cores from far fewer
+/// rows when it measures geometries (#1692): a thousand detailed areas take a while.
+pub(crate) fn chunks<T: Send>(
+    e: &Expression,
+    rows: usize,
+    f: impl Fn(std::ops::Range<usize>) -> T + Sync,
+) -> Vec<T> {
+    if measures(e) {
+        tripletrail_store::par::chunks_sized(rows, 1024, 64, f)
+    } else {
+        tripletrail_store::par::chunks(rows, f)
+    }
+}
+
+/// The geometry of a term as the functions read it: the one the store keeps parsed, else
+/// (made by this query) the literal's. `None` for a term that is no valid geometry.
+pub(crate) fn geometry(snapshot: &Snapshot, id: TermId) -> Option<Arc<Geom>> {
+    match id.kind() {
+        Kind::Geometry => snapshot
+            .geometry(id)
+            .or_else(|| parse_wkt_literal(&snapshot.term(id).ok()?)),
+        Kind::Ephemeral | Kind::Typed => parse_wkt_literal(&snapshot.term(id).ok()?),
+        _ => None,
+    }
+}
+
 /// The value of a stored term: [`of_id`], or a number of the dictionary, read from its key as
 /// the evaluator parses it: an `xsd:double` in a form the id doesn't hold (`1.5e0`, `1E3`), an
 /// `xsd:integer` or a type derived from it (`"+7"`, `"007"`, `"5"^^xsd:int`, `xsd:long`), and
 /// an `xsd:decimal` in a form the id doesn't hold (`"+1.5"`, `".5"`). A double that is not
 /// finite (`INF`, `NaN`), a number that is not valid or out of range, or any other datatype
-/// (`xsd:float`): `None`.
+/// (`xsd:float`): `None`. So is a number that only the query knows, by its text.
 pub(crate) fn of_stored(snapshot: &Snapshot, id: TermId) -> Option<Value> {
-    if id.kind() != Kind::Typed {
-        return of_id(id);
+    match id.kind() {
+        Kind::Typed => {
+            let reader = snapshot.reader();
+            let (datatype, value) = reader.typed_value(id)?;
+            of_text(datatype, value)
+        }
+        // A number the query computed whose digits the id doesn't hold: the length of a
+        // geometry, say (#1692).
+        Kind::Ephemeral => match snapshot.term(id).ok()? {
+            oxigraph::model::Term::Literal(l) => of_text(l.datatype().as_str(), l.value()),
+            _ => None,
+        },
+        _ => of_id(id),
     }
-    let reader = snapshot.reader();
-    let (datatype, value) = reader.typed_value(id)?;
+}
+
+/// [`of_stored`] of a typed literal's datatype and text.
+fn of_text(datatype: &str, value: &str) -> Option<Value> {
     let local = datatype.strip_prefix("http://www.w3.org/2001/XMLSchema#")?;
     match local {
         "double" => {

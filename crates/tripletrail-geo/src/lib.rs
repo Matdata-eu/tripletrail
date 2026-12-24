@@ -7,6 +7,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod accessor;
 mod crs;
 mod csg;
 mod dggs;
@@ -40,6 +41,7 @@ pub mod srs;
 pub mod sync;
 mod wkt_out;
 /// Cooperative cancellation, shared with the routing algorithms.
+pub use accessor::Accessor;
 pub use tripletrail_routing::cancel;
 
 pub use crs::{

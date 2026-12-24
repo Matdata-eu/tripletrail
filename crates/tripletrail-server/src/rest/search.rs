@@ -1572,11 +1572,7 @@ pub(crate) fn values(
             return Err(HttpError(422, format!("{key} is not a number")));
         }
         pattern.push(format!("{binds} FILTER(isNumeric(?v))"));
-        let mut body = if field.is_some() {
-            histogram(entry, &pattern, n, timeout, view)?
-        } else {
-            measures(entry, &pattern, n, timeout, view)?
-        };
+        let mut body = histogram(entry, &pattern, n, timeout, view)?;
         match key {
             LENGTH => body["unit"] = "m".into(),
             AREA => body["unit"] = "m2".into(),
@@ -1719,56 +1715,6 @@ fn histogram(
                 let b = (b.max(0.0) as usize).min(n - 1);
                 counts[b] += c as u64;
             }
-        }
-        Ok(counts)
-    })
-}
-
-/// [`histogram`] of the length or area of each geometry, in one pass: measuring them is what
-/// takes the time, and a query for the range and one for the buckets would each do it.
-fn measures(
-    entry: &Entry,
-    pattern: &[String],
-    n: usize,
-    timeout: Option<Duration>,
-    view: &View,
-) -> Result<Value, HttpError> {
-    // Each resource by a hash of its IRI, with a measure: 16 bytes a row.
-    use std::hash::BuildHasher as _;
-    let hasher = std::collections::hash_map::RandomState::new();
-    let mut found: Vec<(u64, f64)> = Vec::new();
-    let query = format!("SELECT ?s ?v WHERE {{\n  {}\n}}", pattern.join("\n  "));
-    crate::ogc::each_row(entry, &query, timeout, view, |row| {
-        if let [Some(Term::NamedNode(s)), Some(Term::Literal(v))] = row
-            && let Ok(v) = v.value().parse::<f64>()
-            && v.is_finite()
-        {
-            found.push((hasher.hash_one(s.as_str()), v));
-        }
-    })?;
-    let mut resources: Vec<u64> = found.iter().map(|(s, _)| *s).collect();
-    resources.sort_unstable();
-    resources.dedup();
-    let total = resources.len() as u64;
-    if total == 0 {
-        return Ok(json!({ "min": null, "max": null, "total": 0, "buckets": [] }));
-    }
-    let (lo, hi) = found
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, v)| {
-            (lo.min(*v), hi.max(*v))
-        });
-    let whole = found.iter().all(|(_, v)| v.fract() == 0.0);
-    bars((lo, hi), total, whole, n, |n, width| {
-        let mut placed: Vec<(usize, u64)> = found
-            .iter()
-            .map(|(s, v)| ((((v - lo) / width).floor() as usize).min(n - 1), *s))
-            .collect();
-        placed.sort_unstable();
-        placed.dedup();
-        let mut counts = vec![0u64; n];
-        for (bucket, _) in placed {
-            counts[bucket] += 1;
         }
         Ok(counts)
     })

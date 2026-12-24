@@ -228,6 +228,9 @@ Aggregates over a plain basic graph pattern (`SUM(geof:metricLength(?w))` over e
 element) are evaluated the same way: the pattern is joined on ids and the functions read each
 geometry by its id, parsed, instead of by its text.
 
+`geof:dimension`, `geof:geometryType`, `geof:isEmpty`, `geof:metricLength` and `geof:metricArea`
+of a variable are read the same way in a `FILTER` or a `BIND`, on the query threads (#1692).
+
 On benchmark v2 (large set, 4 cores), against the previous `VALUES` path:
 
 | Query | Before | On term ids | PostGIS | QLever |

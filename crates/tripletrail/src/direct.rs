@@ -348,6 +348,8 @@ fn computable(e: &Expression, top: bool) -> bool {
             | F::Seconds,
             args,
         ) => args.len() == 1 && computable(&args[0], false),
+        // A geometry's dimension, length or area (#1692).
+        Expression::FunctionCall(f, args) if crate::idvalue::of_geometry(f, args).is_some() => true,
         // `STRLEN` and `xsd:integer` of a text test read a variable's string.
         Expression::FunctionCall(F::StrLen, args) => {
             args.len() == 1 && !matches!(args[0], Expression::Literal(_))
