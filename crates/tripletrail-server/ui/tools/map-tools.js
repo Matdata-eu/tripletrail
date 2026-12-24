@@ -503,9 +503,17 @@ function panel(ctx) {
     return unfold;
   }
 
-  /** The panel, from the area and the tool that is on. */
+  /** Whether a field of the panel holds text that its `change` has not taken yet. */
+  const typing = () => { const f = document.activeElement; return box.contains(f) && f.matches("input") && f.value !== f.defaultValue; };
+  let waiting = false;
+  box.addEventListener("focusout", () => { if (waiting) fill(); });
+
+  /** The panel, from the area and the tool that is on. A redraw makes its fields anew, so it
+   *  waits while one is typed in: the answer of an earlier search redraws too (#1907). */
   function fill() {
     if (box.hidden) return;
+    waiting = typing();
+    if (waiting) return;
     box.classList.toggle("folded", !!(folded && mode));
     if (folded && mode) {
       // The button that started the tool is gone: the focus goes to the strip.
@@ -528,7 +536,8 @@ function panel(ctx) {
     const metres = el("input", { type: "number", min: "0", max: String(MAX_DIST), step: "any", value: String(dist), class: "map-tools-dist",
       "aria-label": "Distance in metres", onchange: (e) => {
         const d = Number(e.target.value);
-        if (!(d >= 0 && d <= MAX_DIST)) { ui.toast("A distance from 0 to 1,000,000 m.", "bad"); e.target.value = String(pref.dist); return; }
+        if (!(d >= 0 && d <= MAX_DIST)) { ui.toast("A distance from 0 to 1,000,000 m.", "bad"); e.target.value = e.target.defaultValue; return; }
+        e.target.defaultValue = e.target.value;
         pref.dist = d;
         const cur = ctx.getArea();
         if (cur && cur.rel === "dwithin") ctx.setArea({ ...cur, dist: d });
@@ -578,6 +587,7 @@ function panel(ctx) {
             const v = e.target.value.trim();
             if (v && !geometry.epsgIri(v)) { ui.toast("An EPSG code: digits, such as 31370.", "bad"); e.target.value = epsg; return; }
             epsg = v;
+            e.target.defaultValue = e.target.value;
             try { if (v) localStorage.setItem(EPSG_KEY, v); else localStorage.removeItem(EPSG_KEY); } catch (err) { /* this page still has it */ }
             fill();
           } })) : "",
