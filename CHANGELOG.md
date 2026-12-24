@@ -97,6 +97,11 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- Full-text search finds text whose accents are stored as characters of their own (decomposed
+  text, as macOS file names and many export tools write it), and folds more letters: `å`, `ø`,
+  `ł`, `ß` (`ss`), `æ` (`ae`), `œ` (`oe`) and Greek accents, so `strasse` finds "Straße" and
+  `μαρμαρο` finds "μάρμαρο". The label search of the map, the Search page and the REST API do the
+  same. The index is made in memory, so there is nothing to rebuild (#1769).
 
 ## 0.7.0 - 2026-12-23
 

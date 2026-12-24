@@ -121,7 +121,8 @@ https://example.org/rail#BXS,Brussels-South
 ```
 
 Lucene's query syntax works too: `AND`, `NOT`, `+word` and `-word`, `"a phrase"` and a
-trailing `*`. The `lang:` option keeps the literals in one language and matches the other
+trailing `*`. Case and accents don't matter, in the query or the data: `strasse` finds "Straße"
+and `etude` finds "Étude" (see [what is folded](../full-text-search.md#what-is-indexed)). The `lang:` option keeps the literals in one language and matches the other
 forms of its words (`"lang:en"` finds "stations" for `station`), and `highlight:` marks the
 words matched in `?literal`:
 
