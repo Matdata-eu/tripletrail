@@ -998,7 +998,22 @@ function menu(id, title, ...items) {
     el("div", { class: "sb-menu-list", role: "menu", "aria-label": title }, ...items));
   d.addEventListener("keydown", (e) => { if (e.key === "Escape" && d.open) { d.open = false; d.querySelector("summary").focus(); } });
   d.addEventListener("focusout", (e) => { if (d.open && !d.contains(e.relatedTarget)) d.open = false; });
+  d.addEventListener("toggle", () => { if (d.open) keepInside(d); });
   return d;
+}
+
+/** Moves an open menu inside the results, which cut off what sticks out of them: it opens to the
+ *  left of its button, and there is no room when the button starts a line (#1788). */
+function keepInside(d) {
+  const list = d.querySelector(".sb-menu-list");
+  list.style.left = list.style.right = list.style.maxWidth = "";
+  const room = (d.closest("#sb-results") || document.documentElement).getBoundingClientRect();
+  if (list.offsetWidth > room.width) list.style.maxWidth = room.width + "px";
+  const at = list.getBoundingClientRect();
+  const left = Math.max(room.left, Math.min(at.left, room.right - at.width));
+  if (Math.abs(left - at.left) < 1) return;
+  list.style.left = left - d.getBoundingClientRect().left + "px";
+  list.style.right = "auto";
 }
 
 // ---------- saved searches: a name for the link, per dataset, in this browser ----------
