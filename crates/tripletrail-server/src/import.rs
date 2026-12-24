@@ -22,7 +22,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tiny_http::{Method, Request};
 use tripletrail::Engine;
-use tripletrail::fx::{Sample, SampleSize};
+use tripletrail::fx::{FxGraph, Sample, SampleSize};
 use tripletrail::oxigraph::model::Term;
 use tripletrail::oxigraph::sparql::QueryResults;
 
@@ -161,13 +161,15 @@ pub(crate) fn route(
                 .with_upload(&upload.name, Arc::clone(&upload.bytes))
                 .map_err(|e| HttpError::bad_request(e.to_string()))?;
             let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let [sample, _] = samples(&reading, &upload)?;
+            let graph = read(&reading, &upload)?;
+            let [sample, _] = samples(&graph)?;
             let d = crate::import_draft::draft(
                 &upload.name,
                 &upload.service(),
                 &namespace,
                 &keys,
                 &sample,
+                &graph,
             );
             let body = serde_json::json!({
                 "namespace": namespace,
@@ -244,7 +246,8 @@ pub(crate) fn route(
                 .with_upload(&upload.name, Arc::clone(&upload.bytes))
                 .map_err(|e| HttpError::bad_request(e.to_string()))?;
             let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let [sample, shown] = samples(&reading, &upload)?;
+            let graph = read(&reading, &upload)?;
+            let [sample, shown] = samples(&graph)?;
             let namespace = match params.get("namespace") {
                 Some(n) => checked_namespace(n)?,
                 None => crate::import_draft::default_namespace(&upload.name),
@@ -255,6 +258,7 @@ pub(crate) fn route(
                 &namespace,
                 &std::collections::HashMap::new(),
                 &sample,
+                &graph,
             );
             let id = random_id()?;
             let body = serde_json::json!({
@@ -583,12 +587,17 @@ fn random_id() -> Result<String, HttpError> {
     }))
 }
 
-/// The upload's Facade-X graph: what the query is drafted from, and what is shown.
-fn samples(engine: &Engine, upload: &Upload) -> Result<[Sample; 2], HttpError> {
-    let samples = engine
-        .sample_fx(&upload.service(), &[DRAFTED, SHOWN])
-        .map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))?;
-    samples
+/// The upload's Facade-X graph.
+fn read(engine: &Engine, upload: &Upload) -> Result<FxGraph, HttpError> {
+    engine
+        .fx_graph(&upload.service())
+        .map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))
+}
+
+/// What the query is drafted from, and what is shown.
+fn samples(graph: &FxGraph) -> Result<[Sample; 2], HttpError> {
+    graph
+        .sample(&[DRAFTED, SHOWN])
         .try_into()
         .map_err(|_| HttpError(500, "A sample is missing".to_owned()))
 }
