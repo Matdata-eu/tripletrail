@@ -73,7 +73,12 @@ if $check; then
 fi
 
 section
-previous=$(git describe --tags --abbrev=0 "v$version^" 2>/dev/null || true)
+# The release before this one by version, not by ancestry: releases are tagged on their
+# release/ branches, so the nearest tag below main is an old one. Commits it already has are left
+# out. A release candidate counts from the candidate before it, a release from the last release.
+previous=$({ git tag --list 'v[0-9]*'; echo "v$version"; } |
+  case $version in *-*) cat ;; *) grep -v -- - ;; esac |
+  sed 's/-/~/' | sort -Vu | sed 's/~/-/' | awk -v v="v$version" '$0 == v { found = 1; print last } !found { last = $0 }')
 range=${previous:+$previous..}HEAD
 if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
   range=${previous:+$previous..}v$version

@@ -202,6 +202,12 @@ file names. Use one pull request per crate family (decision record 0018).
    main first, then goes to `release/1.2.x` in a backport pull request. `release-notes.sh --check` asks a
    `-dev` version for no CHANGELOG section or What's new entry, and the "Release" workflow
    refuses a `-dev` tag: a release sets its own version first (step 1).
+7. A release candidate (`1.0.0-rc.1`) is cut from main in the same way, steps 1 to 4, with its own
+   CHANGELOG section and What's new entry. It gets no upgrade fixture. The docs keep naming the
+   last release in their examples. The workflow marks it as a pre-release. While main carries the
+   candidate's version, CI refuses new `changelog.d/` files, so move main back to `1.0.0-dev`
+   in a pull request right after the candidate's merge, and tag the merge commit itself, not the
+   tip of main. The release's own section later takes in its candidates' sections.
 
 The "Release" workflow then builds `tripletrail` for Linux (x86_64, aarch64), macOS (x86_64,
 arm64) and Windows (x86_64). Each archive holds `LICENSE`, `NOTICE` and
