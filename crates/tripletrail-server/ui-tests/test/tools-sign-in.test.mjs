@@ -224,11 +224,24 @@ test("signed in, the describe card's Export menu downloads each format with the 
   }
 });
 
+const PROVIDER = "https://login.example.org/logout";
+/** The provider's end of a sign-out (enterprise#202): sends the browser back, as the server would. */
+async function playProvider(page) {
+  const visits = [];
+  await page.route("https://login.example.org/**", (route) => {
+    const u = new URL(route.request().url());
+    visits.push(u.searchParams.get("back"));
+    return route.fulfill({ contentType: "text/html", body: `<script>location.replace(${JSON.stringify(base + u.searchParams.get("back"))})</script>` });
+  });
+  return visits;
+}
+
 /** A page signed in "with single sign-on" (enterprise#15): the open build has none, so the test
  *  plays the server's part. Its requests carry the key as a session cookie would, the config says
  *  so, and `/$/sso/logout` and `/$/sso/login` end and start the "session". `anonymous` is what
- *  the config says about reading without credentials: with it, a signed-out page still reads. */
-async function withSession(t, { anonymous }) {
+ *  the config says about reading without credentials: with it, a signed-out page still reads.
+ *  `atProvider`: signing out goes by the provider too (enterprise#202), which is played as well. */
+async function withSession(t, { anonymous, atProvider }) {
   const { page, requests } = await open(t);
   const state = { session: true };
   const asked = [];
@@ -238,7 +251,8 @@ async function withSession(t, { anonymous }) {
     if (u.pathname.startsWith("/$/sso/")) asked.push(r.method() + " " + u.pathname + u.search);
     if (u.pathname === "/$/sso/logout" && r.method() === "POST") {
       state.session = false;
-      return route.fulfill({ status: 204 });
+      if (!atProvider) return route.fulfill({ status: 204 });
+      return route.fulfill({ json: { signOutAtProvider: PROVIDER + "?back=" + encodeURIComponent(u.searchParams.get("return")) } });
     }
     if (u.pathname === "/$/sso/login") {
       state.session = true;
@@ -262,15 +276,17 @@ async function withSession(t, { anonymous }) {
 
 test("without anonymous reading, Sign out of a single sign-on session shows a signed-out page that stays (enterprise#200)", async (t) => {
   const { page, asked } = await withSession(t, { anonymous: false });
+  const out = "POST /$/sso/logout?return=" + encodeURIComponent("/~/?signed-out&return=%2F~%2Fds%2Fsearch");
   await page.goto(base + "/~/ds/search");
   await page.locator("#tools-sign-in", { hasText: "Sign out" }).waitFor();
   await page.locator("#tools-sign-in").click();
   // Not loaded again (that would sign in again at once): the signed-out page, with no data.
   await page.getByRole("heading", { name: "You are signed out" }).waitFor();
   assert.equal(new URL(page.url()).pathname, "/~/");
+  assert.ok(await page.locator("#signed-out-elsewhere").isVisible(), "the provider may still know the browser");
   assert.equal(await page.title(), "Signed out · TripleTrail");
   await page.waitForTimeout(1500);
-  assert.deepEqual(asked, ["POST /$/sso/logout"], "nothing but the sign-out went to the sign-in");
+  assert.deepEqual(asked, [out], "nothing but the sign-out went to the sign-in");
   assert.ok(await page.getByRole("heading", { name: "You are signed out" }).isVisible());
   assert.equal(await page.locator("#tools-ds option").count(), 0, "no dataset is listed");
   assert.equal(await page.locator("#tools-sign-in").textContent(), "Sign in");
@@ -278,13 +294,35 @@ test("without anonymous reading, Sign out of a single sign-on session shows a si
   await page.reload();
   await page.getByRole("heading", { name: "You are signed out" }).waitFor();
   await page.waitForTimeout(1000);
-  assert.deepEqual(asked, ["POST /$/sso/logout"]);
+  assert.deepEqual(asked, [out]);
   // Signing in again leads back to the page signed out from.
   const again = page.getByRole("link", { name: "Sign in with Example Rail" });
   assert.match(await again.getAttribute("href"), /^\/\$\/sso\/login\?issuer=0&return=%2F~%2Fds%2Fsearch$/);
   await again.click();
   await page.waitForURL(base + "/~/ds/search");
   await page.locator("#tools-sign-in", { hasText: "Sign out" }).waitFor();
+});
+
+test("Sign out goes by the provider when the server says so, and comes back (enterprise#202)", async (t) => {
+  for (const anonymous of [false, true]) {
+    const { page, asked } = await withSession(t, { anonymous, atProvider: true });
+    const visits = await playProvider(page);
+    await page.goto(base + "/~/ds/search");
+    await page.locator("#tools-sign-in", { hasText: "Sign out" }).click();
+    const back = anonymous ? "/~/ds/search" : "/~/?signed-out&return=%2F~%2Fds%2Fsearch";
+    await page.locator("#tools-sign-in", { hasText: "Sign in" }).waitFor();
+    assert.equal(page.url(), base + back);
+    assert.equal(await page.getByRole("heading", { name: "You are signed out" }).isVisible(), !anonymous);
+    assert.deepEqual(visits, [back]);
+    // Nothing left to do at the provider, so the page does not ask for it.
+    if (!anonymous) assert.equal(await page.locator("#signed-out-elsewhere").isVisible(), false);
+    assert.deepEqual(asked, ["POST /$/sso/logout?return=" + encodeURIComponent(back)]);
+    // For that one visit: a later session in this tab may end in another way.
+    if (!anonymous) {
+      await page.reload();
+      await page.locator("#signed-out-elsewhere").waitFor();
+    }
+  }
 });
 
 test("the signed-out page signs in with a key too, and goes back only to this server's pages (enterprise#200)", async (t) => {
@@ -304,11 +342,12 @@ test("the signed-out page signs in with a key too, and goes back only to this se
 
 test("with anonymous reading, Sign out of a single sign-on session loads the page again (enterprise#200)", async (t) => {
   const { page, asked } = await withSession(t, { anonymous: true });
+  const out = "POST /$/sso/logout?return=%2F~%2Fds%2Fsearch";
   await page.goto(base + "/~/ds/search");
   await page.locator("#tools-sign-in", { hasText: "Sign out" }).waitFor();
   await Promise.all([page.waitForEvent("load"), page.locator("#tools-sign-in").click()]);
   await page.locator("#tools-sign-in", { hasText: "Sign in" }).waitFor();
   assert.equal(page.url(), base + "/~/ds/search");
   assert.equal(await page.getByRole("heading", { name: "You are signed out" }).isVisible(), false);
-  assert.deepEqual(asked, ["POST /$/sso/logout"]);
+  assert.deepEqual(asked, [out]);
 });

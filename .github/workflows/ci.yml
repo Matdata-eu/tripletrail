@@ -473,9 +473,9 @@ jobs:
       # above while the older version is still in Cargo.lock, and fails the release (--locked).
       - name: python/Cargo.lock is up to date
         run: cargo fetch --locked --manifest-path python/Cargo.toml
-      # The versions of Cargo.toml, python/Cargo.toml and clients/js/package.json agree, with
-      # a CHANGELOG section and the newest What's new entry: what a release's version bump can
-      # break, checked here because such a pull request skips `test` (#547).
+      # The versions of Cargo.toml, python/Cargo.toml, clients/js/package.json and the Helm
+      # chart agree, with a CHANGELOG section and the newest What's new entry: what a release's
+      # version bump can break, checked here because such a pull request skips `test` (#547).
       - name: The release versions agree
         run: |
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)

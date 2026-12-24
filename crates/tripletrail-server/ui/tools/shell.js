@@ -231,6 +231,7 @@ function signedOutReturn() {
 }
 function signedOutPage() {
   const back = signedOutReturn();
+  $("#signed-out-elsewhere").hidden = SignIn.leftProvider();
   $("#signed-out-actions").replaceChildren(
     ...sso.map((c) => el("a", { class: "btn primary", href: SignIn.loginUrl(c.login, back) }, "Sign in with " + c.name)),
     el("button", { class: "btn" + (sso.length ? "" : " primary"), type: "button", onclick: () => signIn("Sign in with an API key to read again.", { back, ask: true }) },

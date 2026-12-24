@@ -4547,6 +4547,43 @@ fn terms_no_quad_uses_count_as_dead() {
     assert!(dead.geometry_bytes > 0, "{dead:?}");
 }
 
+/// A write goes on while the dead terms are counted, and its terms don't count (#1628).
+#[test]
+fn dead_terms_are_counted_beside_writes() {
+    let store = Store::new();
+    let node =
+        |n: usize| oxigraph::model::NamedNode::new(format!("http://example.com/{n}")).unwrap();
+    let insert = |n: usize| {
+        let s = node(n);
+        store
+            .insert(QuadRef::new(&s, &s, &s, GraphNameRef::DefaultGraph))
+            .unwrap();
+    };
+    insert(0);
+    insert(1);
+    let n = node(0);
+    store
+        .remove(QuadRef::new(&n, &n, &n, GraphNameRef::DefaultGraph))
+        .unwrap();
+    // `cancelled` is asked while the count runs: a write from another thread must finish.
+    let dead = store
+        .dead_terms(&|| {
+            std::thread::scope(|scope| {
+                let write = scope.spawn(|| insert(2));
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while !write.is_finished() && std::time::Instant::now() < until {
+                    std::thread::yield_now();
+                }
+                assert!(write.is_finished(), "the count holds up the write");
+            });
+            false
+        })
+        .unwrap();
+    assert_eq!((dead.terms, dead.dead), (2, 1), "{dead:?}");
+    let dead = store.dead_terms(&|| false).unwrap();
+    assert_eq!((dead.terms, dead.dead), (3, 1), "{dead:?}");
+}
+
 /// `COPY`, `MOVE` and `ADD` copy by id (#1534): each as Oxigraph does it, on an empty source,
 /// into a graph that holds quads already, onto itself, from and to the default graph, and
 /// from what an earlier operation of the same request wrote.
