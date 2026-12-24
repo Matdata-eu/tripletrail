@@ -39,6 +39,9 @@ version by name. No change to the store format is planned between this candidate
 - A compaction that gave up no longer reports success (#1618): its task in `/$/tasks` ends with
   `"success": false`, and its `message` says why. It changed nothing; ask again later. See
   [the server](docs/server.md#operations), also for datasets that are written to all the time.
+- A read replica says in its log when it lets more people read a dataset than its leader does. A
+  replica takes over the data, not the leader's `--auth-config`, policies and `--limits`: the
+  [reference](docs/server.md#read-replicas) and the guide now say so, with an example.
 
 ### Performance
 

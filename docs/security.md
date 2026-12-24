@@ -153,6 +153,8 @@ TripleTrail cannot do these for you:
 - **The proxy:**
   - `trustedProxies` set to your proxy's addresses only.
   - The proxy strips user and group headers that clients send.
+- **Replicas:** the same `--auth-config`, policy files and `--limits` as the leader. A replica
+  copies the data and [enforces only its own configuration](server.md#read-replicas).
 - **Least privilege:**
   - A `--fx-connection` role with `SELECT` on what callers may see, and nothing more.
   - `--service-allow` with only the endpoints you need.

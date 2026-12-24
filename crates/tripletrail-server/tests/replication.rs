@@ -142,7 +142,7 @@ fn wait_for(base: &str, ds: &str, n: u64) {
 
 fn status(base: &str) -> Value {
     serde_json::from_str(
-        &ureq::get(&format!("{base}/$/status"))
+        &admin("GET", &format!("{base}/$/status"))
             .call()
             .unwrap()
             .into_string()
@@ -1824,4 +1824,122 @@ fn a_follower_whose_dataset_is_replaced_says_it_stopped() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(count(&follower, "rep"), 0);
+}
+
+/// A replica takes over its leader's data, not its access rules: started without them it says
+/// so in its log, and with the leader's configuration it hides what the leader hides.
+#[test]
+fn a_replica_says_when_it_lets_more_people_read_than_its_leader() {
+    let dir = temp_dir("readers");
+    std::fs::write(
+        dir.join("policies.ttl"),
+        "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+         <urn:Public> a sg:Policy ; sg:agent sg:Anyone ; sg:readGraph <urn:x-arq:DefaultGraph> .",
+    )
+    .unwrap();
+    // `ds` has policies; `open` lets everyone read, as a replica without a configuration does.
+    std::fs::write(
+        dir.join("public.ttl"),
+        "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+         <urn:All> a sg:Policy ; sg:agent sg:Anyone ; sg:readAllGraphs true .",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("auth.json"),
+        r#"{"auth": {"anonymous": true, "apiKeys": []}, "datasets": {
+            "ds": {"policies": ["policies.ttl"]}, "open": {"policies": ["public.ttl"]}}}"#,
+    )
+    .unwrap();
+    // Callers with a key may read, and nobody else.
+    std::fs::write(
+        dir.join("keys.json"),
+        r#"{"auth": {"anonymous": false, "apiKeys": []}}"#,
+    )
+    .unwrap();
+    let auth = dir.join("auth.json");
+    let auth = auth.to_str().unwrap();
+    let keys = dir.join("keys.json");
+    let keys = keys.to_str().unwrap();
+    let location = dir.join("leader");
+    let (_leader, leader) = serve_process(&[
+        "--location",
+        location.to_str().unwrap(),
+        "--dataset",
+        "ds",
+        "--dataset",
+        "open",
+        "--auth-config",
+        auth,
+    ]);
+    ready(&leader);
+    for ds in ["ds", "open"] {
+        let insert = "INSERT DATA { <urn:a> <urn:p> 1 . GRAPH <urn:draft> { <urn:b> <urn:p> 2 } }";
+        admin("POST", &format!("{leader}/{ds}/update"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(insert)
+            .unwrap();
+    }
+    // The follower's log until its first reads of the leader's are done, and how many quads
+    // an anonymous caller sees in named graphs.
+    let follow = |name: &str, extra: &[&str]| {
+        let location = dir.join(name);
+        let mut args = vec![
+            "serve",
+            "--bind",
+            "127.0.0.1:0",
+            "--admin-token",
+            TOKEN,
+            "--follow-token",
+            TOKEN,
+            "--location",
+            location.to_str().unwrap(),
+        ];
+        let follows = ["ds", "open"].map(|ds| format!("{ds}={leader}/{ds}"));
+        for f in &follows {
+            args.extend(["--follow", f]);
+        }
+        args.extend(extra);
+        let started = listening::spawn(
+            std::process::Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+                .args(&args)
+                .stdout(std::process::Stdio::null()),
+        );
+        let base = started.base();
+        let lines = started.lines;
+        let _process = Process(started.child);
+        ready(&base);
+        for ds in ["ds", "open"] {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            // Set by the first read of the log, after the comparison.
+            while status(&base)["datasets"][ds]["replica"]["behindBytes"].is_null() {
+                assert!(Instant::now() < deadline, "{ds} not following");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let named = ureq::get(&format!("{base}/ds/query"))
+            .query("query", "SELECT * { GRAPH ?g { ?s ?p ?o } }")
+            .set("Accept", "text/csv")
+            .call()
+            .map_or(0, |r| r.into_string().unwrap().lines().count() - 1);
+        std::thread::sleep(Duration::from_millis(100));
+        let warnings: Vec<String> = lines.try_iter().filter(|l| l.contains("lets")).collect();
+        (warnings, named)
+    };
+    let (warnings, named) = follow("bare", &[]);
+    assert_eq!((warnings.len(), named), (1, 1), "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("ds: warning: on")
+            && warnings[0].contains("lets anyone who reaches it read the whole copy"),
+        "{warnings:?}"
+    );
+    // Credentials, but no policies: `ds` is still wider than on the leader.
+    let (warnings, _) = follow("keys", &["--auth-config", keys]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("lets every caller with credentials read"),
+        "{warnings:?}"
+    );
+    // With the leader's configuration it hides the graph, and has nothing to say.
+    let (warnings, named) = follow("same", &["--auth-config", auth]);
+    assert_eq!((warnings.len(), named), (0, 0), "{warnings:?}");
 }
