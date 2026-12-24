@@ -113,7 +113,10 @@ async function pixels(page, colours) {
 
 test("Map colours: a value in two datatypes is one colour, one row in the key and the filter", async (t) => {
   const page = await open(t);
-  await page.goto(base + "/$/ui/map/ds");
+  // At a place the link gives: the server may answer the first request for the layers without
+  // their extents (it reads them in the background), and the map then stays at the whole world,
+  // where the lines are a few pixels.
+  await page.goto(base + "/$/ui/map/ds#8.5/50.4774/4.25");
   await page.getByTitle("Filter Bridge by its values").click();
   const panel = page.locator('#map-layers .map-entry[data-id="Bridge"] .map-facets');
   await panel.locator(".map-colour select").selectOption({ label: "speed" });
