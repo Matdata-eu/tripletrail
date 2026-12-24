@@ -5,9 +5,11 @@
 #   - the workspace version in Cargo.toml is $1;
 #   - CHANGELOG.md has a "## $1" (or "## [$1]") section, and changelog.d/ no entries left;
 #   - the newest entry of crates/tripletrail-server/ui/whats-new.json is for $1;
-#   - python/Cargo.toml and clients/js/package.json have version $1 (PyPI and npm).
+#   - python/Cargo.toml and clients/js/package.json have version $1 (PyPI and npm);
+#   - the Helm chart has version $1 and, as appVersion, the image it installs by default: $1.
 # A development version such as 1.1.0-dev (main between releases) has no CHANGELOG section and
-# no What's new entry yet, so --check skips those two for it.
+# no What's new entry yet, so --check skips those two for it, and its chart installs the image
+# "main".
 set -euo pipefail
 
 check=false
@@ -67,6 +69,20 @@ if $check; then
     clients/js/package.json)
   if [ "$js_version" != "$version" ]; then
     echo "clients/js/package.json has version $js_version, not $version" >&2
+    status=1
+  fi
+  # The chart in a release's tag installs that release, not the image of main (#1631).
+  chart=deploy/helm/tripletrail/Chart.yaml
+  chart_version=$(sed -n 's/^version: *"\{0,1\}\([^" ]*\).*/\1/p' $chart)
+  if [ "$chart_version" != "$version" ]; then
+    echo "$chart has version $chart_version, not $version" >&2
+    status=1
+  fi
+  image=$version
+  if $dev; then image=main; fi
+  app_version=$(sed -n 's/^appVersion: *"\{0,1\}\([^" ]*\).*/\1/p' $chart)
+  if [ "$app_version" != "$image" ]; then
+    echo "$chart has appVersion $app_version, not $image (the image that version $version installs)" >&2
     status=1
   fi
   exit $status

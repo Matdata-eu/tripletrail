@@ -117,9 +117,10 @@ itself: the provider must be reachable from it.
 The end-user tools at `/~/` (search, map, explore, describe, query) sign in with the same
 provider. A browser that opens one of their pages without credentials goes to the provider and
 comes back to that page; their **Sign in** offers the provider beside an API key, and **Sign
-out** ends the session. Sign out does not sign out at the provider, which may still know the
-browser: on a server that reads nothing without credentials (no `anonymous`), the tools then
-show a **You are signed out** page with **Sign in** instead of loading the page again, which
+out** ends the session. By default, Sign out does not sign out at the provider, which may still
+know the browser (for shared computers, `signOutAtProvider`
+[signs out there too](server.md#signing-out-at-the-provider-too)): on a server that reads
+nothing without credentials (no `anonymous`), the tools then show a **You are signed out** page with **Sign in** instead of loading the page again, which
 would sign the browser in again at once. That page holds no data and stays until someone signs
 in, which leads back to the page signed out from. With anonymous reading, the page loads again
 and reads anonymously. A session that ends while a page is open signs in again at the next

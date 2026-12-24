@@ -646,8 +646,8 @@ sorted on disk past that, so a compaction never takes more memory than that on t
 the server holds.
 
 You don't have to call it from cron at all: the server also compacts a dataset by itself
-once a quarter of its terms are dead and they take 64 MB or more, at a moment it is not being
-written to. Set `--auto-compact-window 01:00-05:00` to keep that to the night, or
+once a quarter of its terms are dead and they take 64 MB or more, preferably at a moment it is
+not being written to. Set `--auto-compact-window 01:00-05:00` to keep that to the night, or
 `--auto-compact false` to leave it to your script. `/$/stats/kg` shows the last count under
 `deadTerms`.
 
@@ -655,12 +655,13 @@ The task in `/$/tasks` says how it ended: `"success": true`, with the number of 
 dropped in its `message`, or `"success": false` when it gave up, with the reason. It then
 changed nothing, and a script can ask again later.
 
-Keep the cron job for a dataset that is written to all the time. The server waits for a
-minute without writes before it counts the dead terms and compacts by itself, so there it
-never starts, and `deadTerms` stays `null`. Call `/$/compact/kg` every night, say, and check
-`success`: it works beside a steady stream of small updates. If it keeps giving up, because
-several clients write without a pause or very large updates follow each other, pause the
-writes while it runs, or stop the server and run `tripletrail store compact` (below).
+A dataset that is written to all the time needs no cron job either. When it has had no minute
+without writes for a day, the server compacts it beside the writes; with a window, half of the
+window without such a minute is enough. `compactionWaits` in `/$/stats/kg` says what a dataset
+that is due waits for, and until when at the latest. Several clients that write without a pause,
+or very large updates that follow each other, can make a compaction give up. The server then
+tries again later. If it keeps giving up, pause the writes for a while, or stop the server and run
+`tripletrail store compact` (below).
 
 The syntax checks the Fuseki UI calls are there too, under `/$/validate/` (`query`, `update`,
 `data`, `iri` and `langtag`):

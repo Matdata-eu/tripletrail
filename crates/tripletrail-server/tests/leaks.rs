@@ -941,6 +941,8 @@ fn compare(pair: &Pair) {
         ("GET", "/", None),
         ("GET", "/ds", None),
         ("GET", "/ds/examples", None),
+        ("GET", "/ds/data-shape", None),
+        ("GET", "/ds/data-shape?shape=urn:x:none", None),
         (
             "POST",
             "/ds/update",

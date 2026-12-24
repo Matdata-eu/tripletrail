@@ -12,7 +12,7 @@
 
 /// The services of a dataset, at `/{ds}/{service}` (and at `/{service}` when the server has
 /// one dataset).
-pub(crate) const DATASET_SERVICES: [&str; 14] = [
+pub(crate) const DATASET_SERVICES: [&str; 15] = [
     "sparql",
     "query",
     "update",
@@ -27,6 +27,7 @@ pub(crate) const DATASET_SERVICES: [&str; 14] = [
     "patch",
     "mcp",
     "examples",
+    "data-shape",
 ];
 
 /// The services of a dataset with paths below them, at `/{ds}/{service}/…`.

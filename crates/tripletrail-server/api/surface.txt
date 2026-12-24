@@ -1099,6 +1099,7 @@ route /repositories/{}/**
 route /{}
 route /{}/api/**
 route /{}/data
+route /{}/data-shape
 route /{}/describe
 route /{}/examples
 route /{}/explain

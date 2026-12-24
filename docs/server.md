@@ -820,7 +820,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/datasets/{name}/upgrade` | the versions of the dataset's store files against those this build writes, the steps an upgrade would run, and the restore point of the last upgrade (`restorePoint`, #517): what `tripletrail store info --json` prints (#516). `409` for a dataset in memory or in Oxigraph's store. Needs the admin token, or the dataset's admins |
 | `POST /$/datasets/{name}/upgrade[?dry=true]` | rewrite the files of older versions of the dataset's store in a new checkpoint, in the background, while the dataset keeps answering and taking writes, keeping a restore point first: 202 with a task id, whose `store` is what `store info` says afterwards (#516). `dry=true` answers the plan and changes nothing. A plan with a store format step, or a read-only dataset, answers `409`: run `tripletrail store upgrade` with the server stopped. Needs the admin token, or the dataset's admins |
 | `GET /$/tasks`, `GET /$/tasks/{id}` | background tasks and how they ended |
-| `GET /$/stats`, `GET /$/stats/{name}` | requests (Fuseki's keys), queries, updates, uploads, failures, triples, graphs, size on disk, memory-mapped bytes, last write, last swap, result cache hits and misses (`resultCache`), the last count of dead terms (`deadTerms`) and the dictionary's compactions (`compactions`, see [Operations](#operations)) |
+| `GET /$/stats`, `GET /$/stats/{name}` | requests (Fuseki's keys), queries, updates, uploads, failures, triples, graphs, size on disk, memory-mapped bytes, last write, last swap, result cache hits and misses (`resultCache`), the last count of dead terms (`deadTerms`) and the dictionary's compactions (`compactions`, and what the next one waits for, `compactionWaits`, see [Operations](#operations)) |
 
 ### Dataset profile
 
@@ -1126,6 +1126,30 @@ wins over both.
   data's shape.
 - `…/shapes/sparql` holds the layer in the named graph `urn:tripletrail:shapes:data`, and
   [validity](#validity) declarations (`tts:validity`, `tts:time`) in the data's shapes apply.
+
+`/{ds}/data-shape?shape=IRI` changes one of these node shapes where it is (#1512). It is a
+write of the dataset, so [graph access](#dataset-access-with-policies), quotas and the audit log
+apply; the dataset's own set is not touched.
+
+- `GET` answers `{"shape", "graphs", "editable", "reason"?, "shared", "etag"}`, with the `ETag`: the
+  graphs that hold the shape (`null` is the default graph), whether the caller may change it
+  and, when not, why, and the property shapes that other shapes share
+  (`[{"path", "with": [IRI]}]`). Only the graphs the caller may read count; a shape in none of
+  them is a 404. Without `shape`, it answers all of them as `{"shapes": [...]}`.
+- `PATCH` with `{"changes": [{"shape", "path"?, "setting" or "constraint", "value", "lang"?}]}`,
+  as `POST …/shapes/edit` takes them and all of this shape, writes what they change to the
+  shape's graph in one commit and answers `{"shape", "graph", "removed", "added"}`, the numbers
+  of triples. The readers use the changed shape at their next request. Every other triple of
+  the shape stays, those the editor doesn't show too.
+- `If-Match` with the `ETag` refuses the change (412) when the shape changed since it was read.
+- A 409 names what can't be changed here: a shape in several graphs, a property shape that
+  another shape has too (the change would be the other shape's as well), or a path the shape
+  has no property shape for in that graph. A caller who may not write the graph gets a 403, as
+  does one who may only add to it when the change takes something away. A value the shapes
+  vocabulary refuses is a 422.
+
+There are no versions and no rollback for these shapes, unlike the own set's: to go back, write
+the old values again. The tripletrail store only.
 
 #### A dataset's own shapes
 
@@ -2633,6 +2657,7 @@ registration with a *Web* redirect URI) with the redirect URI
 | `redirectUri` | This server's public URL, ending in `/$/sso/callback`, exactly as registered: `https` (`http` only on this machine, for tests). Its origin is the server's public origin (below). |
 | `scopes` | The scopes asked for (default `openid profile email`); `openid` is needed. |
 | `sessionHours` | How long a session lasts (default 8, at most 720). |
+| `signOutAtProvider` | `true`: **Sign out** also [signs the browser out at the provider](#signing-out-at-the-provider-too) (default `false`). |
 
 A browser that opens the web UI without credentials (and without `anonymous`) is sent to
 `/$/sso/login`, then to the provider; the provider sends it back to `/$/sso/callback`, where
@@ -2661,7 +2686,8 @@ A token or key sent in `Authorization` wins over the cookie.
 | `GET /$/sso` | The sign-in choices (`signIn`: `name`, `issuer`, `login`) and who is signed in (`signedIn`: `agent`, `groups`, `groupClaims` (the claim each group came from), `issuer`, `ends`, or `null`). Without browser sign-in, and in the open edition, `{"signIn": [], "signedIn": null}`; the other paths are then `404`. |
 | `GET /$/sso/login?issuer=N&return=PATH` | Starts a sign-in with issuer `N` (by default the first with a `browser`), coming back to `PATH`. |
 | `GET /$/sso/callback` | Where the provider sends the browser back. |
-| `POST /$/sso/logout` | Ends the session (from the server's own pages) and clears the cookie: `204`. It does not sign out at the provider. |
+| `POST /$/sso/logout` | Ends the session (from the server's own pages) and clears the cookie: `204`. With `signOutAtProvider`, `200` and `{"signOutAtProvider": URL}`: the page sends the browser there, and it comes back to `PATH` (`?return=PATH`, a path on this server). |
+| `GET /$/sso/signed-out?state=S` | Where the provider sends the browser after signing it out: on to the `PATH` of that sign-out, once, or to the web UI. |
 
 These answer without credentials. Signing in needs a licence that covers `sso` (`403`
 otherwise), and so does using a session. In the web UI, the key button shows who is signed
@@ -2681,6 +2707,29 @@ at once): that page answers without sending the browser to sign in, shows no dat
 **Sign in**, back to `PATH`. When a session ends while a page is open, the next data
 call that answers 401 sends the browser through the sign-in again, back to the same page. One
 public origin serves both: the session cookie is the server's (`SameSite=Lax`, path `/`).
+
+#### Signing out at the provider too
+
+**Sign out** ends the session here. The provider still knows the browser, so the next **Sign
+in**, by anyone at that browser, can go through without a password. On shared computers, set
+`"signOutAtProvider": true` in `browser` (enterprise#202): **Sign out** in the web UI and in the
+tools app then also signs the browser out at the provider, which asks for the password at the
+next sign-in. It is off by default for two reasons:
+
+- the provider has to know the address it sends the browser back to:
+  `https://<your server>/$/sso/signed-out`, which is `redirectUri` with `signed-out` in place of
+  `callback`. Register it first, or the provider shows an error page after signing out;
+- it signs the person out of the provider, and so of their other applications there too.
+
+This is OpenID Connect's
+[RP-initiated logout](https://openid.net/specs/openid-connect-rpinitiated-1_0.html). The provider
+offers it when its discovery document names an `end_session_endpoint`; when it does not, or
+cannot be reached, signing out ends the session here only, and the log says so once at start (not
+when the option is turned on in a running server). The server keeps the session's ID token in memory to sign out with (`id_token_hint`), until the
+session ends; one longer than 4 KiB is left out, and the provider may then ask the person to
+confirm. The provider is not told which page the browser goes back to: the server keeps that,
+for 10 minutes, and it is always one of its own. Changing the option signs everyone out here
+once.
 
 #### Setting up Keycloak
 
@@ -2703,7 +2752,9 @@ This setup is tested against Keycloak 26. In the realm that holds your people (`
    *Client authentication* and *Standard flow* on. Its *Valid redirect URIs* is your
    `redirectUri`, and its client id and secret go in `browser`. Give it the group mapper of
    step 3 as well. Keycloak checks the PKCE code challenge if you set *Proof Key for Code
-   Exchange Code Challenge Method* to `S256`, and TripleTrail always sends one.
+   Exchange Code Challenge Method* to `S256`, and TripleTrail always sends one. For
+   [`signOutAtProvider`](#signing-out-at-the-provider-too), add
+   `https://<your server>/$/sso/signed-out` to *Valid post logout redirect URIs*.
 
 The issuer is `https://<keycloak>/realms/<realm>`. The keys are found through its discovery
 document, so `jwksUri` is not needed. For an agent IRI that survives renaming a person, use
@@ -2751,7 +2802,10 @@ In the Entra admin center, under *App registrations*:
      *Groups assigned to the application*, or use app roles.
 4. **The browser sign-in** (optional). Under *Authentication*, add the *Web* platform with your
    `redirectUri`. Under *Certificates & secrets*, add a client secret for `clientSecret`. The
-   `clientId` is the application id. App roles and the groups claim are in ID tokens too.
+   `clientId` is the application id. App roles and the groups claim are in ID tokens too. For
+   [`signOutAtProvider`](#signing-out-at-the-provider-too), add
+   `https://<your server>/$/sso/signed-out` as a second redirect URI of the *Web* platform. That
+   option is tested against Keycloak, not yet against Entra ID.
 
 The issuer is `https://login.microsoftonline.com/<tenant-id>/v2.0`. Use `{oid}` for the agent:
 `oid` is the person's (or application's) object id, the same in every application of the
@@ -3215,25 +3269,32 @@ version.
 - **Compacting the dictionary by itself** (#760): deletes leave terms in a dataset's
   dictionary that no quad uses any more. For a read-write dataset on disk, the server counts
   them at an idle moment (no write for a minute), at first and then again once a delete
-  happened and the dictionary grew by 5 % or 5 % of the quads were removed; a write stops the
-  count. When at least `--auto-compact-share` percent of the terms are dead (25 by default)
+  happened and the dictionary grew by 5 % or 5 % of the quads were removed. When at least
+  `--auto-compact-share` percent of the terms are dead (25 by default)
   and they take at least `--auto-compact-bytes` (64M by default), it compacts the dataset
   online, as `POST /$/compact/{ds}` does: a `Compact` task in `/$/tasks`, and a line in the
   log. `--auto-compact-window 01:00-05:00` lets it start only inside that window of the day,
-  in the server's local time. One compaction runs on the server at a time, and none starts while a write or a bulk load
-  of the dataset runs. It is skipped,
+  in the server's local time. One compaction runs on the server at a time, and none starts
+  while one long write or a bulk load of the dataset runs. It is skipped,
   and logged, when the disk has less free space than 1.2 times the compacted checkpoint
   (the current one less what the dead terms take); it is tried again ten minutes later, as
   after a compaction that gave up (its task then ends with `"success": false` and the
-  reason). `--auto-compact false` turns it off.
-  A dataset that is written to all the time is not compacted by itself: without a minute free
-  of writes the dead terms are never counted, and `deadTerms` in `/$/stats/{name}` stays
-  `null` (or keeps its last count). Its answers stay right; only the dead terms keep their
-  disk space. Call `POST /$/compact/{ds}` on a schedule for such a dataset, every night, say,
-  and check `success` in its task: it works beside a steady stream of small updates. It may
+  reason). From the third in a row that gives up, the wait doubles each time, up to a day.
+  `--auto-compact false` turns it off.
+  A dataset that is written to all the time (#1628) is counted and compacted beside its
+  writes once it has had no idle moment for a day since the server started. With a window, half
+  of the window without an idle moment is enough; the window limits the compaction, not the
+  count, which may run beside the writes at another time. Updates go on meanwhile; only the switch to
+  the new data at the end holds them up. The compaction may
   give up while several clients write without a pause, or while very large updates follow
   each other. If it keeps giving up, pause the writes while it runs, or stop the server and
-  run `tripletrail store compact`. `/$/stats/{name}`
+  run `tripletrail store compact`.
+  While a dataset is due for a count or a compaction that has not started, `compactionWaits` in
+  `/$/stats/{name}` says why: `for`, a `message`, and `until`, when that ends at the latest
+  (`null` where not known). `for` is `idle` (an idle moment), `window` (the window to open),
+  `disk` (free space), `retry` (the last one gave up or failed), `writer` (a long write or a
+  bulk load) or `turn` (another dataset's compaction). It is `null` when nothing is due, and
+  when the automatic compaction is off. `/$/stats/{name}` also
   shows the last count (`deadTerms`: `terms`, `dead`, `share`, `bytes`, `counted`) and the
   compactions (`compactions`: `runs`, `gaveUp`, `skipped`, `bytesFreed`). A compaction,
   automatic or asked for, sorts the data within a quarter of the dataset's `maxMemory` or of

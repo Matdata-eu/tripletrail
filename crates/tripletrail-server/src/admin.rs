@@ -666,6 +666,11 @@ fn stats_json(state: &State, registry: &Registry, entry: &Entry) -> Value {
             "counted": rfc3339(c.at),
         })),
         "compactions": compactions,
+        "compactionWaits": entry.compaction.waiting.lock_unpoisoned().as_ref().map(|w| json!({
+            "for": w.reason,
+            "message": w.message,
+            "until": w.until.map(rfc3339),
+        })),
     })
 }
 

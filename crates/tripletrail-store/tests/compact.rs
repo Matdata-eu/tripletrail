@@ -972,16 +972,20 @@ fn the_checkpoint_size_never_waits_for_a_write() {
     let dir = tripletrail_testdir::tempdir("compact-size");
     churned(&dir, 200, 1);
     let store = Store::open(&dir).unwrap();
-    let (at, bytes) = store.checkpoint_size().unwrap();
+    let (at, bytes) = store.checkpoint_size(std::time::Duration::ZERO).unwrap();
     assert_eq!(at, dir.to_path_buf());
     assert!(bytes > 0);
     store
         .transaction(|_| {
-            assert!(store.checkpoint_size().is_none());
+            assert!(store.checkpoint_size(std::time::Duration::ZERO).is_none());
             Ok::<_, tripletrail_store::StoreError>(())
         })
         .unwrap();
-    assert!(Store::new().checkpoint_size().is_none());
+    assert!(
+        Store::new()
+            .checkpoint_size(std::time::Duration::ZERO)
+            .is_none()
+    );
 }
 
 /// An online compaction with little memory for its sort sorts the renumbered quads on disk

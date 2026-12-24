@@ -9,6 +9,7 @@ pub(crate) mod constraints;
 pub(crate) mod diagram;
 pub(crate) mod edit;
 pub(crate) mod history;
+pub(crate) mod in_data;
 pub(crate) mod preview;
 pub(crate) mod structure;
 
