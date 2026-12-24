@@ -106,3 +106,18 @@ for (const width of [320, 390, 1440]) {
     }
   });
 }
+
+test("the page says which values stay text, and that a long file was sampled (#1758, #1759)", async () => {
+  const page = await browser.newPage();
+  await page.goto(`${base}/$/ui/import/ds`);
+  const rows = Array.from({ length: 1500 }, (_, i) => `V${i},${i === 1400 ? "unknown" : i}`);
+  await page.setInputFiles("input[type=file]", { name: "valves.csv", mimeType: "text/csv", buffer: Buffer.from("id,depth\n" + rows.join("\n")) });
+  const kinds = page.locator("#imp-kinds");
+  await kinds.getByText("first 1,000 rows").waitFor();
+  await kinds.getByText("depth: 1 value is no xsd:integer and stays text").waitFor();
+  // Drafted again, it still says so.
+  await page.getByRole("button", { name: "Draft again" }).click();
+  await kinds.getByText("depth: 1 value is no xsd:integer and stays text").waitFor();
+  assert.match(await page.locator("#imp-query").inputValue(), /COALESCE\(xsd:integer/);
+  await page.close();
+});
