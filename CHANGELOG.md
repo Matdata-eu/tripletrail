@@ -177,6 +177,11 @@ version by name. No change to the store format is planned between this candidate
   `/$/metrics` does, also of those whose policies don't let it read the data (#1808).
 - On a dataset closed to anonymous callers, the web UI's Search page draws its results on the map, and
   "Open on the Map page" carries the filters: these requests were sent without the key (#1821).
+- An online compaction (`POST /$/compact/{ds}`) no longer gives up because several clients write
+  without a pause. At the switch to the new data it waited for updates that were themselves
+  waiting for the compaction (#1616).
+- Signing out of the tools app no longer signs in again by itself when the page still waited for an
+  answer of the server (single sign-on, #1905).
 
 ## 0.7.0 - 2026-12-23
 
