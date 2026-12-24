@@ -1093,6 +1093,51 @@ fn number(s: &str) -> Option<String> {
 
 /// The most values `/search/values` gives.
 const MAX_VALUES: usize = 100;
+/// The values of a number key it reads to put a number written in several ways together.
+const MAX_NUMBERS: usize = 10_000;
+
+/// The rows of [`values`] (a value, its resources, its label) with a number written in several
+/// ways once (#1751), counted again over `body` so that a resource with two of them counts once.
+fn by_number(
+    entry: &Entry,
+    found: Vec<Vec<Option<Term>>>,
+    body: &str,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Vec<Vec<Option<Term>>>, HttpError> {
+    let count = |t: &Option<Term>| match t {
+        Some(Term::Literal(l)) => l.value().parse::<u64>().unwrap_or(0),
+        _ => 0,
+    };
+    let counted = found
+        .into_iter()
+        .map(|mut r| {
+            let n = count(&r[1]);
+            (r.swap_remove(0), n)
+        })
+        .collect();
+    let mut merged = crate::numbers::merged(counted);
+    if !merged.several.is_empty() {
+        let query = format!(
+            "SELECT ?same (COUNT(DISTINCT ?s) AS ?n) WHERE {{ {} {body} }} GROUP BY ?same",
+            crate::numbers::same_values(&merged.several, "?v")
+        );
+        for r in crate::ogc::run(entry, &query, timeout, view)? {
+            if let Some(c) = merged.counted.get_mut(count(&r[0]) as usize) {
+                c.1 = count(&r[1]);
+            }
+        }
+        merged.counted.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    }
+    Ok(merged
+        .counted
+        .into_iter()
+        .map(|(v, n)| {
+            let n = tripletrail::oxigraph::model::Literal::from(n);
+            vec![v, Some(n.into()), None]
+        })
+        .collect())
+}
 
 /// `GET /{ds}/search/values?m=&key=&at=&q=&limit=`: the values `key` takes among the
 /// resources the search finds, most frequent first, with how many resources have each (and a
@@ -1199,12 +1244,20 @@ pub(crate) fn values(
             literal(&q.to_lowercase())
         ));
     }
+    let body = pattern.join("\n  ");
     let query = format!(
-        "SELECT ?v (COUNT(DISTINCT ?s) AS ?n) (MIN(?vl) AS ?l) WHERE {{\n  {}\n}}\nGROUP BY ?v\nORDER BY DESC(?n) ?v\nLIMIT {}",
-        pattern.join("\n  "),
-        limit + 1
+        "SELECT ?v (COUNT(DISTINCT ?s) AS ?n) (MIN(?vl) AS ?l) WHERE {{\n  {body}\n}}\nGROUP BY ?v\nORDER BY DESC(?n) ?v\nLIMIT {}",
+        // Numbers are listed by their value: another way to write one may lie beyond the cut.
+        if kind == "number" {
+            MAX_NUMBERS
+        } else {
+            limit + 1
+        }
     );
-    let found = crate::ogc::run(entry, &query, timeout, view)?;
+    let mut found = crate::ogc::run(entry, &query, timeout, view)?;
+    if kind == "number" {
+        found = by_number(entry, found, &body, timeout, view)?;
+    }
     let more = found.len() > limit;
     let values: Vec<_> = found
         .iter()
@@ -1216,7 +1269,7 @@ pub(crate) fn values(
             };
             let mut v = match r[0].as_ref()? {
                 Term::NamedNode(n) => json!({"value": n.as_str(), "iri": true}),
-                Term::Literal(l) => json!({"value": l.value()}),
+                t @ Term::Literal(_) => json!({"value": crate::numbers::value_text(t)}),
                 other => json!({"value": other.to_string()}),
             };
             if let Some(Term::Literal(l)) = &r[2] {
