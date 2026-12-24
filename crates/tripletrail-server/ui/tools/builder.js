@@ -813,7 +813,7 @@ function mapPageLink(c) {
   // The note is the link's description, read out with it (#1380).
   const a = el("a", { class: "btn small", id: "sb-map-page", href: ui.ctx.link("map", ds), "data-route": true, "aria-describedby": "sb-map-left" }, "Open on the Map page");
   facts(ds, c.map).then(({ facets, others }) => {
-    const { query, left } = SearchMap.mapQuery(sent, c.map, facets, others);
+    const { query, left } = SearchMap.mapQuery({ ...sent, areaLabel: model.area && model.area.label }, c.map, facets, others);
     a.href = ui.ctx.link("map", ds, query);
     note.textContent = SearchMap.leftNote(left);
   });
@@ -1110,7 +1110,7 @@ function setSaved(ds, list) {
 function suggestedName() {
   const c = classOf(model.class);
   const n = sentModel().where.length;
-  return [c.title, model.q ? `"${model.q.trim()}"` : null, n ? `${n} condition${n > 1 ? "s" : ""}` : null].filter(Boolean).join(", ");
+  return [c.title, model.q ? `"${model.q.trim()}"` : null, model.area ? Where.sentence(model.area) : null, n ? `${n} condition${n > 1 ? "s" : ""}` : null].filter(Boolean).join(", ");
 }
 function toggleSaveForm(button, open) {
   const form = document.getElementById("sb-save-form");

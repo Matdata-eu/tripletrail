@@ -1540,6 +1540,8 @@ fn a_search_takes_the_areas_and_relations_of_the_map() {
             );
             assert_eq!(status, 200, "{sparql}");
             assert!(!sparql.contains("example.com/zone"), "{sparql}");
+            // Plain GeoSPARQL, to run on another store (#1671): no function of our own.
+            assert!(!sparql.contains("w3id.org/tripletrail"), "{sparql}");
             let (status, _, answer) = get(&format!("{base}/net/query"), &[("query", &sparql)]);
             assert_eq!(status, 200, "{sparql}: {answer}");
             let answer: Value = serde_json::from_str(&answer).unwrap();

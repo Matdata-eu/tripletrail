@@ -180,3 +180,30 @@ test("SPARQL menu: the query with a copy button, and Open in Query", async (t) =
   await page.getByRole("menuitem", { name: "Open in Query" }).click();
   await page.waitForURL(/\/query\/ds/);
 });
+
+test("Saved searches keep their area, and one with a box from before relations opens (#1671)", async (t) => {
+  const page = await open(t);
+  // As the page saved it before an area had a relation.
+  const old = { name: "Central Brussels", m: { class: "Station", where: [], show: [], area: [4.3, 50.82, 4.4, 50.87] } };
+  await page.addInitScript((x) => { if (!localStorage.getItem("tripletrail-saved-searches")) localStorage.setItem("tripletrail-saved-searches", JSON.stringify({ ds: [x] })); }, old);
+  const area = { geometry: "https://example.org/rail#BXS", rel: "dwithin", dist: 5000, label: "Brussels-South" };
+  await page.goto(link({ class: "Station", area }));
+  await count(page).filter({ hasText: "3 of 10 Station" }).waitFor();
+  await page.getByRole("button", { name: "Save search" }).click();
+  assert.equal(await page.locator("#sb-save-form input[name=name]").inputValue(), "Station, within 5 km of Brussels-South");
+  await page.locator("#sb-save-form input[name=name]").press("Enter");
+  await page.locator("#sb-saved summary", { hasText: "Saved (2)" }).waitFor();
+  await page.goto(base + "/$/ui/search/ds");
+  await count(page).filter({ hasText: "120 of 120 Pole" }).waitFor();
+  const open1 = async (name) => {
+    await page.locator("#sb-saved summary").click();
+    await page.getByRole("menuitem", { name, exact: true }).click();
+  };
+  await open1("Central Brussels");
+  await page.locator("#sb-chips").filter({ hasText: "In the map area" }).waitFor();
+  await count(page).filter({ hasText: "3 of 10 Station" }).waitFor();
+  assert.deepEqual((await model(page)).area, old.m.area);
+  await open1("Station, within 5 km of Brussels-South");
+  await page.locator("#sb-chips").filter({ hasText: "within 5 km of Brussels-South" }).waitFor();
+  assert.deepEqual((await model(page)).area, area);
+});
