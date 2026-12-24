@@ -4814,7 +4814,9 @@ until it is opened. A class with `geometry` has a **Where** facet first (#1669):
 with `/search/labels?geometry=true`, a typed point with a radius (`dwithin` of a `POINT`), or
 pasted WKT or GeoJSON (sent as WKT), with a relation and a distance, which set `area` below. A
 model of more than 6,000 characters in an address is asked for with `POST` forms, and the page's
-link holds it behind its `#` (`#m=`). In the page's link the area also keeps the place's name as `label`, which the page does not send. Other conditions ("Section where line contains 2") are edited under
+link holds it behind its `#` (`#m=`). On the results' map
+(#1670) the Map page's tools draw the area, and its view gives a box: once, or with **Search as I
+move the map** when each movement stops. In the page's link the area also keeps the place's name as `label`, which the page does not send. Other conditions ("Section where line contains 2") are edited under
 **Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
 the link (`?m=`, the JSON below), so links made before keep working. The results (#1267) show

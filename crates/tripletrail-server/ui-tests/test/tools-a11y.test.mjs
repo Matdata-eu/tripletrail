@@ -130,6 +130,12 @@ for (const theme of ["light", "dark"]) {
       if (way === "geometry") await page.locator("#sb-where-wrong:not(:empty)").waitFor();
       await passes(page, "search, a " + way);
     }
+    // The results on a map, with its drawing tools and one of them on.
+    await page.getByRole("radio", { name: "Map" }).click();
+    await page.locator(".sb-map[data-ready]").waitFor();
+    await page.getByRole("button", { name: "Map tools" }).click();
+    await page.locator("#sb-map-tools").getByRole("button", { name: "Polygon" }).click();
+    await passes(page, "search, drawing on the map");
     // The map, a feature open beside it, and the features in view.
     await page.goto(base + "/~/ds/map");
     await page.locator("#map-layers").getByText("Station").waitFor();
