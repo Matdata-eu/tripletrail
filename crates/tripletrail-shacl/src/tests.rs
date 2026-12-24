@@ -605,7 +605,7 @@ fn compatibility_rules() {
 
 /// The report on `roads` for `vehicle`: per failing result, the focus, the rule, the path,
 /// the edge's value, the vehicle's values and the message with the edge's first value, as
-/// `rail:compatibilityReport` gives it (#951, #1055).
+/// `tt:compatibilityReport` gives it (#951, #1055).
 fn compat_report(vehicle: &str, roads: &[&str]) -> Vec<String> {
     let rules = graph(RULES);
     let vehicles = graph(VEHICLES);

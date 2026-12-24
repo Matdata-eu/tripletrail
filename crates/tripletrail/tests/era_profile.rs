@@ -35,8 +35,9 @@ fn cost_with(profile: &str, e: &Engine, from: &str, to: &str) -> Option<f64> {
     let q = format!(
         r#"{}
 PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-  [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid "http://example.com/{from}" ;
+  [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid "http://example.com/{from}" ;
      pgr:end_vid "http://example.com/{to}" ; pgr:agg_cost ?agg .
   {{ {} }}
 }} }}"#,
@@ -166,7 +167,7 @@ ex:XS a era:SectionOfLine ; era:opStart ex:X ; era:opEnd ex:S ; era:lengthOfSect
 ex:shared a era:RunningTrack .
 "#;
 
-/// The gauge rule and a train of 1435 mm, for `pgr:vehicle`.
+/// The gauge rule and a train of 1435 mm, for `tt:vehicle`.
 const GAUGE: &str = r#"
 @prefix ex: <http://example.com/> .
 @prefix compat: <http://w3id.org/tripletrail/compat#> .
@@ -191,7 +192,7 @@ fn rows(e: &Engine, profile: &str, columns: &str, call: &str) -> Vec<String> {
         .partition(|l| l.starts_with("PREFIX"));
     let q = format!(
         "{}\nPREFIX pgr: <http://w3id.org/tripletrail/pgr#>\n\
-         PREFIX rail: <http://w3id.org/tripletrail/rail#>\nPREFIX ex: <http://example.com/>\n\
+         PREFIX tt: <http://w3id.org/tripletrail/fn#>\nPREFIX ex: <http://example.com/>\n\
          SELECT {columns} WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{ {call}\n{{ {} }} }} }}",
         prefixes.join("\n"),
         select.join("\n")
@@ -214,7 +215,7 @@ fn rows(e: &Engine, profile: &str, columns: &str, call: &str) -> Vec<String> {
     .collect()
 }
 
-const P_TO_S: &str = "[] pgr:function rail:route ; pgr:start_vid ex:P ; pgr:end_vid ex:S ; \
+const P_TO_S: &str = "[] tt:function tt:route ; pgr:start_vid ex:P ; pgr:end_vid ex:S ; \
                       pgr:edge ?edge ; pgr:agg_cost ?agg ";
 
 #[test]
@@ -283,7 +284,7 @@ fn a_filter_refuses_one_track_and_takes_the_other() {
     let e = line();
     for (refused, taken) in [("PQ1", "PQ PQ2"), ("PQ2", "PQ PQ1")] {
         let call = format!(
-            "{P_TO_S}; pgr:constraint \"!BOUND(?c_track) || ?c_track != \
+            "{P_TO_S}; tt:constraint \"!BOUND(?c_track) || ?c_track != \
              <http://example.com/{refused}>\" ."
         );
         assert_eq!(
@@ -301,7 +302,7 @@ fn a_rule_judges_the_track_of_the_edge() {
     e.load_into(rules, RdfFormat::Turtle, GAUGE.as_bytes())
         .unwrap();
     let call =
-        format!("{P_TO_S}; pgr:vehicle ex:train ; pgr:rules ex:rules ; pgr:focus \"c_track\" .");
+        format!("{P_TO_S}; tt:vehicle ex:train ; tt:rules ex:rules ; tt:focus \"c_track\" .");
     // The metre gauge track is out; the section without a track passes.
     assert_eq!(
         rows(&e, TRACKS, "?edge", &call),
@@ -312,7 +313,7 @@ fn a_rule_judges_the_track_of_the_edge() {
 #[test]
 fn a_track_that_two_sections_share_is_an_edge_of_each() {
     let e = line();
-    let call = "[] pgr:function pgr:pgr_KSP ; pgr:start_vid ex:P ; pgr:end_vid ex:S ; pgr:k 5 ; \
+    let call = "[] tt:function pgr:pgr_KSP ; pgr:start_vid ex:P ; pgr:end_vid ex:S ; pgr:k 5 ; \
                 pgr:path_id ?path ; pgr:node ?node ; pgr:edge ?edge ; pgr:agg_cost ?agg .";
     let mut paths = rows(&e, TRACKS, "?path ?node ?edge ?agg", call);
     // Two paths over the line, one per track, and the detour over both sections of its track.
@@ -326,8 +327,8 @@ fn a_track_that_two_sections_share_is_an_edge_of_each() {
 #[test]
 fn refusing_one_section_keeps_the_others_of_the_same_track() {
     let e = line();
-    let call = "[] pgr:function rail:route ; pgr:start_vid ex:X ; pgr:end_vid ex:P ; pgr:edge ?edge ; \
-                pgr:constraint \"?c_section != <http://example.com/PX>\" .";
+    let call = "[] tt:function tt:route ; pgr:start_vid ex:X ; pgr:end_vid ex:P ; pgr:edge ?edge ; \
+                tt:constraint \"?c_section != <http://example.com/PX>\" .";
     // Without X - P: over the other section of its track, and back along the line.
     assert_eq!(rows(&e, TRACKS, "?edge", call)[0], "XS shared");
 }
@@ -371,7 +372,7 @@ fn border(more: &str) -> Engine {
     e
 }
 
-const P_TO_Q: &str = r#"[] pgr:function rail:route ; pgr:start_vid "http://example.com/P#in" ;
+const P_TO_Q: &str = r#"[] tt:function tt:route ; pgr:start_vid "http://example.com/P#in" ;
     pgr:end_vid "http://example.com/Q#out" ; pgr:edge ?edge ; pgr:agg_cost ?agg "#;
 
 #[test]
@@ -409,14 +410,14 @@ fn hybrid_joins_a_micro_topology_and_sections_at_the_border() {
 #[test]
 fn hybrid_tells_inferred_links_from_published_topology() {
     let e = border("");
-    let call = format!("{P_TO_Q}; pgr:constraint \"?c_level != 'link'\" .");
+    let call = format!("{P_TO_Q}; tt:constraint \"?c_level != 'link'\" .");
     assert!(rows(&e, HYBRID, "?edge", &call).is_empty());
 }
 
 #[test]
 fn hybrid_leaves_a_section_to_its_micro_topology() {
     let e = border("");
-    let call = "[] pgr:function pgr:pgr_drivingDistance ; pgr:start_vid \"http://example.com/P#in\" ; \
+    let call = "[] tt:function pgr:pgr_drivingDistance ; pgr:start_vid \"http://example.com/P#in\" ; \
                 pgr:distance 100000 ; pgr:edge ?edge .";
     let edges = rows(&e, HYBRID, "?edge", call);
     assert!(edges.iter().any(|r| r.starts_with("element ab r1")));

@@ -13,8 +13,8 @@
 # values of a column, two infrastructure managers say, is two rows with one ?id: one edge, which
 # a filter leaves out when either row fails.
 #
-# Columns for pgr:constraint and pgr:focus (unbound where nothing is published):
-#   ?c_track    the running track: pgr:focus "c_track" makes a rule judge it
+# Columns for tt:constraint and tt:focus (unbound where nothing is published):
+#   ?c_track    the running track: tt:focus "c_track" makes a rule judge it
 #   ?c_section  the section of line
 #   ?c_country  era:inCountry of the section
 #   ?c_manager  era:infrastructureManager of the section
