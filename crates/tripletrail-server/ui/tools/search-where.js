@@ -239,6 +239,12 @@ function body({ el, find, get, set }) {
   return { nodes, refresh };
 }
 
+/** The area of the Map page, `{area, rel, dist, label}`, as a search's; undefined for another
+ *  layer's features, which a search does not take. `boxOf` finds the box a WKT was made of. */
+function fromMap(area, boxOf) {
+  if (!area || !area.area || /^layer:/.test(area.area)) return undefined;
+  return read({ geometry: boxOf(area.area) || area.area, rel: area.rel, dist: area.dist, label: area.label });
+}
 /** The area as the map's tools read it, `{area, rel, dist, label}`: `boxWkt` writes a box as the
  *  polygon to draw. */
 function toTools(area, boxWkt) {
@@ -319,4 +325,4 @@ function placeBox(el, find, shown, pick) {
   return { input, element: el("div", { class: "sb-pick sb-where-pick" }, input, list, status), reset: () => { input.value = shown(); } };
 }
 
-export { RELATIONS, isBox, isPlace, read, make, parts, sent, sentence, place, wayOf, pointWkt, pasted, gone, body, next, toTools, fromTools };
+export { RELATIONS, isBox, isPlace, read, make, parts, sent, sentence, place, wayOf, pointWkt, pasted, gone, body, next, toTools, fromTools, fromMap };

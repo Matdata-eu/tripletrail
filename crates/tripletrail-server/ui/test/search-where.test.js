@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const W = require("../tools/search-where.js");
-const { mapQuery, boxWkt } = require("../tools/search-map.js");
+const { mapQuery, boxWkt, boxOf } = require("../tools/search-map.js");
 
 const BXS = "https://example.org/rail#BXS";
 const BOX = [4.3, 50.8, 4.4, 50.9];
@@ -91,4 +91,18 @@ test("the map's tools: another relation keeps the box or the place, a drawing re
   assert.deepEqual(W.fromTools({ area: "POINT(4 50)", rel: "dwithin", dist: 9 }, place, boxWkt), { geometry: "POINT(4 50)", rel: "dwithin", dist: 9 });
   assert.equal(W.fromTools(null, place, boxWkt), undefined);
   assert.equal(W.toTools(undefined, boxWkt), null);
+});
+
+test("to the Map page and back: each area comes back as it went", () => {
+  const map = (area) => {
+    const q = new URLSearchParams(mapQuery({ where: [], area: W.sent(area), areaLabel: area.label }, "Station", [], []).query);
+    return { area: q.get("area"), rel: q.get("rel") || "intersects", dist: Number(q.get("dist")), label: q.get("area-label") || undefined };
+  };
+  for (const area of [BOX, [179, -18, -179, -16], { geometry: BOX, rel: "within" },
+    { geometry: BXS, rel: "dwithin", dist: 50, label: "Brussels-South" }, { geometry: BXS, rel: "within" },
+    { geometry: "POLYGON((4 50, 5 50, 5 51, 4 50))", rel: "disjoint" }, { geometry: "POINT(4 50)", rel: "dwithin", dist: 1000 }]) {
+    assert.deepEqual(W.fromMap(map(area), boxOf), area);
+  }
+  assert.equal(W.fromMap({ area: "layer:Station", rel: "intersects" }, boxOf), undefined);
+  assert.equal(W.fromMap(null, boxOf), undefined);
 });

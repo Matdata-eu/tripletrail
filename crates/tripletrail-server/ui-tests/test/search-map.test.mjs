@@ -311,3 +311,72 @@ test("Search as I move the map: off by default, one search when the movement sto
   await count(page).filter({ hasText: "10 of 10 Station" }).waitFor();
   assert.equal(await toggle.isChecked(), false);
 });
+
+/** From the Search page to the Map page by its link, and back by a layer's Search this area. */
+async function toMap(page) {
+  await page.locator("#sb-map-page[href*='area=']").click();
+  await page.waitForURL(/\/map\/ds\?/);
+  await page.locator("#map-layers").getByText("Station").first().waitFor();
+}
+async function backToSearch(page) {
+  await page.getByTitle("Filter Station by its values").click();
+  await page.getByRole("link", { name: "Search this area" }).click();
+  await page.waitForURL(/\/search\/ds\?m=/);
+}
+
+test("Round trip: a feature with a distance and its name, a box, and a polygon drawn on the Map page", async (t) => {
+  const page = await open(t);
+  const area = { geometry: EX + "BXS", rel: "dwithin", dist: 5000, label: "Brussels-South" };
+  await page.goto(link({ class: "Station", area }));
+  await count(page).filter({ hasText: "3 of 10 Station" }).waitFor();
+  await toMap(page);
+  await page.getByRole("button", { name: "Map tools" }).click();
+  const tools = page.locator("#map-tools");
+  await tools.getByText("The geometry of Brussels-South.").waitFor();
+  // The distance is changed there, and the name stays.
+  await tools.getByLabel("Distance in metres").fill("30000");
+  await tools.getByLabel("Distance in metres").press("Tab");
+  await page.waitForURL(/dist=30000/);
+  await backToSearch(page);
+  await page.locator("#sb-chips").filter({ hasText: "within 30 km of Brussels-South" }).waitFor();
+  await count(page).filter({ hasText: "6 of 10 Station" }).waitFor();
+  assert.deepEqual((await model(page)).area, { ...area, dist: 30000 });
+  // A box comes back as the box it was.
+  await page.goto(link({ class: "Station", area: [4.3, 50.82, 4.4, 50.87] }));
+  await count(page).filter({ hasText: "3 of 10 Station" }).waitFor();
+  await toMap(page);
+  await backToSearch(page);
+  await count(page).filter({ hasText: "3 of 10 Station" }).waitFor();
+  assert.deepEqual((await model(page)).area, [4.3, 50.82, 4.4, 50.87]);
+  // Drawn on the Map page, with a relation.
+  await page.goto(base + "/$/ui/map/ds");
+  await page.locator("#map-layers").getByText("Station").first().waitFor();
+  await page.waitForTimeout(500);
+  await page.getByRole("button", { name: "Map tools" }).click();
+  await tools.getByRole("button", { name: "Polygon" }).click();
+  const box = await page.locator("#map-canvas").boundingBox();
+  for (const [x, y] of [[0.1, 0.2], [0.5, 0.2], [0.3, 0.8]]) {
+    await page.mouse.click(box.x + box.width * x, box.y + box.height * y);
+    await page.waitForTimeout(300);
+  }
+  await page.keyboard.press("Enter");
+  await tools.getByText(/An area of/).waitFor();
+  await tools.getByLabel("How a feature's geometry relates to the area").selectOption("disjoint");
+  await page.waitForURL(/rel=disjoint/);
+  const drawn = new URL(page.url()).searchParams.get("area");
+  await backToSearch(page);
+  await page.locator("#sb-chips").filter({ hasText: "outside the polygon given" }).waitFor();
+  assert.deepEqual((await model(page)).area, { geometry: drawn, rel: "disjoint" });
+  await toMap(page);
+  assert.equal(new URL(page.url()).searchParams.get("area"), drawn);
+  assert.equal(new URL(page.url()).searchParams.get("rel"), "disjoint");
+});
+
+test("Round trip: without an area on the Map page, Search this area is what the map shows", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/map/ds");
+  await page.locator("#map-layers").getByText("Station").first().waitFor();
+  await backToSearch(page);
+  await page.locator("#sb-chips").filter({ hasText: "In the map area" }).waitFor();
+  assert.equal((await model(page)).area.length, 4);
+});
