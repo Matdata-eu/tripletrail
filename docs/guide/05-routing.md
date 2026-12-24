@@ -173,7 +173,8 @@ seq,station,minutes
 
 An electric train cannot use the section from Ghent to Antwerp, which has no overhead line.
 Extra columns of the edge query named `?c_…` can be tested with `pgr:constraint`, a SPARQL
-expression; edges that fail it are left out. `rail:route` is `pgr_dijkstra` with constraints:
+expression; edges that fail it are left out. Write several conditions in one expression, joined
+with `&&`: a second `pgr:constraint` is refused. `rail:route` is `pgr_dijkstra` with constraints:
 
 <!-- test: query -->
 ```sparql

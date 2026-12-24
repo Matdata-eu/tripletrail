@@ -9,6 +9,9 @@
 # not name one edge. To get the track and the section of a route's edge back:
 #   BIND(IRI(STRAFTER(?edge, " ")) AS ?track)
 #   BIND(IRI(STRBEFORE(?edge, " ")) AS ?section)
+# (STRAFTER is "" for a section without a track.) An edge whose section or track publishes two
+# values of a column, two infrastructure managers say, is two rows with one ?id: one edge, which
+# a filter leaves out when either row fails.
 #
 # Columns for pgr:constraint and pgr:focus (unbound where nothing is published):
 #   ?c_track    the running track: pgr:focus "c_track" makes a rule judge it

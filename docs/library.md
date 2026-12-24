@@ -97,7 +97,9 @@ a predicate with more than about four million triples is left alone.
 
 Each graph has value indexes of its own: inside `GRAPH <g>`, the range filter and the top-k read
 the index of `<g>`'s triples (#533), so a query scoped to one graph is as fast as the same query
-on the default graph. `GRAPH ?g` and queries with `FROM` don't use them.
+on the default graph. A query `FROM` one graph (or with one `default-graph-uri`) is read as that
+query inside `GRAPH <g>` (#1707), so it is as fast. `GRAPH ?g`, and queries `FROM` several graphs,
+which have to leave out the copies of a triple, don't use them.
 
 ## Saving and opening datasets
 

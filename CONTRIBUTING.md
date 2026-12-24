@@ -114,6 +114,12 @@ approach; to work on an open issue, say so in a comment on it.
   which must agree. A failure names the seed; `ID_DIFF_SEED=n` reruns it alone, and
   `ID_DIFF_SEEDS=200` runs more seeds than CI's 24. A query shape the executor gains is worth
   adding to its generator.
+- A change to a query rewrite (`crates/tripletrail-spatial/src/`, `equality.rs`, `range.rs`)
+  passes `cargo test -p tripletrail --test rewrite_diff` (#1703): random spatial joins and joins
+  on values, each answered as usual and with the rewrites off, which must agree. A failure names
+  the seed and prints a smaller query; `REWRITE_DIFF_SEED=n` runs that seed alone, and
+  `REWRITE_DIFF_SECONDS=3600` with `--release` goes on with new seeds for an hour. The top of the
+  test file gives the other settings.
 - A change to replication (`crates/tripletrail-server/src/replication.rs`), to the store's log or
   to its checkpoints passes `cargo test -p tripletrail-server --test replica_equality` (#1608): a
   leader takes random writes, loads and compactions, its replica is cut off, and both are

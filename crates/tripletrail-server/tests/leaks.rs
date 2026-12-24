@@ -637,7 +637,16 @@ fn paths() -> Vec<String> {
     ] {
         paths.push(format!("/ds/search/results?limit=1000&m={}", encode(m)));
         paths.push(format!("/ds/search/sparql?m={}", encode(m)));
-        for key in ["kind", "n", "label", "sfWithin", "part"] {
+        for key in [
+            "kind",
+            "n",
+            "label",
+            "sfWithin",
+            "part",
+            "%40geometry",
+            "%40length",
+            "%40area",
+        ] {
             paths.push(format!(
                 "/ds/search/values?limit=100&key={key}&m={}",
                 encode(m)

@@ -951,8 +951,51 @@ struct Column<'a> {
 /// The values a column with several values shows at most per row.
 const MAX_SHOWN: usize = 10;
 
+/// The keys of what a class's geometries are, beside those of its properties (#1680): their
+/// type, and their length and area in metres and square metres. A property's key has no `@`.
+const GEOMETRY_TYPE: &str = "@geometry";
+const LENGTH: &str = "@length";
+const AREA: &str = "@area";
+
+/// For the key of a geometry's type or measure: its kind and the pattern that binds it to `v`,
+/// for each geometry of `?s`; `None` for another key. Lines have a length and polygons an area:
+/// a polygon's perimeter is no length to find it by.
+fn of_geometry(
+    set: &ApiSet,
+    key: &str,
+    v: &str,
+) -> Result<Option<(&'static str, String)>, HttpError> {
+    let (kind, value) = match key {
+        GEOMETRY_TYPE => (
+            "text",
+            format!("BIND(STRAFTER(STR(<{GEOF}geometryType>({v}g)), \"#\") AS {v})"),
+        ),
+        LENGTH => (
+            "number",
+            format!("FILTER(<{GEOF}dimension>({v}g) = 1) BIND(<{GEOF}metricLength>({v}g) AS {v})"),
+        ),
+        AREA => (
+            "number",
+            format!("FILTER(<{GEOF}dimension>({v}g) = 2) BIND(<{GEOF}metricArea>({v}g) AS {v})"),
+        ),
+        _ => return Ok(None),
+    };
+    let Some(ways) = &set.geometry else {
+        return Err(HttpError(422, format!("{} has no geometry", set.title)));
+    };
+    let g = format!("{v}g");
+    Ok(Some((
+        kind,
+        format!("{} {value}", ways.pattern("?s", &g).trim()),
+    )))
+}
+
+/// GeoSPARQL's functions.
+const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
+
 /// The pattern of one condition on `?s`, with `v` for its value, and the property it shows
-/// (none for `exists` and `missing`). `i` numbers its other variables.
+/// (none for `exists`, `missing` and a geometry's type or measure). `i` numbers its other
+/// variables.
 fn condition<'a>(
     sets: &[ApiSet],
     set: &'a ApiSet,
@@ -961,13 +1004,27 @@ fn condition<'a>(
     i: usize,
 ) -> Result<(String, Option<&'a Field>), HttpError> {
     let bad = |m: String| HttpError(422, m);
-    let f = set
-        .fields
-        .iter()
-        .find(|f| f.key == w.key)
-        .ok_or_else(|| bad(format!("{} has no key {}", set.title, w.key)))?;
-    let (kind, _) = kind(sets, f);
-    let path = &f.path;
+    let any = format!("?any{i}");
+    let (kind, f, binds, binds_any) = match of_geometry(set, &w.key, v)? {
+        Some((kind, binds)) => {
+            // Whether there is a geometry at all asks nothing of it: a hundred times faster on
+            // a million resources than reading the type of each.
+            let binds_any = match &set.geometry {
+                Some(ways) if w.key == GEOMETRY_TYPE => ways.pattern("?s", &any),
+                _ => of_geometry(set, &w.key, &any)?.unwrap_or_default().1,
+            };
+            (kind, None, binds, binds_any)
+        }
+        None => {
+            let f = set
+                .fields
+                .iter()
+                .find(|f| f.key == w.key)
+                .ok_or_else(|| bad(format!("{} has no key {}", set.title, w.key)))?;
+            let binds = |v: &str| format!("?s {} {v} .", f.path);
+            (kind(sets, f).0, Some(f), binds(v), binds(&any))
+        }
+    };
     let value = w.value.trim();
     // A text to find may be a space; other values are read without their spaces around.
     let exact = matches!(w.op.as_str(), "has" | "matches");
@@ -984,26 +1041,27 @@ fn condition<'a>(
     // A reference or an IRI contains a text in its label or its IRI (#1217): what the grid's
     // filter box of that column finds.
     if w.op == "contains" && matches!(kind, "reference" | "iri") {
-        let text = match reference(sets, f).and_then(|t| t.label.clone()) {
+        let label = f.and_then(|f| reference(sets, f)?.label.clone());
+        let text = match label {
             Some(label) => {
                 return Ok((
                     format!(
-                        "?s {path} {v} . OPTIONAL {{ {v} {label} ?cl{i} }} FILTER(CONTAINS(LCASE(STR({v})), {x}) || CONTAINS(LCASE(STR(COALESCE(?cl{i}, \"\"))), {x}))",
+                        "{binds} OPTIONAL {{ {v} {label} ?cl{i} }} FILTER(CONTAINS(LCASE(STR({v})), {x}) || CONTAINS(LCASE(STR(COALESCE(?cl{i}, \"\"))), {x}))",
                         x = lower()
                     ),
-                    Some(f),
+                    f,
                 ));
             }
             None => format!("CONTAINS(LCASE(STR({v})), {})", lower()),
         };
-        return Ok((format!("?s {path} {v} . FILTER({text})"), Some(f)));
+        return Ok((format!("{binds} FILTER({text})"), f));
     }
     let filter = match w.op.as_str() {
         "exists" => {
-            return Ok((format!("FILTER EXISTS {{ ?s {path} ?any{i} }}"), None));
+            return Ok((format!("FILTER EXISTS {{ {binds_any} }}"), None));
         }
         "missing" => {
-            return Ok((format!("FILTER NOT EXISTS {{ ?s {path} ?any{i} }}"), None));
+            return Ok((format!("FILTER NOT EXISTS {{ {binds_any} }}"), None));
         }
         "contains" => format!("CONTAINS(LCASE(STR({v})), {})", lower()),
         "starts" => format!("STRSTARTS(LCASE(STR({v})), {})", lower()),
@@ -1048,7 +1106,7 @@ fn condition<'a>(
             format!("{v} {sign} {n}")
         }
     };
-    Ok((format!("?s {path} {v} . FILTER({filter})"), Some(f)))
+    Ok((format!("{binds} FILTER({filter})"), f))
 }
 
 /// The class of `m` and the patterns of its conditions (but the `skip`th) on `?s`, with the
@@ -1448,19 +1506,36 @@ pub(crate) fn values(
     };
     let (set, mut pattern, _) = pattern(&sets, &m, area.as_ref(), at, Some(run))?;
     let timeout = run.left();
-    let field = set
-        .fields
-        .iter()
-        .find(|f| f.key == *key)
-        .ok_or_else(|| HttpError(422, format!("{} has no key {key}", set.title)))?;
-    let (kind, _) = kind(&sets, field);
+    let (kind, field, binds) = match of_geometry(set, key, "?v")? {
+        Some((kind, binds)) => (kind, None, format!("{binds} FILTER(BOUND(?v))")),
+        None => {
+            let field = set
+                .fields
+                .iter()
+                .find(|f| f.key == *key)
+                .ok_or_else(|| HttpError(422, format!("{} has no key {key}", set.title)))?;
+            (
+                kind(&sets, field).0,
+                Some(field),
+                format!("?s {} ?v .", field.path),
+            )
+        }
+    };
     if let Some(n) = buckets {
         if kind != "number" {
             return Err(HttpError(422, format!("{key} is not a number")));
         }
-        pattern.push(format!("?s {} ?v . FILTER(isNumeric(?v))", field.path));
-        let body = histogram(entry, &pattern, n, timeout, view)?;
-        let mut body = body;
+        pattern.push(format!("{binds} FILTER(isNumeric(?v))"));
+        let mut body = if field.is_some() {
+            histogram(entry, &pattern, n, timeout, view)?
+        } else {
+            measures(entry, &pattern, n, timeout, view)?
+        };
+        match key {
+            LENGTH => body["unit"] = "m".into(),
+            AREA => body["unit"] = "m2".into(),
+            _ => {}
+        }
         body["key"] = key.into();
         body["kind"] = kind.into();
         return Ok(Reply::bytes(
@@ -1473,13 +1548,13 @@ pub(crate) fn values(
         .geometry
         .as_ref()
         .and_then(|g| g.path())
-        .is_some_and(|g| g.starts_with(&field.path));
+        .is_some_and(|g| field.is_some_and(|f| g.starts_with(&f.path)));
     // A link to another class on the geometry way lists its values like any reference (#1378).
     if (geometry && kind != "reference") || kind == "object" {
         return Err(HttpError(422, format!("{key} has no values to list")));
     }
-    pattern.push(format!("?s {} ?v .", field.path));
-    let label = reference(&sets, field).and_then(|t| t.label.clone());
+    pattern.push(binds);
+    let label = field.and_then(|f| reference(&sets, f)?.label.clone());
     if let Some(label) = &label {
         pattern.push(format!("OPTIONAL {{ ?v {label} ?vl }}"));
     }
@@ -1569,6 +1644,92 @@ fn histogram(
     };
     let total = number(&row[2]).unwrap_or(0.0) as u64;
     let whole = number(&row[3]) == Some(1.0);
+    bars((lo, hi), total, whole, n, |n, width| {
+        let lit = |x: f64| format!("({x})");
+        let found = crate::ogc::run(
+            entry,
+            &format!(
+                "SELECT ?b (COUNT(DISTINCT ?s) AS ?c) WHERE {{\n  {body}\n  \
+                 BIND(IF(?v >= {hi}, {last}, FLOOR((?v - {lo}) / {width})) AS ?b)\n}}\nGROUP BY ?b",
+                hi = lit(hi),
+                last = n - 1,
+                lo = lit(lo),
+                width = lit(width),
+            ),
+            timeout,
+            view,
+        )?;
+        let mut counts = vec![0u64; n];
+        for r in &found {
+            if let (Some(b), Some(c)) = (number(&r[0]), number(&r[1])) {
+                let b = (b.max(0.0) as usize).min(n - 1);
+                counts[b] += c as u64;
+            }
+        }
+        Ok(counts)
+    })
+}
+
+/// [`histogram`] of the length or area of each geometry, in one pass: measuring them is what
+/// takes the time, and a query for the range and one for the buckets would each do it.
+fn measures(
+    entry: &Entry,
+    pattern: &[String],
+    n: usize,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Value, HttpError> {
+    // Each resource by a hash of its IRI, with a measure: 16 bytes a row.
+    use std::hash::BuildHasher as _;
+    let hasher = std::collections::hash_map::RandomState::new();
+    let mut found: Vec<(u64, f64)> = Vec::new();
+    let query = format!("SELECT ?s ?v WHERE {{\n  {}\n}}", pattern.join("\n  "));
+    crate::ogc::each_row(entry, &query, timeout, view, |row| {
+        if let [Some(Term::NamedNode(s)), Some(Term::Literal(v))] = row
+            && let Ok(v) = v.value().parse::<f64>()
+            && v.is_finite()
+        {
+            found.push((hasher.hash_one(s.as_str()), v));
+        }
+    })?;
+    let mut resources: Vec<u64> = found.iter().map(|(s, _)| *s).collect();
+    resources.sort_unstable();
+    resources.dedup();
+    let total = resources.len() as u64;
+    if total == 0 {
+        return Ok(json!({ "min": null, "max": null, "total": 0, "buckets": [] }));
+    }
+    let (lo, hi) = found
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, v)| {
+            (lo.min(*v), hi.max(*v))
+        });
+    let whole = found.iter().all(|(_, v)| v.fract() == 0.0);
+    bars((lo, hi), total, whole, n, |n, width| {
+        let mut placed: Vec<(usize, u64)> = found
+            .iter()
+            .map(|(s, v)| ((((v - lo) / width).floor() as usize).min(n - 1), *s))
+            .collect();
+        placed.sort_unstable();
+        placed.dedup();
+        let mut counts = vec![0u64; n];
+        for (bucket, _) in placed {
+            counts[bucket] += 1;
+        }
+        Ok(counts)
+    })
+}
+
+/// The answer of [`histogram`] for `total` resources with values from `lo` to `hi`, `whole`
+/// when all are whole numbers. `counts` gives the resources in each of a number of buckets of
+/// a width.
+fn bars(
+    (lo, hi): (f64, f64),
+    total: u64,
+    whole: bool,
+    n: usize,
+    counts: impl FnOnce(usize, f64) -> Result<Vec<u64>, HttpError>,
+) -> Result<Value, HttpError> {
     let range = json!({ "min": lo, "max": hi, "total": total });
     if lo == hi {
         let mut out = range;
@@ -1582,27 +1743,7 @@ fn histogram(
     } else {
         (n, (hi - lo) / n as f64)
     };
-    let lit = |x: f64| format!("({x})");
-    let found = crate::ogc::run(
-        entry,
-        &format!(
-            "SELECT ?b (COUNT(DISTINCT ?s) AS ?c) WHERE {{\n  {body}\n  \
-             BIND(IF(?v >= {hi}, {last}, FLOOR((?v - {lo}) / {width})) AS ?b)\n}}\nGROUP BY ?b",
-            hi = lit(hi),
-            last = n - 1,
-            lo = lit(lo),
-            width = lit(width),
-        ),
-        timeout,
-        view,
-    )?;
-    let mut counts = vec![0u64; n];
-    for r in &found {
-        if let (Some(b), Some(c)) = (number(&r[0]), number(&r[1])) {
-            let b = (b.max(0.0) as usize).min(n - 1);
-            counts[b] += c as u64;
-        }
-    }
+    let counts = counts(n, width)?;
     let buckets: Vec<Value> = counts
         .iter()
         .enumerate()
