@@ -39,6 +39,9 @@ version by name. No change to the store format is planned between this candidate
 - A compaction that gave up no longer reports success (#1618): its task in `/$/tasks` ends with
   `"success": false`, and its `message` says why. It changed nothing; ask again later. See
   [the server](docs/server.md#operations), also for datasets that are written to all the time.
+- **`st:ST_Point(x, y, srid)` gives a 2D point in that SRID**, as PostGIS does. The third argument
+  was read as a height before, so the point had a Z and no reference system. For a height, use
+  `st:ST_MakePoint(x, y, z)`, which is unchanged, or `st:ST_PointZ(x, y, z, srid)`. ([#1746](https://github.com/Matdata-eu/tripletrail/issues/1746))
 
 ### Performance
 
