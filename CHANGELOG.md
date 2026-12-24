@@ -154,6 +154,10 @@ version by name. No change to the store format is planned between this candidate
 - The documentation says how a Rust project depends on the `tripletrail` crate: from Git at a
   release's tag, with six `[patch.crates-io]` lines. Without those it does not compile (#1724, see
   [the library](docs/library.md#add-it-to-your-project)).
+- The Map page's *Colour by* draws the colours of its key when a property has the same value in two
+  datatypes, such as `160` and `"160"`: every feature stayed in the layer's own colour. The key and
+  the filters list such a value once, and `/{ds}/tiles/facets` answers it once with its counts added
+  up (#1727).
 
 ## 0.7.0 - 2026-12-23
 
