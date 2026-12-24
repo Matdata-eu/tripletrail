@@ -3836,7 +3836,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   Overview (#1214) asks the same request with the map's view as `bbox`, and lists each layer
   shown with its count, its facets' values with their counts and its ranges; its downloads page
   through `/{ds}/ogc/collections/{id}/items` (`limit=10000`, `bbox`, the filters as CQL2) and
-  write one GeoJSON FeatureCollection or CSV in the browser, at most 50,000 features; a layer
+  write one GeoJSON FeatureCollection or CSV in the browser, at most 50,000 features (the CSV's
+  `id` is the feature's IRI, the GeoJSON's the id of the OGC API, #1635); a layer
   whose request fails is left out and named (#1282). A feature's describe page opens in a panel
   beside the map (at once when the click hit one feature), and its links to other resources
   open there too. The page's link holds the view, so it can be shared: the position in its
@@ -5360,6 +5361,8 @@ dataset, the one the web UI's Map page draws:
 - `metadata."tripletrail:dataVersion"` is the data version the map shows, for citing it: the
   store's write generation, and with the dataset's own shapes `-` and their version. A write or
   a shapes change gives a new one. Stores that keep no generation leave it out.
+- `metadata."tripletrail:idBase"` is the base IRI that the ids of the OGC API's items are
+  relative to, when the dataset has exactly one `--base-iri` (#1635).
 - `metadata."tripletrail:tileVersion"` is the tile version the style's tile URL carries as
   `?v=` (#869, see the tiles above).
 - `metadata."tripletrail:generatedShapes"` is `false` when the dataset shows only the classes
@@ -5438,7 +5441,8 @@ contain (generated for other plain and language-tagged strings, such as names):
   filter, which keeps only features with a geometry: ask without it to count them), and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
   from `rdfs:label` or `skos:prefLabel`: the one in the request's language, `lang=…` or else
   the first of `Accept-Language`, then English, then one without a language, then any, without
-  what the shapes' `tts:labelStrip` matches (#260); `count`), with `more` when it has others. A facet's
+  what the shapes' `tts:labelStrip` matches (#260); `count`), with `more` when it has others, and
+  `boolean: true` when all of them are `xsd:boolean`, which the map shows as "yes" and "no" (#1636). A facet's
   counts are under the filters of the other facets only, so they show what choosing another of
   its values gives. A range facet instead has `range: true` and the `min` and `max` of its
   values, with `count`, the features that have one, `withValue`, the features that have a

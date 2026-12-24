@@ -1228,6 +1228,11 @@ pub(crate) fn route(
         if let Some(shown) = shown_data_version(state, entry) {
             style["metadata"]["tripletrail:dataVersion"] = shown.into();
         }
+        // What the ids of the OGC API's items are relative to (`--base-iri`), so that the map
+        // page can give a feature's IRI from its id (#1635).
+        if let Some(base) = crate::ogc::id_base(state, entry) {
+            style["metadata"]["tripletrail:idBase"] = base.into();
+        }
         // The data its tiles show, as their URLs name it (#869).
         if let Some(token) = token {
             style["metadata"]["tripletrail:tileVersion"] = token.into();
@@ -4863,6 +4868,14 @@ fn values_out(facet: &Facet, counted: &[(Option<Term>, u64)]) -> serde_json::Val
         "values": values,
         "more": counted.len() > FACET_VALUES,
     });
+    // So that a map can say "yes" and "no", and leave the text "true" as it is (#1636).
+    let boolean = |v: &Option<Term>| match v {
+        Some(Term::Literal(l)) => l.datatype() == oxigraph::model::vocab::xsd::BOOLEAN,
+        _ => false,
+    };
+    if !counted.is_empty() && counted.iter().all(|(v, _)| boolean(v)) {
+        out["boolean"] = true.into();
+    }
     if let Some(n) = facet.color_by {
         out["colorBy"] = n.into();
     }

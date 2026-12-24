@@ -33,6 +33,25 @@ test("the CSV has a column per property, quotes what it must and defuses formula
   assert.deepStrictEqual(fc.features[1].properties, { layer: "Section", label: "S", km: -3.5, tags: ["x", "y"] });
 });
 
+test("an id of the OGC API is read back as the feature's IRI", () => {
+  assert.strictEqual(m.iriOf("https://example.org/rail%23S01"), "https://example.org/rail#S01");
+  assert.strictEqual(m.iriOf("https://example.org/a%3Fb=50%2525"), "https://example.org/a?b=50%25");
+  // Under the dataset's base IRI: the local part, or an IRI outside it.
+  assert.strictEqual(m.iriOf("s1", "https://example.org/"), "https://example.org/s1");
+  assert.strictEqual(m.iriOf("rail%23S01", "https://example.org/"), "https://example.org/rail#S01");
+  assert.strictEqual(m.iriOf("urn:x:1", "https://example.org/"), "urn:x:1");
+  const rows = [{ layer: "Section", feature: { id: "rail%23S01", geometry: null, properties: { ok: true } } }];
+  assert.strictEqual(m.toCsv(rows, "https://example.org/"), "layer,id,ok,geometry\r\nSection,https://example.org/rail#S01,true,\r\n");
+  assert.strictEqual(m.toGeoJson(rows).features[0].id, "rail%23S01");
+});
+
+test("a boolean reads yes or no, and the text \"true\" stays as it is", () => {
+  const values = [{ value: "true", label: null, count: 2 }, { value: "false", label: null, count: 1 }];
+  const s = m.summary({ features: 3, facets: [{ key: "electrified", boolean: true, values }, { key: "code", values }] });
+  assert.deepStrictEqual(s.facets[0].values.map((v) => v.label), ["yes", "no"]);
+  assert.deepStrictEqual(s.facets[1].values.map((v) => v.label), ["true", "false"]);
+});
+
 test("a layer's summary keeps value and number facets, not text ones", () => {
   const s = m.summary({ features: 3, facets: [
     { key: "label", text: true },
