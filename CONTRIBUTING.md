@@ -224,7 +224,9 @@ branch shows in Sigstore's public log). Starting the workflow by hand does a dry
 everything as a workflow artifact. "Docker image" and "Helm chart" sign what they publish the same way, unless the
 repository variable `COSIGN_SIGN` is `false`. The tag also starts "Docker image", which publishes the image as `1.2.3`, `1.2` and
 `latest` (a pre-release tag such as `v0.1.0-rc.3` publishes only `0.1.0-rc.3`, so `latest` stays
-on the last release), and "Helm chart" with "publish" ticked publishes the chart.
+on the last release), and "Helm chart" with "publish" ticked publishes the chart. That has not been done so far:
+the docs install the chart from a checkout of a release tag, so a release has no chart version
+to move in them, and the tag they name keeps working.
 
 The same run builds the Python wheels (each with `THIRD_PARTY_LICENSES.md` for `python/Cargo.lock`; there
 is no source package, which would need the workspace and `vendor/` around `python/`) and packs
