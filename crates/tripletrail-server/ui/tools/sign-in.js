@@ -60,11 +60,24 @@ function away(back, login) {
   location.assign(loginUrl(login, back));
   return true;
 }
+const LEFT = "tripletrail-tools-sso-left";
+/** Whether this tab's last sign-out went by the provider too. */
+function leftProvider() {
+  try { return !!sessionStorage.getItem(LEFT); } catch (e) { return false; }
+}
 /** Ends this browser's single sign-on session, then loads the page again, or goes to `then`
- *  (the signed-out page, when the page would sign in again at once: enterprise#200). */
+ *  (the signed-out page, when the page would sign in again at once: enterprise#200). When the
+ *  server names an address to sign out at the provider too (enterprise#202), the browser goes
+ *  there first, and the provider sends it back to the same page. */
 async function endSession(logout, then) {
-  try { await fetch(logout, { method: "POST" }); } catch (e) { /* signed out or not, the page loads again */ }
-  if (then) location.replace(then); else location.reload();
+  let at = null;
+  try {
+    const back = then || location.pathname + location.search + location.hash;
+    const r = await fetch(logout + "?return=" + encodeURIComponent(back), { method: "POST" });
+    if (r.status === 200) at = (await r.json()).signOutAtProvider;
+  } catch (e) { /* signed out or not, the page loads again */ }
+  try { if (at) sessionStorage.setItem(LEFT, "1"); else sessionStorage.removeItem(LEFT); } catch (e) { /* storage off */ }
+  if (at) location.replace(at); else if (then) location.replace(then); else location.reload();
 }
 
 let open = null;
@@ -128,4 +141,4 @@ function signOut() {
   location.reload();
 }
 
-export { key, headers, ours, dialog, signOut, disable, loginUrl, away, endSession, KEY };
+export { key, headers, ours, dialog, signOut, disable, loginUrl, away, endSession, leftProvider, KEY };

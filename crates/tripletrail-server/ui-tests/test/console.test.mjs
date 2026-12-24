@@ -84,6 +84,47 @@ test("a server not ready yet shows it without a console error", async (t) => {
   assert.deepEqual(errors.filter((e) => !/ERR_FAILED|net::/.test(e)), [], "console errors");
 });
 
+// Signing out of a single sign-on session (enterprise#202). The open edition has none, so the test
+// plays the server's part, and the provider's: it sends the browser back to the page.
+for (const atProvider of [true, false]) {
+  test(`Sign out ${atProvider ? "goes by the provider and comes back" : "loads the page again"}`, async (t) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    t.after(() => context.close());
+    await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
+    const provider = "https://login.example.org/logout";
+    const visits = [];
+    let session = true;
+    await context.route("**/*", (route) => {
+      const url = new URL(route.request().url());
+      const back = url.searchParams.get("return");
+      if (url.origin + url.pathname === provider) {
+        visits.push(back);
+        return route.fulfill({ contentType: "text/html", body: `<script>location.replace(${JSON.stringify(base + back)})</script>` });
+      }
+      if (url.origin !== base) return route.abort();
+      if (url.pathname === "/$/sso") {
+        return route.fulfill({ json: {
+          signIn: [{ name: "Example Rail", login: "/$/sso/login?issuer=0" }],
+          signedIn: session ? { agent: "https://example.org/people/dana", groups: [] } : null,
+        } });
+      }
+      if (url.pathname === "/$/sso/logout") {
+        session = false;
+        if (!atProvider) return route.fulfill({ status: 204 });
+        return route.fulfill({ json: { signOutAtProvider: provider + "?return=" + encodeURIComponent(back) } });
+      }
+      return route.continue();
+    });
+    const page = await context.newPage();
+    await page.goto(base + "/$/ui/server");
+    await page.locator("#token-btn").click();
+    await page.locator("#sso-buttons").getByRole("button", { name: "Sign out" }).click();
+    await page.locator("#sso-buttons a", { hasText: "Example Rail" }).waitFor({ state: "attached" });
+    assert.equal(page.url(), base + "/$/ui/server");
+    assert.deepEqual(visits, atProvider ? ["/$/ui/server"] : []);
+  });
+}
+
 // A clean page load logs no error in the console (#369): the open edition has no browser
 // sign-in, and asking for it must not show up as a failed request.
 for (const path of pages) {

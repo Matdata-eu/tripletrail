@@ -3346,6 +3346,7 @@ fn browsers_sign_in_with_the_identity_provider() {
                             "authorization_endpoint": format!("{issuer}/auth"),
                             "token_endpoint": format!("{issuer}/token"),
                             "jwks_uri": format!("{issuer}/keys"),
+                            "end_session_endpoint": format!("{issuer}/logout"),
                         })
                         .to_string(),
                     ),
@@ -3674,7 +3675,8 @@ fn browsers_sign_in_with_the_identity_provider() {
     );
     std::fs::write(&path, text).unwrap();
 
-    // Signing out needs the own origin too, and ends the session.
+    // Signing out needs the own origin too, and ends the session: here only, although the
+    // provider could sign the browser out as well (that is off by default, enterprise#202).
     let logout = || with(agent.post(&format!("{base}/$/sso/logout")));
     assert_eq!(
         call(logout().set("Origin", "http://evil.example")).status(),
@@ -3760,6 +3762,92 @@ fn browsers_sign_in_with_the_identity_provider() {
             .set("Cookie", &session),
     );
     assert_eq!(r.status(), 200);
+
+    // Set up for it, signing out goes by the provider (enterprise#202) and comes back through
+    // the one address registered there to the page that asked, once.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let on = text.replace(
+        r#""clientSecret""#,
+        r#""signOutAtProvider": true, "clientSecret""#,
+    );
+    assert_ne!(on, text);
+    std::fs::write(&path, on).unwrap();
+    let both = serve_with(true, true);
+    let sign_in = || {
+        let r = call(agent.get(&format!("{both}/$/sso/login")));
+        let p = params(r.header("Location").unwrap());
+        let flow = r.header("Set-Cookie").unwrap().split(';').next().unwrap();
+        *expect.lock().unwrap() = Expect {
+            code: "c0de".into(),
+            challenge: p["code_challenge"].clone(),
+            nonce: p["nonce"].clone(),
+        };
+        let r = call(
+            agent
+                .get(&format!("{both}/$/sso/callback"))
+                .query("code", "c0de")
+                .query("state", &p["state"])
+                .set("Cookie", flow),
+        );
+        assert_eq!(r.status(), 302);
+        let cookie = r.header("Set-Cookie").unwrap();
+        cookie.split(';').next().unwrap().to_owned()
+    };
+    for (back, lands) in [
+        (
+            "/~/?signed-out&return=%2F~%2Fkg",
+            "/~/?signed-out&return=%2F~%2Fkg",
+        ),
+        ("https://evil.example/", "/"),
+        ("//evil.example/", "/"),
+    ] {
+        let session = sign_in();
+        let logout = |origin: &str| {
+            call(
+                agent
+                    .post(&format!("{both}/$/sso/logout"))
+                    .query("return", back)
+                    .set("Origin", origin)
+                    .set("Cookie", &session),
+            )
+        };
+        assert_eq!(logout("http://evil.example").status(), 403);
+        let r = logout("http://localhost:7878");
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.header("Cache-Control"), Some("no-store"));
+        assert!(r.header("Set-Cookie").unwrap().contains("Max-Age=0"));
+        let answer: serde_json::Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+        let to = answer["signOutAtProvider"].as_str().unwrap();
+        assert!(to.starts_with(&format!("{issuer}/logout?")), "{to}");
+        let p = params(to);
+        assert_eq!(p["client_id"], "tripletrail-ui");
+        assert_eq!(p["id_token_hint"].split('.').count(), 3);
+        assert_eq!(
+            p["post_logout_redirect_uri"],
+            "http://localhost:7878/$/sso/signed-out"
+        );
+        let query = agent
+            .get(&format!("{both}/kg/query?query=ASK%7B%7D"))
+            .set("Cookie", &session);
+        assert_eq!(call(query).status(), 401);
+        // The session ended: a second sign-out has nothing to sign out at the provider.
+        assert_eq!(logout("http://localhost:7878").status(), 204);
+        // Back from the provider: once to the page, then (or with a made-up state) home.
+        for (state, lands) in [
+            (p["state"].as_str(), lands),
+            (p["state"].as_str(), "/~/"),
+            ("https://evil.example/", "/~/"),
+        ] {
+            let r = call(
+                agent
+                    .get(&format!("{both}/$/sso/signed-out"))
+                    .query("state", state),
+            );
+            assert_eq!(r.status(), 302);
+            assert_eq!(r.header("Location"), Some(lands));
+        }
+    }
+    std::fs::write(&path, text).unwrap();
 
     // Without a licence that covers sso nobody signs in.
     let unlicensed = serve(false);
