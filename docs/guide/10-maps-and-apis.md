@@ -660,6 +660,9 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
   as every station a line runs through.
 - In the table, click a column's header to sort by it, and again for the other way. The name and
   the properties with one value per result sort; the arrow shows which.
+- **Sort** offers the same for the cards and the map's list. Once a place is chosen under
+  **Where**, it also offers **Nearest first**: each result then shows its **Distance** to the
+  place, 0 m for one that is in it. When the place goes, the sort before it comes back.
 - **Cards** show each result's name, its class and the shown properties, for a few results with
   long values.
 - **Map**, for a class the Map page has a layer of, lists the results beside a map of them
