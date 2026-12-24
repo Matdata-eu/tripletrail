@@ -41,7 +41,16 @@ approach; to work on an open issue, say so in a comment on it.
     the guide's sample data, and a guide chapter whose tested examples (`<!-- test: … -->`)
     change.
 
-  After a merge, main runs everything (except for documentation alone).
+  After a merge, main and the release branches (`release/1.0.x`) run everything (except for
+  documentation alone). A run there is never cancelled by the next merge: it finishes, and then
+  the newest commit is tested (#1897). A push to a pull request does cancel its older run.
+
+  A pull request with the label `do-not-merge` isn't tested (#1897): its `test` check fails and
+  says so, and the other test jobs are skipped. Take the label off and the "Test when no longer
+  held" workflow starts the CI run of the last commit again (on a pull request from a fork, start
+  it by hand). That run tests the merge with the base branch as it was at the last push, so merge
+  the base in first when it has moved. To have CI test a held pull request, take the label off
+  until the run has started.
 
   The required `test` check is two jobs side by side (#586): `test-main` (format, clippy,
   `cargo test --all`, conformance, browser, client and Python tests) and `test-oxigraph` (the
