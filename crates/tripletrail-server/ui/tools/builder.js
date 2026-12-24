@@ -836,12 +836,19 @@ const nameLink = (row, cls) => el("a", { class: cls, href: row.describe, title: 
 const base = () => ui.ctx.base;
 const mapLink = (row) => el("a", { href: ui.ctx.link("map", shown.ds, "feature=" + encodeURIComponent(row.iri)), "data-route": true,
   title: "Show " + (row.label || row.iri) + " on the Map page" }, "Map");
+/** `fetch` with the caller's key, like the page's other requests (#1821), so that the map draws
+ *  the results of a dataset closed to anonymous callers too. */
+function withKey(url, opts = {}) {
+  const { Authorization } = ui.requestHeaders(url);
+  return ui.fetch(url, { ...opts, headers: { ...opts.headers, ...(Authorization ? { Authorization } : {}) } });
+}
 /** The facets and the collections of the Map page, once per dataset and collection. */
 const mapFacts = new Map();
 function facts(ds, collection) {
   const key = ds + "\u0000" + collection;
   if (!mapFacts.has(key)) {
-    const get = (path) => ui.fetch(base() + "/" + encodeURIComponent(ds) + path).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    // With the caller's key, like the page's other requests (#1821). A failure is asked again.
+    const get = (path) => ui.api("GET", "/" + encodeURIComponent(ds) + path).catch(() => { mapFacts.delete(key); return null; });
     mapFacts.set(key, Promise.all([get("/tiles/facets/" + encodeURIComponent(collection)), get("/ogc/collections")])
       .then(([f, o]) => ({ facets: (f && f.facets) || [], others: ((o && o.collections) || []).map((x) => x.id) })));
   }
@@ -914,7 +921,7 @@ function mapView(rows, c, none) {
     } };
   fill(rows, none);
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--brand").trim();
-  SearchMap.show(canvas, { get: ui.fetch, base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.map, rows, accent, hover: lit,
+  SearchMap.show(canvas, { get: withKey, base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.map, rows, accent, hover: lit,
     open: (i) => { location.href = me.rows[i].describe; },
     moving: () => { if (me.follow) clearTimeout(timer); }, moved: () => { if (me.follow) searchView(); },
     tools: (map) => MapTools.panel({ map, ui, icon, id: "sb-map-tools", areaOnly: true, pref: Where.next,

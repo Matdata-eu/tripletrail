@@ -794,7 +794,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/role/{name}` | 200 `leader` when the server takes writes to the dataset; 503 `follower` (a read replica), `read-only` or `lease-expired` (a leader past its lease's deadline); open without a token, for load balancers ([promotion](#read-replicas)) |
 | `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. While the datasets open, a request for one that isn't open yet answers 503 with `Retry-After`, not 404. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
 | `GET /$/status` | readiness per dataset |
-| `GET /$/server` | version, uptime, settings, datasets, and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live) |
+| `GET /$/server` | version, uptime, settings, datasets, who may change datasets (`changes`: `auth-config`, the callers its configuration lets, `admin-token`, or `open`, anyone), and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live) |
 | `GET /$/datasets` | datasets and aliases, with Fuseki's `ds.name`, `ds.state`, `ds.services` and ours (mode, location, aliases...), and the `title` and `description` the `--catalog` file gives them (on the name, or the alias that names it), which the Datasets page shows |
 | `GET /$/datasets/{name}` | one of them, with triple and graph counts |
 | `GET /$/datasets/{name}/profile` | what the dataset contains, for generated shapes and the map: see [Dataset profile](#dataset-profile) |
@@ -2947,7 +2947,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
 - `/$/datasets` and `/$/stats` list only the datasets the caller may read, and
   `/.well-known/void` describes only those. `/$/server`, `/$/metrics`, `/$/status` and
   `/$/limits` name every dataset, so with policies they need `tripletrail:admin` or
-  `tripletrail:monitor` (give the Prometheus scraper a key in that group). With policies,
+  `tripletrail:monitor` (give the Prometheus scraper a key in that group). These two groups
+  also see every dataset in `/$/stats` (#1808): counts and sizes, not the data. With policies,
   `/$/tasks` and `/$/backups-list` show anyone else only the tasks and backups of the datasets
   they administer (#1535).
 - `sg:readGraph <g>` (repeatable) lets the caller read only those graphs of the dataset (#201);
@@ -3165,7 +3166,7 @@ the API the access pages use:
   it is closed (policies are on and none apply to it); the API keys (label, agent, groups,
   datasets, expiry, and the first 8 hex digits of the hash as an id, never the hash); the
   users (name, agent, groups, datasets, expiry; never the password hash); the
-  groups in use, with how many keys and which policies name them; anonymous access and the
+  groups in use, with how many keys and users are in them and which policies name them; anonymous access and the
   trusted headers.
 - `GET /$/access/datasets/{name}/graphs`: the named graphs, with their triple counts and a
   label (`dct:title` or `rdfs:label` of the graph, in any graph), for the graph access matrix.
@@ -3270,7 +3271,7 @@ Once one dataset has policies, every dataset without any is closed to all but ad
 each dataset its policies before opening one to the public.
 
 The UI's **Access** page (`/$/ui/access`) is built on this API: an overview of the datasets
-(with a warning for the closed ones), the API keys (create one, shown once, or revoke one) and the groups, an anonymous access switch, and per dataset a graph
+(with a warning for the closed ones, and each one's `admins`), the API keys (create one, shown once, or revoke one), the password users (changed in the configuration file) and the groups, an anonymous access switch, and per dataset a graph
 access matrix. Its rows are the graphs (with "All graphs" and the default graph), its columns
 the policies, one per group or agent (a new column makes a policy
 `urn:tripletrail:access:{dataset}:{name}`), and each cell is none, read, add only, read and
@@ -4060,7 +4061,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   [Importing files](#importing-files).
 - **Workbench** (`/$/ui/workbench/{workspace}/{file}`): develop shapes, rules and queries in a
   [workspace](#workbench-workspaces), described below.
-- **Access** (`/$/ui/access`): API keys, groups, anonymous access and who may read and write
+- **Access** (`/$/ui/access`): API keys, users, groups, dataset admins, anonymous access and who may read and write
   each dataset and graph, with a history of the changes (see
   [The access admin API](#the-access-admin-api)). It needs `--auth-config`.
 - **Tasks & backups**: background tasks, and backups with restore.

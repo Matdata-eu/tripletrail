@@ -90,6 +90,9 @@ test("the Server page shows memory, disk, requests and a row per dataset, each e
   assert.ok(tiles >= 8, `${tiles} figures`);
   assert.equal(await page.locator("#server-stats .stat-hint").count(), tiles);
 
+  // Without tokens or --auth-config, the page warns that anyone can change datasets.
+  assert.match(await page.locator("#server-kv").innerText(), /open: anyone who reaches the server can change datasets/);
+
   const row = page.locator("#server-datasets tbody tr").filter({ hasText: "ds" });
   const cells = row.locator("td");
   assert.equal(await cells.nth(1).innerText(), "158");
