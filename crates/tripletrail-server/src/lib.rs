@@ -3262,10 +3262,15 @@ fn route(
         }
         context.caller = Some(caller);
     }
-    if !matches!(
-        segments.as_slice(),
-        ["$", "ping" | "ready"] | ["$", "role", _]
-    ) {
+    // Health checks are never limited, nor are the web UIs' own files: one page is some fifty of
+    // them at once, which a limit meant for the API would leave half loaded (#1805).
+    let unlimited = match segments.as_slice() {
+        ["$", "ping" | "ready"] | ["$", "role", _] => true,
+        ["$", "ui", ..] => matches!(method, Method::Get | Method::Head),
+        ["~", ..] => state.options.tools && matches!(method, Method::Get | Method::Head),
+        _ => false,
+    };
+    if !unlimited {
         let caller = context.caller.as_ref();
         match limits::admit_caller(
             state,
@@ -5239,7 +5244,10 @@ fn shacl_service(
         .transpose()?;
     let body = read_body(request, state.options.max_body)?;
     let mut shapes = Graph::new();
-    for triple in RdfParser::from_format(format).for_slice(body.as_bytes()) {
+    for triple in RdfParser::from_format(format)
+        .for_slice(body.as_bytes())
+        .with_document_loader(tripletrail::store::no_remote_context)
+    {
         let triple = triple.map_err(|e| HttpError::bad_request(format!("The shapes: {e}")))?;
         shapes.insert(&tripletrail::oxigraph::model::Triple::from(triple));
     }
@@ -6145,7 +6153,11 @@ fn graph_store_rows(
                         .with_base_iri(n.as_str())
                         .map_err(|e| HttpError::bad_request(e.to_string()))?;
                 }
-                for quad in parser.with_default_graph(graph.clone()).for_slice(&part) {
+                for quad in parser
+                    .with_default_graph(graph.clone())
+                    .for_slice(&part)
+                    .with_document_loader(tripletrail::store::no_remote_context)
+                {
                     let quad = quad.map_err(|e| HttpError::bad_request(e.to_string()))?;
                     if quad.graph_name != graph {
                         return Err(HttpError(
@@ -6387,7 +6399,11 @@ pub(crate) fn graph_store(
             for (format, part) in &parts {
                 // Each part's blank nodes are its own, as on Fuseki (#840); a large body is
                 // scoped the same way by `Engine::load` below.
-                for quad in parser(*format)?.rename_blank_nodes().for_slice(part) {
+                for quad in parser(*format)?
+                    .rename_blank_nodes()
+                    .for_slice(part)
+                    .with_document_loader(tripletrail::store::no_remote_context)
+                {
                     let quad = quad.map_err(|e| HttpError::bad_request(e.to_string()))?;
                     // With write access to some graphs only (#201), a quad body may not name
                     // another graph than the target.

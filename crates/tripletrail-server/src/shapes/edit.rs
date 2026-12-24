@@ -977,8 +977,7 @@ fn profiled(a: &Active, p: &NamedOrBlankNode) -> Vec<&'static str> {
 /// Takes from `p` in `g` the profiled constraints (with their lists), except `keep`, the one a
 /// change sets: copied into an own file, they would be checked (#1186).
 fn drop_profiled(g: &mut Graph, p: NamedOrBlankNodeRef<'_>, keep: &NamedNode) {
-    for name in PROFILED {
-        let predicate = sh(name);
+    for predicate in shapes::profiled_predicates() {
         if predicate == *keep {
             continue;
         }

@@ -332,7 +332,7 @@ ex:OrderShape a sh:NodeShape ;
     const r = await fetch(url, { method, headers, body });
     const text = await r.text();
     if (!r.ok) {
-      if (r.status === 401) ui.openToken("The workspace needs the admin token.");
+      if (r.status === 401) ui.openToken(`The workspace needs ${ui.credential}.`);
       throw new ui.ApiError(r.status, text.trim() || r.statusText);
     }
     return { text, type: (r.headers.get("Content-Type") || "").split(";")[0] };
@@ -2116,7 +2116,7 @@ steps:
         d.close();
         ui.toast(`${ds.value}'s shapes are now version ${r.version} (${r.files} files).`, "ok");
       } catch (err) {
-        fill(msg, el("span", { class: "error" }, err.status === 401 || err.status === 403 ? "Promoting shapes needs the admin token." : err.message));
+        fill(msg, el("span", { class: "error" }, err.status === 401 || err.status === 403 ? `Promoting shapes needs ${ui.credential}.` : err.message));
       }
     };
     d.append(el("form", { method: "dialog", onsubmit: go },
@@ -2156,7 +2156,7 @@ steps:
         d.close();
         ui.toast(`Pulled ${r.git.commit.slice(0, 10)}: ${r.changed.length ? r.changed.length + " files changed" : "nothing changed"}.`, "ok");
       } catch (err) {
-        fill(msg, el("span", { class: "error" }, err.status === 403 ? "Pulling from git needs the admin token." : err.message));
+        fill(msg, el("span", { class: "error" }, err.status === 403 ? `Pulling from git needs ${ui.credential}.` : err.message));
       }
     };
     d.append(el("form", { method: "dialog", onsubmit: go },
