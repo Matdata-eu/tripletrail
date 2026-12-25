@@ -6209,7 +6209,10 @@ curl http://localhost:7878/kg/api/openapi.json
   or with authentication a policy that may write those graphs; under row-level rules writes go
   through SPARQL only (403).
 - **`/{ds}/api/openapi.json`** (and **`openapi.yaml`**, the same as YAML) is an OpenAPI 3.1 definition made from the same shapes: a path
-  per dataset and per record, with their reads and writes, and a schema per dataset. A list
+  per dataset and per record, with their reads and writes, and three schemas per dataset: a
+  record as it is read (`Station`), the body of a `POST` or `PUT` (`StationInput`: the keys that
+  can be written, none required, a reference as an IRI or `{"id": …}`) and that of a `PATCH`
+  (`StationPatch`, where a key may also be `null`) (#2004). A list
   names every parameter it takes (`f`, `limit`, `offset`, `timeout`, `q` when the dataset
   has a label, `bbox` when it has a geometry, and a key filter per key), its answers in each
   format `f` names (`application/ld+json`, `application/json`, `application/geo+json` for a
