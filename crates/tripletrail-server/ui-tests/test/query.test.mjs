@@ -200,6 +200,33 @@ test("Query: an update shows one line saying it succeeded, and a failed one its 
   }
 });
 
+test("Query: a query is saved in a dataset, whose /sparql takes queries only", async (t) => {
+  const page = await openQuery(t, STATIONS);
+  // What MatGUI's settings keep for "a workspace in a SPARQL endpoint".
+  await page.evaluate(async () => {
+    const { matgui } = await import("/$/ui/tools/query.js");
+    const yasgui = matgui();
+    yasgui.persistentConfig.addOrUpdateWorkspace({
+      id: "team", type: "sparql", label: "Team",
+      endpoint: yasgui.getTab().getEndpoint(), workspaceIri: "https://example.org/ws",
+    });
+    yasgui.getTab().saveManagedQueryOrSaveAsManagedQuery();
+  });
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("All stations");
+  const sent = page.waitForResponse((r) => (r.request().postData() ?? "").startsWith("update="));
+  await page.getByRole("button", { name: "Save", exact: true }).last().click();
+  const response = await sent;
+  assert.match(response.url(), /\/ds$/); // the address that takes both
+  assert.equal(response.status(), 200);
+  const saved = await fetch(base + "/ds/sparql", {
+    method: "POST",
+    headers: { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json" },
+    body: `ASK { ?q a <https://matdata.eu/ns/yasgui#ManagedQuery> ;
+             <http://www.w3.org/2000/01/rdf-schema#label> "All stations" }`,
+  });
+  assert.equal((await saved.json()).boolean, true);
+});
+
 test("Query: the guide's route draws as one line on the Geo tab of the results", async (t) => {
   const route = `PREFIX ex:   <${EX}>
 PREFIX geo:  <http://www.opengis.net/ont/geosparql#>

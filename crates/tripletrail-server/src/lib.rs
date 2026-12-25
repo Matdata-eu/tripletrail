@@ -4515,7 +4515,9 @@ pub(crate) fn protocol(
 /// Why an update sent to `path`, an address that takes queries only, is refused.
 fn queries_only(path: &str) -> String {
     let dataset = path.rsplit_once('/').map_or("", |(dataset, _)| dataset);
-    format!("{path} takes queries only: send updates to {dataset}/update")
+    format!(
+        "{path} takes queries only: send updates to {dataset}/update, or to {dataset}, which takes both"
+    )
 }
 
 /// The `$name=<term>` parameters of a SPARQL Protocol request (#1522): values for the
