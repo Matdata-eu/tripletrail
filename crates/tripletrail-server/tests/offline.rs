@@ -627,3 +627,47 @@ fn store_compact_drops_dead_terms() {
     );
     assert!(!refused.status.success());
 }
+
+/// #2052, #2086: a predicate that RDF/XML can't write fails the command with its name, and
+/// leaves no half file; blank nodes keep apart and their labels are XML names.
+#[test]
+fn rdf_xml_is_whole_or_an_error() {
+    let dir = scratch("rdf-xml");
+    std::fs::write(
+        dir.join("bad.nt"),
+        "<http://ex/a> <http://ex/p> \"1\" .\n<http://ex/a> <http://ex/12> \"2\" .\n",
+    )
+    .unwrap();
+    for args in [
+        &["convert", "bad.nt", "--output", "bad.rdf"][..],
+        &["convert", "bad.nt", "--to", "rdf"],
+        &[
+            "query",
+            "--data",
+            "bad.nt",
+            "--query",
+            "CONSTRUCT WHERE { ?s ?p ?o }",
+            "--output",
+            "bad.rdf",
+        ],
+    ] {
+        let out = tripletrail(&dir, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("RDF/XML cannot write the predicate <http://ex/12>"),
+            "{error}"
+        );
+        assert!(!dir.join("bad.rdf").exists(), "{args:?}");
+    }
+    std::fs::write(
+        dir.join("nodes.nt"),
+        "_:03c2 <http://ex/p> _:x03c2 .\n_:x03c2 <http://ex/q> _:03c2 .\n",
+    )
+    .unwrap();
+    ok(tripletrail(
+        &dir,
+        &["convert", "nodes.nt", "--output", "nodes.rdf"],
+    ));
+    ok(tripletrail(&dir, &["diff", "nodes.nt", "nodes.rdf"]));
+}

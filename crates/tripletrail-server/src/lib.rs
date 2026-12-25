@@ -1710,19 +1710,35 @@ impl Reply {
         }
     }
 
-    /// A body written by `write` on another thread while it is being sent.
+    /// A body written by `write` on another thread while it is being sent. An error before
+    /// anything of the body is ready is the answer's status; a later one cuts the body off, so
+    /// that a client doesn't take it for a whole one (#2052).
     pub(crate) fn stream(
         content_type: &str,
         write: impl FnOnce(&mut dyn Write) -> std::io::Result<()> + Send + 'static,
     ) -> Result<Self, HttpError> {
-        let (reader, mut writer) = std::io::pipe()?;
+        let (mut pipe, writer) = std::io::pipe()?;
+        // Stays an error when `write` panics.
+        let outcome = Arc::new(Mutex::new(Err(std::io::Error::other(
+            "the answer ended before it was complete",
+        ))));
+        let written = outcome.clone();
         run_deep(move || {
-            let mut buffered = std::io::BufWriter::with_capacity(64 * 1024, &mut writer);
-            // An error here (a timeout, the client leaving) ends the body early.
-            if write(&mut buffered).is_ok() {
-                let _ = buffered.flush();
-            }
+            let mut buffered = std::io::BufWriter::with_capacity(64 * 1024, writer);
+            // An error here is a timeout, the client leaving, or data the format can't hold.
+            let result = write(&mut buffered).and_then(|()| buffered.flush());
+            *written.lock_unpoisoned() = result;
+            // Without writing what is left in the buffer after an error. This closes the pipe,
+            // after the outcome is set.
+            drop(buffered.into_parts());
         });
+        let mut first = vec![0; 8 * 1024];
+        let n = pipe.read(&mut first)?;
+        first.truncate(n);
+        if n == 0 {
+            std::mem::replace(&mut *outcome.lock_unpoisoned(), Ok(())).map_err(io_to_http)?;
+        }
+        let reader = std::io::Cursor::new(first).chain(Streamed { pipe, outcome });
         Ok(Self {
             status: 200,
             content_type: Some(content_type.to_owned()),
@@ -1730,6 +1746,22 @@ impl Reply {
             length: None,
             headers: Vec::new(),
         })
+    }
+}
+
+/// The rest of a [`Reply::stream`]: at the end of the pipe, whether that is the whole body.
+struct Streamed {
+    pipe: std::io::PipeReader,
+    outcome: Arc<Mutex<std::io::Result<()>>>,
+}
+
+impl Read for Streamed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.pipe.read(buf)?;
+        if n == 0 && !buf.is_empty() {
+            std::mem::replace(&mut *self.outcome.lock_unpoisoned(), Ok(()))?;
+        }
+        Ok(n)
     }
 }
 
@@ -6142,6 +6174,11 @@ impl Read for Pulled {
 fn io_to_http(e: std::io::Error) -> HttpError {
     match e.downcast::<tripletrail::oxigraph::sparql::QueryEvaluationError>() {
         Ok(e) => tripletrail::Error::from(e).into(),
+        // What a serializer refuses: the data has no form in the format asked for.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => HttpError(
+            406,
+            format!("{e}. Ask for another format, such as Turtle or N-Triples"),
+        ),
         Err(e) => e.into(),
     }
 }
