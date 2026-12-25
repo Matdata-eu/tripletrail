@@ -1585,6 +1585,7 @@ pub fn function_table() -> FunctionTable {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
+            one_space(&a, &b).then_some(())?;
             let Geometry::Point(p) = b.geometry else {
                 return None;
             };
@@ -1604,6 +1605,7 @@ pub fn function_table() -> FunctionTable {
         func(|args| {
             let [l, p] = args else { return None };
             let (l, p) = (geom(l)?, geom(p)?);
+            one_space(&l, &p).then_some(())?;
             let Geometry::Point(p) = p.geometry else {
                 return None;
             };
@@ -1670,6 +1672,12 @@ pub fn function_table() -> FunctionTable {
         .map(|(name, f)| {
             let keeps_2d = KEEP_2D.iter().any(|k| name.as_str().ends_with(k));
             let f = if keeps_2d { f } else { zm_aware(f) };
+            let local = name.as_str().strip_prefix(ST);
+            let f = if local.is_some_and(|n| ONE_SPACE.contains(&n)) {
+                in_one_space(f)
+            } else {
+                f
+            };
             (name, contain_panics(f))
         })
         .collect()
@@ -1698,6 +1706,35 @@ const KEEP_2D: [&str; 9] = [
     "ST_AsText",
     "/boundingCircle",
 ];
+
+/// The `st:` functions of several geometries that don't call [`one_space`] themselves, most of
+/// them with a point or a box beside the geometry they are about: [`in_one_space`] does it for
+/// them (#2011). `tests/mixed_crs.rs` finds a function that is missing here.
+const ONE_SPACE: [&str; 12] = [
+    "ST_AddPoint",
+    "ST_Angle",
+    "ST_Azimuth",
+    "ST_DistanceSpheroid",
+    "ST_LargestEmptyCircle",
+    "ST_MakePolygon",
+    "ST_MinkowskiSum",
+    "ST_RemoveIrrelevantPointsForView",
+    "ST_Rotate",
+    "ST_SetPoint",
+    "ST_VoronoiLines",
+    "ST_VoronoiPolygons",
+];
+
+/// `f`, with no value for geometries in two coordinate systems ([`one_space`]).
+fn in_one_space(f: Func) -> Func {
+    func(move |args| {
+        let mut geometries = args.iter().filter_map(geom);
+        if let Some(first) = geometries.next() {
+            geometries.all(|g| one_space(&first, &g)).then_some(())?;
+        }
+        f(args)
+    })
+}
 
 /// Runs `f` with its Z/M inputs as the sources of the Z and M of its geometry result.
 fn zm_aware(f: Func) -> Func {

@@ -19,3 +19,33 @@ pub use update::*;
 /// (#782). No query can name them (`-` is not allowed in a variable name), so an engine can
 /// tell these operations from an update written the same way.
 pub const COPY_VARIABLES: [&str; 3] = ["copy-s", "copy-p", "copy-o"];
+
+/// tripletrail: what a copy from a named graph was written as, told by the name of its subject
+/// variable (#2077): the engine leaves the target of a `COPY` or `MOVE` alone when the source
+/// does not exist, and without `SILENT` such a copy is an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyFrom {
+    /// `COPY` and `MOVE`, which a `DROP SILENT` of the target precedes; not `ADD`.
+    pub replaces: bool,
+    pub silent: bool,
+}
+
+impl CopyFrom {
+    /// The subject variable of such a copy.
+    pub fn subject(self) -> &'static str {
+        match (self.replaces, self.silent) {
+            (true, true) => COPY_VARIABLES[0],
+            (true, false) => "copy-s-strict",
+            (false, true) => "add-s",
+            (false, false) => "add-s-strict",
+        }
+    }
+
+    /// The copy whose subject variable has this name.
+    pub fn of_subject(name: &str) -> Option<Self> {
+        [(true, true), (true, false), (false, true), (false, false)]
+            .into_iter()
+            .map(|(replaces, silent)| Self { replaces, silent })
+            .find(|c| c.subject() == name)
+    }
+}

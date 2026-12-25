@@ -2176,6 +2176,17 @@ impl Engine {
         Self::parse_update(update).map(|_| ())
     }
 
+    /// As [`Engine::check_update`], with values for its variables
+    /// ([`UpdateOptions::substitutions`]). Those of variables the update does not have are
+    /// taken out of `substitutions`, for a protocol that ignores them.
+    pub fn check_bound_update(
+        update: &str,
+        substitutions: &mut Vec<(Variable, Term)>,
+    ) -> Result<(), Error> {
+        let update = Self::parse_update(update)?;
+        bindings::keep_used(&update, substitutions)
+    }
+
     /// Whether every operation of `update` only removes data: `DELETE DATA`, `DELETE WHERE`,
     /// `DELETE` without `INSERT`, `CLEAR` and `DROP`. False when it does not parse. A server
     /// lets such updates through when a dataset is over its storage quota.
@@ -4228,16 +4239,49 @@ impl Engine {
         options: &UpdateOptions,
     ) -> Result<Option<UpdateCounts>, Error> {
         let hints = Hints::parse(update).map_err(Error::Request)?;
-        self.scope(hints, || self.update_hinted(update, options))
+        self.scope(hints, || {
+            let update = self.with_validity(|| {
+                Self::parse_update_with_base(update, options.base_iri.as_deref())
+            })?;
+            self.update_parsed(update, options)
+        })
     }
 
-    fn update_hinted(
+    /// Runs several updates as one: all of them or none. Each is a text with the values of its
+    /// own variables, bound as [`UpdateOptions::substitutions`], which are left empty here.
+    pub fn update_all(
         &self,
-        update: &str,
+        updates: &[(String, Vec<(Variable, Term)>)],
         options: &UpdateOptions,
     ) -> Result<Option<UpdateCounts>, Error> {
-        let mut update = self
-            .with_validity(|| Self::parse_update_with_base(update, options.base_iri.as_deref()))?;
+        let texts: Vec<&str> = updates.iter().map(|(text, _)| text.as_str()).collect();
+        let hints = Hints::parse(&texts.join("\n")).map_err(Error::Request)?;
+        self.scope(hints, || {
+            let update = self.with_validity(|| {
+                let mut all = spargebra::Update {
+                    base_iri: None,
+                    operations: Vec::new(),
+                };
+                for (text, substitutions) in updates {
+                    let mut update =
+                        Self::parse_update_with_base(text, options.base_iri.as_deref())?;
+                    if !substitutions.is_empty() {
+                        bindings::bind_update(&mut update, substitutions)?;
+                    }
+                    all.base_iri = update.base_iri.or(all.base_iri);
+                    all.operations.append(&mut update.operations);
+                }
+                Ok::<_, Error>(all)
+            })?;
+            self.update_parsed(update, options)
+        })
+    }
+
+    fn update_parsed(
+        &self,
+        mut update: spargebra::Update,
+        options: &UpdateOptions,
+    ) -> Result<Option<UpdateCounts>, Error> {
         if let Some((default, named)) = &options.using {
             for operation in &mut update.operations {
                 if let spargebra::GraphUpdateOperation::DeleteInsert { using, .. } = operation {
