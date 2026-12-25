@@ -720,8 +720,11 @@ fn node_shapes(graph: &Graph) -> Vec<NamedOrBlankNode> {
         .triples_for_predicate(&sh("property"))
         .filter_map(|t| node_of(t.object))
         .collect();
+    // Nor is a blank node that another shape holds: a member of `sh:or`, the shape of `sh:not`,
+    // `sh:node` or `sh:qualifiedValueShape` (#2018). It has no address of its own.
+    let held = |n: &NamedOrBlankNode| matches!(n, NamedOrBlankNode::BlankNode(b) if graph.triples_for_object(b).next().is_some());
     for n in typed.chain(others) {
-        if !out.contains(&n) && !properties.contains(&n) {
+        if !out.contains(&n) && !properties.contains(&n) && !held(&n) {
             out.push(n);
         }
     }
@@ -1428,11 +1431,16 @@ fn object(c: &Change) -> Result<Option<Term>, HttpError> {
                 .into(),
             None => Literal::new_simple_literal(s).into(),
         }),
-        (Value::Number(n), Kind::Number) => Some(if n.is_i64() || n.is_u64() {
-            Literal::new_typed_literal(n.to_string(), xsd::INTEGER).into()
-        } else {
-            Literal::new_typed_literal(n.to_string(), xsd::DECIMAL).into()
-        }),
+        (Value::Number(n), Kind::Number) => {
+            let dt = if n.is_f64() {
+                xsd::DECIMAL
+            } else {
+                xsd::INTEGER
+            };
+            let text = crate::json_number::lexical(n, dt)
+                .ok_or_else(|| bad(format!("{name}: {n} is too large or too small")))?;
+            Some(Literal::new_typed_literal(text, dt).into())
+        }
         (Value::String(s), Kind::Number) => {
             s.parse::<f64>()
                 .map_err(|_| bad(format!("{name} is a number, not {s}")))?;

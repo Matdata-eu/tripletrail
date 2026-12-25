@@ -342,7 +342,7 @@ fn term(v: &Value) -> Option<Term> {
             } else {
                 xsd::INTEGER
             };
-            Literal::new_typed_literal(n.to_string(), dt).into()
+            Literal::new_typed_literal(crate::json_number::lexical(n, dt)?, dt).into()
         }
         Value::String(s) => Literal::new_simple_literal(s).into(),
         Value::Object(o) => {

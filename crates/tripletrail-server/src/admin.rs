@@ -681,6 +681,21 @@ fn monitors(caller: Option<&crate::auth::Caller>) -> bool {
     caller.is_some_and(|c| c.is_admin() || c.in_group(crate::auth::MONITOR))
 }
 
+/// Whether the caller sees the figures of the dataset or alias `name`: one that it may read, or
+/// in the monitor group one that its key is not kept from (#2102).
+fn sees_figures(
+    state: &State,
+    caller: Option<&crate::auth::Caller>,
+    registry: &Registry,
+    name: &str,
+) -> bool {
+    let target = registry.resolve(name).map(|e| e.name.clone());
+    let mut names = vec![name];
+    names.extend(target.as_deref());
+    (monitors(caller) && caller.is_none_or(|c| c.may_use(&names)))
+        || readable(state, caller, registry, name)
+}
+
 /// Whether the caller may read the dataset or alias `name` (unknown names count as readable;
 /// the caller learns nothing from them).
 fn readable(
@@ -808,7 +823,8 @@ fn scope<'a>(
         (Method::Post, ["datasets"]) => new_dataset(),
         _ if limited => {
             listing
-                || (get && matches!(rest, ["datasets"] | ["datasets", _]))
+                || (get && matches!(rest, ["datasets" | "stats"] | ["datasets" | "stats", _]))
+                || (get && matches!(rest, ["limits", _]))
                 || matches!(rest, ["ping" | "ready"] | ["role", _])
         }
         // Binding a repository names files and URLs of the server: server admins only.
@@ -1216,14 +1232,14 @@ pub(crate) fn route(
             let datasets: serde_json::Map<String, Value> = registry
                 .datasets
                 .values()
-                .filter(|e| monitors(caller) || readable(state, caller, &registry, &e.name))
+                .filter(|e| sees_figures(state, caller, &registry, &e.name))
                 .map(|e| (format!("/{}", e.name), stats_json(state, &registry, e)))
                 .collect();
             Ok(json_reply(200, &json!({ "datasets": datasets })))
         }
         ["stats", name] if get => {
             let registry = state.registry.read_unpoisoned();
-            if !monitors(caller) && !readable(state, caller, &registry, name) {
+            if !sees_figures(state, caller, &registry, name) {
                 return Err(HttpError(404, format!("No dataset {name}")));
             }
             let entry = registry

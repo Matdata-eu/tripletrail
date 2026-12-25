@@ -3,8 +3,8 @@
 
 use oxigraph::model::{Literal, Term};
 use oxsdatatypes::{
-    Boolean, Date, DateTime, DayTimeDuration, Decimal, Double, Duration, Float, GDay, GMonth,
-    GMonthDay, GYear, GYearMonth, Time, YearMonthDuration,
+    Boolean, Date, DateTime, DayTimeDuration, Double, Duration, Float, GDay, GMonth, GMonthDay,
+    GYear, GYearMonth, Time, YearMonthDuration,
 };
 use std::cmp::Ordering;
 use std::str::FromStr;
@@ -61,6 +61,18 @@ fn parse_integer(s: &str) -> Option<i128> {
     s.parse().ok()
 }
 
+/// Whether `s` is an `xsd:decimal`, of any number of digits: SPARQL computes with 18 decimals,
+/// which is no reason to call a longer one invalid (#2006).
+fn is_decimal(s: &str) -> bool {
+    let s = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let (whole, fraction) = s.split_once('.').unwrap_or((s, ""));
+    whole.len() + fraction.len() > 0
+        && whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+}
+
 fn value(l: &Literal) -> Option<Value<'_>> {
     let dt = l.datatype().as_str();
     let name = dt.strip_prefix(XSD)?;
@@ -68,7 +80,7 @@ fn value(l: &Literal) -> Option<Value<'_>> {
     Some(match name {
         "string" => Value::String(v),
         "boolean" => Value::Boolean(bool::from(Boolean::from_str(v).ok()?)),
-        "decimal" => Value::Number(Decimal::from_str(v).ok()?.to_string().parse().ok()?),
+        "decimal" if is_decimal(v) => Value::Number(v.parse().ok()?),
         "double" => Value::Number(f64::from(Double::from_str(v).ok()?)),
         "float" => Value::Number(f32::from(Float::from_str(v).ok()?).into()),
         "dateTime" | "dateTimeStamp" => Value::DateTime(DateTime::from_str(v).ok()?),
@@ -143,7 +155,7 @@ pub fn has_datatype(l: &Literal, datatype: &str) -> bool {
     let v = l.value();
     match name {
         "boolean" => Boolean::from_str(v).is_ok(),
-        "decimal" => Decimal::from_str(v).is_ok(),
+        "decimal" => is_decimal(v),
         "double" => Double::from_str(v).is_ok(),
         "float" => Float::from_str(v).is_ok(),
         "dateTime" => DateTime::from_str(v).is_ok(),
@@ -192,6 +204,36 @@ mod tests {
 
     fn typed(v: &str, dt: &str) -> Term {
         Literal::new_typed_literal(v, NamedNode::new_unchecked(format!("{XSD}{dt}"))).into()
+    }
+
+    #[test]
+    fn decimals_of_any_length() {
+        for v in [
+            "1",
+            "-1.5",
+            "+.5",
+            "1.",
+            "0.12345678901234567891",
+            "12345678901234567890123.5",
+        ] {
+            let Term::Literal(l) = typed(v, "decimal") else {
+                panic!()
+            };
+            assert!(has_datatype(&l, &format!("{XSD}decimal")), "{v}");
+        }
+        for v in ["", ".", "1e2", "--1", "1.2.3", "INF"] {
+            let Term::Literal(l) = typed(v, "decimal") else {
+                panic!()
+            };
+            assert!(!has_datatype(&l, &format!("{XSD}decimal")), "{v}");
+        }
+        assert_eq!(
+            compare(
+                &typed("0.12345678901234567891", "decimal"),
+                &typed("1", "integer")
+            ),
+            Some(Ordering::Less)
+        );
     }
 
     #[test]

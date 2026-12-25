@@ -84,6 +84,9 @@ const RESERVED: &[&str] = &["id", "type", "truncated", "@context"];
 #[derive(Clone)]
 pub(crate) struct ApiSet {
     slug: String,
+    /// The name it had up to 1.0.0-rc.1, `work-order` for `WorkOrder` (#2008): it still answers
+    /// to it, and nothing lists it.
+    was: Option<String>,
     /// The node shape.
     node: Term,
     class: NamedNode,
@@ -197,6 +200,7 @@ fn sets_heap(sets: &[ApiSet]) -> usize {
         .map(|s| {
             size_of::<ApiSet>()
                 + s.slug.capacity()
+                + s.was.as_ref().map_or(0, String::capacity)
                 + s.title.capacity()
                 + s.class.as_str().len()
                 + s.label.as_ref().map_or(0, String::capacity)
@@ -493,19 +497,19 @@ fn features(
         .iter()
         .filter_map(|r| Some(format!("<{}>", r.get("id")?.as_str()?)))
         .collect();
-    let mut found: HashMap<String, Vec<String>> = HashMap::new();
+    let mut found: HashMap<String, Vec<Term>> = HashMap::new();
     if !ids.is_empty() {
         let query = format!(
-            "SELECT DISTINCT ?f (<{GEOF}asGeoJSON>(?w) AS ?g) WHERE {{ VALUES ?f {{ {} }} {} }}",
+            "SELECT DISTINCT ?f ?w WHERE {{ VALUES ?f {{ {} }} {} }}",
             ids.join(" "),
             ways.only("?f", &ids).pattern("?f", "?w")
         );
         for row in run(entry, &query, timeout, view)? {
-            if let (Some(Term::NamedNode(f)), Some(Term::Literal(g))) = (&row[0], &row[1]) {
+            if let (Some(Term::NamedNode(f)), Some(w @ Term::Literal(_))) = (&row[0], &row[1]) {
                 found
                     .entry(f.as_str().to_owned())
                     .or_default()
-                    .push(g.value().to_owned());
+                    .push(w.clone());
             }
         }
     }
@@ -517,12 +521,28 @@ fn features(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let mut texts = found.remove(&id).unwrap_or_default();
-            texts.sort();
-            let mut parts: Vec<Value> = texts
+            let geoms: Vec<_> = found
+                .remove(&id)
+                .unwrap_or_default()
                 .iter()
-                .filter_map(|t| serde_json::from_str(t).ok())
+                .filter_map(tripletrail::geo::parse_wkt_literal)
                 .collect();
+            let mut parts: Vec<Value> = if let [one] = &geoms[..] {
+                tripletrail::geo::as_geojson_value(one, None)
+                    .into_iter()
+                    .collect()
+            } else {
+                let mut texts: Vec<_> = geoms
+                    .iter()
+                    .filter_map(|g| tripletrail::geo::as_geojson(g))
+                    .collect();
+                texts.sort();
+                texts.dedup();
+                texts
+                    .iter()
+                    .filter_map(|t| serde_json::from_str(t).ok())
+                    .collect()
+            };
             let geometry = match parts.len() {
                 0 => Value::Null,
                 1 => parts.swap_remove(0),
@@ -618,9 +638,20 @@ fn reply(linked: bool, body: &Value) -> Reply {
 }
 
 fn find<'a>(sets: &'a [ApiSet], slug: &str) -> Result<&'a ApiSet, HttpError> {
+    lookup(sets, slug).ok_or_else(|| HttpError(404, format!("No class {slug}")))
+}
+
+/// The dataset `slug` names: by its name, else by the one it had up to 1.0.0-rc.1 (#2008), where
+/// no other dataset has that.
+fn lookup<'a>(sets: &'a [ApiSet], slug: &str) -> Option<&'a ApiSet> {
     sets.iter()
         .find(|s| s.slug == slug)
-        .ok_or_else(|| HttpError(404, format!("No class {slug}")))
+        .or_else(|| sets.iter().find(|s| s.was.as_deref() == Some(slug)))
+}
+
+/// The dataset that `name` names ([`lookup`]) or that is of the class with that IRI.
+fn lookup_class<'a>(sets: &'a [ApiSet], name: &str) -> Option<&'a ApiSet> {
+    lookup(sets, name).or_else(|| sets.iter().find(|s| s.class.as_str() == name))
 }
 
 /// A key of a REST dataset, as the OGC API's writes map a feature's properties onto it (#1087).
@@ -756,6 +787,13 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
     {
         return Ok(Arc::clone(sets));
     }
+    // Kept for every request: not stopped with this one.
+    let _outside = crate::stop::enter(None);
+    let view = &View {
+        stop: None,
+        turns: false,
+        ..view.clone()
+    };
     let shapes = crate::shapes::projected(state, entry, reader, view)?;
     let mut sets = make_sets(&shapes);
     file_most_specific(state, entry, view, &shapes, &mut sets)?;
@@ -820,7 +858,8 @@ pub(crate) fn sets_kept_or_fresh(
         refreshing.insert(key.clone())
     };
     if started {
-        let (state, entry, view) = (Arc::clone(state), Arc::clone(entry), view.clone());
+        // For every request: not stopped with this one.
+        let (state, entry, view) = (Arc::clone(state), Arc::clone(entry), view.detached());
         let mine = key.clone();
         std::thread::spawn(move || {
             // Done, failed or panicked, the refresh is over: a key left behind would keep
@@ -923,28 +962,25 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
             _ => None,
         }
     };
-    let targets = crate::ogc::targets_of(shapes);
+    let targets = crate::class_names::class_names(shapes);
     // The node shape of each target class: the first of them.
     let mut by_class: HashMap<NamedNode, NamedOrBlankNode> = HashMap::new();
-    for (node, class, _) in &targets {
+    for named in &targets {
         by_class
-            .entry(class.clone())
-            .or_insert_with(|| node.clone());
+            .entry(named.class.clone())
+            .or_insert_with(|| named.node.clone());
     }
     let mut memo = Embeds::new();
     let mut out: Vec<ApiSet> = Vec::new();
     let mut taken = HashSet::new();
     let mut listed = HashSet::new();
-    for (node, class, shared) in &targets {
-        let (node, shared) = (node.as_ref(), *shared);
+    for named in &targets {
+        let (node, class, shared) = (named.node.as_ref(), &named.class, named.shared);
         // A class that has a shape of its own is listed by that one.
         if shared && listed.contains(class) {
             continue;
         }
-        // A shape's key and name can't be those of several classes: each has its own name.
-        let slug = text(node, &tts("key"))
-            .filter(|_| !shared)
-            .unwrap_or_else(|| kebab(local_name(class.as_str())));
+        let slug = named.name.clone();
         if slug.is_empty()
             || !slug
                 .chars()
@@ -966,6 +1002,7 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
                 .unwrap_or_else(|| slug.clone()),
             description: text(node, &sh("description")),
             slug,
+            was: None,
             class: class.clone(),
             label,
             geometry,
@@ -980,6 +1017,19 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
             ),
             excludes: Vec::new(),
         });
+    }
+    // Of several classes or shapes with one name of before, the first had it.
+    let mut before = HashSet::new();
+    for named in targets.iter().filter(|n| n.own) {
+        let was = kebab(local_name(named.class.as_str()));
+        if was != named.name
+            && !before.contains(&was)
+            && let Some(set) = out.iter_mut().find(|s| s.slug == named.name)
+            && set.class == named.class
+        {
+            before.insert(was.clone());
+            set.was = Some(was);
+        }
     }
     out.sort_by(|a, b| a.slug.cmp(&b.slug));
     out
@@ -2862,6 +2912,58 @@ fn schema_name(slug: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{camel, kebab, schema_name};
+
+    /// What is kept for every request is not made short by the client that first asks for it
+    /// (ent#251): the same collections and classes come out when that client has left.
+    #[test]
+    fn a_client_that_left_leaves_what_is_kept_whole() {
+        use crate::stop::{Stop, enter};
+        use tripletrail::oxigraph::io::RdfFormat;
+        use tripletrail::shapes::Reader;
+        // Stations have a geometry of their own, and a link to one that has another: the
+        // second way is left out once a query says that no station needs it.
+        let ttl: String = (0..50)
+            .map(|i| {
+                format!(
+                    "<urn:s{i}> a <urn:Station> ; <urn:next> <urn:s{}> ; \
+                     <http://www.opengis.net/ont/geosparql#hasGeometry> <urn:g{i}> .\n\
+                     <urn:g{i}> <http://www.opengis.net/ont/geosparql#asWKT> \
+                     \"POINT({i} 1)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n",
+                    (i + 1) % 50
+                )
+            })
+            .collect();
+        let made = |left: bool| {
+            let engine = tripletrail::Engine::new_tripletrail();
+            engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+            let server = crate::Server::bind(
+                "127.0.0.1:0",
+                vec![("kg".to_owned(), engine)],
+                crate::Options::default(),
+            )
+            .unwrap();
+            let state = std::sync::Arc::clone(&server.state);
+            let entry = std::sync::Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+            let (stop, _) = Stop::new(None);
+            let _answering = enter(Some(std::sync::Arc::clone(&stop)));
+            if left {
+                stop.gone();
+            }
+            let view = crate::View::of(&crate::Context::default());
+            let sets = super::sets_for(&state, &entry, &view, Reader::Search).unwrap();
+            let (collections, _) =
+                crate::ogc::collections_for(&state, &entry, Reader::Map).unwrap();
+            assert!(!sets.is_empty() && !collections.is_empty());
+            let ways: Vec<String> = collections
+                .iter()
+                .map(|c| c.geometry.pattern("?f", "?g"))
+                .collect();
+            (sets.len(), ways)
+        };
+        let whole = made(false);
+        assert!(!whole.1.iter().any(|w| w.contains("UNION")), "{whole:?}");
+        assert_eq!(made(true), whole);
+    }
 
     /// After a write, the Search API's classes are made again on a thread (#1466): a request
     /// waits a moment for them, and past that answers those kept from before the write; one

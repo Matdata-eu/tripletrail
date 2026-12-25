@@ -1,0 +1,1 @@
+- The Import page types numbers written as `1.5e-04` as `xsd:double`. They stayed text (#2050).

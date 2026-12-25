@@ -29,7 +29,7 @@ pub(crate) mod write;
 pub(crate) use write::{Edit, allow, write};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
-const TTS: &str = "http://w3id.org/tripletrail/shapes#";
+pub(crate) const TTS: &str = "http://w3id.org/tripletrail/shapes#";
 const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
@@ -2004,6 +2004,11 @@ fn make_collections_in(
     view: &View,
     profiles: &[NamedNode],
 ) -> Result<Vec<Collection>, HttpError> {
+    // Those of the whole dataset are kept for every request: the client of the one that makes
+    // them does not stop them, as a query that failed for it could pass for an answer (a
+    // geometry way read whole, [`Ways::narrowed`](crate::geometry_ways::Ways::narrowed)).
+    // Those of a limited view stop, and are not kept then.
+    let _outside = view.stop.is_none().then(|| crate::stop::enter(None));
     let shapes = crate::shapes::projected_in(state, entry, reader, view, profiles)?;
     let mut collections = collections_of(&shapes)?;
     if reader == Reader::Map && view.fingerprint().is_none() && profiles.is_empty() {
@@ -2272,8 +2277,8 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
     // The classes whose validity the shapes declare (#302).
     let declared = tripletrail::validity::declarations(shapes);
     let mut listed = HashSet::new();
-    for (node, class, shared) in &targets_of(shapes) {
-        let (node, shared) = (node.as_ref(), *shared);
+    for named in &crate::class_names::class_names(shapes) {
+        let (node, class, shared) = (named.node.as_ref(), &named.class, named.shared);
         // A class that has a collection from a shape of its own keeps that one.
         if shared && listed.contains(class) {
             continue;
@@ -2281,10 +2286,7 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
         let Some(geometry) = crate::geometry_ways::Ways::of(shapes, node) else {
             continue;
         };
-        // A shape's key and name can't be those of several classes: each has its own name.
-        let id = text(node, &tts("key"))
-            .filter(|_| !shared)
-            .unwrap_or_else(|| local_name(class.as_str()).to_owned());
+        let id = named.name.clone();
         if !taken.insert(id.clone())
             || !id
                 .chars()
@@ -2835,14 +2837,14 @@ impl QueryTurns {
 
     /// Waits for a turn for a query of the request `view` reads for, at most `timeout`: 503
     /// when the request stops first (its client left, or `--map-timeout` passed) or the time
-    /// runs out. Work that is no request's (a warm-up, a facet index build: `view.stop` is
-    /// None) runs at once: it is kept for every request, one build at a time.
+    /// runs out. Other work (`view.turns` is false) runs at once: other requests' queries, and
+    /// what is kept for every request (a warm-up, a facet index build), one build at a time.
     pub(crate) fn take(
         &self,
         view: &View,
         timeout: Option<Duration>,
     ) -> Result<Turn<'_>, HttpError> {
-        if view.stop.is_none() {
+        if !view.turns {
             return Ok(Turn {
                 of: None,
                 held: false,
@@ -3900,6 +3902,10 @@ fn geometries(
                     .filter(|g| Some(g.geometry.coords_count()) == most)
                     .collect()
             };
+            if let [one] = kept[..] {
+                let geometry = tripletrail::geo::as_geojson_value(one, Some(DEGREE_DECIMALS));
+                return (f, geometry.unwrap_or_default());
+            }
             let mut texts: Vec<String> = kept
                 .into_iter()
                 .filter_map(|g| tripletrail::geo::as_geojson(g))
@@ -4080,9 +4086,16 @@ pub(crate) fn value(term: &Term) -> Option<Value> {
                 if let Ok(n) = l.value().parse::<i64>() {
                     return Some(n.into());
                 }
-                if let Ok(n) = l.value().parse::<f64>()
-                    && let Some(n) = serde_json::Number::from_f64(n)
-                {
+                // A decimal or a big integer with all its digits (#2006).
+                let double = d == xsd::DOUBLE || d == xsd::FLOAT;
+                if let Some(n) = if double {
+                    l.value()
+                        .parse()
+                        .ok()
+                        .and_then(serde_json::Number::from_f64)
+                } else {
+                    crate::json_number::exact(l.value())
+                } {
                     return Some(Value::Number(n));
                 }
             }
@@ -4550,6 +4563,7 @@ mod tests {
         let (stop, _deadline) = crate::stop::Stop::new(None);
         let request = View {
             stop: Some(Arc::clone(&stop)),
+            turns: true,
             ..View::default()
         };
         let first = turns.take(&request, None).unwrap();
