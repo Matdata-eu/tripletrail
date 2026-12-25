@@ -19,12 +19,12 @@ use std::time::{Duration, Instant};
 use tripletrail_geo::Crs;
 use tripletrail_geo::sync::LockUnpoisoned;
 use tripletrail_routing::{
-    Cch, CchSpace, CostMatrix, EdgeRow, Graph, Heuristic, InternedGraph, Path, Period, Restriction,
-    Restrictions, SearchSpace, ShortestTree, TimeTable, astar, bd_dijkstra, bellman_ford,
-    binary_bfs, cch_dijkstra, chinese_postman, circuits, connected_components,
-    cut_vertices_and_edges, dag_shortest_paths, dijkstra, dijkstra_between, driving_distance,
-    edge_disjoint_paths, edward_moore, ksp, minimum_spanning_forest, strong_components,
-    td_dijkstra, trsp, trsp_avoiding, turn_restricted_path,
+    Alternatives, Cch, CchSpace, CostMatrix, EdgeRow, Graph, Heuristic, InternedGraph, Path,
+    Period, Restriction, Restrictions, SearchSpace, ShortestTree, TimeTable, alternative_routes,
+    astar, bd_dijkstra, bellman_ford, binary_bfs, cch_dijkstra, chinese_postman, circuits,
+    connected_components, cut_vertices_and_edges, dag_shortest_paths, dijkstra, dijkstra_between,
+    driving_distance, edge_disjoint_paths, edward_moore, ksp, minimum_spanning_forest,
+    strong_components, td_dijkstra, trsp, trsp_avoiding, turn_restricted_path,
 };
 use tripletrail_store::{Dataset, RowView};
 
@@ -1085,6 +1085,29 @@ impl PgrService {
                     for &(s, _) in &starts {
                         for &(t, _) in &ends {
                             for (i, p) in ksp(graph, a, s, t, request.k, request.heap_paths)
+                                .iter()
+                                .enumerate()
+                            {
+                                w.path(&mut rows, p, i as i64 + 1, 0.0, &none);
+                            }
+                        }
+                    }
+                }
+                PgrFunction::AlternativeRoutes => {
+                    let groups = request
+                        .group_by
+                        .as_deref()
+                        .map(|column| network.edge_groups(column))
+                        .transpose()?;
+                    let wanted = Alternatives {
+                        k: request.k,
+                        max_shared: request.max_shared,
+                        max_stretch: request.max_stretch,
+                        groups: groups.as_deref(),
+                    };
+                    for &(s, _) in &starts {
+                        for &(t, _) in &ends {
+                            for (i, p) in alternative_routes(graph, a, s, t, &wanted)
                                 .iter()
                                 .enumerate()
                             {
@@ -2164,6 +2187,7 @@ impl Column {
                     | Self::RouteList
             ),
             PgrFunction::Ksp
+            | PgrFunction::AlternativeRoutes
             | PgrFunction::TurnRestrictedPath
             | PgrFunction::EdgeDisjointPaths
             | PgrFunction::HawickCircuits => {

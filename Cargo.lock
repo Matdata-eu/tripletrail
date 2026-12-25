@@ -4694,6 +4694,7 @@ dependencies = [
  "tripletrail-spatial",
  "tripletrail-store",
  "tripletrail-testdir",
+ "unicode-normalization",
  "ureq 3.5.2",
 ]
 

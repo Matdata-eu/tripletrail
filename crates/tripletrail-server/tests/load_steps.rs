@@ -1,5 +1,5 @@
-//! Where a load's time went (#730) is written for `tripletrail load`, whose job the load is,
-//! and not for the small file `serve --load` loads on the way to serving it (#898).
+//! Where a load's time went (#730) is written for `tripletrail load --verbose` and for slow
+//! loads, not for a small file, by `serve --load` (#898) or `tripletrail load` (#1819).
 
 #[path = "support/listening.rs"]
 mod listening;
@@ -65,23 +65,26 @@ fn serve_load_of_a_small_file_writes_no_load_steps() {
 }
 
 #[test]
-fn load_writes_its_steps_however_small_the_file() {
+fn load_writes_its_steps_only_when_asked() {
     let dir = tripletrail_testdir::tempdir("load-steps-load");
     std::fs::write(dir.join("stations.ttl"), STATIONS).unwrap();
-    let out = tripletrail()
-        .current_dir(&dir)
-        .args([
-            "load",
-            "--location",
-            "db",
-            "--dataset",
-            "ds",
-            "stations.ttl",
-        ])
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
+    let load = |more: &[&str]| {
+        let out = tripletrail()
+            .current_dir(&dir)
+            .args(["load", "--location", "db", "stations.ttl"])
+            .args(more)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        stderr
+    };
+    let stderr = load(&["--dataset", "short"]);
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
+    assert!(lines[0].starts_with("loaded stations.ttl in "), "{stderr}");
+    assert_eq!(lines[1], "short has 12 quads");
+    let stderr = load(&["--dataset", "long", "--verbose"]);
     assert!(stderr.contains("load step read: "), "{stderr}");
     assert!(stderr.contains("load step write: "), "{stderr}");
 }

@@ -47,5 +47,7 @@ pub use service::{PgrError, PgrService, QueryStats};
 pub const PGR: &str = "http://w3id.org/tripletrail/pgr#";
 /// Namespace of the functions beyond pgRouting.
 pub const RAIL: &str = "http://w3id.org/tripletrail/rail#";
+/// Namespace of TripleTrail's own functions and parameters (`tt:alternativeRoutes`).
+pub const TT: &str = "http://w3id.org/tripletrail/fn#";
 /// The SERVICE IRI the handler is registered under.
 pub const PGR_SERVICE: &str = "http://w3id.org/tripletrail/pgr";

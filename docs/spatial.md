@@ -285,8 +285,13 @@ geometry, the haversine distance (earth radius 6,371,008.77 m) between the two g
 nearest points in longitude and latitude; on a projected one, the planar distance.
 
 CRS: CRS84 (default) and EPSG:4326 (axis order handled) are geographic; metric functions on them
-are geodesic for points and lengths, and use a local projection for distance and buffer between
-other geometries. Any other CRS gets planar operations. On a projected
+are geodesic for points and lengths, and use a local projection for distance between other
+geometries. A `geof:buffer` in metres is made in a transverse Mercator projection centred on the
+geometry, so its edge lies at the distance `geof:distance` measures, to about 0.1 % for a geometry
+up to 500 km wide (#1797); past 90 degrees of longitude it is a rough one. Its round corners are drawn
+with straight pieces whose ends are at the distance, so a point just inside a rounding can be within
+the distance and outside the buffer: search by distance when the edge matters. A buffer of one part is
+a `POLYGON`, as in PostGIS. Any other CRS gets planar operations. On a projected
 CRS a distance or buffer asked in metres or kilometres (`geof:distance`, `geof:buffer`,
 `st:ST_DistanceSphere`, `st:ST_DWithinSphere`) is converted from the CRS's own unit, which its
 definition gives (`+units` or `+to_meter`: US survey feet for EPSG:2263, say). A CRS whose unit is
@@ -307,8 +312,12 @@ Mixing CRSs: a `geof:` function of two geometries in different CRSs (a relation,
 and computes there, as GeoSPARQL 1.1 asks: `geof:distance(?lambert72, ?crs84, uom:metre)` is
 measured in Lambert 72, and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
 (#525). A pair that cannot be transformed (a CRS the list below does not have) is still an error,
-which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does. The
-spatial index answers these tests the same way (see
+which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does. In a FILTER that leaves the row
+out, so the server says so: an answer for which an `st:` function got two coordinate systems has
+a `TripleTrail-Warning` header that names both, the log has the same line, and the Query page
+shows it above the results (#1763). A test that the spatial index answers warns when it finds
+nothing and the data has geometries in another system. The header tells what happened before the
+answer began, so for a long, streamed answer it can miss what a later row does. The spatial index answers these tests the same way (see
 [spatial-index.md](spatial-index.md#crss)). `serve --strict-crs` (`TRIPLETRAIL_STRICT_CRS`) makes
 every mix an error again on every dataset, as before 0.4.0; in the library,
 `engine.with_strict_crs(true)` gives an engine that does (#564). The setting is that engine's

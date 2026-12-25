@@ -545,7 +545,12 @@ fn validation_text(dataset: &str, v: &Value, with_results: bool) -> String {
             for s in shapes.iter().take(NAMED) {
                 out.push_str(&format!(
                     "- {}: {} (was {})\n",
-                    code(s["shape"].as_str().unwrap_or_default()),
+                    code(
+                        s["label"]
+                            .as_str()
+                            .or(s["shape"].as_str())
+                            .unwrap_or_default()
+                    ),
                     s["after"],
                     s["before"]
                 ));
@@ -560,7 +565,12 @@ fn validation_text(dataset: &str, v: &Value, with_results: bool) -> String {
         for s in shapes.iter().take(NAMED) {
             out.push_str(&format!(
                 "- {}: {}\n",
-                code(s["shape"].as_str().unwrap_or_default()),
+                code(
+                    s["label"]
+                        .as_str()
+                        .or(s["shape"].as_str())
+                        .unwrap_or_default()
+                ),
                 s["results"]
             ));
         }
