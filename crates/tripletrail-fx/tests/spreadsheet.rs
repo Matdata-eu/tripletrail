@@ -405,6 +405,29 @@ fn xlsx_sheet_then(rows: &str, after: &str) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+/// #2028: a row whose first cell is empty has its values under their own headers with
+/// `spreadsheet.align-headers`; without it one column off, as in SPARQL Anything.
+#[test]
+fn cells_line_up_with_their_headers() {
+    let text = |at: &str, t: &str| format!(r#"<c r="{at}" t="inlineStr"><is><t>{t}</t></is></c>"#);
+    let rows = format!(
+        r#"<row r="1">{}{}</row><row r="2">{}</row>"#,
+        text("A1", "a"),
+        text("B1", "b"),
+        text("B2", "x")
+    );
+    let of = |options: &str| {
+        xlsx_triples(&xlsx_sheet(&rows), options)
+            .into_iter()
+            .filter(|t| t.contains("\"x\""))
+            .collect::<Vec<_>>()
+    };
+    let aligned = of(",spreadsheet.headers=true,spreadsheet.align-headers=true");
+    assert!(aligned[0].contains("<xyz:b>"), "{aligned:?}");
+    let not = of(",spreadsheet.headers=true");
+    assert!(not[0].contains("<xyz:a>"), "{not:?}");
+}
+
 /// The quads of an xlsx file made of `bytes`, or the error.
 fn lift_xlsx(bytes: &[u8], options: &str) -> Result<usize, String> {
     lift_bytes("w.xlsx", bytes, options)

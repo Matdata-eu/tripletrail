@@ -564,6 +564,22 @@ version by name. No change to the store format is planned between this candidate
 - The admin UI has a "Skip to the content" link past the top bar, as the tools app has. (#2069)
 - The Search page's **More** menu stands beside its class tabs, not among them, and a long GraphQL
   query can be scrolled by keyboard and shows when it has the focus. (#2105)
+- `spreadsheet.align-headers=true`, a Facade-X option: a row whose first cells are empty has its other
+  values under their own headers (#2028).
+- The Import page reads spreadsheets (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) with the first row
+  of each sheet as column names, and drafts a kind of record for each sheet. It drafted an empty
+  query. A file in which it finds no records now says so (#2028).
+- The Import page takes a key column only when it is unique in the whole file, not only in the first
+  1,000 records, so rows that share a key further down no longer become one record. When you choose
+  such a column yourself, the page says how many rows share a value, and a row without one gets its
+  row number (#2046).
+- The Import page drafts the elements and attributes of an XML file whatever their namespace. It left
+  them out (#2047).
+- The Import page says which arrays of a JSON file its draft does not keep as they are: those inside
+  other arrays, and those with a repeated value (#2048).
+- The Import page gives a column the type of most of its values, also when one of the first does not
+  fit, such as `NA` among numbers. That value stays text, and the page says so (#2049).
+- The Import page types numbers written as `1.5e-04` as `xsd:double`. They stayed text (#2050).
 
 ## 0.7.0 - 2026-12-23
 

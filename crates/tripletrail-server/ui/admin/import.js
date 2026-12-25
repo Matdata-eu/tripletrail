@@ -195,6 +195,9 @@ window.TripleTrailImport = (function () {
           `${v.column}: ${ui.fmtNum(v.values)} ${v.values === 1 ? "value is" : "values are"} no ${v.datatype} and ${v.values === 1 ? "stays" : "stay"} text`)))));
   }
 
+  /** What the draft does not keep, and what the reader says of the file. */
+  const warnings = () => el("div", { id: "imp-warnings" }, (upload.warnings || []).map((w) => el("p", { class: "error" }, w)));
+
   /** The draft again, with the namespace and key columns on the page. */
   async function redraft() {
     const keys = {};
@@ -207,6 +210,7 @@ window.TripleTrailImport = (function () {
       $("imp-query").value = d.query;
       $("imp-ns").value = d.namespace;
       $("imp-kinds").replaceWith(kinds());
+      $("imp-warnings").replaceWith(warnings());
       status("");
     } catch (e) { status(""); fail(e); }
   }
@@ -272,7 +276,7 @@ window.TripleTrailImport = (function () {
           el("button", { class: "btn small", type: "button", onclick: () => { forget(); fill($("imp-work")); } }, "Forget the file")),
         u.sample ? el("p", { class: "error", id: "imp-sample" }, `${u.file.name} is ${ui.fmtBytes(u.file.size)}, more than the import keeps in memory: the query is drafted from its first ${ui.fmtBytes(u.bytes)}. Save it as a lift query or download it, and lift the whole file with tripletrail lift or a pipeline.`) : null,
         shapefile(u),
-        u.warnings?.length ? el("div", { id: "imp-warnings" }, u.warnings.map((w) => el("p", { class: "error" }, w))) : null,
+        warnings(),
         u.schema ? el("p", { class: "muted small", id: "imp-schema" }, `The file names ${schemaNames[u.schema.kind] || "a schema"}` + (u.schema.location ? ": " + u.schema.location : "") + ". Generating an ontology and shapes from it is a step of its own (schema to RDF).") : null,
         el("details", { open: true }, el("summary", {}, "The file as triples" + (u.truncated ? " (the first ones)" : "")),
           el("pre", { class: "imp-tree", id: "imp-tree" }, u.tree))),
