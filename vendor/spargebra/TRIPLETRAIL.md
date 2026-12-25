@@ -45,7 +45,9 @@ workspace uses).
     `src/lib.rs`, `COPY_VARIABLES`): the `INSERT … WHERE { ?s ?p ?o }` they become uses the
     variables `copy-s`, `copy-p` and `copy-o`, which no query can name, so TripleTrail can give
     these operations the stored default graph on a store whose default graph is the union, as
-    Fuseki does, without changing an update a user wrote the same way.
+    Fuseki does, without changing an update a user wrote the same way. With a named graph as
+    the source, the subject's variable also says whether the operation replaces its target and
+    whether it is `SILENT` (#2077; `CopyFrom`), as both are lost otherwise.
 
 11. **Syntax errors say what is wrong** (#465; `src/explain.rs`, `src/parser.rs`,
     `SparqlSyntaxErrorKind::Syntax`, `syntax_error`, `i`): after a failed parse, the query is
