@@ -12,6 +12,9 @@ spec:
   selector:
     matchLabels:
       {{- include "tripletrail.selectorLabels" . | nindent 6 }}
+      # One Service only, or each pod is scraped once per Service that reaches it. With
+      # failover, the headless one: it has every member, ready or not.
+      app.kubernetes.io/component: {{ ternary "members" "server" .Values.failover.enabled }}
   endpoints:
     - port: http
       path: /$/metrics

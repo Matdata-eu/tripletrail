@@ -690,10 +690,27 @@ impl Collection {
         !self.time.is_empty() || self.validity
     }
 
-    /// The SPARQL over `?f` that keeps the features whose time meets `datetime`, as the
-    /// items' `datetime` (#37): empty when the collection has neither `tts:time` nor
-    /// `tts:validity`.
-    pub(crate) fn time_filter(&self, datetime: &str) -> Result<String, HttpError> {
+    /// The SPARQL over `?f` of the items' `datetime` (#37): the features whose time meets it,
+    /// and those without a time (or with none that can be read), which Part 1 asks to keep
+    /// (requirement 26 C, #1932). Empty when the collection has no time.
+    fn time_or_none(&self, datetime: &str) -> Result<String, HttpError> {
+        let time = self.time_filter(datetime)?;
+        if time.is_empty() {
+            return Ok(time);
+        }
+        let class = self.class.as_str();
+        // Without the features that have a time (a period open at both ends meets every one)
+        // and don't meet `datetime`. Two sets rather than a test per feature: 0.2 s instead of
+        // 2.3 s on 200,000 features.
+        Ok(format!(
+            " MINUS {{ ?f a <{class}> . ?f <{TT_FN}validDuring> \"../..\"^^<{TT_FN}period> . \
+             MINUS {{ ?f a <{class}> .{time} }} }}"
+        ))
+    }
+
+    /// The SPARQL over `?f` that keeps the features whose time meets `datetime`: empty when
+    /// the collection has neither `tts:time` nor `tts:validity`.
+    fn time_filter(&self, datetime: &str) -> Result<String, HttpError> {
         time_filter(self.has_time(), datetime)
     }
 
@@ -2931,7 +2948,7 @@ fn items(
         filter.push_str(&format!(" ?f {path} ?q{i} . FILTER({same}{named})"));
     }
     if let Some(datetime) = params.get("datetime") {
-        filter.push_str(&collection.time_filter(datetime)?);
+        filter.push_str(&collection.time_or_none(datetime)?);
     }
     if let Some(area) = crate::area::area_filter(
         entry, view, collection, layers, None, params, false, timeout,

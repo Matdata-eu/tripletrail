@@ -353,6 +353,57 @@ fn editors() {
                 ),
                 Some("LINESTRING(0 0,10 0)"),
             ),
+            // What GEOS gives: a target that no vertex is near becomes one (#1750).
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Snap({}, {}, 0.5))",
+                    wkt("LINESTRING(0 0,10 0)"),
+                    wkt("POINT(5 0.1)")
+                ),
+                Some("LINESTRING(0 0,5 0.1,10 0)"),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Snap({}, {}, 2))",
+                    wkt("LINESTRING(5.7 1.2,4.0 6.2)"),
+                    wkt("POINT(4.3 3.1)")
+                ),
+                Some("LINESTRING(5.7 1.2,4.3 3.1,4 6.2)"),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Snap({}, {}, 2))",
+                    wkt("LINESTRING(3.2 0.6,0.2 4.6,8.5 1.6,7.9 3.2)"),
+                    wkt("LINESTRING(7.3 1.6,2.0 0.2,2.3 0.8)")
+                ),
+                Some("LINESTRING(2 0.2,2.3 0.8,0.2 4.6,7.3 1.6,7.9 3.2)"),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Snap({}, {}, 0.5))",
+                    wkt("POLYGON ((1.8 2.6, 1.8 4.7, 3.8 8.4, 9.4 9.5, 5.5 4.2, 1.8 2.6))"),
+                    wkt("LINESTRING(7.1 6.2,9.5 1.2)")
+                ),
+                Some("POLYGON((1.8 2.6,1.8 4.7,3.8 8.4,9.4 9.5,7.1 6.2,5.5 4.2,1.8 2.6))"),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Snap({}, {}, 2))",
+                    wkt("POLYGON ((7.5 0.8, 1.1 5.3, 4.6 9.6, 8.5 9.4, 9.1 4.9, 7.5 0.8))"),
+                    wkt("LINESTRING(7.0 3.8,8.4 2.9,9.3 7.1)")
+                ),
+                Some(
+                    "POLYGON((7.5 0.8,1.1 5.3,4.6 9.6,8.5 9.4,9.3 7.1,9.1 4.9,7 3.8,8.4 2.9,7.5 0.8))",
+                ),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Snap({}, {}, 2))",
+                    wkt("MULTIPOINT((0.8 1.5),(6.9 10.0),(1.6 0.5))"),
+                    wkt("POLYGON ((9.2 0.3, 3.3 2.1, 1.3 9, 1.5 9.8, 6.4 8, 9.8 5.6, 9.2 0.3))")
+                ),
+                Some("MULTIPOINT((0.8 1.5),(6.9 10),(1.6 0.5))"),
+            ),
             (
                 format!(
                     "st:ST_AsText(st:ST_TransScale({}, 1, 1, 2, 3))",
