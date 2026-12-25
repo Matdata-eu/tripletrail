@@ -318,6 +318,17 @@ version by name. No change to the store format is planned between this candidate
   loading arrives during the press (#1952).
 - In the Records page's CSV import, **Next** is enabled as soon as the coordinate system of X and Y
   is typed, not only when its field loses the focus (#1764).
+- `st:` functions that still calculated with two coordinate systems as if they were one, such as
+  `ST_LineLocatePoint`, `ST_ClosestPoint`, `ST_AddPoint`, `ST_SetPoint`, `ST_Azimuth` and
+  `ST_Rotate`, give no value for them and a warning, as the other `st:` functions do
+  ([#2011](https://github.com/Matdata-eu/tripletrail/issues/2011)).
+- EPSG:4087 (World Equidistant Cylindrical) and the older EPSG:32662 and 32663 are converted on the
+  ellipsoid, as PROJ does. They were converted as on a sphere, 25 km too far north in Belgium. A
+  store with geometries in one of them builds its spatial index again at its next open.
+- What is asked in metres (`geof:distance`, `geof:metricLength`, `geof:buffer`, …) of a geometry in
+  World Mercator (EPSG:3395), PDC Mercator (EPSG:3832) and every other Mercator, or in equidistant
+  cylindrical (EPSG:4087, 4088), is measured on the ground, as in Web Mercator. It was in the units
+  of the projection, 58 % too long in Belgium.
 - A distance bound with `BIND` and tested in the `FILTER` of a join came back empty in every
   row when one side of the join was a sub-select and most of its resources had several matches.
   An `ORDER BY` or `MIN` of that distance was then wrong too, and a second test of it could leave
@@ -412,6 +423,11 @@ version by name. No change to the store format is planned between this candidate
   PostGIS doesn't do either (#1750).
 - The describe page of a resource whose geometry is in a projected system, such as Belgian Lambert
   72, has its **Open in map** and **Open in OpenStreetMap** too (#1749).
+- `COPY SILENT` and `MOVE SILENT` of a graph that does not exist leave their target as it is, as on
+  Fuseki. They emptied it. Without `SILENT`, `COPY` and `ADD` of such a graph answer 400 and
+  change nothing, as `MOVE` did.
+- The RDF4J API binds the values a prepared update gives its variables (`$name=`), alone and in a
+  transaction. They were ignored, so a `DELETE` with a bound subject ran for every subject.
 - `infer=false` on the RDF4J endpoints (queries and `statements`) leaves out the inferred
   triples of a dataset that keeps its entailment (`--rdfs`, `--owl-rl`), so an export of the
   asserted data holds only that. It was ignored. GraphDB's `FROM <http://www.ontotext.com/explicit>`
@@ -429,6 +445,10 @@ version by name. No change to the store format is planned between this candidate
   that were checked. The exit status stays 0. In Python, `Engine.validate` raises a `ValueError`
   for a graph that does not exist, where it answered that the data conforms. See
   [SHACL validation](docs/validation-and-reasoning.md#shacl-validation).
+- OGC API filters on an `xsd:gYear` property compare it with whole numbers (`built > 2000`,
+  `BETWEEN 2000 AND 2010`), which found nothing, and with a `DATE` or a `TIMESTAMP` by the first day
+  of the year, which was wrong for the year itself. The same goes for the first day of an
+  `xsd:gYearMonth`, and the temporal functions read both.
 - SHACL value ranges and `sh:lessThan` compare `xsd:gYear`, `xsd:gYearMonth`, `xsd:gMonthDay`,
   `xsd:gMonth` and `xsd:gDay` values, as queries do (#1765). Before, every such value was reported
   as out of range.

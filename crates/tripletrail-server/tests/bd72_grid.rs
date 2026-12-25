@@ -231,9 +231,9 @@ ORDER BY ?f"#;
 
     let usage = text(&run(true, &["disk-usage", "--location", "db"]).stdout);
     assert!(
-        usage.contains("transformations: this build has version 1, BD72 grid ")
+        usage.contains("transformations: this build has version 2, BD72 grid ")
             && usage.contains(
-                "lon/lat boxes built with version 1, no BD72 grid: derived again at the next open"
+                "lon/lat boxes built with version 2, no BD72 grid: derived again at the next open"
             ),
         "{usage}"
     );
@@ -241,13 +241,13 @@ ORDER BY ?f"#;
         serde_json::from_slice(&run(true, &["disk-usage", "--location", "db", "--json"]).stdout)
             .unwrap();
     assert_eq!(json["transforms"]["current"], false, "{json}");
-    assert_eq!(json["transforms"]["geometries"][0], "0000000000000001");
+    assert_eq!(json["transforms"]["geometries"][0], "0000000000000002");
 
     let with = run(true, &on_store);
     assert_eq!(text(&with.stdout), text(&fresh.stdout));
     let stderr = text(&with.stderr);
     assert!(
-        stderr.contains("were derived with the transformations of version 1, no BD72 grid, this build has version 1, BD72 grid "),
+        stderr.contains("were derived with the transformations of version 2, no BD72 grid, this build has version 2, BD72 grid "),
         "{stderr}"
     );
 
@@ -255,14 +255,14 @@ ORDER BY ?f"#;
     run(false, &["load", "--location", "other", "other.ttl"]);
     let usage = text(&run(true, &["disk-usage", "--location", "other"]).stdout);
     assert!(
-        usage.contains("lon/lat boxes built with version 1, no BD72 geometry: current"),
+        usage.contains("lon/lat boxes built with version 2, no BD72 geometry: current"),
         "{usage}"
     );
     let json: serde_json::Value =
         serde_json::from_slice(&run(true, &["disk-usage", "--location", "other", "--json"]).stdout)
             .unwrap();
     assert_eq!(json["transforms"]["current"], true, "{json}");
-    assert_eq!(json["transforms"]["geometries"][0], "ffffffff00000001");
+    assert_eq!(json["transforms"]["geometries"][0], "ffffffff00000002");
     let opened = run(
         true,
         &[

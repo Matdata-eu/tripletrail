@@ -161,7 +161,7 @@ impl Geom {
         *self.prepared.1.get_or_init(|| {
             if self.crs.is_geographic() {
                 crate::functions::geodesic_area(&self.geometry)
-            } else if crate::crs::is_web_mercator(&self.crs)
+            } else if crate::crs::is_measured_on_the_ground(&self.crs)
                 && let Some(ground) = crate::functions::on_the_ground(self)
             {
                 crate::functions::geodesic_area(&ground.geometry)

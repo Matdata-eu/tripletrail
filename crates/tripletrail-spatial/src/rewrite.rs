@@ -488,13 +488,13 @@ impl Margin {
                 };
                 (dx, dy)
             }
-            // On the ground (#1795): a metre is 1/cos(latitude) units, and up to 0.7% more
-            // to the north for the ellipsoid, at the latitude the margin reaches.
-            Margin::Metres(d) if tripletrail_geo::is_web_mercator(crs) => {
-                let lat = y0.abs().max(y1.abs());
-                let lat =
-                    tripletrail_geo::web_mercator_latitude(lat) + d.max(0.0) / METRES_PER_DEGREE;
-                let d = if lat >= 89.0 {
+            // On the ground (#1795): a metre is at most 1/cos(latitude) units, and up to 0.7%
+            // more to the north for the ellipsoid, at the latitude the margin reaches.
+            Margin::Metres(d) if tripletrail_geo::is_measured_on_the_ground(crs) => {
+                let latitude = |y| tripletrail_geo::ground_latitude(crs, y).abs();
+                let (a, b) = (latitude(y0), latitude(y1));
+                let lat = a.max(b) + d.max(0.0) / METRES_PER_DEGREE;
+                let d = if a.is_nan() || b.is_nan() || lat >= 89.0 {
                     1e30
                 } else {
                     d * 1.01 / lat.to_radians().cos()

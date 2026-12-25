@@ -1208,17 +1208,31 @@ fn tests_across_crss_match_full_scan_and_an_explicit_transform() {
 }
 
 /// A distance in metres is one on the ground in Web Mercator, where a metre is 1.6 units in
-/// Belgium and 2.9 in the north of Norway (#1795): the index looks that much further.
+/// Belgium and 2.9 in the north of Norway (#1795): the index looks that much further. So it is
+/// in the other projections of the whole world (#2054): World Mercator, Brazil's (with a false
+/// origin, so that no ordinate is negative) and equidistant cylindrical.
 #[test]
 fn web_mercator_distances_match_full_scan() {
-    let merc = "http://www.opengis.net/def/crs/EPSG/0/3857";
+    // Where CRS84's 4.3478 50.832 and 18.8646 69.92 are, to a metre (pyproj).
+    for (code, be, no) in [
+        (3857, (484_000, 6_594_000), (2_100_000, 11_028_000)),
+        (3395, (483_995, 6_558_482), (2_099_998, 11_002_546)),
+        (5641, (10_267_544, 16_554_514), (11_882_569, 20_995_888)),
+        (4087, (483_995, 5_633_396), (2_099_998, 7_760_056)),
+    ] {
+        distances_on_the_ground_match_full_scan(code, be, no);
+    }
+}
+
+fn distances_on_the_ground_match_full_scan(code: u32, be: (i32, i32), no: (i32, i32)) {
+    let merc = format!("http://www.opengis.net/def/crs/EPSG/0/{code}");
     let mut ttl = String::from(
         "@prefix ex: <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
     );
     // Two grids of points 200 units apart, in Web Mercator and, shifted, in CRS84.
     for (place, x0, y0, lon, lat) in [
-        ("be", 484_000, 6_594_000, 4.3478, 50.832),
-        ("no", 2_100_000, 11_028_000, 18.8646, 69.92),
+        ("be", be.0, be.1, 4.3478, 50.832),
+        ("no", no.0, no.1, 18.8646, 69.92),
     ] {
         for i in 0..10 {
             for j in 0..10 {
@@ -1236,8 +1250,8 @@ fn web_mercator_distances_match_full_scan() {
     let e = Engine::new().unwrap();
     e.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
     for centre in [
-        format!("<{merc}> POINT(486000 6596000)"),
-        format!("<{merc}> POINT(2102000 11030000)"),
+        format!("<{merc}> POINT({} {})", be.0 + 2000, be.1 + 2000),
+        format!("<{merc}> POINT({} {})", no.0 + 2000, no.1 + 2000),
         "POINT(4.3657 50.8432)".to_owned(),
         "POINT(18.8826 69.9267)".to_owned(),
     ] {
