@@ -191,7 +191,9 @@
       if (token) h.Authorization = "Bearer " + token;
       const r = await fetch("/$/ui/config.json", { headers: h });
       if (!r.ok) return;
-      const d = ((await r.json()).site || {}).defaults || {};
+      const config = await r.json();
+      licenceBanner(config.license);
+      const d = (config.site || {}).defaults || {};
       const root = document.documentElement;
       root.dataset.defaultDataset = d.dataset || "";
       root.dataset.mapViews = JSON.stringify(d.mapViews || {});
@@ -994,6 +996,7 @@
         ["Cache hits", fmtShare(hits, misses), null, "Cacheable queries answered from the result cache since the start."],
         ["Datasets", fmtNum(info.datasets.length), fmtNum(info.runningTasks) + " tasks running", "Datasets and aliases attached, and background tasks running."],
       ]);
+      licenceCard(info.license);
       const lastBackup = {};
       for (const f of backups.files || []) {
         const t = f.modified ? Date.parse(f.modified) : NaN;
@@ -1033,6 +1036,68 @@
     }, SERVER_EVERY);
   }
   $("#server-refresh").addEventListener("click", () => renderServer());
+
+  // ---------- the enterprise licence (enterprise #263) ----------
+  // The server gives it to admins only, and never in the open core.
+  /** The features of a licence, and what stops when it no longer covers them. */
+  const LICENSED = {
+    sso: ["single sign-on", "Signing in with single sign-on"],
+    "row-policies": ["row-level policies", "Changing row-level policies (they stay enforced)"],
+    audit: ["audit log", "Starting a new audit log (one that runs goes on)"],
+    review: ["reviewed shape changes", "Proposing and reviewing shape changes"],
+    ai: ["managed AI assistant"], "domain-packs": ["domain packs"], workspaces: ["team workspaces"],
+  };
+  const days = (n) => n === 1 ? "1 day" : `${fmtNum(n)} days`;
+  /** The licence's standing, as [text, class]. */
+  function licenceState(l) {
+    const until = l.license && l.license.expires;
+    switch (l.status) {
+      case "valid": return ["Valid", ""];
+      case "expiring": return [l.daysLeft ? `Ends in ${days(l.daysLeft)}` : "Ends today", "warn"];
+      case "grace": return [l.daysLeft ? `Ended on ${until}. Everything keeps working for ${days(l.daysLeft)} more` : `Ended on ${until}. Everything keeps working until the end of today`, "warn"];
+      case "lapsed": return [`Lapsed: it ended on ${until}, and its features are off`, "bad"];
+      case "missing": return ["No licence: the enterprise features are off, the open features work", ""];
+      default: return [`Refused: ${l.reason || "not a licence this server accepts"}`, "bad"];
+    }
+  }
+  function licenceCard(l) {
+    $("#server-licence").hidden = !l;
+    if (!l) return;
+    const [text, tone] = licenceState(l);
+    const own = l.license || {};
+    const all = (own.features || []).includes("*");
+    const covered = all ? Object.keys(LICENSED) : own.features || [];
+    const stops = covered.filter((f) => LICENSED[f] && LICENSED[f][1]).map((f) => el("li", {}, LICENSED[f][1]));
+    const most = [own.max_nodes != null && `${fmtNum(own.max_nodes)} server${own.max_nodes === 1 ? "" : "s"}`,
+      own.max_cores != null && `${fmtNum(own.max_cores)} CPU cores per server`].filter(Boolean).join(", ");
+    const rows = l.rowPolicies || {};
+    kv($("#server-licence-kv"), [
+      ["Standing", el("span", { class: "licence-state " + tone }, text)],
+      ["Holder", own.customer], ["Licence", own.id],
+      ["Valid until", own.expires],
+      ["Features", all ? "all enterprise features" : covered.map((f) => (LICENSED[f] || [f])[0]).join(", ")],
+      ["Covers", most],
+      [l.active ? "Stops when it lapses" : "Stopped", stops.length ? el("ul", { class: "licence-stops" }, ...stops) : null],
+      ["Row-level policies", rows.inUse && !rows.editable ? rows.reason : null],
+      ["Audit log", l.auditLog && !l.auditLog.licensed ? l.auditLog.message.replace(/^./, (c) => c.toUpperCase()) : null],
+    ]);
+  }
+  /** The warning over every page, closed for the browser session until the standing changes. */
+  function licenceBanner(l) {
+    const box = $("#licence-banner");
+    const key = l && l.status + " " + (l.expires || "");
+    let closed = null;
+    try { closed = sessionStorage.getItem("tripletrail-licence"); } catch { /* storage off */ }
+    box.hidden = !l || closed === key;
+    if (box.hidden) { box.replaceChildren(); return; }
+    // Into a box that shows already, so that a screen reader says it.
+    box.replaceChildren(
+      el("span", {}, l.warning.replace(/^./, (c) => c.toUpperCase()) + ". ", el("a", { href: UI + "server", "data-route": "" }, "Licence details")),
+      el("button", { type: "button", class: "site-banner-close", "aria-label": "Dismiss the licence warning", title: "Dismiss", onclick: () => {
+        box.hidden = true;
+        try { sessionStorage.setItem("tripletrail-licence", key); } catch { /* storage off */ }
+      } }, "×"));
+  }
 
   // ---------- banner (--banner, #262) ----------
   // Dismissed for the browser session, until its text changes.

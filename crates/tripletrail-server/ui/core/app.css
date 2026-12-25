@@ -63,12 +63,18 @@ h3 { font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
 .logo-dark, [data-theme=dark] .logo-light { display: none; }
 /* --banner and --site-link (#262). Full-height pages take their height off. */
 .site-banner { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 16px; font-size: 13px; background: var(--brand-soft); color: var(--text); border-bottom: 1px solid var(--border); }
+.site-banner[hidden] { display: none; }
 .site-banner > span { flex: 1; min-width: 0; }
 .site-banner a { color: inherit; text-decoration: underline; }
 .site-banner.warning { background: #fef0c7; color: #7a2e0e; }
 [data-theme=dark] .site-banner.warning { background: #4a3410; color: #fde68a; }
 .site-banner-close { border: 0; background: none; color: inherit; cursor: pointer; font-size: 18px; line-height: 1; padding: 0 4px; }
-:root:has(#site-banner:not([hidden])) { --banner-h: 33px; }
+:root:has(.site-banner:not([hidden])) { --banner-h: 33px; }
+:root:has(#site-banner:not([hidden])):has(#licence-banner:not([hidden])) { --banner-h: 66px; }
+.licence-state.warn { color: #7a2e0e; font-weight: 600; }
+[data-theme=dark] .licence-state.warn { color: #fde68a; }
+.licence-state.bad { color: var(--danger); font-weight: 600; }
+.licence-stops { margin: 0; padding-left: 18px; }
 .site-footer { display: flex; flex-wrap: wrap; gap: 16px; padding: 6px 16px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
 .site-footer a { color: var(--muted); }
 :root:has(.site-footer) { --footer-h: 30px; }

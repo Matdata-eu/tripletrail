@@ -733,6 +733,19 @@ pub(crate) fn authorized(state: &State, request: &Request) -> bool {
     }
 }
 
+/// Whether the caller administers the server: `tripletrail:admin` with access control, else
+/// whoever may change it (the holder of the admin token; anyone, without one).
+pub(crate) fn administers(
+    state: &State,
+    request: &Request,
+    caller: Option<&crate::auth::Caller>,
+) -> bool {
+    match &state.auth {
+        Some(_) => caller.is_some_and(crate::auth::Caller::is_admin),
+        None => authorized(state, request),
+    }
+}
+
 /// Whether the request carries `Authorization: Bearer <token>`.
 pub(crate) fn bearer_is(request: &Request, token: &str) -> bool {
     let given = crate::request_header(request, "Authorization")
@@ -959,27 +972,10 @@ pub(crate) fn route(
         ["replication", name, more @ ..] => {
             crate::replication::route(state, request, name, more, params, caller)
         }
-        ["server"] if get => Ok(server_info(state)),
+        ["server"] if get => Ok(server_info(state, administers(state, request, caller))),
         #[cfg(feature = "enterprise")]
         ["license"] if get => {
-            let mut license = state.options.license_status().to_json();
-            let in_use = state
-                .auth
-                .as_ref()
-                .is_some_and(crate::auth::Auth::has_row_rules);
-            license["rowPolicies"] = crate::row_policies::to_json(&state.options, in_use);
-            if state.options.audit_log.is_some() {
-                let licensed = state
-                    .options
-                    .license_status()
-                    .allows(tripletrail_enterprise::features::AUDIT);
-                let mut audit = serde_json::json!({ "running": true, "licensed": licensed });
-                if !licensed {
-                    audit["message"] = crate::AUDIT_UNLICENSED.into();
-                }
-                license["auditLog"] = audit;
-            }
-            Ok(json_reply(200, &license))
+            Ok(json_reply(200, &license_info(state)))
         }
         ["access", more @ ..] => {
             let viewing_as = context.viewer.is_some();
@@ -1426,7 +1422,8 @@ fn status(state: &State) -> Reply {
     Reply::bytes(200, "application/json", json.into_bytes())
 }
 
-fn server_info(state: &State) -> Reply {
+#[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+fn server_info(state: &State, admin: bool) -> Reply {
     let registry = state.registry.read_unpoisoned();
     let datasets: Vec<Value> = registry
         .datasets
@@ -1467,7 +1464,34 @@ fn server_info(state: &State) -> Reply {
     if let Some(log) = &state.audit {
         info["auditLog"] = audit_log_info(state, log);
     }
+    // For the Server page (enterprise #263): who holds the licence is for admins, not monitors.
+    #[cfg(feature = "enterprise")]
+    if admin {
+        info["license"] = license_info(state);
+    }
     json_reply(200, &info)
+}
+
+/// The enterprise licence as `GET /$/license` answers it: its standing, what it covers, and
+/// what goes on without it (row-level policies, a running audit log).
+#[cfg(feature = "enterprise")]
+fn license_info(state: &State) -> Value {
+    let status = state.options.license_status();
+    let mut license = status.to_json();
+    let in_use = state
+        .auth
+        .as_ref()
+        .is_some_and(crate::auth::Auth::has_row_rules);
+    license["rowPolicies"] = crate::row_policies::to_json(&state.options, in_use);
+    if state.options.audit_log.is_some() {
+        let licensed = status.allows(tripletrail_enterprise::features::AUDIT);
+        let mut audit = json!({ "running": true, "licensed": licensed });
+        if !licensed {
+            audit["message"] = crate::AUDIT_UNLICENSED.into();
+        }
+        license["auditLog"] = audit;
+    }
+    license
 }
 
 /// How the audit log is doing: `required` (`--audit-required`), whether it can be written now,
