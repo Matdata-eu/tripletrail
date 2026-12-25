@@ -1614,13 +1614,29 @@ window.TripleTrailShapes = (function () {
     state.dparents = new Map();
     ui.api("GET", base(state.ds) + "/diagram").then((r) => {
       state.dparents = new Map(r.shapes.map((s) => [s.iri, s.parents]));
-      if (state.mode !== "diagram") return;
-      // The drawing is drawn again: a box (or anything else) focused meanwhile keeps the focus (#1383).
-      const had = document.activeElement;
-      if (had && had.id && page().contains(had)) state.focus = state.focus || had.id;
-      draw();
+      showParents();
     }).catch(() => {});
     return state.dparents;
+  }
+  /** The superclasses that came after the page: only the drawing is drawn again, so that a form
+   *  keeps what is typed in it and a part being dragged from the palette arrives (#2177). */
+  function showParents() {
+    const wrap = state.mode === "diagram" && page().querySelector(".shapes-dgm-wrap");
+    if (!wrap) return;
+    // A box or a link being dragged is let go of first.
+    if (wrap.querySelector(".sdg-box:active")) { window.addEventListener("pointerup", showParents, { once: true }); return; }
+    // A box focused meanwhile keeps the focus (#1383).
+    const had = wrap.contains(document.activeElement) ? document.activeElement.id : null;
+    redrawDiagram();
+    if (had) document.getElementById(had)?.focus();
+    const of = document.getElementById("shapes-dgm-parents");
+    if (of) of.replaceWith(parentsLine(diagramModel(), state.dpick));
+  }
+  /** "Is a …", the superclasses' shapes of a box picked. */
+  function parentsLine(m, iri) {
+    const s = m.shapes.find((x) => x.iri === iri);
+    const names = ((s && s.parents) || []).map((p) => (m.shapes.find((x) => x.iri === p) || {}).name || short(p));
+    return el("p", { class: "small", id: "shapes-dgm-parents", hidden: !names.length }, "Is a ", names.join(", "));
   }
   /** What the diagram shows: the filters, as kept in the page. */
   function diagramModel() {
@@ -1668,7 +1684,7 @@ window.TripleTrailShapes = (function () {
     const fit = () => {
       const wrap = page().querySelector(".shapes-dgm-wrap");
       const w = wrap ? wrap.clientWidth - 4 : 900;
-      zoomTo(Math.min(1.5, w / b.w));
+      zoomTo(Math.min(1.5, w / Dgm.bounds(state.dpos).w));
     };
     const toolbar = el("div", { class: "shapes-dgm-tools", role: "toolbar", "aria-label": "Diagram" },
       canModel() ? palette() : null,
@@ -2021,7 +2037,7 @@ window.TripleTrailShapes = (function () {
           draw();
         } })) : el("h4", {}, s.name),
       el("p", { class: "small" }, s.classes.map(short).join(", ") || "no target class", " · ", s.layer, s.instances != null ? " · " + ui.fmtNum(s.instances) + " instances" : ""),
-      s.parents.length ? el("p", { class: "small" }, "Is a ", s.parents.map(name).join(", ")) : null,
+      parentsLine(m, s.iri),
       el("h5", {}, "Properties"),
       items.length ? el("ul", { class: "small shapes-dgm-props" }, items) : el("p", { class: "muted small" }, "None yet."),
       incoming.length ? el("ul", { class: "small" }, incoming.map(([o, l]) => el("li", {}, "← ", o.name, " · ", l.name, " · ", l.multiplicity))) : null,
