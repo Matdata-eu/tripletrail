@@ -91,3 +91,43 @@ fn invalid_queries_are_rejected() {
             .is_ok()
     );
 }
+
+/// #2059: a variable of the SELECT that is not grouped is named, where it stands.
+#[test]
+fn a_variable_that_is_not_grouped_is_named() {
+    let e = engine();
+    let error = |q: &str| e.query(q).err().expect(q).to_string();
+    let rule = "is used in SELECT but is neither a GROUP BY key nor inside an aggregate: \
+                group by it, or name the expression in GROUP BY with AS";
+    for (query, expected) in [
+        (
+            "SELECT (SUBSTR(STR(?t),1,10) AS ?day) (COUNT(*) AS ?n) { ?o <http://e/p> ?t } \
+             GROUP BY (SUBSTR(STR(?t),1,10))",
+            format!("error at 1:20: ?t {rule}"),
+        ),
+        (
+            "SELECT ?dt (COUNT(*) AS ?n) { ?s ?p ?o } GROUP BY (DATATYPE(?o))",
+            format!("error at 1:8: ?dt {rule}"),
+        ),
+        (
+            "SELECT * {\n { SELECT ?s (COUNT($o) AS ?n) { ?s ?p $o } }\n}",
+            format!("error at 2:11: ?s {rule}"),
+        ),
+        (
+            "SELECT (STR(?n) AS ?s) { ?s ?p ?n }",
+            "error at 1:20: ?s already has a value in this query: name the expression with \
+             another variable after AS"
+                .to_owned(),
+        ),
+        (
+            "SELECT * { ?s ?p ?o } GROUP BY ?s",
+            "error at 1:34: select * is not authorized with group by".to_owned(),
+        ),
+    ] {
+        assert!(
+            error(query).ends_with(&expected),
+            "{query}\n{}",
+            error(query)
+        );
+    }
+}
