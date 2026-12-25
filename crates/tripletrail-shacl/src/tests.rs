@@ -681,6 +681,97 @@ fn a_rule_can_leave_a_missing_value_unknown() {
     );
 }
 
+/// What a vehicle's value stands for (#980): a road that wants a permit for a trailer.
+#[test]
+fn options_of_a_vehicle() {
+    let rule = |constraint: &str, more: &str| {
+        format!(
+            "ex:r a compat:Rule ; compat:vehiclePath ex:trailer ; compat:edgePath ex:trailers ;
+                compat:constraint {constraint} {more} ;
+                compat:option [ compat:choice ex:None ; compat:anyEdge true ] ,
+                    [ compat:choice ex:Light ; compat:accepts ex:Yes ; compat:maybe ex:Permit ] ,
+                    [ compat:choice ex:Heavy, ex:Wide ; compat:maybe ex:Permit ] ."
+        )
+    };
+    let edges = "ex:yes ex:trailers ex:Yes . ex:permit ex:trailers ex:Permit .
+        ex:no ex:trailers ex:No . ex:both ex:trailers ex:Yes, ex:Permit .
+        ex:mixed ex:trailers ex:Yes, ex:No .";
+    let at = ["yes", "permit", "no", "both", "mixed", "unsaid"];
+    let is = |rules: &str, trailer: &str| {
+        let vehicle = format!("ex:v ex:trailer {trailer} .");
+        three_states(rules, &vehicle, edges, &at)
+    };
+    let every = rule("sh:in", "");
+    assert_eq!(
+        is(&every, "ex:Light"),
+        ["pass", "unknown", "fail", "unknown", "fail", "pass"]
+    );
+    // Nothing is accepted for certain.
+    assert_eq!(
+        is(&every, "ex:Wide"),
+        ["fail", "unknown", "fail", "fail", "fail", "pass"]
+    );
+    let one = rule("sh:hasValue", "; compat:whenMissing compat:Fail");
+    assert_eq!(
+        is(&one, "ex:Light"),
+        ["pass", "unknown", "fail", "pass", "pass", "fail"]
+    );
+    assert_eq!(
+        is(&one, "ex:Wide"),
+        ["fail", "unknown", "fail", "unknown", "fail", "fail"]
+    );
+    // Several values are alternatives, and one that is no choice stands for itself.
+    assert_eq!(
+        is(&every, "ex:Wide, ex:Light, ex:No"),
+        ["pass", "unknown", "pass", "unknown", "pass", "pass"]
+    );
+    // Any edge, also one without a value where that fails; the rule counts as checked.
+    let strict = graph(&rule("sh:in", "; compat:whenMissing compat:Fail"));
+    for trailer in ["ex:None", "ex:None, ex:Wide"] {
+        let vehicle = graph(&format!("ex:v ex:trailer {trailer} ."));
+        let c = compat::compile(&strict, &vehicle, &ex("v"), None).unwrap();
+        assert_eq!((c.checked, c.skipped, c.open), (1, 0, false));
+        let s = Shapes::compile_with(&c.graph, std::slice::from_ref(&c.shape)).unwrap();
+        let id = s.shape(&c.shape).unwrap();
+        let data = graph(edges);
+        let v = Validator::new(&s, &data);
+        assert!(at.iter().all(|e| v.conforms_to(&ex(e), id)));
+    }
+}
+
+#[test]
+fn bad_options() {
+    let vehicle = graph("ex:v ex:need 5 .");
+    for (constraint, option, says) in [
+        (
+            "sh:minInclusive",
+            "compat:choice 5 ; compat:accepts 6",
+            "goes with",
+        ),
+        ("sh:in", "compat:accepts 6", "compat:choice"),
+        ("sh:in", "compat:choice 5", "compat:accepts"),
+        (
+            "sh:in",
+            "compat:choice 5 ; compat:anyEdge false",
+            "compat:accepts",
+        ),
+        (
+            "sh:in",
+            "compat:choice 5 ; compat:anyEdge ex:yes",
+            "true or false",
+        ),
+    ] {
+        let rules = graph(&format!(
+            "ex:r compat:vehiclePath ex:need ; compat:edgePath ex:has ;
+                compat:constraint {constraint} ; compat:option [ {option} ] ."
+        ));
+        let error = compat::compile(&rules, &vehicle, &ex("v"), None)
+            .expect_err(option)
+            .to_string();
+        assert!(error.contains(says), "{option}: {error}");
+    }
+}
+
 /// Records (#941): a missing field or a missing selection leaves the edge unknown, unless
 /// another record settles it.
 #[test]

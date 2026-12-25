@@ -500,6 +500,39 @@ INSERT DATA { GRAPH ex:rinf { rinf:wheelSetGauge compat:whenMissing compat:Unkno
 What a failure means (a technical limit, an operating rule) is not for the engine to know: give
 the rules a property of your own, and join it on `tt:rule` from the rules graph.
 
+#### What a vehicle's value stands for
+
+Some vehicle values are not edge values. A truck has a trailer or not; a road takes trailers, takes
+them with a permit, or doesn't. `compat:option` on a rule with `sh:in` or `sh:hasValue` says which
+edge values a vehicle's value accepts:
+
+```turtle
+ex:trailer a compat:Rule ; compat:constraint sh:in ;
+    compat:vehiclePath ex:trailer ; compat:edgePath ex:trailersAllowed ;
+    compat:option [ compat:choice ex:NoTrailer ; compat:anyEdge true ] ,
+                  [ compat:choice ex:Trailer ; compat:accepts ex:Yes ; compat:maybe ex:WithPermit ] .
+```
+
+| Property of an option | Value |
+|---|---|
+| `compat:choice` | the vehicle's value (one or more) that the option is for |
+| `compat:accepts` | the edge values it accepts |
+| `compat:maybe` | the edge values it may accept: the rule leaves the edge [open](#when-the-data-does-not-say), so `tt:unknown` decides for the filter, and the report says `unknown` with the edge's value |
+| `compat:anyEdge true` | every edge passes, one without a value too, even under `compat:whenMissing compat:Fail` |
+
+A vehicle value that is no option's choice stands for itself. A vehicle with several values passes
+where one of them would, as in the other rules.
+
+A feature that an edge requires is a rule of this kind. Some roads need a toll transponder: a
+vehicle with one runs everywhere, one without it only where none is required.
+
+```turtle
+ex:transponder a compat:Rule ; compat:constraint sh:in ;
+    compat:vehiclePath ex:hasTransponder ; compat:edgePath ex:requiresTransponder ;
+    compat:option [ compat:choice true  ; compat:anyEdge true ] ,
+                  [ compat:choice false ; compat:accepts false ] .
+```
+
 #### A vehicle given in the query
 
 The vehicle need not be in the store. A sub-select or `VALUES` block that gives `?v_property`
@@ -535,7 +568,7 @@ A compiled shape keeps the rule it came from: each property shape has `rdfs:seeA
 English, or without a language tag, when it has several), or else its paths (`height /
 maxheight`), then `the vehicle needs at least 4` (`more than`, `at most`, `less than` for the
 other range constraints, the value itself or `one of ...` for `sh:hasValue`, `only values
-among ...` for `sh:in`, `by rank` after a ranked rule's), with `; an edge without a value
+among ...` for `sh:in`, a `compat:maybe` value followed by `(maybe)`, `by rank` after a ranked rule's), with `; an edge without a value
 fails` under `compat:whenMissing compat:Fail` (`is unknown` under `compat:Unknown`). A `compat:field` rule says `Load capability: no
 trackLoadCapability record passes for the vehicle's 90`. A rule's own `sh:message` is used as
 it is instead. Paths and values show their local names, numbers in their shortest form (`4`,
