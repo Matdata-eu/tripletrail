@@ -12,7 +12,7 @@ use oxigraph::sparql::Variable;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 use std::collections::HashMap;
-use tripletrail_geo::{Crs, parse_wkt_literal};
+use tripletrail_geo::{Crs, in_degrees, mixed_crs_notes, parse_wkt_literal};
 
 /// The rows of an evaluated edge sub-select.
 pub(crate) struct Table {
@@ -413,6 +413,13 @@ pub(crate) fn find_close_edges(
         if !systems.iter().any(|s| one_space(s, &e.crs)) {
             systems.push(&e.crs);
         }
+    }
+    // Measured in the plane, which degrees are not: the query's user is told.
+    if let Some(crs) = systems.iter().find(|c| in_degrees(c))
+        && !points.is_empty()
+        && let Some(notes) = mixed_crs_notes()
+    {
+        notes.note_degrees(crs);
     }
     let tree = index(&edges);
     let mut rows = Vec::new();

@@ -777,6 +777,23 @@ These read the rows of an edge sub-select as they are, not a network:
   Its rows fit a `withPoints` points sub-select. The points must be in the coordinate system of
   the edges, whose unit is that of the tolerance: a point in another one is an error that names
   both (#1924). Transform it with `st:ST_Transform`. A geometry without a system is in CRS84.
+  On longitude and latitude the closest edge in degrees is often not the closest on the ground
+  (a degree of longitude is shorter), so the answer has a `TripleTrail-Warning` header, which the
+  Query page shows. Transform both sides to a system in metres, with the tolerance in metres:
+
+  ```sparql
+  SELECT ?pid ?edge ?fraction ?metres WHERE {
+    SERVICE <http://w3id.org/tripletrail/pgr> {
+      [] tt:function pgr:pgr_findCloseEdges ; pgr:tolerance 200 ;
+         pgr:pid ?pid ; pgr:edge_id ?edge ; pgr:fraction ?fraction ; pgr:distance ?metres .
+      { SELECT ?pid ?geom WHERE {
+          ?pid a ex:Vehicle ; geo:asWKT ?p . BIND(st:ST_Transform(?p, 31370) AS ?geom) } }
+      { SELECT ?id ?source ?target ?cost ?geom WHERE {
+          ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:length ?cost ; geo:asWKT ?g .
+          BIND(st:ST_Transform(?g, 31370) AS ?geom) } }
+    }
+  }
+  ```
 
 Lengths and fractions are measured in the geometries' coordinates (planar).
 
