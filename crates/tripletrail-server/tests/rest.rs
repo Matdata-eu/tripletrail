@@ -1960,6 +1960,128 @@ fn a_csv_import_reports_a_dry_run_then_writes_all_rows() {
     }
 }
 
+/// #1736, #1778: a plain shape in the data names the property of each class it targets, for
+/// Search and the map and in the reader's language, and a setting changed on it on the Shapes
+/// page goes to those classes too, without a class of its own beside them.
+#[test]
+fn a_plain_shape_of_several_classes_speaks_for_each() {
+    let dir = tripletrail_testdir::tempdir("rest-several-targets");
+    let engine = Engine::new_tripletrail();
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+         @prefix sh: <http://www.w3.org/ns/shacl#> .
+         ex:ObjectShape a sh:NodeShape ; sh:targetClass ex:Painting, ex:Letter ;
+           sh:property [ sh:path ex:year ; sh:maxCount 1 ; sh:minCount 1 ;
+             sh:name \"Year made\"@en, \"Jaar\"@nl ] .\n",
+    );
+    for i in 0..60 {
+        let class = if i % 2 == 0 { "Painting" } else { "Letter" };
+        ttl.push_str(&format!(
+            "ex:o{i} a ex:{class} ; ex:year {} ; ex:weight {i} ;
+               geo:hasGeometry [ geo:asWKT \"POINT(4.{i:02} 50)\"^^geo:wktLiteral ] .\n",
+            1900 + i
+        ));
+    }
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 8,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+
+    let classes = |lang: &str| -> Vec<(String, Value)> {
+        let (_, _, all) = get(&format!("{base}/kg/search/classes?lang={lang}"));
+        let mut out: Vec<(String, Value)> = all["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                let year = c["properties"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["key"] == "year")
+                    .unwrap_or_else(|| panic!("{c}"));
+                (c["id"].as_str().unwrap().to_owned(), year.clone())
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    };
+    let check = |step: &str| {
+        for (lang, name) in [("en", "Year made"), ("nl-BE", "Jaar"), ("fr", "Year made")] {
+            let found = classes(lang);
+            let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
+            assert_eq!(ids, ["Letter", "Painting"], "{step}");
+            for (id, year) in &found {
+                assert_eq!(year["title"], name, "{step} {lang} {id}: {year}");
+                assert_eq!(year["kind"], "number", "{step} {id}: {year}");
+                assert_eq!(year["required"], true, "{step} {id}: {year}");
+            }
+            for id in ["Letter", "Painting"] {
+                let (_, _, facets) = get(&format!("{base}/kg/tiles/facets/{id}?lang={lang}"));
+                let year = facets["facets"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|f| f["key"] == "year")
+                    .unwrap_or_else(|| panic!("{facets}"));
+                assert_eq!(year["title"], name, "{step} {lang} {id}: {year}");
+            }
+        }
+    };
+    check("before");
+
+    let edit = |changes: Value| {
+        let r = ureq::post(&format!("{base}/$/datasets/kg/shapes/edit"))
+            .set("Authorization", &format!("Bearer {TOKEN}"))
+            .set("Content-Type", "application/json")
+            .send_string(&json!({ "changes": changes, "profiles": [], "groups": [] }).to_string());
+        assert!(r.is_ok(), "{r:?}");
+    };
+    let year = |setting: &str, value: Value| {
+        json!({ "shape": "http://example.com/ObjectShape", "path": "http://example.com/year",
+            "setting": setting, "value": value, "lang": null })
+    };
+    edit(json!([
+        year("facet", json!("http://w3id.org/tripletrail/shapes#Facet-Range")),
+        year("colorBy", json!(1)),
+        { "shape": "http://example.com/ObjectShape", "path": null, "setting": "minZoom",
+          "value": 9, "lang": null },
+    ]));
+    check("after");
+    for id in ["Letter", "Painting"] {
+        let (_, _, facets) = get(&format!("{base}/kg/tiles/facets/{id}"));
+        let year = facets["facets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "year")
+            .unwrap();
+        assert_eq!(
+            (&year["range"], &year["colorBy"]),
+            (&json!(true), &json!(1)),
+            "{facets}"
+        );
+    }
+    // Its checks still hold for both.
+    let (status, flagged, body) = write(
+        "PATCH",
+        &format!("{base}/kg/api/v1/Letter/http%3A%2F%2Fexample.com%2Fo1"),
+        &json!({ "year": null }),
+    );
+    assert_eq!((status, flagged.as_deref()), (200, Some("1")), "{body}");
+}
+
 /// A CSV import's link columns matched by a key of the target's records (#1495): each value
 /// looked up by that key; one that no record has, or more than one has, rejects its row, the
 /// dry run says so too, and `/search/classes` names the keys a link can be matched by.
@@ -2552,124 +2674,51 @@ fn whole_numbers_beside_decimals_are_numbers() {
     );
 }
 
-/// #1736, #1778: a plain shape in the data names the property of each class it targets, for
-/// Search and the map and in the reader's language, and a setting changed on it on the Shapes
-/// page goes to those classes too, without a class of its own beside them.
+/// #1815: the geometry nodes of features are no OGC collection and no class to search; features
+/// that are themselves typed as a geometry are.
 #[test]
-fn a_plain_shape_of_several_classes_speaks_for_each() {
-    let dir = tripletrail_testdir::tempdir("rest-several-targets");
-    let engine = Engine::new_tripletrail();
-    let mut ttl = String::from(
-        "@prefix ex: <http://example.com/> .
-         @prefix geo: <http://www.opengis.net/ont/geosparql#> .
-         @prefix sh: <http://www.w3.org/ns/shacl#> .
-         ex:ObjectShape a sh:NodeShape ; sh:targetClass ex:Painting, ex:Letter ;
-           sh:property [ sh:path ex:year ; sh:maxCount 1 ; sh:minCount 1 ;
-             sh:name \"Year made\"@en, \"Jaar\"@nl ] .\n",
-    );
-    for i in 0..60 {
-        let class = if i % 2 == 0 { "Painting" } else { "Letter" };
-        ttl.push_str(&format!(
-            "ex:o{i} a ex:{class} ; ex:year {} ; ex:weight {i} ;
-               geo:hasGeometry [ geo:asWKT \"POINT(4.{i:02} 50)\"^^geo:wktLiteral ] .\n",
-            1900 + i
-        ));
-    }
-    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
-    let server = Server::bind(
-        "127.0.0.1:0",
-        vec![("kg".to_owned(), engine)],
-        Options {
-            threads: 8,
-            admin_token: Some(TOKEN.to_owned()),
-            location: Some(dir.join("data")),
-            ..Options::default()
-        },
-    )
-    .unwrap();
-    let base = format!("http://{}", server.address());
-    server.spawn();
-
-    let classes = |lang: &str| -> Vec<(String, Value)> {
-        let (_, _, all) = get(&format!("{base}/kg/search/classes?lang={lang}"));
-        let mut out: Vec<(String, Value)> = all["classes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| {
-                let year = c["properties"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|p| p["key"] == "year")
-                    .unwrap_or_else(|| panic!("{c}"));
-                (c["id"].as_str().unwrap().to_owned(), year.clone())
-            })
-            .collect();
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        out
-    };
-    let check = |step: &str| {
-        for (lang, name) in [("en", "Year made"), ("nl-BE", "Jaar"), ("fr", "Year made")] {
-            let found = classes(lang);
-            let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
-            assert_eq!(ids, ["Letter", "Painting"], "{step}");
-            for (id, year) in &found {
-                assert_eq!(year["title"], name, "{step} {lang} {id}: {year}");
-                assert_eq!(year["kind"], "number", "{step} {id}: {year}");
-                assert_eq!(year["required"], true, "{step} {id}: {year}");
-            }
-            for id in ["Letter", "Painting"] {
-                let (_, _, facets) = get(&format!("{base}/kg/tiles/facets/{id}?lang={lang}"));
-                let year = facets["facets"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|f| f["key"] == "year")
-                    .unwrap_or_else(|| panic!("{facets}"));
-                assert_eq!(year["title"], name, "{step} {lang} {id}: {year}");
-            }
-        }
-    };
-    check("before");
-
-    let edit = |changes: Value| {
-        let r = ureq::post(&format!("{base}/$/datasets/kg/shapes/edit"))
-            .set("Authorization", &format!("Bearer {TOKEN}"))
-            .set("Content-Type", "application/json")
-            .send_string(&json!({ "changes": changes, "profiles": [], "groups": [] }).to_string());
-        assert!(r.is_ok(), "{r:?}");
-    };
-    let year = |setting: &str, value: Value| {
-        json!({ "shape": "http://example.com/ObjectShape", "path": "http://example.com/year",
-            "setting": setting, "value": value, "lang": null })
-    };
-    edit(json!([
-        year("facet", json!("http://w3id.org/tripletrail/shapes#Facet-Range")),
-        year("colorBy", json!(1)),
-        { "shape": "http://example.com/ObjectShape", "path": null, "setting": "minZoom",
-          "value": 9, "lang": null },
-    ]));
-    check("after");
-    for id in ["Letter", "Painting"] {
-        let (_, _, facets) = get(&format!("{base}/kg/tiles/facets/{id}"));
-        let year = facets["facets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|f| f["key"] == "year")
-            .unwrap();
-        assert_eq!(
-            (&year["range"], &year["colorBy"]),
-            (&json!(true), &json!(1)),
-            "{facets}"
+fn geometry_nodes_are_no_layer_of_their_own() {
+    let lists = |ttl: &str| -> (Vec<String>, Vec<String>) {
+        let engine = Engine::new_tripletrail();
+        let ttl = format!(
+            "@prefix ex: <http://example.org/> .
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+             @prefix sf: <http://www.opengis.net/ont/sf#> .\n{ttl}"
         );
-    }
-    // Its checks still hold for both.
-    let (status, flagged, body) = write(
-        "PATCH",
-        &format!("{base}/kg/api/v1/Letter/http%3A%2F%2Fexample.com%2Fo1"),
-        &json!({ "year": null }),
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let ids = |path: &str, list: &str| -> Vec<String> {
+            let (_, _, body) = get(&format!("{base}/kg/{path}"));
+            let mut ids: Vec<String> = body[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["id"].as_str().unwrap().to_owned())
+                .collect();
+            ids.sort();
+            ids
+        };
+        (
+            ids("ogc/collections", "collections"),
+            ids("search/classes", "classes"),
+        )
+    };
+    let addresses = "ex:a1 a ex:Address ; geo:hasGeometry [ a geo:Geometry ; geo:asWKT \"POINT(4.40 50.80)\"^^geo:wktLiteral ] .
+         ex:a2 a ex:Address ; geo:hasGeometry ex:g2 .
+         ex:g2 a geo:Geometry ; geo:asWKT \"POINT(4.41 50.81)\"^^geo:wktLiteral .\n";
+    let only = vec!["Address".to_owned()];
+    assert_eq!(lists(addresses), (only.clone(), only));
+    let (collections, classes) = lists(
+        "ex:p1 a geo:Geometry ; geo:asWKT \"POINT(4.40 50.80)\"^^geo:wktLiteral .
+         ex:p2 a geo:Geometry ; geo:asWKT \"POINT(4.41 50.81)\"^^geo:wktLiteral .\n",
     );
-    assert_eq!((status, flagged.as_deref()), (200, Some("1")), "{body}");
+    assert_eq!(collections, ["Geometry"]);
+    assert_eq!(classes, ["Geometry"]);
 }

@@ -4299,7 +4299,7 @@ fn html_connections(
     let (cx, cy) = (w / 2.0, h / 2.0);
     let _ = write!(
         out,
-        "<figure class=\"connections\"><svg class=\"sketch\" viewBox=\"0 0 {w} {h}\" role=\"img\" aria-label=\"{} connected {}\">",
+        "<figure class=\"connections\"><svg class=\"sketch\" viewBox=\"0 0 {w} {h}\" role=\"group\" aria-label=\"{} connected {}\">",
         spokes.len(),
         if spokes.len() == 1 {
             "section"
@@ -4653,7 +4653,7 @@ fn html_topology(out: &mut String, links: &PageLinks<'_>, r: &Row, own: &NamedNo
     }
     let _ = write!(
         out,
-        "<figure class=\"topology\"><svg class=\"sketch topo\" viewBox=\"0 0 {w} {h}\" role=\"img\" \
+        "<figure class=\"topology\"><svg class=\"sketch topo\" viewBox=\"0 0 {w} {h}\" role=\"group\" \
          aria-label=\"Topology around the element: {} elements, {} net relations\">\
          <defs><marker id=\"mg-arrow\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" \
          orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" fill=\"context-stroke\"/></marker></defs>",
