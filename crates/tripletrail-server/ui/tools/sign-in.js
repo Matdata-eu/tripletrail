@@ -53,6 +53,7 @@ const AWAY = "tripletrail-tools-sso-away";
  */
 function away(back, login) {
   if (off) return false;
+  if (ending) return true;
   let last = null;
   try { last = JSON.parse(sessionStorage.getItem(AWAY) || "null"); } catch (e) { /* storage off */ }
   if (last && last.back === back && Date.now() - last.at < 60000) return false;
@@ -70,11 +71,15 @@ function leftProvider() {
   }
   return left;
 }
+/** Set once the session is being ended (#1905): the page's requests still under way then answer
+ *  401, which must neither sign in again, before the page has left, nor ask for a key. */
+let ending = false;
 /** Ends this browser's single sign-on session, then loads the page again, or goes to `then`
  *  (the signed-out page, when the page would sign in again at once: enterprise#200). When the
  *  server names an address to sign out at the provider too (enterprise#202), the browser goes
  *  there first, and the provider sends it back to the same page. */
 async function endSession(logout, then) {
+  ending = true;
   let at = null;
   try {
     const back = then || location.pathname + location.search + location.hash;
@@ -93,7 +98,7 @@ let open = null;
  * with the key.
  */
 function dialog({ el, check, message, sso = [] }) {
-  if (off) return null;
+  if (off || ending) return null;
   if (open) {
     if (message) open.querySelector(".sign-in-why").textContent = message;
     return open;

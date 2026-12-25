@@ -34,6 +34,12 @@ The value ranges (`sh:minInclusive` and the like) and `sh:lessThan` compare as t
 (#1765; SPARQL 1.1 defines no order for those five, and some other validators report them). Values
 that can't be compared are a result.
 
+A `LIMIT` or `OFFSET` in the SPARQL of a shape counts the rows of one focus node (#1860), in a
+SPARQL-based constraint, a SPARQL validator and a rule: `ORDER BY ?value LIMIT 1` reports the
+first value of every focus node that has one. A query runs for up to 4,096 focus nodes at once,
+but a rule with a limit, and any query with a limit in a sub-select that returns `$this`, runs once
+per focus node, which is slower on many of them.
+
 The SHACL 1.2 list constraints (#725) check values that are RDF lists: `sh:minListLength` and
 `sh:maxListLength` bound the number of members, `sh:uniqueMembers true` forbids a member twice,
 and `sh:memberShape` checks every member against a node shape. Each gives one result per value
@@ -53,7 +59,9 @@ tripletrail validate --location /data/tripletrail --dataset kg --shapes-graph ht
 The command exits with status 1 when the data does not conform (warnings and infos
 included, as `sh:conforms` is defined; results of SHACL 1.2's `sh:Debug` and `sh:Trace`
 severities leave it conforming); the report goes to standard output as Turtle without
-`--report`.
+`--report`. A graph given with `--shapes-graph`, `--data-graph` or `--lookup-graph` that the
+dataset does not have is an error that names it, for `tripletrail infer` too (#1714); a file
+given with `--shapes` or `--data` may be empty.
 
 The last line on standard error counts what was checked: `conforms in 0.1 s: 3 shapes, 1,618
 focus nodes, 0 results` (the shapes with a target, and the nodes their targets select, a node

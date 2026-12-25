@@ -28,6 +28,7 @@ const OPS = {
   reference: [["is", "is"], ["exists", "has a value"], ["missing", "has no value"]],
   other: [["exists", "has a value"], ["missing", "has no value"]],
 };
+OPS.year = OPS.number;
 const NO_VALUE = new Set(["exists", "missing", "true", "false"]);
 let ui = null;
 let shown = null; // { ds, classes }
@@ -473,7 +474,7 @@ function facet(p, s = main) {
     body);
   if (kind === "range") {
     // A number's values as bars (#1270), filled in by loadFacet.
-    if (p.kind === "number") body.append(el("div", { class: "sb-bars", role: "group", "aria-label": `${p.title}: how many ${s.what()} each range has` }));
+    if (Facets.numeric(p)) body.append(el("div", { class: "sb-bars", role: "group", "aria-label": `${p.title}: how many ${s.what()} each range has` }));
     body.append(rangeInputs(p, s));
   }
   else {
@@ -498,9 +499,9 @@ function rangeInputs(p, s = main) {
     markFacet(p, s);
     s.changed();
   };
-  const from = el("input", { type, class: "sb-range", value: r.from, inputmode: p.kind === "number" ? "decimal" : null,
+  const from = el("input", { type, class: "sb-range", value: r.from, inputmode: Facets.numeric(p) ? "decimal" : null,
     "aria-label": p.title + (p.kind === "date" ? " after" : " from"), placeholder: p.kind === "date" ? null : "from", onchange: set });
-  const to = el("input", { type, class: "sb-range", value: r.to, inputmode: p.kind === "number" ? "decimal" : null,
+  const to = el("input", { type, class: "sb-range", value: r.to, inputmode: Facets.numeric(p) ? "decimal" : null,
     "aria-label": p.title + (p.kind === "date" ? " before" : " to"), placeholder: p.kind === "date" ? null : "to", onchange: set });
   return el("div", { class: "sb-range-pair" }, from, el("span", { class: "muted small" }, p.kind === "date" ? "to" : "–"), to);
 }
@@ -512,7 +513,7 @@ function refreshFacets(s = main) {
     // The geometry's facet loads the length and the area with it.
     if (!s.open() || !s.open().has(p.key) || measure(p)) continue;
     const kind = Facets.facetKind(p);
-    if (kind === "values" || (kind === "range" && p.kind === "number")) loadFacet(p, false, s);
+    if (kind === "values" || (kind === "range" && Facets.numeric(p))) loadFacet(p, false, s);
   }
 }
 
@@ -548,7 +549,8 @@ async function loadBars(p, d, s = main) {
   box.removeAttribute("aria-busy");
   box.hidden = !r.buckets.length;
   const top = Math.max(1, ...r.buckets.map((b) => b.count));
-  const num = (x) => ui.fmtNum(Math.round(x * 1000) / 1000);
+  // A year has no thousands separator.
+  const num = (x) => p.kind === "year" ? String(Math.floor(x)) : ui.fmtNum(Math.round(x * 1000) / 1000);
   const words = (b) => b.from === b.to ? num(b.from) : num(b.from) + "–" + num(b.to);
   // The chosen range, to highlight the bars it covers.
   const chosen = Facets.range(s.model(), p);
@@ -594,7 +596,7 @@ async function loadBars(p, d, s = main) {
  *  facet's own is left out (`at`), so its counts are what each tick alone would give. */
 async function loadFacet(p, all, s = main) {
   const d = facetOf(p, s);
-  if (d && Facets.facetKind(p) === "range") return p.kind === "number" ? loadBars(p, d, s) : undefined;
+  if (d && Facets.facetKind(p) === "range") return Facets.numeric(p) ? loadBars(p, d, s) : undefined;
   const box = d && d.querySelector(".sb-facet-values");
   if (!box) return;
   const geometry = p === Facets.GEOMETRY;
@@ -693,7 +695,7 @@ function condition(c, w, wordText, at, set, remove, or, changed, alt) {
       value = el("input", { type: "date", class: "sb-value", value: w.value || "", "aria-label": "Value",
         oninput: (e) => { w.value = e.target.value; changed(); }, onkeydown: (e) => { if (e.key === "Enter") run(); } });
     } else if (w.op === "between") {
-      value = el("input", { type: "text", class: "sb-value", value: w.value || "", "aria-label": "Value", placeholder: "10..20",
+      value = el("input", { type: "text", class: "sb-value", value: w.value || "", "aria-label": "Value", placeholder: p.kind === "year" ? "1900..1950" : "10..20",
         oninput: (e) => { w.value = e.target.value; changed(); }, onkeydown: (e) => { if (e.key === "Enter") run(); } });
     } else value = picker(p, w, at, changed, false);
   }
@@ -707,8 +709,8 @@ function picker(p, w, at, changed, ref) {
   const wrap = el("span", { class: "sb-pick" });
   const list = el("div", { class: "top-search-list", role: "listbox", hidden: true });
   const input = el("input", { type: "search", class: "sb-value", value: ref ? (w.label || w.value || "") : (w.value || ""),
-    placeholder: ref ? "type a name" : p.kind === "number" ? "number" : "text", "aria-label": "Value", autocomplete: "off",
-    inputmode: p.kind === "number" ? "decimal" : null });
+    placeholder: ref ? "type a name" : Facets.numeric(p) ? "number" : "text", "aria-label": "Value", autocomplete: "off",
+    inputmode: Facets.numeric(p) ? "decimal" : null });
   let n = 0;
   let timer = null;
   const choose = (x) => {
@@ -903,12 +905,19 @@ const nameLink = (row, cls) => el("a", { class: cls, href: row.describe, title: 
 const base = () => ui.ctx.base;
 const mapLink = (row) => el("a", { href: ui.ctx.link("map", shown.ds, "feature=" + encodeURIComponent(row.iri)), "data-route": true,
   title: "Show " + (row.label || row.iri) + " on the Map page" }, "Map");
+/** `fetch` with the caller's key, like the page's other requests (#1821), so that the map draws
+ *  the results of a dataset closed to anonymous callers too. */
+function withKey(url, opts = {}) {
+  const { Authorization } = ui.requestHeaders(url);
+  return ui.fetch(url, { ...opts, headers: { ...opts.headers, ...(Authorization ? { Authorization } : {}) } });
+}
 /** The facets and the collections of the Map page, once per dataset and collection. */
 const mapFacts = new Map();
 function facts(ds, collection) {
   const key = ds + "\u0000" + collection;
   if (!mapFacts.has(key)) {
-    const get = (path) => ui.fetch(base() + "/" + encodeURIComponent(ds) + path).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    // With the caller's key, like the page's other requests (#1821). A failure is asked again.
+    const get = (path) => ui.api("GET", "/" + encodeURIComponent(ds) + path).catch(() => { mapFacts.delete(key); return null; });
     mapFacts.set(key, Promise.all([get("/tiles/facets/" + encodeURIComponent(collection)), get("/ogc/collections")])
       .then(([f, o]) => ({ facets: (f && f.facets) || [], others: ((o && o.collections) || []).map((x) => x.id) })));
   }
@@ -981,7 +990,7 @@ function mapView(rows, c, none) {
     } };
   fill(rows, none);
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--brand").trim();
-  SearchMap.show(canvas, { get: ui.fetch, base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.map, rows, accent, hover: lit,
+  SearchMap.show(canvas, { get: withKey, base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.map, rows, accent, hover: lit,
     open: (i) => { location.href = me.rows[i].describe; },
     moving: () => { if (me.follow) clearTimeout(timer); }, moved: () => { if (me.follow) searchView(); },
     tools: (map) => MapTools.panel({ map, ui, icon, id: "sb-map-tools", areaOnly: true, pref: Where.next,
@@ -1014,14 +1023,14 @@ function table(r, rows, c) {
         } }, title, el("span", { class: "sb-sort-mark", "aria-hidden": "true" }, on ? (sort.desc ? " ▼" : " ▲") : "")));
   };
   return el("div", { class: "sb-table" }, el("table", { class: "grid" },
-    el("thead", {}, el("tr", {}, header("label", r.title), r.columns.map((col) => header(col.key, col.title, col.kind === "number")),
+    el("thead", {}, el("tr", {}, header("label", r.title), r.columns.map((col) => header(col.key, col.title, Facets.numeric(col))),
       el("th", { scope: "col" }, "Open in"))),
     el("tbody", {}, rows.map((row) => el("tr", {},
       el("th", { scope: "row", class: "name" }, nameLink(row, "sb-row-first"), ui.copyButton(row.iri)),
       r.columns.map((col) => {
         const v = values(row.values[col.key], row.moreValues && row.moreValues[col.key]);
         const single = !Array.isArray(row.values[col.key]);
-        return v ? el("td", { class: col.kind === "number" && single ? "num" : null }, v) : el("td", { class: "muted" }, "–");
+        return v ? el("td", { class: Facets.numeric(col) && single ? "num" : null }, v) : el("td", { class: "muted" }, "–");
       }),
       el("td", { class: "sb-open" }, c.geometry ? [mapLink(row), " · "] : null, exploreLink(row)))))));
 }
@@ -1197,7 +1206,22 @@ function menu(id, title, ...items) {
     el("div", { class: "sb-menu-list", role: "menu", "aria-label": title }, ...items));
   d.addEventListener("keydown", (e) => { if (e.key === "Escape" && d.open) { d.open = false; d.querySelector("summary").focus(); } });
   d.addEventListener("focusout", (e) => { if (d.open && !d.contains(e.relatedTarget)) d.open = false; });
+  d.addEventListener("toggle", () => { if (d.open) keepInside(d); });
   return d;
+}
+
+/** Moves an open menu inside the results, which cut off what sticks out of them: it opens to the
+ *  left of its button, and there is no room when the button starts a line (#1788). */
+function keepInside(d) {
+  const list = d.querySelector(".sb-menu-list");
+  list.style.left = list.style.right = list.style.maxWidth = "";
+  const room = (d.closest("#sb-results") || document.documentElement).getBoundingClientRect();
+  if (list.offsetWidth > room.width) list.style.maxWidth = room.width + "px";
+  const at = list.getBoundingClientRect();
+  const left = Math.max(room.left, Math.min(at.left, room.right - at.width));
+  if (Math.abs(left - at.left) < 1) return;
+  list.style.left = left - d.getBoundingClientRect().left + "px";
+  list.style.right = "auto";
 }
 
 // ---------- saved searches: a name for the link, per dataset, in this browser ----------

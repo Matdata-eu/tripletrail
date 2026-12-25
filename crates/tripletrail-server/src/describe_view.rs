@@ -4271,7 +4271,7 @@ fn html_connections(
     let (cx, cy) = (w / 2.0, h / 2.0);
     let _ = write!(
         out,
-        "<figure class=\"connections\"><svg class=\"sketch\" viewBox=\"0 0 {w} {h}\" role=\"img\" aria-label=\"{} connected {}\">",
+        "<figure class=\"connections\"><svg class=\"sketch\" viewBox=\"0 0 {w} {h}\" role=\"group\" aria-label=\"{} connected {}\">",
         spokes.len(),
         if spokes.len() == 1 {
             "section"
@@ -4625,7 +4625,7 @@ fn html_topology(out: &mut String, links: &PageLinks<'_>, r: &Row, own: &NamedNo
     }
     let _ = write!(
         out,
-        "<figure class=\"topology\"><svg class=\"sketch topo\" viewBox=\"0 0 {w} {h}\" role=\"img\" \
+        "<figure class=\"topology\"><svg class=\"sketch topo\" viewBox=\"0 0 {w} {h}\" role=\"group\" \
          aria-label=\"Topology around the element: {} elements, {} net relations\">\
          <defs><marker id=\"mg-arrow\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" \
          orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" fill=\"context-stroke\"/></marker></defs>",
@@ -5721,7 +5721,7 @@ svg.map .context circle{fill:var(--muted)}svg.map .context .line{stroke:var(--mu
 svg.map .context .area{fill:var(--muted);fill-opacity:.12;stroke:var(--muted)}";
 
 /// The map of the geometries: an SVG drawing of them (no base map, so the page needs no tiles
-/// from elsewhere), and for geographic coordinates a link to OpenStreetMap at their centre.
+/// from elsewhere), and a link to OpenStreetMap at their centre.
 /// Coordinates of the interactive map's GeoJSON at most, in all.
 const MAX_LIVE_POINTS: usize = 20_000;
 
@@ -5930,15 +5930,40 @@ fn map(out: &mut String, own: &[Geometry], context: &[Geometry], links: &PageLin
              <script type=\"module\" src=\"{scripts}describe-map.js\"></script>"
         );
     }
-    if geographic {
+    if let Some((centre, zoom)) = on_the_map(geometries.iter().map(|(g, _)| *g)) {
         let _ = write!(
             out,
             "<div class=\"more\"><a href=\"https://www.openstreetmap.org/?mlat={lat:.6}&amp;mlon={lon:.6}#map={zoom}/{lat:.6}/{lon:.6}\">Open in OpenStreetMap</a></div>",
             lat = centre.y,
             lon = centre.x,
-            zoom = osm_zoom(b.width().max(b.height()))
         );
     }
+}
+
+/// The centre in longitude/latitude, and the zoom, of a map that shows the geometries: those
+/// whose CRS can be converted, and that are on the globe.
+fn on_the_map<'a>(
+    geometries: impl IntoIterator<Item = &'a Geometry>,
+) -> Option<(geo::Coord<f64>, u32)> {
+    use geo::BoundingRect;
+    let bounds = geometries
+        .into_iter()
+        .filter_map(|g| crate::lon_lat::lon_lat(&g.geom)?.bounding_rect())
+        .filter(|r| {
+            [r.min(), r.max()]
+                .iter()
+                .all(|c| c.x.abs() <= 360.0 && c.y.abs() <= 90.0)
+        })
+        .reduce(|a, b| {
+            geo::Rect::new(
+                geo::coord! { x: a.min().x.min(b.min().x), y: a.min().y.min(b.min().y) },
+                geo::coord! { x: a.max().x.max(b.max().x), y: a.max().y.max(b.max().y) },
+            )
+        })?;
+    Some((
+        bounds.center(),
+        osm_zoom(bounds.width().max(bounds.height())),
+    ))
 }
 
 /// The OpenStreetMap zoom that shows `span` degrees: a tile is 360 / 2^zoom degrees wide, and

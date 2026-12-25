@@ -232,3 +232,32 @@ test("Search: a server error shows with Retry", async (t) => {
   await page.getByRole("button", { name: "Retry" }).click();
   await count(page).filter({ hasText: "12 of 12 Section" }).waitFor();
 });
+
+test("Search: the Download and SPARQL menus open inside the results, also at the start of a line", async (t) => {
+  const page = await open(t);
+  await page.goto(link({ class: "Station", where: [{ key: "label", op: "starts", value: "B" }], show: [] }));
+  await count(page).filter({ hasText: "of 10 Station" }).waitFor();
+  const first = [];
+  for (let width = 900; width <= 1600; width += 20) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const [id, item] of [["#sb-download", "CSV"], ["#sb-sparql-menu", "Open in Query"]]) {
+      await page.locator(id + " summary").click();
+      // Placed once the menu is open; every corner of the item can then be clicked.
+      await page.waitForFunction(([id, item]) => {
+        const b = [...document.querySelectorAll(id + " [role=menuitem]")].find((x) => x.textContent === item);
+        const r = b.getBoundingClientRect();
+        return [r.left + 2, (r.left + r.right) / 2, r.right - 2].every((x) => document.elementFromPoint(x, (r.top + r.bottom) / 2) === b);
+      }, [id, item], { timeout: 3000 }).catch(() => assert.fail(`${item} is covered at ${width} px`));
+      await page.keyboard.press("Escape");
+    }
+    if (await page.evaluate(() => {
+      const left = (q) => document.querySelector(q).getBoundingClientRect().left;
+      return left("#sb-download") - left("#sb-results") < 30;
+    })) first.push(width);
+  }
+  assert.ok(first.length, "Download starts a line at some width");
+  await page.setViewportSize({ width: first[0], height: 900 });
+  await page.locator("#sb-download summary").click();
+  const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("menuitem", { name: "CSV" }).click()]);
+  assert.match(file.suggestedFilename(), /^Station\.csv$/);
+});

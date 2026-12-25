@@ -19,6 +19,7 @@ const key = (k) => cls.properties.find((p) => p.key === k);
 
 test("the grid edits writable keys, not geometries, objects or texts with a language", () => {
   assert.deepStrictEqual(cls.properties.filter((p) => grid.editable(cls, p)).map((p) => p.key), ["maxSpeed", "from", "tags"]);
+  assert.strictEqual(grid.editable(cls, { ...key("maxSpeed"), inferred: true }), false);
   assert.strictEqual(grid.editable({ ...cls, writable: false }, key("maxSpeed")), false);
   assert.strictEqual(grid.editable({ ...cls, rest: null }, key("maxSpeed")), false);
 });

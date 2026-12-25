@@ -121,6 +121,260 @@ fn shapefiles_give_typed_attributes_and_geometries() {
     );
 }
 
+/// A field of a hand-made `.dbf`: name, type, length and decimals.
+type Field<'a> = (&'a str, u8, u8, u8);
+
+/// Writes a point `.shp` and `.shx` and a `.dbf` of these records as `<dir>/<name>.*`.
+/// `language` is the header's byte that names the encoding.
+fn write_points(dir: &Path, name: &str, language: u8, fields: &[Field<'_>], records: &[&[&[u8]]]) {
+    let path = dir.join(format!("{name}.shp"));
+    let mut shapes = shapefile::ShapeWriter::from_path(&path).unwrap();
+    for i in 0..records.len() {
+        shapes
+            .write_shape(&shapefile::Point::new(i as f64, 1.0))
+            .unwrap();
+    }
+    drop(shapes);
+    let first = 32 + 32 * fields.len() + 1;
+    let size = 1 + fields.iter().map(|f| usize::from(f.2)).sum::<usize>();
+    let mut dbf = vec![3, 126, 12, 24];
+    dbf.extend(u32::try_from(records.len()).unwrap().to_le_bytes());
+    dbf.extend(u16::try_from(first).unwrap().to_le_bytes());
+    dbf.extend(u16::try_from(size).unwrap().to_le_bytes());
+    dbf.resize(32, 0);
+    dbf[29] = language;
+    for (name, kind, length, decimals) in fields {
+        let start = dbf.len();
+        dbf.extend(name.as_bytes());
+        dbf.resize(start + 32, 0);
+        dbf[start + 11] = *kind;
+        dbf[start + 16] = *length;
+        dbf[start + 17] = *decimals;
+    }
+    dbf.push(0x0D);
+    for record in records {
+        // A record whose first value is `*` alone stands for a deleted one.
+        dbf.push(if record[0] == b"*" { b'*' } else { b' ' });
+        for (value, field) in record.iter().zip(fields) {
+            let start = dbf.len();
+            dbf.extend(*value);
+            dbf.resize(start + usize::from(field.2), b' ');
+        }
+    }
+    std::fs::write(path.with_extension("dbf"), dbf).unwrap();
+}
+
+/// The values of the key `name`, in the features' order.
+fn names(dir: &Path, file: &str, extra: &str) -> Result<Vec<String>, String> {
+    let lines = try_triples(dir, &format!("fxe:location \"{file}\" {extra}"))?;
+    Ok(lines
+        .iter()
+        .filter_map(|l| l.split_once(" <xyz:name> "))
+        .map(|(_, v)| v.trim_matches('"').to_owned())
+        .collect())
+}
+
+#[test]
+fn shapefile_text_is_decoded_with_its_own_encoding() {
+    let dir = tripletrail_testdir::tempdir("fx-shp-charset");
+    let fields: &[Field<'_>] = &[("name", b'C', 10, 0)];
+    let latin: &[&[&[u8]]] = &[&[b"Li\xE8ge"], &[b"Gen\xE8ve \x80"]];
+    let liege = ["Liège".to_owned(), "Genève €".to_owned()];
+
+    // The .cpg file says it, in the ways programs write it, and before the language byte.
+    write_points(&dir, "cpg", 0xC9, fields, latin);
+    for cpg in [
+        "ISO-8859-1",
+        "1252\r\n",
+        "ANSI 1252",
+        "\u{feff}windows-1252",
+    ] {
+        std::fs::write(dir.join("cpg.cpg"), cpg).unwrap();
+        assert_eq!(names(&dir, "cpg.shp", "").unwrap(), liege, "{cpg:?}");
+    }
+    // The language byte says it.
+    write_points(&dir, "byte", 0x57, fields, latin);
+    assert_eq!(names(&dir, "byte.shp", "").unwrap(), liege);
+    write_points(&dir, "dos", 0x02, fields, &[&[b"Li\x8Age"]]);
+    assert_eq!(names(&dir, "dos.shp", "").unwrap(), ["Liège"]);
+
+    // Nothing says it: UTF-8, or the option; the option also comes before the .cpg file.
+    write_points(&dir, "none", 0, fields, latin);
+    let error = names(&dir, "none.shp", "").unwrap_err();
+    assert!(
+        error.contains("record 1, field name") && error.contains("charset"),
+        "{error}"
+    );
+    assert_eq!(
+        names(&dir, "none.shp", "; fxe:charset \"windows-1252\"").unwrap(),
+        liege
+    );
+    std::fs::write(dir.join("none.cpg"), "UTF-8").unwrap();
+    assert!(names(&dir, "none.shp", "").is_err());
+    assert_eq!(
+        names(&dir, "none.shp", "; fxe:charset \"latin1\"").unwrap(),
+        liege
+    );
+    let error = names(&dir, "none.shp", "; fxe:charset \"klingon\"").unwrap_err();
+    assert!(error.contains("klingon"), "{error}");
+
+    // UTF-8, with a last character that the field's end cut in two.
+    write_points(
+        &dir,
+        "utf8",
+        0,
+        fields,
+        &[
+            &["Liège".as_bytes()],
+            &[b"Saint-Li\xC3\xA8"],
+            &[b"123456789\xC3"],
+        ],
+    );
+    assert!(names(&dir, "utf8.shp", "").is_err());
+    std::fs::write(dir.join("utf8.cpg"), "UTF-8").unwrap();
+    assert_eq!(
+        names(&dir, "utf8.shp", "").unwrap(),
+        ["Liège", "Saint-Liè", "123456789"]
+    );
+
+    // An encoding that isn't known is no trouble until there is text to decode.
+    write_points(&dir, "odd", 0, fields, &[&[b"Gent"]]);
+    std::fs::write(dir.join("odd.cpg"), "KLINGON").unwrap();
+    assert_eq!(names(&dir, "odd.shp", "").unwrap(), ["Gent"]);
+    write_points(&dir, "odd", 0, fields, latin);
+    assert!(names(&dir, "odd.shp", "").unwrap_err().contains("KLINGON"));
+
+    // Other formats read UTF-8 only.
+    std::fs::write(dir.join("a.csv"), "name\nGent\n").unwrap();
+    let error = names(&dir, "a.csv", "; fxe:charset \"latin1\"").unwrap_err();
+    assert!(error.contains("only UTF-8"), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shapefile_values_keep_their_type_and_digits() {
+    let dir = tripletrail_testdir::tempdir("fx-shp-values");
+    let fields: &[Field<'_>] = &[
+        ("id", b'N', 18, 0),
+        ("km", b'N', 10, 3),
+        ("f", b'F', 13, 6),
+        ("day", b'D', 8, 0),
+        ("i", b'I', 4, 0),
+        ("at", b'T', 8, 0),
+    ];
+    let at = [2_451_604_i32.to_le_bytes(), 45_296_000_i32.to_le_bytes()].concat();
+    write_points(
+        &dir,
+        "a",
+        0,
+        fields,
+        &[
+            &[
+                b"123456789012345678",
+                b"     1.250",
+                b"1.100000e+000",
+                b"20261224",
+                &(-7_i32).to_le_bytes(),
+                &at,
+            ],
+            &[b"*", b"", b"", b"", b"", b""],
+            &[
+                b"               -42",
+                b"     3.000",
+                b"",
+                b"00000000",
+                &[0; 4],
+                &[0; 8],
+            ],
+            &[
+                b"******************",
+                b"**********",
+                b"",
+                b"",
+                &[0; 4],
+                &[0; 8],
+            ],
+        ],
+    );
+    let got = triples(&dir, "fxe:location \"a.shp\"");
+    std::fs::remove_dir_all(&dir).unwrap();
+    let got: Vec<&str> = got
+        .iter()
+        .filter(|l| l.contains("xyz:") || l.contains("asWKT"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "<d#feature1/geometry> <geo:asWKT> \"POINT(0 1)\"^^<geo:wktLiteral>",
+            "<d#feature1> <xyz:at> \"2000-02-29T12:34:56\"^^<xsd:dateTime>",
+            "<d#feature1> <xyz:day> \"2026-12-24\"^^<xsd:date>",
+            "<d#feature1> <xyz:f> \"1.1\"^^<xsd:double>",
+            "<d#feature1> <xyz:i> \"-7\"^^<xsd:int>",
+            "<d#feature1> <xyz:id> \"123456789012345678\"^^<xsd:integer>",
+            "<d#feature1> <xyz:km> \"1.25\"^^<xsd:double>",
+            // The second record is deleted, and its shape with it.
+            "<d#feature2/geometry> <geo:asWKT> \"POINT(2 1)\"^^<geo:wktLiteral>",
+            "<d#feature2> <xyz:i> \"0\"^^<xsd:int>",
+            "<d#feature2> <xyz:id> \"-42\"^^<xsd:integer>",
+            "<d#feature2> <xyz:km> \"3.0\"^^<xsd:double>",
+            "<d#feature3/geometry> <geo:asWKT> \"POINT(3 1)\"^^<geo:wktLiteral>",
+            "<d#feature3> <xyz:i> \"0\"^^<xsd:int>",
+        ]
+    );
+}
+
+#[test]
+fn shapefile_heights_are_kept() {
+    use shapefile::{MultipointZ, NO_DATA, PointM, PointZ, PolygonRing, PolygonZ, PolylineZ};
+    let dir = tripletrail_testdir::tempdir("fx-shp-z");
+    let wkt = |write: &dyn Fn(shapefile::ShapeWriter<std::io::BufWriter<std::fs::File>>)| {
+        // The attributes first: the shapes are written over the points.
+        write_points(&dir, "z", 0, &[("id", b'N', 4, 0)], &[&[b"   1"]]);
+        write(shapefile::ShapeWriter::from_path(dir.join("z.shp")).unwrap());
+        let lines = triples(&dir, "fxe:location \"z.shp\"");
+        let line = lines.iter().find(|l| l.contains("asWKT")).unwrap();
+        line.split('"').nth(1).unwrap().to_owned()
+    };
+    let z = |x, y, z| PointZ::new(x, y, z, NO_DATA);
+    assert_eq!(
+        wkt(&|mut w| w.write_shape(&z(1.0, 2.0, 12.5)).unwrap()),
+        "POINT Z(1 2 12.5)"
+    );
+    assert_eq!(
+        wkt(&|mut w| w
+            .write_shape(&PolylineZ::new(vec![
+                z(172000.0, 173000.0, 12.5),
+                z(172100.0, 173000.0, 13.0)
+            ]))
+            .unwrap()),
+        "LINESTRING Z(172000 173000 12.5, 172100 173000 13)"
+    );
+    assert_eq!(
+        wkt(&|mut w| w
+            .write_shape(&PolygonZ::new(PolygonRing::Outer(vec![
+                z(0.0, 0.0, 1.0),
+                z(0.0, 1.0, 2.0),
+                z(1.0, 0.0, 3.0),
+                z(0.0, 0.0, 1.0)
+            ])))
+            .unwrap()),
+        "POLYGON Z((0 0 1, 0 1 2, 1 0 3, 0 0 1))"
+    );
+    assert_eq!(
+        wkt(&|mut w| w
+            .write_shape(&MultipointZ::new(vec![z(0.0, 0.0, 1.0), z(1.0, 1.0, 2.0)]))
+            .unwrap()),
+        "MULTIPOINT Z((0 0 1), (1 1 2))"
+    );
+    // Measures are dropped.
+    assert_eq!(
+        wkt(&|mut w| w.write_shape(&PointM::new(1.0, 2.0, 7.0)).unwrap()),
+        "POINT(1 2)"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn kml_placemarks() {
     let kml = r##"<?xml version="1.0" encoding="UTF-8"?>

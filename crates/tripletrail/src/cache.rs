@@ -252,6 +252,10 @@ impl ResultCache {
     }
 
     fn insert(self: &Arc<Self>, key: String, generation: u64, value: Cached, bytes: usize) {
+        // An answer with a warning (#1763) is evaluated again, so that it has the warning again.
+        if tripletrail_geo::mixed_crs_notes().is_some_and(|n| n.any()) {
+            return;
+        }
         let budget = self.budget();
         let mut entries = self.entries.lock_unpoisoned();
         if entries.generation != generation || bytes > Self::entry_limit(budget) {

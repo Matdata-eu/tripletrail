@@ -5,10 +5,10 @@
 
 use crate::{FX, RDF};
 use oxigraph::model::vocab::rdf;
-use oxigraph::model::{NamedNode, NamedOrBlankNodeRef, Quad, Term, Triple};
+use oxigraph::model::{NamedNode, NamedOrBlankNodeRef, Quad, Term, Triple, TripleRef};
 use std::collections::{HashMap, HashSet};
 
-/// How much of a graph [`crate::FxService::sample`] takes.
+/// How much of a graph [`FxGraph::sample`] takes.
 #[derive(Clone, Copy, Debug)]
 pub struct SampleSize {
     /// The items taken of one container at most, of each element name (rows of a table, items
@@ -17,6 +17,25 @@ pub struct SampleSize {
     pub items: usize,
     /// The triples taken, about: a container's own triples are taken together.
     pub triples: usize,
+}
+
+/// The graph that `SERVICE <iri> { ?s ?p ?o }` matches, from [`crate::FxService::graph`].
+pub struct FxGraph(pub(crate) Vec<Quad>);
+
+impl FxGraph {
+    /// Its triples, in the order the source gives them.
+    pub fn triples(&self) -> impl Iterator<Item = TripleRef<'_>> {
+        self.0
+            .iter()
+            .filter(|q| q.graph_name.is_default_graph())
+            .map(|q| TripleRef::new(&q.subject, &q.predicate, &q.object))
+    }
+
+    /// Samples of it, one of each size: whole records, from the root down.
+    pub fn sample(&self, sizes: &[SampleSize]) -> Vec<Sample> {
+        let mut sampler = Sampler::new(&self.0);
+        sizes.iter().map(|&size| sampler.take(size)).collect()
+    }
 }
 
 /// A sample of a graph.
@@ -34,7 +53,7 @@ type Node<'a> = NamedOrBlankNodeRef<'a>;
 type Edge = (usize, usize);
 
 /// Takes samples of one graph.
-pub(crate) struct Sampler<'a> {
+struct Sampler<'a> {
     quads: &'a [Quad],
     /// Each container's triples, in the default graph.
     by_subject: HashMap<Node<'a>, Vec<usize>>,
@@ -45,7 +64,7 @@ pub(crate) struct Sampler<'a> {
 }
 
 impl<'a> Sampler<'a> {
-    pub(crate) fn new(quads: &'a [Quad]) -> Self {
+    fn new(quads: &'a [Quad]) -> Self {
         let mut by_subject: HashMap<Node<'a>, Vec<usize>> = HashMap::new();
         let mut roots = Vec::new();
         let mut total = 0;
@@ -71,7 +90,7 @@ impl<'a> Sampler<'a> {
         }
     }
 
-    pub(crate) fn take(&mut self, size: SampleSize) -> Sample {
+    fn take(&mut self, size: SampleSize) -> Sample {
         let mut items = size.items.max(1);
         let taken = loop {
             match self.walk(items, size.triples, items == 1) {
@@ -181,7 +200,10 @@ mod tests {
             .with_upload(name, text.into_bytes().into())
             .unwrap();
         let iri = format!("x-sparql-anything:location=upload:{name},csv.headers=true");
-        let samples = fx.sample(&iri, &[SampleSize { items, triples }]).unwrap();
+        let samples = fx
+            .graph(&iri)
+            .unwrap()
+            .sample(&[SampleSize { items, triples }]);
         let s = &samples[0];
         let text = s.triples.iter().map(|t| format!("{t} .\n")).collect();
         (text, s.whole)
