@@ -179,6 +179,8 @@ version by name. No change to the store format is planned between this candidate
 - **Open on the Map page** in Search no longer opens an empty map for a class whose features the
   map draws under narrower classes (roads that are each a motorway or a local road): it shows the
   layers of those classes, with the search's filters (#1728).
+- In Records, a click on ↓ or ↑ in the record drawer is no longer lost when the record that is
+  loading arrives during the press (#1952).
 - In the Records page's CSV import, **Next** is enabled as soon as the coordinate system of X and Y
   is typed, not only when its field loses the focus (#1764).
 - A distance bound with `BIND` and tested in the `FILTER` of a join came back empty in every
@@ -201,6 +203,8 @@ version by name. No change to the store format is planned between this candidate
   as a geometry that is a blank node, and the schema describes what `hasGeometry` holds (#1582).
 - On a phone, the row of tabs is scrolled to the page you are on, in the admin UI and in the
   tools app (#1583).
+- The web UI shows its "What's new" dot for a final release to a browser that has seen a release
+  candidate of it (#1626).
 - A read replica gets past a transaction of any length. One whose log was longer than 1 GiB kept
   it asking its leader for the same bytes again and again, without an error, until it copied a
   new base. It now collects a long transaction in a file (`NAME.replica-log`) and applies it from

@@ -198,12 +198,23 @@
   // ---------- what's new ----------
   let releases = [];
   const latest = () => (releases[0] && releases[0].version) || "";
+  /** Whether version `a` is newer than `b`: 1.0.0 comes after 1.0.0-rc.2, and that after
+   *  1.0.0-rc.1. A version that can't be read counts as the oldest. */
   function newer(a, b) {
-    const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
-    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
-    }
-    return false;
+    const [pa, pb] = [a, b].map((v) => /^(\d+(?:\.\d+)*)(?:-([^+]+))?(?:\+.*)?$/.exec(String(v).trim()));
+    if (!pa || !pb) return !!pa;
+    const order = (x, y) => {
+      const [xs, ys] = [x.split("."), y.split(".")];
+      for (let i = 0; i < Math.max(xs.length, ys.length); i++) {
+        const [m, n] = [xs[i] || "0", ys[i] || "0"];
+        if (m !== n) return m.localeCompare(n, "en", { numeric: true });
+      }
+      return 0;
+    };
+    const release = order(pa[1], pb[1]);
+    if (release) return release > 0;
+    if (!pa[2] || !pb[2]) return !pa[2] && !!pb[2]; // the final release after its candidates
+    return order(pa[2], pb[2]) > 0;
   }
   function showDot(on) {
     const b = document.getElementById("about-btn");
