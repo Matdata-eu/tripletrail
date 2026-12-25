@@ -376,6 +376,8 @@ pub(crate) struct Collection {
 pub(crate) struct Facet {
     pub(crate) key: String,
     pub(crate) title: String,
+    /// Its names by language ([`names_of`]), of which `title` is the first.
+    pub(crate) names: Vec<(Option<String>, String)>,
     /// The property's path, in SPARQL.
     pub(crate) path: String,
     /// `tts:Facet-Range` (numbers and dates) rather than `tts:Facet-Values`.
@@ -384,6 +386,9 @@ pub(crate) struct Facet {
     pub(crate) text: bool,
     /// `sh:datatype`: what a range's bounds are read as.
     pub(crate) datatype: Option<String>,
+    /// Whether the values are dates with and without a time (#1839), which SPARQL does not
+    /// compare with one another: a range then compares their texts.
+    pub(crate) mixed_dates: bool,
     /// `qudt:hasUnit`, as a symbol (`km/h`): the unit of a range's numbers.
     pub(crate) unit: Option<String>,
     /// `tts:colorClasses`: a range's classes when a map is coloured by it, low to high, each
@@ -979,14 +984,63 @@ fn queryables(
     })
 }
 
+/// Whether values of `datatypes` are dates with and without a time side by side (#1839).
+pub(crate) fn mixed_dates(datatypes: &[NamedNode]) -> bool {
+    use tripletrail::oxigraph::model::vocab::xsd;
+    datatypes.len() > 1 && datatypes.iter().any(|d| *d == xsd::DATE)
+}
+
+/// The names of a property shape by language (`None`: without one), the one for a reader whose
+/// language is not known first: without a language, else English (#1736).
+pub(crate) fn names_of(
+    shapes: &Graph,
+    p: NamedOrBlankNodeRef<'_>,
+) -> Vec<(Option<String>, String)> {
+    let name = NamedNode::new_unchecked(format!("{SH}name"));
+    let mut out: Vec<(Option<String>, String)> = shapes
+        .objects_for_subject_predicate(p, &name)
+        .filter_map(|o| match o {
+            TermRef::Literal(l) if !l.value().trim().is_empty() => {
+                Some((l.language().map(str::to_owned), l.value().to_owned()))
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort_by_cached_key(|(l, text)| {
+        (
+            l.is_some(),
+            l.as_deref() != Some("en"),
+            l.clone(),
+            text.clone(),
+        )
+    });
+    out
+}
+
+/// Of `names`, the one that suits a reader of `lang` best, when there is a choice.
+pub(crate) fn name_for<'a>(names: &'a [(Option<String>, String)], lang: &str) -> Option<&'a str> {
+    if names.len() < 2 {
+        return None;
+    }
+    names
+        .iter()
+        .min_by_key(|(l, _)| crate::tiles::label_rank(l.as_deref(), lang))
+        .map(|(_, text)| text.as_str())
+}
+
 /// The JSON Schema of a property shape: its title and the type its `sh:datatype` or
 /// `sh:nodeKind` gives.
 pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &str) -> Value {
     let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
     let mut out = Map::new();
-    let title = match shapes.object_for_subject_predicate(p, &sh("name")) {
-        Some(TermRef::Literal(l)) => l.value().to_owned(),
-        _ => key.to_owned(),
+    let inverse = shapes
+        .object_for_subject_predicate(p, &sh("path"))
+        .and_then(|path| crate::rest::inverse_of(shapes, path));
+    let title = match (names_of(shapes, p).into_iter().next(), &inverse) {
+        (Some((_, name)), _) => name,
+        // The direction of an inverse path, as Explore shows it (#1735).
+        (None, Some(n)) => format!("← {}", local_name(n.as_str())),
+        (None, None) => key.to_owned(),
     };
     out.insert("title".into(), title.into());
     if let Some(TermRef::Literal(l)) = shapes.object_for_subject_predicate(p, &sh("description")) {
@@ -1009,11 +1063,17 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
             Some(TermRef::NamedNode(n)) if n.as_str() == format!("{SH}IRI") => {
                 ("string", Some("uri"))
             }
+            _ if inverse.is_some() => ("string", Some("uri")),
             _ => ("string", None),
         },
     };
     out.insert("type".into(), kind.into());
-    if let Some(format) = format {
+    if mixed_dates(&datatypes_of(shapes, p)) {
+        out.insert(
+            "anyOf".into(),
+            json!([{ "format": "date" }, { "format": "date-time" }]),
+        );
+    } else if let Some(format) = format {
         out.insert("format".into(), format.into());
     }
     // Its unit (#1262), as OGC API Features Part 5's `x-ogc-unit`: `rd:unit` as written, else
@@ -2055,6 +2115,36 @@ pub(crate) fn more_specific(
     Ok(out)
 }
 
+/// The node shapes that target classes, once per class they target, and whether the shape
+/// targets several (#1916): a shape of two classes is two collections, datasets and search
+/// classes, not one of them. Shapes of one class come first, so a class that has one is not
+/// taken over by a shape it shares; then in the shapes' IRI order.
+pub(crate) fn targets_of(shapes: &Graph) -> Vec<(NamedOrBlankNode, NamedNode, bool)> {
+    let target = NamedNode::new_unchecked(format!("{SH}targetClass"));
+    let mut classes: HashMap<NamedOrBlankNode, Vec<NamedNode>> = HashMap::new();
+    for t in shapes.triples_for_predicate(&target) {
+        if let TermRef::NamedNode(class) = t.object {
+            classes
+                .entry(t.subject.into_owned())
+                .or_default()
+                .push(class.into_owned());
+        }
+    }
+    let mut out: Vec<_> = classes
+        .into_iter()
+        .flat_map(|(node, classes)| {
+            let shared = classes.len() > 1;
+            classes
+                .into_iter()
+                .map(move |class| (node.clone(), class, shared))
+        })
+        .collect();
+    out.sort_by_cached_key(|(node, class, shared)| {
+        (*shared, node.to_string(), class.as_str().to_owned())
+    });
+    out
+}
+
 fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
     let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
     let tts = |local: &str| NamedNode::new_unchecked(format!("{TTS}{local}"));
@@ -2074,23 +2164,20 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
     let mut taken = std::collections::HashSet::new();
     // The classes whose validity the shapes declare (#302).
     let declared = tripletrail::validity::declarations(shapes);
-    let target = sh("targetClass");
-    let mut nodes: Vec<_> = shapes
-        .triples_for_predicate(&target)
-        .map(|t| t.subject.into_owned())
-        .collect();
-    nodes.sort_by_key(|n| n.to_string());
-    nodes.dedup();
-    for node in nodes {
-        let node = node.as_ref();
-        let Some(TermRef::NamedNode(class)) = shapes.object_for_subject_predicate(node, &target)
-        else {
+    let mut listed = HashSet::new();
+    for (node, class, shared) in &targets_of(shapes) {
+        let (node, shared) = (node.as_ref(), *shared);
+        // A class that has a collection from a shape of its own keeps that one.
+        if shared && listed.contains(class) {
             continue;
-        };
+        }
         let Some(geometry) = crate::geometry_ways::Ways::of(shapes, node) else {
             continue;
         };
-        let id = text(node, &tts("key")).unwrap_or_else(|| local_name(class.as_str()).to_owned());
+        // A shape's key and name can't be those of several classes: each has its own name.
+        let id = text(node, &tts("key"))
+            .filter(|_| !shared)
+            .unwrap_or_else(|| local_name(class.as_str()).to_owned());
         if !taken.insert(id.clone())
             || !id
                 .chars()
@@ -2098,6 +2185,7 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
         {
             continue;
         }
+        listed.insert(class.clone());
         let drawn = geometry.path().unwrap_or_default().to_owned();
         let first_step = drawn.split('/').next().unwrap_or_default().to_owned();
         let mut shapes_of: Vec<_> = shapes
@@ -2162,14 +2250,19 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
                     && let Some(kind) = facet
                 {
                     filters.push(key.clone());
+                    let names = names_of(shapes, p);
                     facets.push(Facet {
-                        title: text(p, &sh("name")).unwrap_or_else(|| key.clone()),
+                        title: names
+                            .first()
+                            .map_or_else(|| key.clone(), |(_, name)| name.clone()),
+                        names,
                         key: key.clone(),
                         path: path.clone(),
                         range: kind == TermRef::from(tts("Facet-Range").as_ref()),
                         text: kind == TermRef::from(tts("Facet-Text").as_ref()),
                         datatype: common_datatype(&datatypes_of(shapes, p))
                             .map(|d| d.as_str().to_owned()),
+                        mixed_dates: mixed_dates(&datatypes_of(shapes, p)),
                         unit: match shapes.object_for_subject_predicate(
                             p,
                             &NamedNode::new_unchecked("http://qudt.org/schema/qudt/hasUnit"),
@@ -2213,10 +2306,12 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
         }
         out.push(Collection {
             id_base: None,
-            title: crate::rest::node_title(shapes, node).unwrap_or_else(|| id.clone()),
+            title: crate::rest::node_title(shapes, node)
+                .filter(|_| !shared)
+                .unwrap_or_else(|| id.clone()),
             description: text(node, &sh("description")),
             id,
-            class: class.into_owned(),
+            class: class.clone(),
             geometry,
             properties,
             filters,
@@ -2229,9 +2324,11 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
             color: text(node, &tts("color")).filter(|c| {
                 c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit())
             }),
-            instances: text(node, &tts("instances")).and_then(|n| n.parse().ok()),
+            instances: text(node, &tts("instances"))
+                .filter(|_| !shared)
+                .and_then(|n| n.parse().ok()),
             time,
-            validity: declared.iter().any(|d| d.class.as_ref() == class),
+            validity: declared.iter().any(|d| d.class == *class),
             views: Vec::new(),
             label_strip: None,
             most_specific: matches!(
@@ -2900,7 +2997,7 @@ fn items(
         .map(|w| format!("FILTER(<{GEOF}sfIntersects>(?w, \"{w}\"^^<{WKT}>))"))
         .unwrap_or_default();
     let mut filter = String::new();
-    // Property filters: a value of the property, compared as text.
+    // Property filters: a value of the property, compared as text, or as a number (#1751).
     for (i, (name, value)) in params.0.iter().enumerate() {
         if !collection.filters.contains(name) {
             continue;
@@ -2908,7 +3005,7 @@ fn items(
         let Some((_, path)) = collection.properties.iter().find(|(k, _)| k == name) else {
             continue;
         };
-        let text = crate::json_string(value);
+        let same = crate::numbers::one_of(&format!("?q{i}"), &[value.as_str()]);
         // An IRI value is shown as its label (#356): that label finds it too (#368).
         let named: Vec<String> =
             labelled(entry, collection, path, value, lang, timeout, view, version)?
@@ -2920,9 +3017,7 @@ fn items(
         } else {
             format!(" || ?q{i} IN ({})", named.join(", "))
         };
-        filter.push_str(&format!(
-            " ?f {path} ?q{i} . FILTER(STR(?q{i}) = {text}{named})"
-        ));
+        filter.push_str(&format!(" ?f {path} ?q{i} . FILTER({same}{named})"));
     }
     if let Some(datetime) = params.get("datetime") {
         filter.push_str(&collection.time_filter(datetime)?);

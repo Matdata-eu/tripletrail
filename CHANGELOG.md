@@ -35,12 +35,25 @@ version by name. No change to the store format is planned between this candidate
 
 - **Store format.** Unchanged: 1.0.0-rc.1 opens 0.7.x datasets as they are, with no upgrade step.
 - **Behaviour that changes.** Check your scripts and monitoring for these:
+  - In the REST API, GraphQL and Search, a property of your own shapes without `tts:key` has its
+    local name as written: `hasOperator` and `isOpen`, where they were `operator` and `open` (#1735).
+    See **Changed** below; `tts:key` keeps an old key.
   - `serve` starts at least 8 worker threads by default, also on fewer cores (#1575). Set
     `--threads` to keep another number.
   - A compaction that gave up ends with `"success": false` in `/$/tasks`, where it said `true`
     (#1618). A script that compacts should read `message` and ask again later.
   - While a server opens its datasets after a start, a request for one that isn't open yet answers
     `503` with `Retry-After`, where it answered `404` (#1580).
+  - `/{ds}/search/results?f=csv` without a `limit` gives up to 10,000 rows, where it gave 100
+    (#1789). In `/{ds}/search/classes`, the `kind` of a year is `year` and that of a month `date`,
+    where both were `text`, and a search that compares a text, date or boolean key with a number
+    answers `422`, where it found nothing (#1777).
+  - Facets, `/search/values` and the tiles' values write a number the shortest way: `400` for
+    `400.0` (#1751).
+  - The REST API answers `422` to a write that changes or removes a value that is only inferred,
+    where it added a second one (#1774).
+  - A `LIMIT` or `OFFSET` in the SPARQL of a SHACL constraint or rule counts for each focus node
+    (#1860), so validation reports violations, and rules infer triples, that it left out.
   - A read replica's `behindBytes` is null until its leader has told it how long the log is, where
     it was 0 (#1610).
   - A routing parameter that takes one value answers `400` when it gets a second, different one
@@ -48,11 +61,28 @@ version by name. No change to the store format is planned between this candidate
     and `0` (#1718). Such calls answered before, with a value ignored or taken as false.
   - Validating, or inferring from, a graph that does not exist answers `404`, where it answered
     that the data conforms (#1709).
+  - A property that holds both dates and dates with a time is a date in the REST and GraphQL APIs,
+    OpenAPI and Search, where it was text (#1839).
+  - A shape with `tts:` settings that targets several classes lists each class, where it listed one.
+    Where such a shape replaces the generated ones, a class is named by its own local name in URLs,
+    not by the shape's `tts:key` (#1916).
+  - A class of GeoSPARQL geometries that all belong to other resources is no OGC API collection
+    and no class to search (#1815).
 
 ### Changed
 
 - `geof:buffer` and `st:ST_Buffer` give a `POLYGON` when the buffer has one part, as PostGIS does,
   instead of a `MULTIPOLYGON` with one part (#1797).
+- The REST API, GraphQL and Search give a property without `tts:key` one key, the same at every
+  load and with or without a shape on it (#1735, #1753, #1755). Set `tts:key` to keep an old key.
+  These keys change, only for properties of your own shapes that have no `tts:key`:
+  - A property has its local name as written, as it has without a shape: `hasOperator`, `isOpen` and
+    `is-part-of`, where they were `operator`, `open` and `partOf`. A plain SHACL shape on `ex:isOpen`
+    no longer gives each record both `isOpen` and `open`.
+  - The inverse of a property has `_inverse` after it: `from_inverse`, where it was `from`.
+  - A longer path has its `sh:name` in lower camel case (`lockCode`), else the name of its last
+    property (`asWKT`), where it was `p` and a number that could change at each load. A path that
+    gives neither, or a key that is taken, is left out.
 - `serve` starts at least 8 worker threads by default (`--threads`), also on a machine or
   container with fewer cores, where it started one per core. With one core, a long request held
   up every other request until it was done (#1575).
@@ -130,6 +160,85 @@ version by name. No change to the store format is planned between this candidate
   answer has a `TripleTrail-Warning` header that names the two systems, the server's log has the
   same line, and the Query page shows it above the results. Until now the rows were left out
   without a word ([#1763](https://github.com/Matdata-eu/tripletrail/issues/1763)).
+- A property shape on an inverse path without `sh:name` is shown with its direction, `← from`, on
+  describe pages, in Records and in Search, which lists its values as links instead of text (#1735).
+- The Import page and `POST /{ds}/import` read CSV files whose cells are separated by semicolons or
+  tabs, as spreadsheets write them in much of Europe. The page shows the separator it found and lets
+  you change it (#1733).
+- The `sh:name` that a plain SHACL shape gives a property is used in Search, the Records grid, the
+  CSV import and the Map's facets, as it already was on describe pages, and in the reader's
+  language when there are several. The property's key stays the same (#1736).
+- A SHACL shape that only checks the data no longer moves the other properties of a describe page to
+  an *Other properties* tab: its row joins *Attributes* or *Links* (#1737).
+- The Shapes page names a property shape without an IRI in the validation results by its node shape and
+  its name or path ("Section › Maximum speed"), not by the end of its Turtle (#1741).
+- The Shapes page says in words which shapes are in use ("4 shapes from the data · 13 generated"), and shows
+  the number of instances for a shape in the data that targets one class (#1742).
+- Search, the Records page, the REST and GraphQL APIs show the label of a linked resource, and of a
+  row, in the reader's language (`Accept-Language`, or `lang` for the search), as the map and the
+  describe pages do, not the first in the alphabet of all languages. Rows and values are sorted
+  by the label shown (#1775).
+- Changing a plain SHACL shape of the data on the Shapes page no longer adds a class named after the
+  shape. The change applies to every class the shape targets (#1778).
+- A search with two conditions on one property, such as a range of dates, shows its column once, in the
+  table and in the CSV (#1790).
+- The geometry nodes of features (`geo:hasGeometry [ a geo:Geometry ; geo:asWKT … ]`) are no longer an
+  empty `Geometry` layer in OGC API Features, nor a class on the Search page. Features that are
+  themselves typed as a geometry still are (#1815).
+- The web UI labels sizes with the units they are counted in, `KiB`, `MiB` and `GiB`: a quota of `200MB`
+  shows as `191 MiB`, not as `191 MB` (#1817).
+- A property that holds both dates and dates with a time (`xsd:date` and `xsd:dateTime`) is a date
+  in the REST and GraphQL APIs, OpenAPI, Records, CSV import, Search and the Map's range filter.
+  Before, it was taken as text, so an edit stored a string, which date filters then left out. The
+  generated shape lists both datatypes: `sh:datatype ( xsd:date xsd:dateTime )` (#1839).
+- A shape with `tts:` settings that targets several classes, such as one that puts two classes in a
+  profile, no longer hides all but one of them: Search, the Records page, the REST and GraphQL
+  APIs and the map list each class with its own records and properties. Where such a shape
+  replaces the generated ones, each class goes by its own local name, not by the `tts:key` and
+  name of the shape (#1916).
+- In Records, a date and time with whole minutes, as the browser's picker gives it, can be saved, in
+  the form and in the grid, and an edited value keeps its time zone, which the field now shows and
+  lets you change. Before, the first was refused and the second lost its `Z` or offset (#1716).
+- Search's **Download CSV** has all matching rows, up to 10,000, and the page says so when more
+  match. It had the first 100 without a word. `/{ds}/search/results?f=csv` without a `limit` gives
+  up to 10,000 rows as well (#1789).
+- Search and Records compare years (`xsd:gYear`) as numbers: "greater than" and "between" find
+  them, and a year has a range with a bar chart instead of a list of single years. Months
+  (`xsd:gYearMonth`) are filtered as dates. In `/{ds}/search/classes` their `kind` is `year` and
+  `date`; both were `text`. A comparison with a number on a key that holds text, dates or
+  booleans answers a 422 that says what to use; it found nothing without a word (#1777).
+- A number is found and counted however it is written: `rating=400` in the OGC API, the REST API
+  and the map's filters finds `400`, `400.0` and `400e0`, as `filter=rating=400` did, and a
+  facet lists that number once with all its features. Facets, `/search/values` and the tiles'
+  `value` and `prop.` give a number the shortest way (`400` for `400.0`) (#1751).
+- A value that only the dataset's kept RDFS or OWL entailment infers can no longer be edited by
+  accident, which left the record with two values. The Records form shows it as derived, with the
+  key it follows from, and the REST API (single writes, batches and CSV import) refuses to
+  change or remove it with a 422 that names that key. New values are never written into the
+  inferred graph, and `?dry=true` lists the `inferred` values (#1774).
+- A `LIMIT` or `OFFSET` in a SPARQL-based SHACL constraint, a SPARQL validator or a SHACL-AF rule
+  counts the rows of each focus node. It counted those of up to 4,096 focus nodes together, so
+  validation missed violations, rules inferred too little, and an `ASK` validator with a limit
+  reported values that conform (#1860).
+- On a server with `--auth-config`, the web UI's **Datasets** page lists the datasets a caller may
+  read for every caller, with the figures they may see. It was empty for all but the
+  `tripletrail:admin` and `tripletrail:monitor` groups, and asked an anonymous visitor for the
+  admin token at once. The dialog now asks for an API key there, and only when one is needed; the
+  **Server** page says which key it needs (#1806).
+- The files of the web UI and of the tools app no longer count for a caller's `requestsPerMinute`,
+  `burst` and `maxConcurrent`: a limit on anonymous callers left the pages half loaded, as one page
+  is some fifty files. Requests for data count as before. The example in the reference now has
+  limits under which the Map and Search pages load (#1805).
+- Search's **Download** and **SPARQL** menus open inside the results when their button is the
+  first of a line. They opened under the facet panel, so **CSV** could not be seen or clicked at
+  common window widths (#1788).
+- **Open on the Map page** in Search no longer opens an empty map for a class whose features the
+  map draws under narrower classes (roads that are each a motorway or a local road): it shows the
+  layers of those classes, with the search's filters (#1728).
+- In Records, a click on ↓ or ↑ in the record drawer is no longer lost when the record that is
+  loading arrives during the press (#1952).
+- In the Records page's CSV import, **Next** is enabled as soon as the coordinate system of X and Y
+  is typed, not only when its field loses the focus (#1764).
 - A distance bound with `BIND` and tested in the `FILTER` of a join came back empty in every
   row when one side of the join was a sub-select and most of its resources had several matches.
   An `ORDER BY` or `MIN` of that distance was then wrong too, and a second test of it could leave

@@ -76,6 +76,27 @@ async function open(t, width) {
 
 const CSV = "id,name,km\nBE1,Brussels,0.0\nBE2,Leuven,30\n";
 
+test("a CSV file's separator is shown and can be changed", async (t) => {
+  const page = await open(t, 1440);
+  await page.goto(base + "/$/ui/import/ds");
+  const kind = (name) => page.locator("#imp-kinds select option", { hasText: "IRIs from " + name });
+  await page.setInputFiles("#imp-file", { name: "semi.csv", mimeType: "text/csv", buffer: Buffer.from("Code;Naam;Km, m\nS1;Ulberg;1,5\n") });
+  const separator = page.locator("#imp-separator");
+  await separator.waitFor();
+  assert.equal(await separator.evaluate((s) => s.selectedOptions[0].textContent), "semicolon");
+  assert.equal(await kind("Naam").count(), 1);
+  assert.match(await page.inputValue("#imp-query"), /csv\.delimiter=;/);
+  await page.fill("#imp-ns", "https://example.org/semi/");
+  await separator.selectOption({ label: "comma" });
+  await kind("Code;Naam;Km").waitFor({ state: "attached" });
+  assert.match(await page.inputValue("#imp-query"), /csv\.delimiter=%2C/);
+  assert.equal(await page.inputValue("#imp-ns"), "https://example.org/semi/");
+  await separator.selectOption({ label: "semicolon" });
+  await kind("Naam").waitFor({ state: "attached" });
+  await page.click("#imp-run");
+  await page.locator("#imp-out h2", { hasText: "Added to urn:import:semi" }).waitFor();
+});
+
 for (const width of [320, 390, 1440]) {
   test(`the Import page fits ${width} px with a file dropped`, async (t) => {
     const page = await open(t, width);

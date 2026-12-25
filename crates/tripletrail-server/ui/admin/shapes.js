@@ -230,6 +230,25 @@ window.TripleTrailShapes = (function () {
     return !list.length || list.includes(state.profile);
   }
 
+  /**
+   * Where the shapes in use come from, in words (#1742): the outline's `source` names them for
+   * programs ("local; version=1; dataShapes=4"), and its shapes say how many each has.
+   */
+  function sourceWords(o) {
+    const said = Object.fromEntries((o.source || "").split("; ").map((p) => { const at = p.indexOf("="); return at < 0 ? [p, ""] : [p.slice(0, at), p.slice(at + 1)]; }));
+    const pack = Object.keys(said).find((k) => k.startsWith("pack "));
+    const count = (layer) => o.shapes.filter((s) => s.layer === layer).length;
+    const shapes = (n) => `${ui.fmtNum(n)} ${n === 1 ? "shape" : "shapes"}`;
+    const parts = [];
+    if ("local" in said || "git" in said) parts.push("own set" + (said.version ? ", version " + said.version : "") + (said.commit ? ` (Git ${said.commit.slice(0, 7)})` : ""));
+    if (pack) parts.push(pack);
+    if (said.dataShapes) parts.push(`${shapes(Number(said.dataShapes))} from the data` + (said.cut ? `, the first ${ui.fmtNum(Number(said.cut))} read` : ""));
+    const made = count("generated");
+    if (said.generatedShapes === "false") parts.push("generated ones not shown");
+    else if (made || !parts.length) parts.push(parts.length ? `${ui.fmtNum(made)} generated` : `${shapes(made)} generated from the data`);
+    return parts.join(" · ");
+  }
+
   /** The shape being shown. */
   const current = () => state.outline.shapes.find((s) => s.iri === state.selected);
 
@@ -245,7 +264,7 @@ window.TripleTrailShapes = (function () {
     return [
       el("div", { class: "shapes-head" },
         el("h2", {}, "Shapes"), picker, Table ? modeSwitch() : null,
-        el("span", { class: "muted small" }, "In use: ", o.source),
+        el("span", { class: "muted small" }, "In use: ", sourceWords(o)),
         o.version ? el("button", { type: "button", class: "btn small", onclick: versions }, `Versions (${o.versions.length})`) : null,
         state.review ? el("button", { type: "button", class: "btn small", onclick: proposalList }, `Proposals (${state.review.proposals.length})`) : null,
         el("a", { class: "btn small", href: base(state.ds) + "?format=text/turtle", target: "_blank", rel: "noopener" }, "All shapes as Turtle")),
@@ -2726,7 +2745,7 @@ window.TripleTrailShapes = (function () {
     const byShape = (list, caption) => list && list.length ? el("div", { class: "table-wrap" }, el("table", { class: "grid small" },
       el("caption", {}, caption),
       el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Shape"), el("th", { scope: "col" }, "Results"))),
-      el("tbody", {}, list.map((x) => el("tr", {}, el("td", { title: x.shape }, shapeWords(x.shape)), el("td", {}, String(x.results))))))) : null;
+      el("tbody", {}, list.map((x) => el("tr", {}, el("td", { title: x.shape }, x.label || shapeWords(x.shape)), el("td", {}, String(x.results))))))) : null;
     const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
     if (r.current) {
       // No unsaved change: the results the shapes give now.
@@ -2735,7 +2754,7 @@ window.TripleTrailShapes = (function () {
         // Too many to list: the counts by shape (against none, so all of them are "more").
         return el("div", { class: "shapes-validation" }, head("Validation" + where),
           el("p", { role: "status" }, n(count, "result", "results") + ": too many to list them."),
-          byShape((v.moreByShape || []).map((x) => ({ shape: x.shape, results: x.after })), "Results by shape"));
+          byShape((v.moreByShape || []).map((x) => ({ shape: x.shape, label: x.label, results: x.after })), "Results by shape"));
       }
       return el("div", { class: "shapes-validation" }, head("Validation" + where),
         el("p", { role: "status" }, count ? n(count, "result", "results") + (count > (v.newResults || []).length ? `, the first ${(v.newResults || []).length} below` : "") + "." : "No results: the data conforms."),
@@ -2746,7 +2765,7 @@ window.TripleTrailShapes = (function () {
         el("p", { role: "status" }, `${v.before} results now, ${v.after} with the changes: too many to tell which are new.`),
         el("div", { class: "table-wrap" }, el("table", { class: "grid small" }, el("caption", {}, "Shapes with more results"),
           el("thead", {}, el("tr", {}, ["Shape", "Now", "With the changes"].map((h) => el("th", { scope: "col" }, h)))),
-          el("tbody", {}, (v.moreByShape || []).map((x) => el("tr", {}, el("td", { title: x.shape }, shapeWords(x.shape)), el("td", {}, String(x.before)), el("td", {}, String(x.after))))))));
+          el("tbody", {}, (v.moreByShape || []).map((x) => el("tr", {}, el("td", { title: x.shape }, x.label || shapeWords(x.shape)), el("td", {}, String(x.before)), el("td", {}, String(x.after))))))));
     }
     const summary = v.new || v.gone
       ? `${n(v.new, "new result", "new results")} and ${n(v.gone, "gone result", "gone results")} (${v.before} now, ${v.after} with the changes). Nothing was saved.`

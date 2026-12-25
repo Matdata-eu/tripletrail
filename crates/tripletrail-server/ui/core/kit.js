@@ -14,9 +14,10 @@ const store = {
 // ---------- formatting ----------
 const nf = new Intl.NumberFormat();
 const fmtNum = (n) => (n == null ? "–" : nf.format(n));
+/** A size in steps of 1,024, with their own unit names (KiB, not KB, #1817). */
 function fmtBytes(n) {
   if (n == null) return "–";
-  const u = ["B", "KB", "MB", "GB", "TB"];
+  const u = ["B", "KiB", "MiB", "GiB", "TiB"];
   let i = 0;
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + " " + u[i];

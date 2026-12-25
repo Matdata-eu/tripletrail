@@ -1306,6 +1306,7 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 @media (max-width: 640px) {
   .imp-card .sb-actions label { display: flex; align-items: center; gap: 6px; flex: 1 1 100%; min-width: 0; }
   .imp-card .sb-actions label input { flex: 1 1 auto; width: 0; min-width: 0; }
+  .imp-card .toolbar { flex-wrap: wrap; }
   .imp-drop { min-width: 0; max-width: 100%; box-sizing: border-box; }
   .imp-drop input[type=file] { max-width: 100%; }
   #page-import .btn { white-space: normal; max-width: 100%; }
@@ -1591,6 +1592,11 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .records-cell-mark { font-weight: 700; }
 .records-cell-editor { display: flex; width: 100%; }
 .records-cell-editor input, .records-cell-editor select, .records-cell-editor textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+.form-datetime { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+/* Wider than most cells: the box and its zone lie over the cells beside it. */
+.records .tabulator .tabulator-row .tabulator-cell:has(.form-datetime) { overflow: visible; z-index: 5; }
+.records-cell-editor .form-datetime { flex: none; flex-wrap: nowrap; background: var(--surface); outline: 2px solid var(--brand); }
+.records-cell-editor .form-datetime > * { width: auto; }
 .records-diff-table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .records-diff-table th, .records-diff-table td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; }
 .records-diff-table del { color: var(--danger); }

@@ -16,10 +16,11 @@
   const MAX_LIST = 10;
 
   /** Whether the grid edits key `p` of class `cls`: a writable key of a writable class, not a
-   *  geometry, an embedded object or text with a language. */
+   *  geometry, an embedded object, text with a language or a key whose values are all inferred
+   *  (#1774: a record with one of its own is edited in its form). */
   function editable(cls, p) {
     const datatype = p.datatype ? p.datatype.replace(/^.*[#/]/, "") : null;
-    return !!(cls && cls.writable && cls.rest && p.writable) && p.kind !== "geometry" && p.kind !== "object" && datatype !== "langString";
+    return !!(cls && cls.writable && cls.rest && p.writable) && !p.inferred && p.kind !== "geometry" && p.kind !== "object" && datatype !== "langString";
   }
 
   /** A value of the grid or of a record as the grid edits it: a reference `{id, label}`, a
@@ -271,7 +272,7 @@
         const commit = () => {
           if (done) return;
           // The form's boxes take their value on "change", which comes after Enter: asked now.
-          const box = control.matches && control.matches("input, select") ? control : null;
+          const box = control.matches && control.matches("input, select") ? control : control.querySelector("input");
           if (box) box.dispatchEvent(new Event("change"));
           done = true;
           success(now);

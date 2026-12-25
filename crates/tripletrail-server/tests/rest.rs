@@ -622,7 +622,7 @@ fn records_are_written_and_checked_against_the_shapes() {
         "ASK { <http://example.com/s9> <http://example.com/tracks> 2 }"
     ));
     // A write that keeps to the shape is not flagged, and its dry run lists no violations.
-    let back = json!({ "label": { "en": "Brussels" }, "tracks": 4, "country": "BE", "operator": "http://example.com/o1" });
+    let back = json!({ "label": { "en": "Brussels" }, "tracks": 4, "country": "BE", "hasOperator": "http://example.com/o1" });
     let (status, _, dry) = write("PUT", &format!("{s1}?dry=true"), &back);
     assert_eq!((status, &dry["violations"]), (200, &json!([])), "{dry}");
     let (status, flagged, _) = write("PUT", &s1, &back);
@@ -634,12 +634,12 @@ fn records_are_written_and_checked_against_the_shapes() {
         "label": { "en": "Ghent", "nl": "Gent" },
         "tracks": 12,
         "country": "BE",
-        "operator": { "id": "http://example.com/o1" },
+        "hasOperator": { "id": "http://example.com/o1" },
     });
     let (status, made) = send("POST", &format!("{api}/Station"), Some(&new));
     assert_eq!(status, 201, "{made}");
     assert_eq!(made["tracks"], 12);
-    assert_eq!(made["operator"]["label"], "Infrabel");
+    assert_eq!(made["hasOperator"]["label"], "Infrabel");
     let one = format!("{api}/Station/{}", id("http://example.com/s2"));
     let (_, _, read) = get(&one);
     assert_eq!(read["label"], json!({ "en": "Ghent", "nl": "Gent" }));
@@ -655,7 +655,7 @@ fn records_are_written_and_checked_against_the_shapes() {
     assert_eq!(violations[0]["key"], "tracks", "{violations}");
     assert_eq!(violations[0]["constraint"], "sh:minInclusive");
     assert_eq!(violations[0]["message"], "A station has at least one track");
-    let violations = dry(json!({ "operator": "http://example.com/s1", "country": "DE" }));
+    let violations = dry(json!({ "hasOperator": "http://example.com/s1", "country": "DE" }));
     let constraints: Vec<&str> = violations
         .as_array()
         .unwrap()
@@ -2395,4 +2395,768 @@ fn whole_numbers_beside_decimals_are_numbers() {
         row["d"]["value"],
         "http://www.w3.org/2001/XMLSchema#integer"
     );
+}
+
+/// #1774: a value that only the kept entailment gives is no value of the record's own: it can't
+/// be changed through another key, and sent back as read it is not asserted.
+#[test]
+fn inferred_values_are_not_written() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.org/> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            ex:Painting rdfs:subClassOf ex:Object .
+            ex:title rdfs:subPropertyOf rdfs:label .
+            ex:painter rdfs:subPropertyOf ex:creator .
+            ex:height rdfs:subPropertyOf ex:size .
+            ex:anna a ex:Person ; rdfs:label "Anna" .
+            ex:piet a ex:Person ; rdfs:label "Piet" .
+            ex:p1 a ex:Painting ; ex:title "Sunset" ; ex:painter ex:anna ; ex:height "40.0"^^xsd:double .
+            ex:p2 a ex:Painting ; ex:title "Sunrise" ; rdfs:label "Sunrise", "Dawn" ; ex:painter ex:anna .
+            "#
+            .as_bytes(),
+        )
+        .unwrap();
+    engine
+        .set_rdfs_entailment(Some(
+            tripletrail::oxigraph::model::NamedNode::new("urn:tripletrail:inferred").unwrap(),
+        ))
+        .unwrap();
+    engine.set_union_default_graph(true);
+    let base = start(engine);
+    let api = format!("{base}/kg/api/v1/Painting");
+    let url = |id: &str| format!("{api}/http%3A%2F%2Fexample.org%2F{id}");
+    let send = |method: &str, url: &str, body: &Value| -> (u16, Value) {
+        let r = match ureq::request(method, url)
+            .set("Content-Type", "application/json")
+            .send_string(&body.to_string())
+        {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => panic!("{e}"),
+        };
+        let code = r.status();
+        let text = r.into_string().unwrap();
+        (code, serde_json::from_str(&text).unwrap_or(Value::Null))
+    };
+    // The record's own triples: those outside the inferred graph.
+    let own = |id: &str| -> Vec<String> {
+        let text = ureq::get(&format!("{base}/kg/data"))
+            .set("Accept", "application/n-quads")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let mut lines: Vec<String> = text
+            .lines()
+            .filter(|l| l.starts_with(&format!("<http://example.org/{id}>")))
+            .filter(|l| !l.contains("<urn:tripletrail:inferred>"))
+            .map(str::to_owned)
+            .collect();
+        lines.sort();
+        lines
+    };
+    let before = own("p1");
+    let (_, _, read) = get(&url("p1"));
+    assert_eq!(read["label"], json!(["Sunset"]), "{read}");
+
+    // Changing or clearing an inferred value is refused, and says where it comes from.
+    for body in [json!({"label": "Dusk"}), json!({"label": null})] {
+        let (code, out) = send("PATCH", &url("p1"), &body);
+        assert_eq!(code, 422, "{out}");
+        let message = out["errors"][0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("“Sunset”") && message.contains("change title"),
+            "{message}"
+        );
+    }
+    let (code, out) = send(
+        "PATCH",
+        &url("p1"),
+        &json!({"creator": "http://example.org/piet"}),
+    );
+    assert_eq!(code, 422, "{out}");
+    assert!(out.to_string().contains("change painter instead"), "{out}");
+    // A dry run lists them.
+    let (code, dry) = send("PATCH", &format!("{}?dry=true", url("p1")), &json!({}));
+    assert_eq!(code, 200);
+    assert_eq!(
+        dry["inferred"]["label"],
+        json!({"values": ["Sunset"], "from": ["title"], "only": true}),
+        "{dry}"
+    );
+
+    // The record as it was read, sent back: nothing inferred is asserted.
+    let mut same = read.clone();
+    same.as_object_mut().unwrap().remove("@context");
+    let (code, out) = send("PUT", &url("p1"), &same);
+    assert_eq!(code, 200, "{out}");
+    assert_eq!(own("p1"), before);
+    // The title changes, and the inferred label with it.
+    let (code, out) = send("PATCH", &url("p1"), &json!({"title": "Dusk"}));
+    assert_eq!((code, &out["label"]), (200, &json!(["Dusk"])), "{out}");
+
+    // A key with values of its own stays editable, also when one is inferred too.
+    let (code, out) = send(
+        "PATCH",
+        &url("p2"),
+        &json!({"label": ["Sunrise", "Morning"]}),
+    );
+    assert_eq!(code, 200, "{out}");
+    let label = own("p2")
+        .into_iter()
+        .filter(|l| l.contains("rdf-schema#label"))
+        .count();
+    assert_eq!(label, 2, "{:?}", own("p2"));
+}
+
+/// The same without the inferred graph in the default graph (`--rdfs` alone): the record is read
+/// without its inferred label, which a write must not double all the same.
+#[test]
+fn inferred_values_outside_the_default_graph_are_not_doubled() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.org/> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            ex:title rdfs:subPropertyOf rdfs:label .
+            ex:p1 a ex:Painting ; ex:title "Sunset" .
+            ex:p2 a ex:Painting ; ex:title "Dawn" ; rdfs:label "Morning" .
+            "#
+            .as_bytes(),
+        )
+        .unwrap();
+    engine
+        .set_rdfs_entailment(Some(
+            tripletrail::oxigraph::model::NamedNode::new("urn:tripletrail:inferred").unwrap(),
+        ))
+        .unwrap();
+    let base = start(engine);
+    let patch = |id: &str, body: &Value| -> (u16, String) {
+        let url = format!("{base}/kg/api/v1/Painting/http%3A%2F%2Fexample.org%2F{id}");
+        match ureq::request("PATCH", &url).send_string(&body.to_string()) {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let (code, out) = patch("p1", &json!({"label": "Dusk"}));
+    assert_eq!(code, 422, "{out}");
+    assert!(out.contains("change title instead"), "{out}");
+    let (code, out) = patch("p1", &json!({"title": "Dusk"}));
+    assert_eq!(code, 200, "{out}");
+    // A label of its own is what the record shows: it is edited as ever.
+    let (code, out) = patch("p2", &json!({"label": "Evening"}));
+    assert_eq!(code, 200, "{out}");
+}
+
+/// #1839: a property with dates and dates with a time holds dates to every reader, and a write
+/// of it stores the one that its text is.
+#[test]
+fn dates_beside_dates_with_a_time_are_dates() {
+    let engine = Engine::new_tripletrail();
+    let mut taps = String::from(
+        "@prefix ex: <http://example.com/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+         ex:t1 ex:seen \"2026-12-24\"^^xsd:date .
+         ex:t2 ex:seen \"2026-12-24T08:00:00Z\"^^xsd:dateTime .
+         ex:t3 ex:seen \"2026-12-25T08:00:00Z\"^^xsd:dateTime .
+         ex:t4 ex:seen \"2025-01-02\"^^xsd:date .\n",
+    );
+    for i in 1..60 {
+        taps.push_str(&format!(
+            "ex:t{i} a ex:Tap ; geo:hasGeometry [ geo:asWKT \"POINT(4.{i:02} 50)\"^^geo:wktLiteral ] .\n"
+        ));
+        if i > 4 {
+            taps.push_str(&format!(
+                "ex:t{i} ex:seen \"2025-01-01T00:{i:02}:00Z\"^^xsd:dateTime .\n"
+            ));
+        }
+    }
+    engine.load(RdfFormat::Turtle, taps.as_bytes()).unwrap();
+    let base = start(engine);
+    let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+
+    let (_, _, api) = get(&format!("{base}/kg/api/openapi.json"));
+    let seen = &api["components"]["schemas"]["Tap"]["properties"]["seen"];
+    let seen = if seen["type"] == "array" {
+        &seen["items"]
+    } else {
+        seen
+    };
+    assert_eq!(
+        seen["anyOf"],
+        json!([{ "format": "date" }, { "format": "date-time" }]),
+        "{seen}"
+    );
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let key = classes["classes"][0]["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "seen")
+        .unwrap()
+        .clone();
+    assert_eq!(key["kind"], "date", "{key}");
+    assert_eq!(key["datatypes"].as_array().unwrap().len(), 2, "{key}");
+
+    // Both kinds are found, by Search and by the map's range, whose last day is a whole one.
+    let model = json!({ "class": "Tap", "where": [{ "key": "seen", "op": "after", "value": "2026-12-01" }] });
+    let (_, _, found) = get(&format!(
+        "{base}/kg/search/results?m={}",
+        encode(&model.to_string())
+    ));
+    assert_eq!(found["count"], 3, "{found}");
+    for (range, n) in [
+        ("seen.min=2026-12-24&seen.max=2026-12-24", 2),
+        ("seen.min=2026-12-24", 3),
+        ("seen.max=2026-12-24", 58),
+        ("seen.min=2026-12-24T00:00:00Z", 2),
+    ] {
+        let (code, _, facets) = get(&format!("{base}/kg/tiles/facets/Tap?{range}"));
+        assert_eq!(
+            (code, &facets["features"]),
+            (200, &json!(n)),
+            "{range}: {facets}"
+        );
+        let seen = &facets["facets"][0];
+        assert_eq!(seen["max"], "2026-12-25T08:00:00Z", "{facets}");
+    }
+
+    let stored = || {
+        let q = "SELECT ?w (DATATYPE(?w) AS ?d) WHERE { <http://example.com/t1> <http://example.com/seen> ?w }";
+        let (_, _, r) = get(&format!("{base}/kg/query?query={}", encode(q)));
+        let row = &r["results"]["bindings"][0];
+        (
+            row["w"]["value"].as_str().unwrap().to_owned(),
+            row["d"]["value"]
+                .as_str()
+                .unwrap()
+                .rsplit('#')
+                .next()
+                .unwrap()
+                .to_owned(),
+        )
+    };
+    let t1 = format!("{base}/kg/api/v1/Tap/http%3A%2F%2Fexample.com%2Ft1");
+    for (text, datatype) in [("2026-12-26T09:30:00Z", "dateTime"), ("2026-12-27", "date")] {
+        let (code, _, body) = write("PATCH", &t1, &json!({ "seen": text }));
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(stored(), (text.to_owned(), datatype.to_owned()));
+    }
+    let (code, _, body) = write("PATCH", &t1, &json!({ "seen": "last week" }));
+    assert_eq!(code, 422, "{body}");
+    assert!(
+        body.to_string().contains("last week is not a date"),
+        "{body}"
+    );
+    for (text, datatype) in [("2026-12-28T09:30:00Z", "dateTime"), ("2026-12-29", "date")] {
+        let csv = format!("id,seen\nhttp://example.com/t1,{text}\n");
+        let body = json!({ "dataset": "Tap", "csv": csv });
+        let (code, _, body) = write("POST", &format!("{base}/kg/api/import"), &body);
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(stored(), (text.to_owned(), datatype.to_owned()));
+    }
+}
+
+/// #1736, #1778: a plain shape in the data names the property of each class it targets, for
+/// Search and the map and in the reader's language, and a setting changed on it on the Shapes
+/// page goes to those classes too, without a class of its own beside them.
+#[test]
+fn a_plain_shape_of_several_classes_speaks_for_each() {
+    let dir = tripletrail_testdir::tempdir("rest-several-targets");
+    let engine = Engine::new_tripletrail();
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+         @prefix sh: <http://www.w3.org/ns/shacl#> .
+         ex:ObjectShape a sh:NodeShape ; sh:targetClass ex:Painting, ex:Letter ;
+           sh:property [ sh:path ex:year ; sh:maxCount 1 ; sh:minCount 1 ;
+             sh:name \"Year made\"@en, \"Jaar\"@nl ] .\n",
+    );
+    for i in 0..60 {
+        let class = if i % 2 == 0 { "Painting" } else { "Letter" };
+        ttl.push_str(&format!(
+            "ex:o{i} a ex:{class} ; ex:year {} ; ex:weight {i} ;
+               geo:hasGeometry [ geo:asWKT \"POINT(4.{i:02} 50)\"^^geo:wktLiteral ] .\n",
+            1900 + i
+        ));
+    }
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 8,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+
+    let classes = |lang: &str| -> Vec<(String, Value)> {
+        let (_, _, all) = get(&format!("{base}/kg/search/classes?lang={lang}"));
+        let mut out: Vec<(String, Value)> = all["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                let year = c["properties"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["key"] == "year")
+                    .unwrap_or_else(|| panic!("{c}"));
+                (c["id"].as_str().unwrap().to_owned(), year.clone())
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    };
+    let check = |step: &str| {
+        for (lang, name) in [("en", "Year made"), ("nl-BE", "Jaar"), ("fr", "Year made")] {
+            let found = classes(lang);
+            let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
+            assert_eq!(ids, ["Letter", "Painting"], "{step}");
+            for (id, year) in &found {
+                assert_eq!(year["title"], name, "{step} {lang} {id}: {year}");
+                assert_eq!(year["kind"], "number", "{step} {id}: {year}");
+                assert_eq!(year["required"], true, "{step} {id}: {year}");
+            }
+            for id in ["Letter", "Painting"] {
+                let (_, _, facets) = get(&format!("{base}/kg/tiles/facets/{id}?lang={lang}"));
+                let year = facets["facets"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|f| f["key"] == "year")
+                    .unwrap_or_else(|| panic!("{facets}"));
+                assert_eq!(year["title"], name, "{step} {lang} {id}: {year}");
+            }
+        }
+    };
+    check("before");
+
+    let edit = |changes: Value| {
+        let r = ureq::post(&format!("{base}/$/datasets/kg/shapes/edit"))
+            .set("Authorization", &format!("Bearer {TOKEN}"))
+            .set("Content-Type", "application/json")
+            .send_string(&json!({ "changes": changes, "profiles": [], "groups": [] }).to_string());
+        assert!(r.is_ok(), "{r:?}");
+    };
+    let year = |setting: &str, value: Value| {
+        json!({ "shape": "http://example.com/ObjectShape", "path": "http://example.com/year",
+            "setting": setting, "value": value, "lang": null })
+    };
+    edit(json!([
+        year("facet", json!("http://w3id.org/tripletrail/shapes#Facet-Range")),
+        year("colorBy", json!(1)),
+        { "shape": "http://example.com/ObjectShape", "path": null, "setting": "minZoom",
+          "value": 9, "lang": null },
+    ]));
+    check("after");
+    for id in ["Letter", "Painting"] {
+        let (_, _, facets) = get(&format!("{base}/kg/tiles/facets/{id}"));
+        let year = facets["facets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "year")
+            .unwrap();
+        assert_eq!(
+            (&year["range"], &year["colorBy"]),
+            (&json!(true), &json!(1)),
+            "{facets}"
+        );
+    }
+    // Its checks still hold for both.
+    let (status, flagged, body) = write(
+        "PATCH",
+        &format!("{base}/kg/api/v1/Letter/http%3A%2F%2Fexample.com%2Fo1"),
+        &json!({ "year": null }),
+    );
+    assert_eq!((status, flagged.as_deref()), (200, Some("1")), "{body}");
+}
+
+/// #1916: a shape written for the readers that targets two classes is two classes in Search, the
+/// REST API and on the map, each with its own records and properties: one that only puts them in
+/// a profile refines the shape of each, and one that replaces them lists each.
+#[test]
+fn a_reader_shape_of_several_classes_lists_each() {
+    for (kind, terms, names) in [
+        (
+            "profile",
+            "tts:inProfile ex:Curators",
+            ["Letter", "Painting"],
+        ),
+        (
+            "refines",
+            "tts:refines true ; tts:key \"object\" ; sh:name \"Object\" ; tts:minZoom 9",
+            ["Letter", "Painting"],
+        ),
+        (
+            "replaces",
+            "tts:key \"object\" ; sh:name \"Object\" ; tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ]",
+            ["letter", "painting"],
+        ),
+    ] {
+        let engine = Engine::new_tripletrail();
+        let mut ttl = format!(
+            "@prefix ex: <http://example.com/> .
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+             @prefix sh: <http://www.w3.org/ns/shacl#> .
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .
+             ex:ObjectShape a sh:NodeShape ; sh:targetClass ex:Painting, ex:Letter ; {terms} ;
+               sh:property [ sh:path ex:year ; sh:maxCount 1 ] .\n"
+        );
+        for i in 0..30 {
+            let (class, own) = match i % 3 {
+                0 => ("Letter", "pages"),
+                _ => ("Painting", "width"),
+            };
+            ttl.push_str(&format!(
+                "ex:o{i} a ex:{class} ; ex:year {} ; ex:{own} {i} ;
+                   geo:hasGeometry [ geo:asWKT \"POINT(4.{i:02} 50)\"^^geo:wktLiteral ] .\n",
+                1900 + i
+            ));
+        }
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options {
+                threads: 8,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+
+        let (_, _, all) = get(&format!("{base}/kg/search/classes"));
+        let mut found: Vec<(String, String, String, u64)> = all["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["id"].as_str().unwrap().to_owned(),
+                    c["class"].as_str().unwrap().to_owned(),
+                    c["title"].as_str().unwrap().to_owned(),
+                    c["count"].as_u64().unwrap_or_default(),
+                )
+            })
+            .collect();
+        found.sort();
+        let class = |local: &str| format!("http://example.com/{local}");
+        assert_eq!(
+            found
+                .iter()
+                .map(|(id, c, title, n)| (id.as_str(), c.clone(), title.as_str(), *n))
+                .collect::<Vec<_>>(),
+            [
+                (names[0], class("Letter"), names[0], 10),
+                (names[1], class("Painting"), names[1], 20)
+            ],
+            "{kind}: {all}"
+        );
+        for (name, n, own, other) in [
+            (names[0], 10, "pages", "width"),
+            (names[1], 20, "width", "pages"),
+        ] {
+            let (status, _, page) = get(&format!("{base}/kg/api/v1/{name}?limit=100"));
+            assert_eq!(status, 200, "{kind}: {page}");
+            let items = page["@graph"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{page}"));
+            assert_eq!(items.len(), n, "{kind} {name}: {page}");
+            assert!(items[0]["year"].is_number(), "{kind} {name}: {page}");
+            if kind != "replaces" {
+                assert!(!items[0][own].is_null(), "{kind} {name}: {page}");
+                assert!(items[0].get(other).is_none(), "{kind} {name}: {page}");
+            }
+        }
+        let (_, _, map) = get(&format!("{base}/kg/ogc/collections"));
+        let ids: Vec<&str> = map["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["Letter", "Painting"], "{kind}: {map}");
+    }
+}
+
+/// #1775: the label of a linked resource, and a row's own, are in the reader's language, on the
+/// Search page, in its values and in the REST API; and a record's tag is good for a write by a
+/// reader of another language.
+#[test]
+fn labels_are_in_the_readers_language() {
+    let engine = Engine::new_tripletrail();
+    let ttl = "@prefix ex: <http://example.org/> .
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+         @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+         ex:canvas a skos:Concept ; skos:prefLabel \"Leinwand\"@de, \"canvas\"@en, \"doek\"@nl, \"toile\"@fr .
+         ex:paper a skos:Concept ; skos:prefLabel \"Papier\"@de, \"paper\"@en, \"papier\"@nl .
+         ex:vellum a skos:Concept ; skos:prefLabel \"Pergament\"@de .
+         ex:p1 a ex:Painting ; rdfs:label \"Zonsondergang\"@nl, \"Abend\"@de, \"Sunset\"@en ; ex:material ex:canvas .
+         ex:p2 a ex:Painting ; rdfs:label \"Avond\"@nl, \"Zebra\"@en ; ex:material ex:paper, ex:canvas .
+         ex:p3 a ex:Painting ; rdfs:label \"Blatt\"@de ; ex:material ex:vellum .\n";
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 8,
+            admin_token: Some(TOKEN.to_owned()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let read = |path: &str, lang: &str| -> (Value, String) {
+        let r = ureq::get(&format!("{base}/kg/{path}"))
+            .set("Accept-Language", lang)
+            .call()
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+        let tag = r.header("ETag").unwrap_or_default().to_owned();
+        (
+            serde_json::from_str(&r.into_string().unwrap()).unwrap(),
+            tag,
+        )
+    };
+    let model = "m=%7B%22class%22%3A%22Painting%22%2C%22show%22%3A%5B%22material%22%5D%7D";
+    // Rows in the order of the labels shown; each with its materials, in theirs.
+    for (lang, rows, values) in [
+        (
+            "en-GB,nl;q=0.5",
+            [
+                ("Blatt", vec!["Pergament"]),
+                ("Sunset", vec!["canvas"]),
+                ("Zebra", vec!["canvas", "paper"]),
+            ],
+            ["canvas", "paper", "Pergament"],
+        ),
+        (
+            "nl",
+            [
+                ("Avond", vec!["doek", "papier"]),
+                ("Blatt", vec!["Pergament"]),
+                ("Zonsondergang", vec!["doek"]),
+            ],
+            ["doek", "papier", "Pergament"],
+        ),
+        // Without one in French, English.
+        (
+            "fr",
+            [
+                ("Blatt", vec!["Pergament"]),
+                ("Sunset", vec!["toile"]),
+                ("Zebra", vec!["paper", "toile"]),
+            ],
+            ["toile", "paper", "Pergament"],
+        ),
+    ] {
+        let (found, _) = read(&format!("search/results?{model}"), lang);
+        let shown: Vec<(&str, Vec<&str>)> = found["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["label"].as_str().unwrap(),
+                    r["values"]["material"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|m| m["label"].as_str().unwrap())
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(shown, rows, "{lang}: {found}");
+        let (found, _) = read(&format!("search/values?{model}&key=material"), lang);
+        let shown: Vec<&str> = found["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(shown, values, "{lang}: {found}");
+        let (record, _) = read("api/v1/Painting/http%3A%2F%2Fexample.org%2Fp1", lang);
+        assert_eq!(
+            record["material"][0]["label"], values[0],
+            "{lang}: {record}"
+        );
+    }
+    // `lang` over the header; a value found by a label of another language shows the reader's.
+    let (found, _) = read(
+        &format!("search/values?{model}&key=material&q=leinw&lang=nl"),
+        "en",
+    );
+    assert_eq!(found["values"][0]["label"], "doek", "{found}");
+    // GraphQL reads the same records.
+    let (found, _) = read(
+        "graphql?query=%7Bpainting(id%3A%22http%3A%2F%2Fexample.org%2Fp1%22)%7Bmaterial%7Blabel%7D%7D%7D",
+        "nl",
+    );
+    assert!(found.to_string().contains("doek"), "{found}");
+
+    // The tag a Dutch reader got, sent by a program without a language.
+    let one = "api/v1/Painting/http%3A%2F%2Fexample.org%2Fp1";
+    let (_, dutch) = read(one, "nl");
+    let (_, french) = read(one, "fr");
+    assert_ne!(dutch, french);
+    let patch = |tag: &str| {
+        ureq::request("PATCH", &format!("{base}/kg/{one}"))
+            .set("Authorization", &format!("Bearer {TOKEN}"))
+            .set("Content-Type", "application/json")
+            .set("If-Match", tag)
+            .send_string("{\"material\": [\"http://example.org/paper\"]}")
+            .map_or_else(
+                |e| e.into_response().map_or(0, |r| r.status()),
+                |r| r.status(),
+            )
+    };
+    assert_eq!(patch(&dutch), 200);
+    assert_eq!(patch(&french), 412, "the record changed");
+}
+
+/// #1815: the geometry nodes of features are no OGC collection and no class to search; features
+/// that are themselves typed as a geometry are.
+#[test]
+fn geometry_nodes_are_no_layer_of_their_own() {
+    let lists = |ttl: &str| -> (Vec<String>, Vec<String>) {
+        let engine = Engine::new_tripletrail();
+        let ttl = format!(
+            "@prefix ex: <http://example.org/> .
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+             @prefix sf: <http://www.opengis.net/ont/sf#> .\n{ttl}"
+        );
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let ids = |path: &str, list: &str| -> Vec<String> {
+            let (_, _, body) = get(&format!("{base}/kg/{path}"));
+            let mut ids: Vec<String> = body[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["id"].as_str().unwrap().to_owned())
+                .collect();
+            ids.sort();
+            ids
+        };
+        (
+            ids("ogc/collections", "collections"),
+            ids("search/classes", "classes"),
+        )
+    };
+    let addresses = "ex:a1 a ex:Address ; geo:hasGeometry [ a geo:Geometry ; geo:asWKT \"POINT(4.40 50.80)\"^^geo:wktLiteral ] .
+         ex:a2 a ex:Address ; geo:hasGeometry ex:g2 .
+         ex:g2 a geo:Geometry ; geo:asWKT \"POINT(4.41 50.81)\"^^geo:wktLiteral .\n";
+    let only = vec!["Address".to_owned()];
+    assert_eq!(lists(addresses), (only.clone(), only));
+    let (collections, classes) = lists(
+        "ex:p1 a geo:Geometry ; geo:asWKT \"POINT(4.40 50.80)\"^^geo:wktLiteral .
+         ex:p2 a geo:Geometry ; geo:asWKT \"POINT(4.41 50.81)\"^^geo:wktLiteral .\n",
+    );
+    assert_eq!(collections, ["Geometry"]);
+    assert_eq!(classes, ["Geometry"]);
+}
+
+// #1735, #1753, #1755: a plain SHACL shape on a property that the data has changes no key, a
+// path gets a key that says something, and an inverse one shows its direction and links.
+#[test]
+fn a_plain_shape_changes_no_key() {
+    let load = |more: &str| {
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                format!(
+                    "@prefix ex: <http://example.com/> .
+                     @prefix sh: <http://www.w3.org/ns/shacl#> .
+                     ex:n1 a ex:Node ; ex:isOpen true ; ex:hasLock ex:l1 ; ex:from ex:n2 .
+                     ex:n2 a ex:Node ; ex:isOpen false .
+                     ex:l1 ex:code \"A\" . {more}"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        base
+    };
+    let node = |base: &str, n: &str| {
+        get(&format!(
+            "{base}/kg/api/v1/Node/http%3A%2F%2Fexample.com%2F{n}"
+        ))
+        .2
+    };
+    let before = node(&load(""), "n1");
+    let base = load(
+        "ex:NodeShape a sh:NodeShape ; sh:targetClass ex:Node ;
+           sh:property [ sh:path ex:isOpen ; sh:name \"is open\" ; sh:minCount 1 ] ,
+             [ sh:path ( ex:hasLock ex:code ) ; sh:name \"lock code\" ] ,
+             [ sh:path [ sh:inversePath ex:from ] ; sh:minCount 1 ] .",
+    );
+    let after = node(&base, "n1");
+    for (key, value) in before.as_object().unwrap() {
+        if key != "@context" {
+            assert_eq!(&after[key], value, "{key} in {after}");
+        }
+    }
+    assert_eq!(after["isOpen"], true, "{after}");
+    assert!(after.get("open").is_none(), "{after}");
+    assert_eq!(after["lockCode"], json!(["A"]), "{after}");
+    let n2 = node(&base, "n2");
+    assert_eq!(n2["from_inverse"], json!(["http://example.com/n1"]), "{n2}");
+    assert_eq!(
+        n2["@context"]["from_inverse"]["@reverse"], "http://example.com/from",
+        "{n2}"
+    );
+
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let property = |key: &str| {
+        classes["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "Node")
+            .unwrap()["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["key"] == key)
+            .unwrap_or_else(|| panic!("{key} in {classes}"))
+            .clone()
+    };
+    assert_eq!(property("from_inverse")["title"], "← from");
+    assert_eq!(property("from_inverse")["kind"], "iri");
+    assert_eq!(property("isOpen")["required"], true);
+
+    // The describe page too shows the direction.
+    let (_, _, page) = get(&format!(
+        "{base}/kg/describe?iri=http%3A%2F%2Fexample.com%2Fn2&format=view"
+    ));
+    assert!(page.to_string().contains("\"← from\""), "{page}");
 }
