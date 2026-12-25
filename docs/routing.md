@@ -576,7 +576,26 @@ INSERT DATA { GRAPH ex:rinf { rinf:wheelSetGauge compat:whenMissing compat:Unkno
 ```
 
 What a failure means (a technical limit, an operating rule) is not for the engine to know: give
-the rules a property of your own, and join it on `tt:rule` from the rules graph.
+the rules a property of your own, and join it on `tt:rule` from the rules graph, or choose the
+rules by it.
+
+#### Only some of the rules
+
+A sub-select that projects `?rule` says which rules of the `tt:rules` graph are checked, so one graph
+serves several levels of strictness. What tells the rules apart is a property of your own:
+
+```sparql
+[] tt:function tt:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+   tt:vehicle ex:truck ; tt:rules ex:roadRules ;
+   pgr:seq ?seq ; pgr:edge ?edge .
+{ SELECT ?rule WHERE { GRAPH ex:roadRules { ?rule a compat:Rule ; ex:level ex:technical } } }
+{ SELECT ?id ?source ?target ?cost WHERE { ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost } }
+```
+
+`VALUES ?rule { ex:weight ex:height }` names them. This goes for every function that takes `tt:rules`.
+Each choice has a cached filter of its own. A `?rule` that is no rule of the graph is an error, and so
+is a sub-select that gives none: with nothing to check, every edge would pass. The sub-rules of a
+record (`compat:field`, `compat:selectBy`) come with their rule and are not chosen themselves.
 
 #### A value from somewhere else
 

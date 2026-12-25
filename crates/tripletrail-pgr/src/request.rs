@@ -542,6 +542,10 @@ pub struct Request {
     /// The vehicle's values read from it (see [`Request::give`]).
     pub given: Vec<(NamedNode, Term)>,
     pub rules: Option<NamedNode>,
+    /// The sub-select or `VALUES` block that gives the rules to check, as `?rule` (#1951).
+    pub rule_choice: Option<GraphPattern>,
+    /// The rules read from it (see [`Request::choose`]), sorted; `None`: all of the graph.
+    pub chosen: Option<Vec<Term>>,
     /// `tt:unknown`: whether an edge a rule cannot tell about (`compat:whenMissing
     /// compat:Unknown`) passes, as by default, or fails (#941).
     pub unknown: Unknown,
@@ -821,6 +825,7 @@ impl Request {
         let mut orders = None;
         let mut vehicles = None;
         let mut vehicle_values = None;
+        let mut rule_choice = None;
         for sub in subselects {
             let vars = crate::bound::projected(&sub);
             let has = |name: &str| vars.iter().any(|v| v.as_str() == name);
@@ -862,9 +867,11 @@ impl Request {
                 (&mut edges, "edge")
             } else if has("path") || has("edge") {
                 (&mut restrictions, "restriction")
+            } else if crate::bound::is_rule_choice(&sub) {
+                (&mut rule_choice, "rules")
             } else {
                 return Err(PgrError::Request(
-                    "a sub-select must project ?source/?target (edges), ?pid ?edge ?fraction (points), ?path or ?edge (restrictions), ?start_vid ?end_vid ?agg_cost (a cost matrix), ?id ?x ?y (coordinates), ?demand or ?order_unit (orders), ?capacity (vehicles), ?v_property ?v_value (a vehicle's values), ?edge ?t_from ?t_to (periods), ?coarse_edge ?fine_edge (a mapping), ?fine_id ?fine_source ?fine_target (fine edges) or ?id ?geom (edge geometries)"
+                    "a sub-select must project ?source/?target (edges), ?pid ?edge ?fraction (points), ?path or ?edge (restrictions), ?start_vid ?end_vid ?agg_cost (a cost matrix), ?id ?x ?y (coordinates), ?demand or ?order_unit (orders), ?capacity (vehicles), ?v_property ?v_value (a vehicle's values), ?rule (the rules to check), ?edge ?t_from ?t_to (periods), ?coarse_edge ?fine_edge (a mapping), ?fine_id ?fine_source ?fine_target (fine edges) or ?id ?geom (edge geometries)"
                         .into(),
                 ));
             };
@@ -1265,6 +1272,11 @@ impl Request {
             if unknown.is_some() && rules.is_none() {
                 return Err(PgrError::Request("tt:unknown goes with tt:rules".into()));
             }
+            if rule_choice.is_some() && rules.is_none() {
+                return Err(PgrError::Request(
+                    "a ?rule sub-select chooses among the rules of tt:rules".into(),
+                ));
+            }
             if has_vehicle != rules.is_some() {
                 return Err(PgrError::Request(
                     "tt:vehicle (or a vehicle's values as ?v_property ?v_value) and tt:rules go together".into(),
@@ -1292,6 +1304,8 @@ impl Request {
             given: Vec::new(),
             unknown: unknown.unwrap_or_default(),
             rules,
+            rule_choice,
+            chosen: None,
             data_graph,
             departure,
             wait,
@@ -1480,6 +1494,28 @@ impl Request {
         }
         Ok(())
     }
+
+    /// Takes the rows of `rule_choice` as the rules to check (#1951). None is an error: with
+    /// nothing to check every edge would pass.
+    pub(crate) fn choose(
+        &mut self,
+        variables: &[Variable],
+        rows: Vec<Vec<Option<Term>>>,
+    ) -> Result<(), PgrError> {
+        let Some(rule) = variables.iter().position(|v| v.as_str() == "rule") else {
+            unreachable!("checked by Request::parse")
+        };
+        let mut chosen: Vec<Term> = rows.into_iter().filter_map(|r| r[rule].clone()).collect();
+        chosen.sort_by_cached_key(Term::to_string);
+        chosen.dedup();
+        if chosen.is_empty() {
+            return Err(PgrError::Request(
+                "the ?rule sub-select gives no rule, so nothing would be checked".into(),
+            ));
+        }
+        self.chosen = Some(chosen);
+        Ok(())
+    }
 }
 
 /// The error of a boolean parameter with another value (#1718), which would otherwise be taken
@@ -1520,7 +1556,10 @@ fn collect(
             subselects.push(pattern.clone());
             Ok(())
         }
-        GraphPattern::Values { variables, .. } if crate::bound::is_vehicle_values(pattern) => {
+        GraphPattern::Values { variables, .. }
+            if crate::bound::is_vehicle_values(pattern)
+                || crate::bound::is_rule_choice(pattern) =>
+        {
             subselects.push(GraphPattern::Project {
                 variables: variables.clone(),
                 inner: Box::new(pattern.clone()),

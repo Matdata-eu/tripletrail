@@ -379,6 +379,12 @@ pub(crate) fn is_vehicle_values(pattern: &GraphPattern) -> bool {
         .all(|name| variables.iter().any(|v| v.as_str() == *name))
 }
 
+/// Whether `pattern` gives the compatibility rules to check (#1951): `?rule`, in a sub-select
+/// or `VALUES` block that is none of a call's other tables.
+pub(crate) fn is_rule_choice(pattern: &GraphPattern) -> bool {
+    projected(pattern).iter().any(|v| v.as_str() == "rule")
+}
+
 /// The part of `pattern` that gives the values of named vehicles, if any.
 pub(crate) fn named_vehicles(pattern: &GraphPattern) -> Option<GraphPattern> {
     let mut found = None;

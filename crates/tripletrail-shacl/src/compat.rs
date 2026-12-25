@@ -325,17 +325,26 @@ pub fn compile(
     vehicle: &Term,
     root: Option<NamedNode>,
 ) -> Result<Compiled, ShaclError> {
-    compile_with(rules, vehicles, vehicle, root, Unknown::Pass)
+    compile_with(rules, vehicles, vehicle, root, Unknown::Pass, None)
 }
 
-/// [`compile`], where what is unknown passes or fails.
+/// [`compile`], where what is unknown passes or fails, and only the rules of `chosen`, when
+/// given, are compiled (#1951): a node there that is not a rule is an error.
 pub fn compile_with(
     rules: &dyn DataGraph,
     vehicles: &dyn DataGraph,
     vehicle: &Term,
     root: Option<NamedNode>,
     unknown: Unknown,
+    chosen: Option<&[Term]>,
 ) -> Result<Compiled, ShaclError> {
+    let mut nodes = rule_nodes(rules);
+    if let Some(chosen) = chosen {
+        if let Some(other) = chosen.iter().find(|c| !nodes.contains(c)) {
+            return Err(bad(other, "not a rule of the rules graph"));
+        }
+        nodes.retain(|n| chosen.contains(n));
+    }
     let mut c = Compiler {
         rules,
         vehicles,
@@ -359,7 +368,7 @@ pub fn compile_with(
     c.reads
         .extend(predicates.iter().map(|p| p.as_str().to_owned()));
     let (mut checked, mut skipped) = (0, 0);
-    for rule in rule_nodes(rules) {
+    for rule in nodes {
         c.rule = Some(rule.clone());
         if c.rule(&rule, &shape, 0)? {
             checked += 1;

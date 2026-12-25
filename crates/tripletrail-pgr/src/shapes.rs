@@ -153,7 +153,7 @@ pub(crate) fn filter_key(
     let vehicle = request.vehicle.as_ref().filter(|v| v.is_named_node());
     let named = request.shapes.as_ref().map(|_| (vehicle, &request.given));
     let key = format!(
-        "{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
+        "{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
         request.constraint,
         request.shapes.as_ref().map(NamedNode::as_str),
         request
@@ -165,6 +165,7 @@ pub(crate) fn filter_key(
         named,
         request.rules.as_ref().map(NamedNode::as_str),
         request.data_graph.as_ref().map(NamedNode::as_str),
+        request.chosen,
         compiled.as_ref().map(|c| &c.vehicle_values),
         // Rules that always tell give the same filter either way.
         compiled
@@ -195,8 +196,10 @@ fn compile_rules(
     let root = (request.function == PgrFunction::CompatibilityShapes)
         .then(|| request.shape_nodes.first().cloned())
         .flatten();
+    let chosen = request.chosen.as_deref();
     if request.given.is_empty() {
-        return compat::compile_with(&rules_graph, &stored, vehicle, root, unknown).map_err(shacl);
+        return compat::compile_with(&rules_graph, &stored, vehicle, root, unknown, chosen)
+            .map_err(shacl);
     }
     let subject: NamedOrBlankNode = match vehicle {
         Term::NamedNode(n) => n.clone().into(),
@@ -212,7 +215,7 @@ fn compile_rules(
         given.insert(&Triple::new(subject.clone(), p.clone(), value.clone()));
     }
     let vehicles = Edited::new(&stored, replaced, given);
-    compat::compile_with(&rules_graph, &vehicles, vehicle, root, unknown).map_err(shacl)
+    compat::compile_with(&rules_graph, &vehicles, vehicle, root, unknown, chosen).map_err(shacl)
 }
 
 /// The triples the SHACL-AF rules of `shapes` (read from graph `name`) infer from `data`.

@@ -938,6 +938,8 @@ impl PgrService {
         route.vehicle = None;
         route.given.clear();
         route.rules = None;
+        route.rule_choice = None;
+        route.chosen = None;
         route.limit = None;
         let agg = if via {
             Column::RouteAggCost
@@ -2525,14 +2527,19 @@ impl PgrService {
         &self,
         request: &Request,
     ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
-        let ran = match &request.vehicle_values {
-            None => self.run(request),
-            Some(values) => {
+        let ran = if request.vehicle_values.is_none() && request.rule_choice.is_none() {
+            self.run(request)
+        } else {
+            let mut request = request.clone();
+            if let Some(values) = &request.vehicle_values {
                 let (variables, rows) = self.select(values)?;
-                let mut request = request.clone();
                 request.give(&variables, rows)?;
-                self.run(&request)
             }
+            if let Some(rules) = &request.rule_choice {
+                let (variables, rows) = self.select(rules)?;
+                request.choose(&variables, rows)?;
+            }
+            self.run(&request)
         };
         // A stopped algorithm returns what it had so far: never answer with that.
         if cancel::stopped_now() {
