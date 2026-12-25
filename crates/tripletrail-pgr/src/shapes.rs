@@ -516,6 +516,19 @@ impl<'a> Reporter<'a> {
         })
     }
 
+    /// The focus nodes of all rows of each of `edges`, each once, as indices in `foci`.
+    fn foci_of(&self, edges: impl Iterator<Item = u32>) -> HashMap<u32, Vec<u32>> {
+        let mut foci_of: HashMap<u32, Vec<u32>> = edges.map(|e| (e, Vec::new())).collect();
+        for (r, f) in self.network.graph.rows.iter().zip(&self.row_focus) {
+            if let (Some(list), Some(f)) = (foci_of.get_mut(&r.id), f)
+                && !list.contains(f)
+            {
+                list.push(*f);
+            }
+        }
+        foci_of
+    }
+
     /// The row of an edge that `tt:constraint` rejects.
     fn constraint_row(&self, edge: u32, focus: Option<&Term>) -> Row {
         let mut row = vec![None; REPORT_COLUMNS.len()];
@@ -637,7 +650,8 @@ pub(crate) fn report_table(
 /// `tt:compatibilityReport`, route mode (#953): for each step of a route found without the
 /// rules (`steps`: the edge's id in the network and the cost of the route up to it), one row
 /// with `seq`, `edge`, `agg_cost` and `conforms`, then one row per failing result of its
-/// edge, as in edge mode, with the same `seq` and `agg_cost`.
+/// edge, as in edge mode, with the same `seq` and `agg_cost`. An edge with several focus nodes
+/// has the results of each.
 pub(crate) fn report_route_table(
     store: &Dataset,
     union: bool,
@@ -647,21 +661,17 @@ pub(crate) fn report_route_table(
     steps: &[(u32, Option<Term>)],
 ) -> Result<Vec<Row>, PgrError> {
     let reporter = Reporter::new(store, union, evaluator, network, request)?;
-    // The first row of each edge gives its focus node.
-    let mut focus_of: HashMap<u32, Option<u32>> = HashMap::new();
-    for (r, f) in network.graph.rows.iter().zip(&reporter.row_focus) {
-        focus_of.entry(r.id).or_insert(*f);
-    }
+    // An edge has the focus nodes of all its rows (one per track, say), each once: like the
+    // filter, which leaves an edge out when any of its rows fails (#2022).
+    let foci_of = reporter.foci_of(steps.iter().map(|s| s.0));
     // The route's focus nodes, each once, checked together.
     let mut index: HashMap<u32, usize> = HashMap::new();
     let mut batch: Vec<&Term> = Vec::new();
-    for &(edge, _) in steps {
-        if let Some(Some(f)) = focus_of.get(&edge) {
-            index.entry(*f).or_insert_with(|| {
-                batch.push(reporter.foci[*f as usize]);
-                batch.len() - 1
-            });
-        }
+    for f in steps.iter().flat_map(|(edge, _)| &foci_of[edge]) {
+        index.entry(*f).or_insert_with(|| {
+            batch.push(reporter.foci[*f as usize]);
+            batch.len() - 1
+        });
     }
     let mut found = Vec::new();
     for part in batch.chunks(BATCH) {
@@ -671,21 +681,24 @@ pub(crate) fn report_route_table(
     for (seq, (edge, agg_cost)) in steps.iter().enumerate() {
         let seq: Term = Literal::from((seq + 1) as i64).into();
         let edge = *edge;
+        let checked = &foci_of[&edge];
+        // The step is about one node only when one was checked.
+        let focus = match checked[..] {
+            [f] => Some(reporter.foci[f as usize]),
+            _ => None,
+        };
         let mut failing = Vec::new();
-        let focus = focus_of.get(&edge).copied().flatten();
         if reporter.rejects(edge) {
-            failing.push(reporter.constraint_row(edge, focus.map(|f| reporter.foci[f as usize])));
+            failing.push(reporter.constraint_row(edge, focus));
         }
-        if let Some(k) = focus.and_then(|f| index.get(&f)) {
-            for row in &found[*k] {
-                let mut row = row.clone();
-                row[0] = Some(network.graph.edges[edge as usize].clone());
-                failing.push(row);
-            }
+        for row in checked.iter().flat_map(|f| &found[index[f]]) {
+            let mut row = row.clone();
+            row[0] = Some(network.graph.edges[edge as usize].clone());
+            failing.push(row);
         }
         let mut step = vec![None; REPORT_COLUMNS.len()];
         step[0] = Some(network.graph.edges[edge as usize].clone());
-        step[1] = focus.map(|f| reporter.foci[f as usize].clone());
+        step[1] = focus.cloned();
         step[CONFORMS] = Some(Literal::from(failing.is_empty()).into());
         out.push(step);
         out.extend(failing);
