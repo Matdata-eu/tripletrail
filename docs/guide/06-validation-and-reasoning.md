@@ -51,6 +51,21 @@ does not conform in
 `tripletrail validate` exits with status 1 when the data does not conform (a warning counts), so
 a script or CI job can stop on it. `--report report.ttl` writes the report to a file.
 
+Data also conforms when nothing was checked. The command warns of that, for example when a data
+file is given as the shapes:
+
+<!-- test: run -->
+```sh
+tripletrail validate --data network.ttl --shapes network.ttl
+```
+
+<!-- test: output contains -->
+```text
+warning: network.ttl: no shapes found, so nothing was checked
+```
+
+It also names the shapes that matched no data, such as one for a class that was renamed.
+
 `--stats` adds, for each shape, how many nodes it checked, how many distinct focus nodes it
 had and how many of those have a result, so `ttsh:failingFocusNodes` divided by
 `ttsh:distinctFocusNodes` is the share of the network that fails the shape. Here 1 of the 12
@@ -116,7 +131,8 @@ ttsh:results 1 ;
 
 To validate a dataset on disk instead of files, give its location and the named graph that
 holds the shapes: `tripletrail validate --location db --dataset rail --shapes-graph
-https://example.org/graph/shapes`. A running server validates too:
+https://example.org/graph/shapes`. When the dataset does not have that graph, the command stops
+with an error that names it. A running server validates too:
 `/$/datasets/rail/validate?shapes=<graph>` answers the results as JSON, or a `404` that names the
 graph when the dataset does not have it.
 

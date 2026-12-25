@@ -110,11 +110,17 @@ pub enum PgrFunction {
     NetworkInfo,
     /// `tt:paretoRoutes`: the Pareto-optimal paths under several cost columns.
     ParetoRoutes,
+    /// [`ALTERNATIVE_ROUTES`]: up to K routes that differ from each other (#946).
+    AlternativeRoutes,
     /// `tt:shaclRules`: the triples the SHACL-AF rules of a shapes graph infer.
     ShaclRules,
     /// `tt:compatibilityReport`: which edge fails which rule of the filter, and why (#952).
     CompatibilityReport,
 }
+
+/// The local name of the function that finds alternative routes, in `tt:` only: TripleTrail's
+/// own names go there, not among pgRouting's (decision record 0021).
+const ALTERNATIVE_ROUTES: &str = "alternativeRoutes";
 
 impl PgrFunction {
     /// Functions on edge geometries, which read the edge sub-select's rows as they are
@@ -307,6 +313,11 @@ impl PgrFunction {
     /// search on the network with the points of `points_sql` added).
     fn from_iri(iri: &str) -> Option<(Self, bool)> {
         let local = local_name(iri)?;
+        if local == ALTERNATIVE_ROUTES {
+            return iri
+                .starts_with(TT)
+                .then_some((Self::AlternativeRoutes, false));
+        }
         let local = local.strip_prefix("pgr_").unwrap_or(local);
         let with_points = match local {
             "withPoints" => Some(Self::Dijkstra),
@@ -479,8 +490,17 @@ pub struct Request {
     pub distance: Option<f64>,
     /// `max_depth` of the traversals.
     pub max_depth: u64,
-    /// `K` of pgr_KSP.
+    /// `K` of pgr_KSP and of the alternative routes.
     pub k: usize,
+    /// `tt:max_shared` of the alternative routes: the largest share of a route's cost on
+    /// edges of any one cheaper route.
+    pub max_shared: f64,
+    /// `tt:max_stretch` of the alternative routes: the most a route may cost, as a multiple of
+    /// the best one's cost.
+    pub max_stretch: f64,
+    /// `tt:group_by` of the alternative routes: the `?c_*` column whose value says which edges
+    /// count as the same.
+    pub group_by: Option<String>,
     /// `heap_paths` of pgr_KSP.
     pub heap_paths: bool,
     /// `stop_on_first` of pgr_turnRestrictedPath.
@@ -579,6 +599,9 @@ impl Request {
         let mut distance = None;
         let mut max_depth = None;
         let mut k = None;
+        let mut max_shared = None;
+        let mut max_stretch = None;
+        let mut group_by = None;
         let mut heap_paths = false;
         let mut stop_on_first = true;
         let mut cap = 1.0;
@@ -611,9 +634,7 @@ impl Request {
         let mut outputs = Vec::new();
         let mut single = HashMap::new();
         for (predicate, object) in triples {
-            let name = local_name(&predicate)
-                .ok_or_else(|| PgrError::Request(format!("unknown predicate <{predicate}>")))?
-                .to_owned();
+            let name = parameter_name(&predicate)?.to_owned();
             // Parameters whose value is a vertex, given as an IRI or a literal.
             let vertex: Option<Term> = match &object {
                 TermPattern::NamedNode(n) => Some(n.clone().into()),
@@ -732,6 +753,9 @@ impl Request {
                         "concavity" => concavity = number()?,
                         "max_depth" => max_depth = Some(number()?),
                         "K" | "k" => k = Some(number()?),
+                        "max_shared" => max_shared = Some(number()?),
+                        "max_stretch" => max_stretch = Some(number()?),
+                        "group_by" => group_by = Some(value.trim_start_matches('?').to_owned()),
                         "heap_paths" => heap_paths = flag()?,
                         "stop_on_first" => stop_on_first = flag()?,
                         "focus" => focus = Some(value.trim_start_matches('?').to_owned()),
@@ -989,6 +1013,11 @@ impl Request {
                     "pgr_turnRestrictedPath needs pgr:K".into(),
                 ));
             }
+            (PgrFunction::AlternativeRoutes, None) => {
+                return Err(PgrError::Request(format!(
+                    "tt:{ALTERNATIVE_ROUTES} needs pgr:K, the most routes to return"
+                )));
+            }
             (_, Some(k)) if k < 1.0 => {
                 return Err(PgrError::Request("pgr:K must be at least 1".into()));
             }
@@ -1155,6 +1184,32 @@ impl Request {
             }
         }
         let has_vehicle = vehicle.is_some() || vehicle_values.is_some();
+        if function == PgrFunction::AlternativeRoutes {
+            if contracted {
+                return Err(PgrError::Request(format!(
+                    "tt:{ALTERNATIVE_ROUTES} does not run on a contraction hierarchy"
+                )));
+            }
+            if max_shared.is_some_and(|m| !(0.0..=1.0).contains(&m)) {
+                return Err(PgrError::Request(
+                    "tt:max_shared is a share between 0 and 1".into(),
+                ));
+            }
+            if max_stretch.is_some_and(|m: f64| !(m >= 1.0 && m.is_finite())) {
+                return Err(PgrError::Request(
+                    "tt:max_stretch is a multiple of the best route's cost, at least 1".into(),
+                ));
+            }
+            if let Some(c) = group_by.as_ref().filter(|c| !c.starts_with("c_")) {
+                return Err(PgrError::Request(format!(
+                    "tt:group_by names a ?c_* column, not {c}"
+                )));
+            }
+        } else if max_shared.is_some() || max_stretch.is_some() || group_by.is_some() {
+            return Err(PgrError::Request(format!(
+                "tt:max_shared, tt:max_stretch and tt:group_by are only for tt:{ALTERNATIVE_ROUTES}"
+            )));
+        }
         if function == PgrFunction::CompatibilityShapes {
             if !has_vehicle || rules.is_none() || shape_nodes.len() > 1 {
                 return Err(PgrError::Request(
@@ -1234,6 +1289,9 @@ impl Request {
             max_paths: max_paths as usize,
             function,
             k,
+            max_shared: max_shared.unwrap_or(0.6),
+            max_stretch: max_stretch.unwrap_or(1.5),
+            group_by,
             heap_paths,
             stop_on_first,
             cap: cap as usize,
@@ -1325,6 +1383,24 @@ fn given_once(
         "{} is given two different values, {first} and {value}: {advice}",
         written(name)
     )))
+}
+
+/// The parameters that came after our own names moved to `tt:` (#1934), so that they have no
+/// older spelling: they are read in `tt:` only.
+const TT_PARAMETERS: [&str; 3] = ["group_by", "max_shared", "max_stretch"];
+
+/// The local name of the parameter or result `predicate`. One of [`TT_PARAMETERS`] is known in
+/// `tt:` only, any other in the three namespaces.
+fn parameter_name(predicate: &str) -> Result<&str, PgrError> {
+    let name = local_name(predicate)
+        .ok_or_else(|| PgrError::Request(format!("unknown predicate <{predicate}>")))?;
+    if TT_PARAMETERS.contains(&name) && !predicate.starts_with(TT) {
+        return Err(PgrError::Request(format!(
+            "unknown parameter {}{name}; did you mean tt:{name}?",
+            prefix(predicate)
+        )));
+    }
+    Ok(name)
 }
 
 /// Whether two values of a parameter say the same: `2` and `2.0`, `true` and `"1"`.
@@ -1437,7 +1513,7 @@ fn collect(
 }
 
 /// The names of the parameters a routing call takes (`pgr:name value`, `tt:name value`), any function's.
-pub(crate) const PARAMETERS: [&str; 53] = [
+pub(crate) const PARAMETERS: [&str; 56] = [
     "K",
     "U_turn_on_edge",
     "cap",
@@ -1465,6 +1541,7 @@ pub(crate) const PARAMETERS: [&str; 53] = [
     "forbidden",
     "forbidden_vertices",
     "function",
+    "group_by",
     "heap_paths",
     "heuristic",
     "initial_sol",
@@ -1473,6 +1550,8 @@ pub(crate) const PARAMETERS: [&str; 53] = [
     "max_cycles",
     "max_depth",
     "max_paths",
+    "max_shared",
+    "max_stretch",
     "methods",
     "network",
     "point",
@@ -1699,7 +1778,7 @@ pub(crate) fn written(name: &str) -> String {
         .strip_prefix("agg_")
         .or_else(|| name.strip_prefix("total_"))
         .unwrap_or(name);
-    if OWN_NAMES.contains(&name) || base.starts_with("c_") {
+    if OWN_NAMES.contains(&name) || TT_PARAMETERS.contains(&name) || base.starts_with("c_") {
         format!("tt:{name}")
     } else {
         format!("pgr:{name}")
@@ -1733,9 +1812,13 @@ fn unknown_function(iri: &str) -> String {
             "{prefix}{local} is a pgRouting function TripleTrail does not have; see the routing reference for the ones it runs"
         );
     }
-    let names = PGROUTING_FUNCTIONS.iter().chain(OWN_FUNCTIONS).copied();
+    let names = PGROUTING_FUNCTIONS
+        .iter()
+        .chain(OWN_FUNCTIONS)
+        .copied()
+        .chain([ALTERNATIVE_ROUTES]);
     match tripletrail_store::names::nearest(bare, names) {
-        Some(near) if OWN_FUNCTIONS.contains(&near) => {
+        Some(near) if near == ALTERNATIVE_ROUTES || OWN_FUNCTIONS.contains(&near) => {
             format!("unknown function {prefix}{local}; did you mean tt:{near}?")
         }
         Some(near) => {
@@ -1781,6 +1864,9 @@ mod function_names {
                 "{name}"
             );
         }
+        let alternatives = |ns: &str| PgrFunction::from_iri(&format!("{ns}{ALTERNATIVE_ROUTES}"));
+        assert!(alternatives(TT).is_some());
+        assert!(alternatives(PGR).or(alternatives(RAIL)).is_none());
         for name in PGROUTING_MISSING {
             assert!(
                 PgrFunction::from_iri(&format!("{PGR}pgr_{name}")).is_none(),
@@ -1799,6 +1885,15 @@ mod function_names {
             unknown_function(&format!("{RAIL}rout")),
             "unknown function rail:rout; did you mean tt:route?"
         );
+        for (ns, name, prefix) in [
+            (TT, "alternativeRoute", "tt:"),
+            (RAIL, ALTERNATIVE_ROUTES, "rail:"),
+        ] {
+            assert_eq!(
+                unknown_function(&format!("{ns}{name}")),
+                format!("unknown function {prefix}{name}; did you mean tt:alternativeRoutes?")
+            );
+        }
         assert_eq!(
             unknown_function(&format!("{PGR}nothing_like_it")),
             "unknown function pgr:nothing_like_it"
@@ -1848,7 +1943,10 @@ mod function_names {
                 "fine_start_vid",
                 "focus",
                 "function",
+                "group_by",
                 "max_paths",
+                "max_shared",
+                "max_stretch",
                 "network",
                 "rules",
                 "shape",

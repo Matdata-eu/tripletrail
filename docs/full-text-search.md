@@ -35,9 +35,21 @@ of the fields of a jena-text `text:entityMap`: `text:query (ex:code "bxn")` sear
 them, and `tt:search` searches them all. A `text:query` on a property outside the list answers
 400. `Engine::set_text_properties` sets them from Rust.
 
-Words are runs of letters and digits, lower-cased, with Latin accents taken off. `word*`
-matches every word that starts with `word`. A literal matches if it has any word of the
-query; more words and rarer words score higher, ranked with BM25.
+Words are runs of letters and digits, compared without case and accents. `word*` matches every
+word that starts with `word`. A literal matches if it has any word of the query; more words and
+rarer words score higher, ranked with BM25.
+
+The query and the data are folded the same way, so either may have the accents:
+
+| In the data or the query | Read as |
+|---|---|
+| Latin and Greek letters with accents: `é`, `ö`, `å`, `ế`, `ά`, `ϊ` | the letter without them: `etude` finds "Étude", `angstrom` finds "Ångström", `μαρμαρο` finds "μάρμαρο" |
+| an accent stored as a character of its own (decomposed text, as macOS file names and many export tools write it) | the same as the accented letter in one character |
+| `ø`, `đ`, `ħ`, `ı`, `ł`, `ŧ` | `o`, `d`, `h`, `i`, `l`, `t` |
+| `ß`, `æ`, `œ` | `ss`, `ae`, `oe`: `strasse` finds "Straße" |
+| `ς` at the end of a Greek word | `σ` |
+
+The marks of other scripts stay, since they often make another letter: Cyrillic `й` is not `и`.
 
 ### Short prefixes and memory
 

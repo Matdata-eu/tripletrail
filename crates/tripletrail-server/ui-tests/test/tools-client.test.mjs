@@ -87,7 +87,8 @@ test("every request of the tools to the server outside /~/ says X-TripleTrail-Cl
   for (const want of ["/ds/describe", "/ds/ogc/collections", "/ds/search/classes", "/ds/tiles/style.json"]) {
     assert.ok(seen.includes(want), `${want} was not asked: ${[...new Set(seen)].join(", ")}`);
   }
-  assert.ok(seen.some((p) => p.startsWith("/ds/tiles/facets/")), "a layer's facets were not asked");
+  // The Map page's counts. Search asks a layer's own facets only for a search with conditions (#1728).
+  assert.ok(seen.includes("/ds/tiles/facets"), "the layers' facets were not asked");
   assert.deepEqual([...new Set(missing)], [], "requests without the client hint");
   assert.deepEqual(errors, [], "errors on the page");
 });

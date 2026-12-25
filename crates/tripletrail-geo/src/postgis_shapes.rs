@@ -2,7 +2,7 @@
 //! crossing direction, clearance, inscribed and empty circles, polygon hulls, constrained
 //! triangulation, TWKB and grid cells, under their `st:ST_*` names.
 
-use crate::functions::{Func, GEOF, ST, double, func, geom, integer, num, same_space};
+use crate::functions::{Func, GEOF, ST, double, func, geom, integer, num, one_space};
 use crate::literal::Crs;
 use crate::postgis::{int, out};
 use crate::postgis_processing::{
@@ -1129,7 +1129,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             out(shared_paths(&a.geometry, &b.geometry)?, &a.crs)
         }),
     );
@@ -1139,7 +1139,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             let (Geometry::LineString(l1), Geometry::LineString(l2)) = (&a.geometry, &b.geometry)
             else {
                 return None;

@@ -762,6 +762,42 @@ Its rows add `tt:coarse_edge` (the coarse edge a fine edge belongs to) and `tt:c
 sub-select of `?coarse_edge` rows (ordered by `?seq` when projected), with the fine network as
 the edge set. `tt:constraint` applies to the fine network.
 
+### Alternative routes
+
+`tt:alternativeRoutes` (#946) returns up to `pgr:K` routes from `pgr:start_vid` to
+`pgr:end_vid` that differ from each other, cheapest first. `pgr_KSP` returns the K cheapest
+paths, which on a network with parallel tracks are copies of one route with another track or
+crossover in it.
+
+The function and its own three parameters are written in `tt:` only: they are newer than the
+older `pgr:` and `rail:` spellings of our own names, so those don't have them.
+
+```sparql
+[] tt:function tt:alternativeRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+   pgr:K 3 ; tt:max_shared 0.6 ; tt:max_stretch 1.5 ; tt:group_by "c_line" ;
+   pgr:path_id ?route ; pgr:path_seq ?step ; pgr:edge ?edge ; pgr:agg_cost ?cost .
+{ SELECT ?id ?source ?target ?cost ?c_line WHERE { ... } }
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `pgr:K` | needed | The most routes to return, the best one included. |
+| `tt:max_shared` | 0.6 | The largest share (0 to 1) of a route's cost on edges of any one cheaper route in the answer. |
+| `tt:max_stretch` | 1.5 | The most a route may cost, as a multiple (at least 1) of the best one's cost. |
+| `tt:group_by` | each edge is its own | A `?c_*` column of the edge set. Edges with the same value count as the same for `tt:max_shared`, such as all tracks of one line. An edge without a value is only the same as itself. |
+
+The first route is a shortest path. Fewer than `pgr:K` routes is a normal answer: the network
+has no more that differ enough, or none turned up. The search is the penalty method. It finds
+the cheapest route, makes the edges (or groups) of that route 1.4 times dearer, and searches
+again, at most 10 times `pgr:K`; it stops after ten searches in a row without a new route. The
+raised costs only steer the search, and the costs in the answer are the edges' own. It finds
+good alternatives rather than provably the cheapest set, and the same request on the same data
+gives the same answer.
+
+The result columns are those of `pgr_KSP`, with the route's number in `pgr:path_id`, per start
+and end. `tt:constraint`, `tt:shapes`, `tt:vehicle` and a points sub-select work as for the
+other path functions. `tt:engine "ch"` is refused, as the costs change with every search.
+
 ### Multi-criteria routes
 
 `tt:paretoRoutes` returns the Pareto-optimal paths from
@@ -821,7 +857,9 @@ These read the rows of an edge sub-select as they are, not a network:
   `pgr:tolerance` and `pgr:cap` (default 1), and returns per point the closest edges:
   `pgr:edge_id`, `pgr:fraction`, `pgr:side` (`l`, `r` or `b`), `pgr:distance`, `pgr:geom` (the
   closest point) and `pgr:edge` (a line from the point to it), with `pgr:pid` (or `pgr:point`).
-  Its rows fit a `withPoints` points sub-select.
+  Its rows fit a `withPoints` points sub-select. The points must be in the coordinate system of
+  the edges, whose unit is that of the tolerance: a point in another one is an error that names
+  both (#1924). Transform it with `st:ST_Transform`. A geometry without a system is in CRS84.
 
 Lengths and fractions are measured in the geometries' coordinates (planar).
 

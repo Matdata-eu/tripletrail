@@ -2603,6 +2603,11 @@ fn facet_filter(
                     return Ok(None);
                 };
                 range_bound(v, facet.datatype.as_deref())
+                    .map(|b| match b.rsplit_once("^^") {
+                        // Compared as text, below.
+                        Some((text, _)) if facet.mixed_dates => text.to_owned(),
+                        _ => b,
+                    })
                     .map(Some)
                     .ok_or_else(|| {
                         HttpError::bad_request(format!("{bare_name}: {v} is not a bound of it"))
@@ -2637,11 +2642,21 @@ fn facet_filter(
                 _ => tests = None,
             }
             let mut conditions = Vec::new();
+            let v = if facet.mixed_dates {
+                format!("STR(?facet{i})")
+            } else {
+                format!("?facet{i}")
+            };
             if let Some(min) = &min {
-                conditions.push(format!("?facet{i} >= {min}"));
+                conditions.push(format!("{v} >= {min}"));
             }
             if let Some(max) = &max {
-                conditions.push(format!("?facet{i} <= {max}"));
+                // To a day includes the times of that day.
+                conditions.push(if facet.mixed_dates {
+                    format!("SUBSTR({v}, 1, STRLEN({max})) <= {max}")
+                } else {
+                    format!("{v} <= {max}")
+                });
             }
             if missing {
                 sparql.push_str(&format!(
@@ -3043,7 +3058,7 @@ const SCOPE_GRAPHS: usize = 100;
 ///   box, read through the spatial index, as `bbox` of the OGC API's items;
 /// - `graph=IRI`, repeated for several: the features with triples in one of those graphs;
 /// - `q=words`: the features with an indexed literal holding every word (full-text, as the
-///   map's search box: case and Latin accents aside, the last word as a prefix);
+///   map's search box: case and accents aside, the last word as a prefix);
 /// - `area`, `rel` and `dist`: the features with a geometry in a relation to an area (#33,
 ///   [`crate::area`]).
 /// - `datetime=instant` or `start/end` (`..` for an open end): the features whose `tts:time`
@@ -3152,9 +3167,7 @@ fn scope_filter(
         // Words only, as the search box takes them: the index's own syntax stays out. In
         // lower case, as the index finds them: one search, kept and shared, for `Line` and
         // `line` (#935).
-        let words: Vec<String> = q
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
+        let words: Vec<String> = tripletrail::text::words_as_written(q)
             .take(SCOPE_WORDS)
             .map(str::to_lowercase)
             .collect();
@@ -3270,7 +3283,7 @@ const SEARCH_PER_CLASS: usize = 5;
 const SEARCH_LOOKUPS: usize = 200;
 
 /// The resources of `classes` with a label that holds every word of `q` (full-text,
-/// `tt:search`; the last word as a prefix, for typing; case and Latin accents aside), each
+/// `tt:search`; the last word as a prefix, for typing; case and accents aside), each
 /// once with its class and that label: those with the fewest other words first ("Paris Nord"
 /// before "Paris Nord Poste 3"), then by score. From the index's best 2,000 labels.
 pub(crate) fn label_matches(
@@ -3281,12 +3294,7 @@ pub(crate) fn label_matches(
     view: &View,
 ) -> Result<Vec<(NamedNode, NamedNode, String)>, HttpError> {
     // Words only: the search's own syntax and SPARQL's quotes stay out.
-    let words: Vec<String> = q
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .take(8)
-        .map(str::to_owned)
-        .collect();
+    let words: Vec<&str> = tripletrail::text::words_as_written(q).take(8).collect();
     // The index matches any word; a search wants all of them, the last as a prefix.
     let wanted: Vec<String> = tripletrail::text::words(q).take(8).collect();
     if words.is_empty() || wanted.is_empty() || classes.is_empty() {
@@ -4625,8 +4633,9 @@ fn counted_facets(
         if facet.range {
             // The span of the values, under the other facets' filters; numbers as numbers.
             // `?ttNone` is never bound: the features without a number are not counted.
+            let v = if facet.mixed_dates { "STR(?v)" } else { "?v" };
             let query = format!(
-                "SELECT (MIN(?v) AS ?min) (MAX(?v) AS ?max) (COUNT(DISTINCT ?f) AS ?n) \
+                "SELECT (MIN({v}) AS ?min) (MAX({v}) AS ?max) (COUNT(DISTINCT ?f) AS ?n) \
                    (COUNT(DISTINCT IF(isNumeric(?v), ?f, ?ttNone)) AS ?features) WHERE {{ \
                    {members}{facet_where} FILTER(isLiteral(?v)) }}",
             );
@@ -4907,14 +4916,30 @@ const MERGED_VALUES: usize = 10_000;
 /// [`FACET_VALUES`] of them and `more` when there are others.
 fn values_out(facet: &Facet, counted: &[(Option<Term>, u64)]) -> serde_json::Value {
     use serde_json::json;
-    let values: Vec<serde_json::Value> = counted
-        .iter()
-        .take(FACET_VALUES)
-        .filter_map(|(v, n)| {
-            let value = crate::numbers::value_text(v.as_ref()?)?;
-            // Labelled for the reader's language by `label_values` (#260).
-            Some(json!({ "value": value, "label": null, "count": n }))
-        })
+    use std::borrow::Cow;
+    use std::collections::hash_map::Entry as Slot;
+    // By their text, as filters and tiles compare them: `160` and `"160"` are one value, with
+    // their counts added up. The map's colours need each text once (#1727).
+    let mut texts: Vec<(Cow<'_, str>, u64)> = Vec::with_capacity(counted.len().min(FACET_VALUES));
+    let mut at: HashMap<Cow<'_, str>, usize> = HashMap::new();
+    for (v, n) in counted.iter().take(FACET_VALUES) {
+        let Some(text) = v.as_ref().and_then(crate::numbers::value_text) else {
+            continue;
+        };
+        match at.entry(text) {
+            Slot::Occupied(e) => texts[*e.get()].1 += n,
+            Slot::Vacant(e) => {
+                texts.push((e.key().clone(), *n));
+                e.insert(texts.len() - 1);
+            }
+        }
+    }
+    // Stable: values of one count stay in the order they came.
+    texts.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+    let values: Vec<serde_json::Value> = texts
+        .into_iter()
+        // Labelled for the reader's language by `label_values` (#260).
+        .map(|(value, n)| json!({ "value": value, "label": null, "count": n }))
         .collect();
     let mut out = json!({
         "key": facet.key,

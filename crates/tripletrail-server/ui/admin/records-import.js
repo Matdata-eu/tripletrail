@@ -120,7 +120,8 @@
     if (!p) return "";
     const what = p.kind === "reference" ? "link to " + (p.target || "a record")
       : p.kind === "boolean" ? "yes / no"
-        : KINDS[local(p.datatype)] || (p.kind === "number" ? "number" : p.kind === "iri" ? "IRI" : "text");
+        : p.datatypes ? "date, with or without a time" // #1839
+          : KINDS[local(p.datatype)] || (p.kind === "number" ? "number" : p.kind === "iri" ? "IRI" : "text");
     return [what, p.unit, p.required ? "required" : null].filter(Boolean).join(" · ");
   }
 
@@ -141,6 +142,8 @@
                 : null;
     } else if (e.key === "geometry") {
       return "Geometry: " + m + "."; // #1496: "Lat 95 is not between -90 and 90"
+    } else if (/ is not a date .+ or a date and time /.test(m)) {
+      why = `${v} is not a date. Write it as 2026-12-31 or 2026-12-31T08:00:00Z.`; // #1839
     } else if (/^(no \S|\d+ .+ have )/.test(m)) {
       why = m + "."; // a link matched by a key (#1495): "no Station has code XYZ"
     } else if (/IRI/.test(m)) {

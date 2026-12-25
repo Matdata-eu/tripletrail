@@ -36,6 +36,11 @@ test("an empty CSV for a class has id and a column per writable key", () => {
 test("keys and values read as a person reads them", () => {
   assert.strictEqual(r.kindText({ kind: "number", datatype: "http://www.w3.org/2001/XMLSchema#integer", unit: "km/h", required: true }), "whole number · km/h · required");
   assert.strictEqual(r.kindText({ kind: "reference", target: "Station" }), "link to Station");
+  // #1839: dates with and without a time in one key.
+  const seen = { key: "seen", title: "Seen", kind: "date", datatype: "http://www.w3.org/2001/XMLSchema#dateTime", datatypes: ["d", "t"] };
+  assert.strictEqual(r.kindText(seen), "date, with or without a time");
+  assert.strictEqual(r.plain({ key: "seen", value: "soon", message: "soon is not a date (2026-12-24) or a date and time (2026-12-24T08:00:00Z)" }, seen),
+    "Seen: “soon” is not a date. Write it as 2026-12-31 or 2026-12-31T08:00:00Z.");
   assert.strictEqual(r.readable("true", { kind: "boolean" }), "Yes");
   assert.strictEqual(r.readable("140", { kind: "number", unit: "km/h" }), "140 km/h");
   assert.strictEqual(r.readable("https://e.org/r#BXN|https://e.org/r#X", { kind: "reference" }, { "https://e.org/r#BXN": "Brussels-North" }), "Brussels-North, X");

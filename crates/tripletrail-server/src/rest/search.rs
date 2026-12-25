@@ -239,6 +239,11 @@ pub(crate) fn classes(
                     if let Some(d) = &f.datatype {
                         p["datatype"] = d.as_str().into();
                     }
+                    // Dates with and without a time (#1839): a form lets the reader write both.
+                    if f.dates_and_times() {
+                        p["datatypes"] =
+                            f.several.iter().map(|d| json!(d.as_str())).collect::<Vec<_>>().into();
+                    }
                     if let Some(d) = f.schema.get("description") {
                         p["description"] = d.clone();
                     }
@@ -613,6 +618,8 @@ fn kind(sets: &[ApiSet], f: &Field) -> (&'static str, Option<String>) {
         (Some("boolean"), _) => ("boolean", None),
         (_, Some("date" | "date-time")) => ("date", None),
         (_, Some("uri")) => ("iri", None),
+        // Dates with and without a time have no one format (#1839).
+        _ if f.dates_and_times() => ("date", None),
         _ => ("text", None),
     }
 }
@@ -1267,7 +1274,10 @@ fn condition_patterns<'a>(
             let v = format!("?w{i}");
             let (p, f) = condition(sets, set, w, &v, i)?;
             pattern.push(p);
-            if let Some(field) = f {
+            // A property is one column, however many conditions name it (#1790).
+            if let Some(field) = f
+                && !columns.iter().any(|c: &Column| c.field.key == field.key)
+            {
                 columns.push(Column {
                     var: v,
                     field,

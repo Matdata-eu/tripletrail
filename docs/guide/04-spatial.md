@@ -111,7 +111,8 @@ Brussels-North,4072
 The point may be in another coordinate system than the stations. `geof:distance` transforms the
 second geometry into the first's system and measures there, so the Atomium given in Belgian
 Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. The `st:` functions refuse two systems instead,
-as PostGIS does, and `tripletrail serve --strict-crs` makes the `geof:` ones refuse them too:
+as PostGIS does (the row is left out, and the Query page shows a warning that names the two
+systems), and `tripletrail serve --strict-crs` makes the `geof:` ones refuse them too:
 
 <!-- test: query -->
 ```sparql
@@ -228,7 +229,10 @@ every pair, so the same query stays fast on millions of geometries. It does so t
 or the point comes from a `BIND` of a constant or a `VALUES` block of one row
 (`VALUES ?max { 2500 } FILTER(geof:distance(?p, ?q, uom:metre) < ?max)`). A distance changed
 before it is compared, such as `geof:distance(...) / 1000 AS ?km` then `?km < 30`, is not
-recognised: compare the distance itself.
+recognised: compare the distance itself. A geometry computed in a `BIND`, such as
+`BIND(geof:buffer(?track, 500, uom:metre) AS ?area)`, is computed once per track and then searches
+the index too, in a filter such as `geof:sfWithin(?p, ?area)`. Write the call in a `BIND`, not in
+the filter.
 
 The index is built the first time a query needs it (or at start, on a server) and saved with
 the dataset each time its writes are written into a new checkpoint. A server that starts again
@@ -698,6 +702,26 @@ BXC,POINT(4.3571 50.8456)
 A file whose geometry column has no system (GeoParquet's `crs: null`) is loaded with the
 geometries tagged `<http://www.opengis.net/def/crs/OGC/0/unknown>`, not as longitude and
 latitude, and `load` warns. See [GeoParquet](../geoparquet.md) for the options.
+
+From Python, `Engine.export_geoparquet` and `Engine.load_geoparquet` do the same, for GeoPandas
+for example:
+
+```python
+import geopandas
+from tripletrail import Engine
+
+e = Engine()
+e.load(path="network.ttl")
+e.export_geoparquet("""
+    PREFIX ex: <https://example.org/rail#>
+    PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+    SELECT ?code ?geometry WHERE {
+      ?station a ex:Station ; ex:code ?code ; geo:hasGeometry/geo:asWKT ?geometry }""",
+    "stations.parquet")
+stations = geopandas.read_parquet("stations.parquet")
+```
+
+The [Python package's README](../../python/README.md#geoparquet-and-geopandas) lists their options.
 
 ## What you learnt
 

@@ -2,7 +2,7 @@
 //! their `st:ST_*` names. As in [`crate::postgis`], semantics follow PostGIS for `geometry`:
 //! planar, in the units of the CRS.
 
-use crate::functions::{Func, ST, boolean, double, func, geom, integer, num, same_space};
+use crate::functions::{Func, ST, boolean, double, func, geom, integer, num, one_space};
 use crate::literal::{Crs, Geom, Zm, geom_literal};
 use crate::postgis::{collect, crs_of_srid, envelope, int, line, out, parts, srid, string};
 use geo::line_intersection::{LineIntersection, line_intersection};
@@ -145,7 +145,15 @@ pub(crate) fn move_keeping_zm(
 fn snap_coord(c: Coord<f64>, origin: Coord<f64>, size: Coord<f64>) -> Coord<f64> {
     let snap = |v: f64, o: f64, s: f64| {
         if s > 0.0 {
-            o + ((v - o) / s).round() * s
+            let n = ((v - o) / s).round();
+            // A size such as 0.000001 has no exact double, but its inverse is a whole number:
+            // dividing by that gives the double nearest to the decimal (#1798).
+            let inverse = (1.0 / s).round();
+            if inverse > 1.0 && 1.0 / inverse == s {
+                o + n / inverse
+            } else {
+                o + n * s
+            }
         } else {
             v
         }
@@ -1424,7 +1432,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (ga, gb) = (geom(a)?, geom(b)?);
-            same_space(&ga, &gb).then_some(())?;
+            one_space(&ga, &gb).then_some(())?;
             let (Geometry::Point(p), Geometry::Point(q)) = (&ga.geometry, &gb.geometry) else {
                 return None;
             };
@@ -1689,7 +1697,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             boolean(a.geometry.relate(&b.geometry).matches("T**FF*FF*").ok()?)
         }),
     );
@@ -1763,7 +1771,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             let mut best: Option<(f64, Coord<f64>, Coord<f64>)> = None;
             for p in a.geometry.coords_iter() {
                 for q in b.geometry.coords_iter() {
@@ -1853,7 +1861,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b, tol] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             out(snap(&a.geometry, &b.geometry, num(tol)?), &a.crs)
         }),
     );
@@ -2160,7 +2168,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             let lines = lines_of(&a.geometry);
             (!lines.is_empty() && polygons_of(&a.geometry).is_empty()).then_some(())?;
             let cuts: Vec<Coord<f64>> = match &b.geometry {

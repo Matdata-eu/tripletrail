@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mapQuery, leftNote, featureId, viewBox, boxWkt } = require("../tools/search-map.js");
+const { mapQuery, leftNote, layersNote, typesQuery, featureId, viewBox, boxWkt } = require("../tools/search-map.js");
 
 const facets = [
   { key: "electrified", values: [] },
@@ -18,7 +18,7 @@ test("mapQuery: values, ranges and words become the Map page's filters", () => {
     { key: "lengthKm", op: "between", value: "20..60" },
     { key: "electrified", op: "true" },
     { key: "line", op: "contains", value: "2" },
-  ] }, "Section", facets, ["Section", "Station"]);
+  ] }, [{ id: "Section", facets }], ["Section", "Station"]);
   assert.deepEqual(params(r), [
     ["Section.maxSpeed", "160"], ["Section.maxSpeed", "120"],
     ["Section.lengthKm.min", "20"], ["Section.lengthKm.max", "60"],
@@ -30,7 +30,7 @@ test("mapQuery: values, ranges and words become the Map page's filters", () => {
 
 test("mapQuery: one end of a range, eq, and the map area", () => {
   const r = mapQuery({ where: [{ key: "lengthKm", op: "ge", value: "30" }, { key: "maxSpeed", op: "is", value: "300" }],
-    area: [4.3, 50.9, 4.6, 51.3] }, "Section", facets, []);
+    area: [4.3, 50.9, 4.6, 51.3] }, [{ id: "Section", facets }], []);
   assert.deepEqual(params(r), [["Section.lengthKm.min", "30"], ["Section.maxSpeed", "300"],
     ["area", "POLYGON((4.3 50.9, 4.6 50.9, 4.6 51.3, 4.3 51.3, 4.3 50.9))"]]);
 });
@@ -41,7 +41,7 @@ test("mapQuery: what the Map page cannot say is named, not dropped silently", ()
     { key: "lengthKm", op: "gt", value: "5" },
     { key: "line", op: "starts", value: "1" },
     { any: [{ key: "maxSpeed", op: "is", value: "300" }, { key: "electrified", op: "true" }] },
-  ] }, "Section", facets, ["Section"]);
+  ] }, [{ id: "Section", facets }], ["Section"]);
   assert.equal(r.query, "");
   assert.deepEqual(r.left, ["from is Brussels-North", "lengthKm gt 5", "line starts 1",
     "maxSpeed is 300 or electrified true", 'the name search "S0"']);
@@ -75,4 +75,21 @@ test("a box across the antimeridian: two polygons for the Map page, one to draw"
   assert.equal(new URLSearchParams(query).get("area"),
     "MULTIPOLYGON(((179 -18, 180 -18, 180 -16, 179 -16, 179 -18)), ((-180 -18, -179 -18, -179 -16, -180 -16, -180 -18)))");
   assert.equal(boxWkt([179, -18, -179, -16]), "POLYGON((179 -18, 181 -18, 181 -16, 179 -16, 179 -18))");
+});
+
+test("mapQuery: a class shown by the layers of its narrower classes (#1728)", () => {
+  const r = mapQuery({ where: [{ key: "maxSpeed", op: "is", value: "160" }, { key: "lengthKm", op: "ge", value: "30" }] },
+    [{ id: "Main", facets }, { id: "Local", facets: [{ key: "maxSpeed", values: [] }] }], ["Local", "Main", "Station"]);
+  // Each layer gets the filters it has; a condition that one of them lacks is named.
+  assert.deepEqual(params(r), [["Main.maxSpeed", "160"], ["Local.maxSpeed", "160"], ["Main.lengthKm.min", "30"], ["hide", "Station"]]);
+  assert.deepEqual(r.left, ["lengthKm ge 30"]);
+});
+
+test("layersNote and typesQuery: which layers show a class without its own (#1728)", () => {
+  assert.equal(layersNote("Road", []), "The Map page has no layer for Road.");
+  assert.equal(layersNote("Road", ["Motorway"]), "The Map page shows Road as Motorway.");
+  assert.equal(layersNote("Road", ["A", "B", "C"]), "The Map page shows Road as A, B and C.");
+  assert.equal(layersNote("Road", ["A", "B", "C", "D"]), "The Map page shows Road as A, B and 2 more.");
+  assert.equal(typesQuery("https://x.org/Road"), "SELECT DISTINCT ?type WHERE { ?s a <https://x.org/Road> ; a ?type }");
+  assert.equal(typesQuery("https://x.org/a> b"), null);
 });
