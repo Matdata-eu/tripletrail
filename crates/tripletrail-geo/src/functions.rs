@@ -185,9 +185,7 @@ fn metre_buffer(g: &Geometry<f64>, r: f64) -> Option<geo::MultiPolygon<f64>> {
     let bend = bounds.min().y.abs().max(bounds.max().y.abs()).min(89.0);
     let bend = bend.to_radians().tan() + (bounds.width() / 2.0).to_radians();
     let piece = (8.0 * (r.abs() / 2000.0).max(1e-3) * EARTH_RADIUS / bend.max(1e-9)).sqrt();
-    let step = (piece / EARTH_RADIUS)
-        .to_degrees()
-        .max(2.0 * (bounds.width() + bounds.height()) / DENSIFY_POINTS);
+    let step = densify_step(g, (piece / EARTH_RADIUS).to_degrees())?;
     let flat = crate::postgis::densify(g, step)
         .try_map_coords(|c| plane.forward(c).ok_or(()))
         .ok()?;
@@ -322,10 +320,65 @@ impl std::ops::Deref for Aligned<'_> {
 }
 
 /// The longest edge, in degrees, of a geographic geometry transformed into a projected CRS
-/// to be compared with a geometry there ([`aligned`]); longer for a large geometry, so that
-/// one has at most [`DENSIFY_POINTS`] points.
+/// to be compared with a geometry there ([`aligned`]); longer for a large geometry
+/// ([`densify_step`]).
 const DENSIFY_DEGREES: f64 = 0.01;
 const DENSIFY_POINTS: f64 = 16_384.0;
+
+/// The most points [`densify_step`] lets a geometry of many edges have.
+const DENSIFY_ALL: f64 = 131_072.0;
+
+/// The longest edge to cut `g` into, in its own unit: `step`, or longer for a large geometry,
+/// so that its bounds have at most [`DENSIFY_POINTS`] points around them and all its edges at
+/// most [`DENSIFY_ALL`]. Edges that lie on each other are cut into fewer pieces still: a
+/// relation computes where each piece meets each other one, which took minutes for a line of a
+/// hundred points that goes to and fro (#1966). `None` when the length is not a number.
+fn densify_step(g: &Geometry<f64>, step: f64) -> Option<f64> {
+    let edges = crate::postgis::edges(g);
+    let length = crate::postgis::edges_length(&edges);
+    let bounds = g.bounding_rect().map_or(0.0, |r| r.width() + r.height());
+    length.is_finite().then(|| {
+        step.max(2.0 * bounds / DENSIFY_POINTS)
+            .max(length.max(shared_length(&edges)) / DENSIFY_ALL)
+    })
+}
+
+/// The length that each two of `edges` share, over all pairs.
+fn shared_length(edges: &[geo::Line<f64>]) -> f64 {
+    // The edges on one infinite line, as where they start and end along it.
+    let mut lines: std::collections::HashMap<(i64, i64), Vec<(f64, f64)>> = Default::default();
+    for e in edges {
+        let length = e.dx().hypot(e.dy());
+        if length == 0.0 {
+            continue;
+        }
+        let (mut x, mut y) = (e.dx() / length, e.dy() / length);
+        if x < 0.0 || (x == 0.0 && y < 0.0) {
+            (x, y) = (-x, -y);
+        }
+        let aside = x * e.start.y - y * e.start.x;
+        let along = |c: Coord<f64>| x * c.x + y * c.y;
+        let (from, to) = (along(e.start), along(e.end));
+        let on = lines
+            .entry(((y * 1e6).round() as i64, (aside * 1e6).round() as i64))
+            .or_default();
+        on.push((from.min(to), 1.0));
+        on.push((from.max(to), -1.0));
+    }
+    let mut shared = 0.0;
+    for ends in lines.values_mut().filter(|e| e.len() > 2) {
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut last, mut depth) = (0.0, 0.0);
+        for &(at, change) in ends.iter() {
+            if depth > 1.0 {
+                shared += (at - last) * depth * (depth - 1.0) / 2.0;
+            }
+            depth += change;
+            last = at;
+        }
+    }
+    shared
+}
 
 /// The geographic geometries densified and transformed lately on this thread, by their CRS,
 /// geometry and target CRS ([`moved_densified`]).
@@ -362,11 +415,17 @@ fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
             return hit;
         }
     }
-    let step = b.geometry.bounding_rect().map_or(DENSIFY_DEGREES, |r| {
-        DENSIFY_DEGREES.max(2.0 * (r.width() + r.height()) / DENSIFY_POINTS)
+    // Past the poles or a full turn, a projection gives no curve but points all over
+    // the plane, where every edge crosses the others (#1966): no points are added there.
+    let on_earth = b.geometry.bounding_rect().is_none_or(|r| {
+        r.min().x >= -360.0 && r.max().x <= 360.0 && r.min().y >= -90.0 && r.max().y <= 90.0
     });
     let dense = Geom {
-        geometry: crate::postgis::densify(&b.geometry, step),
+        geometry: if on_earth {
+            crate::postgis::densify(&b.geometry, densify_step(&b.geometry, DENSIFY_DEGREES)?)
+        } else {
+            b.geometry.clone()
+        },
         crs: b.crs.clone(),
         zm: b.zm.clone(),
         surface: None,
@@ -1727,6 +1786,70 @@ mod tests {
 
     fn wkt(s: &str) -> Term {
         Literal::new_typed_literal(s, WKT_LITERAL).into()
+    }
+
+    #[test]
+    fn points_added_to_a_moved_geometry_are_bounded() {
+        use geo::CoordsIter;
+        let zone = geom(&wkt(
+            "<http://www.opengis.net/def/crs/EPSG/0/25832> POINT(0 0)",
+        ))
+        .unwrap()
+        .crs
+        .clone();
+        let points = |text: &str| {
+            let g = geom(&wkt(text)).unwrap();
+            moved_densified(&g, &zone).map(|g| g.geometry.coords_count())
+        };
+        // The input the fuzzer found: past the poles nothing is added (#1966).
+        let found = "LINESTRING(0 -31, 6.2e-227 3.8e-227, 3.8e-227 3.8e-227, \
+                     -31 1.3034546188519292e187, 1.3034546188519292e187 1.3034546188519292e187)";
+        assert!(points(found).is_none_or(|n| n == 5));
+        let line = wkt(
+            "<http://www.opengis.net/def/crs/EPSG/0/25832> LINESTRING(500000 6600000, 501000 6601000)",
+        );
+        let started = std::time::Instant::now();
+        assert_ne!(
+            call(&format!("{GEOF}sfEquals"), &[line, wkt(found)]),
+            boolean(true)
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // A line that goes to and fro: the more often, the fewer pieces each time.
+        let to_and_fro = |times: usize| {
+            let corners: Vec<&str> = (0..times).map(|i| ["5 50", "15 50"][i % 2]).collect();
+            points(&format!("LINESTRING({})", corners.join(", "))).unwrap()
+        };
+        assert_eq!(to_and_fro(2), 1001);
+        assert!((9_001..=9_010).contains(&to_and_fro(10)));
+        assert!(to_and_fro(1000) < 2_000, "{}", to_and_fro(1000));
+        // Many areas side by side, with shared edges, still have an edge a hundredth of a
+        // degree long.
+        let sheets: Vec<String> = (0..400)
+            .map(|i| (i % 20, 40 + i / 20))
+            .map(|(x, y)| {
+                let (r, t) = (x + 1, y + 1);
+                format!("(({x} {y}, {r} {y}, {r} {t}, {x} {t}, {x} {y}))")
+            })
+            .collect();
+        let n = points(&format!("MULTIPOLYGON({})", sheets.join(", "))).unwrap();
+        assert!(n >= 400 * 4 * 75, "{n}");
+    }
+
+    #[test]
+    fn segmentize_refuses_too_many_points() {
+        let segmentize = |g: &str, d: f64| {
+            call(
+                &format!("{ST}ST_Segmentize"),
+                &[wkt(g), Literal::from(d).into()],
+            )
+        };
+        assert_eq!(segmentize("LINESTRING(0 0, 1 1)", 1e-9), None);
+        assert_eq!(segmentize("LINESTRING(0 0, 1e200 1e200)", 1.0), None);
+        assert_eq!(
+            segmentize("LINESTRING(0 0, 4 0)", 2.0),
+            Some(wkt("LINESTRING(0 0,2 0,4 0)"))
+        );
+        assert_eq!(segmentize("POINT(1 2)", 2.0), Some(wkt("POINT(1 2)")));
     }
 
     #[test]
