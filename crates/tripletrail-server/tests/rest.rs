@@ -622,7 +622,7 @@ fn records_are_written_and_checked_against_the_shapes() {
         "ASK { <http://example.com/s9> <http://example.com/tracks> 2 }"
     ));
     // A write that keeps to the shape is not flagged, and its dry run lists no violations.
-    let back = json!({ "label": { "en": "Brussels" }, "tracks": 4, "country": "BE", "operator": "http://example.com/o1" });
+    let back = json!({ "label": { "en": "Brussels" }, "tracks": 4, "country": "BE", "hasOperator": "http://example.com/o1" });
     let (status, _, dry) = write("PUT", &format!("{s1}?dry=true"), &back);
     assert_eq!((status, &dry["violations"]), (200, &json!([])), "{dry}");
     let (status, flagged, _) = write("PUT", &s1, &back);
@@ -634,12 +634,12 @@ fn records_are_written_and_checked_against_the_shapes() {
         "label": { "en": "Ghent", "nl": "Gent" },
         "tracks": 12,
         "country": "BE",
-        "operator": { "id": "http://example.com/o1" },
+        "hasOperator": { "id": "http://example.com/o1" },
     });
     let (status, made) = send("POST", &format!("{api}/Station"), Some(&new));
     assert_eq!(status, 201, "{made}");
     assert_eq!(made["tracks"], 12);
-    assert_eq!(made["operator"]["label"], "Infrabel");
+    assert_eq!(made["hasOperator"]["label"], "Infrabel");
     let one = format!("{api}/Station/{}", id("http://example.com/s2"));
     let (_, _, read) = get(&one);
     assert_eq!(read["label"], json!({ "en": "Ghent", "nl": "Gent" }));
@@ -655,7 +655,7 @@ fn records_are_written_and_checked_against_the_shapes() {
     assert_eq!(violations[0]["key"], "tracks", "{violations}");
     assert_eq!(violations[0]["constraint"], "sh:minInclusive");
     assert_eq!(violations[0]["message"], "A station has at least one track");
-    let violations = dry(json!({ "operator": "http://example.com/s1", "country": "DE" }));
+    let violations = dry(json!({ "hasOperator": "http://example.com/s1", "country": "DE" }));
     let constraints: Vec<&str> = violations
         .as_array()
         .unwrap()
@@ -1457,6 +1457,115 @@ fn errors_are_problem_details_and_every_status_is_documented() {
         }
     }
     assert!(walked > 4, "{walked}");
+}
+
+/// #1839: a property with dates and dates with a time holds dates to every reader, and a write
+/// of it stores the one that its text is.
+#[test]
+fn dates_beside_dates_with_a_time_are_dates() {
+    let engine = Engine::new_tripletrail();
+    let mut taps = String::from(
+        "@prefix ex: <http://example.com/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+         ex:t1 ex:seen \"2026-12-24\"^^xsd:date .
+         ex:t2 ex:seen \"2026-12-24T08:00:00Z\"^^xsd:dateTime .
+         ex:t3 ex:seen \"2026-12-25T08:00:00Z\"^^xsd:dateTime .
+         ex:t4 ex:seen \"2025-01-02\"^^xsd:date .\n",
+    );
+    for i in 1..60 {
+        taps.push_str(&format!(
+            "ex:t{i} a ex:Tap ; geo:hasGeometry [ geo:asWKT \"POINT(4.{i:02} 50)\"^^geo:wktLiteral ] .\n"
+        ));
+        if i > 4 {
+            taps.push_str(&format!(
+                "ex:t{i} ex:seen \"2025-01-01T00:{i:02}:00Z\"^^xsd:dateTime .\n"
+            ));
+        }
+    }
+    engine.load(RdfFormat::Turtle, taps.as_bytes()).unwrap();
+    let base = start(engine);
+    let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+
+    let (_, _, api) = get(&format!("{base}/kg/api/openapi.json"));
+    let seen = &api["components"]["schemas"]["Tap"]["properties"]["seen"];
+    let seen = if seen["type"] == "array" {
+        &seen["items"]
+    } else {
+        seen
+    };
+    assert_eq!(
+        seen["anyOf"],
+        json!([{ "format": "date" }, { "format": "date-time" }]),
+        "{seen}"
+    );
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let key = classes["classes"][0]["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "seen")
+        .unwrap()
+        .clone();
+    assert_eq!(key["kind"], "date", "{key}");
+    assert_eq!(key["datatypes"].as_array().unwrap().len(), 2, "{key}");
+
+    // Both kinds are found, by Search and by the map's range, whose last day is a whole one.
+    let model = json!({ "class": "Tap", "where": [{ "key": "seen", "op": "after", "value": "2026-12-01" }] });
+    let (_, _, found) = get(&format!(
+        "{base}/kg/search/results?m={}",
+        encode(&model.to_string())
+    ));
+    assert_eq!(found["count"], 3, "{found}");
+    for (range, n) in [
+        ("seen.min=2026-12-24&seen.max=2026-12-24", 2),
+        ("seen.min=2026-12-24", 3),
+        ("seen.max=2026-12-24", 58),
+        ("seen.min=2026-12-24T00:00:00Z", 2),
+    ] {
+        let (code, _, facets) = get(&format!("{base}/kg/tiles/facets/Tap?{range}"));
+        assert_eq!(
+            (code, &facets["features"]),
+            (200, &json!(n)),
+            "{range}: {facets}"
+        );
+        let seen = &facets["facets"][0];
+        assert_eq!(seen["max"], "2026-12-25T08:00:00Z", "{facets}");
+    }
+
+    let stored = || {
+        let q = "SELECT ?w (DATATYPE(?w) AS ?d) WHERE { <http://example.com/t1> <http://example.com/seen> ?w }";
+        let (_, _, r) = get(&format!("{base}/kg/query?query={}", encode(q)));
+        let row = &r["results"]["bindings"][0];
+        (
+            row["w"]["value"].as_str().unwrap().to_owned(),
+            row["d"]["value"]
+                .as_str()
+                .unwrap()
+                .rsplit('#')
+                .next()
+                .unwrap()
+                .to_owned(),
+        )
+    };
+    let t1 = format!("{base}/kg/api/v1/Tap/http%3A%2F%2Fexample.com%2Ft1");
+    for (text, datatype) in [("2026-12-26T09:30:00Z", "dateTime"), ("2026-12-27", "date")] {
+        let (code, _, body) = write("PATCH", &t1, &json!({ "seen": text }));
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(stored(), (text.to_owned(), datatype.to_owned()));
+    }
+    let (code, _, body) = write("PATCH", &t1, &json!({ "seen": "last week" }));
+    assert_eq!(code, 422, "{body}");
+    assert!(
+        body.to_string().contains("last week is not a date"),
+        "{body}"
+    );
+    for (text, datatype) in [("2026-12-28T09:30:00Z", "dateTime"), ("2026-12-29", "date")] {
+        let csv = format!("id,seen\nhttp://example.com/t1,{text}\n");
+        let body = json!({ "dataset": "Tap", "csv": csv });
+        let (code, _, body) = write("POST", &format!("{base}/kg/api/import"), &body);
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(stored(), (text.to_owned(), datatype.to_owned()));
+    }
 }
 
 /// The writes of one record list the parameters they take and the statuses they answer
@@ -2550,6 +2659,90 @@ fn whole_numbers_beside_decimals_are_numbers() {
         row["d"]["value"],
         "http://www.w3.org/2001/XMLSchema#integer"
     );
+}
+
+// #1735, #1753, #1755: a plain SHACL shape on a property that the data has changes no key, a
+// path gets a key that says something, and an inverse one shows its direction and links.
+#[test]
+fn a_plain_shape_changes_no_key() {
+    let load = |more: &str| {
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                format!(
+                    "@prefix ex: <http://example.com/> .
+                     @prefix sh: <http://www.w3.org/ns/shacl#> .
+                     ex:n1 a ex:Node ; ex:isOpen true ; ex:hasLock ex:l1 ; ex:from ex:n2 .
+                     ex:n2 a ex:Node ; ex:isOpen false .
+                     ex:l1 ex:code \"A\" . {more}"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        base
+    };
+    let node = |base: &str, n: &str| {
+        get(&format!(
+            "{base}/kg/api/v1/Node/http%3A%2F%2Fexample.com%2F{n}"
+        ))
+        .2
+    };
+    let before = node(&load(""), "n1");
+    let base = load(
+        "ex:NodeShape a sh:NodeShape ; sh:targetClass ex:Node ;
+           sh:property [ sh:path ex:isOpen ; sh:name \"is open\" ; sh:minCount 1 ] ,
+             [ sh:path ( ex:hasLock ex:code ) ; sh:name \"lock code\" ] ,
+             [ sh:path [ sh:inversePath ex:from ] ; sh:minCount 1 ] .",
+    );
+    let after = node(&base, "n1");
+    for (key, value) in before.as_object().unwrap() {
+        if key != "@context" {
+            assert_eq!(&after[key], value, "{key} in {after}");
+        }
+    }
+    assert_eq!(after["isOpen"], true, "{after}");
+    assert!(after.get("open").is_none(), "{after}");
+    assert_eq!(after["lockCode"], json!(["A"]), "{after}");
+    let n2 = node(&base, "n2");
+    assert_eq!(n2["from_inverse"], json!(["http://example.com/n1"]), "{n2}");
+    assert_eq!(
+        n2["@context"]["from_inverse"]["@reverse"], "http://example.com/from",
+        "{n2}"
+    );
+
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let property = |key: &str| {
+        classes["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "Node")
+            .unwrap()["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["key"] == key)
+            .unwrap_or_else(|| panic!("{key} in {classes}"))
+            .clone()
+    };
+    assert_eq!(property("from_inverse")["title"], "← from");
+    assert_eq!(property("from_inverse")["kind"], "iri");
+    assert_eq!(property("isOpen")["required"], true);
+
+    // The describe page too shows the direction.
+    let (_, _, page) = get(&format!(
+        "{base}/kg/describe?iri=http%3A%2F%2Fexample.com%2Fn2&format=view"
+    ));
+    assert!(page.to_string().contains("\"← from\""), "{page}");
 }
 
 /// #1815: the geometry nodes of features are no OGC collection and no class to search; features

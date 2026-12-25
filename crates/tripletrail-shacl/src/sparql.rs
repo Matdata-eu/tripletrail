@@ -474,20 +474,22 @@ fn project_bound(pattern: GraphPattern, variables: &[Variable]) -> GraphPattern 
 /// into that sub-select too, as SHACL pre-binding does: `{ SELECT $this (MIN(?m) AS ?min)
 /// WHERE { $this ex:p ?m } GROUP BY $this }` is evaluated for the focus nodes only, not for
 /// every node of the data graph and then joined. Only columns the sub-select projects, and
-/// groups by if it groups, restrict its rows the way the join with them would; a sub-select
-/// under `LIMIT`/`OFFSET` is left alone (restricting its input changes which rows it keeps).
+/// groups by if it groups, restrict its rows the way the join with them would. A sub-select
+/// under `LIMIT`/`OFFSET` keeps the rows of one focus node, so it gets a single row of values
+/// only, and is left alone for more (those queries run per focus node: [`limits_bound`]).
 /// `top` is true at the query's own projection, which [`inject`] already handled.
 fn inject_subselects(pattern: GraphPattern, values: &GraphPattern, top: bool) -> GraphPattern {
     use GraphPattern as G;
     let rec = |p: Box<G>, top| Box::new(inject_subselects(*p, values, top));
+    let one = matches!(values, G::Values { bindings, .. } if bindings.len() == 1);
     match pattern {
-        G::Slice { .. } if !top => pattern,
+        G::Slice { .. } if !top && !one => pattern,
         G::Slice {
             inner,
             start,
             length,
         } => G::Slice {
-            inner: rec(inner, true),
+            inner: rec(inner, top),
             start,
             length,
         },
@@ -616,6 +618,56 @@ fn columns_for(
     })
 }
 
+/// Whether a sub-select of `pattern` has a `LIMIT` or `OFFSET` and returns one of the pre-bound
+/// `variables`: its limit counts the rows of one focus node, so the query can't take several at
+/// once (#1860). `top`: at the query's own solution modifiers and projection, which are no
+/// sub-select.
+pub(crate) fn limits_bound(pattern: &GraphPattern, variables: &[Variable], top: bool) -> bool {
+    use GraphPattern as G;
+    fn projected(p: &GraphPattern) -> &[Variable] {
+        match p {
+            G::Distinct { inner } | G::Reduced { inner } => projected(inner),
+            G::Project { variables, .. } => variables,
+            _ => &[],
+        }
+    }
+    let rec = |p: &G| limits_bound(p, variables, false);
+    match pattern {
+        G::Slice { inner, .. } => {
+            (!top && projected(inner).iter().any(|v| variables.contains(v)))
+                || limits_bound(inner, variables, top)
+        }
+        G::Distinct { inner } | G::Reduced { inner } => limits_bound(inner, variables, top),
+        G::Project { inner, .. }
+        | G::Filter { inner, .. }
+        | G::Extend { inner, .. }
+        | G::Graph { inner, .. }
+        | G::OrderBy { inner, .. }
+        | G::Group { inner, .. } => rec(inner),
+        G::Join { left, right }
+        | G::LeftJoin { left, right, .. }
+        | G::Lateral { left, right }
+        | G::Union { left, right }
+        | G::Minus { left, right } => rec(left) || rec(right),
+        G::Bgp { .. } | G::Path { .. } | G::Values { .. } | G::Service { .. } => false,
+    }
+}
+
+/// Takes the query's own `LIMIT` and `OFFSET` off `pattern`: how many rows to skip and to keep.
+pub(crate) fn take_slice(pattern: &mut GraphPattern) -> Option<(usize, Option<usize>)> {
+    let GraphPattern::Slice {
+        inner,
+        start,
+        length,
+    } = pattern
+    else {
+        return None;
+    };
+    let slice = (*start, *length);
+    *pattern = std::mem::take(&mut **inner);
+    Some(slice)
+}
+
 /// Adds `var` to the projection of a SELECT pattern, unless the query groups by other
 /// variables (then it cannot be). Returns whether `var` is projected.
 pub(crate) fn project(pattern: &mut GraphPattern, var: &Variable) -> bool {
@@ -655,6 +707,18 @@ pub(crate) struct ShapeQuery {
 }
 
 impl ShapeQuery {
+    /// Whether the query's own `LIMIT` or `OFFSET`, or one of a sub-select that returns `$this`
+    /// or a constant, counts the rows of one focus node (#1860).
+    pub fn limited(&self) -> bool {
+        let (Query::Select { pattern, .. }
+        | Query::Construct { pattern, .. }
+        | Query::Ask { pattern, .. }
+        | Query::Describe { pattern, .. }) = &self.query;
+        let mut bound: Vec<Variable> = self.constants.iter().map(|(v, _)| v.clone()).collect();
+        bound.push(var("this"));
+        matches!(pattern, GraphPattern::Slice { .. }) || limits_bound(pattern, &bound, true)
+    }
+
     /// Whether what a `CONSTRUCT` makes can depend on its focus node: whether `$this` is in
     /// its template, or in its pattern outside the sub-selects that do not return it (there
     /// it is another variable). A query that does not depend on it makes the same triples for
@@ -1019,7 +1083,7 @@ impl Runner<'_> {
     }
 
     /// As [`Runner::select`], with `batch` on [`SPARQL_BATCH`] rows of `bindings` at a time.
-    fn select_batches(
+    pub fn select_batches(
         &self,
         q: &ShapeQuery,
         bindings: Bindings,

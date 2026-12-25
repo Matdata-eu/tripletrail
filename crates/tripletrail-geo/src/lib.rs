@@ -46,8 +46,9 @@ pub use tripletrail_routing::cancel;
 
 pub use crs::{
     NO_BD72_GEOMETRY, NO_BD72_GRID, TRANSFORM_VERSION, crs_arg, describe_transform_stamp,
-    frame_box, is_supported as is_supported_crs, metres_per_unit, set_bd72_grid, stamp_is_current,
-    transform, transform_geom, transform_stamp, transform_stamp_for, uses_bd72_grid,
+    frame_box, is_supported as is_supported_crs, is_web_mercator, metres_per_unit, set_bd72_grid,
+    stamp_is_current, transform, transform_geom, transform_stamp, transform_stamp_for,
+    uses_bd72_grid, web_mercator_latitude,
 };
 pub use dggs::H3_LITERAL;
 pub use file_crs::{crs_of_name, crs_of_prj};

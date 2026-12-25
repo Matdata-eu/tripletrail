@@ -385,6 +385,9 @@ pub(crate) struct Facet {
     pub(crate) text: bool,
     /// `sh:datatype`: what a range's bounds are read as.
     pub(crate) datatype: Option<String>,
+    /// Whether the values are dates with and without a time (#1839), which SPARQL does not
+    /// compare with one another: a range then compares their texts.
+    pub(crate) mixed_dates: bool,
     /// `qudt:hasUnit`, as a symbol (`km/h`): the unit of a range's numbers.
     pub(crate) unit: Option<String>,
     /// `tts:colorClasses`: a range's classes when a map is coloured by it, low to high, each
@@ -894,7 +897,7 @@ fn answer(
             only_params(&allowed)?;
             json_only(&["json", "geojson", "jsonfg"])?;
             let version = data_version(state, entry);
-            items(
+            let mut reply = items(
                 entry,
                 &collection,
                 &layers,
@@ -905,7 +908,13 @@ fn answer(
                 view,
                 version,
                 lang,
-            )
+            )?;
+            // Part 1 has `datetime` match every feature without a time, so the answer is right,
+            // but a client can't see that nothing was filtered (#1792).
+            if params.get("datetime").is_some() && !collection.has_time() {
+                reply.headers.push((IGNORED, "datetime".to_owned()));
+            }
+            Ok(reply)
         }
         // The id is the percent-encoded IRI; a client that leaves its slashes unencoded
         // (the OGC test suite) sends it over several segments.
@@ -999,14 +1008,27 @@ fn queryables(
     })
 }
 
+/// Whether values of `datatypes` are dates with and without a time side by side (#1839).
+pub(crate) fn mixed_dates(datatypes: &[NamedNode]) -> bool {
+    use tripletrail::oxigraph::model::vocab::xsd;
+    datatypes.len() > 1 && datatypes.iter().any(|d| *d == xsd::DATE)
+}
+
 /// The JSON Schema of a property shape: its title and the type its `sh:datatype` or
 /// `sh:nodeKind` gives.
 pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &str) -> Value {
     let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
     let mut out = Map::new();
+    let inverse = shapes
+        .object_for_subject_predicate(p, &sh("path"))
+        .and_then(|path| crate::rest::inverse_of(shapes, path));
     let title = match shapes.object_for_subject_predicate(p, &sh("name")) {
         Some(TermRef::Literal(l)) => l.value().to_owned(),
-        _ => key.to_owned(),
+        // The direction of an inverse path, as Explore shows it (#1735).
+        _ => match inverse {
+            Some(n) => format!("← {}", local_name(n.as_str())),
+            None => key.to_owned(),
+        },
     };
     out.insert("title".into(), title.into());
     if let Some(TermRef::Literal(l)) = shapes.object_for_subject_predicate(p, &sh("description")) {
@@ -1029,11 +1051,17 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
             Some(TermRef::NamedNode(n)) if n.as_str() == format!("{SH}IRI") => {
                 ("string", Some("uri"))
             }
+            _ if inverse.is_some() => ("string", Some("uri")),
             _ => ("string", None),
         },
     };
     out.insert("type".into(), kind.into());
-    if let Some(format) = format {
+    if mixed_dates(&datatypes_of(shapes, p)) {
+        out.insert(
+            "anyOf".into(),
+            json!([{ "format": "date" }, { "format": "date-time" }]),
+        );
+    } else if let Some(format) = format {
         out.insert("format".into(), format.into());
     }
     // Its unit (#1262), as OGC API Features Part 5's `x-ogc-unit`: `rd:unit` as written, else
@@ -1059,6 +1087,13 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
     Value::Object(out)
 }
 
+/// The header of an items answer that names a parameter which had no effect (#1792).
+const IGNORED: &str = "TripleTrail-Ignored";
+
+/// What the description of a collection without a time ends with (#1792).
+const NO_TIME: &str = "No property is marked as the features' time (tts:time), so datetime \
+                       keeps all of them.";
+
 fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Value {
     let url = format!("{base}/collections/{}", collection.id);
     let mut out = json!({
@@ -1075,8 +1110,15 @@ fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Val
             link(&format!("{url}/queryables"), "http://www.opengis.net/def/rel/ogc/1.0/queryables", SCHEMA, "What the features can be filtered on"),
         ],
     });
-    if let Some(description) = &collection.description {
-        out["description"] = description.clone().into();
+    let own = collection.description.as_deref().map(str::trim_end);
+    let description = match own {
+        _ if collection.has_time() => collection.description.clone(),
+        Some(own) if own.ends_with(['.', '!', '?']) => Some(format!("{own} {NO_TIME}")),
+        Some(own) if !own.is_empty() => Some(format!("{own}. {NO_TIME}")),
+        _ => Some(NO_TIME.to_owned()),
+    };
+    if let Some(description) = description {
+        out["description"] = description.into();
     }
     if let Some(extent) = extent {
         let mut value = Map::new();
@@ -2190,6 +2232,7 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
                         text: kind == TermRef::from(tts("Facet-Text").as_ref()),
                         datatype: common_datatype(&datatypes_of(shapes, p))
                             .map(|d| d.as_str().to_owned()),
+                        mixed_dates: mixed_dates(&datatypes_of(shapes, p)),
                         unit: match shapes.object_for_subject_predicate(
                             p,
                             &NamedNode::new_unchecked("http://qudt.org/schema/qudt/hasUnit"),
@@ -4087,10 +4130,10 @@ fn openapi(
                 "datetime",
                 "query",
                 json!({ "type": "string" }),
-                if c.time.is_empty() {
-                    "Ignored: the collection's shapes mark no time (tts:time)"
-                } else {
+                if c.has_time() {
                     "An RFC 3339 instant or interval (start/end, .. for an open end) the features' time must meet"
+                } else {
+                    "Keeps every feature: the collection's shapes mark no time (tts:time or tts:validity). The answer says so in the header TripleTrail-Ignored"
                 }
             ),
             param(

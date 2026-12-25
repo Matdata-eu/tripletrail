@@ -89,10 +89,22 @@ async function open(t, theme = "light") {
   return page;
 }
 
+/** Waits until nothing on the page has been read for 400 ms. Search reads its facets again 250 ms
+ * after a change and dims them meanwhile, which lowers their contrast (#1948). */
+async function settled(page) {
+  await page.waitForFunction(() => {
+    const now = performance.now();
+    if (window.quietSince === undefined || document.querySelector("[aria-busy=true]")) window.quietSince = now;
+    return now - window.quietSince >= 400;
+  });
+  await page.evaluate(() => { delete window.quietSince; });
+}
+
 /** Fails with every problem the check and axe find on the page as it is (a frame: the check only,
  * since axe takes the page's frames along). */
 async function passes(page, where, options = {}) {
   const { axeKnown = [], axeOnly = false, ...rest } = options;
+  await settled(page);
   const problems = axeOnly ? [] : [...new Set(await check(page, rest))];
   if (typeof page.mainFrame === "function") {
     const { violations } = await new AxeBuilder({ page }).withTags(AXE_TAGS).disableRules(axeKnown).analyze();

@@ -207,7 +207,7 @@ enum Command {
     /// file.
     Entail {
         /// Data files, loaded in memory (without `--location`).
-        #[arg(long = "data")]
+        #[arg(long = "data", num_args = 1..)]
         data: Vec<PathBuf>,
         /// Directory of an on-disk dataset (TripleTrail storage) to entail in.
         #[arg(long)]
@@ -237,10 +237,10 @@ enum Command {
     /// an on-disk dataset with `--into`.
     Infer {
         /// Data files, loaded in memory into the default graph, or into `--data-graph`.
-        #[arg(long = "data")]
+        #[arg(long = "data", num_args = 1..)]
         data: Vec<PathBuf>,
         /// Shapes files with the rules.
-        #[arg(long = "shapes")]
+        #[arg(long = "shapes", num_args = 1..)]
         shapes: Vec<PathBuf>,
         /// Directory of an on-disk dataset to run on instead of files.
         #[arg(long)]
@@ -409,7 +409,7 @@ enum Command {
         #[arg(long, default_value = "ds")]
         dataset: String,
         /// Data files to load in memory and query instead of a dataset on disk.
-        #[arg(long = "data")]
+        #[arg(long = "data", num_args = 1..)]
         data: Vec<PathBuf>,
         /// The SELECT query, or @file to read it from a file.
         #[arg(long)]
@@ -432,7 +432,8 @@ enum Command {
         #[arg(long)]
         epoch: Option<f64>,
         /// The GeoParquet file to write.
-        output: PathBuf,
+        #[arg(required_unless_present = "data")]
+        output: Option<PathBuf>,
     },
     /// Runs the tests of a workspace: queries, updates, rules and shapes with their expected output.
     ///
@@ -500,15 +501,15 @@ enum Command {
     Validate {
         /// Data files, loaded in memory into the default graph, or into `--data-graph`
         /// (format from the extension).
-        #[arg(long = "data")]
+        #[arg(long = "data", num_args = 1..)]
         data: Vec<PathBuf>,
         /// Shapes files.
-        #[arg(long = "shapes")]
+        #[arg(long = "shapes", num_args = 1..)]
         shapes: Vec<PathBuf>,
         /// Lookup files: read with the data (by `sh:class`, paths and SPARQL constraints) but
         /// not validated, such as the vocabularies and code lists the data refers to. Loaded
         /// into a graph of their own; focus nodes come from the `--data` files only.
-        #[arg(long = "lookup")]
+        #[arg(long = "lookup", num_args = 1..)]
         lookup: Vec<PathBuf>,
         /// Named graphs of the on-disk dataset to read as lookups (with `--location`), as
         /// `--lookup` files are.
@@ -1010,7 +1011,7 @@ enum ShapesCommand {
         #[arg(long)]
         own: Option<PathBuf>,
         /// Data files, loaded in memory, to look for the classes of the pack's shapes.
-        #[arg(long = "data")]
+        #[arg(long = "data", num_args = 1..)]
         data: Vec<PathBuf>,
         /// Directory of an on-disk dataset to look in instead of files.
         #[arg(long)]
@@ -1384,7 +1385,7 @@ struct ServeQueryArgs {
     git_fetch_mb: u64,
     /// Memory, in MiB, that the routing networks built from inline edge sub-selects may take
     /// per dataset; past it the least recently used are dropped. Named networks
-    /// (pgr:network) are always kept. 0 for no limit.
+    /// (tt:network) are always kept. 0 for no limit.
     #[arg(long, env = "TRIPLETRAIL_NETWORK_CACHE_MB", default_value_t = 2048)]
     network_cache_mb: usize,
     /// Memory, in MiB, that repeated SELECT and ASK results may take per dataset, answered
@@ -2326,6 +2327,22 @@ fn load_geoparquet(
     Ok(())
 }
 
+/// The output file of `export --data a.ttl out.parquet`, which `--data`, taking several files,
+/// has taken as its last (#1799). An RDF file there is data, so that it is never overwritten.
+#[cfg(feature = "geoparquet")]
+fn output_after_data(data: &mut Vec<PathBuf>) -> Result<PathBuf> {
+    let is_rdf = |path: &PathBuf| {
+        path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            e.eq_ignore_ascii_case("gz")
+                || tripletrail_server::rdf_formats::Format::from_extension(e).is_some()
+        })
+    };
+    match data.pop() {
+        Some(last) if !data.is_empty() && !is_rdf(&last) => Ok(last),
+        _ => Err("name the GeoParquet file to write, as the last argument".into()),
+    }
+}
+
 #[cfg(feature = "geoparquet")]
 fn export(
     engine: &Engine,
@@ -2605,6 +2622,14 @@ fn validate(
     for file in lookup {
         load_file(&engine, file, Some(LOOKUP_GRAPH))?;
     }
+    let shapes_from = match shapes {
+        [] => format!("graph <{}>", shapes_graph.unwrap_or(SHAPES_GRAPH)),
+        files => files
+            .iter()
+            .map(|f| f.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
     let mut lookups = lookup_graphs
         .iter()
         .map(|g| given_graph(&engine, "--lookup-graph", g, &[]))
@@ -2639,30 +2664,71 @@ fn validate(
     let mut error = None;
     let mut results = 0usize;
     let started = std::time::Instant::now();
-    let conforms = engine.validate_report_with(&shapes, data, &lookups, stats, &mut |t| {
-        if t.predicate.as_str() == "http://www.w3.org/ns/shacl#result" {
-            results += 1;
-        }
-        if error.is_none()
-            && let Err(e) = writer.serialize_triple(&t)
-        {
-            error = Some(e);
-        }
-    })?;
+    let (conforms, checked) =
+        engine.validate_report_checked(&shapes, data, &lookups, stats, &mut |t| {
+            if t.predicate.as_str() == "http://www.w3.org/ns/shacl#result" {
+                results += 1;
+            }
+            if error.is_none()
+                && let Err(e) = writer.serialize_triple(&t)
+            {
+                error = Some(e);
+            }
+        })?;
     if let Some(e) = error {
         return Err(e.into());
     }
     writer.finish()?;
+    if let Some(warning) = nothing_checked(&checked, &shapes_from) {
+        eprintln!("warning: {warning}");
+    }
+    let counted = |n: usize, one: &str| {
+        let n_text = grouped(n as u64);
+        format!("{n_text} {one}{}", if n == 1 { "" } else { "s" })
+    };
     eprintln!(
-        "{} in {:.1} s: {results} results",
+        "{} in {:.1} s: {}, {}, {}",
         if conforms {
             "conforms"
         } else {
             "does not conform"
         },
-        started.elapsed().as_secs_f64()
+        started.elapsed().as_secs_f64(),
+        counted(checked.targeted.len(), "shape"),
+        counted(checked.focus_nodes(), "focus node"),
+        counted(results, "result"),
     );
     Ok(conforms)
+}
+
+/// What to warn of when a validation checked nothing, or not all it seems to (#1726): the
+/// shapes graph (`from`: its files or its name) has no shape, none with a target, or shapes
+/// whose targets select no node of the data.
+fn nothing_checked(checked: &tripletrail::shacl::Checked, from: &str) -> Option<String> {
+    /// Shapes named at most.
+    const NAMED: usize = 5;
+    if checked.shapes == 0 {
+        return Some(format!("{from}: no shapes found, so nothing was checked"));
+    }
+    if checked.targeted.is_empty() {
+        return Some(format!(
+            "{from}: no shape has a target, so nothing was checked"
+        ));
+    }
+    let unmatched: Vec<String> = checked.unmatched().map(ToString::to_string).collect();
+    if unmatched.is_empty() {
+        return None;
+    }
+    let more = match unmatched.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    Some(format!(
+        "{} of {} shapes matched no data: {}{more}",
+        unmatched.len(),
+        checked.targeted.len(),
+        unmatched[..unmatched.len().min(NAMED)].join(", ")
+    ))
 }
 
 /// `tripletrail entail --regime`.
@@ -4899,7 +4965,7 @@ fn run() -> Result<()> {
             location,
             store,
             dataset,
-            data,
+            mut data,
             query,
             row_group_size,
             projjson,
@@ -4908,6 +4974,10 @@ fn run() -> Result<()> {
             epoch,
             output,
         } => {
+            let output = match output {
+                Some(output) => output,
+                None => output_after_data(&mut data)?,
+            };
             let engine = open(location.as_deref(), &dataset, store)?;
             for file in &data {
                 load_file(&engine, file, None)?;

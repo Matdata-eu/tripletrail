@@ -425,6 +425,18 @@ pub(crate) fn projection(crs: &Crs) -> Option<Projection> {
     })
 }
 
+/// Whether `crs` is Web Mercator (EPSG:3857), whose unit is a metre at the equator only: 1.6
+/// of them to a metre on the ground in Brussels. A measure in metres is taken on the ground
+/// there (#1795).
+pub fn is_web_mercator(crs: &Crs) -> bool {
+    matches!(crs, Crs::Other(_)) && projection(crs) == Some(Projection::WebMercator)
+}
+
+/// The latitude in degrees of the Web Mercator ordinate `y`.
+pub fn web_mercator_latitude(y: f64) -> f64 {
+    inverse(Projection::WebMercator, Coord { x: 0.0, y }).y
+}
+
 /// Metres in one unit of a projected CRS's coordinates: 1 for the projections computed here,
 /// and from `+to_meter` or `+units` of the PROJ.4 definition otherwise (metres when it names
 /// neither, as PROJ reads it). `None` for a geographic CRS, one this module does not know, or

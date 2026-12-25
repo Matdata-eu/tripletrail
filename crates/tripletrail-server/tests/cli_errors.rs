@@ -78,6 +78,77 @@ fn validate_names_a_missing_file() {
     );
 }
 
+/// Data conforms when nothing was checked: the command still succeeds, and says so (#1726).
+#[test]
+fn validate_warns_when_it_checked_nothing() {
+    let dir = tripletrail_testdir::tempdir("cli-validate-nothing");
+    let prefixes =
+        "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> .\n";
+    for (name, text) in [
+        (
+            "data.ttl",
+            "ex:t1 a ex:Truck ; ex:plate \"A\" . ex:t2 a ex:Truck ; ex:plate \"B\" .",
+        ),
+        ("empty.ttl", ""),
+        ("untargeted.ttl", "ex:S a sh:NodeShape ; sh:closed true ."),
+        (
+            "lorry.ttl",
+            "ex:S a sh:NodeShape ; sh:targetClass ex:Lorry ; sh:property [ sh:path ex:plate ; sh:minCount 1 ] .",
+        ),
+        (
+            "both.ttl",
+            "ex:S a sh:NodeShape ; sh:targetClass ex:Lorry ; sh:nodeKind sh:IRI .\n\
+          ex:T a sh:NodeShape ; sh:targetClass ex:Truck ; sh:nodeKind sh:IRI .\n\
+          ex:Off a sh:NodeShape ; sh:targetClass ex:Van ; sh:deactivated true .",
+        ),
+        (
+            "truck.ttl",
+            "ex:T a sh:NodeShape ; sh:targetClass ex:Truck ; sh:nodeKind sh:IRI .",
+        ),
+    ] {
+        std::fs::write(dir.join(name), format!("{prefixes}{text}")).unwrap();
+    }
+    for (shapes, warning, summary) in [
+        (
+            "data.ttl",
+            Some("warning: data.ttl: no shapes found, so nothing was checked"),
+            "0 shapes, 0 focus nodes, 0 results",
+        ),
+        (
+            "empty.ttl",
+            Some("warning: empty.ttl: no shapes found, so nothing was checked"),
+            "0 shapes, 0 focus nodes, 0 results",
+        ),
+        (
+            "untargeted.ttl",
+            Some("warning: untargeted.ttl: no shape has a target, so nothing was checked"),
+            "0 shapes, 0 focus nodes, 0 results",
+        ),
+        (
+            "lorry.ttl",
+            Some("warning: 1 of 1 shapes matched no data: <http://example.org/S>"),
+            "1 shape, 0 focus nodes, 0 results",
+        ),
+        (
+            "both.ttl",
+            Some("warning: 1 of 2 shapes matched no data: <http://example.org/S>"),
+            "2 shapes, 2 focus nodes, 0 results",
+        ),
+        ("truck.ttl", None, "1 shape, 2 focus nodes, 0 results"),
+    ] {
+        let run = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .args(["validate", "--data", "data.ttl", "--shapes", shapes])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        assert!(run.status.success(), "{shapes}: {stderr}");
+        let said = stderr.lines().find(|l| l.starts_with("warning:"));
+        assert_eq!(said, warning, "{shapes}");
+        assert!(stderr.trim_end().ends_with(summary), "{shapes}: {stderr}");
+    }
+}
+
 #[test]
 fn serve_names_an_address_in_use() {
     let dir = tripletrail_testdir::tempdir("cli-errors-serve");
@@ -256,6 +327,85 @@ fn a_bad_tools_config_profile_is_named_as_written() {
             "{stderr}"
         );
     }
+}
+
+/// #1799: every command takes several files after one option, as `query` does, or the option
+/// repeated.
+#[test]
+fn an_option_takes_several_files() {
+    let dir = tripletrail_testdir::tempdir("cli-several-files");
+    let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+    write("a.nt", "<urn:a> <urn:p> <urn:o> .\n");
+    write(
+        "b.nt",
+        "<urn:b> <urn:p> <urn:o> .\n<urn:p> <http://www.w3.org/2000/01/rdf-schema#domain> <urn:C> .\n",
+    );
+    let shape = |name: &str, path: &str| {
+        format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n<urn:{name}> a sh:NodeShape ; \
+             sh:targetSubjectsOf <urn:p> ; sh:property [ sh:path <urn:{path}> ; sh:minCount 1 ] ; \
+             sh:rule [ a sh:TripleRule ; sh:subject sh:this ; sh:predicate <urn:{name}> ; \
+             sh:object <urn:y> ] .\n"
+        )
+    };
+    write("s1.ttl", &shape("s1", "q1"));
+    write("s2.ttl", &shape("s2", "q2"));
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (text(out.stdout), text(out.stderr))
+    };
+    let one = ["--data", "a.nt", "b.nt"];
+    let each = ["--data", "a.nt", "--data", "b.nt"];
+    for data in [&one[..], &each] {
+        let shapes = if data.len() == 3 {
+            &["--shapes", "s1.ttl", "s2.ttl"][..]
+        } else {
+            &["--shapes", "s1.ttl", "--shapes", "s2.ttl"]
+        };
+        // Two nodes, a result for each shape.
+        let (report, stderr) = run(&[&["validate"], data, shapes].concat());
+        assert_eq!(
+            report.matches("sh:focusNode").count(),
+            4,
+            "{report}{stderr}"
+        );
+        let (inferred, stderr) = run(&[&["infer"], data, shapes].concat());
+        assert_eq!(inferred.lines().count(), 4, "{inferred}{stderr}");
+        let (entailed, stderr) = run(&[&["entail"], data].concat());
+        assert_eq!(entailed.matches("<urn:C>").count(), 2, "{entailed}{stderr}");
+        let query = ["--query", "SELECT ?s { ?s <urn:p> ?o }", "out.parquet"];
+        let (_, stderr) = run(&[&["export"], data, &query].concat());
+        assert!(dir.join("out.parquet").exists(), "{stderr}");
+        std::fs::remove_file(dir.join("out.parquet")).unwrap();
+    }
+    // The output right after the data, as before; data is never taken for the output.
+    let query = ["--query", "SELECT ?s { ?s <urn:p> ?o }"];
+    let (_, stderr) = run(&[&["export", "--data", "a.nt", "out.parquet"], &query[..]].concat());
+    assert!(dir.join("out.parquet").exists(), "{stderr}");
+    let (_, stderr) = run(&[&["export"], &one[..], &query].concat());
+    assert!(
+        stderr.contains("name the GeoParquet file to write"),
+        "{stderr}"
+    );
+    assert!(
+        std::fs::read_to_string(dir.join("b.nt"))
+            .unwrap()
+            .starts_with("<urn:b>")
+    );
+    // A lookup is read and not validated.
+    let (report, stderr) = run(&[
+        "validate", "--data", "a.nt", "--lookup", "b.nt", "a.nt", "--shapes", "s1.ttl",
+    ]);
+    assert_eq!(
+        report.matches("sh:focusNode").count(),
+        1,
+        "{report}{stderr}"
+    );
 }
 
 /// #1714: a misspelt graph is an error, not data that conforms.

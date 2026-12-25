@@ -298,7 +298,9 @@ index looks at the other CRSs' geometries too, in that one tree:
   projected one, whose metres differ from those on the ground by its scale (well under 0.9 for
   ETRS89-LAEA far from its centre): a distance test across CRSs searches the entries of each
   CRS in the frame apart, the box grown by the margin in the coordinates the distance is
-  measured in and then taken into the frame, so no fixed allowance is needed. Trees of CRSs with
+  measured in and then taken into the frame, so no fixed allowance is needed. In Web Mercator,
+  where metres are measured on the ground, the margin is widened by the projection's scale at
+  the latitude it reaches (#1795). Trees of CRSs with
   no transform are searched as before: the box transformed into theirs, when it can be.
 - A join against every indexed geometry sweeps the probes in the frame (an indexed probe of a
   test with no margin by its frame box, with no transform) against the frame tree's boxes as
