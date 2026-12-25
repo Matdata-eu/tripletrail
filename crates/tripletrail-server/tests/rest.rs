@@ -622,7 +622,7 @@ fn records_are_written_and_checked_against_the_shapes() {
         "ASK { <http://example.com/s9> <http://example.com/tracks> 2 }"
     ));
     // A write that keeps to the shape is not flagged, and its dry run lists no violations.
-    let back = json!({ "label": { "en": "Brussels" }, "tracks": 4, "country": "BE", "operator": "http://example.com/o1" });
+    let back = json!({ "label": { "en": "Brussels" }, "tracks": 4, "country": "BE", "hasOperator": "http://example.com/o1" });
     let (status, _, dry) = write("PUT", &format!("{s1}?dry=true"), &back);
     assert_eq!((status, &dry["violations"]), (200, &json!([])), "{dry}");
     let (status, flagged, _) = write("PUT", &s1, &back);
@@ -634,12 +634,12 @@ fn records_are_written_and_checked_against_the_shapes() {
         "label": { "en": "Ghent", "nl": "Gent" },
         "tracks": 12,
         "country": "BE",
-        "operator": { "id": "http://example.com/o1" },
+        "hasOperator": { "id": "http://example.com/o1" },
     });
     let (status, made) = send("POST", &format!("{api}/Station"), Some(&new));
     assert_eq!(status, 201, "{made}");
     assert_eq!(made["tracks"], 12);
-    assert_eq!(made["operator"]["label"], "Infrabel");
+    assert_eq!(made["hasOperator"]["label"], "Infrabel");
     let one = format!("{api}/Station/{}", id("http://example.com/s2"));
     let (_, _, read) = get(&one);
     assert_eq!(read["label"], json!({ "en": "Ghent", "nl": "Gent" }));
@@ -655,7 +655,7 @@ fn records_are_written_and_checked_against_the_shapes() {
     assert_eq!(violations[0]["key"], "tracks", "{violations}");
     assert_eq!(violations[0]["constraint"], "sh:minInclusive");
     assert_eq!(violations[0]["message"], "A station has at least one track");
-    let violations = dry(json!({ "operator": "http://example.com/s1", "country": "DE" }));
+    let violations = dry(json!({ "hasOperator": "http://example.com/s1", "country": "DE" }));
     let constraints: Vec<&str> = violations
         .as_array()
         .unwrap()
@@ -2781,6 +2781,90 @@ fn whole_numbers_beside_decimals_are_numbers() {
         row["d"]["value"],
         "http://www.w3.org/2001/XMLSchema#integer"
     );
+}
+
+// #1735, #1753, #1755: a plain SHACL shape on a property that the data has changes no key, a
+// path gets a key that says something, and an inverse one shows its direction and links.
+#[test]
+fn a_plain_shape_changes_no_key() {
+    let load = |more: &str| {
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                format!(
+                    "@prefix ex: <http://example.com/> .
+                     @prefix sh: <http://www.w3.org/ns/shacl#> .
+                     ex:n1 a ex:Node ; ex:isOpen true ; ex:hasLock ex:l1 ; ex:from ex:n2 .
+                     ex:n2 a ex:Node ; ex:isOpen false .
+                     ex:l1 ex:code \"A\" . {more}"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        base
+    };
+    let node = |base: &str, n: &str| {
+        get(&format!(
+            "{base}/kg/api/v1/Node/http%3A%2F%2Fexample.com%2F{n}"
+        ))
+        .2
+    };
+    let before = node(&load(""), "n1");
+    let base = load(
+        "ex:NodeShape a sh:NodeShape ; sh:targetClass ex:Node ;
+           sh:property [ sh:path ex:isOpen ; sh:name \"is open\" ; sh:minCount 1 ] ,
+             [ sh:path ( ex:hasLock ex:code ) ; sh:name \"lock code\" ] ,
+             [ sh:path [ sh:inversePath ex:from ] ; sh:minCount 1 ] .",
+    );
+    let after = node(&base, "n1");
+    for (key, value) in before.as_object().unwrap() {
+        if key != "@context" {
+            assert_eq!(&after[key], value, "{key} in {after}");
+        }
+    }
+    assert_eq!(after["isOpen"], true, "{after}");
+    assert!(after.get("open").is_none(), "{after}");
+    assert_eq!(after["lockCode"], json!(["A"]), "{after}");
+    let n2 = node(&base, "n2");
+    assert_eq!(n2["from_inverse"], json!(["http://example.com/n1"]), "{n2}");
+    assert_eq!(
+        n2["@context"]["from_inverse"]["@reverse"], "http://example.com/from",
+        "{n2}"
+    );
+
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let property = |key: &str| {
+        classes["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "Node")
+            .unwrap()["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["key"] == key)
+            .unwrap_or_else(|| panic!("{key} in {classes}"))
+            .clone()
+    };
+    assert_eq!(property("from_inverse")["title"], "← from");
+    assert_eq!(property("from_inverse")["kind"], "iri");
+    assert_eq!(property("isOpen")["required"], true);
+
+    // The describe page too shows the direction.
+    let (_, _, page) = get(&format!(
+        "{base}/kg/describe?iri=http%3A%2F%2Fexample.com%2Fn2&format=view"
+    ));
+    assert!(page.to_string().contains("\"← from\""), "{page}");
 }
 
 /// #1815: the geometry nodes of features are no OGC collection and no class to search; features

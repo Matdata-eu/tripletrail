@@ -2689,7 +2689,7 @@ fn send_reply(
             "Access-Control-Expose-Headers",
             "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations, \
              TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, \
-             TripleTrail-Warning, ETag, Location, \
+             TripleTrail-Ignored, TripleTrail-Warning, ETag, Location, \
              Content-Crs",
         ));
         if *request.method() == Method::Options {

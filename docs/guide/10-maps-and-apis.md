@@ -712,7 +712,9 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
   describe page. **Open on the Map page** opens the class's layer alone there with the filters
   that page can say (ticked values, number ranges, words in a text, the map area); what it
   cannot say, such as the name search, is named beside the link: "The Map page can't filter by
-  this, so it shows more: the name search "S0"". In the table, **Open in** has
+  this, so it shows more: the name search "S0"". When the map draws the features under narrower
+  classes only (each road is also a motorway or a local road), it opens the layers of those classes
+  and says so. In the table, **Open in** has
   a **Map** link that opens each result on the Map page.
 - The results come 50 at a time, "1–50 of 120", and **Show 50 more** adds the next ones below.
   The search pages up to its millionth result; narrow it to see past that.
@@ -3815,7 +3817,8 @@ Shapes you already have, plain SHACL without a `tts:` annotation (like the one i
 [chapter 6](06-validation-and-reasoning.md)), can be the dataset's own shapes as they are. Such
 a constraint shape is no class of its own: its rules join the shape of the class it targets, or
 of each of them when it targets several. A `sh:name` in it names the property in Records, Search
-and the map too, in the reader's language when it has several.
+and the map too, in the reader's language when it has several. The names of the properties in
+records, the REST API and GraphQL stay as they were: a rule changes none of them.
 This one says every section must say whether it is electrified:
 
 <!-- test: file rules.ttl -->
@@ -4050,6 +4053,20 @@ done
 2026-04-01 "features":1
 2026-05-01 "features":0
 2026-07-01 "features":1
+```
+
+TripleTrail does not guess which property is the time. Without `tts:time`, a client that sends
+`datetime` gets every feature. The collection's description says so, and so does a header of the
+answer, here for the stations:
+
+<!-- test: run -->
+```sh
+curl -s -D - -o /dev/null 'http://localhost:7878/ds/ogc/collections/Station/items?datetime=2026-04-01' | tr -d '\r' | grep Ignored
+```
+
+<!-- test: output -->
+```text
+TripleTrail-Ignored: datetime
 ```
 
 On the Map page, the clock button above the zoom shows the time: two sliders over the span of
