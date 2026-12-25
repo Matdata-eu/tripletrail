@@ -95,6 +95,21 @@ fn result_json(r: &tripletrail::shacl::ValidationResult<'_>, shape: &str) -> Val
     if let Some(value) = &r.value {
         one["value"] = json!(text_of(value));
     }
+    // What the shape's author wrote (#2026).
+    let messages: Vec<Value> = r
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            tripletrail::oxigraph::model::Term::Literal(l) => Some(match l.language() {
+                Some(language) => json!({ "text": l.value(), "language": language }),
+                None => json!({ "text": l.value() }),
+            }),
+            _ => None,
+        })
+        .collect();
+    if !messages.is_empty() {
+        one["messages"] = json!(messages);
+    }
     one
 }
 

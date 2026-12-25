@@ -22,7 +22,7 @@ CI runs the commits in `RDF_TESTS_COMMIT`, `DATA_SHAPES_COMMIT` and `GEOSPARQL_B
 
 Each test runs on a new in-memory store. Results compare up to blank node renaming, and numeric literals compare by value (`"1.0"` and `"1"` are the same `xsd:decimal`), as in Jena's and Oxigraph's runners: the expected results come from several implementations that write numbers differently. Rows compare in order only when the query has `ORDER BY`. "Not run" counts tests the runner can't run yet (entailment regimes TripleTrail lacks, graphs named by server path, which Fuseki doesn't serve either) and tests the working group didn't approve; a pass rate counts only the tests that ran. The RDF suites load each file with `Engine::load`, the loader the server and the CLI use, and read the statements back from the store: they test the parsers and what the store keeps (literals exactly as written, language directions, triple terms).
 
-The Protocol and Graph Store Protocol suites replay their HTTP requests against `tripletrail serve` (with `--server target/debug/tripletrail`), on one in-memory dataset emptied before each test; `/sparql/` maps to the dataset's `/ds/sparql` and `/gsp` to `/ds/data`. The Service Description suite reads the description at `/ds/sparql`. In the Federated Query suite, a `tripletrail serve` of its own stands in for each test's endpoints, a dataset per endpoint holding its `qt:data`; the endpoint IRIs in the test's files become that server's URLs, and the query runs in the store with SERVICE calls allowed to it.
+The Protocol and Graph Store Protocol suites replay their HTTP requests against `tripletrail serve` (with `--server target/debug/tripletrail`), on one in-memory dataset emptied before each test; `/sparql/` maps to the dataset itself, `/ds`, which takes queries and updates, and `/gsp` to `/ds/data`. The Service Description suite reads the description at `/ds/sparql`. In the Federated Query suite, a `tripletrail serve` of its own stands in for each test's endpoints, a dataset per endpoint holding its `qt:data`; the endpoint IRIs in the test's files become that server's URLs, and the query runs in the store with SERVICE calls allowed to it.
 
 The SHACL suites load each test's data and shapes graphs into the store and validate with `Engine::validate`, the validator of `tripletrail validate` and `tripletrail infer`. The report must be the expected one up to blank node renaming, with the blank nodes it reaches (paths, blank node shapes) and leaving out `sh:resultMessage`, as the suite asks; a test that expects `sht:Failure` passes when validation fails. Test IRIs are those of the W3C SHACL implementation report (`urn:x-shacl-test:/…`).
 
@@ -45,23 +45,23 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 | SPARQL 1.1 Graph Store Protocol | 8 | 1 | 4 | 88.9 % |
 | SPARQL 1.1 Service Description | 3 | 0 | 0 | 100.0 % |
 | SPARQL 1.1 Entailment Regimes | 39 | 5 | 26 | 88.6 % |
-| SPARQL 1.2 | 271 | 0 | 0 | 100.0 % |
+| SPARQL 1.2 | 270 | 1 | 0 | 99.6 % |
 | RDF 1.1 N-Triples | 70 | 0 | 0 | 100.0 % |
 | RDF 1.1 N-Quads | 87 | 0 | 0 | 100.0 % |
 | RDF 1.1 Turtle | 313 | 0 | 0 | 100.0 % |
 | RDF 1.1 TriG | 357 | 0 | 0 | 100.0 % |
-| RDF 1.1 RDF/XML | 164 | 2 | 0 | 98.8 % |
+| RDF 1.1 RDF/XML | 166 | 0 | 0 | 100.0 % |
 | RDF 1.1 Semantics | 36 | 3 | 9 | 92.3 % |
 | RDF 1.2 N-Triples | 74 | 1 | 0 | 98.7 % |
 | RDF 1.2 N-Quads | 72 | 0 | 0 | 100.0 % |
 | RDF 1.2 Turtle | 109 | 0 | 0 | 100.0 % |
 | RDF 1.2 TriG | 64 | 0 | 0 | 100.0 % |
-| RDF 1.2 RDF/XML | 29 | 2 | 0 | 93.5 % |
+| RDF 1.2 RDF/XML | 31 | 0 | 0 | 100.0 % |
 | SHACL Core | 98 | 0 | 0 | 100.0 % |
 | SHACL-SPARQL | 22 | 0 | 0 | 100.0 % |
 | SHACL 1.2 Core | 163 | 10 | 0 | 94.2 % |
 | GeoSPARQL 1.0 Compliance Benchmark | 148 | 58 | 0 | 71.8 % |
-| **All** | **3016** | **72** | **39** | **97.7 %** |
+| **All** | **3019** | **69** | **39** | **97.8 %** |
 
 ## SPARQL 1.0 Query
 
@@ -204,11 +204,15 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 | Negative Syntax Triple Terms | 65 | 0 | 0 |
 | Positive Syntax Triple Terms | 113 | 0 | 0 |
 | Evaluation Triple Terms | 41 | 0 | 0 |
-| Expression | 5 | 0 | 0 |
+| Expression | 4 | 1 | 0 |
 | Language and base direction | 13 | 0 | 0 |
 | RDF 1.1 literals handling | 3 | 0 | 0 |
 | Version announcement | 9 | 0 | 0 |
 | Syntax | 6 | 0 | 0 |
+
+### Failures
+
+- [not-not: not-not](https://github.com/w3c/rdf-tests/blob/main/sparql/sparql12/expression/not-not.rq) (Expression): expected 10 rows, got 10; missing `?v="a"@en`; unexpected `?ebv="true"^^<http://www.w3.org/2001/XMLSchema#boolean> ?v="a"@en`
 
 ## RDF 1.1 N-Triples
 
@@ -238,12 +242,7 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 
 | Tests | Passed | Failed | Not run |
 | --- | ---: | ---: | ---: |
-| RDF/XML Syntax tests | 164 | 2 | 0 |
-
-### Failures
-
-- [xml-canon-test001: xml-canon-test001](https://github.com/w3c/rdf-tests/blob/main/rdf/rdf11/rdf-xml/xml-canon/test001.rdf) (RDF/XML Syntax tests): expected 1 quads, got 1; missing `<http://www.example.org/a> <http://example.org/prop> "<br></br>"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral>`; unexpected `<http://www.example.org/a> <http://example.org/prop> "<br xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:eg=\"htt…
-- [xml-canon-test002: xml-canon-test002](https://github.com/w3c/rdf-tests/blob/main/rdf/rdf11/rdf-xml/xml-canon/test002.rdf) (RDF/XML Syntax tests): expected 5 quads, got 5; missing `<http://example.com/#reif> <http://www.w3.org/1999/02/22-rdf-syntax-ns#object> "<br></br>"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral>`, `<http://www.example.org/a> <http://example.org/prop> "<br></br>"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLi…
+| RDF/XML Syntax tests | 166 | 0 | 0 |
 
 ## RDF 1.1 Semantics
 
@@ -297,12 +296,7 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 
 | Tests | Passed | Failed | Not run |
 | --- | ---: | ---: | ---: |
-| RDF 1.2 XML Evaluation Tests | 29 | 2 | 0 |
-
-### Failures
-
-- [rdf12-xml-an-13: rdf12-xml-an-13](https://github.com/w3c/rdf-tests/blob/main/rdf/rdf12/rdf-xml/eval/rdf12-xml-an-13.rdf) (RDF 1.2 XML Evaluation Tests): expected 2 quads, got 2; missing `<http://example.com/triple1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <http://www.example.org/a> <http://example.org/prop> "<br></br>"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral> )>>`, `<http://www.example.org/a> <http://example.org/prop…
-- [rdf12-xml-an-14: rdf12-xml-an-14](https://github.com/w3c/rdf-tests/blob/main/rdf/rdf12/rdf-xml/eval/rdf12-xml-an-14.rdf) (RDF 1.2 XML Evaluation Tests): expected 2 quads, got 2; missing `<http://www.example.org/a> <http://example.org/prop> "<br></br>"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral>`, `_:b <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <http://www.example.org/a> <http://example.org/prop> "<br></br>"^^<http://www.w3…
+| RDF 1.2 XML Evaluation Tests | 31 | 0 | 0 |
 
 ## SHACL Core
 

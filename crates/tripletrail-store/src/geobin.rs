@@ -34,7 +34,7 @@ use geo::{
     Coord, Geometry, GeometryCollection, Line, LineString, MultiLineString, MultiPoint,
     MultiPolygon, Point, Polygon, Rect, Triangle,
 };
-use tripletrail_geo::{Crs, Geom};
+use tripletrail_geo::{Affected, Crs, Geom};
 
 pub(crate) const POINT: u8 = 1;
 pub(crate) const LINE: u8 = 2;
@@ -146,20 +146,22 @@ pub(crate) fn crs_tag(record: &[u8]) -> Option<u8> {
     }
 }
 
-/// Whether `record` is in a CRS whose transform goes through the BD72 grid when one is in
-/// use (#1033, [`tripletrail_geo::uses_bd72_grid`]): EPSG:31370, by its table tag or by an IRI
-/// in full. Reads the CRS only.
-pub(crate) fn uses_bd72_grid(record: &[u8]) -> bool {
+/// Whether `record` is in a CRS among the `affected` (#1033, #2053): by its table tag, its
+/// EPSG code or an IRI in full. Reads the CRS only.
+pub(crate) fn affected(record: &[u8], affected: Affected) -> bool {
     match crs_tag(record) {
         Some(OTHER) => plain(record).is_some_and(|plain| {
             let mut r = Reader(plain.get(1..).unwrap_or_default());
             r.len()
                 .and_then(|n| r.take(n))
                 .and_then(|b| std::str::from_utf8(b).ok())
-                .is_some_and(|iri| tripletrail_geo::uses_bd72_grid(&Crs::from_iri(iri)))
+                .is_some_and(|iri| affected.includes(&Crs::from_iri(iri)))
         }),
-        // An EPSG code outside the table is never 31370, the table's first entry.
-        Some(tag) => table_code(tag) == Some(31370),
+        Some(EPSG_CODE) => record
+            .get(if record[0] == PACKED { 3 } else { 1 }..)
+            .and_then(|code| code.first_chunk().copied())
+            .is_some_and(|code| affected.includes_code(u32::from_le_bytes(code))),
+        Some(tag) => table_code(tag).is_some_and(|code| affected.includes_code(code)),
         None => false,
     }
 }
@@ -687,18 +689,18 @@ impl SavedPart {
         Self { frames, ..self }
     }
 
-    /// Whether a record of `ordinals` goes through the BD72 grid (#1033,
-    /// [`uses_bd72_grid`]): reads each one's CRS, from this part or, for a record a compact
+    /// Whether a record of `ordinals` is among the `affected` (#1033): reads each one's CRS, from this part or, for a record a compact
     /// dictionary key holds, from `compact`. One found in neither counts as one that does.
-    pub(crate) fn holds_bd72<'a>(
+    pub(crate) fn holds<'a>(
         &'a self,
+        kind: Affected,
         ordinals: &[u32],
         compact: &dyn Fn(u32) -> Option<&'a [u8]>,
     ) -> bool {
         ordinals.iter().any(|&o| {
             self.record(o)
                 .or_else(|| compact(o))
-                .is_none_or(uses_bd72_grid)
+                .is_none_or(|record| affected(record, kind))
         })
     }
 

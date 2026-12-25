@@ -3,7 +3,9 @@ use oxiri::{Iri, IriParseError};
 #[cfg(feature = "rdf-12")]
 use oxrdf::BaseDirection;
 use oxrdf::vocab::{rdf, xsd};
-use oxrdf::{NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, TermRef, TripleRef};
+use oxrdf::{
+    BlankNodeRef, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, TermRef, TripleRef,
+};
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use std::borrow::Cow;
@@ -346,11 +348,13 @@ impl InnerRdfXmlWriter {
         t: impl Into<TripleRef<'a>>,
         output: &mut Vec<Event<'a>>,
     ) -> io::Result<()> {
+        let triple = t.into();
+        // tripletrail: before anything of the triple is written.
+        check_triple(triple.predicate, triple.object)?;
         if self.current_subject.is_none() {
             self.write_start(output);
         }
 
-        let triple = t.into();
         // We open a new rdf:Description if useful
         if self.current_subject.as_ref().map(NamedOrBlankNode::as_ref) != Some(triple.subject) {
             if self.current_subject.is_some() {
@@ -364,7 +368,8 @@ impl InnerRdfXmlWriter {
 
             let (mut description_start, with_type_tag) = if triple.predicate == rdf::TYPE {
                 if let TermRef::NamedNode(t) = triple.object {
-                    if RESERVED_SYNTAX_TERMS.contains(&t.as_str()) {
+                    // tripletrail: also when no element can be named so (#2052).
+                    if RESERVED_SYNTAX_TERMS.contains(&t.as_str()) || !is_element_name(t) {
                         (BytesStart::new("rdf:Description"), false)
                     } else {
                         let (prop_qname, prop_xmlns) = self.uri_to_qname_and_xmlns(t);
@@ -385,7 +390,7 @@ impl InnerRdfXmlWriter {
                 NamedOrBlankNodeRef::NamedNode(node) => {
                     ("rdf:about", relative_iri(node.as_str(), &self.base_iri))
                 }
-                NamedOrBlankNodeRef::BlankNode(node) => ("rdf:nodeID", node.as_str().into()),
+                NamedOrBlankNodeRef::BlankNode(node) => ("rdf:nodeID", node_id(node).into()),
             });
             output.push(Event::Start(description_start));
             if with_type_tag {
@@ -401,13 +406,6 @@ impl InnerRdfXmlWriter {
         object: TermRef<'a>,
         output: &mut Vec<Event<'a>>,
     ) -> io::Result<()> {
-        if RESERVED_SYNTAX_TERMS.contains(&predicate.as_str()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "RDF/XML reserved syntax term is not allowed as a predicate",
-            ));
-        }
-
         let (prop_qname, prop_xmlns) = self.uri_to_qname_and_xmlns(predicate);
         let mut property_open = BytesStart::new(prop_qname.clone());
         if let Some(prop_xmlns) = prop_xmlns {
@@ -425,12 +423,16 @@ impl InnerRdfXmlWriter {
                 output.push(Event::Empty(property_open));
             }
             TermRef::BlankNode(node) => {
-                property_open.push_attribute(("rdf:nodeID", node.as_str()));
+                property_open.push_attribute(("rdf:nodeID", node_id(node).as_str()));
                 output.push(Event::Empty(property_open));
             }
             TermRef::Literal(literal) => {
                 if let Some(language) = literal.language() {
-                    property_open.push_attribute(("xml:lang", language));
+                    // tripletrail: with the case of RFC 5646 (#2073).
+                    property_open.push_attribute((
+                        "xml:lang",
+                        oxttl::language::format_language_tag(language).as_ref(),
+                    ));
                 } else if literal.datatype() != xsd::STRING {
                     property_open.push_attribute((
                         "rdf:datatype",
@@ -463,7 +465,7 @@ impl InnerRdfXmlWriter {
                     NamedOrBlankNodeRef::NamedNode(node) => {
                         ("rdf:about", relative_iri(node.as_str(), &self.base_iri))
                     }
-                    NamedOrBlankNodeRef::BlankNode(node) => ("rdf:nodeID", node.as_str().into()),
+                    NamedOrBlankNodeRef::BlankNode(node) => ("rdf:nodeID", node_id(node).into()),
                 });
                 output.push(Event::Start(subject_start));
                 self.write_predicate_object(
@@ -525,8 +527,6 @@ impl InnerRdfXmlWriter {
                 },
                 None,
             )
-        } else if prop_prefix == "http://www.w3.org/2000/xmlns/" {
-            (Cow::Owned(format!("xmlns:{prop_value}")), None)
         } else if !prop_value.is_empty() && !self.custom_default_prefix {
             (Cow::Borrowed(prop_value), Some(("xmlns", prop_prefix)))
         } else {
@@ -545,6 +545,65 @@ fn map_err(error: quick_xml::Error) -> io::Error {
         Arc::try_unwrap(error).unwrap_or_else(|error| io::Error::new(error.kind(), error))
     } else {
         io::Error::other(error)
+    }
+}
+
+/// tripletrail: whether an element can stand for this IRI: it ends in an XML name, and XML does
+/// not keep its namespace for itself (#2052).
+fn is_element_name(iri: NamedNodeRef<'_>) -> bool {
+    let (namespace, name) = split_iri(iri.as_str());
+    !name.is_empty() && namespace != "http://www.w3.org/2000/xmlns/"
+}
+
+/// tripletrail: refuses what RDF/XML has no way to write, rather than writing a file that no
+/// parser reads (#2052).
+fn check_triple(predicate: NamedNodeRef<'_>, object: TermRef<'_>) -> io::Result<()> {
+    let refused = |message: String| Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+    if RESERVED_SYNTAX_TERMS.contains(&predicate.as_str()) {
+        return refused(format!(
+            "RDF/XML cannot write the predicate {predicate}: it is a reserved syntax term"
+        ));
+    }
+    if !is_element_name(predicate) {
+        let why = if split_iri(predicate.as_str()).1.is_empty() {
+            "it does not end in an XML name"
+        } else {
+            "XML reserves its namespace"
+        };
+        return refused(format!(
+            "RDF/XML cannot write the predicate {predicate}: {why}"
+        ));
+    }
+    match object {
+        TermRef::Literal(literal) => {
+            if let Some(c) = literal.value().chars().find(|c| !is_xml_char(*c)) {
+                return refused(format!(
+                    "RDF/XML cannot write a value of {predicate}: XML does not allow the character U+{:04X}",
+                    u32::from(c)
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(feature = "rdf-12")]
+        TermRef::Triple(triple) => check_triple(triple.predicate.as_ref(), triple.object.as_ref()),
+        _ => Ok(()),
+    }
+}
+
+/// tripletrail: a blank node's label as an XML name, a different one for each label (#2086).
+/// Labels may start with a digit and hold colons, XML names may not: `x` goes before such a
+/// start, also when there is an `x` before it already. `:` becomes `\u{B7}c`, and the
+/// `\u{B7}` that marks it `\u{B7}d`.
+fn node_id(node: BlankNodeRef<'_>) -> String {
+    let label = node
+        .as_str()
+        .replace('\u{B7}', "\u{B7}d")
+        .replace(':', "\u{B7}c");
+    let rest = label.trim_start_matches('x');
+    if rest.starts_with(|c| !is_name_start_char(c)) {
+        format!("x{label}")
+    } else {
+        label
     }
 }
 
@@ -624,5 +683,39 @@ mod tests {
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF xmlns=\"http://example.com/\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:its=\"http://www.w3.org/2005/11/its\">\n\t<oxprefix:o xmlns:oxprefix=\"http://example.org/\" rdf:about=\"http://example.com/s\">\n\t\t<p rdf:resource=\"http://example.com/o2\"/>\n\t</oxprefix:o>\n</rdf:RDF>"
         );
         Ok(())
+    }
+
+    #[test]
+    fn blank_nodes_get_distinct_xml_names() {
+        let labels = [
+            "a",
+            "x",
+            "xa",
+            "xx",
+            "1",
+            "x1",
+            "xx1",
+            "-a",
+            "0a-b.c",
+            "_a",
+            "a:b",
+            "a\u{B7}b",
+            "a\u{B7}cb",
+            "a\u{B7}db",
+            "x:",
+            "x\u{B7}",
+            ":a",
+            "xc",
+        ];
+        let names = labels
+            .iter()
+            .map(|l| node_id(BlankNodeRef::new_unchecked(l)))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(names.len(), labels.len(), "{names:?}");
+        for name in &names {
+            assert!(is_nc_name(name), "{name}");
+        }
+        assert_eq!(node_id(BlankNodeRef::new_unchecked("b0")), "b0");
+        assert_eq!(node_id(BlankNodeRef::new_unchecked("03c2")), "x03c2");
     }
 }

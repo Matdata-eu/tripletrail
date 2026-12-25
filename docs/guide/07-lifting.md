@@ -309,14 +309,17 @@ other (**Next file**).
 The page shows the file as Facade-X triples and drafts a `CONSTRUCT` that lifts it in its own
 vocabulary, under a source namespace (`https://data.example.org/src/stations/` for
 `stations.csv`; change it and **Draft again**): a class for each kind of record (the rows of a
-table, the elements of one name in XML, the objects under one key in JSON), a property for each
-column or key, links from records to the records inside them, values typed by what they look
+table or of each sheet in a workbook, the elements of one name in XML, the objects under one key
+in JSON), a property for each column or key, links from records to the records inside them, values typed by what they look
 like (`10` as an `xsd:integer`, `3.2170` as an `xsd:decimal`, dates as `xsd:date`; a value that doesn't fit its column's
-type, such as `unknown` among numbers, stays text, and the page says how many do), and
+type, such as `NA` or `unknown` among numbers, stays text, and the page says how many do), and
 `prov:wasDerivedFrom` the file. A record's IRI comes from its key column, found when one is
-unique and named like an id (`code` here), or chosen under the kind; without one, from its row
-number. The draft looks at the first 1,000 records of a long file, and a comment in the query
-then says so. Nothing is interpreted or dropped: mapping it to your own classes is the next step.
+unique in the whole file and named like an id (`code` here), or chosen under the kind; without
+one, from its row number. When you choose a column in which values repeat, the page says how many
+rows would become one record. The draft takes its columns from the first 1,000 records of a long
+file, and a comment in the query then says so. Nothing is interpreted: mapping it to your own
+classes is the next step. What the draft cannot keep, such as arrays inside arrays in a JSON file,
+or the order of an array with repeated values, is named above the triples.
 The cells of a CSV file may be separated by commas, semicolons or tabs: the page finds out from the
 first row, shows it beside the file's name (**Cells separated by**), and drafts the query again when
 you choose another.
@@ -325,6 +328,9 @@ tabs between the cells the page names their columns. Write them with a point in 
 them in the query: `xsd:decimal(REPLACE(STR(?km), ",", "."))`.
 Edit the query, **Preview** the triples it makes, and **Add to the graph** puts them in the
 named graph you give.
+
+In a spreadsheet (`.xlsx`, `.xls`, `.ods` and the like), the first row of each sheet names its
+columns. A workbook with several sheets gives a class for each, named after the sheet.
 
 A shapefile goes in as a zip of its files: at least the `.shp`, `.shx` and `.dbf`, the
 `.prj` that names its coordinate system, and the `.cpg` that names the encoding of its text. Each record becomes a feature with its attributes
@@ -401,6 +407,22 @@ name: `upload:stations.csv` is the same file, and any other location is refused.
 /rail/import/$id/preview` answers the triples without writing them, and `DELETE
 /rail/import/$id` forgets the file before the hour is up. See
 [the import API](../server.md#importing-files).
+
+A workbook too. `network.xlsx` in the sample data has two sheets, and each becomes a kind of record:
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/rail/import?name=network.xlsx' --data-binary @network.xlsx > workbook.json
+grep -o '"class":"[^"]*"\|"columns":[^]]*]' workbook.json
+```
+
+<!-- test: output -->
+```text
+"class":"https://data.example.org/src/network/Stations"
+"columns":["Code","Name","Km"]
+"class":"https://data.example.org/src/network/TrackSections"
+"columns":["Name","Length","From"]
+```
 
 A zipped shapefile is sent the same way. `tracks.zip` in the sample data holds two, and the
 first is read unless `&file=platforms.shp` names the other:

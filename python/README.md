@@ -79,8 +79,11 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
 
 RDF 1.2 triple terms and directional language strings work as in pyoxigraph. Not supported:
 `custom_functions` and `custom_aggregate_functions` in `query`, `backup` (use `save(path)`),
-and SPARQL `LOAD` (no HTTP client). Two differences remain with the TripleTrail store (the default; `Engine(store="oxigraph")` behaves as pyoxigraph):
+and SPARQL `LOAD` (no HTTP client). Three differences remain with the TripleTrail store (the default; `Engine(store="oxigraph")` behaves as pyoxigraph):
 
+- **Language tags are written as `en-GB`.** What a query's `LANG()` gives and what `serialize`
+  and `dump` write has the form of RFC 5646, as in Jena. `Literal("colour", language="en-GB").language`
+  is still `"en-gb"`, as in pyoxigraph: compare tags without looking at case.
 - **Literals keep their lexical form.** Oxigraph stores typed literals in canonical form, so
   `100.0` (`xsd:decimal`) reads back as `"100"`, `"01"^^xsd:integer` as `"1"`, `1.5e0` as
   `"1.5"`, `"1"^^xsd:boolean` as `"true"` and `"…T00:00:00.000Z"` as `"…T00:00:00Z"`. The TripleTrail
@@ -199,7 +202,8 @@ A report of a server has the texts of `sh:message` without their languages.
   a `Workspace` (by id or name; `create=True` makes it) or a `RemoteDataset`. `token` (or
   `TRIPLETRAIL_TOKEN`) goes as `Authorization: Bearer`.
 - Both: `query` (`QuerySolutions`, `QueryBoolean`, or a list of `Triple` with `serialize`;
-  `timeout` gives `TimeoutError`), `explain`, `load`, `dump`, `validate` (a report with
+  past `timeout`, `TimeoutError`, also when the answer had begun; an answer that breaks off for
+  another reason is a `RemoteError`), `explain`, `load`, `dump`, `validate` (a report with
   `conforms`, `results`, `shape_counts`, `triples()`, `serialize()`), `infer`.
 - A workspace's store holds what its files hold: `load` writes a file of `data/`, `update`
   is refused unless it is an overlay (put it in `updates/` and run it in the pipeline), and there are `files`,
@@ -276,10 +280,17 @@ ds.parse("kg.ttl")
 
 `tripletrail.rdflib.to_tripletrail` and `from_tripletrail` convert terms between the two libraries.
 A string comes back as `Literal("oak")`, as from rdflib's own stores, also when it was written with
-the datatype `xsd:string`.
+the datatype `xsd:string`. Other literals come back as they are stored (`"01"^^xsd:integer` as `01`),
+so a triple that was read can be looked up and removed. rdflib rewrites a literal that you make
+yourself (`…05Z` becomes `…05+00:00`): give it `normalize=False` to look up such a form.
 
 The GIL is released during queries (also while their results are read), updates, loads and
 `explain`, so other Python threads go on meanwhile.
+
+Read a result of `Engine.query` in the thread that ran the query: another thread gets a
+`RuntimeError`. From async code, run the query and read it whole in one call:
+`rows = await asyncio.to_thread(lambda: list(e.query(q)))`. The rows themselves, and the results of
+`tripletrail.connect(…)`, can be used in any thread, by one thread at a time.
 
 ## Install
 

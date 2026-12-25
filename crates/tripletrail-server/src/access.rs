@@ -8,7 +8,8 @@
 //!   dataset's Turtle policy file, and `DELETE …/policies?id=IRI` removes one. The rest of the
 //!   file, comments and other policies included, stays as it was ([`crate::policy_edit`]);
 //! - `POST /$/access/keys` creates an API key (shown once; only its hash is stored) and
-//!   `DELETE /$/access/keys/{id}` revokes one;
+//!   `DELETE /$/access/keys/{id}` revokes one (not the last admin's, and the caller's own only
+//!   with `?confirm=self`, #2103);
 //! - `PUT /$/access/anonymous` (`{"anonymous": true}`) turns anonymous access on or off;
 //! - `GET /$/access/history` lists the versions of the access files, one per change made
 //!   here, `GET /$/access/history/{n}` shows one with the version before it, and
@@ -47,7 +48,7 @@ pub(crate) fn route(
     if let Some(caller) = caller.filter(|c| !c.is_admin()) {
         return Err(crate::auth::refuse(
             caller,
-            "The access pages need the group tripletrail:admin",
+            "The access pages need the group tripletrail:admin, not limited to datasets",
         ));
     }
     let method = request.method().clone();
@@ -60,13 +61,11 @@ pub(crate) fn route(
             "Access changes are made as yourself: leave X-TripleTrail-View-As out".to_owned(),
         ));
     }
-    let by = caller.and_then(|c| c.agent.clone());
-    let by = by.as_deref();
     if changes {
         // Before the first change, the files as they were found.
         access_history::start(auth)?;
     }
-    route_one(state, request, rest, params, auth, &method, by)
+    route_one(state, request, rest, params, auth, &method, caller)
 }
 
 /// A change of the access files made through these pages: applied at once, or, with
@@ -286,13 +285,19 @@ fn route_one(
     params: &Params,
     auth: &crate::auth::Auth,
     method: &Method,
-    by: Option<&str>,
+    caller: Option<&Caller>,
 ) -> Result<Reply, HttpError> {
     let method = method.clone();
+    let by = caller.and_then(|c| c.agent.as_deref());
+    let own = crate::auth::own_key_id(caller, &|name| {
+        let mut headers = request.headers().iter();
+        let found = headers.find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))?;
+        Some(found.value.as_str().to_owned())
+    });
     let change = match rest {
         [] if matches!(method, Method::Get | Method::Head) => {
             let names = datasets(&state.registry.read_unpoisoned());
-            return Ok(json_reply(200, &auth.overview(&names)));
+            return Ok(json_reply(200, &auth.overview(&names, own.as_deref())));
         }
         ["datasets", name, "graphs"] if matches!(method, Method::Get | Method::Head) => {
             return graphs(state, name);
@@ -351,7 +356,8 @@ fn route_one(
         ["keys"] if method == Method::Post => Change::Key(body_json(request, 1 << 16)?),
         ["keys", id] if method == Method::Delete => {
             // Revoking takes access away: never held for review.
-            auth.revoke_key(id)?;
+            let confirmed = params.get("confirm") == Some("self");
+            auth.revoke_key(id, caller, own.as_deref(), confirmed)?;
             access_history::record(auth, by, &format!("API key {id} revoked"))?;
             return Ok(Reply::bytes(204, "text/plain", Vec::new()));
         }

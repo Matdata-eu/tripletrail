@@ -720,8 +720,11 @@ fn node_shapes(graph: &Graph) -> Vec<NamedOrBlankNode> {
         .triples_for_predicate(&sh("property"))
         .filter_map(|t| node_of(t.object))
         .collect();
+    // Nor is a blank node that another shape holds: a member of `sh:or`, the shape of `sh:not`,
+    // `sh:node` or `sh:qualifiedValueShape` (#2018). It has no address of its own.
+    let held = |n: &NamedOrBlankNode| matches!(n, NamedOrBlankNode::BlankNode(b) if graph.triples_for_object(b).next().is_some());
     for n in typed.chain(others) {
-        if !out.contains(&n) && !properties.contains(&n) {
+        if !out.contains(&n) && !properties.contains(&n) && !held(&n) {
             out.push(n);
         }
     }
@@ -801,7 +804,11 @@ fn settings_of(graph: &Graph, subject: NamedOrBlankNodeRef<'_>) -> Map<String, V
             let mut by_lang = Map::new();
             for v in &values {
                 if let TermRef::Literal(l) = v {
-                    by_lang.insert(l.language().unwrap_or("").to_owned(), json!(l.value()));
+                    let lang = l.language().unwrap_or("");
+                    by_lang.insert(
+                        tripletrail::language::format_language_tag(lang).into_owned(),
+                        json!(l.value()),
+                    );
                 }
             }
             let first = by_lang
@@ -1245,7 +1252,11 @@ fn groups_of(all: &Graph) -> Vec<Value> {
             let mut by_language = Map::new();
             for l in from.objects_for_subject_predicate(g, &label) {
                 if let TermRef::Literal(l) = l {
-                    by_language.insert(l.language().unwrap_or("").to_owned(), json!(l.value()));
+                    let lang = l.language().unwrap_or("");
+                    by_language.insert(
+                        tripletrail::language::format_language_tag(lang).into_owned(),
+                        json!(l.value()),
+                    );
                 }
             }
             let first = by_language
@@ -1272,6 +1283,14 @@ fn groups_of(all: &Graph) -> Vec<Value> {
 
 fn skos(local: &str) -> NamedNode {
     NamedNode::new_unchecked(format!("http://www.w3.org/2004/02/skos/core#{local}"))
+}
+
+/// Whether two language tags are the same, whatever their case.
+fn same_language(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 
 /// One change: `{shape, path?, setting, value, lang?}`. `value: null` removes the setting.
@@ -1428,11 +1447,16 @@ fn object(c: &Change) -> Result<Option<Term>, HttpError> {
                 .into(),
             None => Literal::new_simple_literal(s).into(),
         }),
-        (Value::Number(n), Kind::Number) => Some(if n.is_i64() || n.is_u64() {
-            Literal::new_typed_literal(n.to_string(), xsd::INTEGER).into()
-        } else {
-            Literal::new_typed_literal(n.to_string(), xsd::DECIMAL).into()
-        }),
+        (Value::Number(n), Kind::Number) => {
+            let dt = if n.is_f64() {
+                xsd::DECIMAL
+            } else {
+                xsd::INTEGER
+            };
+            let text = crate::json_number::lexical(n, dt)
+                .ok_or_else(|| bad(format!("{name}: {n} is too large or too small")))?;
+            Some(Literal::new_typed_literal(text, dt).into())
+        }
         (Value::String(s), Kind::Number) => {
             s.parse::<f64>()
                 .map_err(|_| bad(format!("{name} is a number, not {s}")))?;
@@ -1737,7 +1761,7 @@ pub(crate) fn edit(
             let old: Vec<Triple> = g
                 .triples_for_subject(&iri)
                 .filter(|t| t.predicate == label.as_ref())
-                .filter(|t| matches!(t.object, TermRef::Literal(l) if l.language() == lang))
+                .filter(|t| matches!(t.object, TermRef::Literal(l) if same_language(l.language(), lang)))
                 .map(|t| t.into_owned())
                 .collect();
             for t in &old {
@@ -1960,7 +1984,7 @@ pub(crate) fn edit(
             .filter(|t| t.predicate == c.predicate.as_ref())
             .filter(|t| {
                 c.kind != Kind::Text
-                    || matches!(t.object, TermRef::Literal(l) if l.language() == c.lang.as_deref())
+                    || matches!(t.object, TermRef::Literal(l) if same_language(l.language(), c.lang.as_deref()))
             })
             .map(|t| t.into_owned())
             .collect();

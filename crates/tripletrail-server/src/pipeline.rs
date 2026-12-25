@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tripletrail::Engine;
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::RdfSerializer;
 use tripletrail::oxigraph::model::{GraphName, GraphNameRef, NamedNode};
 use tripletrail::oxigraph::sparql::QueryResults;
@@ -1025,6 +1026,9 @@ pub fn run(
             Err(e) => {
                 report.status = Status::Failed;
                 report.error = Some(match timeout {
+                    _ if crate::stop::current().is_some_and(|request| request.stopped()) => {
+                        "the client closed the connection before the step was done".to_owned()
+                    }
                     Some(t) if e.contains("has been cancelled") => format!(
                         "the step took longer than its timeout of {} s",
                         t.as_secs_f64()
@@ -1855,7 +1859,7 @@ impl Run<'_> {
                 }
                 if let Some((w, _)) = &mut writer
                     && error.is_none()
-                    && let Err(e) = w.serialize_triple(&t)
+                    && let Err(e) = w.write_triple(&t)
                 {
                     error = Some(e.to_string());
                 }
@@ -1968,7 +1972,7 @@ impl Run<'_> {
                 };
                 for t in triples {
                     let t = t.map_err(|e| format!("{name}: {e}"))?;
-                    writer.serialize_triple(&t).map_err(|e| e.to_string())?;
+                    writer.write_triple(&t).map_err(|e| e.to_string())?;
                     count += 1;
                 }
             }
@@ -1990,10 +1994,10 @@ impl Run<'_> {
                         continue;
                     }
                     if whole {
-                        writer.serialize_quad(&q).map_err(|e| e.to_string())?;
+                        writer.write_quad(&q).map_err(|e| e.to_string())?;
                     } else {
                         writer
-                            .serialize_triple(tripletrail::oxigraph::model::TripleRef::new(
+                            .write_triple(tripletrail::oxigraph::model::TripleRef::new(
                                 q.subject.as_ref(),
                                 q.predicate.as_ref(),
                                 q.object.as_ref(),

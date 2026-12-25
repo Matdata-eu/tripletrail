@@ -13,7 +13,10 @@
 
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{RdfFormat, RdfSerializer, WriterQuadSerializer};
 use tripletrail::oxigraph::model::{
     BlankNode, GraphName, GraphNameRef, Literal, NamedNode, NamedOrBlankNode, Quad, QuadRef, Term,
@@ -55,7 +58,7 @@ impl Format {
             "rj" => Some(Self::RdfJson),
             "trix" => Some(Self::TriX),
             "trdf" | "rt" => Some(Self::Thrift),
-            "prdf" | "rpb" => Some(Self::Protobuf),
+            "prdf" | "rpb" | "pbrdf" => Some(Self::Protobuf),
             e => RdfFormat::from_extension(e).map(Self::Rdf),
         }
     }
@@ -111,26 +114,100 @@ pub fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Quad>, String> {
     }
 }
 
+/// The extension that says what is in a file, and whether the file is compressed: `nq` and
+/// `true` for `kg.nq.gz`, as the server names its backups (#2063).
+pub fn extension_of<'a>(path: &'a Path) -> (&'a str, bool) {
+    let extension =
+        |p: Option<&'a std::ffi::OsStr>| Path::new(p?).extension().and_then(|e| e.to_str());
+    match extension(path.file_name()) {
+        Some(e) if e.eq_ignore_ascii_case("gz") => {
+            (extension(path.file_stem()).unwrap_or_default(), true)
+        }
+        e => (e.unwrap_or_default(), false),
+    }
+}
+
+/// A gzipped file, unpacked as it is read. An error says that the file is cut off or damaged,
+/// rather than what the decoder calls it.
+pub struct Gunzip<R> {
+    inner: flate2::read::MultiGzDecoder<R>,
+    damage: Damage,
+}
+
+/// What a [`Gunzip`] found wrong with its file, also once it was given away to be read.
+#[derive(Clone, Default)]
+pub struct Damage(Arc<OnceLock<String>>);
+
+impl Damage {
+    pub fn get(&self) -> Option<&str> {
+        self.0.get().map(String::as_str)
+    }
+}
+
+impl<R: Read> Gunzip<R> {
+    pub fn new(inner: R) -> Self {
+        Self {
+            inner: flate2::read::MultiGzDecoder::new(inner),
+            damage: Damage::default(),
+        }
+    }
+
+    pub fn damage(&self) -> Damage {
+        self.damage.clone()
+    }
+}
+
+impl<R: Read> Read for Gunzip<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::ErrorKind;
+        self.inner.read(buf).map_err(|e| {
+            let what = match e.kind() {
+                ErrorKind::UnexpectedEof => {
+                    "the file ends in the middle of its compressed data".to_owned()
+                }
+                ErrorKind::InvalidInput | ErrorKind::InvalidData => {
+                    format!("the file's compressed data is damaged ({e})")
+                }
+                _ => return e,
+            };
+            let _ = self.damage.0.set(what.clone());
+            std::io::Error::new(ErrorKind::InvalidData, what)
+        })
+    }
+}
+
+/// `file` as it is, or unpacked when it is compressed.
+pub fn unpacked<'a>(file: impl Read + Send + 'a, compressed: bool) -> Box<dyn Read + Send + 'a> {
+    if compressed {
+        Box::new(Gunzip::new(std::io::BufReader::with_capacity(
+            1 << 20,
+            file,
+        )))
+    } else {
+        Box::new(file)
+    }
+}
+
 /// The quads of a file in `format`, read as they stream for Oxigraph's formats (with
-/// `parser`'s options) and whole for this module's.
+/// `parser`'s options) and whole for this module's. A `.gz` file is unpacked.
 pub fn read_file(
     format: Format,
     parser: impl FnOnce(RdfFormat) -> Result<tripletrail::oxigraph::io::RdfParser, String>,
-    path: &std::path::Path,
+    path: &Path,
 ) -> Result<Box<dyn Iterator<Item = Result<Quad, String>>>, String> {
     let open = |e: std::io::Error| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(open)?;
+    let mut file = unpacked(file, extension_of(path).1);
     Ok(match format {
-        Format::Rdf(f) => {
-            let file = std::fs::File::open(path).map_err(open)?;
-            Box::new(
-                parser(f)?
-                    .for_reader(std::io::BufReader::with_capacity(1 << 20, file))
-                    .with_document_loader(tripletrail::store::no_remote_context)
-                    .map(|q| q.map_err(|e| e.to_string())),
-            )
-        }
+        Format::Rdf(f) => Box::new(
+            parser(f)?
+                .for_reader(std::io::BufReader::with_capacity(1 << 20, file))
+                .with_document_loader(tripletrail::store::no_remote_context)
+                .map(|q| q.map_err(|e| e.to_string())),
+        ),
         extra => {
-            let bytes = std::fs::read(path).map_err(open)?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(open)?;
             Box::new(parse(extra, &bytes)?.into_iter().map(Ok))
         }
     })
@@ -273,7 +350,10 @@ fn write_json_term(out: &mut String, t: TermRef<'_>) -> std::io::Result<()> {
                 json_string(l.value())
             ));
             if let Some(lang) = l.language() {
-                out.push_str(&format!(",\"lang\":{}", json_string(lang)));
+                out.push_str(&format!(
+                    ",\"lang\":{}",
+                    json_string(&tripletrail::language::format_language_tag(lang))
+                ));
             } else if l.datatype().as_str() != "http://www.w3.org/2001/XMLSchema#string" {
                 out.push_str(&format!(
                     ",\"datatype\":{}",
@@ -494,7 +574,8 @@ fn trix_triple(e: &Element) -> Result<Triple, String> {
 
 fn parse_trix(bytes: &[u8]) -> Result<Vec<Quad>, String> {
     let root = xml_tree(bytes)?;
-    if root.name != "TriX" {
+    // Jena writes `trix`, as the report's XML schema has it, and reads both (#2082).
+    if !matches!(root.name.as_str(), "TriX" | "trix") {
         return Err(format!(
             "TriX: the root element is <{}>, not <TriX>",
             root.name
@@ -545,7 +626,7 @@ fn write_trix_term(out: &mut impl Write, t: TermRef<'_>, indent: &str) -> std::i
                 Some(lang) => writeln!(
                     out,
                     "{indent}<plainLiteral xml:lang=\"{}\">{value}</plainLiteral>",
-                    xml_escape(lang)
+                    xml_escape(&tripletrail::language::format_language_tag(lang))
                 ),
                 None if l.datatype().as_str() == "http://www.w3.org/2001/XMLSchema#string" => {
                     writeln!(out, "{indent}<plainLiteral>{value}</plainLiteral>")
@@ -632,7 +713,7 @@ impl<W: Write> QuadWriter<W> {
     pub fn serialize_quad<'a>(&mut self, q: impl Into<QuadRef<'a>>) -> std::io::Result<()> {
         let q = q.into();
         match self {
-            Self::Rdf(s) => s.serialize_quad(q),
+            Self::Rdf(s) => s.write_quad(q),
             Self::RdfJson { triples, limit, .. } => {
                 if triples.len() >= *limit {
                     return Err(std::io::Error::other(format!(

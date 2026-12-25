@@ -305,6 +305,17 @@ fn an_admin_creates_and_revokes_a_key() {
         400
     );
 
+    // Nor one that is over already, or on a day that does not exist (#2066).
+    for (expires, why) in [
+        ("2020-01-31", "expires is in the past"),
+        ("2099-02-29", "expires is not a date"),
+    ] {
+        let spec = json!({"agent": "https://example.org/people/x", "expires": expires});
+        let (status, answer) = post(spec, "admin");
+        assert_eq!(status, 400, "{answer}");
+        assert!(answer.to_string().contains(why), "{answer}");
+    }
+
     let (status, created) = post(
         json!({"label": "asset team", "agent": "https://example.org/people/assets",
                "groups": ["asset-team"], "datasets": ["assets"], "expires": "2099-12-31"}),
@@ -374,6 +385,163 @@ fn an_admin_creates_and_revokes_a_key() {
         None,
     );
     assert_eq!(status, 401);
+}
+
+/// The last credential of the administrators cannot be revoked, and one's own key only with a
+/// confirmation (#2103).
+#[test]
+fn the_last_admin_key_stays_and_ones_own_needs_a_confirmation() {
+    let dir = tripletrail_testdir::tempdir("access-last-admin");
+    let base = start(&dir);
+    let delete = |id: &str, query: &str, key: &str| {
+        call(
+            as_key(
+                ureq::delete(&format!("{base}/$/access/keys/{id}{query}")),
+                key,
+            ),
+            None,
+        )
+    };
+    let config = || std::fs::read_to_string(dir.join("guard.json")).unwrap();
+    let admin = &hash("admin")[..8];
+    let before = config();
+    for query in ["", "?confirm=self"] {
+        let (status, answer) = delete(admin, query, "admin");
+        assert_eq!(status, 409, "{answer}");
+        assert!(answer.to_string().contains("last way in"), "{answer}");
+    }
+    assert_eq!(config(), before);
+
+    let new = |expires: &str| {
+        let spec = json!({"agent": "https://example.org/people/second",
+                          "groups": ["tripletrail:admin"], "expires": expires});
+        let post = ureq::post(&format!("{base}/$/access/keys"));
+        let (status, created) = call(as_key(post, "admin"), Some(&spec));
+        assert_eq!(status, 201, "{created}");
+        let text = |k: &str| created[k].as_str().unwrap().to_owned();
+        (text("key"), text("id"))
+    };
+    let (second, second_id) = new("2099-12-31");
+    let list = ureq::get(&format!("{base}/$/access"));
+    let (_, overview) = call(as_key(list, &second), None);
+    let own: Vec<&Value> = overview["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|k| k["own"] == true)
+        .map(|k| &k["id"])
+        .collect();
+    assert_eq!(own, [second_id.as_str()]);
+
+    let (status, answer) = delete(&second_id, "", &second);
+    assert_eq!(status, 409, "{answer}");
+    assert!(answer.to_string().contains("confirm=self"), "{answer}");
+    assert_eq!(delete(&second_id, "?confirm=self", &second).0, 204);
+    // Someone else's needs none, and then that one is the last.
+    let (third, third_id) = new("2099-12-31");
+    assert_eq!(delete(admin, "", &third).0, 204);
+    assert_eq!(delete(&third_id, "?confirm=self", &third).0, 409);
+}
+
+/// An admin limited to some datasets administers those, and nothing server-wide.
+#[test]
+fn an_admin_limited_to_datasets_administers_only_those() {
+    let dir = tripletrail_testdir::tempdir("access-limited-admin");
+    let base = start(&dir);
+    let path = dir.join("guard.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["auth"]["users"] = json!([{
+        "name": "lee", "groups": ["tripletrail:admin"], "datasets": ["rinf"],
+        "password": tripletrail_server::password::hash("lee-secret").unwrap(),
+    }]);
+    std::fs::write(&path, config.to_string()).unwrap();
+    let post = ureq::post(&format!("{base}/$/access/keys"));
+    let spec = json!({"agent": "https://example.org/people/rinf-admin",
+                      "groups": ["tripletrail:admin"], "datasets": ["rinf"]});
+    let (status, created) = call(as_key(post, "admin"), Some(&spec));
+    assert_eq!(status, 201, "{created}");
+    let (limited, id) = (
+        created["key"].as_str().unwrap(),
+        created["id"].as_str().unwrap(),
+    );
+    let ask = |method: &str, path: &str, key: &str| {
+        call(
+            as_key(ureq::request(method, &format!("{base}{path}")), key),
+            None,
+        )
+    };
+    let before = std::fs::read_to_string(&path).unwrap();
+    // Nothing of the access pages, and nothing else server-wide.
+    let any = json!({"agent": "https://example.org/people/x"});
+    let post = ureq::post(&format!("{base}/$/access/keys"));
+    assert_eq!(call(as_key(post, limited), Some(&any)).0, 403);
+    let put = ureq::put(&format!("{base}/$/access/anonymous"));
+    assert_eq!(
+        call(as_key(put, limited), Some(&json!({"anonymous": false}))).0,
+        403
+    );
+    for (method, path) in [
+        ("GET", "/$/access"),
+        ("DELETE", &format!("/$/access/keys/{id}?confirm=self")),
+        ("GET", "/$/server"),
+        ("GET", "/$/metrics"),
+        ("GET", "/$/limits"),
+        ("PUT", "/$/limits/rinf"),
+        ("POST", "/$/sleep?interval=1"),
+        ("POST", "/$/datasets?name=other&type=mem"),
+        ("POST", "/$/datasets?name=rinf&location=/tmp/rinf"),
+        ("POST", "/$/compact/assets"),
+        ("DELETE", "/$/datasets/assets"),
+    ] {
+        let (status, answer) = ask(method, path, limited);
+        assert_eq!(status, 403, "{method} {path}: {answer}");
+    }
+    let get = ureq::get(&format!("{base}/$/access"));
+    let basic = get.set("Authorization", "Basic bGVlOmxlZS1zZWNyZXQ=");
+    assert_eq!(call(basic, None).0, 403);
+    // Nor a request as someone else.
+    let view = ureq::get(&format!("{base}/rinf/sparql?query=ASK%7B%7D"))
+        .set("X-TripleTrail-View-As", "https://example.org/people/admin");
+    assert_eq!(call(as_key(view, limited), None).0, 403);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+    // It may follow its own dataset (this one has no log to give), not promote it.
+    #[cfg(feature = "replication")]
+    for (method, path, refused) in [
+        ("GET", "/$/replication/rinf", false),
+        ("POST", "/$/replication/rinf/promote", true),
+        ("GET", "/$/replication/assets", true),
+    ] {
+        let (status, answer) = ask(method, path, limited);
+        assert_eq!(status == 403, refused, "{method} {path}: {status} {answer}");
+    }
+
+    // Its own dataset: the pages, the shapes, the data, and what an admin of it does.
+    for (method, path) in [
+        ("GET", "/$/datasets/rinf"),
+        ("GET", "/$/datasets/rinf/shapes"),
+        ("GET", "/$/stats/rinf"),
+        ("GET", "/$/tasks"),
+        ("POST", "/$/compact/rinf"),
+        ("DELETE", "/$/datasets/rinf"),
+    ] {
+        let (status, answer) = ask(method, path, limited);
+        assert!(status < 300, "{method} {path}: {status} {answer}");
+    }
+
+    // It is no other way in: the only admin key without a limit stays.
+    let (status, answer) = ask(
+        "DELETE",
+        &format!("/$/access/keys/{}?confirm=self", &hash("admin")[..8]),
+        "admin",
+    );
+    assert_eq!(status, 409, "{answer}");
+    assert!(answer.to_string().contains("last way in"), "{answer}");
+    // The limited one goes without a question.
+    assert_eq!(
+        ask("DELETE", &format!("/$/access/keys/{id}"), "admin").0,
+        204
+    );
 }
 
 #[test]

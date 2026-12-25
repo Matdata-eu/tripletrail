@@ -32,6 +32,7 @@ mod hnsw;
 mod idstring;
 mod idtree;
 mod idvalue;
+pub mod language;
 mod measures;
 mod misspelt;
 #[doc(hidden)]
@@ -2147,6 +2148,17 @@ impl Engine {
         Self::parse_update(update).map(|_| ())
     }
 
+    /// As [`Engine::check_update`], with values for its variables
+    /// ([`UpdateOptions::substitutions`]). Those of variables the update does not have are
+    /// taken out of `substitutions`, for a protocol that ignores them.
+    pub fn check_bound_update(
+        update: &str,
+        substitutions: &mut Vec<(Variable, Term)>,
+    ) -> Result<(), Error> {
+        let update = Self::parse_update(update)?;
+        bindings::keep_used(&update, substitutions)
+    }
+
     /// Whether every operation of `update` only removes data: `DELETE DATA`, `DELETE WHERE`,
     /// `DELETE` without `INSERT`, `CLEAR` and `DROP`. False when it does not parse. A server
     /// lets such updates through when a dataset is over its storage quota.
@@ -2680,6 +2692,30 @@ impl Engine {
     /// Sends the values a remote SERVICE, a Facade-X database source, or a vertex parameter
     /// of the pgr and path services joins on along with it (see [`bind_join::bind_join`]).
     fn bind_join(&self, query: &mut spargebra::Query, options: &QueryOptions) -> Result<(), Error> {
+        self.bind_join_on(query, &mut |select, shared| {
+            let QueryResults::Solutions(solutions) = self.evaluate(select, options.clone())? else {
+                unreachable!("a SELECT query")
+            };
+            let mut rows = Vec::new();
+            for solution in solutions {
+                if rows.len() == bind_join::BIND_JOIN_MAX_ROWS {
+                    return Ok(None);
+                }
+                let solution = solution?;
+                rows.push(shared.iter().map(|v| solution.get(v).cloned()).collect());
+            }
+            Ok(Some(rows))
+        })
+    }
+
+    /// [`Engine::bind_join`] with the pattern around a SERVICE evaluated by `run`, as a
+    /// `SELECT DISTINCT` of the variables given: on the data the query is about, which is not
+    /// the store's when shapes are validated (#2016).
+    fn bind_join_on(
+        &self,
+        query: &mut spargebra::Query,
+        run: &mut bind_join::Select<'_, Error>,
+    ) -> Result<(), Error> {
         let fx = self.fx.as_ref().filter(|fx| fx.has_databases());
         // A Facade-X database source, and a compatibility report (#952), take the LIMIT.
         let takes = |iri: &str, inner: &spargebra::algebra::GraphPattern| {
@@ -2741,8 +2777,8 @@ impl Engine {
                 base_iri,
             } => (dataset.clone(), pattern, base_iri.clone()),
         };
-        let mut run = |outer: spargebra::algebra::GraphPattern,
-                       shared: &[Variable]|
+        let mut select = |outer: spargebra::algebra::GraphPattern,
+                          shared: &[Variable]|
          -> Result<bind_join::Rows, Error> {
             let query = spargebra::Query::Select {
                 dataset: dataset.clone(),
@@ -2754,20 +2790,9 @@ impl Engine {
                 },
                 base_iri: base_iri.clone(),
             };
-            let QueryResults::Solutions(solutions) = self.evaluate(query, options.clone())? else {
-                unreachable!("a SELECT query")
-            };
-            let mut rows = Vec::new();
-            for solution in solutions {
-                if rows.len() == bind_join::BIND_JOIN_MAX_ROWS {
-                    return Ok(None);
-                }
-                let solution = solution?;
-                rows.push(shared.iter().map(|v| solution.get(v).cloned()).collect());
-            }
-            Ok(Some(rows))
+            run(query, shared)
         };
-        bind_join::bind_join(pattern, &binds, &mut run)
+        bind_join::bind_join(pattern, &binds, &mut select)
     }
 
     /// [`Engine::bind_join`] for the `WHERE` of an update's first operation, when it is a
@@ -4170,16 +4195,64 @@ impl Engine {
         options: &UpdateOptions,
     ) -> Result<Option<UpdateCounts>, Error> {
         let hints = Hints::parse(update).map_err(Error::Request)?;
-        self.scope(hints, || self.update_hinted(update, options))
+        self.scope(hints, || {
+            let update = self.with_validity(|| {
+                Self::parse_update_with_base(update, options.base_iri.as_deref())
+            })?;
+            self.update_parsed(update, options)
+        })
     }
 
-    fn update_hinted(
+    /// Runs several updates as one: all of them or none. Each is a text with the values of its
+    /// own variables, bound as [`UpdateOptions::substitutions`], which are left empty here.
+    pub fn update_all(
         &self,
-        update: &str,
+        updates: &[(String, Vec<(Variable, Term)>)],
         options: &UpdateOptions,
     ) -> Result<Option<UpdateCounts>, Error> {
-        let mut update = self
-            .with_validity(|| Self::parse_update_with_base(update, options.base_iri.as_deref()))?;
+        let texts: Vec<&str> = updates.iter().map(|(text, _)| text.as_str()).collect();
+        let hints = Hints::parse(&texts.join("\n")).map_err(Error::Request)?;
+        self.scope(hints, || {
+            let update = self.with_validity(|| {
+                let mut all = spargebra::Update {
+                    base_iri: None,
+                    operations: Vec::new(),
+                };
+                for (text, substitutions) in updates {
+                    let mut update =
+                        Self::parse_update_with_base(text, options.base_iri.as_deref())?;
+                    if !substitutions.is_empty() {
+                        bindings::bind_update(&mut update, substitutions)?;
+                    }
+                    all.base_iri = update.base_iri.or(all.base_iri);
+                    all.operations.append(&mut update.operations);
+                }
+                Ok::<_, Error>(all)
+            })?;
+            self.update_parsed(update, options)
+        })
+    }
+
+    fn update_parsed(
+        &self,
+        mut update: spargebra::Update,
+        options: &UpdateOptions,
+    ) -> Result<Option<UpdateCounts>, Error> {
+        // The request's fault, before anything is written (#2067). With SILENT it goes on, as
+        // SPARQL has it.
+        if update.operations.iter().any(|o| {
+            matches!(
+                o,
+                spargebra::GraphUpdateOperation::Load { silent: false, .. }
+            )
+        }) {
+            return Err(Error::Request(
+                "LOAD is not supported: nothing is fetched from an address. Fetch the file and \
+                 send it to the Graph Store (POST /{dataset}/data?graph=IRI), or use the Import \
+                 page or tripletrail load"
+                    .into(),
+            ));
+        }
         if let Some((default, named)) = &options.using {
             for operation in &mut update.operations {
                 if let spargebra::GraphUpdateOperation::DeleteInsert { using, .. } = operation {

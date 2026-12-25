@@ -5,9 +5,10 @@
 //!
 //! Every dataset `{ds}` has:
 //!
-//! - `/{ds}/query` (`GET ?query=`, `POST` form or `application/sparql-query`),
+//! - `/{ds}/query` and `/{ds}/sparql` (`GET ?query=`, `POST` form or
+//!   `application/sparql-query`): queries only,
 //! - `/{ds}/update` (`POST` form or `application/sparql-update`),
-//! - `/{ds}/sparql` and `/{ds}`: queries and updates,
+//! - `/{ds}`: queries and updates,
 //! - `/{ds}/data` (`GET`/`HEAD`/`PUT`/`POST`/`DELETE`, `?graph=<iri>` or `?default`; without
 //!   either, the whole dataset), and `/{ds}/get` (read only),
 //! - `/{ds}/explain`: evaluates a query and returns its plan with row counts and timings,
@@ -31,6 +32,7 @@ mod access_review;
 mod admin;
 mod api_security;
 pub mod auto_compact;
+mod json_number;
 mod kept;
 #[doc(hidden)]
 pub use admin::store_info_json;
@@ -118,6 +120,7 @@ mod slow_log;
 mod sso;
 mod stop;
 pub mod testing;
+mod text_results;
 mod threads;
 mod tiles;
 #[cfg(feature = "tls")]
@@ -421,6 +424,9 @@ pub struct Options {
     /// Where audit lines also go: `udp://HOST:PORT` or `tcp://HOST:PORT`, a syslog collector.
     #[cfg(feature = "enterprise")]
     pub audit_syslog: Option<String>,
+    /// Changes are refused while the audit log cannot be written.
+    #[cfg(feature = "enterprise")]
+    pub audit_required: bool,
 }
 
 /// The edition of this build: `open` (Apache-2.0) or `enterprise` (#734).
@@ -546,6 +552,8 @@ impl Default for Options {
             audit_reads: false,
             #[cfg(feature = "enterprise")]
             audit_syslog: None,
+            #[cfg(feature = "enterprise")]
+            audit_required: false,
         }
     }
 }
@@ -1173,9 +1181,12 @@ impl Server {
                     .as_deref()
                     .map(tripletrail_enterprise::syslog::Shipper::start)
                     .transpose()?;
-                Some(tripletrail_enterprise::audit::Log::open_licensed(
-                    path, ship, &status,
-                )?)
+                let log = tripletrail_enterprise::audit::Log::open_licensed(path, ship, &status)?;
+                if options.audit_required {
+                    log.require()
+                        .map_err(|e| format!("--audit-required: {e}"))?;
+                }
+                Some(log)
             }
             None => None,
         };
@@ -1551,6 +1562,33 @@ fn past_the_grant(e: &tripletrail::store::DatasetError) -> bool {
     )
 }
 
+/// A fault of the server that says its disk is full is a 507, as a write over the dataset's own
+/// quota is, and says what to do.
+fn disk_full(status: u16, message: String) -> (u16, String) {
+    // As Linux and macOS, and Windows, say it, and Rust for an error without a system's code.
+    let full = [
+        "No space left on device",
+        "Disk quota exceeded",
+        "not enough space on the disk",
+        "no storage space",
+    ];
+    if status != 500 || !full.iter().any(|f| message.contains(f)) {
+        return (status, message);
+    }
+    // See `persist::Durable` in the store.
+    let then = if message.contains("an earlier write to the write-ahead log failed") {
+        "free space on it, then restart the server"
+    } else {
+        "free space on it, then write again"
+    };
+    (
+        507,
+        format!(
+            "The server's disk is full, so nothing was written: {then}; reads still work ({message})"
+        ),
+    )
+}
+
 impl From<tripletrail::Error> for HttpError {
     fn from(e: tripletrail::Error) -> Self {
         let message = e.to_string();
@@ -1583,8 +1621,7 @@ impl From<tripletrail::Error> for HttpError {
                     | tripletrail::oxigraph::sparql::UpdateEvaluationError::GraphDoesNotExist(_),
                 )
                 | tripletrail::store::DatasetError::StoreUpdate(
-                    tripletrail::store::UpdateError::GraphAlreadyExists(_)
-                    | tripletrail::store::UpdateError::GraphDoesNotExist(_),
+                    tripletrail::store::UpdateError::GraphDoesNotExist(_),
                 ),
             ) => Self(400, message),
             tripletrail::Error::Loader(_)
@@ -1682,19 +1719,35 @@ impl Reply {
         }
     }
 
-    /// A body written by `write` on another thread while it is being sent.
+    /// A body written by `write` on another thread while it is being sent. An error before
+    /// anything of the body is ready is the answer's status; a later one cuts the body off, so
+    /// that a client doesn't take it for a whole one (#2052).
     pub(crate) fn stream(
         content_type: &str,
         write: impl FnOnce(&mut dyn Write) -> std::io::Result<()> + Send + 'static,
     ) -> Result<Self, HttpError> {
-        let (reader, mut writer) = std::io::pipe()?;
+        let (mut pipe, writer) = std::io::pipe()?;
+        // Stays an error when `write` panics.
+        let outcome = Arc::new(Mutex::new(Err(std::io::Error::other(
+            "the answer ended before it was complete",
+        ))));
+        let written = outcome.clone();
         run_deep(move || {
-            let mut buffered = std::io::BufWriter::with_capacity(64 * 1024, &mut writer);
-            // An error here (a timeout, the client leaving) ends the body early.
-            if write(&mut buffered).is_ok() {
-                let _ = buffered.flush();
-            }
+            let mut buffered = std::io::BufWriter::with_capacity(64 * 1024, writer);
+            // An error here is a timeout, the client leaving, or data the format can't hold.
+            let result = write(&mut buffered).and_then(|()| buffered.flush());
+            *written.lock_unpoisoned() = result;
+            // Without writing what is left in the buffer after an error. This closes the pipe,
+            // after the outcome is set.
+            drop(buffered.into_parts());
         });
+        let mut first = vec![0; 8 * 1024];
+        let n = pipe.read(&mut first)?;
+        first.truncate(n);
+        if n == 0 {
+            std::mem::replace(&mut *outcome.lock_unpoisoned(), Ok(())).map_err(io_to_http)?;
+        }
+        let reader = std::io::Cursor::new(first).chain(Streamed { pipe, outcome });
         Ok(Self {
             status: 200,
             content_type: Some(content_type.to_owned()),
@@ -1702,6 +1755,22 @@ impl Reply {
             length: None,
             headers: Vec::new(),
         })
+    }
+}
+
+/// The rest of a [`Reply::stream`]: at the end of the pipe, whether that is the whole body.
+struct Streamed {
+    pipe: std::io::PipeReader,
+    outcome: Arc<Mutex<std::io::Result<()>>>,
+}
+
+impl Read for Streamed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.pipe.read(buf)?;
+        if n == 0 && !buf.is_empty() {
+            std::mem::replace(&mut *self.outcome.lock_unpoisoned(), Ok(()))?;
+        }
+        Ok(n)
     }
 }
 
@@ -1938,10 +2007,49 @@ fn answered_at_once(request: &Request) -> bool {
         }
 }
 
+/// Whether a request to a dataset's own address (`/{ds}`) is one of the Graph Store, for what
+/// `/{ds}/data` serves, rather than of the SPARQL Protocol: Jena's connection to a Fuseki
+/// server uses that one address for everything (#2087).
+///
+/// A `GET` of no graph and no query keeps answering the service description, which is one graph,
+/// unless its client asks for a format of quads, as Jena does to fetch a dataset.
+fn asks_graph_store(request: &Request, params: &Params) -> bool {
+    use tiny_http::Method;
+    if params.has("query") || params.has("update") {
+        return false;
+    }
+    match request.method() {
+        Method::Put | Method::Delete => true,
+        Method::Post => posts_rdf(request),
+        Method::Get | Method::Head => {
+            params.has("default")
+                || params.has("graph")
+                || match params.get("format").or_else(|| params.get("output")) {
+                    Some(_) => false,
+                    None => accepted(request)
+                        .first()
+                        .and_then(|t| rdf_formats::Format::from_media_type(t))
+                        .is_some_and(|f| {
+                            f.supports_datasets()
+                                && !matches!(f, rdf_formats::Format::Rdf(RdfFormat::JsonLd { .. }))
+                        }),
+                }
+        }
+        _ => false,
+    }
+}
+
+/// Whether the body of a `POST` is RDF, or files of it, by its `Content-Type`.
+fn posts_rdf(request: &Request) -> bool {
+    content_type(request).is_some_and(|t| {
+        t == "multipart/form-data" || rdf_formats::Format::from_media_type(&t).is_some()
+    })
+}
+
 /// Whether `request` takes a dataset's writer lock (#1036), told from its method, path and
 /// `Content-Type` alone: a SPARQL update (to `…/update`, or with `Content-Type:
 /// application/sparql-update` to `…/sparql` or the dataset), an RDF Patch, a Graph Store write
-/// (`…/data`) and a REST API write (`…/api/…`). Other requests, a POST that only reads
+/// (`…/data`, or the dataset) and a REST API write (`…/api/…`). Other requests, a POST that only reads
 /// included, stay on the workers; so does an update sent as a form to `…/sparql`, which only
 /// its body tells from a query.
 fn takes_writer_lock(request: &Request) -> bool {
@@ -1973,7 +2081,12 @@ fn takes_writer_lock(request: &Request) -> bool {
         });
     match service {
         "update" | "patch" | "data" | "api" => true,
-        "sparql" => sparql_update,
+        // A dataset's own address, which takes Graph Store writes too (#2087).
+        _ if segments.len() == 1 && !routes::DATASET_SERVICES.contains(&service) => {
+            sparql_update
+                || matches!(request.method(), Method::Put | Method::Delete)
+                || (*request.method() == Method::Post && posts_rdf(request))
+        }
         _ => segments.len() == 1 && sparql_update,
     }
 }
@@ -2243,6 +2356,12 @@ fn handle(state: &Arc<State>, mut request: Request) {
     }
     let _running = InFlight::new(&state.in_flight);
     let started = Instant::now();
+    // Its queries stop when its client goes away (ent#251), until the answer is sent.
+    let (stop, _) = stop::Stop::new(None);
+    let _watch = (!answered_at_once(&request))
+        .then(|| stop::watch(request.socket_fd(), &stop))
+        .flatten();
+    let _answering = stop::enter(Some(Arc::clone(&stop)));
     let mut context = Context::default();
     // A trace left on this worker (by a panic between `enter` and `take`) is never another
     // request's.
@@ -2305,7 +2424,10 @@ fn handle(state: &Arc<State>, mut request: Request) {
         }
         routed => routed,
     };
+    // What a query stopped with its request failed with is the request's end, not a timeout.
+    let routed = routed.map_err(|e| stop.error().unwrap_or(e));
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
+        let (status, message) = disk_full(status, message);
         context.trip = metrics::Trip::of_error(status, &message);
         // The map's queries were all busy (#1544), or a dataset is still being opened
         // (#1580): a turn comes soon.
@@ -2702,6 +2824,13 @@ fn send_reply(
         .any(|(name, _)| *name == "X-Result-Incomplete");
     let close = !finish_expected_body(&mut request);
     if let Some(t) = &reply.content_type {
+        // Turtle and N3 are UTF-8, and HTTP clients that know the old default of `text/*` take
+        // them for Latin-1 unless told (#2055). As Fuseki does.
+        let t = match t.as_str() {
+            "text/turtle" => "text/turtle; charset=utf-8",
+            "text/n3" => "text/n3; charset=utf-8",
+            t => t,
+        };
         headers.extend(header("Content-Type", t));
     }
     for (name, value) in &reply.headers {
@@ -3068,13 +3197,35 @@ fn charset(content_type: &str) -> Option<&str> {
     })
 }
 
-/// The first language of the request's `Accept-Language`, if it names one.
-pub(crate) fn first_language(request: &Request) -> Option<String> {
-    request_header(request, "Accept-Language").and_then(|v| {
-        v.split(',')
-            .map(|t| t.split(';').next().unwrap_or_default().trim().to_owned())
-            .find(|t| !t.is_empty() && t != "*")
-    })
+/// The languages of the request's `Accept-Language`, the most wanted first and separated by
+/// commas (`nl-BE,nl,fr`), as [`tiles::label_rank`] reads them, if it names any (#2058).
+pub(crate) fn languages(request: &Request) -> Option<String> {
+    languages_of(request_header(request, "Accept-Language")?)
+}
+
+/// The languages one reader is served in at most: a header can hold any number.
+const MAX_LANGUAGES: usize = 8;
+
+fn languages_of(header: &str) -> Option<String> {
+    let mut wanted: Vec<(f32, &str)> = header
+        .split(',')
+        .filter_map(|part| {
+            let (tag, parameters) = part.split_once(';').unwrap_or((part, ""));
+            let tag = tag.trim();
+            let q = parameters
+                .split(';')
+                .find_map(|p| p.trim().strip_prefix(['q', 'Q'])?.trim().strip_prefix('='))
+                .and_then(|q| q.trim().parse().ok())
+                .unwrap_or(1.0);
+            // `q=0`: not this one. `*`, any language, is what is left anyway.
+            (tiles::is_language_tag(tag) && q > 0.0).then_some((q, tag))
+        })
+        .collect();
+    // Stable: of two wanted as much, the first.
+    wanted.sort_by(|a, b| b.0.total_cmp(&a.0));
+    wanted.truncate(MAX_LANGUAGES);
+    let tags: Vec<&str> = wanted.into_iter().map(|(_, tag)| tag).collect();
+    (!tags.is_empty()).then(|| tags.join(","))
 }
 
 pub(crate) fn request_header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
@@ -3274,6 +3425,29 @@ fn route(
             {
                 return ui::tools(state, request, &segments[1..], &method, None, false);
             }
+            // So do the admin UI's own (#2062): the page asks for the key when the server
+            // refuses it the list of datasets. `/` leads to them.
+            Err(_)
+                if state.options.ui
+                    && matches!(segments.as_slice(), ["$", "ui", ..])
+                    && matches!(method, Method::Get | Method::Head) =>
+            {
+                return ui::serve(state, request, &segments[2..], None);
+            }
+            Err(HttpError(401, _))
+                if (state.options.ui || state.options.tools)
+                    && segments.is_empty()
+                    && params.0.is_empty()
+                    && matches!(method, Method::Get | Method::Head)
+                    && request_header(request, "Accept")
+                        .is_some_and(|a| a.contains("text/html")) =>
+            {
+                let mut reply = Reply::empty(302);
+                reply
+                    .headers
+                    .push(("Location", ui::home(&state.options).to_owned()));
+                return Ok(reply);
+            }
             Err(e) => return Err(e),
         };
         let real = header(auth::VIEW_AS).map(|_| caller.clone());
@@ -3434,9 +3608,16 @@ fn route(
                     _ => None,
                 };
                 match (segments.as_slice(), named, single) {
-                    ([_], Some(entry), _) => (entry, "sparql"),
+                    ([_], Some(entry), _) => {
+                        let graphs = asks_graph_store(request, &params);
+                        (entry, if graphs { "data" } else { "sparql" })
+                    }
                     ([_, tree, ..], Some(entry), _) if DATASET_TREES.contains(tree) => {
                         (entry, *tree)
+                    }
+                    // `/{ds}/sparql` takes queries only, as on Fuseki: it is `/{ds}/query`.
+                    ([_, "sparql"], Some(entry), _) | (["sparql"], None, Some(entry)) => {
+                        (entry, "query")
                     }
                     ([_, service], Some(entry), _) if SERVICES.contains(service) => {
                         (entry, *service)
@@ -3628,7 +3809,7 @@ fn route(
             let timeout = context
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
-            let view = View::of(context).reading(first_language(request));
+            let view = View::of(context).reading(languages(request));
             // Many records in one transaction (#1152), or the rows of a CSV file (#1155).
             if segments[2..] == ["batch"] || segments[2..] == ["import"] {
                 let csv = segments[2] == "import";
@@ -3840,7 +4021,7 @@ fn route(
                     })
                 }
             };
-            let view = View::of(context).reading(first_language(request));
+            let view = View::of(context).reading(languages(request));
             return rest::graphql::answer(state, entry, graphql, &base, timeout, &view, writes);
         }
         "search" => {
@@ -3886,12 +4067,12 @@ fn route(
             let timeout = context
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
-            // The language of the names of the keys (#1736) and of the labels (#1775), as for
+            // The languages of the names of the keys (#1736) and of the labels (#1775), as for
             // the map's facets.
             let lang = params
                 .get("lang")
                 .map(str::to_owned)
-                .or_else(|| first_language(request))
+                .or_else(|| languages(request))
                 .unwrap_or_else(|| "en".to_owned());
             let view = View::of(context).reading(Some(lang.clone()));
             match what {
@@ -3979,21 +4160,22 @@ fn route(
             ogc::refresh_collections(state, &entry, reader);
             // The request's end (#878): its queries stop after --map-timeout, or when its client
             // closes the connection; what they made then is not kept.
-            let (stop, _limit) = stop::Stop::new(state.options.map_timeout);
-            let _watch = stop::watch(request.socket_fd(), &stop);
+            let stop = stop::current().unwrap_or_else(|| stop::Stop::new(None).0);
+            let _limit = stop.limit(state.options.map_timeout);
             let mut view = tiles::map_view(state, &entry, View::of(context));
             view.stop = Some(Arc::clone(&stop));
+            view.turns = true;
             let ended = |reply: Result<Reply, HttpError>| match stop.error() {
                 Some(e) => Err(e),
                 None => reply,
             };
             if service == "tiles" {
                 let base = format!("{}/{}/tiles", public_origin(state, request), segments[0]);
-                // The language of the map's labels (#260): `lang`, else the browser's first.
+                // The languages of the map's labels (#260): `lang`, else the browser's.
                 let lang = params
                     .get("lang")
                     .map(str::to_owned)
-                    .or_else(|| first_language(request))
+                    .or_else(|| languages(request))
                     .unwrap_or_else(|| "en".to_owned());
                 return ended(tiles::route(
                     state,
@@ -4015,7 +4197,7 @@ fn route(
             let lang = params
                 .get("lang")
                 .map(str::to_owned)
-                .or_else(|| first_language(request))
+                .or_else(|| languages(request))
                 .unwrap_or_else(|| "en".to_owned());
             // A browser (`text/html` before any JSON type in `Accept`) gets the HTML pages.
             context.vary_accept = true;
@@ -4168,6 +4350,9 @@ pub(crate) fn protocol(
             }
             Some("application/sparql-query") => {
                 query = Some(read_body(request, state.options.max_body)?)
+            }
+            Some("application/sparql-update") if service == "query" => {
+                return Err(HttpError(415, queries_only(path)));
             }
             Some("application/sparql-update") => {
                 update = Some(read_body(request, state.options.max_body)?)
@@ -4371,6 +4556,7 @@ pub(crate) fn protocol(
             Ok(update_answer(request, context, counts))
         }
         (_, Some(_), Some(_)) => Err(HttpError::bad_request("Both a query and an update")),
+        ("query", None, Some(_)) => Err(HttpError::bad_request(queries_only(path))),
         ("query" | "sparql" | "update", None, None)
             if matches!(method, Method::Get | Method::Head) =>
         {
@@ -4386,7 +4572,7 @@ pub(crate) fn protocol(
                 params,
                 path,
                 &name,
-                read_only,
+                read_only || service == "query",
                 context.readable.as_ref(),
             )
         }
@@ -4399,6 +4585,14 @@ pub(crate) fn protocol(
             }
         ))),
     }
+}
+
+/// Why an update sent to `path`, an address that takes queries only, is refused.
+fn queries_only(path: &str) -> String {
+    let dataset = path.rsplit_once('/').map_or("", |(dataset, _)| dataset);
+    format!(
+        "{path} takes queries only: send updates to {dataset}/update, or to {dataset}, which takes both"
+    )
 }
 
 /// The `$name=<term>` parameters of a SPARQL Protocol request (#1522): values for the
@@ -4953,14 +5147,18 @@ pub(crate) struct View {
     /// API, REST and search, which read through this view. `None`: the server's
     /// `--query-memory` alone. Not part of [`View::fingerprint`]: it changes no answer.
     pub(crate) query_memory: Option<u64>,
-    /// The end of the request the view reads for (#878): its queries stop with it, when it
-    /// runs past `--map-timeout` or its client goes away. Not part of [`View::fingerprint`].
+    /// The end of the request the view reads for (#878): its queries stop with it, when its
+    /// client goes away or, for the map and the OGC API, it runs past `--map-timeout`. Not part of [`View::fingerprint`].
     pub(crate) stop: Option<Arc<stop::Stop>>,
+    /// Whether its queries wait for a turn among those of the map's requests (#1544). Not part
+    /// of [`View::fingerprint`].
+    pub(crate) turns: bool,
     /// Where the request's time goes, for the slow query log (#885): its queries and steps
     /// are added here. Not part of [`View::fingerprint`].
     pub(crate) steps: Option<slow_log::Steps>,
-    /// The language of the request's reader (`Accept-Language`, or the search's `lang`), for
-    /// the labels of resources that have them in several (#1775); English when it says none.
+    /// The languages of the request's reader (`Accept-Language`, or the search's `lang`), the
+    /// most wanted first, separated by commas, for the labels of resources that have them in
+    /// several (#1775, #2058); English when it says none.
     /// Not part of [`View::fingerprint`]: what is kept for a view holds no such label.
     pub(crate) lang: Option<String>,
 }
@@ -4971,7 +5169,7 @@ impl View {
         Self { lang, ..self }
     }
 
-    /// The language to pick labels in.
+    /// The languages to pick labels in ([`tiles::label_rank`]).
     pub(crate) fn language(&self) -> &str {
         self.lang.as_deref().unwrap_or("en")
     }
@@ -4982,7 +5180,8 @@ impl View {
             graphs: context.readable.clone(),
             rows: context.row_rules.clone(),
             query_memory: context.limits.query_memory(None),
-            stop: None,
+            stop: stop::current(),
+            turns: false,
             steps: context.steps.clone(),
             lang: None,
         }
@@ -5019,6 +5218,7 @@ impl View {
     pub(crate) fn detached(&self) -> Self {
         Self {
             stop: None,
+            turns: false,
             steps: None,
             ..self.clone()
         }
@@ -5161,6 +5361,8 @@ pub(crate) fn may_write_as(
     context: &Context,
 ) -> Result<(), HttpError> {
     may_write_by_rights(state, request, context)?;
+    #[cfg(feature = "enterprise")]
+    audit::may_change(state)?;
     // A leader whose lease ran out takes no write (#778).
     #[cfg(feature = "replication")]
     if let Some(entry) = &context.dataset {
@@ -5352,13 +5554,20 @@ fn with_query_memory(engine: Engine, limits: &limits::Limits, asked: Option<u64>
     }
 }
 
+/// `engine` for a query that stops after `timeout`, or when the client of the request this
+/// thread answers goes away (ent#251), while the [`Deadline`] is kept.
 pub(crate) fn with_deadline(engine: &Engine, timeout: Option<Duration>) -> (Engine, Deadline) {
-    let Some(timeout) = timeout else {
+    let request = stop::current();
+    if timeout.is_none() && request.is_none() {
         return (engine.clone(), Deadline::NONE);
-    };
+    }
     // Its own token, cancelled too with the request's (#878).
     let (engine, token) = engine.with_child_cancellation();
-    (engine, Deadline::after(timeout, token))
+    let deadline = match timeout {
+        Some(timeout) => Deadline::after(timeout, token.clone()),
+        None => Deadline::NONE,
+    };
+    (engine, deadline.or_end_of(request.map(|r| r.join(token))))
 }
 
 /// Media types from an `Accept` header, best first (by `q`, then order, with CSV and TSV after
@@ -5417,10 +5626,45 @@ fn results_format(request: &Request, params: &Params) -> Result<QueryResultsForm
             _ => {}
         }
     }
-    Err(HttpError(
-        406,
-        format!("No supported results format in {}", types.join(", ")),
-    ))
+    if refuses_others(request) {
+        return Err(HttpError(
+            406,
+            format!("No supported results format in {}", types.join(", ")),
+        ));
+    }
+    Ok(QueryResultsFormat::Json)
+}
+
+/// Whether `Accept` refuses every type it does not name (`*/*;q=0`). Without that, a client
+/// that names only types the server does not write gets the default one, as on Fuseki (#2078):
+/// what a library sends by itself is often not in its user's hands.
+fn refuses_others(request: &Request) -> bool {
+    request_header(request, "Accept").is_some_and(|accept| {
+        accept.split(',').any(|item| {
+            let mut parts = item.split(';').map(str::trim);
+            parts.next() == Some("*/*")
+                && parts
+                    .filter_map(|p| p.strip_prefix("q="))
+                    .any(|q| q.parse::<f32>().is_ok_and(|q| q == 0.0))
+        })
+    })
+}
+
+/// Whether the request asks for `SELECT` results as a text table (#2078): `output=text`, or
+/// `text/plain` before the other formats of `Accept`.
+fn wants_text_results(request: &Request, params: &Params) -> bool {
+    match params.get("format").or_else(|| params.get("output")) {
+        Some(f) => matches!(f.to_ascii_lowercase().as_str(), "text" | "text/plain"),
+        None => accepted(request)
+            .iter()
+            .find(|t| {
+                matches!(
+                    t.as_str(),
+                    "text/plain" | "*/*" | "application/*" | "text/*" | "application/json"
+                ) || QueryResultsFormat::from_media_type(t).is_some()
+            })
+            .is_some_and(|t| t == "text/plain"),
+    }
 }
 
 /// The GeoParquet media type: `SELECT` results as a GeoParquet file.
@@ -5503,11 +5747,6 @@ fn rdf_format(
     default: RdfFormat,
     quads: bool,
 ) -> Result<RdfFormat, HttpError> {
-    // JSON-LD holds one graph as well as a dataset, as TriG does.
-    let pick = |f: RdfFormat| {
-        (quads || !f.supports_datasets() || matches!(f, RdfFormat::TriG | RdfFormat::JsonLd { .. }))
-            .then_some(f)
-    };
     if let Some(f) = params.get("format").or_else(|| params.get("output")) {
         let format = match f.to_ascii_lowercase().as_str() {
             "turtle" | "ttl" => Some(RdfFormat::Turtle),
@@ -5516,11 +5755,11 @@ fn rdf_format(
             "trig" => Some(RdfFormat::TriG),
             "xml" | "rdfxml" | "rdf/xml" => Some(RdfFormat::RdfXml),
             "jsonld" | "json-ld" => RdfFormat::from_extension("jsonld"),
+            // A SELECT's text table (#2078); a graph's text is Turtle, as on Fuseki.
+            "text" => Some(RdfFormat::Turtle),
             other => RdfFormat::from_media_type(other),
         };
-        return format
-            .and_then(pick)
-            .ok_or_else(|| HttpError(406, format!("Unsupported RDF format {f}")));
+        return format.ok_or_else(|| HttpError(406, format!("Unsupported RDF format {f}")));
     }
     let types = accepted(request);
     if types.is_empty() {
@@ -5532,17 +5771,20 @@ fn rdf_format(
         if t == "application/json" && !quads {
             continue;
         }
-        if let Some(f) = RdfFormat::from_media_type(t).and_then(pick) {
+        if let Some(f) = RdfFormat::from_media_type(t) {
             return Ok(f);
         }
         if matches!(t.as_str(), "*/*" | "text/*" | "application/*") {
             return Ok(default);
         }
     }
-    Err(HttpError(
-        406,
-        format!("No supported RDF format in {}", types.join(", ")),
-    ))
+    if refuses_others(request) {
+        return Err(HttpError(
+            406,
+            format!("No supported RDF format in {}", types.join(", ")),
+        ));
+    }
+    Ok(default)
 }
 
 /// [`rdf_format`], with RDF/JSON and TriX (#831) too: for the Graph Store and the results
@@ -5554,34 +5796,19 @@ fn graph_format(
     quads: bool,
 ) -> Result<rdf_formats::Format, HttpError> {
     use rdf_formats::Format;
-    // TriX and the binary formats hold one graph as well as a dataset, as TriG does.
-    let pick = |f: Format| {
-        (quads
-            || !f.supports_datasets()
-            || matches!(
-                f,
-                Format::Rdf(RdfFormat::TriG) | Format::TriX | Format::Thrift | Format::Protobuf
-            ))
-        .then_some(f)
-    };
     if let Some(f) = params.get("format").or_else(|| params.get("output")) {
         if let Some(extra) = Format::from_name(f).or_else(|| match Format::from_media_type(f) {
             Some(Format::Rdf(_)) | None => None,
             extra => extra,
         }) {
-            return pick(extra)
-                .ok_or_else(|| HttpError(406, format!("Unsupported RDF format {f}")));
+            return Ok(extra);
         }
         return rdf_format(request, params, default, quads).map(Format::Rdf);
     }
     for t in &accepted(request) {
         match Format::from_media_type(t) {
             Some(Format::Rdf(_)) => break,
-            Some(extra) => {
-                if let Some(f) = pick(extra) {
-                    return Ok(f);
-                }
-            }
+            Some(extra) => return Ok(extra),
             None if matches!(t.as_str(), "*/*" | "text/*" | "application/*") => break,
             None => {}
         }
@@ -5666,6 +5893,7 @@ fn run_query(
     let _ = geoparquet;
     let results_format = results_format(request, params);
     let graph_format = graph_format(request, params, RdfFormat::Turtle, false);
+    let text = wants_text_results(request, params);
     let (engine, deadline) = with_deadline(engine, timeout);
     // A caller who reads only some graphs (#203) is not told whether the cache answered: a
     // miss after a hit would tell that a write happened, in graphs it may not read too.
@@ -5688,16 +5916,23 @@ fn run_query(
     let evaluate = || -> Result<(&'static str, Body, Option<usize>), HttpError> {
         Ok(match results {
             QueryResults::Boolean(value) => {
-                let format = results_format?;
                 let mut data = Vec::new();
-                QueryResultsSerializer::from_format(format)
-                    .serialize_boolean_to_writer(&mut data, value)?;
+                let media = if text {
+                    writeln!(data, "{value}")?;
+                    text_results::TEXT
+                } else {
+                    let format = results_format?;
+                    // Jena's CSV answer to an ASK is a table of one value (#2078).
+                    if format == QueryResultsFormat::Csv {
+                        write!(data, "_askResult\r\n{value}\r\n")?;
+                    } else {
+                        QueryResultsSerializer::from_format(format)
+                            .serialize_boolean_to_writer(&mut data, value)?;
+                    }
+                    format.media_type()
+                };
                 let length = data.len();
-                (
-                    format.media_type(),
-                    Box::new(std::io::Cursor::new(data)),
-                    Some(length),
-                )
+                (media, Box::new(std::io::Cursor::new(data)), Some(length))
             }
             #[cfg(feature = "geoparquet")]
             QueryResults::Solutions(solutions) if geoparquet => {
@@ -5731,15 +5966,17 @@ fn run_query(
             }
             QueryResults::Solutions(mut solutions) => {
                 let binary = wants_binary_results(request, params);
-                // Thrift and Protobuf are not among the formats `results_format` knows.
-                let format = match binary {
-                    Some(_) => QueryResultsFormat::Json,
-                    None => results_format?,
+                // These are not among the formats `results_format` knows.
+                let format = if text || binary.is_some() {
+                    QueryResultsFormat::Json
+                } else {
+                    results_format?
                 };
                 let variables = solutions.variables().to_vec();
                 // An answer on term ids (#11) is written from its ids, each term once.
                 if budget.max.is_none()
                     && binary.is_none()
+                    && !text
                     && let Some(answer) = solutions
                         .attachment()
                         .and_then(|a| Arc::clone(a).downcast::<tripletrail::IdSolutions>().ok())
@@ -5788,6 +6025,17 @@ fn run_query(
                     .map(|s| s.map_err(std::io::Error::other));
                 let rows = head.into_iter().map(Ok).chain(rest);
                 let sink = Sink::default();
+                if text {
+                    let (body, length) = Pulled::start(
+                        sink.clone(),
+                        rows,
+                        text_results::TextResults::start(variables, sink),
+                        |s, row| s.serialize(row),
+                        |s| s.finish(),
+                        deadline,
+                    )?;
+                    return Ok((text_results::TEXT, body, length));
+                }
                 if let Some(encoding) = binary {
                     let serializer = BinaryResults::start(encoding, variables, sink.clone())?;
                     let (body, length) = Pulled::start(
@@ -6052,6 +6300,11 @@ impl Read for Pulled {
 fn io_to_http(e: std::io::Error) -> HttpError {
     match e.downcast::<tripletrail::oxigraph::sparql::QueryEvaluationError>() {
         Ok(e) => tripletrail::Error::from(e).into(),
+        // What a serializer refuses: the data has no form in the format asked for.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => HttpError(
+            406,
+            format!("{e}. Ask for another format, such as Turtle or N-Triples"),
+        ),
         Err(e) => e.into(),
     }
 }
@@ -6594,7 +6847,6 @@ mod tests {
         let form = Some("application/x-www-form-urlencoded");
         for (method, path, kind) in [
             (Method::Post, "/ds/update", form),
-            (Method::Post, "/ds/sparql", update),
             (Method::Post, "/ds", update),
             (Method::Post, "/ds/patch", Some("application/rdf-patch")),
             (Method::Put, "/ds/data?default", Some("text/turtle")),
@@ -6608,6 +6860,7 @@ mod tests {
             (Method::Get, "/ds/data?default", None),
             (Method::Post, "/ds/query", form),
             (Method::Post, "/ds/sparql", form),
+            (Method::Post, "/ds/sparql", update),
             (Method::Post, "/ds/graphql", Some("application/json")),
             (Method::Post, "/ds/shacl", Some("text/turtle")),
             (Method::Post, "/ds/search/similar", form),

@@ -974,6 +974,19 @@ fn landing(entry: &Entry, base: &str) -> Value {
 /// The media type of the queryables.
 const SCHEMA: &str = "application/schema+json";
 
+impl Collection {
+    /// Whether values of the property `key` may be an `xsd:gYear` or an `xsd:gYearMonth`, going
+    /// by its schema: those are declared as text, as what holds values of several datatypes is.
+    fn may_be_years(&self, key: &str) -> bool {
+        self.schemas.get(key).is_none_or(|schema| {
+            !matches!(
+                schema["type"].as_str(),
+                Some("integer" | "number" | "boolean")
+            ) && schema.get("format").is_none()
+        })
+    }
+}
+
 /// `…/queryables`: the properties a `filter` may name, as a JSON Schema. A property that a
 /// Part 4 write cannot change is `readOnly` (#1097), so that QGIS does not offer it for editing
 /// nor send it: one whose path is not one predicate (or its inverse), and every property of a
@@ -1985,6 +1998,11 @@ fn make_collections_in(
     view: &View,
     profiles: &[NamedNode],
 ) -> Result<Vec<Collection>, HttpError> {
+    // Those of the whole dataset are kept for every request: the client of the one that makes
+    // them does not stop them, as a query that failed for it could pass for an answer (a
+    // geometry way read whole, [`Ways::narrowed`](crate::geometry_ways::Ways::narrowed)).
+    // Those of a limited view stop, and are not kept then.
+    let _outside = view.stop.is_none().then(|| crate::stop::enter(None));
     let shapes = crate::shapes::projected_in(state, entry, reader, view, profiles)?;
     let mut collections = collections_of(&shapes)?;
     if reader == Reader::Map && view.fingerprint().is_none() && profiles.is_empty() {
@@ -2813,14 +2831,14 @@ impl QueryTurns {
 
     /// Waits for a turn for a query of the request `view` reads for, at most `timeout`: 503
     /// when the request stops first (its client left, or `--map-timeout` passed) or the time
-    /// runs out. Work that is no request's (a warm-up, a facet index build: `view.stop` is
-    /// None) runs at once: it is kept for every request, one build at a time.
+    /// runs out. Other work (`view.turns` is false) runs at once: other requests' queries, and
+    /// what is kept for every request (a warm-up, a facet index build), one build at a time.
     pub(crate) fn take(
         &self,
         view: &View,
         timeout: Option<Duration>,
     ) -> Result<Turn<'_>, HttpError> {
-        if view.stop.is_none() {
+        if !view.turns {
             return Ok(Turn {
                 of: None,
                 held: false,
@@ -3120,6 +3138,7 @@ fn items(
         let mut scope = cql2::Scope {
             features: features.clone(),
             forms: &mut forms,
+            may_be_years: &|key| collection.may_be_years(key),
         };
         filter.push_str(&cql2::to_sparql(
             cql,
@@ -3878,6 +3897,10 @@ fn geometries(
                     .filter(|g| Some(g.geometry.coords_count()) == most)
                     .collect()
             };
+            if let [one] = kept[..] {
+                let geometry = tripletrail::geo::as_geojson_value(one, Some(DEGREE_DECIMALS));
+                return (f, geometry.unwrap_or_default());
+            }
             let mut texts: Vec<String> = kept
                 .into_iter()
                 .filter_map(|g| tripletrail::geo::as_geojson(g))
@@ -4058,9 +4081,16 @@ pub(crate) fn value(term: &Term) -> Option<Value> {
                 if let Ok(n) = l.value().parse::<i64>() {
                     return Some(n.into());
                 }
-                if let Ok(n) = l.value().parse::<f64>()
-                    && let Some(n) = serde_json::Number::from_f64(n)
-                {
+                // A decimal or a big integer with all its digits (#2006).
+                let double = d == xsd::DOUBLE || d == xsd::FLOAT;
+                if let Some(n) = if double {
+                    l.value()
+                        .parse()
+                        .ok()
+                        .and_then(serde_json::Number::from_f64)
+                } else {
+                    crate::json_number::exact(l.value())
+                } {
                     return Some(Value::Number(n));
                 }
             }
@@ -4528,6 +4558,7 @@ mod tests {
         let (stop, _deadline) = crate::stop::Stop::new(None);
         let request = View {
             stop: Some(Arc::clone(&stop)),
+            turns: true,
             ..View::default()
         };
         let first = turns.take(&request, None).unwrap();

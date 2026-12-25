@@ -426,6 +426,7 @@ curl -s http://localhost:7878/scratch/query -H 'Accept: text/csv' \
 
 <!-- test: output -->
 ```text
+_askResult
 false
 ```
 

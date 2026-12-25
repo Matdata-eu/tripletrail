@@ -2213,14 +2213,40 @@ type Labelled = HashMap<LabelledKey, HashMap<String, Option<String>>>;
 /// reader's language, then its primary language (`en` for `en-GB`, either way round), then
 /// English, then no language, then any other.
 pub(crate) fn label_rank(lang: Option<&str>, wanted: &str) -> u8 {
-    let primary = |t: &str| t.split('-').next().unwrap_or(t).to_ascii_lowercase();
-    match lang {
-        Some(l) if l.eq_ignore_ascii_case(wanted) => 0,
-        Some(l) if primary(l) == primary(wanted) => 1,
-        Some(l) if primary(l) == "en" => 2,
-        None => 3,
-        Some(_) => 4,
+    match lang.map(|l| wanted_rank(l, wanted)) {
+        Some(Ok(rank)) => rank,
+        Some(Err(after)) if primary(lang.unwrap_or_default()).eq_ignore_ascii_case("en") => after,
+        None => (wanted.split(',').count() * 2).min(usize::from(u8::MAX - 3)) as u8 + 1,
+        Some(Err(after)) => after + 2,
     }
+}
+
+/// How well a label in `lang` suits a reader of `wanted`, languages separated by commas with the
+/// most wanted first: 0 for the first of them, 1 for another variety of it (`en-GB` and `en`,
+/// either way round), 2 and 3 for the second, and so on. `Err` when it is none of them, with
+/// the rank after them all.
+pub(crate) fn wanted_rank(lang: &str, wanted: &str) -> Result<u8, u8> {
+    let mut rank = 0u8;
+    for w in wanted.split(',').map(str::trim) {
+        if lang.eq_ignore_ascii_case(w) {
+            return Ok(rank);
+        }
+        if primary(lang).eq_ignore_ascii_case(primary(w)) {
+            return Ok(rank.saturating_add(1));
+        }
+        // As far as a rank goes, with room for the three after it.
+        rank = rank.saturating_add(2).min(u8::MAX - 3);
+    }
+    Err(rank)
+}
+
+fn primary(tag: &str) -> &str {
+    tag.split('-').next().unwrap_or(tag)
+}
+
+/// Whether `tag` can be a language tag: letters, digits and hyphens only.
+pub(crate) fn is_language_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 
 /// Names the facets of `answers` (each one collection's [`facet_counts`]) in `lang`, where

@@ -108,7 +108,7 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
 - **No files or URLs:**
   - Facade-X on a server reads no files and no URLs (`location=` is refused). The one
     exception is the Import page, whose queries read only the file just uploaded.
-  - SPARQL `LOAD` is not supported.
+  - SPARQL `LOAD` is not run: a 400, and `LOAD SILENT` does nothing.
 - **Bounded queries:** a query built from data, such as a `SERVICE ?endpoint` bound by a
   triple, still only reaches allowed endpoints.
 
@@ -146,6 +146,11 @@ TripleTrail cannot do these for you:
 
 - **Authentication** before the port is reachable by anyone who should not write:
   `--auth-config`, or at least `--update-token` and `--admin-token`.
+- **Addresses that write:** without tokens or `--auth-config`, whoever reaches one of these can
+  change data: `/{ds}/update`, `/{ds}`, `/{ds}/data`, `/{ds}/patch`, `/{ds}/api/…`,
+  `/{ds}/ogc/…`, `/{ds}/graphql`, `/{ds}/import/…`, `/repositories/{ds}/…`, and the admin API under `/$/`. On a server with one dataset, the services also answer without
+  `/{ds}` (`/update`, `/data`). `/{ds}/query` and `/{ds}/sparql` take queries only, so a proxy that
+  offers nothing but queries lets through those two and blocks the rest.
 - **TLS:** HTTPS from a reverse proxy or the server itself. Passwords and keys travel with
   every request.
 - **Host names:** `--allowed-host` with the names the server is reached by, and `--cors`

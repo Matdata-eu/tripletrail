@@ -277,3 +277,44 @@ def test_flush_optimize_and_read_only(tmp_path):
     memory = ox.Store()
     memory.flush()
     memory.optimize()
+
+
+def test_rdflib_store_finds_and_removes_what_it_gives():
+    # #2038: rdflib rewrote the literal, and the store had no such triple.
+    rdflib = pytest.importorskip("rdflib")
+    from tripletrail.rdflib import TripleTrailStore
+
+    xsd = "http://www.w3.org/2001/XMLSchema#"
+    for text, datatype in [
+        ("2026-01-02T03:04:05Z", "dateTime"),
+        ("01", "integer"),
+        ("1.5e0", "double"),
+        ("1", "boolean"),
+        ("+5", "int"),
+    ]:
+        e = Engine()
+        e.load(f'<{EX}s> <{EX}p> "{text}"^^<{xsd}{datatype}> .', "ttl")
+        g = rdflib.Dataset(store=TripleTrailStore(store=e)).default_graph
+        [t] = g
+        assert str(t[2]) == text and t in g and list(g.subjects(t[1], t[2])) == [t[0]]
+        assert t[2].toPython() == rdflib.Literal(text, datatype=t[2].datatype).toPython()
+        g.remove(t)
+        assert len(g) == 0, text
+
+
+def test_rdflib_store_takes_the_bindings_rdflib_takes():
+    # #2045
+    rdflib = pytest.importorskip("rdflib")
+    from rdflib import Literal
+
+    query = f"SELECT ?s WHERE {{ ?s <{EX}code> ?c }}"
+    for g in (rdflib.Graph(store="TripleTrail"), rdflib.Graph()):
+        for n in range(5):
+            g.add((rdflib.URIRef(f"{EX}{n}"), rdflib.URIRef(EX + "code"), Literal(f"B{n}")))
+        assert len(list(g.query(query, initBindings={"?c": Literal("B1")}))) == 1
+        assert len(list(g.query(query, initBindings={"c": Literal("B1"), "yy": Literal("B1"), "zz": Literal(1)}))) == 1
+        assert len(list(g.query(query, initBindings={"zz": Literal("B1")}))) == 5
+        g.update(f"DELETE {{ ?s ?p ?c }} WHERE {{ ?s ?p ?c }}", initBindings={"?c": Literal("B1"), "zz": Literal(1)})
+        assert len(g) == 4
+    with pytest.raises(RuntimeError, match="has no"):
+        Engine().query(query, substitutions={ox.Variable("zz"): ox.Literal("B1")})

@@ -101,7 +101,8 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   `&&`, `||` (with SPARQL's error rules), `sameTerm`, `=` and `!=` between variables, IRIs and
   literals (values of different literals are compared by the evaluator), `isIRI` /
   `isBlank` / `isLiteral` / `isNumeric`, `LANG(?v) = "x"`, `langMatches(LANG(?v), "x")` and
-  `DATATYPE(?v) = <iri>`; the last three decode each distinct literal once. `?v IN (…)` and
+  `DATATYPE(?v) = <iri>` (`LANG` gives the form of RFC 5646, `en-GB`, so `"en-gb"` equals none,
+  #2073); the last three decode each distinct literal once. `?v IN (…)` and
   `?v NOT IN (…)` over IRIs and literals look each row up in a hash set of the items' ids, and
   compare a literal by value only with the literal items of another kind (`1` and `1.0`):
   1,000 IRIs over 133k rows 933 → 16 ms, against 11 ms for the same list as `VALUES`. A chain
@@ -438,16 +439,21 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   and the id executor read it (#363).
 - **SPARQL Update.** `Store::update` runs a whole request as one transaction, with `WHERE`
   patterns evaluated by the caller's evaluator on the data as the earlier operations left it.
-  Graphs exist as long as they hold quads: `CREATE GRAPH` records nothing, and `CLEAR`/`DROP` of
-  an empty graph fails unless `SILENT`. `LOAD` is not supported (there is no HTTP client) and
-  fails unless `SILENT`.
+  Graphs exist as long as they hold quads: `CREATE GRAPH` records nothing. As on Fuseki,
+  `CREATE` of a graph with data and `DROP` of one without succeed, and `CLEAR` of one without
+  fails unless `SILENT`. `LOAD` is not run (nothing is fetched from an address): the
+  engine refuses it, and with `SILENT` it does nothing.
 - **On disk.** `Store::open(dir)` keeps the data in a directory as a numbered checkpoint
   (dictionary plus the eight segments) and a write-ahead log in N-Quads.
   - Every commit is in the log and synced before it returns. The sync happens after the
     writer lock is let go (group commit, #709): commits that queued meanwhile append to the
     log too, and one sync covers them all. A commit is visible to readers once applied, up
-    to one sync before it returns. After a failed sync the store refuses writes until it is
-    reopened.
+    to one sync before it returns. A write that fails is not there after a reopen: what the
+    log has of a transaction that could not be written whole (a full disk) is taken out again
+    at once, and the next one is written in its place. After a failed sync, the transactions
+    that were not synced are taken out of the log, and the store refuses writes and
+    checkpoints until it is reopened; until then its readers still see them. A bulk load whose
+    checkpoint cannot be written is undone in memory too.
   - Bulk loads write a new checkpoint instead, except a load of at most 100,000 quads
     into a store that already holds data, which is logged like a transaction: posting a few
     triples to a large dataset does not rewrite it.

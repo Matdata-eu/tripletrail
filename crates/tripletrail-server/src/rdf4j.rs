@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use tiny_http::{Method, Request};
 use tripletrail::Engine;
 use tripletrail::geo::sync::{LockUnpoisoned, RwLockUnpoisoned};
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use tripletrail::oxigraph::model::{
     BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Quad, Term,
@@ -72,12 +73,20 @@ pub(crate) struct Rdf4j {
     transactions: Mutex<HashMap<String, Transaction>>,
 }
 
+/// The text of an update, and the values the request gives its variables (`$name=`, #2083).
+type BoundUpdate = (String, Vec<(Variable, Term)>);
+
+/// `text`, which has no variables to give a value to.
+fn unbound(text: String) -> BoundUpdate {
+    (text, Vec::new())
+}
+
 struct Transaction {
     dataset: String,
     /// Who began it; only they may use it.
     agent: Option<String>,
-    /// SPARQL update operations, applied in order at commit.
-    operations: Vec<String>,
+    /// SPARQL updates with the values of their variables, applied in order at commit.
+    operations: Vec<BoundUpdate>,
     /// Bytes of `operations`, held to the upload limit.
     size: usize,
     touched: Instant,
@@ -248,9 +257,15 @@ fn repository(
                 })?;
                 let update = prepare_update(state, entry, params, update)?;
                 crate::update_within_quota(context, || {
-                    tripletrail::Engine::update_only_removes(&update)
+                    tripletrail::Engine::update_only_removes(&update.0)
                 })?;
-                run_update(&limits, params, engine, &update, context.row_rules.as_ref())?;
+                run_update(
+                    &limits,
+                    params,
+                    engine,
+                    &[update],
+                    context.row_rules.as_ref(),
+                )?;
                 return Ok(Reply::empty(204));
             }
             context.operation = Some(if method == Method::Delete {
@@ -269,7 +284,7 @@ fn repository(
                     let quads = read_statements(&limits, request, params)?;
                     if let Some(rules) = &context.row_rules {
                         let update = insert_data(&quads);
-                        run_update(&limits, params, engine, &update, Some(rules))?;
+                        run_update(&limits, params, engine, &[unbound(update)], Some(rules))?;
                     } else {
                         engine.load_quads(quads)?;
                     }
@@ -285,12 +300,24 @@ fn repository(
                         clear(params)?
                     };
                     let update = format!("{cleared} ;\n{}", insert_data(&quads));
-                    run_update(&limits, params, engine, &update, context.row_rules.as_ref())?;
+                    run_update(
+                        &limits,
+                        params,
+                        engine,
+                        &[unbound(update)],
+                        context.row_rules.as_ref(),
+                    )?;
                     Ok(Reply::empty(204))
                 }
                 Method::Delete => {
                     let update = delete_pattern(params)?;
-                    run_update(&limits, params, engine, &update, context.row_rules.as_ref())?;
+                    run_update(
+                        &limits,
+                        params,
+                        engine,
+                        &[unbound(update)],
+                        context.row_rules.as_ref(),
+                    )?;
                     Ok(Reply::empty(204))
                 }
                 other => Err(HttpError(405, format!("{other} is not allowed here"))),
@@ -528,12 +555,17 @@ fn transaction(
     }
     let engine = &entry.engine;
     // The queued changes of a transaction together stay within the upload limit.
-    let queue = |operation: String| -> Result<(), HttpError> {
+    let queue = |operation: BoundUpdate| -> Result<(), HttpError> {
         let mut transactions = state.rdf4j.transactions.lock_unpoisoned();
         let t = transactions
             .get_mut(id)
             .ok_or_else(|| HttpError(404, format!("Unknown transaction: {id}")))?;
-        t.size += operation.len();
+        t.size += operation.0.len()
+            + operation
+                .1
+                .iter()
+                .map(|(v, t)| v.as_str().len() + t.to_string().len())
+                .sum::<usize>();
         if let Some(limit) = limits.max_upload
             && t.size > limit
         {
@@ -556,7 +588,7 @@ fn transaction(
             context.operation = Some(Operation::Upload);
             crate::within_quota(context)?;
             let quads = read_statements(&limits, request, params)?;
-            queue(insert_data(&quads))?;
+            queue(unbound(insert_data(&quads)))?;
             Ok(Reply::empty(200))
         }
         "DELETE" => {
@@ -587,7 +619,7 @@ fn transaction(
                 )?);
             }
             if !updates.is_empty() {
-                queue(updates.join(" ;\n"))?;
+                queue(unbound(updates.join(" ;\n")))?;
             }
             Ok(Reply::empty(200))
         }
@@ -601,7 +633,7 @@ fn transaction(
             // Checked now, so an error shows here and not at commit.
             let update = prepare_update(state, entry, params, &update)?;
             crate::update_within_quota(context, || {
-                tripletrail::Engine::update_only_removes(&update)
+                tripletrail::Engine::update_only_removes(&update.0)
             })?;
             queue(update)?;
             Ok(Reply::empty(200))
@@ -649,8 +681,9 @@ fn transaction(
                     .lock_unpoisoned()
                     .get(id)
                     .is_none_or(|t| {
-                        t.operations.is_empty()
-                            || tripletrail::Engine::update_only_removes(&t.operations.join(" ;\n"))
+                        t.operations
+                            .iter()
+                            .all(|(u, _)| tripletrail::Engine::update_only_removes(u))
                     })
             })?;
             let t = state
@@ -664,7 +697,7 @@ fn transaction(
                     &limits,
                     params,
                     engine,
-                    &t.operations.join(" ;\n"),
+                    &t.operations,
                     context.row_rules.as_ref(),
                 )?;
             }
@@ -975,13 +1008,15 @@ fn skip_token(chars: &[char], i: usize) -> usize {
 
 /// An update from a request, as RDF4J's server reads it: with its `baseURI` and the prefixes
 /// it may use without declaring them, checked for syntax. Datasets of updates
-/// (`using-graph-uri`, `remove-graph-uri`, ...) are refused rather than ignored.
+/// (`using-graph-uri`, `remove-graph-uri`, ...) are refused rather than ignored. With the
+/// values of its variables (`$name=`): one of a variable the update does not have is ignored, as
+/// RDF4J does and as queries do here.
 fn prepare_update(
     state: &State,
     entry: &Entry,
     params: &Params,
     update: &str,
-) -> Result<String, HttpError> {
+) -> Result<BoundUpdate, HttpError> {
     for name in [
         "using-graph-uri",
         "using-named-graph-uri",
@@ -1010,7 +1045,12 @@ fn prepare_update(
                 .map_or(update.as_str(), |(rest, _)| rest.as_str()),
         )
         .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
-    Ok(update)
+    let mut values = bindings(params)?;
+    if !values.is_empty() {
+        tripletrail::Engine::check_bound_update(&update, &mut values)
+            .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
+    }
+    Ok((update, values))
 }
 
 /// Prefixes RDF4J's SPARQL parser knows without a declaration.
@@ -1191,6 +1231,13 @@ fn query_options(params: &Params, union: bool) -> Result<tripletrail::QueryOptio
         dataset.set_default_graph_as_union();
         options.dataset = Some(dataset);
     }
+    options.substitutions = bindings(params)?;
+    Ok(options)
+}
+
+/// The values a request gives variables: its `$name` parameters.
+fn bindings(params: &Params) -> Result<Vec<(Variable, Term)>, HttpError> {
+    let mut values = Vec::new();
     for (name, value) in &params.0 {
         if let Some(var) = name.strip_prefix('$') {
             let var = Variable::new(var)
@@ -1198,17 +1245,17 @@ fn query_options(params: &Params, union: bool) -> Result<tripletrail::QueryOptio
             let value = Term::from_str(value).map_err(|e| {
                 HttpError::bad_request(format!("MALFORMED QUERY: ${}: {e}", var.as_str()))
             })?;
-            options.substitutions.push((var, value));
+            values.push((var, value));
         }
     }
-    Ok(options)
+    Ok(values)
 }
 
 fn run_update(
     limits: &Limits,
     params: &Params,
     engine: &Engine,
-    update: &str,
+    updates: &[BoundUpdate],
     row_rules: Option<&tripletrail::RowRules>,
 ) -> Result<(), HttpError> {
     let timeout = timeout(limits, params)?;
@@ -1218,7 +1265,8 @@ fn run_update(
         ..Default::default()
     };
     engine
-        .update_with_options(update, &options)
+        .update_all(updates, &options)
+        .map(|_| ())
         .map_err(|e| match HttpError::from(e) {
             HttpError(400, m) => HttpError(400, format!("MALFORMED QUERY: {m}")),
             other => other,
@@ -1359,9 +1407,9 @@ fn statements(
                     continue;
                 }
                 if format.supports_datasets() {
-                    serializer.serialize_quad(&quad)?;
+                    serializer.write_quad(&quad)?;
                 } else {
-                    serializer.serialize_triple(quad.as_ref())?;
+                    serializer.write_triple(quad.as_ref())?;
                 }
             }
         }

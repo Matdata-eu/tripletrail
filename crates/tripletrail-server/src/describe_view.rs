@@ -246,11 +246,6 @@ fn tts(local: &str) -> NamedNode {
     NamedNode::new_unchecked(format!("{TTS}{local}"))
 }
 
-/// The primary subtag of a language tag (`en` of `en-GB`).
-fn primary(tag: &str) -> &str {
-    tag.split('-').next().unwrap_or(tag)
-}
-
 fn local_name(iri: &str) -> &str {
     let cut = iri.rfind(['#', '/', ':']).map_or(0, |i| i + 1);
     match &iri[cut..] {
@@ -302,17 +297,18 @@ impl Ctx<'_> {
             .collect()
     }
 
-    /// The best literal among `values`: in the page's language, else without one, else any.
+    /// The best literal among `values`: in the first of the reader's languages it has, else without one, else any.
     fn pick(&self, values: impl IntoIterator<Item = Term>) -> Option<String> {
         let mut best: Option<(u8, String)> = None;
         for v in values {
             let Term::Literal(l) = v else { continue };
-            let rank = match l.language() {
-                Some(lang) if lang.eq_ignore_ascii_case(self.lang) => 0,
-                // `en-GB` and `en`, either way round.
-                Some(lang) if primary(lang).eq_ignore_ascii_case(primary(self.lang)) => 1,
-                None => 2,
-                Some(_) => 3,
+            let rank = match l
+                .language()
+                .map(|l| crate::tiles::wanted_rank(l, self.lang))
+            {
+                Some(Ok(rank)) => rank,
+                None => u8::MAX - 1,
+                Some(Err(_)) => u8::MAX,
             };
             if best.as_ref().is_none_or(|(r, _)| rank < *r) {
                 best = Some((rank, l.value().to_owned()));
@@ -1672,7 +1668,7 @@ pub(crate) fn build(
     if outgoing.is_empty() && incoming_quads.is_empty() {
         return Ok(None);
     }
-    let types: Vec<NamedNode> = index
+    let mut types: Vec<NamedNode> = index
         .get(&rdf::TYPE.into_owned())
         .map(|&i| &outgoing[i].1)
         .into_iter()
@@ -1682,6 +1678,8 @@ pub(crate) fn build(
             _ => None,
         })
         .collect();
+    // Of several most specific ones the first by IRI, as the Explore page takes it (#2037).
+    types.sort_unstable();
     let classes = with_superclasses(&ctx, &types);
     let nodes = node_shapes(&ctx, &classes);
     // The label paths of the shapes, then the usual label properties.
@@ -2532,7 +2530,12 @@ pub(crate) fn build(
         geometries,
         context,
         label: ctx.label(iri),
-        classes: types.iter().map(|t| ctx.link(t)).collect(),
+        // Its own classes, the most specific first.
+        classes: classes
+            .iter()
+            .filter(|c| types.contains(c))
+            .map(|t| ctx.link(t))
+            .collect(),
         iri: iri.clone(),
         badges,
         groups,
@@ -2554,7 +2557,9 @@ fn value_json(v: &Value) -> Json {
     match v {
         Value::Iri(l) => json!({"type": "uri", "value": l.iri.as_str(), "label": l.label}),
         Value::Literal(l) => match l.language() {
-            Some(lang) => json!({"type": "literal", "value": l.value(), "xml:lang": lang}),
+            Some(lang) => {
+                json!({"type": "literal", "value": l.value(), "xml:lang": tripletrail::language::format_language_tag(lang)})
+            }
             None => {
                 json!({"type": "literal", "value": l.value(), "datatype": l.datatype().as_str()})
             }
@@ -2727,7 +2732,11 @@ fn html_value(out: &mut String, links: &PageLinks<'_>, v: &Value, viewer: &str) 
         Value::Literal(l) => {
             let _ = write!(out, "<span class=\"lit\">{}</span>", escape(l.value()));
             if let Some(lang) = l.language() {
-                let _ = write!(out, " <small class=\"dt\">@{}</small>", escape(lang));
+                let _ = write!(
+                    out,
+                    " <small class=\"dt\">@{}</small>",
+                    escape(&tripletrail::language::format_language_tag(lang))
+                );
             } else if l.datatype() != xsd::STRING {
                 let _ = write!(
                     out,

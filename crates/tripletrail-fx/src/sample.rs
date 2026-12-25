@@ -5,7 +5,9 @@
 
 use crate::{FX, RDF};
 use oxigraph::model::vocab::rdf;
-use oxigraph::model::{NamedNode, NamedOrBlankNodeRef, Quad, Term, Triple, TripleRef};
+use oxigraph::model::{
+    GraphName, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Quad, Term, Triple, TripleRef,
+};
 use std::collections::{HashMap, HashSet};
 
 /// How much of a graph [`FxGraph::sample`] takes.
@@ -20,12 +22,48 @@ pub struct SampleSize {
 }
 
 /// The graph that `SERVICE <iri> { ?s ?p ?o }` matches, from [`crate::FxService::graph`].
-pub struct FxGraph(pub(crate) Vec<Quad>);
+pub struct FxGraph {
+    quads: Vec<Quad>,
+    /// The roots with the named graph of each, when there are several.
+    roots: Vec<(NamedOrBlankNode, String)>,
+}
 
 impl FxGraph {
+    pub(crate) fn new(quads: Vec<Quad>) -> Self {
+        Self {
+            quads,
+            roots: Vec::new(),
+        }
+    }
+
+    /// Whether the source has several roots, as a workbook has one per sheet.
+    pub(crate) fn has_roots(quads: &[Quad]) -> bool {
+        quads.iter().filter(|q| is_root(q)).nth(1).is_some()
+    }
+
+    /// Of quads in the default graph and in the named graph of their root.
+    pub(crate) fn with_roots(mut quads: Vec<Quad>) -> Self {
+        let roots = quads
+            .iter()
+            .filter(|q| is_root(q))
+            .filter_map(|q| match &q.graph_name {
+                GraphName::NamedNode(g) => Some((q.subject.clone(), g.as_str().to_owned())),
+                _ => None,
+            })
+            .collect();
+        quads.retain(|q| q.graph_name.is_default_graph());
+        Self { quads, roots }
+    }
+
+    /// The root containers with the named graph of each, when there are several: the sheets
+    /// of a workbook.
+    pub fn roots(&self) -> &[(NamedOrBlankNode, String)] {
+        &self.roots
+    }
+
     /// Its triples, in the order the source gives them.
     pub fn triples(&self) -> impl Iterator<Item = TripleRef<'_>> {
-        self.0
+        self.quads
             .iter()
             .filter(|q| q.graph_name.is_default_graph())
             .map(|q| TripleRef::new(&q.subject, &q.predicate, &q.object))
@@ -33,9 +71,15 @@ impl FxGraph {
 
     /// Samples of it, one of each size: whole records, from the root down.
     pub fn sample(&self, sizes: &[SampleSize]) -> Vec<Sample> {
-        let mut sampler = Sampler::new(&self.0);
+        let mut sampler = Sampler::new(&self.quads);
         sizes.iter().map(|&size| sampler.take(size)).collect()
     }
+}
+
+/// Whether a quad says that its subject is the root of a source.
+fn is_root(q: &Quad) -> bool {
+    q.predicate.as_ref() == rdf::TYPE
+        && matches!(&q.object, Term::NamedNode(n) if n.as_str().strip_prefix(FX) == Some("Root"))
 }
 
 /// A sample of a graph.

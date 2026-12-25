@@ -10,6 +10,7 @@
 
 use crate::HttpError;
 use tripletrail::Engine;
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{JsonLdProfileSet, RdfFormat, RdfSerializer};
 use tripletrail::oxigraph::model::vocab::{rdf, rdfs, xsd};
 use tripletrail::oxigraph::model::{
@@ -52,7 +53,7 @@ pub(crate) struct Endpoint<'a> {
     /// The endpoint's absolute URL.
     pub(crate) url: String,
     pub(crate) engine: &'a Engine,
-    /// Updates are refused: no `sd:SPARQL11Update`.
+    /// Updates are refused, by the dataset or at this address: no `sd:SPARQL11Update`.
     pub(crate) read_only: bool,
     /// The IRI of the dataset's VoID description (see [`crate::void`]).
     pub(crate) void: String,
@@ -241,7 +242,7 @@ pub(crate) fn serialize(triples: &[Triple], format: RdfFormat) -> Result<Vec<u8>
     }
     let mut writer = serializer.for_writer(Vec::new());
     for triple in triples {
-        writer.serialize_triple(triple)?;
+        writer.write_triple(triple).map_err(crate::io_to_http)?;
     }
     Ok(writer.finish()?)
 }

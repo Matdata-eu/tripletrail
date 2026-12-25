@@ -19,13 +19,20 @@ fn tail(iri: &str) -> &str {
     iri.rsplit(['/', '#', ':']).next().unwrap_or(iri)
 }
 
-/// A shape's name as the page shows it: its label, name, first class or IRI.
+/// A shape's name as the page shows it: its label or name, else the last part of its IRI, so that
+/// several shapes of one class have different names (#2089). A generated shape's IRI is made from
+/// its class, whose name it gets, as does a shape without an IRI.
 fn title(s: &Value) -> String {
     let named = |k: &str| s[k].as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+    let iri = s["iri"].as_str().unwrap_or("");
+    let own_name = !iri.is_empty() && !iri.starts_with("urn:tripletrail:shape:");
     named("label")
         .or_else(|| named("name"))
-        .or_else(|| s["classes"][0].as_str().map(|c| tail(c).to_owned()))
-        .unwrap_or_else(|| tail(s["iri"].as_str().unwrap_or("")).to_owned())
+        .or_else(|| match s["classes"][0].as_str() {
+            Some(class) if !own_name => Some(tail(class).to_owned()),
+            _ => None,
+        })
+        .unwrap_or_else(|| tail(iri).to_owned())
 }
 
 /// `min..max`, or one number when they are the same; `*` for no maximum.

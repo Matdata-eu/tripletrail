@@ -1,6 +1,10 @@
 //! Caller identity (#199): API keys, trusted proxy headers and anonymous access, with the
 //! `auth` configuration of sparql-guard.
 
+#[cfg(all(feature = "enterprise", target_os = "linux"))]
+#[path = "support/audit_gap.rs"]
+mod audit_gap;
+
 use std::path::Path;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
@@ -409,8 +413,50 @@ fn without_users_a_basic_header_is_ignored_as_before() {
         let r = ureq::get(&format!("{base}{public}")).call();
         assert!(r.is_ok(), "{public}: {r:?}");
     }
+    // So do the admin UI's pages and files, which hold no data (#2062): the page asks for the
+    // key. `/` leads a browser to it. What it reads stays closed.
+    let agent = ureq::AgentBuilder::new().redirects(0).build();
+    for page in [
+        "/$/ui/",
+        "/$/ui/map/kg",
+        "/$/ui/app.js",
+        "/$/ui/core/kit.js",
+    ] {
+        for key in [None, Some("wrong-key")] {
+            let mut r = agent.get(&format!("{base}{page}"));
+            if let Some(key) = key {
+                r = r.set("Authorization", &format!("Bearer {key}"));
+            }
+            let r = r.call();
+            assert!(matches!(&r, Ok(r) if r.status() == 200), "{page}: {r:?}");
+        }
+    }
+    let home = agent
+        .get(&format!("{base}/"))
+        .set("Accept", "text/html")
+        .call()
+        .unwrap();
+    assert_eq!(
+        (home.status(), home.header("Location")),
+        (302, Some("/$/ui/"))
+    );
+    for closed in [
+        "/",
+        "/$/datasets",
+        "/$/stats",
+        "/$/server",
+        "/kg/collections",
+    ] {
+        assert!(
+            matches!(
+                agent.get(&format!("{base}{closed}")).call(),
+                Err(ureq::Error::Status(401, _))
+            ),
+            "{closed}"
+        );
+    }
     assert!(matches!(
-        ureq::get(&format!("{base}/$/ui/")).call(),
+        agent.post(&format!("{base}/$/ui/")).call(),
         Err(ureq::Error::Status(401, _))
     ));
     match query(&base, "kg").call() {
@@ -1341,7 +1387,7 @@ fn a_graph_write_grant_writes_only_its_graphs() {
         "COPY GRAPH <urn:wip> TO DEFAULT",
         "COPY GRAPH <urn:wip> TO GRAPH <urn:other>",
         "ADD GRAPH <urn:wip> TO GRAPH <urn:release>",
-        "LOAD <http://127.0.0.1:9/data.ttl> INTO GRAPH <urn:release>",
+        "LOAD SILENT <http://127.0.0.1:9/data.ttl> INTO GRAPH <urn:release>",
         "CLEAR GRAPH <urn:wip> ; DROP GRAPH <urn:release>",
     ] {
         assert_eq!(update("editor", refused), 403, "{refused}");
@@ -5298,6 +5344,25 @@ fn a_dataset_pattern_admin_keeps_its_own_datasets() {
     assert!(datasets_of("/$/tasks", "root", "dataset").contains(&"geo-1".to_owned()));
     assert!(!datasets_of("/$/tasks", "net", "dataset").contains(&"geo-1".to_owned()));
     assert!(datasets_of("/$/tasks", "net", "dataset").contains(&"net-2".to_owned()));
+
+    // Figures and limits of its own datasets, also in the monitor group, and of no other
+    // (#2102).
+    for key in ["net", "netmon"] {
+        let (code, body) = call("GET", "/$/stats", key, &[]);
+        assert_eq!(code, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let mut seen: Vec<&String> = v["datasets"].as_object().unwrap().keys().collect();
+        seen.sort();
+        assert_eq!(seen, ["/net-2", "/net-kept"], "{key}");
+        for path in ["/$/stats/net-2", "/$/stats/net", "/$/limits/net-2"] {
+            ok(call("GET", path, key, &[]));
+        }
+        for path in ["/$/stats/geo-1", "/$/limits/geo-1"] {
+            assert_eq!(call("GET", path, key, &[]).0, 404, "{key} {path}");
+        }
+        refused(call("GET", "/$/limits", key, &[]));
+        refused(call("PUT", "/$/limits/net-2", key, &[]));
+    }
 }
 
 /// DR 0020: with the routes' own checks switched off (tests only), the RDF4J API's writes

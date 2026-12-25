@@ -322,6 +322,14 @@ fn dict_piece_name(n: usize) -> String {
 /// Length and CRC-32 of a written file.
 type Sum = (u64, u32);
 
+#[cfg(test)]
+thread_local! {
+    /// The bytes that this thread's writes to a log have room for, for a test of a full disk.
+    pub(crate) static LOG_ROOM: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The next sync of a log on this thread fails.
+    pub(crate) static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// A writer that keeps the length and CRC-32 of what goes through it.
 struct Summing<W> {
     inner: W,
@@ -769,6 +777,8 @@ struct Synced {
     synced: u64,
     /// Whether a sync is running.
     syncing: bool,
+    /// Whether an entry is being written, so that the end of the log is its writer's.
+    appending: bool,
     /// The generation of the log being written, its length as of the last append, and its
     /// length known to be on disk: where a follower may read up to (#217).
     generation: u64,
@@ -779,6 +789,29 @@ struct Synced {
     failed: Option<(io::ErrorKind, String)>,
 }
 
+impl Synced {
+    /// The error of a failed sync, if there was one.
+    fn check(&self) -> io::Result<()> {
+        match &self.failed {
+            Some((kind, e)) => Err(io::Error::new(
+                *kind,
+                format!("an earlier write to the write-ahead log failed: {e}"),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Takes the transactions that never got to disk out of the log, after a sync that failed:
+    /// their callers get its error, so the next open must not find them. What cannot be
+    /// taken out stays: the next open then reads as far as the log is whole.
+    fn cut_to_synced(&mut self) {
+        if !self.appending && self.file.set_len(self.synced_len).is_ok() {
+            self.len = self.synced_len;
+            let _ = self.file.sync_data();
+        }
+    }
+}
+
 impl Durable {
     fn new(file: File, generation: u64, len: u64) -> Self {
         Self {
@@ -787,6 +820,7 @@ impl Durable {
                 written: 0,
                 synced: 0,
                 syncing: false,
+                appending: false,
                 failed: None,
                 generation,
                 len,
@@ -802,22 +836,49 @@ impl Durable {
 
     /// The error of a failed sync, if there was one.
     fn check(&self) -> io::Result<()> {
-        match &self.lock().failed {
-            Some((kind, e)) => Err(io::Error::new(
-                *kind,
-                format!("an earlier sync of the write-ahead log failed: {e}"),
-            )),
-            None => Ok(()),
-        }
+        self.lock().check()
     }
 
-    /// Notes an append, after which the log is `len` bytes long, and returns its ticket. The
-    /// caller holds the writer lock.
-    fn written(&self, len: u64) -> u64 {
+    /// Before an entry is written to the log: refused after a failed sync, when what was
+    /// written since may not be on disk, and later syncs can report success all the same. The
+    /// caller holds the writer lock, and ends with [`Durable::written`] or
+    /// [`Durable::not_written`].
+    fn write(&self) -> io::Result<()> {
         let mut s = self.lock();
+        s.check()?;
+        s.appending = true;
+        Ok(())
+    }
+
+    /// Notes an append, after which the log is `len` bytes long, and returns its ticket. When a
+    /// sync failed meanwhile, the entry is taken out of the log again, and this is its error.
+    fn written(&self, len: u64) -> io::Result<u64> {
+        let mut s = self.lock();
+        s.appending = false;
+        if s.failed.is_some() {
+            s.cut_to_synced();
+            s.check()?;
+        }
         s.written += 1;
         s.len = len;
-        s.written
+        Ok(s.written)
+    }
+
+    /// Notes that an entry was not written; `cut` says whether what there was of it is out of
+    /// the log again. If not, the log takes no more: an entry after it would complete it.
+    fn not_written(&self, cut: io::Result<()>) {
+        let mut s = self.lock();
+        s.appending = false;
+        if let (Err(e), None) = (cut, &s.failed) {
+            eprintln!(
+                "tripletrail-store: taking a failed write out of the write-ahead log failed \
+                 ({e}): refusing writes until the store is reopened"
+            );
+            s.failed = Some((e.kind(), e.to_string()));
+        }
+        if s.failed.is_some() {
+            s.cut_to_synced();
+        }
     }
 
     /// Notes that the log is now `file`, of `generation`, and that a checkpoint made what was
@@ -859,12 +920,18 @@ impl Durable {
             let file = Arc::clone(&s.file);
             drop(s);
             let result = file.sync_data();
+            #[cfg(test)]
+            let result = if FAIL_SYNC.take() {
+                Err(io::ErrorKind::StorageFull.into())
+            } else {
+                result
+            };
             s = self.lock();
             s.syncing = false;
             match result {
                 // A checkpoint that switched logs meanwhile marked everything synced: the
-                // length is then that of the new log.
-                Ok(()) if target > s.synced => {
+                // length is then that of the new log. After a failure meanwhile the log was cut.
+                Ok(()) if target > s.synced && s.failed.is_none() => {
                     s.synced = target;
                     s.synced_len = target_len;
                 }
@@ -876,10 +943,11 @@ impl Durable {
                         eprintln!(
                             "tripletrail-store: syncing the write-ahead log failed ({e}): \
                              refusing writes until the store is reopened; commits since the \
-                             last good sync may be lost"
+                             last good sync are not kept"
                         );
                     }
                     s.failed = Some((e.kind(), e.to_string()));
+                    s.cut_to_synced();
                 }
             }
             self.done.notify_all();
@@ -998,11 +1066,13 @@ fn record_retired(dir: &Path, generation: u64, len: u64) -> io::Result<()> {
     fs::rename(&tmp, &path)
 }
 
-/// The length of the retired log of `generation`, if [`RETIRED_FILE`] lists it.
+/// The length of the retired log of `generation`, if [`RETIRED_FILE`] lists it. The last line
+/// counts: an earlier one is of a checkpoint that failed, after which the log grew on.
 fn retired_len(dir: &Path, generation: u64) -> Option<u64> {
     fs::read_to_string(dir.join(RETIRED_FILE))
         .ok()?
         .lines()
+        .rev()
         .filter_map(|l| {
             let (g, len) = l.split_once(' ')?;
             Some((g.parse::<u64>().ok()?, len.parse::<u64>().ok()?))
@@ -1379,8 +1449,8 @@ fn geometry_stamps(dir: &Path) -> Vec<(u64, bool)> {
             let mut word = [0; 8];
             file.read_exact(&mut word).ok()?;
             let stamp = u64::from_le_bytes(word);
-            let current = tripletrail_geo::stamp_is_current(stamp, || {
-                // Whether the file holds a BD72 geometry: read as a checkpoint's open does.
+            let current = tripletrail_geo::stamp_is_current(stamp, |_| {
+                // Whether the file holds an affected geometry: read as a checkpoint's open does.
                 Mapped::open(path.clone())
                     .ok()
                     .and_then(|m| {
@@ -2131,9 +2201,55 @@ impl Disk {
         log: &[([u64; 4], bool)],
         decode: impl Fn([u64; 4]) -> Quad + Sync,
     ) -> io::Result<u64> {
-        // After a failed sync, what was written since may not be on disk, and later syncs
-        // can report success all the same: no more writes until the store is reopened.
-        self.durable.check()?;
+        let ticket = self.write_entry(|disk| disk.write_changes(log, decode))?;
+        self.transactions += 1;
+        Ok(ticket)
+    }
+
+    /// Writes one entry to the log with `write`, and returns its ticket. An entry that cannot
+    /// be written whole (a full disk) is taken out again: the lines there are of it would
+    /// otherwise be part of the next transaction when the log is replayed.
+    fn write_entry(&mut self, write: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<u64> {
+        self.durable.write()?;
+        let start = self.log_size;
+        match write(self) {
+            Ok(()) => self.durable.written(self.log_size),
+            Err(e) => {
+                self.log_size = start;
+                let cut = self
+                    .wal
+                    .set_len(start)
+                    .and_then(|()| io::Seek::seek(&mut self.wal, io::SeekFrom::Start(start)));
+                self.durable.not_written(cut.map(|_| ()));
+                Err(e)
+            }
+        }
+    }
+
+    /// Writes `text` at the end of the log.
+    fn write_log(&mut self, text: &str) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(room) = LOG_ROOM.get() {
+            let fits = text.len().min(room);
+            self.wal.write_all(&text.as_bytes()[..fits])?;
+            LOG_ROOM.set(Some(room - fits));
+            if fits < text.len() {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            self.log_size += text.len() as u64;
+            return Ok(());
+        }
+        self.wal.write_all(text.as_bytes())?;
+        self.log_size += text.len() as u64;
+        Ok(())
+    }
+
+    /// Writes the lines of one transaction to the log.
+    fn write_changes(
+        &mut self,
+        log: &[([u64; 4], bool)],
+        decode: impl Fn([u64; 4]) -> Quad + Sync,
+    ) -> io::Result<()> {
         use rayon::prelude::*;
         // Large transactions are written out in parallel, in pieces (#292), a group of pieces
         // at a time so that the text of a large one is never held whole (#382).
@@ -2152,25 +2268,17 @@ impl Disk {
                 })
                 .collect();
             for part in &parts {
-                self.wal.write_all(part.as_bytes())?;
-                self.log_size += part.len() as u64;
+                self.write_log(part)?;
             }
         }
-        let commit = format!("C {}\n", now_millis());
-        self.wal.write_all(commit.as_bytes())?;
-        self.log_size += commit.len() as u64;
-        self.transactions += 1;
-        Ok(self.durable.written(self.log_size))
+        self.write_log(&format!("C {}\n", now_millis()))
     }
 
     /// Records in the log that a bulk load goes into the next checkpoint instead: a restore
     /// from archived logs cannot replay past it.
     pub(crate) fn mark_load(&mut self) -> io::Result<()> {
-        self.durable.check()?;
         let line = format!("L {}\n", now_millis());
-        self.wal.write_all(line.as_bytes())?;
-        self.log_size += line.len() as u64;
-        let ticket = self.durable.written(self.log_size);
+        let ticket = self.write_entry(|disk| disk.write_log(&line))?;
         self.durable.wait(ticket)
     }
 
@@ -2250,38 +2358,60 @@ impl Disk {
         render_wkt: bool,
         reuse: Reuse<'_>,
     ) -> Result<(), StoreError> {
+        // It would keep the writes that a failed sync refused.
+        self.durable.check()?;
         let next = self.generation + 1;
         let target = checkpoint_dir(&self.dir, next);
         let _ = fs::remove_dir_all(&target);
-        let pieces = write_checkpoint(
-            &target,
-            dict,
-            quads,
-            geometries,
-            reuse,
-            render_wkt,
-            self.steps.as_deref(),
-        )?;
-        File::create(wal_path(&self.dir, next))?.sync_all()?;
-        // For followers that read the old log to its end before it is deleted (#217).
-        record_retired(&self.dir, self.generation, self.log_size)?;
         let tmp = self.dir.join("CURRENT.tmp");
-        {
-            let mut f = File::create(&tmp)?;
-            writeln!(f, "{next}")?;
-            f.sync_all()?;
-        }
-        fs::rename(&tmp, self.dir.join("CURRENT"))?;
-        sync_dir(&self.dir)?;
-        self.wal = OpenOptions::new()
-            .append(true)
-            .open(wal_path(&self.dir, next))?;
+        let written = (|| -> Result<_, StoreError> {
+            let pieces = write_checkpoint(
+                &target,
+                dict,
+                quads,
+                geometries,
+                reuse,
+                render_wkt,
+                self.steps.as_deref(),
+            )?;
+            File::create(wal_path(&self.dir, next))?.sync_all()?;
+            {
+                let mut f = File::create(&tmp)?;
+                writeln!(f, "{next}")?;
+                f.sync_all()?;
+            }
+            let wal = OpenOptions::new()
+                .append(true)
+                .open(wal_path(&self.dir, next))?;
+            let to_sync = wal.try_clone()?;
+            // For followers that read the old log to its end before it is deleted (#217).
+            record_retired(&self.dir, self.generation, self.log_size)?;
+            fs::rename(&tmp, self.dir.join("CURRENT"))?;
+            Ok((pieces, wal, to_sync))
+        })();
+        let (pieces, wal, to_sync) = match written {
+            Ok(written) => written,
+            Err(e) => {
+                // What there is of it would keep a full disk full until the next one.
+                let _ = fs::remove_dir_all(&target);
+                let _ = fs::remove_file(wal_path(&self.dir, next));
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        };
+        // From here on this is the checkpoint: nothing fails any more.
+        let synced = sync_dir(&self.dir);
+        self.wal = wal;
         // The checkpoint holds every transaction of the old log, synced or not.
-        self.durable.switch(self.wal.try_clone()?, next);
+        self.durable.switch(to_sync, next);
         self.log_size = 0;
         self.transactions = 0;
         self.dict_pieces = pieces;
         self.generation = next;
+        if let Err(e) = synced {
+            eprintln!("tripletrail-store: the older files are kept, the new ones not synced: {e}");
+            return Ok(());
+        }
         // Every older generation: on Windows, files still mapped (by the store, or by
         // snapshots) cannot be deleted yet, so what is left of them goes at a later
         // checkpoint, once they are let go, or at the next open.
@@ -3234,7 +3364,8 @@ impl GeomBoxes {
         if let Some(frame) = crate::geobin::frame_box(record) {
             self.frame_ordinals.push(o);
             self.frames.push(frame);
-            self.bd72 = self.bd72 || crate::geobin::uses_bd72_grid(record);
+            self.bd72 =
+                self.bd72 || crate::geobin::affected(record, tripletrail_geo::Affected::Bd72Grid);
         }
     }
 }
@@ -3837,11 +3968,17 @@ impl RunWriter {
         Ok(())
     }
 
-    /// The block bytes written so far, read back (when the file cannot be finished).
-    pub(crate) fn read_back(&self) -> io::Result<Vec<u8>> {
+    /// The block bytes written so far, read back (when the file cannot be finished): those in
+    /// the file, then those that never got there, as on a full disk.
+    pub(crate) fn read_back(&mut self) -> io::Result<Vec<u8>> {
         let mut bytes = fs::read(&self.path)?;
-        bytes.drain(..8);
-        bytes.truncate(self.bytes);
+        if let Some(w) = self.w.take() {
+            // Without writing them, which failed already.
+            let (_, held) = w.finish().0.into_parts();
+            bytes.extend(held.map_err(|e| io::Error::other(e.to_string()))?);
+        }
+        bytes.truncate(SEG_MAGIC4.len() + self.bytes);
+        bytes.drain(..SEG_MAGIC4.len());
         Ok(bytes)
     }
 
@@ -3856,6 +3993,10 @@ impl RunWriter {
     ) -> Result<Segment, (StoreError, Vec<u8>)> {
         let written = (|| -> Result<Segment, StoreError> {
             let bytes = self.bytes;
+            // While `w` is there to give back what the file has no room for.
+            if let Some(w) = &mut self.w {
+                w.flush()?;
+            }
             let mut w = self
                 .w
                 .take()
@@ -4199,7 +4340,7 @@ fn read_geometries_file(
             let dict = dict.filter(|d| o >= 1 && o as usize <= d.len())?;
             dict.geometry_record(o)
         };
-        if tripletrail_geo::stamp_is_current(stamp, || part.holds_bd72(&frame_ordinals, &compact)) {
+        if tripletrail_geo::stamp_is_current(stamp, |a| part.holds(a, &frame_ordinals, &compact)) {
             frames = crate::geobin::SavedFrames::new(frame_ordinals, corners)?;
         } else {
             current = false;
@@ -4577,6 +4718,17 @@ fn le64(b: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retired_log_has_the_length_noted_last() {
+        let dir = tripletrail_testdir::tempdir("retired-len");
+        for (generation, len) in [(1, 10), (2, 20), (2, 35), (3, 5)] {
+            record_retired(&dir, generation, len).unwrap();
+        }
+        assert_eq!(retired_len(&dir, 2), Some(35));
+        assert_eq!(retired_len(&dir, 3), Some(5));
+        assert_eq!(retired_len(&dir, 4), None);
+    }
     use crate::id::{Kind, TermId};
     use crate::index::Pattern;
 
@@ -4634,6 +4786,23 @@ mod tests {
 
     /// A written file is flushed, and so is one that is read-only, as a file copied from a
     /// read-only backup is (#1100).
+    /// Block bytes the writer still held when the disk was full come back too.
+    #[test]
+    fn a_segment_file_is_read_back_with_what_never_got_to_disk() {
+        let dir = tripletrail_testdir::tempdir("read-back");
+        let spill = Spill::new(&dir).unwrap();
+        let mut run = spill.writer().unwrap();
+        let blocks: Vec<u8> = (0..100_000u32).flat_map(u32::to_le_bytes).collect();
+        for part in blocks.chunks(3_000) {
+            run.write(part).unwrap();
+        }
+        assert!(fs::metadata(&run.path).unwrap().len() < blocks.len() as u64);
+        assert!(run.read_back().unwrap() == blocks);
+        let mut run = spill.writer().unwrap();
+        run.write(b"few").unwrap();
+        assert_eq!(run.read_back().unwrap(), b"few");
+    }
+
     #[test]
     fn a_read_only_file_is_flushed_too() {
         let dir = tripletrail_testdir::tempdir("sync-file");
@@ -5090,24 +5259,12 @@ mod tests {
                 let stamp = u64::from_le_bytes(file[t + 32..t + 40].try_into().unwrap());
                 (dir, cp, stamp, ordinal)
             };
-        let version = u64::from(tripletrail_geo::TRANSFORM_VERSION);
-        let (dir, cp, stamp, ordinal) = stamped(
-            "geo-no-bd72",
-            &format!("<{epsg}32631> LINESTRING(200000 5600000, 800000 5600000)"),
-        );
-        assert_eq!(stamp, tripletrail_geo::transform_stamp_for(false));
-        assert_eq!(stamp >> 32, u64::from(tripletrail_geo::NO_BD72_GEOMETRY));
-        assert_eq!(geometry_stamps(&cp), [(stamp, true)]);
-        // As an earlier build without a grid saved it: kept, as with any stamp of this version.
-        let path = cp.join("geoms.bin");
-        let mut file = fs::read(&path).unwrap();
-        let t = file.len() - GEO4_TRAILER;
-        for (saved, current) in [
-            (version, true),
-            (version | 0x1234 << 32, true),
-            (999, false),
-        ] {
-            file[t + 32..t + 40].copy_from_slice(&saved.to_le_bytes());
+        // Gives the geometries file of the checkpoint `cp` another stamp.
+        let restamp = |cp: &Path, stamp: u64| {
+            let path = cp.join("geoms.bin");
+            let mut file = fs::read(&path).unwrap();
+            let t = file.len() - GEO4_TRAILER;
+            file[t + 32..t + 40].copy_from_slice(&stamp.to_le_bytes());
             fs::write(&path, &file).unwrap();
             let sums = fs::read_to_string(cp.join(CHECKSUMS)).unwrap();
             let sums: String = sums
@@ -5120,6 +5277,22 @@ mod tests {
                 })
                 .collect();
             fs::write(cp.join(CHECKSUMS), sums).unwrap();
+        };
+        let version = u64::from(tripletrail_geo::TRANSFORM_VERSION);
+        let (dir, cp, stamp, ordinal) = stamped(
+            "geo-no-bd72",
+            &format!("<{epsg}32631> LINESTRING(200000 5600000, 800000 5600000)"),
+        );
+        assert_eq!(stamp, tripletrail_geo::transform_stamp_for(false));
+        assert_eq!(stamp >> 32, u64::from(tripletrail_geo::NO_BD72_GEOMETRY));
+        assert_eq!(geometry_stamps(&cp), [(stamp, true)]);
+        // As an earlier build without a grid saved it: kept, as with any stamp of this version.
+        for (saved, current) in [
+            (version, true),
+            (version | 0x1234 << 32, true),
+            (999, false),
+        ] {
+            restamp(&cp, saved);
             let (saved_geoms, linkable) = read_geometries(&cp, false, None);
             assert_eq!(linkable.contains_key("geoms.bin"), current, "{saved:x}");
             let framed = saved_geoms.unwrap().frame_box(ordinal).is_some();
@@ -5127,6 +5300,30 @@ mod tests {
             assert_eq!(geometry_stamps(&cp), [(saved, current)], "{saved:x}");
         }
         fs::remove_dir_all(&dir).unwrap();
+        // Saved by version 1 of the transformations, which had EPSG:4087 25 km off (#2053): only
+        // a file with a geometry in it, by its code or by an IRI, is derived again.
+        let grid = tripletrail_geo::transform_stamp() >> 32 << 32;
+        for (name, crs, current) in [
+            ("geo-v1-utm", "32631", true),
+            ("geo-v1-nz", "2193", true),
+            ("geo-v1-4087", "4087", false),
+            ("geo-v1-iri", "032662", false),
+        ] {
+            let (dir, cp, _, ordinal) = stamped(
+                name,
+                &format!("<{epsg}{crs}> LINESTRING(523257 5638891, 523300 5638900)"),
+            );
+            for saved in [
+                1 | u64::from(tripletrail_geo::NO_BD72_GEOMETRY) << 32,
+                1 | grid,
+            ] {
+                restamp(&cp, saved);
+                assert_eq!(geometry_stamps(&cp), [(saved, current)], "{name}");
+                let framed = read_geometries(&cp, false, None).0.unwrap();
+                assert_eq!(framed.frame_box(ordinal).is_some(), current, "{name}");
+            }
+            fs::remove_dir_all(&dir).unwrap();
+        }
         // EPSG:31370 by an IRI the table does not name: the grid counts.
         let (dir, cp, stamp, _) = stamped(
             "geo-bd72-iri",
@@ -5143,22 +5340,7 @@ mod tests {
             "geo-bd72-other",
             &format!("<{epsg}31370> POINT(150000 170000)"),
         );
-        let path = cp.join("geoms.bin");
-        let mut file = fs::read(&path).unwrap();
-        let t = file.len() - GEO4_TRAILER;
-        file[t + 32..t + 40].copy_from_slice(&(version | 0x1234 << 32).to_le_bytes());
-        fs::write(&path, &file).unwrap();
-        let sums = fs::read_to_string(cp.join(CHECKSUMS)).unwrap();
-        let sums: String = sums
-            .lines()
-            .map(|line| match line.split(' ').next() {
-                Some("geoms.bin") => {
-                    format!("geoms.bin {} {:08x}\n", file.len(), crc32fast::hash(&file))
-                }
-                _ => format!("{line}\n"),
-            })
-            .collect();
-        fs::write(cp.join(CHECKSUMS), sums).unwrap();
+        restamp(&cp, version | 0x1234 << 32);
         let (saved_geoms, linkable) = read_geometries(&cp, false, None);
         assert!(!linkable.contains_key("geoms.bin"));
         assert_eq!(saved_geoms.unwrap().frame_box(ordinal), None);

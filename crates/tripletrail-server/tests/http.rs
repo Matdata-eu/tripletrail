@@ -100,8 +100,41 @@ fn query_update_and_graph_store() {
             "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH ?g { ?s <http://example.com/p> ?o BIND(<http://example.com/p> AS ?p) } }",
         )])
         .unwrap();
-    assert_eq!(r.content_type(), "text/turtle");
+    // With its charset, for clients that take `text/*` for Latin-1 (#2055).
+    let turtle = Some("text/turtle; charset=utf-8");
+    assert_eq!(r.header("Content-Type"), turtle);
     assert!(body(r).contains("<http://example.com/p> 1"));
+    let r = ureq::get(&format!("{base}/kg/data?default"))
+        .call()
+        .unwrap();
+    assert_eq!(r.header("Content-Type"), turtle);
+
+    // LOAD is the request's fault, and nothing of the request is done (#2067).
+    let insert = "INSERT DATA { <urn:load> <urn:load> 1 } ;";
+    let load = |silent: &str| {
+        let sent = ureq::post(&format!("{base}/kg/update")).send_form(&[(
+            "update",
+            &format!("{insert} LOAD {silent} <http://127.0.0.1:1/x.ttl>"),
+        )]);
+        let r = sent.unwrap_or_else(|e| e.into_response().unwrap());
+        (r.status(), body(r))
+    };
+    let (code, said) = load("");
+    assert_eq!(code, 400);
+    assert!(said.contains("send it to the Graph Store"), "{said}");
+    let there = || {
+        let r = ureq::get(&format!("{base}/kg/query"))
+            .query("query", "ASK { <urn:load> ?p ?o }")
+            .set("Accept", "text/csv")
+            .call();
+        body(r.unwrap()).contains("true")
+    };
+    assert!(!there());
+    assert_eq!(load("SILENT").0, 200);
+    assert!(there());
+    ureq::post(&format!("{base}/kg/update"))
+        .send_form(&[("update", "DELETE WHERE { <urn:load> ?p ?o }")])
+        .unwrap();
 
     // ASK as XML.
     let r = ureq::get(&format!("{base}/kg/query"))
@@ -373,6 +406,72 @@ fn graph_store_and_construct_speak_rdf_json_and_trix() {
             assert!(r.into_string().unwrap().contains("not an object"))
         }
         other => panic!("{other:?}"),
+    }
+}
+
+/// #2052: data that RDF/XML can't write answers 406 with the predicate, and a body that is
+/// already on its way is cut off, not ended as if it were whole.
+#[test]
+fn rdf_xml_answers_say_what_they_cannot_write() {
+    let base = start(&["kg"], None);
+    let put = |graph: &str, data: &str| {
+        ureq::put(&format!("{base}/kg/data?graph={graph}"))
+            .set("Content-Type", "application/n-triples")
+            .send_string(data)
+            .unwrap();
+    };
+    let bad = "<http://e/last> <http://e/12> \"x\" .\n";
+    put("http://e/small", bad);
+    let refused = |r: Result<ureq::Response, ureq::Error>| match r {
+        Err(ureq::Error::Status(status, r)) => (status, body(r)),
+        other => panic!("{other:?}"),
+    };
+    let in_small = "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH <http://e/small> { ?s ?p ?o } }";
+    for (status, message) in [
+        refused(
+            ureq::get(&format!("{base}/kg/data?graph=http://e/small"))
+                .set("Accept", "application/rdf+xml")
+                .call(),
+        ),
+        refused(
+            ureq::get(&format!("{base}/kg/query"))
+                .query("query", in_small)
+                .set("Accept", "application/rdf+xml")
+                .call(),
+        ),
+    ] {
+        assert_eq!(status, 406, "{message}");
+        assert!(
+            message.contains("RDF/XML cannot write the predicate <http://e/12>")
+                && message.contains("another format"),
+            "{message}"
+        );
+    }
+    let mut large = String::new();
+    for i in 0..20_000 {
+        large.push_str(&format!("<http://e/{i}> <http://e/p> \"{i}\" .\n"));
+    }
+    put("http://e/large", &large);
+    #[allow(clippy::result_large_err)]
+    let get = || {
+        ureq::get(&format!("{base}/kg/data?graph=http://e/large"))
+            .set("Accept", "application/rdf+xml")
+            .call()
+    };
+    let whole = |r: ureq::Response| {
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut r.into_reader(), &mut out).map(|_| out)
+    };
+    assert!(whole(get().unwrap()).unwrap().ends_with(b"</rdf:RDF>"));
+    // A new subject is read last. Oxigraph's store reads in the order of its hashes, where it
+    // may be among the first, before anything is sent.
+    put(
+        "http://e/large",
+        &(large + &bad.replace("last", "very-last")),
+    );
+    match get() {
+        Ok(r) => assert!(whole(r).is_err()),
+        refusal => assert_eq!(refused(refusal).0, 406),
     }
 }
 
@@ -923,6 +1022,66 @@ fn timeouts_stop_routing_functions() {
     assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
+/// `/{ds}/sparql` takes queries only, as on Fuseki, in every form of the protocol; `/{ds}/update`
+/// and `/{ds}` take updates.
+#[test]
+#[allow(clippy::result_large_err)]
+fn sparql_takes_queries_only() {
+    let base = start(&["kg"], None);
+    let insert = |n: u32| format!("INSERT DATA {{ <urn:s> <urn:p> {n} }}");
+    let as_body = |path: &str, text: &str| {
+        ureq::post(&format!("{base}{path}"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(text)
+    };
+    let as_form = |path: &str, text: &str| {
+        ureq::post(&format!("{base}{path}")).send_form(&[("update", text)])
+    };
+    let count = || {
+        let q = "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }";
+        let r = ureq::post(&format!("{base}/kg/sparql"))
+            .set("Accept", "text/csv")
+            .send_form(&[("query", q)]);
+        body(r.unwrap()).trim().replace("n\r\n", "")
+    };
+    // `/sparql` and `/query` without a dataset are those of the only one.
+    for (path, update) in [
+        ("/kg/sparql", "/kg/update"),
+        ("/kg/query", "/kg/update"),
+        ("/sparql", "/update"),
+        ("/query", "/update"),
+    ] {
+        for (expected, answer) in [
+            (415, as_body(path, &insert(1))),
+            (400, as_form(path, &insert(1))),
+            (
+                400,
+                ureq::get(&format!("{base}{path}?update=CLEAR%20ALL")).call(),
+            ),
+        ] {
+            let Err(ureq::Error::Status(status, r)) = answer else {
+                panic!("{path}: {answer:?}");
+            };
+            let message = body(r);
+            assert_eq!(status, expected, "{path}: {message}");
+            assert!(
+                message.contains(&format!("send updates to {update}")),
+                "{message}"
+            );
+        }
+        assert_eq!(count(), "0", "{path}");
+    }
+    let mut n = 0;
+    for path in ["/kg/update", "/kg", "/update"] {
+        for send in [&as_body as &dyn Fn(&str, &str) -> _, &as_form] {
+            n += 1;
+            let r: Result<ureq::Response, ureq::Error> = send(path, &insert(n));
+            assert_eq!(r.unwrap().status(), 200, "{path}");
+            assert_eq!(count(), n.to_string(), "{path}");
+        }
+    }
+}
+
 #[test]
 fn writes_need_the_update_token_and_cors_answers_listed_origins() {
     let server = Server::bind(
@@ -956,7 +1115,7 @@ fn writes_need_the_update_token_and_cors_answers_listed_origins() {
     assert_eq!(post(Some("Bearer a-secret")), 200);
     // A form POST, which a web page can send without a preflight, is a write as well.
     assert_eq!(
-        status(ureq::post(&format!("{base}/ds/sparql")).send_form(&[("update", "DROP ALL")])),
+        status(ureq::post(&format!("{base}/ds")).send_form(&[("update", "DROP ALL")])),
         401
     );
     let put = |auth: Option<&str>| {
@@ -1102,7 +1261,13 @@ fn endpoints_describe_themselves() {
             "{path}: {text}"
         );
         assert!(has(&graph, &sd("supportedLanguage"), &sd("SPARQL11Query")));
-        assert!(has(&graph, &sd("supportedLanguage"), &sd("SPARQL11Update")));
+        // `/sparql` and `/query` take queries only.
+        let updates = matches!(path, "/kg" | "/kg/update");
+        assert_eq!(
+            has(&graph, &sd("supportedLanguage"), &sd("SPARQL11Update")),
+            updates,
+            "{path}"
+        );
         assert!(has(&graph, &sd("name"), "http://example.com/g"), "{path}");
 
         for f in tripletrail::extension_functions() {
@@ -1658,27 +1823,15 @@ fn an_answer_says_when_the_connection_closes() {
 }
 
 #[test]
-fn graph_management_on_a_missing_or_existing_graph_is_a_bad_request() {
+fn clearing_a_missing_graph_is_a_bad_request() {
     let base = start(&["kg"], None);
     let update =
         |u: &str| status(ureq::post(&format!("{base}/kg/update")).send_form(&[("update", u)]));
-    for u in [
-        "CLEAR GRAPH <http://example.com/missing>",
-        "DROP GRAPH <http://example.com/missing>",
-    ] {
-        assert_eq!(update(u), 400, "{u}");
-    }
+    assert_eq!(update("CLEAR GRAPH <http://example.com/missing>"), 400);
     assert_eq!(
         update("CLEAR SILENT GRAPH <http://example.com/missing>"),
         200
     );
-    assert_eq!(
-        update(
-            "INSERT DATA { GRAPH <http://example.com/g> { <http://example.com/a> <http://example.com/p> 1 } }"
-        ),
-        200
-    );
-    assert_eq!(update("CREATE GRAPH <http://example.com/g>"), 400);
 }
 
 /// Many keep-alive connections opened at once are all served (#690): tiny_http's pool saw

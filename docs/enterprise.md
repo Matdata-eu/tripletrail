@@ -161,6 +161,11 @@ licence: rotate while the licence is valid, run `tripletrail audit verify` on ea
 and keep its last hash. The check is not copy protection: a copied log counts as running.
 `tripletrail audit verify` and `tripletrail audit report` need no licence.
 
+When the log cannot be written, such as on a full disk, changes go on and the next line says how
+many entries are missing (`lost`); `audit verify` reports it and exits 3. `--audit-required`
+refuses changes instead until the log can be written again (enterprise #255); see
+[operations](server.md#operations).
+
 ## Reviewed access changes
 
 `"review": true` in the auth configuration (#207) makes every change of who may read and write
@@ -274,5 +279,5 @@ first reads do not wait for them.
     --certificate-identity https://github.com/Matdata-eu/tripletrail-enterprise/.github/workflows/release.yml@refs/tags/v0.7.0 \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
-- From 1.0, an LTS branch (`release/N.x`) gets security and data-loss fixes for 24 months for
-  Enterprise contracts.
+- LTS branches (`release/N.x`) get security and data-loss fixes for the period in the support
+  policy of the Enterprise contract.

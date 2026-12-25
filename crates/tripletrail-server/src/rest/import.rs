@@ -179,6 +179,8 @@ pub(crate) fn import(
     // Each operation's geometry, and each row's as WGS 84 WKT for the report (#1496).
     let mut edits: Vec<Option<GeometryEdit>> = Vec::with_capacity(rows.len());
     let mut shown: Vec<Option<String>> = vec![None; rows.len()];
+    // The other cells of those rejected rows, to say what is wrong with them too (#2021).
+    let mut rest: Vec<(usize, Value, Option<GeometryEdit>)> = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let mut edit = None;
         if let Some(columns) = &geometry {
@@ -216,6 +218,7 @@ pub(crate) fn import(
             let cell = match &matched[c] {
                 Some((target, by)) => {
                     let mut iris = Vec::new();
+                    let faults = unmatched[i].as_ref().map_or(0, Vec::len);
                     for v in cells(field, cell) {
                         match found[c].get(v).map(Vec::as_slice) {
                             Some([one]) => iris.push(one.clone()),
@@ -228,6 +231,9 @@ pub(crate) fn import(
                                 },
                             })),
                         }
+                    }
+                    if unmatched[i].as_ref().map_or(0, Vec::len) > faults {
+                        continue;
                     }
                     resolved = iris.join("|");
                     resolved.as_str()
@@ -258,9 +264,52 @@ pub(crate) fn import(
         if unmatched[i].is_none() {
             operations.push(op);
             edits.push(edit);
+        } else {
+            rest.push((i, op, edit));
         }
     }
     let rejected_here = unmatched.iter().any(Option::is_some);
+    let rest = if rest.is_empty() {
+        HashMap::new()
+    } else {
+        let mut dry = Params(vec![("dry".to_owned(), "true".to_owned())]);
+        if let Some(t) = params.get("timeout") {
+            dry.0.push(("timeout".to_owned(), t.to_owned()));
+        }
+        let (mut of, mut ops, mut geometries) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, op, edit) in rest {
+            of.push(i);
+            ops.push(op);
+            geometries.push(edit);
+        }
+        let body = json!({ "operations": ops }).to_string();
+        // Only for its errors: a refusal of the whole batch is told by the one below, or on
+        // the write.
+        super::batch_with(
+            state,
+            entry,
+            &dry,
+            timeout,
+            view,
+            body.as_bytes(),
+            options,
+            quota,
+            &geometries,
+        )
+        .ok()
+        .and_then(|answer| serde_json::from_reader::<_, Value>(answer.body).ok())
+        .and_then(|batch| batch["results"].as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|mut r| {
+            let i = *of.get(r["index"].as_u64()? as usize)?;
+            match r["errors"].take() {
+                Value::Array(errors) => Some((i, errors)),
+                _ => None,
+            }
+        })
+        .collect::<HashMap<usize, Vec<Value>>>()
+    };
     let batch_body = json!({ "operations": operations }).to_string();
     let mut batch_params = Params(Vec::new());
     // Nothing is written while a row is rejected here: the other rows are checked as a dry run.
@@ -294,7 +343,7 @@ pub(crate) fn import(
         (answer.status, answer.headers, batch)
     };
     let status = if rejected_here {
-        merge_unmatched(&mut batch, &unmatched);
+        merge_unmatched(&mut batch, &unmatched, &rest);
         // The batch's own refusal (401, 403, …) stays; else nothing was written: 422.
         if dry || status >= 400 { status } else { 422 }
     } else {
@@ -523,7 +572,11 @@ fn lookup(
 
 /// The batch's results with the rows rejected before it (#1495) put back in their places, and
 /// every other row marked as not written because of them (424), as the batch marks them.
-fn merge_unmatched(batch: &mut Value, unmatched: &[Option<Vec<Value>>]) {
+fn merge_unmatched(
+    batch: &mut Value,
+    unmatched: &[Option<Vec<Value>>],
+    rest: &HashMap<usize, Vec<Value>>,
+) {
     let sent: Vec<Value> = batch["results"].as_array().cloned().unwrap_or_default();
     let mut sent = sent.into_iter();
     let results: Vec<Value> = unmatched
@@ -533,6 +586,13 @@ fn merge_unmatched(batch: &mut Value, unmatched: &[Option<Vec<Value>>]) {
             Some(errors) => json!({
                 "index": i,
                 "status": 422,
+                // Not what the link or geometry left out here would have given.
+                "errors": errors
+                    .iter()
+                    .chain(rest.get(&i).into_iter().flatten().filter(|e| {
+                        errors.iter().all(|own| own["key"] != e["key"])
+                    }))
+                    .collect::<Vec<_>>(),
                 "message": if errors.iter().all(|e| e["key"] == "geometry") {
                     "The geometry cannot be read"
                 } else if errors.iter().all(|e| e["key"] != "geometry") {
@@ -540,7 +600,6 @@ fn merge_unmatched(batch: &mut Value, unmatched: &[Option<Vec<Value>>]) {
                 } else {
                     "The geometry cannot be read, and a link names no record or more than one"
                 },
-                "errors": errors,
             }),
             None => {
                 let mut r = sent.next().unwrap_or_else(|| json!({}));

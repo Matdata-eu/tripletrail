@@ -59,10 +59,7 @@ pub enum UpdateError {
     Query(#[from] QueryEvaluationError),
     #[error("{0}")]
     Graph(String),
-    /// `CREATE` of a graph that exists, without `SILENT`: the request's fault.
-    #[error("graph {0} already exists")]
-    GraphAlreadyExists(String),
-    /// `CLEAR` or `DROP` of a graph that does not exist, without `SILENT`.
+    /// `CLEAR`, `COPY`, `MOVE` or `ADD` of a graph that does not exist, without `SILENT`.
     #[error("graph {0} does not exist")]
     GraphDoesNotExist(String),
     /// A write row rules do not allow (#202).
@@ -197,7 +194,22 @@ fn apply_all(
     prepare: Option<&PrepareWhere<'_>>,
     rows: Option<&std::sync::Arc<crate::RowFilter>>,
 ) -> Result<(), UpdateError> {
-    for op in &update.operations {
+    let mut operations = update.operations.iter().peekable();
+    while let Some(op) = operations.next() {
+        // COPY and MOVE clear their target first: not when there is nothing to copy (#2077).
+        if clears_for(op, operations.peek().copied(), |c| {
+            c.copy.replaces && !source_exists(t, c)
+        }) {
+            continue;
+        }
+        if let Some(copy) = copied(op)
+            && !source_exists(t, &copy)
+        {
+            if copy.copy.silent {
+                continue;
+            }
+            return Err(UpdateError::GraphDoesNotExist(copy.from.to_string()));
+        }
         apply(t, op, update, evaluator, union_default_graph, prepare, rows)?;
     }
     Ok(())
@@ -539,16 +551,14 @@ fn apply(
                 ));
             }
         }
-        GraphUpdateOperation::Create { graph, silent } => {
-            if !silent && has_graph(t, graph) {
-                return Err(UpdateError::GraphAlreadyExists(graph.to_string()));
-            }
-        }
+        // Empty graphs are not kept, so whether one was created before is not known. As on
+        // Fuseki, `CREATE` of a graph with data and `DROP` of one without do nothing (#2076).
+        GraphUpdateOperation::Create { .. } => {}
         GraphUpdateOperation::Clear { graph, silent }
         | GraphUpdateOperation::Drop { graph, silent } => match graph {
             GraphTarget::NamedNode(g) => {
                 if !has_graph(t, g) {
-                    if *silent {
+                    if *silent || matches!(op, GraphUpdateOperation::Drop { .. }) {
                         return Ok(());
                     }
                     return Err(UpdateError::GraphDoesNotExist(g.to_string()));
@@ -699,6 +709,86 @@ fn has_graph(t: &Transaction<'_>, g: &NamedNode) -> bool {
     t.graph_has_quads(GraphNameRef::NamedNode(g.as_ref()))
 }
 
+/// A `COPY`, `MOVE` or `ADD` of a named graph.
+pub(crate) struct Copied<'a> {
+    pub(crate) from: &'a NamedNode,
+    to: &'a GraphNamePattern,
+    using: Option<&'a spargebra::algebra::QueryDataset>,
+    pub(crate) copy: spargebra::CopyFrom,
+}
+
+/// The copy of a named graph that `op` is, if it is one.
+pub(crate) fn copied(op: &GraphUpdateOperation) -> Option<Copied<'_>> {
+    let GraphUpdateOperation::DeleteInsert {
+        delete,
+        insert,
+        using,
+        pattern,
+    } = op
+    else {
+        return None;
+    };
+    let ([], [quad]) = (delete.as_slice(), insert.as_slice()) else {
+        return None;
+    };
+    let (
+        TermPattern::Variable(subject),
+        GraphPattern::Graph {
+            name: NamedNodePattern::NamedNode(from),
+            ..
+        },
+    ) = (&quad.subject, &**pattern)
+    else {
+        return None;
+    };
+    Some(Copied {
+        from,
+        to: &quad.graph_name,
+        using: using.as_ref(),
+        copy: spargebra::CopyFrom::of_subject(subject.as_str())?,
+    })
+}
+
+/// Whether `op` is the clearing of the target that the parser writes before the copy `next`,
+/// one that `when` holds for.
+pub(crate) fn clears_for(
+    op: &GraphUpdateOperation,
+    next: Option<&GraphUpdateOperation>,
+    when: impl FnOnce(&Copied<'_>) -> bool,
+) -> bool {
+    let GraphUpdateOperation::Drop {
+        silent: true,
+        graph,
+    } = op
+    else {
+        return false;
+    };
+    next.and_then(copied).is_some_and(|c| {
+        c.copy.replaces
+            && match (graph, c.to) {
+                (GraphTarget::NamedNode(g), GraphNamePattern::NamedNode(to)) => g == to,
+                (GraphTarget::DefaultGraph, GraphNamePattern::DefaultGraph) => true,
+                _ => false,
+            }
+            && when(&c)
+    })
+}
+
+impl Copied<'_> {
+    /// Whether the caller may read the source: one who may not is told the same as when it
+    /// does not exist.
+    pub(crate) fn readable(&self) -> bool {
+        self.using
+            .and_then(|d| d.named.as_ref())
+            .is_none_or(|named| named.contains(self.from))
+    }
+}
+
+/// Whether the source of `copy` has quads that the caller may read.
+fn source_exists(t: &Transaction<'_>, copy: &Copied<'_>) -> bool {
+    copy.readable() && has_graph(t, copy.from)
+}
+
 /// Removes the quads of `graph` (`None`: every graph, or only named graphs), by id (#1534).
 fn remove_all(t: &mut Transaction<'_>, graph: Option<GraphNameRef<'_>>, named_only: bool) {
     t.clear_graphs(graph, named_only);
@@ -715,10 +805,15 @@ fn plain_copy(
     pattern: &GraphPattern,
     union_default_graph: bool,
 ) -> Option<(Option<GraphName>, GraphName)> {
-    let spo = spargebra::COPY_VARIABLES.map(Variable::new_unchecked);
     let [quad] = insert else {
         return None;
     };
+    let mut spo = spargebra::COPY_VARIABLES.map(Variable::new_unchecked);
+    if let TermPattern::Variable(subject) = &quad.subject
+        && spargebra::CopyFrom::of_subject(subject.as_str()).is_some()
+    {
+        spo[0] = subject.clone();
+    }
     let is = |t: &TermPattern, v: &Variable| matches!(t, TermPattern::Variable(x) if x == v);
     if !(is(&quad.subject, &spo[0])
         && matches!(&quad.predicate, NamedNodePattern::Variable(x) if *x == spo[1])

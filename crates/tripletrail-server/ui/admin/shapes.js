@@ -26,7 +26,13 @@ window.TripleTrailShapes = (function () {
   const fill = (node, ...children) => node.replaceChildren(...children.flat().filter((c) => c != null && c !== false));
   const base = (ds) => "/$/datasets/" + encodeURIComponent(ds) + "/shapes";
   const short = (iri) => (iri || "").replace(/^.*[/#:]/, "") || iri;
-  const title = (s) => s.label || s.name || (s.classes && s.classes[0] ? short(s.classes[0]) : short(s.iri)) || "(unnamed shape)";
+  /**
+   * A shape's label or name, else the last part of its IRI: several shapes can target one class
+   * (#2089). The IRI of a generated shape is made from its class, whose name it gets.
+   */
+  const title = (s) => s.label || s.name || (s.classes && s.classes[0] && s.iri.startsWith("urn:tripletrail:shape:") ? short(s.classes[0]) : short(s.iri));
+  /** The classes a shape targets, when its name doesn't say them. */
+  const targets = (s) => (s.classes || []).map(short).filter((c) => c !== title(s)).join(", ");
   const Draft = window.TripleTrailShapesDraft;
   const storage = () => { try { return window.localStorage; } catch (e) { return null; } };
 
@@ -59,6 +65,10 @@ window.TripleTrailShapes = (function () {
     state.dry = null;
     try {
       state.savedOutline = await ui.api("GET", base(state.ds) + "/outline");
+      // A shape without an IRI has no address to open or change it by (#2018).
+      const addressed = state.savedOutline.shapes.filter((s) => s.iri);
+      state.unaddressed = state.savedOutline.shapes.length - addressed.length;
+      state.savedOutline.shapes = addressed;
       state.outline = state.savedOutline;
       // Whether the readers show the classes without a shape (#1481).
       state.shown = await ui.api("GET", "/$/datasets/" + encodeURIComponent(state.ds))
@@ -332,6 +342,8 @@ window.TripleTrailShapes = (function () {
     }
     return [...byKey.values()].sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
   }
+  /** Whether a shape is switched off (#2089), with the unsaved changes. */
+  const off = (s) => value(s, "deactivated", null, s.iri) === true;
   const treeId = (kind, key) => "shapes-t-" + kind + "-" + slug(key);
   /**
    * The tree (role tree): areas, their node shapes, and a shape's property shapes once it is
@@ -359,15 +371,16 @@ window.TripleTrailShapes = (function () {
         open ? el("ul", { role: "group" }, a.shapes.map((sh) => {
           const active = sel && sh.iri === sel.iri;
           const shOpen = state.open.has(sh.iri);
-          return item({ id: treeId("s", sh.iri), class: "shapes-item" + (active ? " active" : ""), "aria-selected": String(!!active),
+          return item({ id: treeId("s", sh.iri), class: "shapes-item" + (active ? " active" : "") + (off(sh) ? " shapes-off" : ""), "aria-selected": String(!!active),
             "aria-expanded": sh.properties.length ? String(shOpen) : null, "data-shape": sh.iri },
           el("span", { class: "shapes-item-row" },
             el("span", { class: "shapes-twisty", "aria-hidden": "true" }, sh.properties.length ? (shOpen ? "▾" : "▸") : ""),
-            el("span", { class: "shapes-item-title" }, title(sh)),
+            el("span", { class: "shapes-item-title", title: sh.iri }, title(sh), targets(sh) ? el("span", { class: "muted small" }, " · " + targets(sh)) : null),
             el("span", { class: "shapes-badges" },
               sh.layer !== "generated" && a.rank < 2 ? el("span", { class: "shapes-layer " + sh.layer, title: layerText(sh) }, sh.layer) : null,
               sh.overrides ? el("span", { class: "shapes-layer overrides", title: sh.refines ? "Changes the shape of a lower layer; the rest still comes from it" : "Replaces the shape of a lower layer" }, sh.refines ? "refines" : "overrides") : null,
-              sh.instances != null ? el("span", { class: "muted small", title: ui.fmtNum(sh.instances) + " instances" }, ui.fmtNum(sh.instances)) : null)),
+              off(sh) ? el("span", { class: "shapes-layer", title: "Not checked and not read: sh:deactivated is true" }, "deactivated")
+                : sh.instances != null ? el("span", { class: "muted small", title: ui.fmtNum(sh.instances) + " instances" }, ui.fmtNum(sh.instances)) : null)),
           shOpen ? el("ul", { role: "group" }, sh.properties.map((p) => item({ id: treeId("p", sh.iri + " " + p.path), class: "shapes-prop" + (active && state.formFor === p.path ? " active" : ""),
             "aria-selected": String(!!(active && state.formFor === p.path)), "data-shape": sh.iri, "data-path": p.path, title: p.path },
           el("span", { class: "shapes-item-row" }, p.name || short(p.path))))) : null);
@@ -432,9 +445,10 @@ window.TripleTrailShapes = (function () {
     const shown = list.reduce((n, a) => n + a.shapes.length, 0);
     // On a phone the tree is a picker.
     const picker = el("select", { class: "shapes-picker", "aria-label": "Shape", onchange: (e) => { const sh = state.outline.shapes.find((x) => x.iri === e.target.value); if (sh) pickShape(sh); } },
-      list.map((a) => el("optgroup", { label: a.label }, a.shapes.map((sh) => el("option", { value: sh.iri, selected: sel && sh.iri === sel.iri }, title(sh))))));
+      list.map((a) => el("optgroup", { label: a.label }, a.shapes.map((sh) => el("option", { value: sh.iri, selected: sel && sh.iri === sel.iri }, title(sh) + (targets(sh) ? " · " + targets(sh) : "") + (off(sh) ? " (deactivated)" : ""))))));
     return el("aside", { class: "shapes-side" }, search, profilePicker,
       el("p", { class: "muted small", role: "status" }, `${shown} of ${state.outline.shapes.length} node shapes`),
+      state.unaddressed ? el("p", { class: "muted small", id: "shapes-unaddressed" }, state.unaddressed === 1 ? "1 shape without an IRI is not listed. It is checked, but can't be opened here." : `${state.unaddressed} shapes without an IRI are not listed. They are checked, but can't be opened here.`) : null,
       picker,
       list.length ? ul : el("p", { class: "muted small" }, state.outline.shapes.length ? "No shape matches." : "No node shapes yet."));
   }
@@ -2725,6 +2739,19 @@ window.TripleTrailShapes = (function () {
     return { text, hint: m[2] ? "Language " + m[2] : m[3] ? short(m[3]) + ", as written: " + v : v };
   }
 
+  /** Whether any of the results has a message of the shape's author (#2026). */
+  const told = (list) => list.some((x) => x.messages);
+  /** A result's message in the reader's language, else in none, in English, or the first. */
+  function messageOf(x) {
+    const all = x.messages || [];
+    const base = (l) => (l || "").toLowerCase().split("-")[0];
+    const wanted = [...(navigator.languages || []).map(base), "", "en"];
+    for (const l of wanted) {
+      const m = all.find((y) => base(y.language) === l);
+      if (m) return m.text;
+    }
+    return all.length ? all[0].text : "";
+  }
   /** What a validation found: counts first, then the first results, each linked to its describe page. */
   function validationView(r, of) {
     const v = r.validation || {};
@@ -2740,13 +2767,14 @@ window.TripleTrailShapes = (function () {
     const describe = (iri) => "/" + encodeURIComponent(state.ds) + "/describe?" + new URLSearchParams({ iri });
     const results = (list, caption) => list && list.length ? el("div", { class: "table-wrap" }, el("table", { class: "grid small" },
       el("caption", {}, caption),
-      el("thead", {}, el("tr", {}, ["Focus node", "Path", "Constraint", "Value", "Severity"].map((h) => el("th", { scope: "col" }, h)))),
+      el("thead", {}, el("tr", {}, ["Focus node", "Path", "Constraint", "Value", "Severity", ...(told(list) ? ["Message"] : [])].map((h) => el("th", { scope: "col" }, h)))),
       el("tbody", {}, list.map((x) => el("tr", {},
         el("td", {}, /^[a-z][a-z0-9+.-]*:/i.test(x.focus) ? el("a", { href: describe(x.focus), title: x.focus }, short(x.focus)) : x.focus),
         el("td", { title: x.path || "" }, x.path ? pathWords(x.path, x.shape) : ""),
         el("td", { title: x.component }, constraintWords(x.component)),
         ((w) => el("td", { title: w.hint }, w.text))(valueWords(x.value)),
-        el("td", {}, short(x.severity))))))) : null;
+        el("td", {}, short(x.severity)),
+        told(list) ? el("td", {}, messageOf(x)) : null))))) : null;
     const byShape = (list, caption) => list && list.length ? el("div", { class: "table-wrap" }, el("table", { class: "grid small" },
       el("caption", {}, caption),
       el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Shape"), el("th", { scope: "col" }, "Results"))),

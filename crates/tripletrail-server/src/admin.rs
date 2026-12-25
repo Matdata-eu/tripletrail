@@ -30,6 +30,7 @@
 //! With an admin token, every request that changes something here (`POST`, `PUT`, `DELETE`)
 //! needs `Authorization: Bearer <token>`.
 
+use crate::rdf_formats::{Gunzip, extension_of, unpacked};
 use crate::{HttpError, Params, Reply, State, json_reply};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -675,6 +676,21 @@ fn monitors(caller: Option<&crate::auth::Caller>) -> bool {
     caller.is_some_and(|c| c.is_admin() || c.in_group(crate::auth::MONITOR))
 }
 
+/// Whether the caller sees the figures of the dataset or alias `name`: one that it may read, or
+/// in the monitor group one that its key is not kept from (#2102).
+fn sees_figures(
+    state: &State,
+    caller: Option<&crate::auth::Caller>,
+    registry: &Registry,
+    name: &str,
+) -> bool {
+    let target = registry.resolve(name).map(|e| e.name.clone());
+    let mut names = vec![name];
+    names.extend(target.as_deref());
+    (monitors(caller) && caller.is_none_or(|c| c.may_use(&names)))
+        || readable(state, caller, registry, name)
+}
+
 /// Whether the caller may read the dataset or alias `name` (unknown names count as readable;
 /// the caller learns nothing from them).
 fn readable(
@@ -778,6 +794,14 @@ fn scope<'a>(
     let monitor = caller.in_group(crate::auth::MONITOR);
     let policies = state.auth.as_ref().is_some_and(|a| a.policies_on());
     let get = matches!(method, Method::Get | Method::Head);
+    // An admin limited to some datasets is as their `admins`, and may read their logs for a
+    // replica; the rest of the server is not theirs.
+    let own = caller.in_group(crate::auth::ADMIN)
+        && match rest {
+            ["datasets", name, _, ..] => dataset_admin(name),
+            ["replication", name, ..] => get && dataset_admin(name),
+            _ => false,
+        };
     // The dataset list shows what the caller may read; these show a dataset's admins their own.
     let listing = get && matches!(rest, ["backups-list" | "tasks"] | ["tasks", _]);
     let allowed = match (method, rest) {
@@ -800,9 +824,10 @@ fn scope<'a>(
                     .is_some_and(dataset_admin)
         }
         (Method::Post, ["datasets"]) => new_dataset(),
-        _ if limited => {
+        _ if limited && !own => {
             listing
-                || (get && matches!(rest, ["datasets"] | ["datasets", _]))
+                || (get && matches!(rest, ["datasets" | "stats"] | ["datasets" | "stats", _]))
+                || (get && matches!(rest, ["limits", _]))
                 || matches!(rest, ["ping" | "ready"] | ["role", _])
         }
         // Binding a repository names files and URLs of the server: server admins only.
@@ -913,6 +938,11 @@ pub(crate) fn route(
     // Who may do what under /$/ is checked once the form body's parameters are in: a new
     // dataset's name and a swap's target can come in either.
     let scope = scope(state, caller, &method, rest, params, changes)?;
+    // A forge's webhook is let in by its signature, not as a change; what it pulls is one.
+    #[cfg(feature = "enterprise")]
+    if changes || (method == Method::Post && matches!(rest, ["datasets", _, "shapes", "pull"])) {
+        crate::audit::may_change(state)?;
+    }
     let get = matches!(method, Method::Get | Method::Head);
     match rest {
         ["ping"] => Ok(Reply::bytes(200, "text/plain", b"ok\n".to_vec())),
@@ -1207,14 +1237,14 @@ pub(crate) fn route(
             let datasets: serde_json::Map<String, Value> = registry
                 .datasets
                 .values()
-                .filter(|e| monitors(caller) || readable(state, caller, &registry, &e.name))
+                .filter(|e| sees_figures(state, caller, &registry, &e.name))
                 .map(|e| (format!("/{}", e.name), stats_json(state, &registry, e)))
                 .collect();
             Ok(json_reply(200, &json!({ "datasets": datasets })))
         }
         ["stats", name] if get => {
             let registry = state.registry.read_unpoisoned();
-            if !monitors(caller) && !readable(state, caller, &registry, name) {
+            if !sees_figures(state, caller, &registry, name) {
                 return Err(HttpError(404, format!("No dataset {name}")));
             }
             let entry = registry
@@ -1395,36 +1425,51 @@ fn server_info(state: &State) -> Reply {
         .chain(registry.aliases.keys())
         .filter_map(|n| describe(state, &registry, n, false))
         .collect();
-    json_reply(
-        200,
-        &json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "built": "tripletrail",
-            "edition": crate::EDITION,
-            "startDateTime": rfc3339(state.started),
-            "uptime": state.started.elapsed().map(|d| d.as_secs()).unwrap_or(0),
-            "timeoutSeconds": state.options.timeout.map(|t| t.as_secs_f64()),
-            "adminToken": state.options.admin_token.is_some(),
-            // Who may change datasets (#1811): the callers `--auth-config` lets, the holders
-            // of `--admin-token`, or anyone.
-            "changes": match (&state.auth, &state.options.admin_token) {
-                (Some(_), _) => "auth-config",
-                (None, Some(_)) => "admin-token",
-                (None, None) => "open",
-            },
-            "backupDir": state.options.backup_dir.as_ref().map(|p| p.display().to_string()),
-            "location": state.options.location.as_ref().map(|p| p.display().to_string()),
-            "configFile": state.options.config_file.as_ref().map(|p| p.display().to_string()),
-            "runningTasks": state.tasks.running(),
-            "requestsInFlight": state.in_flight.load(Ordering::Relaxed),
-            "threads": state.options.threads,
-            "slowQueryMs": state.options.slow_query.map(|d| d.as_millis()),
-            "residentBytes": crate::metrics::resident_bytes(),
-            "memoryLimit": tripletrail::store::Store::memory_limit(),
-            "freeDiskBytes": state.options.location.as_deref().and_then(crate::auto_compact::free_bytes),
-            "datasets": datasets,
-        }),
-    )
+    #[allow(unused_mut)]
+    let mut info = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "built": "tripletrail",
+        "edition": crate::EDITION,
+        "startDateTime": rfc3339(state.started),
+        "uptime": state.started.elapsed().map(|d| d.as_secs()).unwrap_or(0),
+        "timeoutSeconds": state.options.timeout.map(|t| t.as_secs_f64()),
+        "adminToken": state.options.admin_token.is_some(),
+        // Who may change datasets (#1811): the callers `--auth-config` lets, the holders
+        // of `--admin-token`, or anyone.
+        "changes": match (&state.auth, &state.options.admin_token) {
+            (Some(_), _) => "auth-config",
+            (None, Some(_)) => "admin-token",
+            (None, None) => "open",
+        },
+        "backupDir": state.options.backup_dir.as_ref().map(|p| p.display().to_string()),
+        "location": state.options.location.as_ref().map(|p| p.display().to_string()),
+        "configFile": state.options.config_file.as_ref().map(|p| p.display().to_string()),
+        "runningTasks": state.tasks.running(),
+        "requestsInFlight": state.in_flight.load(Ordering::Relaxed),
+        "threads": state.options.threads,
+        "slowQueryMs": state.options.slow_query.map(|d| d.as_millis()),
+        "residentBytes": crate::metrics::resident_bytes(),
+        "memoryLimit": tripletrail::store::Store::memory_limit(),
+        "freeDiskBytes": state.options.location.as_deref().and_then(crate::auto_compact::free_bytes),
+        "datasets": datasets,
+    });
+    // Whether the audit log is written, for monitoring.
+    #[cfg(feature = "enterprise")]
+    if let Some(log) = &state.audit {
+        info["auditLog"] = audit_log_info(state, log);
+    }
+    json_reply(200, &info)
+}
+
+/// How the audit log is doing: `required` (`--audit-required`), whether it can be written now,
+/// and the entries lost since the start.
+#[cfg(feature = "enterprise")]
+fn audit_log_info(state: &State, log: &tripletrail_enterprise::audit::Log) -> Value {
+    json!({
+        "required": state.options.audit_required,
+        "writable": log.problem().is_none(),
+        "lost": log.failures(),
+    })
 }
 
 /// Attaches a directory, creates an empty dataset, restores one from a backup, or adds an
@@ -1868,21 +1913,31 @@ fn restore(state: &State, engine: &Engine, file: &str) -> Result<(), HttpError> 
     let input =
         std::fs::File::open(&path).map_err(|e| HttpError(404, format!("No backup {file}: {e}")))?;
     let input = std::io::BufReader::with_capacity(1 << 20, input);
-    let (stem, gz) = match file.strip_suffix(".gz") {
-        Some(stem) => (stem, true),
-        None => (file, false),
+    let (extension, gz) = extension_of(Path::new(file));
+    let format = RdfFormat::from_extension(extension).unwrap_or(RdfFormat::NQuads);
+    // A cut-off or damaged file is not a fault of the server (#2104); a full disk still is.
+    let broken = |why: &str| {
+        HttpError(
+            422,
+            format!(
+                "{file} is not a complete backup: {why}. Nothing was restored. Check the file with POST /$/backups/{file}/verify"
+            ),
+        )
     };
-    let format = Path::new(stem)
-        .extension()
-        .and_then(|e| e.to_str())
-        .and_then(RdfFormat::from_extension)
-        .unwrap_or(RdfFormat::NQuads);
     if gz {
-        engine.load(format, flate2::read::MultiGzDecoder::new(input))?;
+        let input = Gunzip::new(input);
+        let damage = input.damage();
+        engine
+            .load(format, input)
+            .map_err(|e| damage.get().map_or_else(|| e.into(), broken))
     } else {
-        engine.load(format, input)?;
+        engine.load(format, input).map_err(HttpError::from)
     }
-    Ok(())
+    .map_err(|e| match e {
+        // What the parser refuses.
+        HttpError(400, why) => broken(&why),
+        e => e,
+    })
 }
 
 fn set_alias(state: &State, alias: &str, target: &str, replace: bool) -> Result<Reply, HttpError> {
@@ -2921,20 +2976,9 @@ fn verify_backup(state: &State, file: &str) -> Result<Reply, HttpError> {
                 return Ok(backup.store().len()? as u64);
             }
             let input = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(&path)?);
-            let (stem, gz) = match file.strip_suffix(".gz") {
-                Some(stem) => (stem, true),
-                None => (file.as_str(), false),
-            };
-            let format = Path::new(stem)
-                .extension()
-                .and_then(|e| e.to_str())
-                .and_then(RdfFormat::from_extension)
-                .unwrap_or(RdfFormat::NQuads);
-            let input: Box<dyn std::io::Read> = if gz {
-                Box::new(flate2::read::MultiGzDecoder::new(input))
-            } else {
-                Box::new(input)
-            };
+            let (extension, gz) = extension_of(Path::new(&file));
+            let format = RdfFormat::from_extension(extension).unwrap_or(RdfFormat::NQuads);
+            let input = unpacked(input, gz);
             let mut n = 0u64;
             for quad in RdfParser::from_format(format)
                 .for_reader(input)

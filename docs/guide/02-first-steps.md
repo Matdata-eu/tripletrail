@@ -356,7 +356,20 @@ error at 1:24: unknown prefix ex: in ex:Station; declare it with PREFIX ex: <…
 ```
 
 The same messages name a triple pattern without its object, an unknown keyword (`SELEC`), and
-a string, IRI or `{` that is not closed.
+a string, IRI or `{` that is not closed. A common slip with `GROUP BY` is to select an expression
+that the group does not know. Give it a name in the `GROUP BY`, `(STR(?t) AS ?type)`, and select
+that name:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/query \
+  --data-urlencode 'query=SELECT (STR(?t) AS ?type) (COUNT(*) AS ?n) WHERE { ?s a ?t } GROUP BY (STR(?t))'
+```
+
+<!-- test: output -->
+```text
+error at 1:13: ?t is used in SELECT but is neither a GROUP BY key nor inside an aggregate: group by it, or name the expression in GROUP BY with AS
+```
 
 ## What you learnt
 

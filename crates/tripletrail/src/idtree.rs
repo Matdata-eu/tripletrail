@@ -10,6 +10,7 @@
 //! comparison of two different literals (`=` compares values) gives `None`, and the query is
 //! evaluated as usual.
 
+use crate::language::format_language_tag;
 use oxigraph::sparql::Variable;
 use spargebra::algebra::PropertyPathExpression;
 use spargebra::algebra::{Expression, Function, GraphPattern};
@@ -2161,7 +2162,7 @@ impl Eval<'_> {
         Some(match expr {
             // The effective boolean value of a column (the evaluator's
             // `effective_boolean_value`): a boolean, a number other than zero (and NaN), a
-            // non-empty simple string; an error for any other term. A literal in the dictionary
+            // non-empty string; an error for any other term. A literal in the dictionary
             // whose value the evaluator reads (`"01"^^xsd:integer`) and the terms only this
             // query knows, other than strings and IRIs, are its to decide.
             E::Variable(v) => {
@@ -2196,16 +2197,20 @@ impl Eval<'_> {
                             {
                                 Some(!l.value().is_empty())
                             }
-                            oxigraph::model::Term::Literal(l) if l.language().is_none() => {
+                            // By its length, as a plain string (#2074).
+                            oxigraph::model::Term::Literal(l) if l.language().is_some() => {
+                                Some(!l.value().is_empty())
+                            }
+                            oxigraph::model::Term::Literal(_) => {
                                 return None;
                             }
                             _ => None,
                         },
-                        Kind::Iri
-                        | Kind::Blank
-                        | Kind::LangString
-                        | Kind::DateTime
-                        | Kind::Geometry => None,
+                        Kind::LangString => match snapshot.term(id).ok()? {
+                            oxigraph::model::Term::Literal(l) => Some(!l.value().is_empty()),
+                            _ => None,
+                        },
+                        Kind::Iri | Kind::Blank | Kind::DateTime | Kind::Geometry => None,
                         _ => return None,
                     })
                 })
@@ -2774,7 +2779,13 @@ impl<'a> Eval<'a> {
         if !is_simple(tag) {
             return None;
         }
-        let tag = tag.value().to_owned();
+        // `LANG` gives the tag as RFC 5646 has it (#2073), and the store has it in lower case. Text
+        // in another case is no answer of `LANG`: no tag has a NUL.
+        let tag = if format_language_tag(tag.value()) == tag.value() {
+            tag.value().to_ascii_lowercase()
+        } else {
+            "\0".to_owned()
+        };
         let c = t.col(v);
         let cache = Decoded::new(self.snapshot);
         // The stored language strings of the kernel's rows (a chunk of a filter): their tags
@@ -2988,7 +2999,7 @@ impl<'a> Decoded<'a> {
         }
     }
 
-    /// `LANG(?v)`: `Some(None)` an error (unbound, not a literal).
+    /// `LANG(?v)` with the tag as it is stored, in lower case: `Some(None)` an error (unbound, not a literal).
     fn language(&self, id: Option<TermId>) -> Option<Option<String>> {
         let Some(id) = id.filter(|id| *id != UNBOUND) else {
             return Some(None);
@@ -3434,11 +3445,8 @@ fn effective_boolean_value(term: oxigraph::model::Term) -> Option<Option<bool>> 
     let oxigraph::model::Term::Literal(l) = term else {
         return Some(None);
     };
-    if l.language().is_some() {
-        return Some(None);
-    }
     let datatype = l.datatype();
-    Some(Some(if datatype == xsd::STRING {
+    Some(Some(if l.language().is_some() || datatype == xsd::STRING {
         !l.value().is_empty()
     } else if datatype == xsd::BOOLEAN {
         match l.value() {
@@ -5263,6 +5271,7 @@ impl<'a> Pick<'a> {
             matches!(
                 t.clone().value(),
                 T::IntegerLiteral(_)
+                    | T::BigIntegerLiteral(_)
                     | T::DecimalLiteral(_)
                     | T::DoubleLiteral(_)
                     | T::FloatLiteral(_)
@@ -5532,7 +5541,7 @@ mod tests {
             effective_boolean_value(
                 Literal::new_language_tagged_literal_unchecked("a", "en").into()
             ),
-            Some(None)
+            Some(Some(true))
         );
         assert_eq!(
             effective_boolean_value(Term::from(NamedNode::new_unchecked("http://e/x"))),

@@ -22,6 +22,11 @@ version by name. No change to the store format is planned between this candidate
 
 - **Store format.** Unchanged: 1.0.0-rc.1 opens 0.7.x datasets as they are, with no upgrade step.
 - **Behaviour that changes.** Check your scripts and monitoring for these:
+  - **`/{dataset}/sparql` takes queries only**, as on Fuseki. A client that sends updates there gets
+    `400` (a form) or `415` (`application/sparql-update`): have it send them to `/{dataset}/update`.
+    `/{dataset}` still takes both, for a client that has one address for queries and updates. A
+    MatGUI of your own that saves queries in a dataset is one: give its workspace the address
+    `/{dataset}`.
   - In the REST API, GraphQL and Search, a property of your own shapes without `tts:key` has its
     local name as written: `hasOperator` and `isOpen`, where they were `operator` and `open` (#1735).
     See **Changed** below; `tts:key` keeps an old key.
@@ -61,9 +66,31 @@ version by name. No change to the store format is planned between this candidate
     GraphQL APIs, OpenAPI and Search, where it was text (#2056).
   - A class of GeoSPARQL geometries that all belong to other resources is no OGC API collection
     and no class to search (#1815).
+- `expires` of a key or user in the access configuration must be a date that exists: `2027-02-30` was read
+  as 2 March, and now stops the server from starting, with the entry named. A key with a date alone
+  works one day longer than before, through the end of that day in UTC (#2066).
+- A key or user in `tripletrail:admin` that has `datasets` administers those datasets only. If you
+  use such a key for the Access page or anything else server-wide, give that work a key without
+  `datasets`.
 
 ### Changed
 
+- **An admin limited to some `datasets` administers those datasets only**, as their `admins` do. The
+  Access page and everything else server-wide need an admin without that limit, and the last such
+  admin key cannot be revoked. See
+  [chapter 12](docs/guide/12-access-control.md#level-2-api-keys-and-groups) of the guide
+  (enterprise#269).
+- **`/{dataset}/sparql` takes queries only, as on Fuseki.** Updates go to `/{dataset}/update` or
+  `/{dataset}`; one sent to `/sparql` is refused with `400` or `415` and a message that names the
+  address to use. The web UI's Query page does so by itself, also for the queries it saves in a
+  dataset, and the Python and JavaScript clients did already. The Service Description of `/sparql`
+  and `/query` no longer lists SPARQL Update. Workspaces are unchanged. See
+  [which addresses write](docs/guide/11-fuseki.md#the-same-requests).
+- **Change in behaviour:** on Linux, a query stops when its client closes the connection, on every
+  service (SPARQL, explain, RDF4J, REST, GraphQL, search, MCP), as map and OGC API requests already
+  did. An update stops too unless it has started to commit: it writes everything or nothing. A
+  client that closes only its sending side while it waits counts as one that left: keep the
+  connection open both ways until the answer is in.
 - `geof:buffer` and `st:ST_Buffer` give a `POLYGON` when the buffer has one part, as PostGIS does,
   instead of a `MULTIPOLYGON` with one part (#1797).
 - The REST API, GraphQL and Search give a property without `tts:key` one key, the same at every
@@ -128,6 +155,24 @@ version by name. No change to the store format is planned between this candidate
 - OGC API: `datetime` keeps the features of a collection that have no time, as OGC API – Features
   Part 1 asks (requirement 26 C). They were left out. The map's tiles and facets, `tt:validAt` and
   `tt:validDuring` still leave them out (#1932).
+- **Enterprise:** `--audit-required` refuses changes (503) while the audit log cannot be written,
+  such as on a full disk, and reads go on; `tripletrail_audit_log_failures_total` and
+  `tripletrail_audit_log_writable` on `/$/metrics` and `auditLog` in `GET /$/server` say how
+  the log is doing (enterprise #255).
+- `DESCRIBE` gives the triples of the resource in the named graphs too, as Fuseki does, and not only
+  those in the default graph. `FROM` and `FROM NAMED` limit it to their graphs.
+- As on Fuseki, `DROP GRAPH` of a graph that does not exist and `CREATE GRAPH` of one with triples
+  succeed without `SILENT`, so `DROP GRAPH <g> ; INSERT DATA …` works on its first run. They
+  answered 400.
+- Queries answer the formats that Fuseki clients ask for: a text table for `output=text` and
+  `Accept: text/plain` (which gave TSV), N-Quads and TriG for a `CONSTRUCT`, and the default format,
+  not 406, for an `Accept` that names no format the server writes. An `ASK` as CSV has
+  Fuseki's `_askResult` header line.
+- Language tags are given in the form of RFC 5646, as Jena and Fuseki do: `en-GB`, `zh-Hant-TW`. This
+  goes for `LANG()` and for every format of an answer or an export. They came back in lower case. A
+  filter that compares with a lower-case tag, such as `LANG(?l) = "en-gb"`, no longer matches:
+  write `"en-GB"`, or use `langMatches`, which ignores case. Tags without a region or script (`en`,
+  `nl`) don't change, and stored data needs no reload (#2073).
 
 ### Deprecated
 
@@ -287,11 +332,20 @@ version by name. No change to the store format is planned between this candidate
   key it follows from, and the REST API (single writes, batches and CSV import) refuses to
   change or remove it with a 422 that names that key. New values are never written into the
   inferred graph, and `?dry=true` lists the `inferred` values (#1774).
+- On a full disk a write is refused with `507` and a text that says so, and nothing of it is there
+  after a restart. A write that failed half way could be completed by the next one, or come back
+  when the server started again. The server no longer reports an internal error, stops cleanly, and
+  a start that fails ends the process with the reason instead of leaving the dataset "still being
+  opened". A bulk load that cannot be saved is undone, and a checkpoint that cannot be written
+  leaves no files behind (tripletrail-enterprise#260).
 - REST and OGC API: a record or feature read and sent back with `PUT` stays as it was. Its values
   that no read shows, such as a geometry or an address on a blank node without a shape, were
   deleted without a word. A `PUT` that would still delete such data, by changing an object with more
   below it than the record gives, is refused with a 422 that names the key. Values sent back as
   they were read also keep their form (`1.50`) and their graph (#2002).
+- The REST API, GraphQL and the OGC API read and give decimals and whole numbers with all their digits.
+  A small number such as `1e-7`, as JavaScript and Python write it, was refused for an `xsd:decimal`,
+  a long one lost digits without a word, and a whole number beyond 64 bits could not be written (#2006).
 - A `LIMIT` or `OFFSET` in a SPARQL-based SHACL constraint, a SPARQL validator or a SHACL-AF rule
   counts the rows of each focus node. It counted those of up to 4,096 focus nodes together, so
   validation missed violations, rules inferred too little, and an `ASK` validator with a limit
@@ -317,6 +371,17 @@ version by name. No change to the store format is planned between this candidate
   loading arrives during the press (#1952).
 - In the Records page's CSV import, **Next** is enabled as soon as the coordinate system of X and Y
   is typed, not only when its field loses the focus (#1764).
+- `st:` functions that still calculated with two coordinate systems as if they were one, such as
+  `ST_LineLocatePoint`, `ST_ClosestPoint`, `ST_AddPoint`, `ST_SetPoint`, `ST_Azimuth` and
+  `ST_Rotate`, give no value for them and a warning, as the other `st:` functions do
+  ([#2011](https://github.com/Matdata-eu/tripletrail/issues/2011)).
+- EPSG:4087 (World Equidistant Cylindrical) and the older EPSG:32662 and 32663 are converted on the
+  ellipsoid, as PROJ does. They were converted as on a sphere, 25 km too far north in Belgium. A
+  store with geometries in one of them builds its spatial index again at its next open.
+- What is asked in metres (`geof:distance`, `geof:metricLength`, `geof:buffer`, …) of a geometry in
+  World Mercator (EPSG:3395), PDC Mercator (EPSG:3832) and every other Mercator, or in equidistant
+  cylindrical (EPSG:4087, 4088), is measured on the ground, as in Web Mercator. It was in the units
+  of the projection, 58 % too long in Belgium.
 - A distance bound with `BIND` and tested in the `FILTER` of a join came back empty in every
   row when one side of the join was a sub-select and most of its resources had several matches.
   An `ORDER BY` or `MIN` of that distance was then wrong too, and a second test of it could leave
@@ -411,6 +476,11 @@ version by name. No change to the store format is planned between this candidate
   PostGIS doesn't do either (#1750).
 - The describe page of a resource whose geometry is in a projected system, such as Belgian Lambert
   72, has its **Open in map** and **Open in OpenStreetMap** too (#1749).
+- `COPY SILENT` and `MOVE SILENT` of a graph that does not exist leave their target as it is, as on
+  Fuseki. They emptied it. Without `SILENT`, `COPY` and `ADD` of such a graph answer 400 and
+  change nothing, as `MOVE` did.
+- The RDF4J API binds the values a prepared update gives its variables (`$name=`), alone and in a
+  transaction. They were ignored, so a `DELETE` with a bound subject ran for every subject.
 - `infer=false` on the RDF4J endpoints (queries and `statements`) leaves out the inferred
   triples of a dataset that keeps its entailment (`--rdfs`, `--owl-rl`), so an export of the
   asserted data holds only that. It was ignored. GraphDB's `FROM <http://www.ontotext.com/explicit>`
@@ -428,6 +498,10 @@ version by name. No change to the store format is planned between this candidate
   that were checked. The exit status stays 0. In Python, `Engine.validate` raises a `ValueError`
   for a graph that does not exist, where it answered that the data conforms. See
   [SHACL validation](docs/validation-and-reasoning.md#shacl-validation).
+- OGC API filters on an `xsd:gYear` property compare it with whole numbers (`built > 2000`,
+  `BETWEEN 2000 AND 2010`), which found nothing, and with a `DATE` or a `TIMESTAMP` by the first day
+  of the year, which was wrong for the year itself. The same goes for the first day of an
+  `xsd:gYearMonth`, and the temporal functions read both.
 - SHACL value ranges and `sh:lessThan` compare `xsd:gYear`, `xsd:gYearMonth`, `xsd:gMonthDay`,
   `xsd:gMonth` and `xsd:gDay` values, as queries do (#1765). Before, every such value was reported
   as out of range.
@@ -532,6 +606,113 @@ version by name. No change to the store format is planned between this candidate
 - What a routing function finds counts against the query memory (`--query-memory`, `queryMemory`,
   else 1 GiB), and every function stops at the query's timeout (enterprise#253, enterprise#254). Past
   the limit the query answers 503. See [Routing](docs/routing.md#graph-analysis).
+- A key or user with a date as `expires` works through that day, until midnight UTC. It stopped when the
+  day began. A new key that has expired already is refused (#2066).
+- A key limited to some datasets reads the figures (`/$/stats`) and limits (`/$/limits/{name}`) of those
+  it may read, so the Datasets page shows them. They answered 403, also to the admin of the
+  datasets (#2102). See [Access control](docs/guide/12-access-control.md#admins-of-a-group-of-datasets).
+- The last key that lets someone administer the server can no longer be revoked, and revoking the key you
+  are signed in with asks for a confirmation (`?confirm=self` in the API). Either one could lock every
+  administrator out (#2103). See [Access control](docs/server.md#authentication).
+- **Enterprise:** entries that could not be written to the audit log are no longer missing
+  without a trace: the next line has their number (`lost`) and the time of the first
+  (`lostSince`), `tripletrail audit verify` prints the gap and exits 3, and `audit report`
+  warns (enterprise #255).
+- A replica no longer takes a log of its leader for finished at the length it had when a checkpoint
+  failed. In rare cases it could miss the writes made after that (tripletrail-enterprise#260).
+- Turtle and N3 answers name their charset (`text/turtle; charset=utf-8`), as Fuseki's do. Clients that take
+  `text/*` for Latin-1 without one, such as `.text` of Python's requests, read accented letters
+  wrong (#2055).
+- Labels and shape names come in the first language of `Accept-Language` that there is one in, by
+  the `q` values: with `nl-BE, nl;q=0.9, fr;q=0.8`, a resource without a Dutch label shows its
+  French one. Only the first language counted, and then English (#2058). See
+  [the REST API](docs/guide/10-maps-and-apis.md).
+- The geometry nodes of features (`geo:Geometry`) are no empty class of the REST and GraphQL APIs either,
+  nor of the OGC API and Search for a caller whose row rules hide some of the features (#2065).
+- `LOAD` answers 400 and says what to use instead; it was a 500. The documentation no longer lists it among
+  the updates that work (#2067). See [Moving from Fuseki](docs/guide/11-fuseki.md#small-differences).
+- SHACL validation runs a rule or constraint that routes from a node its pattern finds
+  (`$this ex:at ?at` and then `pgr:start_vid ?at`), as `infer` does, instead of ending in an error
+  (#2016).
+- `tt:geomBetweenKm` gives the part of a kilometre range that is on the line when the range goes
+  past the line's end or begins or ends inside a jump, instead of no value (#2030).
+- Data that RDF/XML can't write, such as a predicate that does not end in an XML name, is an
+  error that names the predicate instead of a file no parser reads: the server answers 406, and
+  `convert`, `query`, `update` and `dump` exit with status 1 and leave no output file (#2052).
+- A query that selects a variable which is not in its `GROUP BY` is refused with a message that names
+  the variable, its place and the rule, not with "unexpected end of the text" (#2059).
+- `load`, `serve --load`, `query`, `update`, `validate`, `convert`, `canon` and `diff` read
+  gzipped RDF files such as `kg.nq.gz`, the backups the server writes among them. A file that is
+  cut off is an error, and nothing of it is loaded (#2063).
+- An integer beyond 64 bits is a number in expressions, up to 128 bits: `isNumeric`, arithmetic,
+  comparison, `SUM` and `ORDER BY` treated it as an error, and so they did a result past 64 bits
+  (#2072).
+- Three results are now as Fuseki's: a string with a language tag is true in `FILTER` and `IF` when
+  it is not empty, a comparison with `NaN` is false instead of an error, and `SUBSTR` rounds
+  numbers that are not whole (#2074).
+- Turtle, TriG, N-Triples and N-Quads files that start with a UTF-8 byte order mark, as many files
+  saved on Windows do, are read. They were refused with a syntax error on line 1.
+- An XML literal read from RDF/XML (`rdf:parseType="Literal"`) declares only the namespaces it
+  uses, as in exclusive canonical XML, and not every prefix of the document: `<b>x</b>`
+  is read as `<b>x</b>` (#2081).
+- TriX with the root element `<trix>`, as Jena writes it, is read like `<TriX>` (#2082).
+- `tripletrail config import-fuseki` writes `union-default-graph: true` for a dataset with a reasoner.
+  Without it, queries on the moved dataset did not read the inferred triples.
+- RDF/XML writes every blank node label as a valid XML name (`rdf:nodeID="x03c2"` for a label
+  that starts with a digit), a different one for each label, so other tools read the file (#2086).
+- The address of a dataset (`/{ds}`) takes Graph Store requests as `/{ds}/data` does, in every RDF
+  format it reads, so Jena's `RDFConnectionFuseki` works with that one address.
+- Restoring a backup file that is cut off or damaged answers 422 with the file's name, what is
+  wrong with it and that nothing was restored, instead of a 500 (#2104).
+- Python, rdflib store: a triple read from a graph is found and removed again when its literal is not
+  in rdflib's own form, such as a dateTime that ends in `Z`. `g.remove(triple)` did nothing, without
+  an error. Such literals now come back as they are stored (#2038).
+- Python, rdflib store: `initBindings` takes names with a `?`, and leaves out variables that the query
+  does not have, as rdflib does (#2045).
+- Python: reading the result of `Engine.query` in another thread raises a `RuntimeError` that says what
+  to do. It was a panic, which `except Exception` does not catch. The results of a remote query can
+  be read in any thread (#2039).
+- Python and JavaScript clients: a query timeout that passes during the answer is a timeout error
+  (`TimeoutError`, or a `TripleTrailError` with `timedOut`). It was a network error. An answer that
+  breaks off for another reason is a `RemoteError` or a `TripleTrailError` (#2040).
+- Python: `RemoteDataset.load` uses `base_iri` for TriG and N-Quads too (#2041).
+- Shapes page: shapes inside another shape, such as the members of `sh:or`, are no longer listed as
+  "(unnamed shape)" (#2018). A shape without a label is named by its IRI, with its class next to it,
+  so that several shapes of one class differ, and a deactivated shape says so in the tree (#2089).
+- Shapes page and `shapes/edit?validate=true`: each validation result has the `sh:message` of its
+  shape, for SPARQL constraints too (#2026).
+- CSV import: a row whose link matches no record also reports what is wrong in its other cells
+  (#2021).
+- Explore: the view moves to a found path and to the nearest results when they are outside it, and
+  keeps what was in view when the map opens (#2036). A node takes its colour and its place in the legend
+  from its most specific class, and its describe page names that class first (#2037).
+- **The admin UI opens on a server without anonymous access.** With `"anonymous": false` a browser
+  got a line of text and no way to give an API key. The pages and files of `/$/ui/` hold no data, so
+  they now answer without credentials, as the tools app's do. The page asks for the key and shows what
+  it may read. The APIs stay closed. (#2062)
+- **The Map's feature card works on a phone and by keyboard.** On a narrow screen the card is a sheet
+  over the lower part of the map, with the feature in view above it. It used to open below the
+  screen. The card takes the focus when it opens, Escape closes it, and the focus goes back to where
+  it was. (#2068, #2069)
+- The admin UI has a "Skip to the content" link past the top bar, as the tools app has. (#2069)
+- The Search page's **More** menu stands beside its class tabs, not among them, and a long GraphQL
+  query can be scrolled by keyboard and shows when it has the focus. (#2105)
+- `spreadsheet.align-headers=true`, a Facade-X option: a row whose first cells are empty has its other
+  values under their own headers (#2028).
+- The Import page reads spreadsheets (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) with the first row
+  of each sheet as column names, and drafts a kind of record for each sheet. It drafted an empty
+  query. A file in which it finds no records now says so (#2028).
+- The Import page takes a key column only when it is unique in the whole file, not only in the first
+  1,000 records, so rows that share a key further down no longer become one record. When you choose
+  such a column yourself, the page says how many rows share a value, and a row without one gets its
+  row number (#2046).
+- The Import page drafts the elements and attributes of an XML file whatever their namespace. It left
+  them out (#2047).
+- The Import page says which arrays of a JSON file its draft does not keep as they are: those inside
+  other arrays, and those with a repeated value (#2048).
+- The Import page gives a column the type of most of its values, also when one of the first does not
+  fit, such as `NA` among numbers. That value stays text, and the page says so (#2049).
+- The Import page types numbers written as `1.5e-04` as `xsd:double`. They stayed text (#2050).
 - REST API: clients generated from the OpenAPI definition can write. The bodies of `POST`, `PUT` and
   `PATCH` have schemas of their own, without a required `id` or `type` (#2004), and `bbox` is described as
   one parameter with commas. A list with `bbox` given once per number is read too (#2003).

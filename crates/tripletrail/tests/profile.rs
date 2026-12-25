@@ -388,3 +388,30 @@ fn geometry_nodes_are_told_in_the_graphs_read() {
     assert!(nodes(&["shapes", "links"]));
     assert!(!nodes(&["shapes"]));
 }
+
+/// #2065: a blank node whose feature the reader may not see is no record, so it keeps no class of
+/// geometries; blank nodes that nothing holds at all do, for they are the data's own.
+#[test]
+fn blank_geometries_of_hidden_features_keep_no_class() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .update(
+            "PREFIX ex: <http://example.org/> PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+             INSERT DATA {
+               GRAPH ex:g { ex:a geo:hasGeometry _:a . _:a a geo:Geometry . _:b a geo:Geometry }
+               GRAPH ex:hidden { ex:b geo:hasGeometry _:b }
+               GRAPH ex:loose { _:c a geo:Geometry } }",
+        )
+        .unwrap();
+    let nodes = |graph: &str| {
+        let readable = ReadableGraphs {
+            default_graph: false,
+            named: vec![NamedNode::new_unchecked(format!("{EX}{graph}"))],
+        };
+        let options = ProfileOptions::default();
+        let profile = engine.dataset_profile_of(options, Some(&readable), None);
+        profile.unwrap().classes[0].geometry_nodes
+    };
+    assert!(nodes("g"));
+    assert!(!nodes("loose"));
+}

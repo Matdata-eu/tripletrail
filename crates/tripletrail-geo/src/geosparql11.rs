@@ -12,6 +12,7 @@ use geo::{
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, NamedNodeRef, Term};
 use oxigraph::sparql::AggregateFunctionAccumulator;
+use serde_json::{Value, json};
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -430,6 +431,62 @@ fn fmt_num(out: &mut String, v: f64) {
 /// `None` when the term is no geometry or its CRS has no transform to CRS84.
 pub fn as_geojson(g: &Geom) -> Option<String> {
     Some(to_geojson(&crs::to_lon_lat(&g.geometry, &g.crs)?))
+}
+
+/// [`as_geojson`] as a JSON value, with coordinates to `decimals` places where given. The same
+/// value as reading that text, in less time: each number is made once, at its size.
+pub fn as_geojson_value(g: &Geom, decimals: Option<i32>) -> Option<Value> {
+    geojson_value(
+        &crs::to_lon_lat(&g.geometry, &g.crs)?,
+        decimals.map(|d| 10f64.powi(d)),
+    )
+}
+
+/// `None` when a coordinate is no finite number, as of `POINT EMPTY`.
+fn geojson_value(g: &Geometry<f64>, scale: Option<f64>) -> Option<Value> {
+    fn number(x: f64, scale: Option<f64>) -> Option<Value> {
+        let rounded = scale.map_or(x, |s| (x * s).round() / s);
+        let x = if rounded.is_finite() { rounded } else { x };
+        if x == x.trunc() && x.abs() < 1e15 {
+            return Some(Value::from(x as i64));
+        }
+        // Where `from_f64` would write an exponent, the text has none.
+        if x.is_finite() && !(1e-4..1e15).contains(&x.abs()) {
+            let mut text = String::new();
+            fmt_num(&mut text, x);
+            return text.parse().ok().map(Value::Number);
+        }
+        serde_json::Number::from_f64(x).map(Value::Number)
+    }
+    let coord = |c: Coord<f64>| Some(Value::Array(vec![number(c.x, scale)?, number(c.y, scale)?]));
+    let coords = |l: &LineString<f64>| -> Option<Value> { l.0.iter().map(|c| coord(*c)).collect() };
+    let poly = |p: &Polygon<f64>| -> Option<Value> {
+        std::iter::once(p.exterior())
+            .chain(p.interiors())
+            .map(coords)
+            .collect()
+    };
+    let coordinates = match g {
+        Geometry::GeometryCollection(c) => {
+            let parts: Option<Value> = c.iter().map(|g| geojson_value(g, scale)).collect();
+            return Some(json!({ "type": "GeometryCollection", "geometries": parts? }));
+        }
+        Geometry::Line(l) => {
+            return geojson_value(
+                &Geometry::LineString(LineString(vec![l.start, l.end])),
+                scale,
+            );
+        }
+        Geometry::Rect(r) => return geojson_value(&Geometry::Polygon(r.to_polygon()), scale),
+        Geometry::Triangle(t) => return geojson_value(&Geometry::Polygon(t.to_polygon()), scale),
+        Geometry::Point(p) => coord(p.0),
+        Geometry::LineString(l) => coords(l),
+        Geometry::Polygon(p) => poly(p),
+        Geometry::MultiPoint(m) => m.0.iter().map(|p| coord(p.0)).collect(),
+        Geometry::MultiLineString(m) => m.0.iter().map(coords).collect(),
+        Geometry::MultiPolygon(m) => m.0.iter().map(poly).collect(),
+    }?;
+    Some(json!({ "type": type_name(g), "coordinates": coordinates }))
 }
 
 /// RFC 7946 GeoJSON (coordinates must already be CRS84).
@@ -1139,4 +1196,37 @@ pub fn aggregate_functions() -> Vec<(NamedNode, AccumulatorFactory)> {
             crate::mvt::MvtAccumulator::boxed,
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{as_geojson, as_geojson_value};
+    use oxigraph::model::Literal;
+    use serde_json::Value;
+
+    #[test]
+    fn geojson_as_a_value_is_the_text_read() {
+        for wkt in [
+            "POINT (4.123456789 -50)",
+            "POINT (0.00000012 0)",
+            "POINT (-0.0 1e-9)",
+            "POINT EMPTY",
+            "LINESTRING (1 2, 3.5 4.25)",
+            "LINESTRING EMPTY",
+            "POLYGON ((0 0, 4 0, 4 4, 0 0), (1 1, 2 1, 2 2, 1 1))",
+            "POLYGON EMPTY",
+            "MULTIPOINT ((1 2), (3 4))",
+            "MULTILINESTRING ((1 2, 3 4), (5 6, 7 8))",
+            "MULTIPOLYGON (((0 0, 4 0, 4 4, 0 0)))",
+            "GEOMETRYCOLLECTION (POINT (1 2), LINESTRING (1 2, 3 4))",
+        ] {
+            let g = crate::parse_wkt_literal(
+                &Literal::new_typed_literal(wkt, crate::literal::WKT_LITERAL).into(),
+            )
+            .unwrap();
+            let read: Option<Value> =
+                as_geojson(&g).and_then(|text| serde_json::from_str(&text).ok());
+            assert_eq!(as_geojson_value(&g, None), read, "{wkt}");
+        }
+    }
 }

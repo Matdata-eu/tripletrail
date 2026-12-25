@@ -324,6 +324,7 @@ impl<B: Deref<Target = [u8]>, R: TokenRecognizer> Lexer<B, R> {
     }
 
     fn skip_whitespaces_and_comments(&mut self) -> Option<bool> {
+        self.skip_byte_order_mark()?;
         if self.skip_whitespaces()? {
             return Some(true);
         }
@@ -361,6 +362,23 @@ impl<B: Deref<Target = [u8]>, R: TokenRecognizer> Lexer<B, R> {
             }
         }
         Some(false)
+    }
+
+    // tripletrail: a UTF-8 byte order mark at the start of the document is no part of it (#2079)
+    fn skip_byte_order_mark(&mut self) -> Option<()> {
+        const MARK: &[u8] = "\u{FEFF}".as_bytes();
+        if self.position.global_offset > 0 {
+            return Some(());
+        }
+        let buf = &self.data[self.position.buffer_offset..];
+        if buf.starts_with(MARK) {
+            self.position.buffer_offset += MARK.len();
+            self.position.line_start_buffer_offset = self.position.buffer_offset;
+            self.position.global_offset += u64::try_from(MARK.len()).unwrap();
+        } else if !self.is_ending && buf.len() < MARK.len() && MARK.starts_with(buf) {
+            return None; // We need more data
+        }
+        Some(())
     }
 
     fn skip_whitespaces(&mut self) -> Option<bool> {

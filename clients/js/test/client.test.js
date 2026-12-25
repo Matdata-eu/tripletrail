@@ -3,6 +3,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -143,6 +144,37 @@ test("errors carry the status and the server's message", async () => {
   await assert.rejects(rail.update("INSERT DATA { <urn:a> <urn:b> <urn:c> }"), (e) => e.status === 401 || e.status === 403);
   // An ASK helper for a SELECT query says so.
   await assert.rejects(rail.ask("SELECT * {}"), /not an ASK query/);
+});
+
+test("an answer that breaks off is the client's own error", async () => {
+  // Begins an answer, and breaks the connection 300 ms later (#2040).
+  const fake = createServer((_, response) => {
+    response.writeHead(200, { "Content-Type": "application/sparql-results+json" });
+    response.write('{"hea');
+    setTimeout(() => response.destroy(), 300);
+  });
+  await new Promise((done) => fake.listen(0, "127.0.0.1", done));
+  try {
+    const rail = new TripleTrail(`http://127.0.0.1:${fake.address().port}`, { dataset: "rail" });
+    for (const call of ["select", "ask", "construct"]) {
+      await assert.rejects(rail[call]("SELECT * {}", { timeout: 0.2 }), (e) => {
+        assert.ok(e instanceof TripleTrailError);
+        assert.equal(e.timedOut, true);
+        assert.match(e.message, /timeout of 0.2 s/);
+        assert.ok(e.cause instanceof TypeError);
+        return true;
+      });
+      await assert.rejects(
+        rail[call]("SELECT * {}", { timeout: 60 }),
+        (e) => e instanceof TripleTrailError && !e.timedOut && /broke off/.test(e.message),
+      );
+    }
+    await assert.rejects(rail.graphs.get(null), TripleTrailError);
+    // The caller's own stop stays what `fetch` makes of it.
+    await assert.rejects(rail.select("SELECT * {}", { signal: AbortSignal.timeout(100) }), { name: "TimeoutError" });
+  } finally {
+    fake.close();
+  }
 });
 
 test("the Graph Store Protocol reads, replaces, adds and removes graphs", async () => {

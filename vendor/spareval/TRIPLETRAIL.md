@@ -137,6 +137,22 @@ version the rest of the workspace uses).
    sequence and in `!(p|^q)`. It was deduplicated. With both ends bound, `closed_count_in_graph`
    counts the solutions. `*`, `+`, `?` and `{n,m}` over an alternative still give a pair once,
    and `GRAPH ?g { :a :p+ :b }` gives each graph once, however many first steps lead there.
+21. **`DESCRIBE` reads the named graphs too** (#2075, `src/eval.rs`, `quads_to_describe`): the
+   triples of the resource in every graph of the query's dataset, each once, as Jena does. It
+   read the default graph only. `FROM` and `FROM NAMED` still decide which graphs those are.
+22. **Integers of up to 128 bits** (#2072, `src/dataset.rs`, `ExpressionTerm::BigIntegerLiteral`,
+   made by `ExpressionTerm::integer`; `src/expression.rs`, `integer_operation`,
+   `cmp_big_integers`, `NumericBinaryOperands::BigInteger`; `src/eval.rs`, `Exact`): an integer
+   outside 64 bits had no value, and a sum or product that left 64 bits was an error. Integers
+   beyond 128 bits are `isNumeric` (`is_big_integer`) and nothing more.
+23. **Tagged strings, `NaN` and `SUBSTR` as Jena** (#2074): a string with a language tag has the
+   boolean value of a plain one (`effective_boolean_value`, and
+   `boolean_value_of_term` for a dataset that has none for it, as Oxigraph's store; the W3C's proposed test `not-not`
+   expects an error there, and is a known failure), `<`, `>`, `<=` and `>=` of numbers
+   with `NaN` are false (`compare`), and `SUBSTR` rounds numbers that are not integers as
+   `fn:substring` does (`substring_rounded`).
+24. **`LANG` gives the form of RFC 5646** (`src/expression.rs`, `Function::Lang`, with
+   `oxttl::language`, #2073): `"en-GB"` for a literal the data has as `en-gb`, as Jena does.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

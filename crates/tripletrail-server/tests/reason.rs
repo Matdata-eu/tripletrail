@@ -912,3 +912,75 @@ fn write_threads_run_writes_at_the_same_time() {
     writer.join().unwrap();
     assert!(!waited, "the quick write waited for the slow one");
 }
+
+/// #2016: a rule that routes from a node which the pattern before the SERVICE finds gives the
+/// same in `infer`, in `validate` and on the server.
+#[test]
+fn a_rule_routes_from_a_node_its_pattern_finds() {
+    const EDGES: &str = "@prefix ex: <http://example.org/> .
+ex:d a ex:Depot ; ex:at ex:A .
+ex:s1 ex:from ex:A ; ex:to ex:B ; ex:cost 1 .
+ex:s2 ex:from ex:B ; ex:to ex:C ; ex:cost 5 .
+";
+    // Three nodes are asked for in the second shape: C is too far away.
+    let shapes = |min: u32| {
+        format!(
+            r#"@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> .
+ex:Reach a sh:NodeShape ; sh:targetClass ex:Depot ;
+  sh:rule [ a sh:SPARQLRule ; sh:construct """
+    PREFIX ex: <http://example.org/>
+    PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+    PREFIX tt: <http://w3id.org/tripletrail/fn#>
+    CONSTRUCT {{ $this ex:reaches ?n }} WHERE {{
+      $this ex:at ?at .
+      SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] tt:function pgr:pgr_drivingDistance ; pgr:start_vid ?at ; pgr:distance 3 ; pgr:node ?n .
+        {{ SELECT ?id ?source ?target ?cost WHERE {{ ?id ex:from ?source ; ex:to ?target ; ex:cost ?cost }} }}
+      }} }}""" ] ;
+  sh:property [ sh:path ex:reaches ; sh:minCount {min} ] .
+"#
+        )
+    };
+    let dir = temp_dir("routes");
+    std::fs::write(dir.join("data.ttl"), EDGES).unwrap();
+    std::fs::write(dir.join("two.ttl"), shapes(2)).unwrap();
+    std::fs::write(dir.join("three.ttl"), shapes(3)).unwrap();
+    let run = |command: &str, shapes: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .current_dir(&*dir)
+            .args([command, "--shapes", shapes, "--data", "data.ttl"])
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    let (ok, inferred) = run("infer", "two.ttl");
+    assert!(ok, "{inferred}");
+    for node in ["A", "B"] {
+        let triple = format!(
+            "<http://example.org/d> <http://example.org/reaches> <http://example.org/{node}>"
+        );
+        assert!(inferred.contains(&triple), "{inferred}");
+    }
+    let (ok, report) = run("validate", "two.ttl");
+    assert!(ok, "{report}");
+    let (ok, report) = run("validate", "three.ttl");
+    assert!(!ok && report.contains("MinCount"), "{report}");
+
+    let e = Engine::new_tripletrail();
+    e.load(RdfFormat::Turtle, EDGES.as_bytes()).unwrap();
+    let (base, _dir) = start(vec![("kg".to_owned(), e)]);
+    for (min, conforms) in [(2, true), (3, false)] {
+        let report = ureq::post(&format!("{base}/kg/shacl?graph=default"))
+            .set("Content-Type", "text/turtle")
+            .set("Accept", "application/n-triples")
+            .send_string(&shapes(min))
+            .unwrap()
+            .into_string()
+            .unwrap();
+        assert!(
+            report.contains(&format!("#conforms> \"{conforms}\"")),
+            "{report}"
+        );
+    }
+}

@@ -45,7 +45,9 @@ workspace uses).
     `src/lib.rs`, `COPY_VARIABLES`): the `INSERT … WHERE { ?s ?p ?o }` they become uses the
     variables `copy-s`, `copy-p` and `copy-o`, which no query can name, so TripleTrail can give
     these operations the stored default graph on a store whose default graph is the union, as
-    Fuseki does, without changing an update a user wrote the same way.
+    Fuseki does, without changing an update a user wrote the same way. With a named graph as
+    the source, the subject's variable also says whether the operation replaces its target and
+    whether it is `SILENT` (#2077; `CopyFrom`), as both are lost otherwise.
 
 11. **Syntax errors say what is wrong** (#465; `src/explain.rs`, `src/parser.rs`,
     `SparqlSyntaxErrorKind::Syntax`, `syntax_error`, `i`): after a failed parse, the query is
@@ -55,6 +57,12 @@ workspace uses).
     without its character classes. The keyword rule `i` reports a mismatch where the keyword
     starts (`quiet!` and `expected!`), not where its length ends. The error keeps the form
     `error at LINE:COLUMN: message`.
+
+12. **A variable of the SELECT that is not grouped is named** (#2059; `src/parser.rs`,
+    `ParserState::mistake`, `unbound_variable`; `src/explain.rs`, `Mistake`): the message gives
+    the variable, its position and the rule, and does the same for an `AS` variable that already
+    has a value. A message of the grammar at the end of the text no longer starts with
+    "unexpected end of the text".
 
 To move to a newer spargebra: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test select_star --test sparql_syntax`.
