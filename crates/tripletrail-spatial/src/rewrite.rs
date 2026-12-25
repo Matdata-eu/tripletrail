@@ -802,22 +802,53 @@ fn searches(
     out
 }
 
-/// Tells the query (#1763) that `plan`, which found nothing, compares geometries of one
-/// coordinate system, when `index` has geometries in another one than the constant's or, for
-/// a join, in several: the index passes over them, so no function is called that would say so.
-fn note_left_out(index: &SpatialIndex, plan: &Plan, constant: Option<&Geom>) {
-    let Some(notes) = mixed_crs_notes().filter(|_| !plan.crosses_crs()) else {
-        return;
-    };
-    let spaces = index.spaces();
-    let Some(one) = constant
-        .map(|g| &g.crs)
-        .or_else(|| spaces.first().map(|(c, _)| c))
-    else {
-        return;
-    };
-    if let Some((other, _)) = spaces.iter().find(|(c, _)| !same_space(c, one)) {
-        notes.note(other, one);
+/// The rows read to see in which coordinate systems a pattern's geometries are.
+const SYSTEMS_SAMPLE: usize = 200;
+
+/// What of `p` says where its variables come from: its triples, `VALUES`, unions and short
+/// paths. Tests, optional parts and what takes long to compute are left out, so it may match
+/// more than `p` does.
+fn sources(p: &GraphPattern) -> Option<GraphPattern> {
+    use GraphPattern as G;
+    fn short(p: &spargebra::algebra::PropertyPathExpression) -> bool {
+        use spargebra::algebra::PropertyPathExpression as P;
+        match p {
+            P::NamedNode(_) => true,
+            P::Reverse(a) => short(a),
+            P::Sequence(a, b) | P::Alternative(a, b) => short(a) && short(b),
+            _ => false,
+        }
+    }
+    match p {
+        G::Bgp { .. } | G::Values { .. } => Some(p.clone()),
+        G::Path { path, .. } => short(path).then(|| p.clone()),
+        G::Join { left, right } => match (sources(left), sources(right)) {
+            (Some(a), Some(b)) => Some(join(a, b)),
+            (a, b) => a.or(b),
+        },
+        G::Union { left, right } => Some(G::Union {
+            left: Box::new(sources(left)?),
+            right: Box::new(sources(right)?),
+        }),
+        G::Graph { name, inner } => Some(G::Graph {
+            name: name.clone(),
+            inner: Box::new(sources(inner)?),
+        }),
+        G::Extend {
+            inner,
+            variable,
+            expression,
+        } if is_geometry_call(expression) => Some(G::Extend {
+            inner: Box::new(sources(inner)?),
+            variable: variable.clone(),
+            expression: expression.clone(),
+        }),
+        G::Filter { inner, .. }
+        | G::Extend { inner, .. }
+        | G::LeftJoin { left: inner, .. }
+        | G::Lateral { left: inner, .. }
+        | G::Minus { left: inner, .. } => sources(inner),
+        _ => None,
     }
 }
 
@@ -2385,6 +2416,8 @@ struct Rewriter<'a> {
     /// Inside `GRAPH`, or the query has a dataset: side evaluation on the default graph would
     /// not see the same data, so only rewrites that do not evaluate anything apply.
     scoped: usize,
+    /// The names of the `GRAPH`s around, outermost first.
+    graphs: Vec<spargebra::term::NamedNodePattern>,
     fresh: usize,
     estimator: Estimator<'a>,
     /// The rows of the join sides evaluated by [`Self::side_values`], by geometry variable:
@@ -2487,6 +2520,7 @@ impl<'a> Rewriter<'a> {
             loaded: None,
             stats: RewriteStats::default(),
             scoped: 0,
+            graphs: Vec::new(),
             fresh: 0,
             estimator: Estimator::new(ctx),
             side_rows: HashMap::new(),
@@ -3774,6 +3808,67 @@ impl<'a> Rewriter<'a> {
         )
     }
 
+    /// Tells the query (#1763) that `plan`, which found nothing, compares geometries of one
+    /// coordinate system, when those that `vars` take in `inner` are in another one than the
+    /// constant's or, for a join, in several: the index passes over them, so no function is
+    /// called that would say so. Other geometries of the store are not a reason (#1928).
+    fn note_left_out(
+        &self,
+        index: &SpatialIndex,
+        plan: &Plan,
+        constant: Option<&Geom>,
+        vars: &[&Variable],
+        inner: &GraphPattern,
+    ) {
+        let Some(notes) = mixed_crs_notes().filter(|_| !plan.crosses_crs()) else {
+            return;
+        };
+        let mut one = constant.map(|g| g.crs.clone());
+        // Nothing to look up when the whole store has one system.
+        let spaces = index.spaces();
+        let Some(first) = one.as_ref().or_else(|| spaces.first().map(|(c, _)| c)) else {
+            return;
+        };
+        if spaces.iter().all(|(c, _)| same_space(c, first)) {
+            return;
+        }
+        let Some(sources) = sources(inner) else {
+            return;
+        };
+        for var in vars {
+            let (Some(mut pattern), _) = component(&sources, var) else {
+                continue;
+            };
+            if !in_scope(&pattern).contains(var) {
+                continue;
+            }
+            for name in self.graphs.iter().rev() {
+                pattern = GraphPattern::Graph {
+                    name: name.clone(),
+                    inner: Box::new(pattern),
+                };
+            }
+            let sample = GraphPattern::Slice {
+                inner: Box::new(GraphPattern::Project {
+                    inner: Box::new(pattern),
+                    variables: vec![(*var).clone()],
+                }),
+                start: 0,
+                length: Some(SYSTEMS_SAMPLE),
+            };
+            for t in self.ctx.values_of(&sample, var).into_iter().flatten() {
+                let Some(g) = parse_wkt_literal(&t) else {
+                    continue;
+                };
+                match &one {
+                    None => one = Some(g.crs.clone()),
+                    Some(one) if !same_space(&g.crs, one) => return notes.note(&g.crs, one),
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
     fn filter(&mut self, expr: Expression, inner: GraphPattern) -> GraphPattern {
         let mut conjuncts = Vec::new();
         split_and(expr.clone(), &mut conjuncts);
@@ -3819,7 +3914,13 @@ impl<'a> Rewriter<'a> {
                     }
                     if let Some((index, slots)) = self.constant_candidates(plan, &constant) {
                         if slots.is_empty() {
-                            note_left_out(&index, plan, parse_wkt_literal(&constant).as_deref());
+                            self.note_left_out(
+                                &index,
+                                plan,
+                                parse_wkt_literal(&constant).as_deref(),
+                                &[&var],
+                                &inner,
+                            );
                         }
                         // Within the query memory (#1551): a block of literals is copied on
                         // its way to the evaluator, none of it counted there. Past it the
@@ -3902,7 +4003,7 @@ impl<'a> Rewriter<'a> {
                         if !self.met
                             && let Some(index) = self.index()
                         {
-                            note_left_out(&index, plan, None);
+                            self.note_left_out(&index, plan, None, &[&a, &b], inner);
                         }
                         // The block must bind what links it, or the join would not hold.
                         let scope = in_scope(&values);
@@ -4633,7 +4734,9 @@ impl<'a> Rewriter<'a> {
             },
             G::Graph { name, inner } => {
                 self.scoped += 1;
+                self.graphs.push(name.clone());
                 let inner = self.walk(*inner);
+                self.graphs.pop();
                 self.scoped -= 1;
                 G::Graph {
                     name,

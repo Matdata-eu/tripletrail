@@ -116,3 +116,106 @@ fn two_crss_in_an_st_function_give_a_warning() {
     let (warning, rows) = warned(&base, one);
     assert_eq!((warning, rows.lines().count()), (None, 2));
 }
+
+/// The warning is about the geometries the query asks for, not about others of the dataset
+/// (#1928).
+#[test]
+fn a_class_in_one_system_gives_no_warning() {
+    let engine = Engine::new_tripletrail();
+    let data = r#"
+@prefix ex: <http://example.com/> .
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+ex:b1 a ex:Bridge ; geo:hasGeometry [ geo:asWKT "POINT(3.72 51.05)"^^geo:wktLiteral ] .
+ex:b2 a ex:Bridge ; geo:hasGeometry [ geo:asWKT "POINT(4.35 50.85)"^^geo:wktLiteral ] .
+ex:t1 a ex:Tunnel ; geo:hasGeometry [ geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149000 170000)"^^geo:wktLiteral ] .
+ex:t2 a ex:Tunnel ; geo:hasGeometry [ geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(249000 170000)"^^geo:wktLiteral ] .
+"#;
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let named = data
+        .replace("\nex:b", "\nex:nb")
+        .replace("\nex:t", "\nex:nt");
+    let turtle = |part: &str| {
+        let lines = named
+            .lines()
+            .filter(|l| l.starts_with('@') || l.contains(part));
+        let body: Vec<&str> = lines.filter(|l| !l.starts_with('@')).collect();
+        format!("GRAPH <urn:{part}> {{ {} }}", body.join("\n"))
+    };
+    engine
+        .update(&format!(
+            "PREFIX ex: <http://example.com/> PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+             INSERT DATA {{ {} {} }}",
+            turtle("Bridge"),
+            turtle("Tunnel")
+        ))
+        .unwrap();
+    let options = Options {
+        threads: 2,
+        ..Options::default()
+    };
+    let server = Server::bind("127.0.0.1:0", [("ds".to_owned(), engine)], options).unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let near = |of: &str| {
+        format!(r#"{of} FILTER(st:ST_DWithin(?w, "POINT(2.35 48.85)"^^geo:wktLiteral, 0.1))"#)
+    };
+    let of = |class: &str| {
+        format!("?f a <http://example.com/{class}> . ?f geo:hasGeometry/geo:asWKT ?w .")
+    };
+    let pairs = |a: &str, b: &str| {
+        format!(
+            "?f a <http://example.com/{a}> ; geo:hasGeometry/geo:asWKT ?w .
+             ?g a <http://example.com/{b}> ; geo:hasGeometry/geo:asWKT ?x .
+             FILTER(?f != ?g) FILTER(st:ST_DWithin(?w, ?x, 0.001))"
+        )
+    };
+    let cases = [
+        (near(&of("Bridge")), false),
+        (near(&of("Tunnel")), true),
+        (near("?f geo:hasGeometry/geo:asWKT ?w ."), true),
+        // What the class is, is not in a triple of a constant.
+        (
+            near(&format!(
+                "VALUES ?c {{ <http://example.com/Bridge> }} ?f a ?c . {}",
+                "?f geo:hasGeometry/geo:asWKT ?w ."
+            )),
+            false,
+        ),
+        (
+            near(&format!(
+                "{{ {} }} UNION {{ {} }}",
+                of("Bridge"),
+                of("Tunnel")
+            )),
+            true,
+        ),
+        // Of a class without geometries nothing was left out.
+        (near(&of("Nothing")), false),
+        (pairs("Bridge", "Bridge"), false),
+        (pairs("Bridge", "Tunnel"), true),
+        (
+            format!(
+                "GRAPH <urn:Bridge> {{ {} }}",
+                near("?f geo:hasGeometry/geo:asWKT ?w .")
+            ),
+            false,
+        ),
+        (
+            format!(
+                "GRAPH <urn:Tunnel> {{ {} }}",
+                near("?f geo:hasGeometry/geo:asWKT ?w .")
+            ),
+            true,
+        ),
+    ];
+    for (body, expected) in cases {
+        let (warning, rows) = warned(&base, &format!("SELECT ?f {{ {body} }}"));
+        assert_eq!(rows.lines().count(), 1, "{body}: {rows}");
+        assert_eq!(warning.is_some(), expected, "{body}: {warning:?}");
+    }
+    for (graph, expected) in [("Bridge", false), ("Tunnel", true)] {
+        let body = near("?f geo:hasGeometry/geo:asWKT ?w .");
+        let (warning, _) = warned(&base, &format!("SELECT ?f FROM <urn:{graph}> {{ {body} }}"));
+        assert_eq!(warning.is_some(), expected, "FROM {graph}: {warning:?}");
+    }
+}
