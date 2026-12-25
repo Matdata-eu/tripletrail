@@ -1258,6 +1258,8 @@ pub(crate) struct OgcCaches {
     shared: Mutex<HashMap<ProfileKey, (DataVersion, Option<Collections>)>>,
     /// The readers whose collections are being made again in the background.
     rebuilding: Mutex<HashSet<Reader>>,
+    /// The readers whose collections were made while the dataset had no data (#2023).
+    of_nothing: Mutex<HashSet<Reader>>,
     /// The number of features of each collection unfiltered, by collection and grants'
     /// fingerprint, with the data version it was counted at.
     counts: Mutex<HashMap<CountKey, (DataVersion, usize)>>,
@@ -1715,6 +1717,9 @@ fn collection_bytes(c: &Collection) -> usize {
 /// request after it starts another and the kept collections keep answering meanwhile, so its
 /// error is not shown to clients (a failure without kept collections is).
 ///
+/// Those made while the dataset had no data at all do not answer after its first write (#2023):
+/// a new dataset would have no layers on the first look at it.
+///
 /// Also gives the data version the collections were made for, which is older than the
 /// store's while a rebuild runs: what is made from them (tiles, extents) is kept under that
 /// version, never under the newer one, so nothing made from out-of-date collections outlives
@@ -1727,13 +1732,17 @@ pub(crate) fn collections_for(
     let version = data_version(state, entry);
     if let Some(version) = version
         && let Some((made_for, collections)) = kept_collections(entry, reader)
-        && (made_for == version || (made_for.1 == version.1 && rebuilding(entry, reader)))
+        && (made_for == version
+            || (made_for.1 == version.1
+                && rebuilding(entry, reader)
+                && !lock(&entry.map.ogc.of_nothing).contains(&reader)))
     {
         return Ok((collections, Some(made_for)));
     }
+    let empty = no_data(entry);
     let collections = Arc::new(make_collections(state, entry, reader, &View::default())?);
     if let Some(version) = version {
-        keep_collections(entry, reader, version, &collections);
+        keep_collections(entry, reader, version, &collections, empty);
     }
     Ok((collections, version))
 }
@@ -1753,9 +1762,10 @@ pub(crate) fn fresh_collections(
     {
         return Ok((collections, Some(version)));
     }
+    let empty = no_data(entry);
     let collections = Arc::new(make_collections(state, entry, reader, &View::default())?);
     if let Some(version) = version {
-        keep_collections(entry, reader, version, &collections);
+        keep_collections(entry, reader, version, &collections, empty);
     }
     Ok((collections, version))
 }
@@ -1786,13 +1796,23 @@ pub(crate) fn set_rebuilding(entry: &Entry, reader: Reader, on: bool) {
     }
 }
 
+/// Whether the dataset has no data in any graph.
+fn no_data(entry: &Entry) -> bool {
+    let mut quads = entry
+        .engine
+        .store()
+        .quads_for_pattern(None, None, None, None);
+    quads.next().is_none()
+}
+
 /// Keeps `collections` made for `version`, unless newer ones (of a later store generation
-/// with the same shapes) are kept already.
+/// with the same shapes) are kept already. `empty`: the dataset had no data when they were made.
 fn keep_collections(
     entry: &Entry,
     reader: Reader,
     version: DataVersion,
     collections: &Collections,
+    empty: bool,
 ) {
     let mut cache = lock(&entry.map.ogc.collections);
     if cache
@@ -1802,6 +1822,12 @@ fn keep_collections(
         return;
     }
     cache.insert(reader, (version, Arc::clone(collections)));
+    let mut of_nothing = lock(&entry.map.ogc.of_nothing);
+    if empty {
+        of_nothing.insert(reader);
+    } else {
+        of_nothing.remove(&reader);
+    }
 }
 
 /// Starts making the collections of `reader` again on a thread when a write made the kept
@@ -1813,7 +1839,9 @@ pub(crate) fn refresh_collections(state: &Arc<State>, entry: &Arc<Entry>, reader
         return;
     };
     let stale = kept_collections(entry, reader)
-        .is_some_and(|(made_for, _)| made_for.1 == version.1 && made_for.0 < version.0);
+        .is_some_and(|(made_for, _)| made_for.1 == version.1 && made_for.0 < version.0)
+        // The request makes those itself.
+        && !lock(&entry.map.ogc.of_nothing).contains(&reader);
     if !stale || !lock(&entry.map.ogc.rebuilding).insert(reader) {
         return;
     }
@@ -1830,10 +1858,12 @@ pub(crate) fn refresh_collections(state: &Arc<State>, entry: &Arc<Entry>, reader
         let _over = Over(Arc::clone(&entry), reader);
         // The version is read before the data: a write during the rebuild leaves it out of
         // date, and the next request starts another.
-        if let Some(version) = data_version(&state, &entry)
+        let version = data_version(&state, &entry);
+        let empty = no_data(&entry);
+        if let Some(version) = version
             && let Ok(collections) = make_collections(&state, &entry, reader, &View::default())
         {
-            keep_collections(&entry, reader, version, &Arc::new(collections));
+            keep_collections(&entry, reader, version, &Arc::new(collections), empty);
         }
     });
 }
