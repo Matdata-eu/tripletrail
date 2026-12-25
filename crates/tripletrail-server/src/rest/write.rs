@@ -1457,9 +1457,23 @@ fn term(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Term, S
         return Err("Expects a string".to_owned());
     }
     if field.dates_and_times() {
-        return Err(format!(
-            "{lexical} is not a date (2026-12-24) or a date and time (2026-12-24T08:00:00Z)"
-        ));
+        let mut forms: Vec<&str> = field
+            .several
+            .iter()
+            .map(|d| match d.as_ref() {
+                xsd::G_YEAR => "a year (2026)",
+                xsd::G_YEAR_MONTH => "a month (2026-12)",
+                xsd::DATE => "a date (2026-12-24)",
+                _ => "a date and time (2026-12-24T08:00:00Z)",
+            })
+            .collect();
+        forms.dedup();
+        let last = forms.pop().unwrap_or_default();
+        let forms = match forms.is_empty() {
+            true => last.to_owned(),
+            false => format!("{} or {last}", forms.join(", ")),
+        };
+        return Err(format!("{lexical} is not {forms}"));
     }
     checked(Literal::new_typed_literal(lexical, datatype))
 }

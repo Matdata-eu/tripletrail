@@ -53,6 +53,12 @@ version by name. No change to the store format is planned between this candidate
   - A shape with `tts:` settings that targets several classes lists each class, where it listed one.
     Where such a shape replaces the generated ones, a class is named by its own local name in URLs,
     not by the shape's `tts:key` (#1916).
+  - A class with a shape of the dataset's own without `tts:key` is named by its local name as written
+    in the REST API, the batch and CSV imports and Search: `/api/v1/WorkOrder`, not
+    `/api/v1/work-order` (#2008). The old name still answers in 1.x, unless another class has it, but
+    lists and the OpenAPI definition give the new one. `tts:key "work-order"` on the shape keeps it.
+  - A property with years or months beside each other or beside full dates is a date in the REST and
+    GraphQL APIs, OpenAPI and Search, where it was text (#2056).
   - A class of GeoSPARQL geometries that all belong to other resources is no OGC API collection
     and no class to search (#1815).
 
@@ -163,9 +169,33 @@ version by name. No change to the store format is planned between this candidate
 - A spatial filter on a geometry that a `BIND` computes, such as
   `BIND(geof:buffer(?river, 500, uom:metre) AS ?area) FILTER(geof:sfWithin(?point, ?area))`, computes
   each buffer once and searches the spatial index with it, instead of testing every pair (#1796).
+- A routing network that is built while data is written stays cached when the writes do not touch
+  what its edge query reads, such as vehicle positions. It was thrown away, so that under
+  constant writes every route built the network again (#2060).
 
 ### Fixed
 
+- A class keeps its address in the REST API and its name in `/search/classes` when the dataset gets a
+  shape of its own for it. `/api/v1/WorkOrder` became `/api/v1/work-order`, and the old address
+  answered 404 (#2008).
+- An own SHACL shape that gives a property an `sh:order` no longer takes it out of the map's filters,
+  **Colour by** and the items of OGC API Features. Property shapes of the same path are read as one: what
+  the own shape says goes first, and the facet, the type and the unit come from the generated shape
+  unless the own one gives them (#2013).
+- The Map page and the collections of OGC API Features show a dataset's classes at the first look after
+  the first load into an empty dataset. The list made while it was empty was given once more (#2023).
+- **Validate before and after** on the Shapes page no longer reports values as missing that are in a named
+  graph. The generated shapes it validates with are made from the graphs it validates, the default
+  graph unless others are ticked; they were made from every graph (#2027).
+- A property with years, months and full dates (`xsd:gYear`, `xsd:gYearMonth`, `xsd:date`) holds dates of
+  several precisions, not text. An edit in Records or through the REST API stores the kind that its text
+  is: `1250` a year, `1250-03` a month. It stored a plain string before. Any other text is refused with a 422 that names the
+  forms. Search finds such dates with **before**, **after** and **on** (#2056).
+- With `--rdfs` or `--owl-rl`, the properties of the data keep the keys and the titles they have without
+  entailment. An inferred super-property with the same local name, such as `dct:creator` beside
+  `ex:creator`, could take `creator` and leave `creator_2` to the property it follows from. No two
+  properties of a class have the same title any more: the inferred one is `creator (dct, derived)`
+  (#2057).
 - `/$/ready` no longer answers 503, and the Server page no longer says "building", while a write
   or a query uses a spatial index that is already built. A load balancer or Kubernetes could take
   a server that gets many geometry writes out of service for it (#1999).
@@ -299,6 +329,10 @@ version by name. No change to the store format is planned between this candidate
 - A syntax error in a large N-Triples or N-Quads file is reported with its line in the file, not
   its line in the part of the file that was parsed on its own (#1579). `tripletrail load` and
   `serve --load` also name the file: `Error: bad.nt: Parser error at line 150001 …`.
+- While long queries keep every worker (`--threads`) busy, health checks (`/$/ping`, `/$/ready`,
+  `/$/role/{name}`), replicas reading their leader's log, and writes no longer wait behind them.
+- A request whose client offers another protocol next to HTTP/1.1 is answered in HTTP/1.1, and
+  its connection stays open for the next one.
 - While a server opens its datasets after a start, a request for one that isn't open yet, or for
   an alias of it, answers `503` with `Retry-After` instead of `404`, so a client can tell "not
   yet" from "no such dataset". The paths without a dataset name (`/query`, `/update`) no longer
@@ -478,6 +512,17 @@ version by name. No change to the store format is planned between this candidate
   one-way street (#1718).
 - A load into Oxigraph's store (`--store oxigraph`), and `read_target` of the RML crate, name a
   JSON-LD file's remote context and what to do about it, as the other loads do (#1896).
+- The `pgr`, `path`, `st` and `window` services read the graphs that the query names with `FROM`,
+  `default-graph-uri`, `USING` or `WITH` (in Python `default_graph`). Before, they
+  read the store's default graph, so that a route `FROM` the planned network was computed on
+  another one (#2033).
+- An alternative property path (`ex:p|ex:q`) gives a row for each of its sides that joins two
+  resources, as SPARQL 1.1 and its `UNION` form do. A pair that both sides joined came back once,
+  so `COUNT(*)` was too low and `SUM` left values out. The same goes for `!(ex:p|^ex:q)`. Use
+  `DISTINCT` where each pair should count once (#2071).
+- A member of a failover cluster starts again with its own command after it was elected leader.
+  With `--dataset NAME` (`TRIPLETRAIL_DATASETS`) in it, as the Helm chart gives every pod, it
+  stopped at once: "ds is a read replica promoted to a leader" (#2015).
 - JavaScript client: `graphs.put` and `graphs.post` take a stream in Node, such as
   `fs.createReadStream(path)`, so that a large file loads without being read into memory. It threw
   a `TypeError` (#2009).

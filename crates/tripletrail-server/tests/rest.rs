@@ -1478,6 +1478,83 @@ fn errors_are_problem_details_and_every_status_is_documented() {
     assert!(walked > 4, "{walked}");
 }
 
+/// #2056: dates known to the year, the month or the day on one property are dates to every reader,
+/// and a write stores the one that its text is, never a plain text.
+#[test]
+fn years_and_months_beside_dates_are_dates() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.com/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            ex:a a ex:Site ; ex:built "1240"^^xsd:gYear .
+            ex:b a ex:Site ; ex:built "1518-05"^^xsd:gYearMonth .
+            ex:c a ex:Site ; ex:built "1905-08-12"^^xsd:date .
+            ex:d a ex:Site ; ex:built "1180"^^xsd:gYear ."#
+                .as_bytes(),
+        )
+        .unwrap();
+    let base = start(engine);
+    let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let key = &classes["classes"][0]["properties"][0];
+    assert_eq!(
+        (&key["key"], &key["kind"]),
+        (&json!("built"), &json!("date")),
+        "{key}"
+    );
+    assert_eq!(key["datatypes"].as_array().unwrap().len(), 3, "{key}");
+    let search = |op: &str, value: &str| {
+        let model =
+            json!({ "class": "Site", "where": [{ "key": "built", "op": op, "value": value }] });
+        get(&format!(
+            "{base}/kg/search/results?m={}",
+            encode(&model.to_string())
+        ))
+    };
+    for (op, value, n) in [
+        ("after", "1500", 2),
+        ("after", "1200-01-01", 3),
+        ("before", "1518-05", 2),
+        ("on", "1240", 1),
+    ] {
+        assert_eq!(search(op, value).2["count"], n, "{op} {value}");
+    }
+    let (code, _, refused) = search("gt", "1500");
+    assert_eq!(code, 422, "{refused}");
+    assert!(
+        refused.to_string().contains("use before, after or on"),
+        "{refused}"
+    );
+
+    let a = format!("{base}/kg/api/v1/Site/http%3A%2F%2Fexample.com%2Fa");
+    for (text, datatype) in [
+        ("1250", "gYear"),
+        ("1250-03", "gYearMonth"),
+        ("1250-03-01", "date"),
+        ("-0044", "gYear"),
+    ] {
+        let (code, _, body) = write("PATCH", &a, &json!({ "built": text }));
+        assert_eq!(code, 200, "{body}");
+        let q = "SELECT ?w (DATATYPE(?w) AS ?d) WHERE { <http://example.com/a> <http://example.com/built> ?w }";
+        let (_, _, r) = get(&format!("{base}/kg/query?query={}", encode(q)));
+        let row = &r["results"]["bindings"][0];
+        assert_eq!(row["w"]["value"], text);
+        assert_eq!(
+            row["d"]["value"],
+            format!("http://www.w3.org/2001/XMLSchema#{datatype}")
+        );
+    }
+    let (code, _, body) = write("PATCH", &a, &json!({ "built": "about 1250" }));
+    assert_eq!(code, 422, "{body}");
+    assert!(
+        body.to_string()
+            .contains("about 1250 is not a year (2026), a month (2026-12) or a date (2026-12-24)"),
+        "{body}"
+    );
+}
+
 /// The writes of one record list the parameters they take and the statuses they answer
 /// (#1430): an unknown parameter's 400 names what the operation lists, and a dry run of each
 /// write, of a record that is there and of one that is not, answers a status it lists.
@@ -2821,7 +2898,7 @@ fn a_reader_shape_of_several_classes_lists_each() {
         (
             "replaces",
             "tts:key \"object\" ; sh:name \"Object\" ; tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ]",
-            ["letter", "painting"],
+            ["Letter", "Painting"],
         ),
     ] {
         let engine = Engine::new_tripletrail();

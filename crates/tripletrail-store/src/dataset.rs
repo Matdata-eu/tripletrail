@@ -315,21 +315,23 @@ impl Dataset {
         update: spargebra::Update,
         evaluator: impl Fn() -> SparqlEvaluator + Sync,
     ) -> Result<Option<Changes>, DatasetError> {
-        self.update_with(update, evaluator, false, None)
+        self.update_with(update, |_| evaluator(), false, None)
     }
 
     /// As [`Dataset::update`]; with `union_default_graph`, the `WHERE` patterns of operations
-    /// without `USING` read the union of all graphs as their default graph.
+    /// without `USING` read the union of all graphs as their default graph. `evaluator` gets
+    /// the dataset of the operation it is for (`USING`, `WITH`); Oxigraph's store asks once, for
+    /// the whole update, with `None`.
     pub fn update_with(
         &self,
         update: spargebra::Update,
-        evaluator: impl Fn() -> SparqlEvaluator + Sync,
+        evaluator: impl Fn(Option<&spargebra::algebra::QueryDataset>) -> SparqlEvaluator + Sync,
         union_default_graph: bool,
         prepare: Option<&crate::PrepareWhere<'_>>,
     ) -> Result<Option<Changes>, DatasetError> {
         match self {
             Self::Oxigraph(s) => {
-                let mut prepared = evaluator().for_update(update);
+                let mut prepared = evaluator(None).for_update(update);
                 for d in prepared.using_datasets_mut() {
                     if union_default_graph && d.is_default_dataset() {
                         d.set_default_graph_as_union();

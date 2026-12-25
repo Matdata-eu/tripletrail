@@ -605,6 +605,11 @@ fn effects(
     let mut before_all = None;
     let mut after_all = None;
     for reader in Reader::ALL {
+        // The proposal's validation reads the default graph.
+        let _generated = match reader {
+            Reader::Validation => local::GeneratedFrom::scope(entry, &[])?,
+            _ => None,
+        };
         let before = local::projected(state, entry, reader, &view)?;
         let after = local::projected_with(state, entry, reader, &view, files)?;
         let d = diff(&before, &after);

@@ -103,7 +103,7 @@ use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -155,9 +155,15 @@ pub struct Server {
     // queue for messages received by child threads
     messages: Arc<MessagesQueue<Message>>,
 
+    // tripletrail (ent#251): what sees each request before the queue
+    front: Arc<OnceLock<Front>>,
+
     // result of TcpListener::local_addr()
     listening_addr: ListenAddr,
 }
+
+/// tripletrail (ent#251): takes a request out of the queue's way, or gives it back.
+type Front = Box<dyn Fn(Request) -> Option<Request> + Send + Sync>;
 
 enum Message {
     Error(IoError),
@@ -312,6 +318,8 @@ impl Server {
 
         let inside_close_trigger = close_trigger.clone();
         let inside_messages = messages.clone();
+        let front = Arc::new(OnceLock::<Front>::new());
+        let inside_front = front.clone();
         thread::spawn(move || {
             // a tasks pool is used to dispatch the connections into threads
             // tripletrail (#1037): a connection's thread only reads its requests (the server's
@@ -368,6 +376,7 @@ impl Server {
                 match new_client {
                     Ok(client) => {
                         let messages = inside_messages.clone();
+                        let front = inside_front.clone();
                         let mut client = Some(client);
                         let started = tasks_pool.spawn(Box::new(move || {
                             if let Some(client) = client.take() {
@@ -380,7 +389,13 @@ impl Server {
                                     }
                                 } else {
                                     for rq in client {
-                                        messages.push(rq.into());
+                                        let rq = match front.get() {
+                                            Some(front) => front(rq),
+                                            None => Some(rq),
+                                        };
+                                        if let Some(rq) = rq {
+                                            messages.push(rq.into());
+                                        }
                                     }
                                 }
                             }
@@ -410,6 +425,7 @@ impl Server {
         // result
         Ok(Server {
             messages,
+            front,
             close: close_trigger,
             listening_addr: local_addr,
         })
@@ -460,6 +476,14 @@ impl Server {
             Some(Message::NewRequest(rq)) => Ok(Some(rq)),
             None => Ok(None),
         }
+    }
+
+    /// tripletrail (ent#251): `front` sees each request before it is queued for `recv`, on the
+    /// thread that reads its connection, and must return at once: it keeps the request, to have
+    /// it answered elsewhere, or gives it back for the queue. Only the first one set counts.
+    /// (Connections with this crate's own TLS, which the server does not use, go by it.)
+    pub fn set_front(&self, front: impl Fn(Request) -> Option<Request> + Send + Sync + 'static) {
+        let _ = self.front.set(Box::new(front));
     }
 
     /// tripletrail (#878): stops accepting connections and closes the listening socket, so
