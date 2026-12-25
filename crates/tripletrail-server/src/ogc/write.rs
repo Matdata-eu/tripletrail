@@ -371,7 +371,9 @@ pub(crate) fn write(
                 && (read_all || default_keys.contains(property))
                 && let Some(key) = key_of(property).filter(|k| k.writable)
             {
-                record.insert(key.key.clone(), Value::Null);
+                // Not null, which would take the values that the feature does not show (#2002).
+                let none = if key.lang { json!({}) } else { json!([]) };
+                record.insert(key.key.clone(), none);
             }
         }
     }
