@@ -154,7 +154,9 @@ polygons and 308,000 lines (`cargo run --release -p tripletrail --example landus
 join answers in 23 to 26 s at 6 GB peak; before, it kept every polygon it tested and ran out of
 the machine's 15 GB. Beyond 64 million candidates (1 GB), the probe side is split in two along
 x and each half is swept again against the polygons within its reach, until each part's
-candidates fit (#340). Before, the pairs were then tested as the sweep found them, which kept
+candidates fit (#340). Within a `--query-memory` under 16 GB the parts are smaller, for their
+candidates to take about an eighth of it, though never under 1 million candidates (#1688).
+Before #340, the pairs were then tested as the sweep found them, which kept
 every polygon it read: on the synthetic set above with 2 million polygons and the cap lowered to
 300,000, the join took 4.4 s at 3.4 GB before and takes 4.4 s at 450 MB now. On OSM Europe
 (1.25 million tracks, 33 million landuse polygons) the heap reached 55 GB on a 64 GB machine
@@ -440,8 +442,14 @@ halves. Within `--query-memory` the join
 holds the side estimated smaller whole, in at most half of it, and sweeps the other against it
 in parts of a quarter of it, the pairs' rows added to one table; when the held side, a part and
 the table would pass the memory, the join stops (`past the query memory`) and the query fails
-with the memory error (#811). The
-steps are reading each side, the constant tests, each sweep (with its candidates, or
+with the memory error (#811). It stops at the first pairs past what is left, without finding
+the others (#1688).
+
+A side's group may hold one sub-select beside its triples (#1688). It is evaluated on its own,
+and its rows, as term ids, start the join of the side, a part of them at a time. A sub-select
+estimated at least 50 times smaller than the other side (a `LIMIT 10`) probes the index with its
+few geometries instead, unless the pairs then pass the query memory. The steps
+are reading each side, the constant tests, each sweep (with its candidates, or
 "more than" the cap when the probes are split), the tests of the candidates and the table of
 rows.
 
