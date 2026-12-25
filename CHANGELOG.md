@@ -11,19 +11,6 @@ Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `relea
 the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
 
-### Fixed
-
-- The CSV that the Map page's **Overview** downloads gives each feature's IRI as `id`. Before, it
-  had the id of the OGC API, with `#`, `?` and `%` percent-encoded, and with `--base-iri` only the
-  local part (#1635).
-- The key of the map's **Colour by** and its **Overview** show a true/false property as "yes" and
-  "no", as its filters do, and a text "true" stays as it is in all three. A facet of
-  `/{ds}/tiles/facets` whose values are all booleans has `boolean: true` (#1636).
-- With automatic failover, a REST, batch, GraphQL or OGC API Features write can no longer land on
-  a server that has just stopped being the leader (#1656). It is refused, as a SPARQL update is.
-  Before, a write that arrived at the very moment of the hand-over could stay in that server's
-  copy only.
-
 ## 1.0.0-rc.1 - 2026-12-24
 
 The first release candidate of 1.0: 0.7.0 with fixes and speed, and no new features. Please try it
@@ -179,6 +166,16 @@ version by name. No change to the store format is planned between this candidate
 
 ### Fixed
 
+- The CSV that the Map page's **Overview** downloads gives each feature's IRI as `id`. Before, it
+  had the id of the OGC API, with `#`, `?` and `%` percent-encoded, and with `--base-iri` only the
+  local part (#1635).
+- The key of the map's **Colour by** and its **Overview** show a true/false property as "yes" and
+  "no", as its filters do, and a text "true" stays as it is in all three. A facet of
+  `/{ds}/tiles/facets` whose values are all booleans has `boolean: true` (#1636).
+- With automatic failover, a REST, batch, GraphQL or OGC API Features write can no longer land on
+  a server that has just stopped being the leader (#1656). It is refused, as a SPARQL update is.
+  Before, a write that arrived at the very moment of the hand-over could stay in that server's
+  copy only.
 - `geof:buffer` in metres on longitude and latitude has the width `geof:distance` measures. It was up
   to 0.5 % too wide, so a search in a buffer found a few more features than a search by distance
   (#1797).
