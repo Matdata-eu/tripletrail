@@ -226,6 +226,8 @@ pub(crate) fn serialize(triples: &[Triple], format: RdfFormat) -> Result<Vec<u8>
         ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
         ("geof", tripletrail::geo::GEOF),
         ("st", tripletrail::geo::ST),
+        ("tt", tripletrail::ttfn::MG),
+        ("pgr", tripletrail::pgr::PGR),
         ("rail", tripletrail::geo::RAIL),
         ("formats", "http://www.w3.org/ns/formats/"),
         ("void", crate::void::VOID),

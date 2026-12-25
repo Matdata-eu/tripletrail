@@ -36,8 +36,9 @@ route". Here the cost is whether a section is electrified, `true` or `false`:
 tripletrail query --data network.ttl --format csv \
   --query 'PREFIX ex: <https://example.org/rail#>
            PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+           PREFIX tt: <http://w3id.org/tripletrail/fn#>
            SELECT ?seq ?km WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-             [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:OTN ; pgr:end_vid ex:LG ;
+             [] tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:OTN ; pgr:end_vid ex:LG ;
                 pgr:directed false ; pgr:seq ?seq ; pgr:agg_cost ?km .
              { SELECT ?id ?source ?target ?cost WHERE {
                  ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:electrified ?cost } } } }'
@@ -59,8 +60,9 @@ A misspelt parameter is named as unknown, with the parameter you probably meant:
 tripletrail query --data network.ttl --format csv \
   --query 'PREFIX ex: <https://example.org/rail#>
            PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+           PREFIX tt: <http://w3id.org/tripletrail/fn#>
            SELECT ?seq WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-             [] pgr:function pgr:pgr_dijkstra ; pgr:start_vd ex:OTN ; pgr:end_vid ex:LG ;
+             [] tt:function pgr:pgr_dijkstra ; pgr:start_vd ex:OTN ; pgr:end_vid ex:LG ;
                 pgr:seq ?seq .
              { SELECT ?id ?source ?target ?cost WHERE {
                  ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost } } } }'
@@ -78,8 +80,9 @@ A misspelt function is named the same way, with the function you probably meant:
 tripletrail query --data network.ttl --format csv \
   --query 'PREFIX ex: <https://example.org/rail#>
            PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+           PREFIX tt: <http://w3id.org/tripletrail/fn#>
            SELECT ?seq WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-             [] pgr:function pgr:pgr_dijkstr ; pgr:start_vid ex:OTN ; pgr:end_vid ex:LG ;
+             [] tt:function pgr:pgr_dijkstr ; pgr:start_vid ex:OTN ; pgr:end_vid ex:LG ;
                 pgr:seq ?seq .
              { SELECT ?id ?source ?target ?cost WHERE {
                  ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost } } } }'
@@ -96,18 +99,20 @@ named as one: `pgr:pgr_cuthillMckeeOrdering is a pgRouting function TripleTrail 
 ## The shortest route
 
 The functions run inside `SERVICE <http://w3id.org/tripletrail/pgr>`. A blank node `[]` holds the
-call: `pgr:function` names the function, triples with a value are its parameters, and triples
-with a variable are the result columns you want. The shortest route from Ottignies to
+call: `tt:function` names the function, triples with a value are its parameters, and triples
+with a variable are the result columns you want. Names in `pgr:` are pgRouting's, names in `tt:`
+are TripleTrail's own. The shortest route from Ottignies to
 Liège-Guillemins:
 
 <!-- test: query -->
 ```sparql
 PREFIX ex:   <https://example.org/rail#>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 SELECT ?seq ?station ?km WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_dijkstra ;
+    [] tt:function pgr:pgr_dijkstra ;
        pgr:start_vid ex:OTN ; pgr:end_vid ex:LG ; pgr:directed false ;
        pgr:seq ?seq ; pgr:node ?node ; pgr:agg_cost ?km .
     { SELECT ?id ?source ?target ?cost WHERE {
@@ -140,10 +145,11 @@ maximum speed, the fastest route goes the long way, over the high-speed line fro
 ```sparql
 PREFIX ex:   <https://example.org/rail#>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 SELECT ?seq ?station ?minutes WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_dijkstra ;
+    [] tt:function pgr:pgr_dijkstra ;
        pgr:start_vid ex:OTN ; pgr:end_vid ex:LG ; pgr:directed false ;
        pgr:seq ?seq ; pgr:node ?node ; pgr:agg_cost ?time .
     { SELECT ?id ?source ?target ?cost WHERE {
@@ -182,7 +188,7 @@ PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 PREFIX tt:   <http://w3id.org/tripletrail/fn#>
 SELECT ?route ?station ?km WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function tt:alternativeRoutes ; pgr:K 3 ;
+    [] tt:function tt:alternativeRoutes ; pgr:K 3 ;
        pgr:start_vid ex:BXS ; pgr:end_vid ex:LG ; pgr:directed false ;
        pgr:path_id ?route ; pgr:path_seq ?step ; pgr:node ?node ; pgr:agg_cost ?km .
     { SELECT ?id ?source ?target ?cost WHERE {
@@ -218,21 +224,21 @@ second track of a line is not another route; see
 ## Only where the train may go
 
 An electric train cannot use the section from Ghent to Antwerp, which has no overhead line.
-Extra columns of the edge query named `?c_…` can be tested with `pgr:constraint`, a SPARQL
+Extra columns of the edge query named `?c_…` can be tested with `tt:constraint`, a SPARQL
 expression; edges that fail it are left out. Write several conditions in one expression, joined
-with `&&`: a second `pgr:constraint` is refused. `rail:route` is `pgr_dijkstra` with constraints:
+with `&&`: a second `tt:constraint` is refused. `tt:route` is `pgr_dijkstra` with constraints:
 
 <!-- test: query -->
 ```sparql
 PREFIX ex:   <https://example.org/rail#>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
-PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 SELECT ?seq ?station ?km WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function rail:route ;
+    [] tt:function tt:route ;
        pgr:start_vid ex:GNT ; pgr:end_vid ex:ANT ; pgr:directed false ;
-       pgr:constraint "?c_electrified" ;
+       tt:constraint "?c_electrified" ;
        pgr:seq ?seq ; pgr:node ?node ; pgr:agg_cost ?km .
     { SELECT ?id ?source ?target ?cost ?c_electrified WHERE {
         ?id a ex:Section ; ex:from ?source ; ex:to ?target ;
@@ -256,21 +262,21 @@ seq,station,km
 ```
 
 Without the constraint the route is the direct section, 60 km. To see why a route is not
-taken, `rail:compatibilityReport` with a start and an end routes without the constraint and
-checks each section of that route: one row per step, with `pgr:conforms`, and a row with a
-`pgr:message` for each reason a section fails.
+taken, `tt:compatibilityReport` with a start and an end routes without the constraint and
+checks each section of that route: one row per step, with `tt:conforms`, and a row with a
+`tt:message` for each reason a section fails.
 
 <!-- test: query -->
 ```sparql
 PREFIX ex:   <https://example.org/rail#>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
-PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 SELECT ?seq ?line ?conforms ?message WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function rail:compatibilityReport ;
+    [] tt:function tt:compatibilityReport ;
        pgr:start_vid ex:GNT ; pgr:end_vid ex:ANT ; pgr:directed false ;
-       pgr:constraint "?c_electrified" ;
-       pgr:seq ?seq ; pgr:edge ?section ; pgr:conforms ?conforms ; pgr:message ?message .
+       tt:constraint "?c_electrified" ;
+       pgr:seq ?seq ; pgr:edge ?section ; tt:conforms ?conforms ; tt:message ?message .
     { SELECT ?id ?source ?target ?cost ?c_electrified WHERE {
         ?id a ex:Section ; ex:from ?source ; ex:to ?target ;
             ex:lengthKm ?cost ; ex:electrified ?c_electrified .
@@ -285,7 +291,7 @@ ORDER BY ?seq ?message
 ```text
 seq,line,conforms,message
 1,59,false,
-1,59,false,pgr:constraint ?c_electrified is false
+1,59,false,tt:constraint ?c_electrified is false
 ```
 
 Constraints can combine
@@ -296,7 +302,7 @@ vehicle may use which track can also be written in SHACL and read from the data,
 
 On data in the vocabulary of the EU's register of railway infrastructure (RINF), a vehicle type
 says what it needs, a running track says what it offers, and a rule compares the two:
-`pgr:vehicle` names the vehicle, `pgr:rules` the named graph of rules, and an edge whose track
+`tt:vehicle` names the vehicle, `tt:rules` the named graph of rules, and an edge whose track
 breaks a rule is left out. Here is a small made-up network in that vocabulary, in a dataset of
 its own. The direct section from Harbour to Market is broad gauge (1668 mm); the way through
 Junction is standard gauge (1435 mm), as is the vehicle:
@@ -353,20 +359,20 @@ curl -s -X PUT 'http://localhost:7878/era/data?graph=https://example.org/rail%23
   -H 'Content-Type: text/turtle' --data-binary @gauge-rule.ttl
 ```
 
-Each section is an edge, and `pgr:focus "c_track"` checks its running track rather than the
-section itself. `rail:route` with the vehicle goes round by Junction:
+Each section is an edge, and `tt:focus "c_track"` checks its running track rather than the
+section itself. `tt:route` with the vehicle goes round by Junction:
 
 <!-- test: query era -->
 ```sparql
 PREFIX ex:   <https://example.org/rail#>
 PREFIX era:  <http://data.europa.eu/949/>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
-PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 SELECT ?seq ?section ?km WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function rail:route ;
+    [] tt:function tt:route ;
        pgr:start_vid ex:Harbour ; pgr:end_vid ex:Mill ; pgr:directed false ;
-       pgr:vehicle ex:standardGauge ; pgr:rules ex:rinf ; pgr:focus "c_track" ;
+       tt:vehicle ex:standardGauge ; tt:rules ex:rinf ; tt:focus "c_track" ;
        pgr:seq ?seq ; pgr:edge ?edge ; pgr:agg_cost ?km .
     { SELECT ?id ?source ?target ?cost ?c_track WHERE {
         ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
@@ -391,7 +397,7 @@ seq,section,km
 The last row is the end of the route, where there is no edge.
 
 A vehicle that is not in the data, such as one a user has just put together, can be given in
-the query: rows of `?v_property` and `?v_value` take the place of `pgr:vehicle`, and nothing is
+the query: rows of `?v_property` and `?v_value` take the place of `tt:vehicle`, and nothing is
 stored. This one is broad gauge, so it takes the direct section to Market:
 
 <!-- test: query era -->
@@ -400,12 +406,12 @@ PREFIX ex:    <https://example.org/rail#>
 PREFIX era:   <http://data.europa.eu/949/>
 PREFIX gauge: <http://data.europa.eu/949/concepts/nominal-track-gauges/>
 PREFIX pgr:   <http://w3id.org/tripletrail/pgr#>
-PREFIX rail:  <http://w3id.org/tripletrail/rail#>
+PREFIX tt:    <http://w3id.org/tripletrail/fn#>
 SELECT ?seq ?section ?km WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function rail:route ;
+    [] tt:function tt:route ;
        pgr:start_vid ex:Harbour ; pgr:end_vid ex:Market ; pgr:directed false ;
-       pgr:rules ex:rinf ; pgr:focus "c_track" ;
+       tt:rules ex:rinf ; tt:focus "c_track" ;
        pgr:seq ?seq ; pgr:edge ?edge ; pgr:agg_cost ?km .
     VALUES (?v_property ?v_value) { (era:wheelSetGauge gauge:1668) }
     { SELECT ?id ?source ?target ?cost ?c_track WHERE {
@@ -426,7 +432,7 @@ seq,section,km
 2,,15
 ```
 
-`rail:compatibilityReport` with the vehicle type and the start and end of the first route says
+`tt:compatibilityReport` with the vehicle type and the start and end of the first route says
 why it went round: it takes the route the vehicle would take if every track allowed it, and
 checks it step by step. The failing step has a row for each rule it breaks, with the track's
 value and the vehicle's:
@@ -436,14 +442,14 @@ value and the vehicle's:
 PREFIX ex:   <https://example.org/rail#>
 PREFIX era:  <http://data.europa.eu/949/>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
-PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 SELECT ?seq ?section ?conforms ?rule ?track ?vehicle WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function rail:compatibilityReport ;
+    [] tt:function tt:compatibilityReport ;
        pgr:start_vid ex:Harbour ; pgr:end_vid ex:Mill ; pgr:directed false ;
-       pgr:vehicle ex:standardGauge ; pgr:rules ex:rinf ; pgr:focus "c_track" ;
-       pgr:seq ?seq ; pgr:edge ?edge ; pgr:conforms ?conforms ; pgr:rule ?r ;
-       pgr:value ?value ; pgr:vehicle_value ?vehicle_value .
+       tt:vehicle ex:standardGauge ; tt:rules ex:rinf ; tt:focus "c_track" ;
+       pgr:seq ?seq ; pgr:edge ?edge ; tt:conforms ?conforms ; tt:rule ?r ;
+       tt:value ?value ; tt:vehicle_value ?vehicle_value .
     { SELECT ?id ?source ?target ?cost ?c_track WHERE {
         ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
             era:lengthOfSectionOfLine ?cost .
@@ -466,7 +472,7 @@ seq,section,conforms,rule,track,vehicle
 2,MarketMill,true,,,
 ```
 
-`pgr:message` gives the reason in words, naming the rule by its label, with the vehicle's
+`tt:message` gives the reason in words, naming the rule by its label, with the vehicle's
 value and the track's. Without a start and an end, the report checks every edge of the network
 instead, with a row for each reason an edge fails:
 
@@ -475,12 +481,12 @@ instead, with a row for each reason an edge fails:
 PREFIX ex:   <https://example.org/rail#>
 PREFIX era:  <http://data.europa.eu/949/>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
-PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 SELECT ?section ?message WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function rail:compatibilityReport ;
-       pgr:vehicle ex:standardGauge ; pgr:rules ex:rinf ; pgr:focus "c_track" ;
-       pgr:edge ?edge ; pgr:message ?message .
+    [] tt:function tt:compatibilityReport ;
+       tt:vehicle ex:standardGauge ; tt:rules ex:rinf ; tt:focus "c_track" ;
+       pgr:edge ?edge ; tt:message ?message .
     { SELECT ?id ?source ?target ?cost ?c_track WHERE {
         ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
             era:lengthOfSectionOfLine ?cost .
@@ -515,10 +521,11 @@ Brussels-North:
 ```sparql
 PREFIX ex:   <https://example.org/rail#>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 SELECT ?station ?km WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_drivingDistance ;
+    [] tt:function pgr:pgr_drivingDistance ;
        pgr:start_vid ex:BXN ; pgr:distance 30 ; pgr:directed false ;
        pgr:node ?node ; pgr:agg_cost ?km .
     { SELECT ?id ?source ?target ?cost WHERE {
@@ -550,9 +557,10 @@ matrix a tour planner needs. As in pgRouting, it takes one set: here three stati
 ```sparql
 PREFIX ex:   <https://example.org/rail#>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 SELECT ?from ?to ?km WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_dijkstraCostMatrix ;
+    [] tt:function pgr:pgr_dijkstraCostMatrix ;
        pgr:start_vid ex:OTN, ex:NAM, ex:LG ; pgr:directed false ;
        pgr:start_vid ?s ; pgr:end_vid ?e ; pgr:agg_cost ?km .
     { SELECT ?id ?source ?target ?cost WHERE {
@@ -591,10 +599,11 @@ from. Here, the distance to Liège from every station whose code is OTN or NAM:
 ```sparql
 PREFIX ex:   <https://example.org/rail#>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 SELECT ?from ?km WHERE {
   ?s ex:code ?from . FILTER(?from IN ("OTN", "NAM"))
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_dijkstraCost ;
+    [] tt:function pgr:pgr_dijkstraCost ;
        pgr:start_vid ?s ; pgr:end_vid ex:LG ; pgr:directed false ; pgr:agg_cost ?km .
     { SELECT ?id ?source ?target ?cost WHERE {
         ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost .
@@ -621,7 +630,7 @@ same way. In a SHACL rule, `pgr:start_vid $this` routes from each focus node: se
 ## The route on a map
 
 When the edge query also projects `?geom`, a section's line, the route can be returned as
-one geometry. `rail:routeGeometry` is the whole route as a line and `rail:routeAsList` its
+one geometry. `tt:routeGeometry` is the whole route as a line and `tt:routeAsList` its
 sections in order; asking only for route-level columns gives one row per route:
 
 <!-- test: query -->
@@ -629,12 +638,12 @@ sections in order; asking only for route-level columns gives one row per route:
 PREFIX ex:   <https://example.org/rail#>
 PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
-PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 SELECT ?km ?sections ?geometry WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_dijkstra ;
+    [] tt:function pgr:pgr_dijkstra ;
        pgr:start_vid ex:OTN ; pgr:end_vid ex:LG ; pgr:directed false ;
-       pgr:agg_cost ?km ; rail:routeAsList ?sections ; rail:routeGeometry ?geometry .
+       pgr:agg_cost ?km ; tt:routeAsList ?sections ; tt:routeGeometry ?geometry .
     { SELECT ?id ?source ?target ?cost ?geom WHERE {
         ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost ;
             geo:hasGeometry/geo:asWKT ?geom .
@@ -814,9 +823,9 @@ distance kept, which of them come is not specified; sort the rows to make it sta
 ## Faster on big networks
 
 The network is built from the edge query on the first call and kept in memory until the data
-changes, so later calls only search. On a national network, add `pgr:engine "ch"` to answer
+changes, so later calls only search. On a national network, add `tt:engine "ch"` to answer
 shortest paths from a contraction hierarchy, in about a millisecond. A network can also be
-named once in the data and used by its IRI (`pgr:network`); see
+named once in the data and used by its IRI (`tt:network`); see
 [named networks](../routing.md#named-networks).
 
 ## What you learnt
@@ -826,12 +835,12 @@ named once in the data and used by its IRI (`pgr:network`); see
 - The cost decides what "best" means: length, time, or anything you can compute.
 - `pgr_dijkstraCostMatrix` with one set of `pgr:start_vid`s gives the cost between every pair.
 - `tt:alternativeRoutes` returns several routes that differ from each other.
-- `pgr:constraint` on `?c_…` columns keeps a route to the edges a train may use.
+- `tt:constraint` on `?c_…` columns keeps a route to the edges a train may use.
 - `pgr:start_vid ?s` with `?s` bound by the pattern before routes from every vertex it finds,
   in one search.
-- `rail:routeGeometry` returns the route as a line for a map.
+- `tt:routeGeometry` returns the route as a line for a map.
 - Bounded paths such as `{1,2}` and the `path:` SERVICE count steps over any links.
-- A place given as a kilometre along a line is found with the `rail:` kilometre functions, in
+- A place given as a kilometre along a line is found with the `tt:` kilometre functions, in
   [kilometres along a line](04-spatial.md#kilometres-along-a-line).
 
 The reference lists all of pgRouting's functions and what TripleTrail adds: time-dependent and

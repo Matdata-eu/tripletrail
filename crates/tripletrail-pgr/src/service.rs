@@ -1,9 +1,9 @@
 use crate::network::{
     BuildStats, Constrained, Network, NetworkCache, edge_key, number, predicates_read,
 };
-use crate::request::{EdgeSource, PgrFunction, Request};
+use crate::request::{EdgeSource, PgrFunction, Request, written};
 use crate::tables::{self, Row, View};
-use crate::{PGR, PGR_SERVICE, bound, geometry, shapes, time, topology};
+use crate::{PGR, PGR_SERVICE, RAIL, TT, bound, geometry, local_name, shapes, time, topology};
 use geo::Coord;
 use oxigraph::model::{Literal, NamedNode, Term};
 use oxigraph::sparql::{
@@ -135,7 +135,7 @@ pub struct QueryStats {
     pub build: BuildStats,
     /// Building the contraction hierarchy (zero when not used or already built).
     pub contraction: Duration,
-    /// Applying `pgr:constraint`, `pgr:shapes` or `pgr:vehicle`: evaluating the constraint or
+    /// Applying `tt:constraint`, `tt:shapes` or `tt:vehicle`: evaluating the constraint or
     /// validating the focus nodes, filtering the graph (and customizing the hierarchy for
     /// it); zero when cached.
     pub constraint: Duration,
@@ -186,8 +186,8 @@ impl PgrService {
     }
 
     /// The same service on a store whose default graph is the union of all graphs (#949):
-    /// its sub-selects read that union, and the shape filters and tables (`pgr:shapes`,
-    /// `pgr:vehicle`, ...) read every graph as one, where they read the default graph
+    /// its sub-selects read that union, and the shape filters and tables (`tt:shapes`,
+    /// `tt:vehicle`, ...) read every graph as one, where they read the default graph
     /// otherwise. Not for a caller limited to some graphs.
     #[must_use]
     pub fn with_union_default_graph(&self) -> Self {
@@ -277,7 +277,7 @@ impl PgrService {
     fn network(&self, request: &Request) -> Result<(Arc<Network>, bool), PgrError> {
         let Some(edges) = &request.edges else {
             return Err(PgrError::Request(
-                "missing edge sub-select or pgr:network".into(),
+                "missing edge sub-select or tt:network".into(),
             ));
         };
         let (network, hit) = self.network_of(edges, request)?;
@@ -316,7 +316,7 @@ impl PgrService {
                 let pattern = self.named_edge_query(iri)?;
                 // The network also depends on its definition.
                 let reads = predicates_read(&pattern).map(|mut r| {
-                    r.insert(format!("{PGR}edgeQuery"));
+                    r.extend([format!("{TT}edgeQuery"), format!("{PGR}edgeQuery")]);
                     r
                 });
                 self.cache.get_or_build(
@@ -340,8 +340,8 @@ impl PgrService {
         }
     }
 
-    /// The network without the edges the request's filter (`pgr:constraint`, `pgr:shapes`,
-    /// `pgr:vehicle`) rejects, cached on the network, and whether it was built now.
+    /// The network without the edges the request's filter (`tt:constraint`, `tt:shapes`,
+    /// `tt:vehicle`) rejects, cached on the network, and whether it was built now.
     fn filtered(
         &self,
         network: &Network,
@@ -349,7 +349,7 @@ impl PgrService {
     ) -> Result<Option<(Arc<Constrained>, bool)>, PgrError> {
         if request.shapes.is_some() || request.vehicle.is_some() {
             // The shapes are checked on the store's graphs, not the caller's.
-            self.unscoped("pgr:shapes or pgr:vehicle")?;
+            self.unscoped("tt:shapes or tt:vehicle")?;
         }
         let Some((key, rules)) = shapes::filter_key(&self.store, self.union, request)? else {
             return Ok(None);
@@ -363,9 +363,13 @@ impl PgrService {
         Ok(Some((filtered, built)))
     }
 
-    /// Reads `<iri> pgr:edgeQuery "SELECT ..."` from the store.
-    fn named_edge_query(&self, iri: &NamedNode) -> Result<GraphPattern, PgrError> {
-        let lookup = format!("SELECT ?q WHERE {{ {iri} <{PGR}edgeQuery> ?q }} LIMIT 1");
+    /// The literal `subject` has as `predicate` in the store, if any.
+    fn stored_text(
+        &self,
+        subject: &NamedNode,
+        predicate: &str,
+    ) -> Result<Option<Literal>, PgrError> {
+        let lookup = format!("SELECT ?q WHERE {{ {subject} <{predicate}> ?q }} LIMIT 1");
         let mut prepared = SparqlEvaluator::new()
             .parse_query(&lookup)
             .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
@@ -379,20 +383,36 @@ impl PgrService {
         let QueryResults::Solutions(mut solutions) = results else {
             unreachable!()
         };
-        let Some(Term::Literal(q)) = solutions
+        let term = solutions
             .next()
             .transpose()
             .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?
-            .and_then(|s| s.get("q").cloned())
-        else {
+            .and_then(|s| s.get("q").cloned());
+        Ok(match term {
+            Some(Term::Literal(l)) => Some(l),
+            _ => None,
+        })
+    }
+
+    /// Reads `<iri> tt:edgeQuery "SELECT ..."` from the store, or the `pgr:edgeQuery` of a
+    /// network stored before #1934.
+    fn named_edge_query(&self, iri: &NamedNode) -> Result<GraphPattern, PgrError> {
+        let mut found = None;
+        for ns in [TT, PGR] {
+            found = self.stored_text(iri, &format!("{ns}edgeQuery"))?;
+            if found.is_some() {
+                break;
+            }
+        }
+        let Some(q) = found else {
             return Err(PgrError::Request(format!(
-                "no pgr:edgeQuery for network {iri}"
+                "no tt:edgeQuery for network {iri}"
             )));
         };
         match spargebra::SparqlParser::new().parse_query(q.value()) {
             Ok(spargebra::Query::Select { pattern, .. }) => Ok(pattern),
             Ok(_) => Err(PgrError::Request(format!(
-                "pgr:edgeQuery of {iri} must be a SELECT"
+                "tt:edgeQuery of {iri} must be a SELECT"
             ))),
             Err(e) => Err(PgrError::EdgeQuery(Box::new(e))),
         }
@@ -688,14 +708,14 @@ impl PgrService {
                 tables::version_table(request.function)
             }
             PgrFunction::CompatibilityShapes => {
-                self.unscoped("pgr:compatibilityShapes")?;
+                self.unscoped("tt:compatibilityShapes")?;
                 let start = Instant::now();
                 let table = shapes::compatibility_table(&self.store, self.union, request)?;
                 stats.search = start.elapsed();
                 table
             }
             PgrFunction::ShaclRules => {
-                self.unscoped("pgr:shaclRules")?;
+                self.unscoped("tt:shaclRules")?;
                 let start = Instant::now();
                 let table =
                     shapes::rules_table(&self.store, self.union, &*self.evaluator, request)?;
@@ -729,7 +749,7 @@ impl PgrService {
             PgrFunction::CompatibilityReport => {
                 if request.shapes.is_some() || request.vehicle.is_some() {
                     // The shapes are checked on the store's graphs, not the caller's.
-                    self.unscoped("pgr:shapes or pgr:vehicle")?;
+                    self.unscoped("tt:shapes or tt:vehicle")?;
                 }
                 let (network, cache_hit) = self.network(request)?;
                 let start = Instant::now();
@@ -821,7 +841,7 @@ impl PgrService {
         Ok((variables, solutions))
     }
 
-    /// `rail:paretoRoutes` (see [`crate::pareto`]).
+    /// `tt:paretoRoutes` (see [`crate::pareto`]).
     fn run_pareto(
         &self,
         request: &Request,
@@ -852,9 +872,9 @@ impl PgrService {
         Ok((variables, solutions))
     }
 
-    /// The steps of the route `rail:route` (or `pgr_dijkstraVia` with `pgr:via`) finds for a
-    /// `rail:compatibilityReport` in route mode (#953), on the network without the rules and
-    /// without `pgr:constraint`: the edges it takes, in order (their ids in `network`), each
+    /// The steps of the route `tt:route` (or `pgr_dijkstraVia` with `pgr:via`) finds for a
+    /// `tt:compatibilityReport` in route mode (#953), on the network without the rules and
+    /// without `tt:constraint`: the edges it takes, in order (their ids in `network`), each
     /// with the cost of the route up to it. The rows of the vertices where a leg ends (edge
     /// -1 or -2) are left out.
     fn unconstrained_route(
@@ -900,7 +920,7 @@ impl PgrService {
             // an error rather than a shorter report.
             let id = id_of.get(&edge).ok_or_else(|| {
                 PgrError::Request(format!(
-                    "rail:compatibilityReport: the route's edge {edge} is not in the network"
+                    "tt:compatibilityReport: the route's edge {edge} is not in the network"
                 ))
             })?;
             steps.push((*id, agg_cost));
@@ -968,7 +988,7 @@ impl PgrService {
             )
         {
             return Err(PgrError::Request(
-                "pgr:constraint applies to the path and distance functions".into(),
+                "tt:constraint applies to the path and distance functions".into(),
             ));
         }
         let periods = match request.function {
@@ -1021,10 +1041,10 @@ impl PgrService {
                 }
                 PgrFunction::RouteAt => {
                     let table = required(periods.as_ref(), "the timetable periods")?;
-                    let departure = required(request.departure.as_ref(), "pgr:departure")?;
+                    let departure = required(request.departure.as_ref(), "tt:departure")?;
                     let (start, date_time) = time::seconds(departure).ok_or_else(|| {
                         PgrError::Request(
-                            "pgr:departure must be a number or an xsd:dateTime".into(),
+                            "tt:departure must be a number or an xsd:dateTime".into(),
                         )
                     })?;
                     let extra = Extra {
@@ -1599,7 +1619,7 @@ impl PgrService {
         Ok(rows)
     }
 
-    /// rail:routeAt's periods: `?edge ?t_from ?t_to [?t_cost] [?t_reverse_cost]` rows. An
+    /// tt:routeAt's periods: `?edge ?t_from ?t_to [?t_cost] [?t_reverse_cost]` rows. An
     /// unbound `?t_from` or `?t_to` leaves the period open on that side; an unbound,
     /// negative or infinite `?t_cost` closes the edge.
     fn time_table(&self, network: &Network, request: &Request) -> Result<TimeTable, PgrError> {
@@ -1651,7 +1671,7 @@ impl PgrService {
         Ok(TimeTable::new(edge_source, periods))
     }
 
-    /// The fine network of rail:routeHierarchical.
+    /// The fine network of tt:routeHierarchical.
     fn fine_network(&self, request: &Request) -> Result<Arc<Network>, PgrError> {
         let fine = required(request.fine.as_ref(), "pgr:fine")?;
         let (network, _) = match fine {
@@ -1677,7 +1697,7 @@ impl PgrService {
         Ok(network)
     }
 
-    /// rail:routeHierarchical and rail:refine. The coarse route (searched on the coarse
+    /// tt:routeHierarchical and tt:refine. The coarse route (searched on the coarse
     /// network, or given) names coarse edges; the mapping gives the fine edges of each. The
     /// fine route is the cheapest path between the fine start and end vertices using only
     /// those fine edges (the corridor), or, when the corridor does not connect them, using
@@ -1835,9 +1855,9 @@ impl PgrService {
 /// What a path's rows say beyond the path itself.
 #[derive(Default)]
 struct Extra<'a> {
-    /// The departure time and whether to write times as `xsd:dateTime` (rail:routeAt).
+    /// The departure time and whether to write times as `xsd:dateTime` (tt:routeAt).
     time: Option<(f64, bool)>,
-    /// The coarse edge each fine edge refines (rail:routeHierarchical).
+    /// The coarse edge each fine edge refines (tt:routeHierarchical).
     coarse: Option<&'a HashMap<u32, Term>>,
     /// Whether the fine route stayed in the corridor.
     corridor: Option<bool>,
@@ -2072,9 +2092,9 @@ enum Column {
     RouteGeom,
     /// The route's edges, in order, separated by spaces.
     RouteList,
-    /// The time a vertex is reached (rail:routeAt).
+    /// The time a vertex is reached (tt:routeAt).
     Time,
-    /// The coarse edge a fine edge refines (rail:routeHierarchical).
+    /// The coarse edge a fine edge refines (tt:routeHierarchical).
     CoarseEdge,
     /// Whether the fine route stayed in the corridor.
     Corridor,
@@ -2138,9 +2158,12 @@ impl Column {
                 });
                 return Err(PgrError::Request(match near {
                     Some(near) => {
-                        format!("unknown result column pgr:{name}; did you mean pgr:{near}?")
+                        format!(
+                            "unknown result column {name}; did you mean {}?",
+                            written(near)
+                        )
                     }
-                    None => format!("unknown result column pgr:{name}"),
+                    None => format!("unknown result column {name}"),
                 }));
             }
         };
@@ -2150,7 +2173,8 @@ impl Column {
         );
         if matches!(c, Self::Size) && !components {
             return Err(PgrError::Request(format!(
-                "pgr:{name} is a result column of the component functions only"
+                "{} is a result column of the component functions only",
+                written(name)
             )));
         }
         let special = matches!(c, Self::Time | Self::CoarseEdge | Self::Corridor);
@@ -2213,7 +2237,8 @@ impl Column {
             Ok(c)
         } else {
             Err(PgrError::Request(format!(
-                "pgr:{name} is not a result column of this function"
+                "{} is not a result column of this function",
+                written(name)
             )))
         }
     }
@@ -2255,7 +2280,7 @@ impl ServiceHandler for PgrService {
 
 /// The vertex parameters that take a variable bound around the call (#785). Not `pgr:via`:
 /// its vertices are the route itself, in order, so a row of values has no via of its own.
-/// And `pgr:vehicle` (#952): one run per vehicle.
+/// And `tt:vehicle` (#952): one run per vehicle.
 const BOUND_PARAMETERS: [&str; 5] = ["start_vid", "root_vid", "root_vertex", "end_vid", "vehicle"];
 
 impl PgrService {
@@ -2268,14 +2293,15 @@ impl PgrService {
     ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
         let iris: Vec<String> = BOUND_PARAMETERS
             .iter()
-            .map(|p| format!("{PGR}{p}"))
+            .flat_map(|p| [TT, PGR, RAIL].map(|ns| format!("{ns}{p}")))
             .collect();
         let iris: Vec<&str> = iris.iter().map(String::as_str).collect();
         let parameters = bound::parameter_variables(pattern, &iris);
         let (rest, mut bindings) = bound::take(pattern, &parameters);
         // Vehicles given in the query, for a variable nothing else binds: each of them (#942).
-        let vehicle = format!("{PGR}vehicle");
-        if let Some((_, v)) = bound::parameter_triples(&rest, &[&vehicle]).first()
+        let vehicle = [TT, PGR, RAIL].map(|ns| format!("{ns}vehicle"));
+        if let Some((_, v)) =
+            bound::parameter_triples(&rest, &vehicle.each_ref().map(String::as_str)).first()
             && !bindings.binds(v)
             && let Some(given) = bound::named_vehicles(&rest)
         {
@@ -2310,7 +2336,7 @@ impl PgrService {
         let triples = bound::parameter_triples(&rest, &iris);
         let bound_one = |names: &[&str]| {
             triples.iter().find(|(p, v)| {
-                names.iter().any(|n| p.as_str() == format!("{PGR}{n}"))
+                local_name(p.as_str()).is_some_and(|l| names.contains(&l))
                     && table.variables.contains(v)
             })
         };
@@ -2511,7 +2537,7 @@ mod suggestions {
     /// or [`super::COLUMNS`], so that a misspelt one is offered it (#467).
     #[test]
     fn suggestions_cover_every_name() {
-        // Values of pgr:engine, not parameters.
+        // Values of tt:engine, not parameters.
         let values = ["ch", "cch", "dijkstra"];
         let parameters = arms(
             include_str!("request.rs"),

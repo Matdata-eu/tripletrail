@@ -29,6 +29,7 @@ mod access;
 mod access_history;
 mod access_review;
 mod admin;
+mod api_security;
 pub mod auto_compact;
 mod kept;
 #[doc(hidden)]
@@ -2688,7 +2689,7 @@ fn send_reply(
             "Access-Control-Expose-Headers",
             "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations, \
              TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, \
-             TripleTrail-Warning, ETag, Location, \
+             TripleTrail-Ignored, TripleTrail-Warning, ETag, Location, \
              Content-Crs",
         ));
         if *request.method() == Method::Options {
@@ -3672,6 +3673,7 @@ fn route(
                 timeout,
                 &view,
                 &accept,
+                api_security::Security::of(state, &[asked, entry.name.as_str()]),
             );
         }
         "mcp" => {
@@ -3984,6 +3986,7 @@ fn route(
                 // Only the OpenAPI definition asks (#1429).
                 segments.get(2..) == Some(&["api"][..])
                     && ogc_may_write(state, request, context, read_only),
+                api_security::Security::of(state, &[asked, entry.name.as_str()]),
             ))
             .map(|reply| gzipped(request, reply));
         }
