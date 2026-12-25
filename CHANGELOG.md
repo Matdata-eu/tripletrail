@@ -744,6 +744,12 @@ version by name. No change to the store format is planned between this candidate
   when the edges have a reverse cost (#2034).
 - A search, a filter or a save on the Records page in the moment its grid is drawn again no longer
   gives an error in the browser's console (#2147).
+- The Diagram of the Shapes page keeps a part being dragged and what is typed in a form when the
+  superclasses arrive a moment after the page (#2177). Before, the page was drawn again, the drop did
+  nothing and the form was empty.
+- A read replica logs a warning when its leader has a shape pack or own shapes, which a replica
+  does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
+  place that a replica takes its leader's shapes; it now says how to put them on the new leader.
 
 ## 0.7.0 - 2026-12-23
 
