@@ -2632,7 +2632,10 @@ The methods are tried in order, as in sparql-guard:
    may use: others are 403, also through their Linked Data IRIs; a name ending in `*` covers
    every dataset whose name starts with the rest, #1535. Under `/$/` the key gets the dataset
    list and, for the datasets it administers, their admin routes, tasks and backups, and no
-   server-wide pages), `expires` (a date or date-time) and `label`.
+   server-wide pages; it reads the figures (`/$/stats`) and limits (`/$/limits/{name}`) of the
+   datasets it may read, #2102), `expires` and `label`. `expires` is a date-time, or a date: the
+   key works through that day, until midnight UTC. A date that does not exist (`2027-02-30`)
+   stops the server from starting (#2066).
 2. **Users with passwords**, sent with HTTP Basic (`Authorization: Basic`, as Fuseki's Shiro
    users sign in; a TripleTrail addition to sparql-guard). The file holds a hash of each
    password: `$pbkdf2-sha256$ROUNDS$SALT$HASH` (PBKDF2-HMAC-SHA256, passlib's form), which
@@ -3300,9 +3303,13 @@ the API the access pages use:
 - `POST /$/access/keys` with `{"agent": IRI, "label", "groups", "datasets", "expires"}` (all
   but `agent` optional, as in `auth.apiKeys`) creates an API key: a random `mg_…` key that the
   answer (201, `{"id", "key"}`) shows once. Only its SHA-256 hash goes into the configuration's
-  `apiKeys`. `DELETE /$/access/keys/{id}` revokes the key with that id; 409 for a built-in
-  token (`--admin-token`, `--update-token`) or an id that is the start of several hashes. The
-  overview shows when each key was last used since the server started (`lastUsed`).
+  `apiKeys`. An `expires` in the past is a 400. `DELETE /$/access/keys/{id}` revokes the key with
+  that id; 409 for a built-in token (`--admin-token`, `--update-token`) or an id that is the start
+  of several hashes. Two more are a 409 (#2103): the last key that gives `tripletrail:admin`, when no
+  user with a password and no `--admin-token` gives it either, and the key of the request itself,
+  unless `?confirm=self` is there. An admin who signed in through a proxy or an identity provider
+  may revoke the last key. The overview shows when each key was last used since the server
+  started (`lastUsed`), and which one the request is signed in with (`own`).
 - `PUT /$/access/anonymous` with `{"anonymous": true}` or `false` turns anonymous access on or
   off.
 
