@@ -985,7 +985,7 @@ fn scalar_value(scalar: &str, v: &Value) -> Option<GqlValue> {
             .and_then(|n| i32::try_from(n).ok())
             .map(GqlValue::from),
         ("Long", Value::Number(n)) if n.is_i64() || n.is_u64() => Some(GqlValue::Number(n.clone())),
-        ("Float", Value::Number(n)) => n.as_f64().map(GqlValue::from),
+        ("Float", Value::Number(n)) => Some(GqlValue::Number(n.clone())),
         ("Boolean", Value::Bool(b)) => Some(GqlValue::from(*b)),
         ("LangString", v) => GqlValue::from_json(v.clone()).ok(),
         ("Int" | "Long" | "Float" | "Boolean", _) => None,

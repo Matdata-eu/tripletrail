@@ -1270,6 +1270,117 @@ fn trsp_via_and_with_points() {
     assert!(to_point("http://example.com/e1 http://example.com/e2").is_empty());
 }
 
+/// Every flow function on `edges` from s to t: the total, what arrives at t by the arcs of the
+/// others, and the cost.
+fn flow_answers(e: &Engine, edges: &str, directed: bool) -> (Vec<String>, String) {
+    let ends = format!("pgr:start_vid ex:s ; pgr:end_vid ex:t ; pgr:directed {directed}");
+    let one = |function: &str, column: &str| {
+        let args = format!("{ends} ; {column} ?x");
+        call(e, function, &args, edges, "?x")[0][0].clone()
+    };
+    let mut totals = vec![one("maxFlow", "pgr:flow")];
+    for function in [
+        "pushRelabel",
+        "edmondsKarp",
+        "boykovKolmogorov",
+        "maxFlowMinCost",
+    ] {
+        let args = format!("{ends} ; pgr:end_vid ?to ; pgr:flow ?flow");
+        let arrives: f64 = call(e, function, &args, edges, "?to ?flow")
+            .iter()
+            .filter(|r| r[0] == "t")
+            .map(|r| r[1].parse::<f64>().unwrap())
+            .sum();
+        totals.push(arrives.to_string());
+    }
+    (totals, one("maxFlowMinCost_Cost", "pgr:cost"))
+}
+
+fn capacities(columns: &str, rows: &str) -> String {
+    format!(
+        "{{ SELECT ?id ?source ?target {columns} WHERE {{ VALUES (?id ?source ?target {columns}) {{ {rows} }} }} }}"
+    )
+}
+
+/// `pgr:directed false` uses an edge both ways, with its capacity where it gives no other for the
+/// way back (#2024).
+#[test]
+fn undirected_flows() {
+    let e = engine();
+    // Drawn against the flow: t - a - s.
+    let back = capacities(
+        "?capacity ?cost",
+        "(ex:1 ex:a ex:s 5 2) (ex:2 ex:t ex:a 4 1)",
+    );
+    assert_eq!(
+        flow_answers(&e, &back, false),
+        (vec!["4".to_owned(); 5], "12".into())
+    );
+    // Without a way back, directed, nothing flows.
+    let q = "pgr:start_vid ex:s ; pgr:end_vid ex:t ; pgr:flow ?f";
+    assert_eq!(call(&e, "maxFlow", q, &back, "?f"), [["0"]]);
+    // A capacity given for the way back is that way's.
+    let both = capacities(
+        "?capacity ?reverse_capacity ?cost",
+        "(ex:1 ex:a ex:s 5 3 2) (ex:2 ex:t ex:a 4 -1 1)",
+    );
+    assert_eq!(
+        flow_answers(&e, &both, false),
+        (vec!["3".to_owned(); 5], "9".into())
+    );
+}
+
+/// Capacities keep their decimals (#2025).
+#[test]
+fn decimal_flows() {
+    let e = engine();
+    let edges = capacities(
+        "?capacity ?cost",
+        "(ex:1 ex:s ex:t 6.3 1) (ex:2 ex:s ex:t 6.3 1) (ex:3 ex:s ex:a 0.05 2) (ex:4 ex:a ex:t 9 2)",
+    );
+    for directed in [true, false] {
+        assert_eq!(
+            flow_answers(&e, &edges, directed),
+            (vec!["12.65".to_owned(); 5], "12.8".into())
+        );
+    }
+    // What is left of each arc.
+    let args = "pgr:start_vid ex:s ; pgr:end_vid ex:t ; pgr:edge ?edge ; pgr:flow ?flow ; pgr:residual_capacity ?rest";
+    let mut arcs = call(&e, "edmondsKarp", args, &edges, "?edge ?flow ?rest");
+    arcs.sort();
+    assert_eq!(
+        arcs,
+        [
+            ["1", "6.3", "0"],
+            ["2", "6.3", "0"],
+            ["3", "0.05", "0"],
+            ["4", "0.05", "8.95"]
+        ]
+    );
+    // No limit on one arc, then on a whole way.
+    let open = capacities(
+        "?capacity",
+        "(ex:1 ex:s ex:a \"INF\"^^<http://www.w3.org/2001/XMLSchema#double>) (ex:2 ex:a ex:t 2.5)",
+    );
+    let mut arcs = call(&e, "pushRelabel", args, &open, "?edge ?flow ?rest");
+    arcs.sort();
+    assert_eq!(arcs, [["1", "2.5", "INF"], ["2", "2.5", "0"]]);
+    let q = "pgr:start_vid ex:s ; pgr:end_vid ex:a ; pgr:flow ?f";
+    assert_eq!(call(&e, "maxFlow", q, &open, "?f"), [["INF"]]);
+    // Too far apart to add up exactly.
+    let far = capacities("?capacity", "(ex:1 ex:s ex:a 1e25) (ex:2 ex:a ex:t 1e-9)");
+    let message = error(
+        &e,
+        &format!(
+            "SELECT ?f WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{ [] tt:function pgr:pgr_maxFlow ; {q} . {far} }} }}"
+        ),
+    );
+    assert!(
+        message.contains("?capacity of edge") && message.contains("round them"),
+        "{message}"
+    );
+}
+
 /// s -> a (3), s -> b (2), a -> b (1), a -> t (2), b -> t (3), with costs 1, 1, 1, 3, 1.
 const FLOW: &str = r#"{ SELECT ?id ?source ?target ?capacity ?cost WHERE {
     VALUES (?id ?source ?target ?capacity ?cost) {

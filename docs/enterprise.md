@@ -275,5 +275,5 @@ first reads do not wait for them.
     --certificate-identity https://github.com/Matdata-eu/tripletrail-enterprise/.github/workflows/release.yml@refs/tags/v0.7.0 \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
-- From 1.0, an LTS branch (`release/N.x`) gets security and data-loss fixes for 24 months for
-  Enterprise contracts.
+- LTS branches (`release/N.x`) get security and data-loss fixes for the period in the support
+  policy of the Enterprise contract.

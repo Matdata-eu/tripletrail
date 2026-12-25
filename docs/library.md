@@ -205,7 +205,8 @@ const { variables, rows, incomplete } = await kg.select("SELECT * { ?s ?p ?o }")
 | `dataset(name)` | the same client for another dataset |
 
 Query options: `bindings`, `defaultGraphs`, `namedGraphs` (the protocol's `default-graph-uri` and
-`named-graph-uri`), `timeout` (seconds), `maxRows`, `partial`, `signal` (an `AbortSignal`).
+`named-graph-uri`), `timeout` (seconds), `maxRows`, `partial`, `signal` (an `AbortSignal`: on
+Linux the server stops the query too).
 An option that a call doesn't have is a `TypeError`.
 `bindings` (#1722), for queries and updates, gives values to variables without writing them into
 the text: `{ code: literal(input), station: iri("https://…") }`. They go out as the server's
@@ -217,6 +218,17 @@ in a query's text: `literal(0.5)` is a double and doesn't match a decimal `0.5` 
 A refused request throws `TripleTrailError` with `status` and `body`, and so does an answer that
 breaks off before its end. The error's `timedOut` is true when the query's timeout passed, before the
 answer began or during it. `toValue(term)` gives a
-number (a `bigint` for an integer beyond 2^53), a boolean or the text of a term, and
-`toValues(result)` does that for every row.
+number (a `bigint` for an integer beyond 2^53), a boolean or the text of a term (of a triple term
+its N-Triples text, `<<( <urn:s> <urn:p> "o" )>>`), and `toValues(result)` does that for every row.
+In a row itself the `value` of a triple term is an object with `subject`, `predicate` and
+`object`; the type `Term` tells the kinds of term apart by `type`.
+
+In Node, `graphs.put` and `graphs.post` also take a stream, which is sent as it is read. A large
+file then never is in memory as a whole:
+
+```js
+import { createReadStream } from "node:fs";
+
+await kg.graphs.put("https://example.org/network", createReadStream("network.ttl"));
+```
 

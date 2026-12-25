@@ -2287,6 +2287,10 @@ curl -s http://localhost:7878/ds/api/openapi.yaml | grep '^openapi'
 openapi: 3.1.0
 ```
 
+Each class has three schemas there: `Station` for a record as it is read, `StationInput` for the
+body of a `POST` or `PUT`, and `StationPatch` for that of a `PATCH`. So a generated client can
+send only the keys that it wants to write.
+
 The API writes too. `POST` adds a record, with its IRI as `id`; `PATCH` changes the keys it
 names, `PUT` replaces them all and `DELETE` removes the record:
 
@@ -2300,6 +2304,8 @@ curl -s -X POST http://localhost:7878/ds/api/v1/Station -H 'Content-Type: applic
 ```text
 "code":"HAL","id":"https://example.org/rail#HAL","label":"Halle"
 ```
+
+Numbers keep the digits you write them with, also `0.0000001` and those with more than 15 digits.
 
 A value that cannot be written at all, such as a number for a key of text, is refused (422),
 with the reason per key, and nothing is written:
@@ -2697,7 +2703,9 @@ option that a call doesn't have, is an error, so a misspelt name never answers e
 
 Give `token` (sent as `Authorization: Bearer`) or `apiKey` (`X-API-Key`) to a dataset that
 needs one. A refused request throws a `TripleTrailError` with the HTTP `status` and the server's
-message (`timedOut` is true when the query's timeout passed), and `toValue` turns a term into a number, a boolean or text. A web page served from another
+message (`timedOut` is true when the query's timeout passed), and `toValue` turns a term into a number, a boolean or text. In Node, `graphs.put` and
+`graphs.post` take a stream such as `fs.createReadStream("network.ttl")`, so a large file loads
+without being read into memory first. A web page served from another
 origin can call the server only when it was started with `--cors <origin>` (the page's
 origin, such as `--cors https://app.example`). See
 [the JavaScript client](../library.md#javascript-client).
@@ -4347,10 +4355,9 @@ curl -s 'http://localhost:7878/ds/search/classes' | grep -o '"class":"[^"]*owl#C
 "id":"MainStation"
 "id":"Section"
 "id":"Station"
+"id":"Track"
 "id":"Works"
 "id":"connection"
-"id":"section"
-"id":"track"
 "class":"http://www.w3.org/2002/07/owl#Class"
 ```
 

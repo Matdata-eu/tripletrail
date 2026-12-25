@@ -244,3 +244,90 @@ fn a_feature_written_back_keeps_what_it_does_not_show() {
     assert!(kg.holds("POINT(4 50)"));
     assert!(kg.holds("b1> <http://example.com/near> _:"));
 }
+
+/// #2006: a JSON number is written as its digits say, not as the nearest double, and read so.
+#[test]
+fn numbers_keep_their_digits() {
+    let kg = Kg::of(
+        "ex:n a ex:N ; ex:dec 1.5 ; ex:big 5 ; ex:dbl 1.5e0 .\n\
+         ex:m a ex:N ; ex:dec 2.5 ; ex:big 6 ; ex:dbl 2.5e0 .\n",
+    );
+    let url = kg.record("N", "http://example.com/n");
+    let raw = |method: &str, url: &str, body: &str| -> (u16, String) {
+        let r = ureq::request(method, url).set("Content-Type", "application/json");
+        match if body.is_empty() {
+            r.call()
+        } else {
+            r.send_string(body)
+        } {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    for (key, sent, stored, read) in [
+        ("dec", "0.0000001", "0.0000001", "0.0000001"),
+        ("dec", "1e-7", "0.0000001", "0.0000001"),
+        ("dec", "1.5e1", "15", "15"),
+        ("dec", "1.50", "1.50", "1.5"),
+        (
+            "dec",
+            "0.12345678901234567891",
+            "0.12345678901234567891",
+            "0.12345678901234567891",
+        ),
+        (
+            "dec",
+            "12345678901234567.89",
+            "12345678901234567.89",
+            "12345678901234567.89",
+        ),
+        (
+            "big",
+            "123456789012345678901234567890",
+            "123456789012345678901234567890",
+            "123456789012345678901234567890",
+        ),
+        ("big", "1.0", "1", "1"),
+        ("big", "1e2", "100", "100"),
+        ("big", "101.0", "101", "101"),
+        ("dbl", "0.5", "0.5", "0.5"),
+        ("dbl", "3", "3", "3"),
+    ] {
+        let (code, out) = raw("PATCH", &url, &format!("{{\"{key}\":{sent}}}"));
+        assert_eq!(code, 200, "{sent}: {out}");
+        let line = format!("n> <http://example.com/{key}> \"{stored}\"^^");
+        assert!(kg.holds(&line), "{sent}: {:?}", kg.quads());
+        let (_, out) = raw("GET", &format!("{url}?f=json"), "");
+        assert!(out.contains(&format!("\"{key}\":{read},")), "{sent}: {out}");
+        kg.put_back("N", "http://example.com/n");
+    }
+    for (key, sent) in [("big", "1.5"), ("dec", "1e999999999"), ("dbl", "1e999")] {
+        let (code, out) = raw("PATCH", &url, &format!("{{\"{key}\":{sent}}}"));
+        assert_eq!(code, 422, "{sent}: {out}");
+    }
+
+    // A client that reads numbers as doubles sends one back rounded: the value stays.
+    let exact = "0.12345678901234567891";
+    let (code, _) = raw("PATCH", &url, &format!("{{\"dec\":{exact}}}"));
+    assert_eq!(code, 200);
+    let (code, _) = raw("PATCH", &url, "{\"dec\":0.12345678901234568}");
+    assert_eq!(code, 200);
+    assert!(kg.holds(exact));
+    let (code, _) = raw("PATCH", &url, "{\"dec\":0.12345678901234567892}");
+    assert_eq!(code, 200);
+    assert!(kg.holds("0.12345678901234567892"));
+
+    // GraphQL mutations write the same records.
+    for query in [
+        json!({ "query": "mutation { updateN(id: \"http://example.com/n\", record: { dec: 0.98765432109876543210 }) { dec } }" }),
+        serde_json::from_str(
+            "{\"query\":\"mutation($r: JSON!) { updateN(id: \\\"http://example.com/n\\\", record: $r) { dec } }\",\"variables\":{\"r\":{\"dec\":0.98765432109876543211}}}",
+        )
+        .unwrap(),
+    ] {
+        let (code, out) = raw("POST", &format!("{}/graphql", kg.base), &query.to_string());
+        assert_eq!(code, 200, "{out}");
+        assert!(out.contains("0.9876543210987654321"), "{out}");
+    }
+    assert!(kg.holds("\"0.98765432109876543211\""), "{:?}", kg.quads());
+}

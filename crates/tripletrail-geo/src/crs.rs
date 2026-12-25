@@ -485,6 +485,11 @@ fn proj4_metres_per_unit(def: &str) -> Option<f64> {
     })
 }
 
+/// Whether the unit of `crs` is the degree, for a system this module knows.
+pub fn in_degrees(crs: &Crs) -> bool {
+    is_supported(crs) && metres_per_unit(crs).is_none()
+}
+
 /// Whether [`transform`] can convert from and to this CRS.
 pub fn is_supported(crs: &Crs) -> bool {
     projection(crs).is_some()

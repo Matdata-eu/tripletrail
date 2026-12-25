@@ -7,6 +7,7 @@
 //! When none of those is found, it keeps the parser's expected tokens without the character
 //! classes. It runs only on queries that failed to parse.
 
+use oxrdf::Variable;
 use peg::error::ParseError;
 use peg::str::LineCol;
 use std::collections::{HashMap, HashSet};
@@ -151,14 +152,40 @@ pub(crate) enum Unit {
     Update,
 }
 
+/// What is wrong with a variable in the SELECT of a query that is otherwise well formed (#2059).
+pub(crate) struct Mistake {
+    /// Where the member of the SELECT with the variable starts.
+    pub at: usize,
+    pub variable: Variable,
+    pub message: String,
+}
+
+impl Mistake {
+    /// What the grammar says it expected when it refuses such a query.
+    pub const MARK: &'static str = "a SELECT with valid variables";
+}
+
 /// The message and position to show for `error`, a failed parse of `text`.
 pub(crate) fn explain(
     text: &str,
     unit: Unit,
     prefixes: &HashMap<String, String>,
+    mistake: Option<&Mistake>,
     error: &ParseError<LineCol>,
 ) -> (LineCol, String) {
     let (tokens, open) = tokenize(text);
+    // The parser read up to the end of a well-formed SELECT, and refused it.
+    if let Some(mistake) = mistake
+        && error.expected.tokens().any(|t| t == Mistake::MARK)
+    {
+        let name = mistake.variable.as_str();
+        let at = tokens
+            .iter()
+            .filter(|t| t.at.offset >= mistake.at)
+            .find(|t| t.text.strip_prefix(['?', '$']) == Some(name))
+            .map_or_else(|| error.location.clone(), |t| t.at.clone());
+        return (at, mistake.message.clone());
+    }
     if let Some(open) = open {
         return open;
     }
@@ -589,20 +616,25 @@ fn expected(tokens: &[Token<'_>], unit: Unit, error: &ParseError<LineCol>) -> St
             Unit::Update => "the update is empty".into(),
         };
     }
-    let found = tokens
+    let stopped = tokens
         .iter()
-        .find(|t| t.at.offset >= error.location.offset)
-        .map_or_else(
-            || "unexpected end of the text".to_owned(),
-            |t| format!("unexpected {}", t.text),
-        );
+        .find(|t| t.at.offset >= error.location.offset);
+    let found = stopped.map_or_else(
+        || "unexpected end of the text".to_owned(),
+        |t| format!("unexpected {}", t.text),
+    );
     // The grammar's own messages ("IRI parsing failed", "Already used blank node id").
     if let Some(message) = error
         .expected
         .tokens()
         .find(|t| t.contains(' ') && !t.starts_with('[') && *t != "Prefix not found")
     {
-        return format!("{found}: {}", message.to_lowercase());
+        // At the end of the text, the query is complete and the message says what is wrong.
+        return if stopped.is_none() {
+            message.to_lowercase()
+        } else {
+            format!("{found}: {}", message.to_lowercase())
+        };
     }
     let mut wanted: Vec<String> = error
         .expected

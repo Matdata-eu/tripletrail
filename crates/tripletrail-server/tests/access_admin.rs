@@ -305,6 +305,17 @@ fn an_admin_creates_and_revokes_a_key() {
         400
     );
 
+    // Nor one that is over already, or on a day that does not exist (#2066).
+    for (expires, why) in [
+        ("2020-01-31", "expires is in the past"),
+        ("2099-02-29", "expires is not a date"),
+    ] {
+        let spec = json!({"agent": "https://example.org/people/x", "expires": expires});
+        let (status, answer) = post(spec, "admin");
+        assert_eq!(status, 400, "{answer}");
+        assert!(answer.to_string().contains(why), "{answer}");
+    }
+
     let (status, created) = post(
         json!({"label": "asset team", "agent": "https://example.org/people/assets",
                "groups": ["asset-team"], "datasets": ["assets"], "expires": "2099-12-31"}),
@@ -374,6 +385,62 @@ fn an_admin_creates_and_revokes_a_key() {
         None,
     );
     assert_eq!(status, 401);
+}
+
+/// The last credential of the administrators cannot be revoked, and one's own key only with a
+/// confirmation (#2103).
+#[test]
+fn the_last_admin_key_stays_and_ones_own_needs_a_confirmation() {
+    let dir = tripletrail_testdir::tempdir("access-last-admin");
+    let base = start(&dir);
+    let delete = |id: &str, query: &str, key: &str| {
+        call(
+            as_key(
+                ureq::delete(&format!("{base}/$/access/keys/{id}{query}")),
+                key,
+            ),
+            None,
+        )
+    };
+    let config = || std::fs::read_to_string(dir.join("guard.json")).unwrap();
+    let admin = &hash("admin")[..8];
+    let before = config();
+    for query in ["", "?confirm=self"] {
+        let (status, answer) = delete(admin, query, "admin");
+        assert_eq!(status, 409, "{answer}");
+        assert!(answer.to_string().contains("last way in"), "{answer}");
+    }
+    assert_eq!(config(), before);
+
+    let new = |expires: &str| {
+        let spec = json!({"agent": "https://example.org/people/second",
+                          "groups": ["tripletrail:admin"], "expires": expires});
+        let post = ureq::post(&format!("{base}/$/access/keys"));
+        let (status, created) = call(as_key(post, "admin"), Some(&spec));
+        assert_eq!(status, 201, "{created}");
+        let text = |k: &str| created[k].as_str().unwrap().to_owned();
+        (text("key"), text("id"))
+    };
+    let (second, second_id) = new("2099-12-31");
+    let list = ureq::get(&format!("{base}/$/access"));
+    let (_, overview) = call(as_key(list, &second), None);
+    let own: Vec<&Value> = overview["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|k| k["own"] == true)
+        .map(|k| &k["id"])
+        .collect();
+    assert_eq!(own, [second_id.as_str()]);
+
+    let (status, answer) = delete(&second_id, "", &second);
+    assert_eq!(status, 409, "{answer}");
+    assert!(answer.to_string().contains("confirm=self"), "{answer}");
+    assert_eq!(delete(&second_id, "?confirm=self", &second).0, 204);
+    // Someone else's needs none, and then that one is the last.
+    let (third, third_id) = new("2099-12-31");
+    assert_eq!(delete(admin, "", &third).0, 204);
+    assert_eq!(delete(&third_id, "?confirm=self", &third).0, 409);
 }
 
 #[test]

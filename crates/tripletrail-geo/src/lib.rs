@@ -48,9 +48,9 @@ pub use tripletrail_routing::cancel;
 
 pub use crs::{
     NO_BD72_GEOMETRY, NO_BD72_GRID, TRANSFORM_VERSION, crs_arg, describe_transform_stamp,
-    frame_box, is_supported as is_supported_crs, is_web_mercator, metres_per_unit, set_bd72_grid,
-    stamp_is_current, transform, transform_geom, transform_stamp, transform_stamp_for,
-    uses_bd72_grid, web_mercator_latitude,
+    frame_box, in_degrees, is_supported as is_supported_crs, is_web_mercator, metres_per_unit,
+    set_bd72_grid, stamp_is_current, transform, transform_geom, transform_stamp,
+    transform_stamp_for, uses_bd72_grid, web_mercator_latitude,
 };
 pub use dggs::H3_LITERAL;
 pub use file_crs::{crs_of_name, crs_of_prj};
@@ -58,7 +58,7 @@ pub use functions::{
     Func, FunctionTable, GEOF, ST, function, function_table, line_metres, register, register_with,
     register_with_source, strict_crs, with_strict_crs,
 };
-pub use geosparql11::{aggregate_functions, as_geojson};
+pub use geosparql11::{aggregate_functions, as_geojson, as_geojson_value};
 pub use hash::{FastBuildHasher, SampledHasher};
 pub use jena::{JENA_EARTH_RADIUS, metres_in_unit};
 pub use literal::{

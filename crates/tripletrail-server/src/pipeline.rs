@@ -1026,6 +1026,9 @@ pub fn run(
             Err(e) => {
                 report.status = Status::Failed;
                 report.error = Some(match timeout {
+                    _ if crate::stop::current().is_some_and(|request| request.stopped()) => {
+                        "the client closed the connection before the step was done".to_owned()
+                    }
                     Some(t) if e.contains("has been cancelled") => format!(
                         "the step took longer than its timeout of {} s",
                         t.as_secs_f64()
