@@ -582,3 +582,99 @@ fn a_null_or_unset_optional_argument_is_absent() {
         4
     );
 }
+
+/// #2005: a value that its field's type cannot hold is left out with an error that names its
+/// path, and `Int` keeps to GraphQL's 32 bits.
+#[test]
+fn a_value_that_does_not_fit_its_field_is_an_error() {
+    let base = serve(
+        r#"@prefix e: <urn:e:> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+           e:t1 a e:T ; e:big 123456789012345678901234567890 ; e:i 9007199254740993 ; e:n 7 ;
+             e:l "9007199254740993"^^xsd:long ; e:d "NaN"^^xsd:double ; e:inf "-INF"^^xsd:double ;
+             e:bad "abc"^^xsd:integer ; e:b "maybe"^^xsd:boolean ; e:many 1 , 3000000000 , 2 ;
+             e:near e:t2 .
+           e:t2 a e:T ; e:big 1 ; e:i 2147483647 ; e:n -2147483648 ; e:l "2"^^xsd:long ;
+             e:d 1.5e0 ; e:inf 2.5e0 ; e:bad 3 ; e:b true ; e:many 4 , 5 ; e:near e:t1 ."#,
+    );
+    let query = "{ ts { nodes { id big i n l d inf bad b many near { id } } }
+        __type(name: \"T\") { fields { name type { name } } } }";
+    let answer = post(&base, query, json!({}));
+    let nodes = answer["data"]["ts"]["nodes"].as_array().unwrap();
+    let node = |id: &str| nodes.iter().position(|n| n["id"] == id).unwrap();
+    let (one, two) = (node("urn:e:t1"), node("urn:e:t2"));
+    assert_eq!(
+        nodes[one],
+        json!({ "id": "urn:e:t1", "big": null, "i": null, "n": 7, "l": 9007199254740993_i64,
+                "d": null, "inf": null, "bad": null, "b": null, "many": nodes[one]["many"],
+                "near": nodes[one]["near"] }),
+        "{answer}"
+    );
+    let errors = answer["errors"].as_array().unwrap();
+    for (key, value) in [
+        ("i", json!(9007199254740993_i64)),
+        ("d", json!("NaN")),
+        ("inf", json!("-INF")),
+        ("bad", json!("abc")),
+        ("b", json!("maybe")),
+        ("many", json!(3000000000_i64)),
+        ("big", nodes[one]["big"].clone()),
+    ] {
+        let found: Vec<&Value> = errors
+            .iter()
+            .filter(|e| e["path"] == json!(["ts", "nodes", one, key]))
+            .collect();
+        assert_eq!(found.len(), 1, "{key}: {answer}");
+        if key != "big" {
+            assert_eq!(found[0]["extensions"]["value"], value, "{answer}");
+        }
+    }
+    assert!(
+        errors.iter().all(|e| e["path"][2] != two),
+        "nothing is left out of the second: {answer}"
+    );
+}
+
+/// #2005: text where the dataset's own shape says that there is a record.
+#[test]
+fn text_in_place_of_a_record_is_an_error() {
+    let dir = tripletrail_testdir::tempdir("graphql-misfit");
+    let engine = Engine::new_tripletrail();
+    let ttl = r#"@prefix e: <urn:e:> .
+        e:t1 a e:T ; e:near "nowhere" ; e:next "some", e:t2 . e:t2 a e:T ."#;
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("admin".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    ureq::put(&format!("{base}/$/datasets/kg/shapes/files/T.ttl"))
+        .set("Authorization", "Bearer admin")
+        .send_string(
+            "@prefix e: <urn:e:> . @prefix sh: <http://www.w3.org/ns/shacl#> .
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .
+             e:TShape a sh:NodeShape ; sh:targetClass e:T ; tts:key \"T\" ;
+               sh:property [ sh:path e:near ; sh:class e:T ; sh:maxCount 1 ] ,
+                 [ sh:path e:next ; sh:class e:T ] .",
+        )
+        .unwrap();
+    let answer = post(
+        &base,
+        "{ t(id: \"urn:e:t1\") { near { id } next { id } } }",
+        json!({}),
+    );
+    assert_eq!(
+        answer["data"]["t"],
+        json!({ "near": null, "next": [{ "id": "urn:e:t2" }] }),
+        "{answer}"
+    );
+    let errors = answer["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 2, "{answer}");
+}

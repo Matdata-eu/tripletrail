@@ -2522,6 +2522,11 @@ curl -s http://localhost:7878/ds/graphql -H 'Content-Type: application/json' \
 
 The next page sends `{"after": "1"}` as its variables.
 
+GraphQL's `Int` holds 32 bits, and its `Float` no `NaN`. A value that does not fit its field, such
+as an `xsd:integer` of 3,000,000,000, is `null` in the answer, and an entry in `errors` gives its
+path and, under `extensions.value`, the value itself. Data typed `xsd:long` has a type of its own,
+`Long`, for whole numbers of up to 64 bits.
+
 TripleTrail reads only the keys the query asks for, so a list of a hundred records with only
 their labels comes back quickly even when their class has a hundred keys. A reference is an
 object: ask for its keys, and TripleTrail reads the records it refers to, one query per level
