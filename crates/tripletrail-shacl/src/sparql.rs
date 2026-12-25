@@ -12,6 +12,7 @@
 use crate::ShaclError;
 use crate::graph::DataGraph;
 use crate::path::Path;
+use crate::validate::SPARQL_BATCH;
 use crate::vocab::sh;
 use oxigraph::model::{BlankNode, NamedNode, NamedNodeRef, Term, Triple};
 use oxigraph::sparql::{QueryResults, QuerySolution, SparqlEvaluator, Variable};
@@ -62,6 +63,15 @@ pub trait Evaluator: Sync {
     /// (#1032). `None` otherwise: the query then runs on the data graph with
     /// [`Evaluator::evaluator`].
     fn select_check(&self, _query: &Query) -> Option<Result<Vec<QuerySolution>, String>> {
+        None
+    }
+
+    /// The solutions of a SPARQL-based constraint's or validator's `SELECT` (its focus nodes
+    /// injected) on the evaluator's own store, when that is where the data graph is, nothing is
+    /// inferred and the store has not changed since the data graph was read (#1706). `None`
+    /// otherwise, and when the store cannot answer it: the query then runs on the data graph
+    /// with [`Evaluator::evaluator`].
+    fn select_constraint(&self, _query: &Query) -> Option<Result<Vec<QuerySolution>, String>> {
         None
     }
 
@@ -225,6 +235,22 @@ impl Bindings {
         }
     }
 
+    /// Without the variables that `text`, a query, does not mention: `$currentShape`, often a
+    /// blank node, say.
+    fn used_in(&self, text: &str) -> Self {
+        let used: Vec<usize> = (0..self.variables.len())
+            .filter(|&i| mentions(text, self.variables[i].as_str()))
+            .collect();
+        Self {
+            variables: used.iter().map(|&i| self.variables[i].clone()).collect(),
+            rows: self
+                .rows
+                .iter()
+                .map(|r| used.iter().map(|&i| r[i].clone()).collect())
+                .collect(),
+        }
+    }
+
     fn pattern(&self) -> GraphPattern {
         GraphPattern::Values {
             variables: self.variables.clone(),
@@ -235,6 +261,11 @@ impl Bindings {
                 .collect(),
         }
     }
+}
+
+/// Whether a row of [`Bindings`] binds a blank node, which a query cannot name.
+fn has_blank(row: &[Option<Term>]) -> bool {
+    row.iter().any(|t| matches!(t, Some(Term::BlankNode(_))))
 }
 
 /// `query` with `variables` pre-bound to `values` (SHACL's pre-binding: a one-row `VALUES`
@@ -443,20 +474,22 @@ fn project_bound(pattern: GraphPattern, variables: &[Variable]) -> GraphPattern 
 /// into that sub-select too, as SHACL pre-binding does: `{ SELECT $this (MIN(?m) AS ?min)
 /// WHERE { $this ex:p ?m } GROUP BY $this }` is evaluated for the focus nodes only, not for
 /// every node of the data graph and then joined. Only columns the sub-select projects, and
-/// groups by if it groups, restrict its rows the way the join with them would; a sub-select
-/// under `LIMIT`/`OFFSET` is left alone (restricting its input changes which rows it keeps).
+/// groups by if it groups, restrict its rows the way the join with them would. A sub-select
+/// under `LIMIT`/`OFFSET` keeps the rows of one focus node, so it gets a single row of values
+/// only, and is left alone for more (those queries run per focus node: [`limits_bound`]).
 /// `top` is true at the query's own projection, which [`inject`] already handled.
 fn inject_subselects(pattern: GraphPattern, values: &GraphPattern, top: bool) -> GraphPattern {
     use GraphPattern as G;
     let rec = |p: Box<G>, top| Box::new(inject_subselects(*p, values, top));
+    let one = matches!(values, G::Values { bindings, .. } if bindings.len() == 1);
     match pattern {
-        G::Slice { .. } if !top => pattern,
+        G::Slice { .. } if !top && !one => pattern,
         G::Slice {
             inner,
             start,
             length,
         } => G::Slice {
-            inner: rec(inner, true),
+            inner: rec(inner, top),
             start,
             length,
         },
@@ -585,6 +618,56 @@ fn columns_for(
     })
 }
 
+/// Whether a sub-select of `pattern` has a `LIMIT` or `OFFSET` and returns one of the pre-bound
+/// `variables`: its limit counts the rows of one focus node, so the query can't take several at
+/// once (#1860). `top`: at the query's own solution modifiers and projection, which are no
+/// sub-select.
+pub(crate) fn limits_bound(pattern: &GraphPattern, variables: &[Variable], top: bool) -> bool {
+    use GraphPattern as G;
+    fn projected(p: &GraphPattern) -> &[Variable] {
+        match p {
+            G::Distinct { inner } | G::Reduced { inner } => projected(inner),
+            G::Project { variables, .. } => variables,
+            _ => &[],
+        }
+    }
+    let rec = |p: &G| limits_bound(p, variables, false);
+    match pattern {
+        G::Slice { inner, .. } => {
+            (!top && projected(inner).iter().any(|v| variables.contains(v)))
+                || limits_bound(inner, variables, top)
+        }
+        G::Distinct { inner } | G::Reduced { inner } => limits_bound(inner, variables, top),
+        G::Project { inner, .. }
+        | G::Filter { inner, .. }
+        | G::Extend { inner, .. }
+        | G::Graph { inner, .. }
+        | G::OrderBy { inner, .. }
+        | G::Group { inner, .. } => rec(inner),
+        G::Join { left, right }
+        | G::LeftJoin { left, right, .. }
+        | G::Lateral { left, right }
+        | G::Union { left, right }
+        | G::Minus { left, right } => rec(left) || rec(right),
+        G::Bgp { .. } | G::Path { .. } | G::Values { .. } | G::Service { .. } => false,
+    }
+}
+
+/// Takes the query's own `LIMIT` and `OFFSET` off `pattern`: how many rows to skip and to keep.
+pub(crate) fn take_slice(pattern: &mut GraphPattern) -> Option<(usize, Option<usize>)> {
+    let GraphPattern::Slice {
+        inner,
+        start,
+        length,
+    } = pattern
+    else {
+        return None;
+    };
+    let slice = (*start, *length);
+    *pattern = std::mem::take(&mut **inner);
+    Some(slice)
+}
+
 /// Adds `var` to the projection of a SELECT pattern, unless the query groups by other
 /// variables (then it cannot be). Returns whether `var` is projected.
 pub(crate) fn project(pattern: &mut GraphPattern, var: &Variable) -> bool {
@@ -624,6 +707,18 @@ pub(crate) struct ShapeQuery {
 }
 
 impl ShapeQuery {
+    /// Whether the query's own `LIMIT` or `OFFSET`, or one of a sub-select that returns `$this`
+    /// or a constant, counts the rows of one focus node (#1860).
+    pub fn limited(&self) -> bool {
+        let (Query::Select { pattern, .. }
+        | Query::Construct { pattern, .. }
+        | Query::Ask { pattern, .. }
+        | Query::Describe { pattern, .. }) = &self.query;
+        let mut bound: Vec<Variable> = self.constants.iter().map(|(v, _)| v.clone()).collect();
+        bound.push(var("this"));
+        matches!(pattern, GraphPattern::Slice { .. }) || limits_bound(pattern, &bound, true)
+    }
+
     /// Whether what a `CONSTRUCT` makes can depend on its focus node: whether `$this` is in
     /// its template, or in its pattern outside the sub-selects that do not return it (there
     /// it is another variable). A query that does not depend on it makes the same triples for
@@ -933,32 +1028,79 @@ impl Runner<'_> {
         bindings: Bindings,
     ) -> Result<Vec<QuerySolution>, ShaclError> {
         let bindings = self.bind(q, bindings);
-        // Constants the query does not use (`$currentShape`, often a blank node) are left out.
-        let text = q.query.to_string();
-        let used: Vec<usize> = (0..bindings.variables.len())
-            .filter(|&i| mentions(&text, bindings.variables[i].as_str()))
-            .collect();
-        let only_used = Bindings {
-            variables: used
-                .iter()
-                .map(|&i| bindings.variables[i].clone())
-                .collect(),
-            rows: bindings
-                .rows
-                .iter()
-                .map(|r| used.iter().map(|&i| r[i].clone()).collect())
-                .collect(),
-        };
-        let blank = only_used
-            .rows
-            .iter()
-            .flatten()
-            .any(|t| matches!(t, Some(Term::BlankNode(_))));
+        let only_used = bindings.used_in(&q.query.to_string());
+        let blank = only_used.rows.iter().any(|r| has_blank(r));
         if !blank && let Some(solutions) = self.evaluator.select_check(&self.query(q, &only_used)?)
         {
             return solutions.map_err(ShaclError::Query);
         }
         self.select(q, bindings)
+    }
+
+    /// The solutions of the SELECT query of a SPARQL-based constraint or validator: on the
+    /// evaluator's own store when it can (see [`Evaluator::select_constraint`], #1706), else as
+    /// [`Runner::select`]. A query cannot name a blank node, so with `batch` (each row of
+    /// `bindings` has solutions of its own) the rows with one run apart from the others.
+    ///
+    /// Not on the store: a query with `GRAPH`, where the only named graph is the shapes graph; a
+    /// `SERVICE`; and `LIMIT` or `OFFSET`, which keep other rows in another order.
+    pub fn select_constraint(
+        &self,
+        q: &ShapeQuery,
+        bindings: Bindings,
+        batch: bool,
+    ) -> Result<Vec<QuerySolution>, ShaclError> {
+        let text = q.query.to_string();
+        if ["GRAPH ", "SERVICE ", "LIMIT ", "OFFSET "]
+            .iter()
+            .any(|w| text.contains(w))
+        {
+            return self.select_batches(q, bindings, batch);
+        }
+        let mut bindings = self.bind(q, bindings);
+        let mut only_used = bindings.used_in(&text);
+        let blank: Vec<bool> = only_used.rows.iter().map(|r| has_blank(r)).collect();
+        if blank.iter().all(|b| *b) || (!batch && blank.contains(&true)) {
+            return self.select_batches(q, bindings, batch);
+        }
+        let mut keep = blank.iter().map(|b| !b);
+        only_used.rows.retain(|_| keep.next().unwrap_or(false));
+        let Some(solutions) = self
+            .evaluator
+            .select_constraint(&self.query(q, &only_used)?)
+        else {
+            return self.select_batches(q, bindings, batch);
+        };
+        let mut solutions = solutions.map_err(ShaclError::Query)?;
+        if blank.contains(&true) {
+            let mut keep = blank.iter();
+            bindings
+                .rows
+                .retain(|_| keep.next().copied().unwrap_or(false));
+            solutions.extend(self.select_batches(q, bindings, batch)?);
+        }
+        Ok(solutions)
+    }
+
+    /// As [`Runner::select`], with `batch` on [`SPARQL_BATCH`] rows of `bindings` at a time.
+    pub fn select_batches(
+        &self,
+        q: &ShapeQuery,
+        bindings: Bindings,
+        batch: bool,
+    ) -> Result<Vec<QuerySolution>, ShaclError> {
+        if !batch || bindings.rows.len() <= SPARQL_BATCH {
+            return self.select(q, bindings);
+        }
+        let mut solutions = Vec::new();
+        for rows in bindings.rows.chunks(SPARQL_BATCH) {
+            let part = Bindings {
+                variables: bindings.variables.clone(),
+                rows: rows.to_vec(),
+            };
+            solutions.extend(self.select(q, part)?);
+        }
+        Ok(solutions)
     }
 
     /// The solutions of a SELECT query.

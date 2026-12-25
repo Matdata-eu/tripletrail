@@ -239,3 +239,32 @@ test("Facets: a number facet's bar chart counts the values, follows the other fi
   assert.deepEqual(model(page).where, [{ key: "maxSpeed", op: "ge", value: String(start) }]);
   assert.equal(await page.inputValue('[aria-label="maxSpeed to"]'), "");
 });
+
+// Last: it adds a class to the dataset the other tests count.
+test("Facets: a year has a range with bars, and Records filters it as a number (#1777)", async (t) => {
+  const r = await fetch(base + "/ds/update", {
+    method: "POST",
+    headers: { "Content-Type": "application/sparql-update" },
+    body: `PREFIX ex: <http://example.org/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+      INSERT DATA { ex:p1 a ex:Painting ; ex:year "1650"^^xsd:gYear . ex:p2 a ex:Painting ; ex:year "1920"^^xsd:gYear .
+                    ex:p3 a ex:Painting ; ex:year "1921"^^xsd:gYear . }`,
+  });
+  assert.ok(r.ok, await r.text());
+  const page = await open(t);
+  await page.goto(link({ class: "Painting", where: [], show: ["year"] }));
+  await count(page).filter({ hasText: "3 of 3 Painting" }).waitFor();
+  const bars = facet(page, "year").locator(".sb-bar");
+  await bars.first().waitFor();
+  // Years without a thousands separator.
+  assert.match(await facet(page, "year").locator(".sb-bars-axis").innerText(), /1650\s+1921/);
+  await page.fill('[aria-label="year from"]', "1900");
+  await page.locator('[aria-label="year from"]').press("Enter");
+  await count(page).filter({ hasText: "2 of 3 Painting" }).waitFor();
+  assert.deepEqual(model(page).where, [{ key: "year", op: "ge", value: "1900" }]);
+  await page.fill('[aria-label="year to"]', "1920");
+  await page.locator('[aria-label="year to"]').press("Enter");
+  await count(page).filter({ hasText: "1 of 3 Painting" }).waitFor();
+  await page.goto(base + "/$/ui/records/ds?class=Painting&f=" + encodeURIComponent("year gt 1900"));
+  await page.locator("#records-chips", { hasText: "year > 1900" }).waitFor();
+  await page.locator("#records-count", { hasText: "2 of 3 records" }).waitFor();
+});

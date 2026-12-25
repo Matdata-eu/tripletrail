@@ -1374,3 +1374,84 @@ fn a_search_matching_more_texts_than_the_query_memory_holds_is_refused() {
         "\"1111\"^^<http://www.w3.org/2001/XMLSchema#integer>"
     );
 }
+
+/// Words are found without their accents, in composed and decomposed text (#1769).
+#[test]
+fn accents_and_ligatures_are_folded_in_composed_and_decomposed_text() {
+    let e = Engine::new_tripletrail();
+    // `É`, `å` and `ά` as a letter and a combining accent, as macOS and many export tools
+    // write them, and as one character.
+    e.update(
+        "PREFIX ex: <http://example.com/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+         INSERT DATA {
+           ex:nfd rdfs:label \"E\u{301}tude a\u{300} l'aquarelle\"@fr .
+           ex:nfc rdfs:label \"\u{c9}tude au fusain\"@fr .
+           ex:ss rdfs:label \"Straße in Gießen\"@de .
+           ex:ae rdfs:label \"Ærøskøbing havn\"@da .
+           ex:oe rdfs:label \"Œuvre\"@fr .
+           ex:a rdfs:label \"A\u{30a}ngstro\u{308}m\"@sv .
+           ex:el rdfs:label \"μα\u{301}ρμαρο\"@el }",
+    )
+    .unwrap();
+    let found = |q: &str| -> Vec<String> {
+        let mut got: Vec<String> = rows(&e, &format!("SELECT ?s WHERE {{ ?s tt:search \"{q}\" }}"))
+            .into_iter()
+            .map(|r| {
+                r[0].trim_start_matches("<http://example.com/")
+                    .trim_end_matches('>')
+                    .to_owned()
+            })
+            .collect();
+        got.sort();
+        got
+    };
+    for q in [
+        "etude",
+        "\u{c9}tude",
+        "e\u{301}tude",
+        "ETUD*",
+        "E\u{301}tu*",
+    ] {
+        assert_eq!(found(q), ["nfc", "nfd"], "{q}");
+    }
+    for (q, id) in [
+        ("strasse", "ss"),
+        ("Straße", "ss"),
+        ("aeroskobing", "ae"),
+        ("oeuvre", "oe"),
+        ("angstrom", "a"),
+        ("Ångström", "a"),
+        ("μαρμαρο", "el"),
+        ("μάρμαρο", "el"),
+        ("ΜΑΡΜΑΡΟ", "el"),
+    ] {
+        assert_eq!(found(q), [id], "{q}");
+    }
+    // A mark goes around the whole word, its combining accent included, and a phrase and a
+    // language's stems see the same words.
+    let marked = |q: &str| {
+        rows(
+            &e,
+            &format!(
+                "PREFIX text: <http://jena.apache.org/text#>
+                 SELECT ?l WHERE {{ (ex:nfd ?score ?l) text:query (\"{q}\" \"highlight:s:[ | e:]\") }}"
+            ),
+        )
+    };
+    assert_eq!(
+        marked("étude"),
+        [["\"[E\u{301}tude] a\u{300} l'aquarelle\"@fr"]]
+    );
+    assert_eq!(
+        marked("\\\"etude à\\\""),
+        [["\"[E\u{301}tude] [a\u{300}] l'aquarelle\"@fr"]]
+    );
+    assert_eq!(
+        rows(
+            &e,
+            "PREFIX text: <http://jena.apache.org/text#>
+             SELECT ?s WHERE { ?s text:query (\"études\" \"lang:fr\") } ORDER BY ?s"
+        ),
+        [["<http://example.com/nfc>"], ["<http://example.com/nfd>"]]
+    );
+}

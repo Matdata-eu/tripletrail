@@ -727,6 +727,30 @@ impl Network {
         })
     }
 
+    /// A group number for every edge id: the edges with the same value in the extra column
+    /// `column` (of their first row) share one, and an edge without a value has its own.
+    pub(crate) fn edge_groups(&self, column: &str) -> Result<Vec<u32>, PgrError> {
+        let (extras, c) = self
+            .extras
+            .as_ref()
+            .and_then(|x| Some((x, x.names.iter().position(|n| n == column)?)))
+            .ok_or_else(|| PgrError::Request(format!("the edge set does not project ?{column}")))?;
+        let mut numbers: HashMap<&Term, u32> = HashMap::new();
+        let mut next = 0;
+        let mut new = || {
+            next += 1;
+            next - 1
+        };
+        Ok(self
+            .edge_rows()
+            .iter()
+            .map(|&row| match &extras.row(row as usize)[c] {
+                Some(value) => *numbers.entry(value).or_insert_with(&mut new),
+                None => new(),
+            })
+            .collect())
+    }
+
     /// The geometry of edge `e` (of its first row), when the edge set has `?geom`.
     pub fn geom(&self, e: u32) -> Option<&Term> {
         let row = *self.edge_rows().get(e as usize)? as usize;

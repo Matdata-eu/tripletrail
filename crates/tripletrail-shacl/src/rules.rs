@@ -813,10 +813,12 @@ impl Ctx<'_> {
         // A query cannot name a blank node: those focus nodes always take the evaluator.
         let (blank, named): (Vec<&Term>, Vec<&Term>) =
             foci.iter().partition(|f| matches!(f, Term::BlankNode(_)));
+        // A limit counts the solutions of one focus node (#1860).
+        let size = if q.limited() { 1 } else { SPARQL_BATCH };
         for (chunk, native) in named
-            .chunks(SPARQL_BATCH)
+            .chunks(size)
             .map(|c| (c, delta.is_none()))
-            .chain(blank.chunks(SPARQL_BATCH).map(|c| (c, false)))
+            .chain(blank.chunks(size).map(|c| (c, false)))
         {
             let mut b = Bindings::new(vec![var("this")]);
             b.rows = chunk.iter().map(|f| vec![Some((*f).clone())]).collect();

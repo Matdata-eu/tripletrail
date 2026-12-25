@@ -121,7 +121,8 @@ https://example.org/rail#BXS,Brussels-South
 ```
 
 Lucene's query syntax works too: `AND`, `NOT`, `+word` and `-word`, `"a phrase"` and a
-trailing `*`. The `lang:` option keeps the literals in one language and matches the other
+trailing `*`. Case and accents don't matter, in the query or the data: `strasse` finds "Straße"
+and `etude` finds "Étude" (see [what is folded](../full-text-search.md#what-is-indexed)). The `lang:` option keeps the literals in one language and matches the other
 forms of its words (`"lang:en"` finds "stations" for `station`), and `highlight:` marks the
 words matched in `?literal`:
 
@@ -518,6 +519,20 @@ kg.nq: 146 triples
 network.nt: valid, 158 triples
 ```
 
+The server answers a CONSTRUCT, a DESCRIBE or a graph of the Graph Store in the format that
+`Accept` or `?format=` names, Turtle without one. JSON-LD for a web developer:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/query -H 'Accept: application/ld+json' \
+  --data-urlencode 'query=CONSTRUCT { ?s ?p ?o } WHERE { VALUES (?s ?p) { (<https://example.org/rail#ANT> <https://example.org/rail#code>) } ?s ?p ?o }'
+```
+
+<!-- test: output -->
+```text
+[{"@id":"https://example.org/rail#ANT","https://example.org/rail#code":[{"@value":"ANT"}]}]
+```
+
 Jena's RDF/JSON (`.rj`, `application/rdf+json`), TriX (`.trix`, `application/trix`), RDF
 Thrift (`.trdf`) and RDF Protobuf (`.prdf`) are read and written too, by these commands, by
 `tripletrail load` and by the server's Graph Store and CONSTRUCT answers; SELECT answers come as
@@ -791,7 +806,7 @@ product
 0.0152415787625361999
 ```
 
-Casts and comparisons follow XSD as Jena and Oxigraph do (#1272): a cast from a string ignores
+Casts and comparisons follow XSD as Jena and Oxigraph do: a cast from a string ignores
 spaces at its ends, `false < true`, February 29 is a valid `xsd:gMonthDay`, and `IN ()` is
 false without looking at its left side, even when that is an error. A number outside the range
 of its type (`"300"^^xsd:byte`) is ill-typed, so arithmetic on it is an error, and only `INF`,
