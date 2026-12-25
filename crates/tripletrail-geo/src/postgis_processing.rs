@@ -519,6 +519,8 @@ fn encode_polyline(coords: &[Coord<f64>], precision: i32) -> Option<String> {
     Some(out)
 }
 
+/// The coordinates of an encoded polyline; `None` for a text that is not one, or whose steps
+/// or coordinates do not fit 64 bits (#1993).
 fn decode_polyline(s: &str, precision: i32) -> Option<Vec<Coord<f64>>> {
     let factor = 10f64.powi(precision);
     let bytes = s.as_bytes();
@@ -528,7 +530,10 @@ fn decode_polyline(s: &str, precision: i32) -> Option<Vec<Coord<f64>>> {
         loop {
             let b = u64::from(bytes.get(*i)?.checked_sub(63)?);
             *i += 1;
-            v |= (b & 0x1f) << shift;
+            let bits = b & 0x1f;
+            // The last of 13 characters has room for four bits.
+            (shift < 60 || bits < 16).then_some(())?;
+            v |= bits << shift;
             shift += 5;
             if b < 0x20 {
                 break;
@@ -544,8 +549,8 @@ fn decode_polyline(s: &str, precision: i32) -> Option<Vec<Coord<f64>>> {
     let (mut lat, mut lon) = (0i64, 0i64);
     let mut out = Vec::new();
     while i < bytes.len() {
-        lat += next(bytes, &mut i)?;
-        lon += next(bytes, &mut i)?;
+        lat = lat.checked_add(next(bytes, &mut i)?)?;
+        lon = lon.checked_add(next(bytes, &mut i)?)?;
         out.push(Coord {
             x: lon as f64 / factor,
             y: lat as f64 / factor,
@@ -2365,6 +2370,20 @@ mod tests {
         // Each coordinate fits, and the step between them does not.
         assert_eq!(encoded(-6e18, 6e18), None);
         assert_eq!(encoded(6e18, -6e18), None);
+    }
+
+    #[test]
+    fn a_polyline_whose_steps_do_not_fit_is_not_read() {
+        // `encoded` writes a step for y and one for x per point: here the second x again.
+        let step = encoded(0.0, 2f64.powi(62)).unwrap();
+        let twice = format!("{step}{}", &step[2..]);
+        assert!(decode_polyline(&step, 0).is_some());
+        assert_eq!(decode_polyline(&twice, 0), None, "2^62 and 2^62 more");
+        // A step of 65 bits: 12 characters that go on, and a last one with all five bits.
+        let wide = format!("?{}^", "_".repeat(12));
+        assert_eq!(decode_polyline(&wide, 0), None);
+        let fits = format!("?{}N", "_".repeat(12));
+        assert!(decode_polyline(&fits, 0).is_some());
     }
 
     #[test]
