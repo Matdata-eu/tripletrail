@@ -393,6 +393,8 @@ version by name. No change to the store format is planned between this candidate
   datatypes, such as `160` and `"160"`: every feature stayed in the layer's own colour. The key and
   the filters list such a value once, and `/{ds}/tiles/facets` answers it once with its counts added
   up (#1727).
+- Map: a colour, a filter or a hidden layer picked while the map is still loading is drawn. It
+  was lost before, while the key showed it (#1964).
 - A JSON-LD file that names a remote context (`"@context": "https://schema.org/"`) is refused with a
   message that names the context and says what to do: TripleTrail does not fetch it, so put the
   context in the file, or convert the file to Turtle or N-Triples first. Before, the message was "No
