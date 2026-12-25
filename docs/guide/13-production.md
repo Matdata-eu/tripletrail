@@ -809,7 +809,8 @@ that does have access, all of the same [release](https://github.com/Matdata-eu/t
 - the archive for your platform, or the Docker image as a file
   (`docker save ghcr.io/matdata-eu/tripletrail:<version> -o tripletrail.tar`, then
   `docker load -i tripletrail.tar` on the server);
-- `tripletrail-docs-<version>.tar.gz`, this guide and the reference as web pages;
+- the release's source archive: its `docs` folder is this guide and the reference, as Markdown
+  (`SHA256SUMS` does not list it);
 - `SHA256SUMS`. [Check its signature](01-install.md#check-a-download) before you carry it over, as
   that needs the internet; on the server, `sha256sum --check --ignore-missing SHA256SUMS` then
   shows that the files are the ones you checked;
@@ -819,16 +820,15 @@ that does have access, all of the same [release](https://github.com/Matdata-eu/t
   Python version and platform), and the JavaScript client (`npm pack @matdata/tripletrail-client`
   gives a file that `npm install` takes).
 
-Unpack the guide and name its folder when you start the server:
+Start the server without the map's background:
 
 ```sh
-tar -xzf tripletrail-docs-<version>.tar.gz
-tripletrail serve --location data --docs-dir tripletrail-docs-<version> --map-tiles none
+tripletrail serve --location data --map-tiles none
 ```
 
-The guide is then at `http://localhost:7878/$/docs/`, with its search, and every documentation link
-of the web UI opens it there. `--map-tiles none` leaves the map without a background; with a tile
-server on your own network, give its address instead.
+With a tile server on your own network, give its address instead of `none`. If you have the pages of
+the documentation site as files, add `--docs-dir` with their folder: the guide is then at
+`http://localhost:7878/$/docs/`, and every documentation link of the web UI opens it there.
 
 ## Upgrading and rolling back
 

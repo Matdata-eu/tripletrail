@@ -1,6 +1,6 @@
 //! The user guide from this server (`--docs-dir`, #2064), for a server without internet access: the
-//! files of the documentation site, which each release has as an archive, served at `/$/docs/`. They
-//! hold no data, so they need no credentials, as the files of the web UI.
+//! files of the documentation site, served at `/$/docs/`. They hold no data, so they need no
+//! credentials, as the files of the web UI.
 
 use crate::{HttpError, Reply};
 use std::path::{Path, PathBuf};
@@ -17,8 +17,8 @@ const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-
 pub fn folder(dir: &Path) -> Result<PathBuf, String> {
     let bad = |why: &str| {
         format!(
-            "--docs-dir {}: {why}. It takes the folder unpacked from a release's \
-             tripletrail-docs-VERSION.tar.gz",
+            "--docs-dir {}: {why}. It takes a folder with the pages of the documentation \
+             site",
             dir.display()
         )
     };
