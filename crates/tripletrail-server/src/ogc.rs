@@ -2787,14 +2787,14 @@ impl QueryTurns {
 
     /// Waits for a turn for a query of the request `view` reads for, at most `timeout`: 503
     /// when the request stops first (its client left, or `--map-timeout` passed) or the time
-    /// runs out. Work that is no request's (a warm-up, a facet index build: `view.stop` is
-    /// None) runs at once: it is kept for every request, one build at a time.
+    /// runs out. Other work (`view.turns` is false) runs at once: other requests' queries, and
+    /// what is kept for every request (a warm-up, a facet index build), one build at a time.
     pub(crate) fn take(
         &self,
         view: &View,
         timeout: Option<Duration>,
     ) -> Result<Turn<'_>, HttpError> {
-        if view.stop.is_none() {
+        if !view.turns {
             return Ok(Turn {
                 of: None,
                 held: false,
@@ -4502,6 +4502,7 @@ mod tests {
         let (stop, _deadline) = crate::stop::Stop::new(None);
         let request = View {
             stop: Some(Arc::clone(&stop)),
+            turns: true,
             ..View::default()
         };
         let first = turns.take(&request, None).unwrap();

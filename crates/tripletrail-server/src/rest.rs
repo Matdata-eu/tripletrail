@@ -818,7 +818,8 @@ pub(crate) fn sets_kept_or_fresh(
         refreshing.insert(key.clone())
     };
     if started {
-        let (state, entry, view) = (Arc::clone(state), Arc::clone(entry), view.clone());
+        // For every request: not stopped with this one.
+        let (state, entry, view) = (Arc::clone(state), Arc::clone(entry), view.detached());
         let mine = key.clone();
         std::thread::spawn(move || {
             // Done, failed or panicked, the refresh is over: a key left behind would keep

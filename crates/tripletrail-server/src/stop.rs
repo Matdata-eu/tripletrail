@@ -1,9 +1,15 @@
-//! A map, tile, facet or OGC API request's end (#878): its queries stop when the request has
-//! run for `--map-timeout`, or when its client closes the connection. Such a request used to run
-//! to its end however long that took, with no client left to answer, holding a worker thread:
-//! a few reloads of a slow map page took them all.
+//! A request's end (#878, ent#251): its queries stop when its client closes the connection, and
+//! those of a map, tile, facet or OGC API request also when it has run for `--map-timeout`. A
+//! query with no client left to answer would hold a worker thread to its end, however long that
+//! takes.
+//!
+//! The request being answered is known by its thread ([`enter`], [`current`]): every query run
+//! under [`crate::with_deadline`] there stops with it, and a [`crate::View`] made there carries
+//! it to the threads that help. What is made for all requests runs outside
+//! it (`enter(None)`).
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -26,6 +32,9 @@ const WATCH_EVERY: Duration = Duration::from_millis(250);
 pub(crate) struct Stop {
     token: CancellationToken,
     why: AtomicU8,
+    /// The tokens of the queries that stop with it, on engines that are not children of
+    /// `token`, by their [`Joined`].
+    queries: Mutex<Vec<(u64, CancellationToken)>>,
 }
 
 impl std::fmt::Debug for Stop {
@@ -43,10 +52,29 @@ impl Stop {
         let stop = Arc::new(Self {
             token: CancellationToken::new(),
             why: AtomicU8::new(RUNNING),
+            queries: Mutex::default(),
         });
-        // The time limit cancels the token itself: `why` stays RUNNING, read as timed out.
-        let deadline = limit.map(|limit| Deadline::after(limit, stop.token.clone()));
+        let deadline = stop.limit(limit);
         (stop, deadline)
+    }
+
+    /// Ends the request after `limit`, if there is one, while the [`Deadline`] is kept.
+    pub(crate) fn limit(&self, limit: Option<Duration>) -> Option<Deadline> {
+        // The time limit cancels the token itself: `why` stays RUNNING, read as timed out.
+        limit.map(|limit| Deadline::after(limit, self.token.clone()))
+    }
+
+    /// Cancels `token`, a query's own, when the client goes away, while the guard is kept.
+    pub(crate) fn join(self: &Arc<Self>, token: CancellationToken) -> Joined {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut queries = lock(&self.queries);
+        // Looked at under the lock that `gone` takes after it says so.
+        if self.why.load(Ordering::Acquire) == GONE {
+            token.cancel();
+        }
+        queries.push((id, token));
+        Joined(Arc::clone(self), id)
     }
 
     /// The token a query's engine is given (with a child of its own for a timeout of its own).
@@ -60,6 +88,9 @@ impl Stop {
             .why
             .compare_exchange(RUNNING, GONE, Ordering::AcqRel, Ordering::Acquire);
         self.token.cancel();
+        for (_, token) in lock(&self.queries).iter() {
+            token.cancel();
+        }
     }
 
     /// Whether the request was stopped.
@@ -84,10 +115,51 @@ impl Stop {
     }
 }
 
-/// The connections watched: the socket's descriptor and the request it is for.
+/// A query that stops with its request ([`Stop::join`]).
+pub(crate) struct Joined(Arc<Stop>, u64);
+
+impl Drop for Joined {
+    fn drop(&mut self) {
+        lock(&self.0.queries).retain(|(id, _)| *id != self.1);
+    }
+}
+
+thread_local! {
+    /// The request this thread answers.
+    static CURRENT: RefCell<Option<Arc<Stop>>> = const { RefCell::new(None) };
+}
+
+/// The end of the request this thread answers; `None` on a background thread.
+pub(crate) fn current() -> Option<Arc<Stop>> {
+    CURRENT.with_borrow(Clone::clone)
+}
+
+/// Makes `stop` the [`current`] one of this thread while the guard is kept: `None` for work
+/// done for every request, which a client that leaves does not stop.
+pub(crate) fn enter(stop: Option<Arc<Stop>>) -> Entered {
+    Entered(CURRENT.replace(stop))
+}
+
+/// Gives the thread back the request it answered before.
+pub(crate) struct Entered(Option<Arc<Stop>>);
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        CURRENT.set(self.0.take());
+    }
+}
+
+/// A socket of a running request: a descriptor of the watch's own, so that it names no other
+/// connection once the request's is closed.
+#[cfg(unix)]
+type Socket = std::os::fd::OwnedFd;
+#[cfg(not(unix))]
+type Socket = ();
+
+/// The connections watched: the socket and the request it is for.
 #[derive(Default)]
 struct Watched {
-    list: Vec<(u64, i32, Arc<Stop>)>,
+    list: Vec<(u64, Socket, Arc<Stop>)>,
     next: u64,
     running: bool,
 }
@@ -99,14 +171,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Watches the connection `fd` of a running request until the guard is dropped: when its
-/// client closes it, `stop` is stopped. The descriptor must stay open as long as the guard
-/// lives (the request holds it).
+/// client closes it, `stop` is stopped. `fd` is open now, as its request holds it; the guard
+/// may outlive the request.
 pub(crate) fn watch(fd: Option<i32>, stop: &Arc<Stop>) -> Option<Watch> {
-    let fd = fd?;
+    let socket = own(fd?)?;
     let mut watched = lock(&WATCHED);
     let id = watched.next;
     watched.next += 1;
-    watched.list.push((id, fd, Arc::clone(stop)));
+    watched.list.push((id, socket, Arc::clone(stop)));
     if !watched.running {
         watched.running = true;
         let spawned = thread::Builder::new()
@@ -119,6 +191,19 @@ pub(crate) fn watch(fd: Option<i32>, stop: &Arc<Stop>) -> Option<Watch> {
         }
     }
     Some(Watch(id))
+}
+
+#[cfg(target_os = "linux")]
+fn own(fd: i32) -> Option<Socket> {
+    // SAFETY: the caller's request holds `fd` open during this call.
+    let socket = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+    socket.try_clone_to_owned().ok()
+}
+
+/// Other systems do not tell that a client closed its connection (see [`closed`]).
+#[cfg(not(target_os = "linux"))]
+fn own(_fd: i32) -> Option<Socket> {
+    None
 }
 
 /// Ends the watch of a connection.
@@ -138,32 +223,34 @@ fn watch_connections() {
             watched.running = false;
             return;
         }
-        for (_, fd, stop) in &watched.list {
-            if !stop.stopped() && closed(*fd) {
+        for (_, socket, stop) in &watched.list {
+            if !stop.stopped() && closed(socket) {
                 stop.gone();
             }
         }
     }
 }
 
-/// Whether the client of the socket `fd` closed the connection, or it broke: the socket's TCP
+/// Whether the client of `socket` closed the connection, or it broke: the socket's TCP
 /// state is past the client's end of it. A read is not tried, so bytes the client sent after the
 /// request (a pipelined one) are left alone, and the server's own shutdown of its read side
-/// (tiny_http's, after a `Connection: close` request) does not count. Other systems, and sockets
+/// (tiny_http's, after a `Connection: close` request) does not count. A client that closes only
+/// its sending side looks the same as one that left, and counts as gone, as other servers
+/// take it. Other systems, and sockets
 /// that are not TCP, only have the time limit.
 #[cfg(target_os = "linux")]
-fn closed(fd: i32) -> bool {
+fn closed(socket: &Socket) -> bool {
+    use std::os::fd::AsRawFd;
     // From the kernel's `include/net/tcp_states.h`.
     const TCP_CLOSE: u8 = 7;
     const TCP_CLOSE_WAIT: u8 = 8;
     // SAFETY: `tcp_info` is plain data, for which zeroes are valid.
     let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
-    // SAFETY: `fd` is an open socket of a running request (see `watch`), and `info` is `len`
-    // bytes long, as `getsockopt` is told.
+    // SAFETY: `socket` is open, and `info` is `len` bytes long, as `getsockopt` is told.
     let answer = unsafe {
         libc::getsockopt(
-            fd,
+            socket.as_raw_fd(),
             libc::IPPROTO_TCP,
             libc::TCP_INFO,
             (&raw mut info).cast(),
@@ -174,7 +261,7 @@ fn closed(fd: i32) -> bool {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn closed(_fd: i32) -> bool {
+fn closed(_socket: &Socket) -> bool {
     false
 }
 
@@ -193,6 +280,9 @@ mod tests {
         let (server, _) = listener.accept().unwrap();
         let (stop, _) = Stop::new(None);
         let _watch = watch(Some(server.as_raw_fd()), &stop).unwrap();
+        let (joined, left) = (CancellationToken::new(), CancellationToken::new());
+        let _joined = stop.join(joined.clone());
+        drop(stop.join(left.clone()));
         // Bytes sent and not read (a pipelined request) do not stop it.
         client.write_all(b"GET / HTTP/1.1\r\n").unwrap();
         thread::sleep(WATCH_EVERY * 3);
@@ -205,8 +295,14 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(stop.error().unwrap().1.contains("closed the connection"));
-        // A child's query stops with it.
+        // A child's query stops with it, and one on a token of its own that joined it, before
+        // or after.
         assert!(stop.token().child().is_cancelled());
+        assert!(joined.is_cancelled());
+        let late = CancellationToken::new();
+        let _late = stop.join(late.clone());
+        assert!(late.is_cancelled());
+        assert!(!left.is_cancelled());
     }
 
     #[test]

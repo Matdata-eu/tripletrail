@@ -114,10 +114,23 @@ fn next_job(pool: &Pool, slot: &Arc<Slot>) -> Option<Job> {
 }
 
 /// Cancels a token at a time unless dropped first.
-pub(crate) struct Deadline(Option<(Instant, u64)>);
+pub(crate) struct Deadline {
+    due: Option<(Instant, u64)>,
+    /// The request whose end cancels the token too.
+    request: Option<crate::stop::Joined>,
+}
 
 impl Deadline {
-    pub(crate) const NONE: Self = Self(None);
+    pub(crate) const NONE: Self = Self {
+        due: None,
+        request: None,
+    };
+
+    /// This deadline, and the end of a request.
+    pub(crate) fn or_end_of(mut self, request: Option<crate::stop::Joined>) -> Self {
+        self.request = request;
+        self
+    }
 
     /// Cancels `token` after `timeout`.
     pub(crate) fn after(timeout: Duration, token: CancellationToken) -> Self {
@@ -147,13 +160,16 @@ impl Deadline {
         } else if first {
             timer.changed.notify_one();
         }
-        Self(Some((at, id)))
+        Self {
+            due: Some((at, id)),
+            request: None,
+        }
     }
 }
 
 impl Drop for Deadline {
     fn drop(&mut self) {
-        if let Some(key) = self.0.take() {
+        if let Some(key) = self.due.take() {
             lock(&TIMER.state).due.remove(&key);
         }
     }

@@ -242,6 +242,14 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   over `--max-body` (16 MiB by default) are answered with 413. Cancellation is checked at each
   store access, while the spatial rewrite plans the query, in the routing algorithms and in
   long-running geo functions.
+- On Linux, a query also stops when its client closes the connection, whichever path it came by
+  (SPARQL, explain, RDF4J, REST, GraphQL, search, MCP), also while its answer is being sent. So
+  does an update, as long as it has not started to commit: it then writes nothing, and once it
+  commits, it finishes. Connections are looked at four times a second. Behind a reverse proxy
+  the server sees only the proxy's connection: nginx and Caddy close it when their client
+  leaves, but a query whose proxy keeps it open runs on until `--timeout`, so set one. A client
+  that closes only its sending side and still waits for the answer is taken for one that left.
+  On other systems than Linux only `--timeout` stops a query.
 - Once the datasets are open, `serve` builds each one's string ranks (the order of its IRIs
   and strings, which `MIN`, `MAX` and `ORDER BY` on the id executor read; 8 bytes a term, for
   dictionaries of up to 16 million terms; logged as `{ds}: string ranks of N terms in S s`,
@@ -5497,7 +5505,7 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   proxy, the request stops when the proxy closes its connection to the server, which nginx and
   Caddy do when their client leaves. A client that closes only its sending side and still waits
   for the answer is taken for one that left, as nginx does; browsers, curl and QGIS do not do
-  that. On other systems only the time limit applies. A facet index such a request makes, or
+  that. Queries of the other services stop the same way (see `--timeout`). On other systems only the time limit applies. A facet index such a request makes, or
   waits for while another request makes it, is not stopped with it: it is made for every
   request, within its own time (`--timeout`, or 60 seconds), and the request holds its worker
   thread until it is ready, also after its client left. Before, a slow request ran to its end
