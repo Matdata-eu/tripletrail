@@ -369,9 +369,13 @@ pub fn cch_dijkstra(
     let CchSpace { fwd, bwd } = space;
     let s = cch.rank[source as usize];
     fwd.walk(cch, s, true);
+    let mut tally = crate::cancel::Tally::default();
     targets
         .iter()
         .map(|&target| {
+            if crate::cancel::stopped() {
+                return None;
+            }
             bwd.walk(cch, cch.rank[target as usize], false);
             let (meet, cost) = bwd
                 .path
@@ -421,6 +425,7 @@ pub fn cch_dijkstra(
                 end_vid: target,
                 steps,
             })
+            .filter(|p| tally.path(p))
         })
         .collect()
 }
