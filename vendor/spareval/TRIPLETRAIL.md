@@ -138,7 +138,8 @@ version the rest of the workspace uses).
    outside 64 bits had no value, and a sum or product that left 64 bits was an error. Integers
    beyond 128 bits are `isNumeric` (`is_big_integer`) and nothing more.
 22. **Tagged strings, `NaN` and `SUBSTR` as Jena** (#2074): a string with a language tag has the
-   boolean value of a plain one (`effective_boolean_value`; the W3C's proposed test `not-not`
+   boolean value of a plain one (`effective_boolean_value`, and
+   `boolean_value_of_term` for a dataset that has none for it, as Oxigraph's store; the W3C's proposed test `not-not`
    expects an error there, and is a known failure), `<`, `>`, `<=` and `>=` of numbers
    with `NaN` are false (`compare`), and `SUBSTR` rounds numbers that are not integers as
    `fn:substring` does (`substring_rounded`).

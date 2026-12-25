@@ -121,6 +121,21 @@ pub trait QueryableDataset<'a>: Sized + 'a {
     }
 }
 
+/// tripletrail (#2074): the effective boolean value of a term, by its own value when the dataset
+/// gives it none: a dataset that knows only SPARQL 1.1's kinds (Oxigraph's store) has none for a
+/// string with a language tag, nor for an integer beyond 64 bits.
+pub(crate) fn boolean_value_of_term<'a, D: QueryableDataset<'a>>(
+    dataset: &D,
+    term: D::InternalTerm,
+) -> Result<Option<bool>, D::Error> {
+    if let Some(value) = dataset.internal_term_effective_boolean_value(term.clone())? {
+        return Ok(Some(value));
+    }
+    Ok(dataset
+        .externalize_expression_term(term)?
+        .effective_boolean_value())
+}
+
 impl<'a> QueryableDataset<'a> for &'a Dataset {
     type InternalTerm = TermCow<'a>;
     type Error = Infallible;

@@ -1,6 +1,8 @@
 #[cfg(feature = "sparql-12")]
 use crate::dataset::ExpressionTriple;
-use crate::dataset::{ExpressionTerm, InternalQuad, QueryableDataset, decimal_divide};
+use crate::dataset::{
+    ExpressionTerm, InternalQuad, QueryableDataset, boolean_value_of_term, decimal_divide,
+};
 use crate::error::QueryEvaluationError;
 use crate::expression::{
     CustomFunctionRegistry, ExpressionEvaluator, ExpressionEvaluatorContext, NumericBinaryOperands,
@@ -359,8 +361,7 @@ impl<'a, D: QueryableDataset<'a>> EvalDataset<'a, D> {
         &self,
         term: D::InternalTerm,
     ) -> Result<Option<bool>, QueryEvaluationError> {
-        self.dataset
-            .internal_term_effective_boolean_value(term)
+        boolean_value_of_term(&*self.dataset, term)
             .map_err(|e| QueryEvaluationError::Dataset(Box::new(e)))
     }
 }
@@ -3301,11 +3302,13 @@ fn duration_seconds(_: &ExpressionTerm) -> Option<Decimal> {
     None
 }
 
-/// The exact value of an integer or a decimal: an integer that no decimal holds on its own.
+/// The exact value of an integer or a decimal, in order: an integer that no decimal holds is
+/// below or above them all.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Exact {
+    Below(i128),
     Decimal(Decimal),
-    Integer(i128),
+    Above(i128),
 }
 
 /// tripletrail (#148): a number for sorting, as its value in a double, then, for an integer or
@@ -3320,7 +3323,11 @@ fn number_key(t: &ExpressionTerm) -> Option<(f64, Option<Exact>)> {
         }
         ExpressionTerm::BigIntegerLiteral(i) => Some((
             *i as f64,
-            Some(Decimal::new(*i, 0).map_or(Exact::Integer(*i), Exact::Decimal)),
+            Some(match Decimal::new(*i, 0) {
+                Ok(d) => Exact::Decimal(d),
+                Err(_) if *i < 0 => Exact::Below(*i),
+                Err(_) => Exact::Above(*i),
+            }),
         )),
         ExpressionTerm::DecimalLiteral(d) => {
             Some((f64::from(Double::from(*d)), Some(Exact::Decimal(*d))))

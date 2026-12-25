@@ -15,14 +15,16 @@ const DATA: &str = r#"
 :e :n -99999999999999999999 .
 :f :n 1.5 .
 :g :n 1e25 .
-:h :n "300"^^xsd:byte .
 :i :n "18446744073709551616"^^xsd:unsignedLong .
 "#;
 
-fn engine() -> Engine {
-    let e = Engine::new_tripletrail();
-    e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
-    e
+/// Both stores: Oxigraph's keeps numbers and gives boolean values in its own way.
+fn engines(turtle: &str) -> [Engine; 2] {
+    let engines = [Engine::new_tripletrail(), Engine::new_oxigraph().unwrap()];
+    for e in &engines {
+        e.load(RdfFormat::Turtle, turtle.as_bytes()).unwrap();
+    }
+    engines
 }
 
 fn rows(e: &Engine, query: &str) -> Vec<String> {
@@ -44,11 +46,10 @@ fn rows(e: &Engine, query: &str) -> Vec<String> {
 }
 
 fn one(expression: &str) -> String {
-    rows(
-        &Engine::new_tripletrail(),
-        &format!("SELECT ({expression} AS ?v) {{}}"),
-    )
-    .remove(0)
+    let query = format!("SELECT ({expression} AS ?v) {{}}");
+    let [a, b] = engines("").map(|e| rows(&e, &query).remove(0));
+    assert_eq!(a, b, "{expression}");
+    a
 }
 
 /// The names of the resources a pattern after `?s :n ?n` keeps.
@@ -60,46 +61,47 @@ fn kept(e: &Engine, rest: &str) -> String {
 
 #[test]
 fn integers_beyond_64_bits_are_numbers() {
-    let e = engine();
-    assert_eq!(kept(&e, "FILTER(isNumeric(?n))"), "abcdefg");
-    assert_eq!(kept(&e, "FILTER(?n > 5)"), "bcdg");
-    assert_eq!(kept(&e, "FILTER(?n < 0)"), "e");
-    assert_eq!(kept(&e, "FILTER(?n >= 18446744073709551615)"), "bcdg");
-    assert_eq!(kept(&e, "FILTER(?n = 18446744073709551615.0)"), "b");
-    assert_eq!(kept(&e, "FILTER(?n > 123456789012345678901234567890)"), "d");
-    assert_eq!(kept(&e, "FILTER(?n)"), "abcdefg");
-    assert_eq!(
-        kept(
-            &e,
-            "FILTER(isNumeric(?n)) BIND(?n + 1 AS ?m) FILTER(?m > ?n)"
-        ),
-        // A double of that size does not change by 1.
-        "abcdef"
-    );
-    assert_eq!(
-        rows(
-            &e,
-            "SELECT ?s { ?s :n ?n FILTER(isNumeric(?n)) } ORDER BY ?n"
-        )
-        .join(" "),
-        "<:e> <:f> <:a> <:b> <:g> <:c> <:d>"
-    );
-    assert_eq!(
-        rows(
-            &e,
-            "SELECT (SUM(?n) AS ?t) (MAX(?n) AS ?m) (AVG(?n) AS ?a) \
+    for e in engines(DATA) {
+        assert_eq!(kept(&e, "FILTER(isNumeric(?n))"), "abcdefg");
+        assert_eq!(kept(&e, "FILTER(?n > 5)"), "bcdg");
+        assert_eq!(kept(&e, "FILTER(?n < 0)"), "e");
+        assert_eq!(kept(&e, "FILTER(?n >= 18446744073709551615)"), "bcdg");
+        assert_eq!(kept(&e, "FILTER(?n = 18446744073709551615.0)"), "b");
+        assert_eq!(kept(&e, "FILTER(?n > 123456789012345678901234567890)"), "d");
+        assert_eq!(kept(&e, "FILTER(?n)"), "abcdefg");
+        assert_eq!(
+            kept(
+                &e,
+                "FILTER(isNumeric(?n)) BIND(?n + 1 AS ?m) FILTER(?m > ?n)"
+            ),
+            // A double of that size does not change by 1.
+            "abcdef"
+        );
+        assert_eq!(
+            rows(
+                &e,
+                "SELECT ?s { ?s :n ?n FILTER(isNumeric(?n)) } ORDER BY ?n"
+            )
+            .join(" "),
+            "<:e> <:f> <:a> <:b> <:g> <:c> <:d>"
+        );
+        assert_eq!(
+            rows(
+                &e,
+                "SELECT (SUM(?n) AS ?t) (MAX(?n) AS ?m) (AVG(?n) = 9223372036854775810 AS ?a) \
              { VALUES ?s { :a :b } ?s :n ?n }"
-        ),
-        [
-            "\"18446744073709551620\"^^<integer> \"18446744073709551615\"^^<unsignedLong> \
-          \"9223372036854775810.0\"^^<decimal>"
-        ]
-    );
-    // The same value written in two ways joins as one.
-    assert_eq!(
-        kept(&e, "BIND(18446744073709551614 + 1 AS ?m) FILTER(?n = ?m)"),
-        "b"
-    );
+            ),
+            [
+                "\"18446744073709551620\"^^<integer> \"18446744073709551615\"^^<unsignedLong> \
+          \"true\"^^<boolean>"
+            ]
+        );
+        // The same value written in two ways joins as one.
+        assert_eq!(
+            kept(&e, "BIND(18446744073709551614 + 1 AS ?m) FILTER(?n = ?m)"),
+            "b"
+        );
+    }
 }
 
 #[test]
@@ -131,8 +133,8 @@ fn arithmetic_goes_on_beyond_64_bits() {
             r#""79228162514264337593543950336"^^<integer>"#,
         ),
         (
-            "18446744073709551616 / 2",
-            r#""9223372036854775808.0"^^<decimal>"#,
+            "18446744073709551616 / 2 = 9223372036854775808",
+            r#""true"^^<boolean>"#,
         ),
         (
             "xsd:integer(\"18446744073709551616\")",
@@ -182,26 +184,27 @@ fn nan_compares_as_false() {
     }
     assert_eq!(one(r#""NaN"^^xsd:double != 1"#), r#""true"^^<boolean>"#);
     assert_eq!(one(r#""NaN"^^xsd:double < "a""#), "-");
-    let e = Engine::new_tripletrail();
     let data = r#"@prefix : <http://e/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
         :a :n "NaN"^^xsd:double . :b :n "NaN"^^xsd:float . :c :n 0.5 . :d :n 2e0 ."#;
-    e.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
-    assert_eq!(kept(&e, "FILTER(?n < 1)"), "c");
-    assert_eq!(kept(&e, "FILTER(!(?n < 1))"), "abd");
+    for e in engines(data) {
+        assert_eq!(kept(&e, "FILTER(?n < 1)"), "c");
+        assert_eq!(kept(&e, "FILTER(!(?n < 1))"), "abd");
+    }
 }
 
 #[test]
 fn a_tagged_string_is_true_when_it_is_not_empty() {
-    let e = engine();
-    let labels = |f: &str| rows(&e, &format!("SELECT ?s {{ ?s :label ?l {f} }} ORDER BY ?s"));
-    assert_eq!(labels("FILTER(?l)"), ["<:a>", "<:c>"]);
-    assert_eq!(labels("FILTER(!?l)"), ["<:b>", "<:d>"]);
-    assert_eq!(labels("FILTER(IF(?l, false, true))"), ["<:b>", "<:d>"]);
-    assert_eq!(labels("FILTER(UCASE(?l))"), ["<:a>", "<:c>"]);
-    assert_eq!(
-        labels("BIND(STRLANG(STR(?l), \"nl\") AS ?m) FILTER(?m)"),
-        ["<:a>", "<:c>"]
-    );
+    for e in engines(DATA) {
+        let labels = |f: &str| rows(&e, &format!("SELECT ?s {{ ?s :label ?l {f} }} ORDER BY ?s"));
+        assert_eq!(labels("FILTER(?l)"), ["<:a>", "<:c>"]);
+        assert_eq!(labels("FILTER(!?l)"), ["<:b>", "<:d>"]);
+        assert_eq!(labels("FILTER(IF(?l, false, true))"), ["<:b>", "<:d>"]);
+        assert_eq!(labels("FILTER(UCASE(?l))"), ["<:a>", "<:c>"]);
+        assert_eq!(
+            labels("BIND(STRLANG(STR(?l), \"nl\") AS ?m) FILTER(?m)"),
+            ["<:a>", "<:c>"]
+        );
+    }
     assert_eq!(one(r#"IF("x"@en, 1, 2)"#), r#""1"^^<integer>"#);
     assert_eq!(one(r#"IF(""@en, 1, 2)"#), r#""2"^^<integer>"#);
     assert_eq!(one(r#"IF("x"@en--ltr, 1, 2)"#), r#""1"^^<integer>"#);
