@@ -185,6 +185,41 @@ test("modelling in the Diagram: add, link, rename, edit, delete, undo, review an
   assert.match(after, /\+integer platforms/);
 });
 
+test("an answer that comes in during a drag does not end it (#2178)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds", 1440);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  // The superclasses' answer, held until the drag is on its way.
+  let answer;
+  await page.route("**/shapes/diagram", (route) => {
+    answer = async () => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.shapes[0].parents = [json.shapes[1].iri];
+      await route.fulfill({ response, json });
+    };
+  });
+  await page.goto(base + "/$/ui/shapes/ds?mode=diagram");
+  await page.locator(".sdg-box").first().waitFor();
+  const chip = await page.locator("#shapes-dgm-add-shape").boundingBox();
+  const wrap = await page.locator(".shapes-dgm-wrap").boundingBox();
+  await page.mouse.move(chip.x + 10, chip.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(wrap.x + 40, wrap.y + 40, { steps: 4 });
+  await page.locator(".shapes-dgm-wrap").evaluate((e) => { e.dataset.before = "1"; });
+  const came = page.waitForResponse(/shapes\/diagram$/);
+  answer();
+  await came;
+  await page.locator(".sdg-edge.up").first().waitFor({ state: "attached" });
+  assert.equal(await page.locator(".shapes-dgm-wrap[data-before]").count(), 1, "drawn again during the drag");
+  await page.mouse.move(wrap.x + 60, wrap.y + 60, { steps: 4 });
+  await page.mouse.up();
+  await page.getByRole("form", { name: "Add a node shape" }).waitFor();
+});
+
 test("positions are kept per user, and nothing can be added on the saved version (#1229)", async (t) => {
   const base = await serve();
   const { context, page, errors } = await open(base, "/$/ui/shapes/ds?mode=diagram", 1440);

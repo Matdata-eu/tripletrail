@@ -133,19 +133,26 @@ test("the Mermaid text stays open when the page draws itself again, with the dia
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
   });
-  // The superclasses, which the page draws itself again for, answer after the click.
+  // The superclasses, which the drawing is made again for, answer after the click.
   let answer;
   const held = new Promise((r) => { answer = r; });
-  await page.route("**/shapes/diagram", async (route) => { await held; await route.continue(); });
+  await page.route("**/shapes/diagram", async (route) => {
+    await held;
+    const response = await route.fetch();
+    const json = await response.json();
+    json.shapes[0].parents = [json.shapes[1].iri];
+    await route.fulfill({ response, json });
+  });
   await page.locator("#shapes-mode-diagram").click();
   await page.locator(".sdg-box").first().waitFor();
   await page.locator("#shapes-dgm-mermaid").click();
   const text = page.locator("#shapes-dgm-mermaid-text");
-  const whole = await text.textContent();
-  await page.evaluate(() => { document.querySelector(".shapes-dgm").dataset.old = "1"; });
+  const before = await text.textContent();
+  assert.doesNotMatch(before, /<\|--/);
   answer();
-  await page.locator(".shapes-dgm:not([data-old])").waitFor();
-  assert.equal(await text.textContent(), whole);
+  await page.locator(".sdg-edge.up").first().waitFor({ state: "attached" });
+  const whole = await text.textContent();
+  assert.match(whole, /<\|--/);
   // A zoom keeps it, and a filter changes it.
   await page.getByRole("button", { name: "Zoom in" }).click();
   assert.equal(await text.textContent(), whole);

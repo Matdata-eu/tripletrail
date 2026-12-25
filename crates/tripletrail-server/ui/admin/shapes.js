@@ -1642,6 +1642,16 @@ window.TripleTrailShapes = (function () {
     });
     return { ...s, label: undefined, name: value(s, "name", null, s.iri) || s.label || s.name, properties };
   }
+  /** Whether a box, or a line from its dot, is being dragged; and whether the drawing waits for it. */
+  let dragging = false, drawLater = false;
+  function drag(g) {
+    dragging = true;
+    g.addEventListener("lostpointercapture", () => {
+      dragging = false;
+      if (drawLater) redrawDiagram();
+      drawLater = false;
+    }, { once: true });
+  }
   /** The superclasses' shapes, from `GET …/shapes/diagram`, read once a load. */
   function diagramParents() {
     if (state.dparents) return state.dparents;
@@ -1649,10 +1659,19 @@ window.TripleTrailShapes = (function () {
     ui.api("GET", base(state.ds) + "/diagram").then((r) => {
       state.dparents = new Map(r.shapes.map((s) => [s.iri, s.parents]));
       if (state.mode !== "diagram") return;
-      // The drawing is drawn again: a box (or anything else) focused meanwhile keeps the focus (#1383).
+      if (![...state.dparents.values()].some((p) => p.length)) return;
+      // Only the drawing, and not under a box being dragged: what is dragged from the palette, or
+      // typed in a form beside the drawing, stays. A box focused meanwhile keeps the focus (#1383).
+      if (dragging) { drawLater = true; return; }
       const had = document.activeElement;
-      if (had && had.id && page().contains(had)) state.focus = state.focus || had.id;
-      draw();
+      // The panel of the box picked names its superclasses too.
+      if (state.dpick && !state.dform && !state.formFor && (state.dparents.get(state.dpick) || []).length) {
+        if (had && had.id && page().contains(had)) state.focus = state.focus || had.id;
+        draw();
+        return;
+      }
+      redrawDiagram();
+      if (had && had.id && !had.isConnected) document.getElementById(had.id)?.focus();
     }).catch(() => {});
     return state.dparents;
   }
@@ -1716,7 +1735,7 @@ window.TripleTrailShapes = (function () {
       el("span", { class: "small muted" }, "Export"),
       el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-svg", onclick: () => exportSvg() }, "SVG"),
       el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-png", onclick: () => exportPng() }, "PNG"),
-      el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-mermaid", onclick: () => { state.dmermaid = true; showMermaid(m); } }, "Mermaid"));
+      el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-mermaid", onclick: () => { state.dmermaid = true; showMermaid(diagramModel()); } }, "Mermaid"));
     const picked = m.shapes.find((s) => s.iri === state.dpick);
     const wrap = el("div", { class: "shapes-dgm-wrap" }, diagramSvg(m, pos, b, zoom));
     if (canModel()) dropOn(wrap);
@@ -1815,6 +1834,7 @@ window.TripleTrailShapes = (function () {
       const p = state.dpos[iri];
       let moved = false;
       g.setPointerCapture(e.pointerId);
+      drag(g);
       const move = (ev) => {
         const q = at(ev);
         const x = p.x + q.x - start.x, y = p.y + q.y - start.y;
@@ -1905,6 +1925,7 @@ window.TripleTrailShapes = (function () {
     const line = svg("line", { class: "sdg-connecting", x1: from.x, y1: from.y, x2: from.x, y2: from.y });
     root.appendChild(line);
     g.setPointerCapture(e.pointerId);
+    drag(g);
     const move = (ev) => { const q = svgPoint(root, ev); line.setAttribute("x2", q.x); line.setAttribute("y2", q.y); };
     const up = (ev) => {
       g.removeEventListener("pointermove", move);
