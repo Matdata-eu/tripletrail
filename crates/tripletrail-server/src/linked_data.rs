@@ -21,6 +21,7 @@ use crate::{HttpError, Params, Reply, accepted, request_header};
 use std::collections::{HashSet, VecDeque};
 use std::time::SystemTime;
 use tiny_http::Request;
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{JsonLdProfileSet, RdfFormat};
 use tripletrail::oxigraph::model::{NamedNode, NamedOrBlankNode, Quad, Term, Triple};
 use tripletrail::oxigraph::sparql::QueryResults;
@@ -493,7 +494,7 @@ fn document(triples: &[Triple], format: RdfFormat) -> Result<Vec<u8>, HttpError>
     }
     let mut writer = serializer.for_writer(Vec::new());
     for triple in triples {
-        writer.serialize_triple(triple).map_err(crate::io_to_http)?;
+        writer.write_triple(triple).map_err(crate::io_to_http)?;
     }
     Ok(writer.finish()?)
 }

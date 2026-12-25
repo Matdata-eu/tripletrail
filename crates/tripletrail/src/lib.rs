@@ -32,6 +32,7 @@ mod hnsw;
 mod idstring;
 mod idtree;
 mod idvalue;
+pub mod language;
 mod measures;
 mod misspelt;
 #[doc(hidden)]

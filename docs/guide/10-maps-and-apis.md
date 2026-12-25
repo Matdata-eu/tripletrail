@@ -314,7 +314,7 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   `tts:colorBy` (a number, lowest first) puts it at the top of that list.
 - **Click** a feature to open its describe page beside the map. The page's small map uses the
   base map you picked (none fetches no tiles from elsewhere) and draws the feature in its
-  layer's colour.
+  layer's colour. On a phone the page opens over the lower part of the map. **Escape** closes it.
 - **Search** finds features by the words of their names.
 - **Labels** are in your browser's language when the data has one in it, else in English,
   else without a language. A pack can take text out of every label the map shows with
@@ -2468,7 +2468,7 @@ BXN Brussels-North
 
 Give `token` (sent as `Authorization: Bearer`) or `apiKey` (`X-API-Key`) to a dataset that
 needs one. A refused request throws a `TripleTrailError` with the HTTP `status` and the server's
-message, and `toValue` turns a term into a number, a boolean or text. A web page served from another
+message (`timedOut` is true when the query's timeout passed), and `toValue` turns a term into a number, a boolean or text. A web page served from another
 origin can call the server only when it was started with `--cors <origin>` (the page's
 origin, such as `--cors https://app.example`). See
 [the JavaScript client](../library.md#javascript-client).
@@ -2747,6 +2747,11 @@ with where it comes from (`own`, `pack`) and `overrides` when an own shape repla
 or property, and opens the areas with a match. The arrow keys move through the tree: Right
 opens an area or a shape's property shapes, Left closes it, Enter opens what is picked. On a
 phone a list to pick from takes the tree's place.
+
+A shape goes by its label or name, else by the last part of its IRI with the class it targets
+next to it (`PersonShape · Person`), so several shapes of one class can be told apart. One that is
+switched off says *deactivated*. Shapes written inside another one, such as the members of
+`sh:or`, are in the Turtle of the shape that holds them.
 
 A line at the top says whether the classes without a shape are shown, and how many there are:
 "Classes without a shape: shown (12)", or "not shown (12 in the data)" for a dataset that shows
@@ -3171,7 +3176,8 @@ property's `profiled`.
 Before you keep a change to what validation checks, see what it would find. `dry=true` with
 `validate=true` validates the data with the shapes as they are and as the change would make
 them, saves nothing, and answers how many results are `new` and `gone`, by shape
-(`newByShape`, `goneByShape`), with the first of them (`newResults`, `goneResults`). Two
+(`newByShape`, `goneByShape`), with the first of them (`newResults`, `goneResults`), each with the
+messages of its shape. Two
 stations, Leuven and Liège, have two-letter codes, which the pattern above reports. This asks
 what allowing two or three capitals would change:
 

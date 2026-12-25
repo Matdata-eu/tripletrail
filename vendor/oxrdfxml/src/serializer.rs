@@ -428,7 +428,11 @@ impl InnerRdfXmlWriter {
             }
             TermRef::Literal(literal) => {
                 if let Some(language) = literal.language() {
-                    property_open.push_attribute(("xml:lang", language));
+                    // tripletrail: with the case of RFC 5646 (#2073).
+                    property_open.push_attribute((
+                        "xml:lang",
+                        oxttl::language::format_language_tag(language).as_ref(),
+                    ));
                 } else if literal.datatype() != xsd::STRING {
                     property_open.push_attribute((
                         "rdf:datatype",

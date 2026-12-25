@@ -1701,7 +1701,8 @@ curl -X POST -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/jso
   stopped before it was done), `before` and `after` (how many results each set gives), and
   `new` and `gone`: results told apart by their
   [finding key](validation-and-reasoning.md#finding-keys) (focus node, path, value, source
-  shape by its stable IRI, constraint component and severity). In the answer, a blank source
+  shape by its stable IRI, constraint component and severity). A listed result also has its `messages`
+  (#2026), each a `text` and, when it has one, a `language`. In the answer, a blank source
   shape is written out, IRIs are as they are and other terms as in N-Triples. The rows by shape
   give a shape without an IRI a `label` too, its node shape and its name or path ("Section › Maximum speed", #1741). With them come `newByShape` (the 20 shapes with the most new results) and
   `newResults` (the first 20), `goneByShape` and `goneResults` (the same for gone results,
@@ -2657,7 +2658,9 @@ Without policies, the groups decide what a caller may do: every identified calle
 included, when allowed) may read, the groups `tripletrail:writer` and `tripletrail:admin` may write,
 and `tripletrail:admin` may change things under `/$/`. A request with no identity is 401 (with
 `WWW-Authenticate: Bearer`, and `Basic` when there are users), an identity that is not enough is 403. `/$/ping`, `/$/role/{name}` and `/$/ready`
-stay open for health checks. `--update-token` and `--admin-token` keep working as two built-in
+stay open for health checks. The web UI's own pages and files (`/$/ui/`, and `/~/` with the tools
+app) hold no data and answer without credentials too, so that a browser can open them and give its
+key; `/` leads a browser there. `--update-token` and `--admin-token` keep working as two built-in
 keys (agent `urn:tripletrail:admin`, groups `tripletrail:writer` and `tripletrail:admin`).
 
 ### Behind a reverse proxy
@@ -4012,7 +4015,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   `id` is the feature's IRI, the GeoJSON's the id of the OGC API, #1635); a layer
   whose request fails is left out and named (#1282). A feature's describe page opens in a panel
   beside the map (at once when the click hit one feature), and its links to other resources
-  open there too. The page's link holds the view, so it can be shared: the position in its
+  open there too. On a narrow screen the panel is a sheet over the lower part of the map. It takes
+  the focus, and Escape closes it and gives the focus back. The page's link holds the view, so it can be shared: the position in its
   hash (`#zoom/lat/lon`), the hidden layers as `hide=id,id`, the feature open beside the map as
   `feature=IRI` and the filters as the tiles take them (`{collection}.{key}=value`, `.min`,
   `.max`) in its query. A collection's filter panel
@@ -4070,7 +4074,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   per class with its count, largest first, from `/{ds}/search/classes` (the shapes' names,
   counts kept per data version, so no live `COUNT` on a large dataset); a chip lists 50 of its
   instances and narrows the search to it (#1108). Under the graph a legend gives each class
-  drawn (by a node's first class) its colour and count: a click highlights its nodes, *×* hides
+  drawn (by a node's most specific class by `rdfs:subClassOf`, else the first by IRI, as on its
+  describe page, #2037) its colour and count: a click highlights its nodes, *×* hides
   it (`hideClasses`). Clicking a node opens its links: up to 8 per predicate and direction are drawn, the
   rest stay in a group box (`has (9,950 more)`) that shows 50 more at each click. A node's
   small groups come in one query with their labels and classes; its new neighbours are placed
@@ -4469,6 +4474,8 @@ dataset answers 405.
   Facade-X options (by default `csv.headers=true` for `.csv` and `.tsv`, with the separator the
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
   a tab, or `%2C` for commas in a `.tsv`, #1733;
+  `spreadsheet.headers=true,spreadsheet.align-headers=true` for `.xlsx`, `.xlsm`, `.xlsb`, `.xls`
+  and `.ods`: the first row of each sheet names its columns, #2028;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
   Of an archive, `file` names the file in it to read. Without it, a zip or tar with Shapefiles
@@ -4479,14 +4486,15 @@ dataset answers 405.
   `null`), `shapefiles` (the `.shp` files in it), `location` (`upload:NAME`), `tree` (the
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
   `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
-  coordinate system that is [not known](facade-x.md#coordinate-systems)), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
+  coordinate system that is [not known](facade-x.md#coordinate-systems), and on what the drafted
+  lift does not keep), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
   The lift is drafted from the first records of the file: at most 1,000 rows of a table, items
   of an array or elements of one name, fewer when they are large (`sampled` in each of the
   `kinds`). `whole` is false when the file has more. A comment in the query then says so: a key
   that only a later record has is not in the draft.
 - `POST /{ds}/import/{id}/draft`: `{"namespace": IRI, "keys": {KIND: COLUMN or null}}` as the
-  body; the lift drafted again (`{"namespace", "whole", "kinds", "query"}`), in another namespace or
+  body; the lift drafted again (`{"namespace", "whole", "kinds", "warnings", "query"}`), in another namespace or
   with other key columns (`null`: none). A kind left out of `keys` gets the one found.
 - `POST /{ds}/import/{id}/preview`: a `CONSTRUCT` as the body; answers its triples (Turtle by
   default, any format `/{ds}/query` gives by `Accept`) and writes nothing.
@@ -4508,21 +4516,24 @@ dataset answers 405.
 The drafted lift (#275) is the file in its own vocabulary, mechanically: nothing is
 interpreted, and nothing is dropped but empty values (interpreting it is the uplift's work).
 From the first records of the file's Facade-X graph it finds the kinds of records: the
-rows of a table (named after the file), the XML elements of one name, the objects under one
-JSON or YAML key, and the document itself when it has keys. Each kind becomes a class, each
+rows of a table (named after the file, or in a workbook with several sheets after the sheet),
+the XML elements of one name, in any namespace, the objects under one JSON or YAML key, and the document itself when it has keys. Each kind becomes a class, each
 column, key or attribute a property, and records in records links under the key or element
 name that holds them. A feature's geometry (Shapefile, KML, GPX) becomes `geo:hasGeometry` with
 its `geo:asWKT`, named `{record}/geometry`. All are named in `namespace` (`https://data.example.org/src/{file}/`
 when none is given; one that ends in neither `/` nor `#` gets a `/`), the odd name
 percent-encoded. Values the file gives only as text (CSV cells, XML attributes) are typed by
-what all those of the column look like: `xsd:integer` (not with a leading zero), `xsd:decimal`,
-`xsd:double`, `xsd:boolean`, `xsd:date` or `xsd:dateTime`; JSON keeps its own types. When no type
-fits the whole column, it gets the one that fits the first records, if that takes more than half
-of the file's values, and a value it does not take keeps its text. `kept` in each of the
+what those of the column in the whole file look like: `xsd:integer`, `xsd:decimal`,
+`xsd:double`, `xsd:boolean`, `xsd:date` or `xsd:dateTime`; JSON keeps its own types. A column gets
+the type that most of its values look like, if it takes more than half of them, and a value it does
+not take, such as `NA` among numbers, keeps its text (#2049). A column with numbers that start
+with a zero (`007`) holds codes, and stays text. `kept` in each of the
 `kinds` counts those, as `{"column", "datatype", "values"}`, and so does a comment in the query. A
 record's IRI is `{namespace}{kind}/{key}` from its key column (`fx:entity`): one on every
-record sampled, with a value of its own each, and named as an id is (`id`, `code`, `key`,
-`…id`, `…code`), unless `keys` says otherwise; without one, a row's number, the namespace's
+record of the whole file, with a value of its own each, and named as an id is (`id`, `code`, `key`,
+`…id`, `…code`), unless `keys` says otherwise. When a column that `keys` names has values that
+repeat, or records without one, `warnings` says how many (#2046): records with the same value become
+one, and a row without one is `{namespace}{kind}/row/{number}`. Without a key column, a row's number, the namespace's
 `{file}` for the document, or the record's blank node. Every record gets
 `prov:wasDerivedFrom <{namespace}{NAME}>`. `kinds` lists them, each with `name`, `class`,
 `records` (`rows`, `elements`, `objects` or `document`), `sampled`, `columns` (those that can
@@ -4530,6 +4541,12 @@ name a record), `key` and `kept`. `schema` is the schema the file names, for gen
 shapes from it: `{"kind": "xsd", "location"}` for `xsi:schemaLocation` or
 `xsi:noNamespaceSchemaLocation`, `{"kind": "json-schema", "location"}` for `"$schema"`,
 `{"kind": "openapi"}` for an OpenAPI or Swagger document, else `null`.
+
+An array becomes the values of one property, so `warnings` also names the arrays that lose
+something (#2048): those inside an array, which the draft leaves out, and those that hold a value
+more than once, which lose the repeat and the order. It says so too when the file has more than 20
+kinds of records, or a kind more than 60 columns, and when no records were found at all. Rows of a
+sheet without any cell are no records.
 
 The queries may read only the upload: `location=upload:NAME`, or `location=NAME` of its own
 name (so a lift query that names the file runs as it is), and `from-archive` of it. Other
@@ -6034,7 +6051,7 @@ curl http://localhost:7878/kg/api/openapi.json
     single-valued keys of literals, matched as literals of the key's datatype (texts by
     language by their text). A value no record has, or more than one has, rejects its row with
     `errors` (`"no Station has code XYZ"`, `"2 records of Station have label Mechelen"`), in
-    the dry run too; the other rows are then checked as a dry run and not written. A match key the
+    the dry run too, next to what is wrong with its other cells (#2021); the other rows are then checked as a dry run and not written. A match key the
     target does not have, or a match on a key that is no link, is a 400. `/{ds}/search/classes`
     lists a link key's match keys as `match`.
     `geometry` (#1496) makes the records' geometry from columns: `{"lat": …, "lon": …}` (WGS 84

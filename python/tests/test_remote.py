@@ -395,3 +395,49 @@ def test_pipeline_export(tmp_path):
         subprocess.run(["bash", "-c", command], cwd=tmp_path / "af", env=env, check=True, capture_output=True)
     for f in ["out/all.nq", "out/step.nt"]:
         assert _sorted_lines(tmp_path / "af" / f) == _sorted_lines(tmp_path / "cli" / f), f
+
+
+def test_load_with_a_base_iri(server):
+    # #2041: ignored for the formats with graphs.
+    ds = tripletrail.connect(server, dataset="ds")
+    ds.update("DROP SILENT ALL")
+    ds.load("<http://g/> { <x> <y> <z> . } <x> <y> 1 .", "trig", base_iri="http://base/")
+    ds.load("<x> <y> 2 .", "ttl", base_iri="http://base/")
+    lines = sorted(ds.dump().decode().splitlines())
+    assert [l.split(" ")[0] for l in lines] == ["<http://base/x>"] * 3
+    assert sum("<http://base/z> <http://g/>" in l for l in lines) == 1
+
+
+def test_answers_that_break_off():
+    # #2040: http.client.IncompleteRead, which is no TimeoutError and no OSError.
+    import http.server
+    import threading
+    import time
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/sparql-results+json")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b'5\r\n{"hea\r\n')
+            self.wfile.flush()
+            time.sleep(0.3)
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as fake:
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        ds = tripletrail.connect(f"http://127.0.0.1:{fake.server_port}", dataset="ds")
+        with pytest.raises(TimeoutError, match="0.2 s"):
+            ds.query("SELECT * { ?s ?p ?o }", timeout=0.2)
+        for timeout in (None, 60):
+            with pytest.raises(remote.RemoteError, match="broke off") as e:
+                ds.query("SELECT * { ?s ?p ?o }", timeout=timeout)
+            assert e.value.__cause__ is not None
+        fake.shutdown()

@@ -151,6 +151,8 @@ version the rest of the workspace uses).
    expects an error there, and is a known failure), `<`, `>`, `<=` and `>=` of numbers
    with `NaN` are false (`compare`), and `SUBSTR` rounds numbers that are not integers as
    `fn:substring` does (`substring_rounded`).
+24. **`LANG` gives the form of RFC 5646** (`src/expression.rs`, `Function::Lang`, with
+   `oxttl::language`, #2073): `"en-GB"` for a literal the data has as `en-gb`, as Jena does.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

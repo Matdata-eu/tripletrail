@@ -599,7 +599,12 @@ fn kind_of(term: &Term) -> String {
         Term::NamedNode(_) => "IRIs".to_owned(),
         Term::BlankNode(_) => "blank nodes".to_owned(),
         Term::Literal(l) => match l.language() {
-            Some(language) => format!("text in @{language}"),
+            Some(language) => {
+                format!(
+                    "text in @{}",
+                    crate::language::format_language_tag(language)
+                )
+            }
             None => format!("literals of <{}>", l.datatype().as_str()),
         },
         #[allow(unreachable_patterns)]

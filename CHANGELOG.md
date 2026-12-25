@@ -149,6 +149,11 @@ version by name. No change to the store format is planned between this candidate
   `Accept: text/plain` (which gave TSV), N-Quads and TriG for a `CONSTRUCT`, and the default format,
   not 406, for an `Accept` that names no format the server writes. An `ASK` as CSV has
   Fuseki's `_askResult` header line.
+- Language tags are given in the form of RFC 5646, as Jena and Fuseki do: `en-GB`, `zh-Hant-TW`. This
+  goes for `LANG()` and for every format of an answer or an export. They came back in lower case. A
+  filter that compares with a lower-case tag, such as `LANG(?l) = "en-gb"`, no longer matches:
+  write `"en-GB"`, or use `langMatches`, which ignores case. Tags without a region or script (`en`,
+  `nl`) don't change, and stored data needs no reload (#2073).
 
 ### Deprecated
 
@@ -634,6 +639,55 @@ version by name. No change to the store format is planned between this candidate
   format it reads, so Jena's `RDFConnectionFuseki` works with that one address.
 - Restoring a backup file that is cut off or damaged answers 422 with the file's name, what is
   wrong with it and that nothing was restored, instead of a 500 (#2104).
+- Python, rdflib store: a triple read from a graph is found and removed again when its literal is not
+  in rdflib's own form, such as a dateTime that ends in `Z`. `g.remove(triple)` did nothing, without
+  an error. Such literals now come back as they are stored (#2038).
+- Python, rdflib store: `initBindings` takes names with a `?`, and leaves out variables that the query
+  does not have, as rdflib does (#2045).
+- Python: reading the result of `Engine.query` in another thread raises a `RuntimeError` that says what
+  to do. It was a panic, which `except Exception` does not catch. The results of a remote query can
+  be read in any thread (#2039).
+- Python and JavaScript clients: a query timeout that passes during the answer is a timeout error
+  (`TimeoutError`, or a `TripleTrailError` with `timedOut`). It was a network error. An answer that
+  breaks off for another reason is a `RemoteError` or a `TripleTrailError` (#2040).
+- Python: `RemoteDataset.load` uses `base_iri` for TriG and N-Quads too (#2041).
+- Shapes page: shapes inside another shape, such as the members of `sh:or`, are no longer listed as
+  "(unnamed shape)" (#2018). A shape without a label is named by its IRI, with its class next to it,
+  so that several shapes of one class differ, and a deactivated shape says so in the tree (#2089).
+- Shapes page and `shapes/edit?validate=true`: each validation result has the `sh:message` of its
+  shape, for SPARQL constraints too (#2026).
+- CSV import: a row whose link matches no record also reports what is wrong in its other cells
+  (#2021).
+- Explore: the view moves to a found path and to the nearest results when they are outside it, and
+  keeps what was in view when the map opens (#2036). A node takes its colour and its place in the legend
+  from its most specific class, and its describe page names that class first (#2037).
+- **The admin UI opens on a server without anonymous access.** With `"anonymous": false` a browser
+  got a line of text and no way to give an API key. The pages and files of `/$/ui/` hold no data, so
+  they now answer without credentials, as the tools app's do. The page asks for the key and shows what
+  it may read. The APIs stay closed. (#2062)
+- **The Map's feature card works on a phone and by keyboard.** On a narrow screen the card is a sheet
+  over the lower part of the map, with the feature in view above it. It used to open below the
+  screen. The card takes the focus when it opens, Escape closes it, and the focus goes back to where
+  it was. (#2068, #2069)
+- The admin UI has a "Skip to the content" link past the top bar, as the tools app has. (#2069)
+- The Search page's **More** menu stands beside its class tabs, not among them, and a long GraphQL
+  query can be scrolled by keyboard and shows when it has the focus. (#2105)
+- `spreadsheet.align-headers=true`, a Facade-X option: a row whose first cells are empty has its other
+  values under their own headers (#2028).
+- The Import page reads spreadsheets (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) with the first row
+  of each sheet as column names, and drafts a kind of record for each sheet. It drafted an empty
+  query. A file in which it finds no records now says so (#2028).
+- The Import page takes a key column only when it is unique in the whole file, not only in the first
+  1,000 records, so rows that share a key further down no longer become one record. When you choose
+  such a column yourself, the page says how many rows share a value, and a row without one gets its
+  row number (#2046).
+- The Import page drafts the elements and attributes of an XML file whatever their namespace. It left
+  them out (#2047).
+- The Import page says which arrays of a JSON file its draft does not keep as they are: those inside
+  other arrays, and those with a repeated value (#2048).
+- The Import page gives a column the type of most of its values, also when one of the first does not
+  fit, such as `NA` among numbers. That value stays text, and the page says so (#2049).
+- The Import page types numbers written as `1.5e-04` as `xsd:double`. They stayed text (#2050).
 
 ## 0.7.0 - 2026-12-23
 

@@ -65,6 +65,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+A term's `Literal::language()` and `to_string()` have the tag in lower case (`en-gb`), as Oxigraph
+keeps it, while `LANG()` in a query and every written format give the form of RFC 5646 (`en-GB`).
+`tripletrail::language::format_language_tag` makes the second of the first.
+
 ### The engine
 
 ```rust
@@ -205,7 +209,9 @@ const { variables, rows, incomplete } = await kg.select("SELECT * { ?s ?p ?o }")
 Query options: `defaultGraphs`, `namedGraphs` (the protocol's `default-graph-uri` and
 `named-graph-uri`), `timeout` (seconds), `maxRows`, `partial`, `signal` (an `AbortSignal`: on
 Linux the server stops the query too).
-A refused request throws `TripleTrailError` with `status` and `body`. `toValue(term)` gives a
+A refused request throws `TripleTrailError` with `status` and `body`, and so does an answer that
+breaks off before its end. The error's `timedOut` is true when the query's timeout passed, before the
+answer began or during it. `toValue(term)` gives a
 number (a `bigint` for an integer beyond 2^53), a boolean or the text of a term, and
 `toValues(result)` does that for every row.
 

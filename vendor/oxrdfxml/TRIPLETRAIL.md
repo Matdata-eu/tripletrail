@@ -31,6 +31,10 @@ itself (#1444); these changes are what it still lacks:
    predicate without an XML name at its end, or a literal with a character XML doesn't allow. A
    class without such a name is written as an `rdf:type` property.
 
+6. **Language tags are written in the form of RFC 5646** (`src/serializer.rs`, with
+   `oxttl::language`, #2073): `xml:lang="en-GB"`, not `en-gb`. The crate depends on the vendored
+   oxttl for it.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxrdfxml: copy it over `src/`, apply the `tripletrail:` changes again (drop

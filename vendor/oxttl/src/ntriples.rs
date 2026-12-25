@@ -1,6 +1,7 @@
 //! A [N-Triples](https://www.w3.org/TR/n-triples/) streaming parser implemented by [`NTriplesParser`]
 //! and a serializer implemented by [`NTriplesSerializer`].
 
+use crate::language::format_term;
 use crate::MIN_PARALLEL_CHUNK_SIZE;
 use crate::chunker::{get_ntriples_file_chunks, get_ntriples_slice_chunks};
 use crate::line_formats::NQuadsRecognizer;
@@ -736,7 +737,13 @@ impl LowLevelNTriplesSerializer {
         t: impl Into<TripleRef<'a>>,
         mut writer: impl Write,
     ) -> io::Result<()> {
-        writeln!(writer, "{} .", t.into())
+        let t = t.into();
+        // tripletrail: with the case of RFC 5646 (#2073).
+        if let Some(object) = format_term(t.object) {
+            let t = TripleRef::new(t.subject, t.predicate, &object);
+            return writeln!(writer, "{t} .");
+        }
+        writeln!(writer, "{t} .")
     }
 }
 

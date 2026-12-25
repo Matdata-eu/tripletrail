@@ -413,8 +413,50 @@ fn without_users_a_basic_header_is_ignored_as_before() {
         let r = ureq::get(&format!("{base}{public}")).call();
         assert!(r.is_ok(), "{public}: {r:?}");
     }
+    // So do the admin UI's pages and files, which hold no data (#2062): the page asks for the
+    // key. `/` leads a browser to it. What it reads stays closed.
+    let agent = ureq::AgentBuilder::new().redirects(0).build();
+    for page in [
+        "/$/ui/",
+        "/$/ui/map/kg",
+        "/$/ui/app.js",
+        "/$/ui/core/kit.js",
+    ] {
+        for key in [None, Some("wrong-key")] {
+            let mut r = agent.get(&format!("{base}{page}"));
+            if let Some(key) = key {
+                r = r.set("Authorization", &format!("Bearer {key}"));
+            }
+            let r = r.call();
+            assert!(matches!(&r, Ok(r) if r.status() == 200), "{page}: {r:?}");
+        }
+    }
+    let home = agent
+        .get(&format!("{base}/"))
+        .set("Accept", "text/html")
+        .call()
+        .unwrap();
+    assert_eq!(
+        (home.status(), home.header("Location")),
+        (302, Some("/$/ui/"))
+    );
+    for closed in [
+        "/",
+        "/$/datasets",
+        "/$/stats",
+        "/$/server",
+        "/kg/collections",
+    ] {
+        assert!(
+            matches!(
+                agent.get(&format!("{base}{closed}")).call(),
+                Err(ureq::Error::Status(401, _))
+            ),
+            "{closed}"
+        );
+    }
     assert!(matches!(
-        ureq::get(&format!("{base}/$/ui/")).call(),
+        agent.post(&format!("{base}/$/ui/")).call(),
         Err(ureq::Error::Status(401, _))
     ));
     match query(&base, "kg").call() {
