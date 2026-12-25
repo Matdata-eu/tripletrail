@@ -974,7 +974,7 @@ percent-encoded, so a customised set can override it by IRI) with:
   `era:InfrastructureElement` over operational points, tracks and sections). The sample of the
   first instances tells first; when it says yes, the profile reads every instance's types to
   confirm, as the instances outside the sample may have no other type.
-  A GeoSPARQL or Simple Features class is hidden from OGC API Features and Search too when each of
+  A GeoSPARQL or Simple Features class is hidden from OGC API Features, Search and the REST and GraphQL APIs (#2065) too when each of
   its instances is another resource's geometry (the object of `geo:hasGeometry`,
   `geo:hasDefaultGeometry`, `geo:defaultGeometry`, `geo:hasCentroid` or `geo:hasBoundingBox`, #1815); features typed `geo:Geometry` themselves, with a WKT of their own, keep their
   collection.
@@ -3091,7 +3091,7 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
 - `sg:writeGraph <g>` (a write term proposed for the sparql-guard spec) lets the caller write
   those graphs, and read them. An update is checked before it runs, and refused as a whole
   (403, nothing applied) if it may change another graph: `INSERT DATA`, `DELETE DATA`, the
-  templates of `DELETE`/`INSERT` (with `WITH`), `LOAD`, `CREATE`, `CLEAR` and `DROP` must name
+  templates of `DELETE`/`INSERT` (with `WITH`), `CREATE`, `CLEAR` and `DROP` must name
   writable graphs. A template with `GRAPH ?g`, and `CLEAR`/`DROP` of `NAMED` or `ALL`, are refused,
   since what they change is not known beforehand. The `WHERE` of an update by a caller that
   reads only some graphs reads those graphs only: `USING` and `WITH` are narrowed to them, and
@@ -3108,8 +3108,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   sparql-guard spec, #1520) let the caller add to the dataset or those graphs, and never remove
   or replace what is there. They grant no reading: a caller that adds and reads gets
   `sg:readAllGraphs` or `sg:readGraph` too, and one that only adds reads nothing (its `WHERE`
-  sees an empty dataset). Over SPARQL Update, `INSERT DATA`, `INSERT … WHERE`, `CREATE`, `ADD`
-  and `LOAD` are allowed; an update with `DELETE DATA`, a `DELETE` template (`DELETE WHERE`,
+  sees an empty dataset). Over SPARQL Update, `INSERT DATA`, `INSERT … WHERE`, `CREATE` and `ADD`
+  are allowed; an update with `DELETE DATA`, a `DELETE` template (`DELETE WHERE`,
   `DELETE`/`INSERT`), `CLEAR`, `DROP`, `COPY` or `MOVE` of a graph the caller may only add to,
   or a `GRAPH ?g` delete template, is refused as a whole (403, nothing applied), even when it
   would match nothing. Over the Graph Store Protocol such a caller may `POST` (201 for a new
@@ -3193,7 +3193,7 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   the same view, and `explain` gives the row count alone (`{"rows":N,"restricted":true}`), as
   for a caller who reads only some graphs. A caller with row rules who may write sends SPARQL
   updates (`INSERT DATA`, `DELETE DATA`, `DELETE`/`INSERT … WHERE`; other operations such as
-  `CLEAR`, `LOAD` or `COPY` answer 403) under the same rules: the `WHERE` matches only the
+  `CLEAR` or `COPY` answer 403) under the same rules: the `WHERE` matches only the
   visible rows, deleting a quad the caller cannot see changes nothing, and adding a quad about
   a hidden resource, pointing to one, or with a hidden property is refused (403), as is an
   update that leaves a resource it touched hidden from the caller (so a new resource must be
@@ -3766,7 +3766,7 @@ version.
     `memory` in `/$/stats/{name}` shows the parts. When the data alone is over the quota,
     writes stay refused until data is removed or the quota is raised. While a dataset is at
     or over a quota, writes that may add data
-    (uploads, `PUT`, updates with `INSERT`, `LOAD` or `CREATE`, RDF4J `ADD` and commits)
+    (uploads, `PUT`, updates with `INSERT` or `CREATE`, RDF4J `ADD` and commits)
     are answered with `507 Insufficient Storage`. Reads, Graph Store `DELETE`, and updates
     that only remove data (`DELETE DATA`, `DELETE WHERE`, `DELETE` without `INSERT`, `CLEAR`,
     `DROP`) still work, so the dataset can be brought back under. A write is checked before
@@ -5078,7 +5078,7 @@ reader's shapes, and a limited caller sees only what it can read.
   `POST /$/datasets/{ds}/shapes/edit` with `properties`), `count` of instances with an IRI (#1382: blank nodes are not
   records; `blankNodes`: true when the class has members but all are blank nodes), `geometry`,
   and `properties`, each with `key`, `title` (its property shape's `sh:name`: with names in
-  several languages, the one for `lang=…`, or else for the first of `Accept-Language`, #1736),
+  several languages, the one for `lang=…`, or else for the first language of `Accept-Language` that it has one in, #1736),
   `path` (SPARQL), `single`, and `kind`: `text`, `number`, `year`
   (`xsd:gYear`, #1777), `boolean`, `date` (a date, a date-time or an `xsd:gYearMonth`),
   `reference` (with the `target` class's id), `iri`, `object` or `geometry` (the first step of
@@ -5821,7 +5821,7 @@ contain (generated for other plain and language-tagged strings, such as names):
   without a geometry under the same filters (`unlocated`, #445; `null` with a `bbox` or `area`
   filter, which keeps only features with a geometry: ask without it to count them), and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
   from `rdfs:label` or `skos:prefLabel`: the one in the request's language, `lang=…` or else
-  the first of `Accept-Language`, then English, then one without a language, then any, without
+  the first of `Accept-Language` it has one in (#2058), then English, then one without a language, then any, without
   what the shapes' `tts:labelStrip` matches (#260); `count`; the facet's `title` is its shape's
   `sh:name` in the same language, #1736; values with the same text, such as `160` and `"160"`, are one, as they are to the
   filters, with their counts added up), with `more` when it has others, and
@@ -6087,7 +6087,7 @@ curl http://localhost:7878/kg/api/openapi.json
   has one value, otherwise a list. Numbers and booleans are JSON's own; an IRI whose
   `sh:class` is another dataset's class is a reference `{id, type, label}` (the label from that
   dataset's `tts:labelPath`; of labels in several languages, the one in the first language of
-  `Accept-Language`, else in English, then one without a language, then any, #1775); `rdf:langString` values are a language map (`{"en": …, "fr": …}`).
+  `Accept-Language` that it has a label in, by the `q` values (`nl-BE, nl;q=0.9, fr;q=0.8`; the first eight count, #2058), else in English, then one without a language, then any, #1775); `rdf:langString` values are a language map (`{"en": …, "fr": …}`).
   A key whose values have a node shape (its `sh:node`, else the node shape of its
   `sh:class`) embeds them: a blank node, or an IRI that is no dataset's record, is an object
   with its `type`, the IRI as `id`, and a key per property shape of that node shape
@@ -6238,7 +6238,7 @@ curl http://localhost:7878/kg/api/openapi.json
   `TripleTrail-Violations` with the number of violations (exposed to other origins by CORS),
   and a dry run lists them in `violations`, each with its `key`, `value`, `constraint`
   (`sh:minCount`), `message` (the shape's `sh:message`, when it has one; of several languages,
-  the one for the first of `Accept-Language`, else English, then one without a language, then
+  the one for the first of `Accept-Language` it has, else English, then one without a language, then
   the first by language tag) and `shape`. When the
   shapes can't be used, such as for a SPARQL constraint with a prefix that nothing declares,
   the record is not checked, and the answer says so in place of an empty list (#1723): one

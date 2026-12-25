@@ -1516,7 +1516,7 @@ curl -s 'http://localhost:7878/ds/ogc/collections?f=json' | grep -o '"id":"[A-Za
 
 Its items are GeoJSON features, with the class's facets: the properties the map shows and
 filters by, an IRI as its label in the reader's language (`lang=nl`, or the browser's
-`Accept-Language`). `bbox` keeps those in an area,
+`Accept-Language`: the first of its languages that the resource has a label in). `bbox` keeps those in an area,
 and `filter` takes a [CQL2](https://docs.ogc.org/is/21-065r2/21-065r2.html) expression over
 the properties:
 
