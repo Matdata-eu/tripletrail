@@ -23,10 +23,12 @@ const INTEGERS = new Set(
 /**
  * A SPARQL JSON term as a plain JavaScript value: a number for a numeric literal (a `bigint`
  * for an integer too large for a number), a boolean for `xsd:boolean`, the IRI, label or text
- * otherwise. `undefined` for an unbound variable.
+ * otherwise. A triple term is its N-Triples text, `<<( <urn:s> <urn:p> "o" )>>`. `undefined` for
+ * an unbound variable.
  */
 export function toValue(term) {
   if (!term) return undefined;
+  if (term.type === "triple") return written(term);
   if (term.type !== "literal" || !term.datatype) return term.value;
   const d = term.datatype;
   if (d === XSD + "boolean") {
@@ -56,6 +58,25 @@ export function toValues(result) {
   return result.rows.map((row) =>
     Object.fromEntries(Object.entries(row).map(([k, t]) => [k, toValue(t)])),
   );
+}
+
+/** A term of a `select` row in N-Triples syntax, as the server gave it. */
+function written(term) {
+  if (term.type === "triple") {
+    const { subject, predicate, object } = term.value;
+    return `<<( ${[subject, predicate, object].map(written).join(" ")} )>>`;
+  }
+  if (term.type === "uri") return `<${term.value}>`;
+  if (term.type === "bnode") return `_:${term.value}`;
+  const text = quoted(term.value);
+  const direction = term["its:dir"] ? `--${term["its:dir"]}` : "";
+  if (term["xml:lang"]) return `${text}@${term["xml:lang"]}${direction}`;
+  return term.datatype ? `${text}^^<${term.datatype}>` : text;
+}
+
+function quoted(text) {
+  const escapes = { "\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r" };
+  return `"${String(text).replace(/[\\"\n\r]/g, (c) => escapes[c])}"`;
 }
 
 function join(base, path) {
@@ -104,7 +125,10 @@ export class TripleTrail {
     if (this.options.token) all.Authorization = `Bearer ${this.options.token}`;
     if (this.options.apiKey) all["X-API-Key"] = this.options.apiKey;
     const f = this.options.fetch ?? globalThis.fetch;
-    const response = await f(url, { method, headers: all, body, signal });
+    const init = { method, headers: all, body, signal };
+    // `fetch` sends a stream as it is read only when told that the answer comes after it.
+    if (body?.getReader || body?.[Symbol.asyncIterator]) init.duplex = "half";
+    const response = await f(url, init);
     if (!response.ok) {
       const text = await response.text().catch(() => "");
       const first = text.split("\n").find((l) => l.trim()) ?? "";
@@ -241,7 +265,11 @@ export class GraphStore {
     return response.text();
   }
 
-  /** Replaces a graph with `data` (RDF text in `contentType`, Turtle by default). */
+  /**
+   * Replaces a graph with `data` (RDF text in `contentType`, Turtle by default). In Node, `data`
+   * may be a stream, such as `fs.createReadStream(path)`, which loads a file without reading it
+   * into memory first.
+   */
   async put(graph, data, { contentType = "text/turtle", signal } = {}) {
     await this.client.request("PUT", this.path(), {
       params: graphParams(graph),

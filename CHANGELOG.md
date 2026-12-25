@@ -473,6 +473,12 @@ version by name. No change to the store format is planned between this candidate
   one-way street (#1718).
 - A load into Oxigraph's store (`--store oxigraph`), and `read_target` of the RML crate, name a
   JSON-LD file's remote context and what to do about it, as the other loads do (#1896).
+- JavaScript client: `graphs.put` and `graphs.post` take a stream in Node, such as
+  `fs.createReadStream(path)`, so that a large file loads without being read into memory. It threw
+  a `TypeError` (#2009).
+- JavaScript client: the type `Term` tells IRIs and blank nodes, literals (with `its:dir`) and triple
+  terms apart, `toValue` gives a triple term as N-Triples text instead of an object, and the types
+  no longer need the DOM library (#2010).
 
 ## 0.7.0 - 2026-12-23
 
