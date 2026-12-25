@@ -66,7 +66,7 @@ window.TripleTrailImport = (function () {
     const file = el("input", { type: "file", id: "imp-file", "aria-label": "File to import", onchange: (e) => { if (e.target.files[0]) read(e.target.files[0]); } });
     const drop = el("label", { class: "imp-drop card", for: "imp-file" },
       el("strong", {}, "Drop a file here, or choose one"),
-      el("span", { class: "muted small" }, "CSV, JSON, XML, YAML, Excel, HTML, Markdown, a shapefile in a zip, or an archive. It stays in the server's memory for an hour."),
+      el("span", { class: "muted small" }, "CSV, JSON, GeoJSON, XML, YAML, Excel, HTML, Markdown, a shapefile in a zip, or an archive. It stays in the server's memory for an hour."),
       file);
     drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
     drop.addEventListener("dragleave", () => drop.classList.remove("over"));
@@ -149,26 +149,67 @@ window.TripleTrailImport = (function () {
     if (!/\.(csv|tsv)$/i.test(upload.name)) return null;
     const now = separatorOf(upload);
     return el("label", { class: "small" }, "Cells separated by ",
-      el("select", { id: "imp-separator", title: "Another separator reads the file again and drafts a new query", onchange: (e) => reread(e.target.value) },
+      el("select", { id: "imp-separator", title: "Another separator reads the file again and drafts a new query", onchange: (e) => reseparate(e.target.value) },
         SEPARATORS.map(([v, name]) => el("option", { value: v, selected: v === now }, name))));
   }
 
-  /** Reads the file again with the cells separated by `value`; the draft is made anew. */
-  async function reread(value) {
+  /** The options of the upload, without those whose names start with one of `names`. */
+  const optionsWithout = (u, ...names) => u.options.split(",").filter((o) => o && !names.some((n) => o.startsWith(n)));
+
+  /** Reads the file again with the cells separated by `value`: its coordinates are looked for anew. */
+  const reseparate = (value) =>
+    reread([...optionsWithout(upload, "csv.delimiter=", "geo."), "csv.delimiter=" + value], "&geometry=guess", "imp-separator", separatorOf);
+
+  /** The coordinate system the page's field names: a code alone is an EPSG code. EPSG:4326
+   *  and 4258 (ETRS89) are longitude and latitude here, as X and Y are: their own order is the
+   *  other. */
+  function crsOption(text) {
+    const s = text.trim().replace(/\s+/g, "");
+    const code = (s.match(/^(?:epsg:+)?(\d+)$/i) || [])[1];
+    return code === "4326" || code === "4258" ? "CRS84" : code ? "EPSG:" + code : s;
+  }
+  const crsOf = (u) => (u.options.split(",").find((o) => o.startsWith("geo.crs=")) || "").slice("geo.crs=".length);
+
+  /** The options that read the geometries in the coordinate system `crs`, "" for the file's own. */
+  function crsOptions(u, crs) {
+    const c = u.coordinates;
+    if (!c) return [...optionsWithout(u, "geo.crs="), ...(crs ? ["geo.crs=" + crs] : [])];
+    // The coordinates of a CSV file, unless nothing says what they are in.
+    return [...optionsWithout(u, "geo."), ...(crs || !c.needsCrs ? [c.options] : []), ...(crs ? ["geo.crs=" + crs] : [])];
+  }
+
+  /** The field for the coordinate system, for a file with coordinates (#1761). */
+  function crsField(u) {
+    const c = u.coordinates;
+    if (!c && !(u.kinds || []).some((k) => k.geometry)) return null;
+    const ask = c?.needsCrs && !crsOf(u);
+    return el("div", { class: "sb-actions" },
+      el("label", {}, "Coordinate system ",
+        el("input", { id: "imp-crs", type: "text", size: 24, value: crsOf(u), placeholder: ask ? "EPSG:31370" : c ? "WGS 84" : "as the file says",
+          "aria-describedby": "imp-crs-hint", onchange: (e) => reread(crsOptions(upload, crsOption(e.target.value)), "", "imp-crs", crsOf) })),
+      el("span", { class: ask ? "small" : "muted small", id: "imp-crs-hint" },
+        ask ? `${c.columns.join(" and ")} ${c.columns.length > 1 ? "hold" : "holds"} coordinates that are not degrees: give their EPSG code to make geometries of them.`
+          : c ? `The geometries come from ${c.columns.join(" and ")}. Give an EPSG code if they are not longitude and latitude.`
+            : "An EPSG code, when the file does not say it or is wrong."));
+  }
+
+  /** Reads the file again with `list` as its options; the draft is made anew. The field `id` had
+   *  the value `value(upload)`, and has it again when the file cannot be read so. */
+  async function reread(list, more, id, value) {
     const was = upload;
-    const options = [...was.options.split(",").filter((o) => o && !o.startsWith("csv.delimiter=")), "csv.delimiter=" + value].join(",");
+    const options = list.join(",");
     status("Reading…");
     try {
       const u = JSON.parse(await send("POST", base() + "?name=" + encodeURIComponent(was.name) + "&options=" + encodeURIComponent(options)
-        + "&namespace=" + encodeURIComponent($("imp-ns").value.trim()) + (was.entry ? "&file=" + encodeURIComponent(was.entry) : ""), was.body));
+        + more + "&namespace=" + encodeURIComponent($("imp-ns").value.trim()) + (was.entry ? "&file=" + encodeURIComponent(was.entry) : ""), was.body));
       if (upload !== was) { send("DELETE", base() + "/" + u.id).catch(() => { /* gone already */ }); return; }
       forget();
       upload = Object.assign(u, { entry: u.file, file: was.file, sample: was.sample, body: was.body });
       show();
-      $("imp-separator").focus();
+      $(id)?.focus();
     } catch (e) {
       if (upload !== was) return;
-      $("imp-separator").value = separatorOf(was);
+      $(id).value = value(was);
       status("");
       fail(e);
     }
@@ -188,7 +229,7 @@ window.TripleTrailImport = (function () {
       el("label", { title: k.class },
         el("span", {}, el("strong", {}, k.class.slice(u.namespace.length) || k.name), el("span", { class: "muted small" }, ` ${u.whole || k.records === "document" ? "" : "first "}${ui.fmtNum(k.sampled)} ${k.records}`)),
         el("select", { "data-kind": k.name, "aria-label": "IRIs of " + k.name },
-          el("option", { value: "", selected: !k.key }, k.records === "rows" ? "IRIs from the row number" : k.records === "document" ? "One IRI" : "Blank nodes"),
+          el("option", { value: "", selected: !k.key }, k.records === "rows" ? "IRIs from the row number" : k.records === "features" ? "IRIs from the place in the file" : k.records === "document" ? "One IRI" : "Blank nodes"),
           k.columns.map((c) => el("option", { value: c, selected: c === k.key }, "IRIs from " + c))),
         // Values that don't fit the type of their column (#1759).
         (k.kept || []).map((v) => el("span", { class: "muted small imp-kept" },
@@ -283,6 +324,7 @@ window.TripleTrailImport = (function () {
         el("div", { class: "sb-actions" },
           el("label", {}, "Namespace ", el("input", { id: "imp-ns", type: "text", size: 50, value: u.namespace, "aria-label": "Source namespace" })),
           el("button", { class: "btn", type: "button", id: "imp-redraft", onclick: redraft }, "Draft again")),
+        crsField(u),
         kinds()),
       el("div", { class: "card imp-card" },
         el("div", { class: "toolbar" }, el("h2", {}, "The query"), el("span", { class: "grow" }),

@@ -7,7 +7,9 @@
 //! - one property per column, key or attribute, with values typed from what they look like
 //!   (`xsd:integer`, `xsd:decimal`, `xsd:double`, `xsd:boolean`, `xsd:date`,
 //!   `xsd:dateTime`) when the file has only text, and as the file types them otherwise;
-//! - the geometry of a feature (Shapefile, KML, GPX), as `geo:hasGeometry` and `geo:asWKT`;
+//! - the geometry of a feature (Shapefile, KML, GPX, GeoJSON) and of a CSV row with
+//!   coordinates, as `geo:hasGeometry` and `geo:asWKT`. A GeoJSON feature's `properties` are its
+//!   own, and the collection around the features is no record (#1761);
 //! - links from a record to the records in it, under the key or element name that holds them;
 //! - IRIs from a key column (`fx:entity`), chosen by the caller or found (unique, on every
 //!   record, named like an id), else from a row's position, else blank nodes;
@@ -54,6 +56,9 @@ enum How {
 struct Column {
     /// The key's IRI in the Facade-X graph.
     iri: String,
+    /// The key of the container in the record that has it (`properties` in GeoJSON), if it is
+    /// not the record itself.
+    under: Option<String>,
     /// The key's name (decoded), which names its property.
     name: String,
     /// The values are in a list under the key.
@@ -62,6 +67,10 @@ struct Column {
     many: bool,
     /// The values seen, as text, when the file gives them all as plain strings.
     texts: Option<Vec<String>>,
+    /// The values seen, of any type.
+    values: HashSet<String>,
+    /// Whether all of them are the WKT of the record's geometry.
+    wkt: bool,
     /// The datatype its values are cast to.
     cast: Option<Cast>,
     /// Records that have it.
@@ -78,8 +87,12 @@ struct Link {
 
 #[derive(PartialEq, Eq)]
 enum Via {
-    /// `?n xyz:KEY ?m`, or through a list under the key.
-    Key { iri: String, array: bool },
+    /// `?n xyz:KEY ?m`, or through a list under the key; `under` as a [`Column`]'s.
+    Key {
+        under: Option<String>,
+        iri: String,
+        array: bool,
+    },
     /// `?n rdf:_1 ?m` (XML child elements).
     Slot,
 }
@@ -94,12 +107,23 @@ struct Kind {
     /// Literal values in the record's slots (an XML element's text): `rdf:value`.
     text: bool,
     many_texts: bool,
-    /// Records have a geometry: `geo:hasGeometry [ geo:asWKT … ]`.
-    geometry: bool,
+    /// Records have a geometry.
+    geometry: Option<Geometry>,
+    /// GeoJSON features.
+    features: bool,
     /// The column whose value names a record, if any.
     key: Option<usize>,
     /// Its one record is the document (the root element of XML).
     document: bool,
+}
+
+/// Where the WKT of a record's geometry is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Geometry {
+    /// `?n geo:hasGeometry [ geo:asWKT … ]`.
+    Linked,
+    /// `?n geo:asWKT …`: a CSV row, or a JSON object that is a GeoJSON geometry.
+    Own,
 }
 
 /// A kind as the import's answer describes it, so the page can offer its key columns.
@@ -112,6 +136,8 @@ pub(crate) struct KindInfo {
     pub key: Option<String>,
     /// The columns with values that keep their text: the column, its datatype, how many.
     pub kept: Vec<(String, &'static str, usize)>,
+    /// Its records have a geometry.
+    pub geometry: bool,
 }
 
 impl KindInfo {
@@ -123,6 +149,7 @@ impl KindInfo {
             "sampled": self.sampled,
             "columns": self.columns,
             "key": self.key,
+            "geometry": self.geometry,
             "kept": self.kept.iter().map(|(column, datatype, values)| serde_json::json!({
                 "column": column,
                 "datatype": format!("xsd:{datatype}"),
@@ -185,6 +212,7 @@ pub(crate) fn draft(
             class: local_iri(&namespace, &pascal(&k.name)),
             records: match k.how {
                 _ if k.document => "document",
+                _ if k.features => "features",
                 How::Element(_) => "elements",
                 How::Field { .. } => "objects",
                 How::Row => "rows",
@@ -206,6 +234,7 @@ pub(crate) fn draft(
                     Some((c.name.clone(), cast.datatype, cast.kept))
                 })
                 .collect(),
+            geometry: k.geometry.is_some(),
         })
         .collect();
     Draft { query, kinds }
@@ -336,9 +365,16 @@ impl<'a> Nodes<'a> {
     }
 }
 
+/// The triples of each container of the sample: predicates and objects.
+type Edges<'a> = HashMap<Node<'a>, Vec<(NamedNodeRef<'a>, TermRef<'a>)>>;
+
+fn own_edges<'m, 'a>(edges: &'m Edges<'a>, n: Node<'a>) -> &'m [(NamedNodeRef<'a>, TermRef<'a>)] {
+    edges.get(&n).map_or(&[], Vec::as_slice)
+}
+
 /// Finds the kinds of records in the sample, the document's first.
 fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
-    let mut out_edges: HashMap<Node<'_>, Vec<(NamedNodeRef<'_>, TermRef<'_>)>> = HashMap::new();
+    let mut out_edges: Edges<'_> = HashMap::new();
     let mut order: Vec<Node<'_>> = Vec::new();
     for t in &sample.triples {
         let t = t.as_ref();
@@ -349,11 +385,15 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
         e.push((t.predicate, t.object));
     }
     let nodes = Nodes::new(sample.triples.iter().map(|t| t.as_ref()));
+    let geojson = GeoJson::find(&out_edges, &nodes);
     let mut kinds: Vec<Kind> = Vec::new();
     let mut members: Vec<Vec<Node<'_>>> = Vec::new();
     let mut kind_of: HashMap<Node<'_>, usize> = HashMap::new();
     let mut by_how: HashMap<How, usize> = HashMap::new();
     for n in order.iter().copied() {
+        if geojson.hidden.contains(&n) {
+            continue;
+        }
         let Some(how) = nodes.how(n) else { continue };
         let index = match by_how.get(&how) {
             Some(&i) => i,
@@ -362,6 +402,9 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
                     continue;
                 }
                 let base = match &how {
+                    // The features are what the file is about.
+                    _ if geojson.features.contains_key(&n) => stem(file).to_owned(),
+                    _ if geojson.collections.contains(&n) => "collection".to_owned(),
                     How::Element(t) => decoded(t),
                     How::Field { key, .. } => decoded(key),
                     How::Row | How::Root => stem(file).to_owned(),
@@ -382,7 +425,8 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
                     links: Vec::new(),
                     text: false,
                     many_texts: false,
-                    geometry: false,
+                    geometry: None,
+                    features: false,
                     key: None,
                     document: false,
                 });
@@ -393,21 +437,47 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
         };
         members[index].push(n);
         kinds[index].members += 1;
+        kinds[index].features |= geojson.features.contains_key(&n);
         kinds[index].document = kinds[index].members == 1 && Some(n) == nodes.root;
         kind_of.insert(n, index);
     }
     // Columns, links and text, from each record's edges.
     for (k, members) in members.iter().enumerate() {
         for n in members {
-            let mut counts: HashMap<String, usize> = HashMap::new();
-            let mut link_counts: HashMap<(String, usize), usize> = HashMap::new();
+            let mut counts: HashMap<(Option<String>, String), usize> = HashMap::new();
             let mut texts = 0;
-            for &(p, o) in out_edges.get(n).map(Vec::as_slice).unwrap_or_default() {
+            let edges = |n| own_edges(&out_edges, n);
+            let wkt = edges(*n)
+                .iter()
+                .find_map(|(p, o)| match o {
+                    TermRef::Literal(l) if p.as_str().strip_prefix(GEO) == Some("asWKT") => {
+                        Some(l.value())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            // A feature's own members, without those that say it is one, and its properties.
+            let feature = geojson.features.get(n);
+            let own = edges(*n)
+                .iter()
+                .filter(|(p, _)| {
+                    let key = p.as_str().strip_prefix(XYZ);
+                    feature.is_none() || !matches!(key, Some("type" | "bbox"))
+                })
+                .map(|&(p, o)| (None, p, o));
+            let properties = format!("{XYZ}properties");
+            let properties = feature
+                .and_then(|p| *p)
+                .map(edges)
+                .unwrap_or_default()
+                .iter()
+                .map(|&(p, o)| (Some(properties.clone()), p, o));
+            for (under, p, o) in own.chain(properties) {
                 if let Some(key) = xyz_key(p) {
                     match o {
                         TermRef::Literal(l) => {
-                            add_value(&mut kinds[k], key, false, l);
-                            *counts.entry(key.to_owned()).or_default() += 1;
+                            add_value(&mut kinds[k], &under, key, false, l, wkt);
+                            *counts.entry((under, key.to_owned())).or_default() += 1;
                         }
                         _ if node(o).is_some_and(|o| nodes.is_list(o)) => {
                             for &(_, item) in node(o)
@@ -417,7 +487,7 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
                             {
                                 match item {
                                     TermRef::Literal(l) => {
-                                        add_value(&mut kinds[k], key, true, l);
+                                        add_value(&mut kinds[k], &under, key, true, l, wkt);
                                     }
                                     _ => {
                                         if let Some(&t) = node(item).and_then(|i| kind_of.get(&i)) {
@@ -425,13 +495,12 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
                                                 &mut kinds[k],
                                                 decoded(key),
                                                 Via::Key {
+                                                    under: under.clone(),
                                                     iri: key.to_owned(),
                                                     array: true,
                                                 },
                                                 t,
                                             );
-                                            *link_counts.entry((key.to_owned(), t)).or_default() +=
-                                                2;
                                         }
                                     }
                                 }
@@ -443,17 +512,19 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
                                     &mut kinds[k],
                                     decoded(key),
                                     Via::Key {
+                                        under,
                                         iri: key.to_owned(),
                                         array: false,
                                     },
                                     t,
                                 );
-                                *link_counts.entry((key.to_owned(), t)).or_default() += 1;
                             }
                         }
                     }
                 } else if p.as_str().strip_prefix(GEO) == Some("hasGeometry") {
-                    kinds[k].geometry = true;
+                    kinds[k].geometry = Some(Geometry::Linked);
+                } else if p.as_str().strip_prefix(GEO) == Some("asWKT") {
+                    kinds[k].geometry.get_or_insert(Geometry::Own);
                 } else if is_slot(p) {
                     match o {
                         TermRef::Literal(_) => texts += 1,
@@ -466,11 +537,11 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
                     }
                 }
             }
-            for (key, c) in counts {
+            for ((under, key), c) in counts {
                 if let Some(col) = kinds[k]
                     .columns
                     .iter_mut()
-                    .find(|c| c.iri == key && !c.array)
+                    .find(|c| c.iri == key && c.under == under && !c.array)
                 {
                     col.present += 1;
                     col.many |= c > 1;
@@ -482,15 +553,105 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
             }
         }
     }
+    for kind in &mut kinds {
+        // A column that is the geometry already.
+        kind.columns.retain(|c| !c.wkt);
+        // A feature's own `id`, next to one of its properties of that name.
+        let names: HashSet<String> = kind
+            .columns
+            .iter()
+            .filter(|c| c.under.is_some())
+            .map(|c| c.name.clone())
+            .collect();
+        for column in kind.columns.iter_mut().filter(|c| c.under.is_none()) {
+            if names.contains(&column.name) {
+                column.name.insert_str(0, "feature_");
+            }
+        }
+    }
     kinds
 }
 
-fn add_value(kind: &mut Kind, key: &str, array: bool, l: LiteralRef<'_>) {
+/// The features of a GeoJSON file read with `geo=true`, whose shape is no shape of the data: a
+/// feature's values are in a container of their own, and so are its coordinates.
+#[derive(Default)]
+struct GeoJson<'a> {
+    /// The features, with the container of their properties.
+    features: HashMap<Node<'a>, Option<Node<'a>>>,
+    /// The collections with members of their own, which are records then.
+    collections: HashSet<Node<'a>>,
+    /// The containers that are no records: those of properties and geometries, and the
+    /// collection when it has nothing of its own.
+    hidden: HashSet<Node<'a>>,
+}
+
+impl<'a> GeoJson<'a> {
+    fn find(edges: &Edges<'a>, nodes: &Nodes<'a>) -> Self {
+        let value = |n: &Node<'a>, key: &str| {
+            let own = edges.get(n)?;
+            own.iter()
+                .find(|(p, _)| p.as_str().strip_prefix(XYZ) == Some(key))
+                .map(|(_, o)| *o)
+        };
+        let is = |n: &Node<'a>, kind: &str| matches!(value(n, "type"), Some(TermRef::Literal(l)) if l.value() == kind);
+        let has_wkt = |n: &Node<'a>| {
+            own_edges(edges, *n)
+                .iter()
+                .any(|(p, _)| p.as_str().strip_prefix(GEO) == Some("asWKT"))
+        };
+        let mut found = Self::default();
+        let mut geometries = false;
+        for n in edges.keys().filter(|n| is(n, "Feature")) {
+            let properties = value(n, "properties")
+                .and_then(node)
+                .filter(|p| !nodes.is_list(*p));
+            found.hidden.extend(properties);
+            if let Some(g) = value(n, "geometry").and_then(node).filter(|g| has_wkt(g)) {
+                found.hidden.insert(g);
+                geometries = true;
+            }
+            found.features.insert(*n, properties);
+        }
+        if !geometries {
+            // Not read as GeoJSON, or no geometry in it: an object as any other.
+            return Self::default();
+        }
+        for (n, own) in edges.iter().filter(|(n, _)| is(n, "FeatureCollection")) {
+            // The coordinate system is in the WKT.
+            let crs = value(n, "crs").and_then(node);
+            found.hidden.extend(crs);
+            found
+                .hidden
+                .extend(crs.and_then(|c| value(&c, "properties")).and_then(node));
+            let known = ["type", "features", "crs", "bbox", "name"];
+            if own.iter().all(|(p, _)| {
+                p.as_str()
+                    .strip_prefix(XYZ)
+                    .is_none_or(|key| known.contains(&key))
+            }) {
+                found.hidden.insert(*n);
+            } else {
+                found.collections.insert(*n);
+            }
+        }
+        found
+    }
+}
+
+/// Adds the literal `l` under `key` to its column; `wkt` is the record's own, if it has any.
+fn add_value(
+    kind: &mut Kind,
+    under: &Option<String>,
+    key: &str,
+    array: bool,
+    l: LiteralRef<'_>,
+    wkt: &str,
+) {
     let plain = is_plain(l);
     let col = match kind
         .columns
         .iter()
-        .position(|c| c.iri == key && c.array == array)
+        .position(|c| c.iri == key && c.array == array && &c.under == under)
     {
         Some(i) => &mut kind.columns[i],
         None => {
@@ -499,10 +660,13 @@ fn add_value(kind: &mut Kind, key: &str, array: bool, l: LiteralRef<'_>) {
             }
             kind.columns.push(Column {
                 iri: key.to_owned(),
+                under: under.clone(),
                 name: decoded(key),
                 array,
                 many: array,
                 texts: Some(Vec::new()),
+                values: HashSet::new(),
+                wkt: !wkt.is_empty(),
                 cast: None,
                 present: 0,
             });
@@ -510,6 +674,10 @@ fn add_value(kind: &mut Kind, key: &str, array: bool, l: LiteralRef<'_>) {
             &mut kind.columns[last]
         }
     };
+    // Behind the CRS the WKT may start with.
+    let text = l.value().trim();
+    col.wkt &= text.is_empty() || (text.ends_with(')') && wkt.ends_with(text));
+    col.values.insert(l.value().to_owned());
     if !plain {
         col.texts = None;
     } else if let Some(t) = &mut col.texts {
@@ -534,6 +702,10 @@ fn found_key(kind: &Kind) -> Option<usize> {
         return None;
     }
     let unique = |c: &Column| -> bool {
+        // Features often have numbers for ids, and no other name.
+        if kind.features {
+            return c.values.len() == kind.members && !c.values.contains("");
+        }
         let Some(texts) = &c.texts else {
             return false;
         };
@@ -646,8 +818,14 @@ fn choose_types(kinds: &mut [Kind], graph: &FxGraph) {
         }
         let how = last.as_ref().and_then(|(_, how)| how.as_ref());
         for &(k, c) in columns {
+            let of_kind = match &kinds[k].columns[c].under {
+                None => how == Some(&kinds[k].how),
+                Some(under) => {
+                    matches!(how, Some(How::Field { key, array: false }) if key == under)
+                }
+            };
             // Values the file itself types are not cast.
-            if how == Some(&kinds[k].how) && is_plain(l) {
+            if of_kind && is_plain(l) {
                 tallies.entry((k, c)).or_default().add(l.value());
             }
         }
@@ -851,6 +1029,14 @@ fn key_term(iri: &str) -> String {
     }
 }
 
+/// The path from a record to a key's value, through the container it is `under`.
+fn key_path(under: &Option<String>, iri: &str) -> String {
+    match under {
+        Some(under) => format!("{}/{}", key_term(under), key_term(iri)),
+        None => key_term(iri),
+    }
+}
+
 const SLOT_FILTER: &str = "STRSTARTS(STR(?{s}), STR(rdf:_))";
 
 /// The patterns that find a record of `kind` as `?{node}` (with `?{slot}` free for its slot).
@@ -898,14 +1084,17 @@ fn name(kind: &Kind, node: &str, aux: &str, subject: &str, out: &mut String) {
             let _ = writeln!(
                 out,
                 "      OPTIONAL {{ ?{node} {} ?{aux}_key }}",
-                key_term(&kind.columns[i].iri)
+                key_path(&kind.columns[i].under, &kind.columns[i].iri)
             );
             let _ = writeln!(
                 out,
                 "      BIND(COALESCE(fx:entity(STR(src:), {path}, ?{aux}_key), ?{node}) AS ?{subject})"
             );
         }
-        (None, How::Row) => {
+        // A feature's place in the file.
+        (None, How::Row) | (None, How::Field { array: true, .. })
+            if kind.features || kind.how == How::Row =>
+        {
             let _ = writeln!(
                 out,
                 "      BIND(fx:entity(STR(src:), {path}, STRAFTER(STR(?{aux}_slot), STR(rdf:_))) AS ?{subject})"
@@ -929,10 +1118,10 @@ fn value(column: &Column, node: &str, raw: &str, value: &str, out: &mut String) 
     let reach = if column.array {
         format!(
             "?{node} {} ?{raw}_list . ?{raw}_list ?{raw}_slot ?{raw} . FILTER(isLiteral(?{raw}))",
-            key_term(&column.iri)
+            key_path(&column.under, &column.iri)
         )
     } else {
-        format!("?{node} {} ?{raw} .", key_term(&column.iri))
+        format!("?{node} {} ?{raw} .", key_path(&column.under, &column.iri))
     };
     match &column.cast {
         Some(Cast { datatype: t, .. }) => {
@@ -964,7 +1153,8 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
         .map(|k| var(&mut taken, &[&path_part(&k.name).replace('-', "_")]))
         .collect();
     for (k, kind) in kinds.iter().enumerate() {
-        if kind.columns.is_empty() && kind.links.is_empty() && !kind.text && !kind.geometry {
+        if kind.columns.is_empty() && kind.links.is_empty() && !kind.text && kind.geometry.is_none()
+        {
             continue;
         }
         let subject = &subjects[k];
@@ -982,6 +1172,7 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
             "      # {} ({})",
             comment(&kind.name),
             match kind.how {
+                _ if kind.features => "features",
                 How::Element(_) => "elements",
                 How::Field { .. } => "objects under a key",
                 How::Row => "rows",
@@ -1045,15 +1236,23 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
             find(kind, &node, &aux, &mut branch);
             name(kind, &node, &aux, subject, &mut branch);
             match &link.via {
-                Via::Key { iri, array: false } => {
-                    let _ = writeln!(branch, "      ?{node} {k} ?{m} .", k = key_term(iri));
+                Via::Key {
+                    under,
+                    iri,
+                    array: false,
+                } => {
+                    let _ = writeln!(branch, "      ?{node} {k} ?{m} .", k = key_path(under, iri));
                 }
-                Via::Key { iri, array: true } => {
+                Via::Key {
+                    under,
+                    iri,
+                    array: true,
+                } => {
                     let _ = writeln!(
                         branch,
                         "      ?{node} {k} ?{m}_list . ?{m}_list ?{m}_slot ?{m} . FILTER({})",
                         SLOT_FILTER.replace("{s}", &format!("{m}_slot")),
-                        k = key_term(iri),
+                        k = key_path(under, iri),
                     );
                 }
                 Via::Slot => {
@@ -1071,7 +1270,7 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
             name(target, &m, &m, &v, &mut branch);
             extra.push(branch);
         }
-        if kind.geometry {
+        if let Some(geometry) = kind.geometry {
             let g = var(&mut taken, &[subject, "geometry"]);
             let wkt = var(&mut taken, &[subject, "wkt"]);
             let raw = var(&mut taken, &["_", &g]);
@@ -1079,10 +1278,16 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
                 template,
                 " ;\n    geo:hasGeometry ?{g} .\n  ?{g} geo:asWKT ?{wkt}"
             );
-            let _ = writeln!(
-                main,
-                "      OPTIONAL {{ ?{node} geo:hasGeometry ?{raw} . ?{raw} geo:asWKT ?{wkt} }}"
-            );
+            let _ = match geometry {
+                Geometry::Linked => writeln!(
+                    main,
+                    "      OPTIONAL {{ ?{node} geo:hasGeometry ?{raw} . ?{raw} geo:asWKT ?{wkt} }}"
+                ),
+                Geometry::Own => writeln!(
+                    main,
+                    "      OPTIONAL {{ ?{node} geo:asWKT ?{wkt} BIND(BNODE() AS ?{raw}) }}"
+                ),
+            };
             let _ = writeln!(
                 main,
                 "      BIND(IF(BOUND(?{raw}) && isIRI(?{subject}), IRI(CONCAT(STR(?{subject}), \"/geometry\")), ?{raw}) AS ?{g})"
@@ -1103,7 +1308,7 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
          PREFIX src: <{namespace}>\n\n\
          # {} in its own vocabulary: a class per kind of record, a property per key.\n{}\
          CONSTRUCT {{\n{template}}} WHERE {{\n  SERVICE <{service}> {{\n",
-        if kinds.iter().any(|k| k.geometry) {
+        if kinds.iter().any(|k| k.geometry.is_some()) {
             format!("PREFIX geo: <{GEO}>\n")
         } else {
             String::new()

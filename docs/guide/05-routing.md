@@ -695,6 +695,40 @@ others, give the others as `pgr:end_vid`. The other `*CostMatrix` functions
 (`pgr_aStarCostMatrix`, `pgr_bdDijkstraCostMatrix`, `pgr_withPointsCostMatrix`, ...) work the
 same way.
 
+To know only which of them is nearest, use `pgr_dijkstraNearCost`. It gives the shortest of all
+the routes asked for, and with `pgr:global false` the shortest from each start. Say trains are
+serviced in Ghent and Liège: where does each of three stations send its train?
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?from ?depot ?km WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function pgr:pgr_dijkstraNearCost ; pgr:global false ;
+       pgr:start_vid ex:NAM, ex:BXN, ex:ANT ; pgr:end_vid ex:GNT, ex:LG ; pgr:directed false ;
+       pgr:start_vid ?s ; pgr:end_vid ?e ; pgr:agg_cost ?km .
+    { SELECT ?id ?source ?target ?cost WHERE {
+        ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost .
+    } }
+  }
+  ?s ex:code ?from .
+  ?e ex:code ?depot .
+}
+ORDER BY ?from
+```
+
+<!-- test: output -->
+```text
+from,depot,km
+ANT,GNT,60
+BXN,GNT,59
+NAM,LG,60
+```
+
+`pgr:cap 2` gives the two nearest of each.
+
 ## From every station a query finds
 
 The vertices can also come from the data: give `pgr:start_vid` (or `pgr:end_vid`) a variable

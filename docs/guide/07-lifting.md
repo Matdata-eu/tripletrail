@@ -323,12 +323,22 @@ you choose another.
 Edit the query, **Preview** the triples it makes, and **Add to the graph** puts them in the
 named graph you give.
 
+A GeoJSON file gives a class named after the file, with a record for each feature: its
+`properties` are properties of the record, and its geometry is `geo:hasGeometry` with
+`geo:asWKT`, so the features are on the **Map** page as soon as they are added. A CSV file with
+coordinates gets geometries too. The page finds the columns by their names (`lat` and `lon`,
+`x` and `y`, or `wkt` or `geometry` with WKT) and by what is in them: degrees are used as they
+are. For other numbers, such as metres, the page says which columns hold them and asks for their
+**Coordinate system**: type its EPSG code, such as `31370` for Belgian Lambert 72, and the query is
+drafted with geometries. The numbers need a decimal point: with a decimal comma (`4,35`), the
+[Records page's CSV import](10-maps-and-apis.md) reads them.
+
 A shapefile goes in as a zip of its files: at least the `.shp`, `.shx` and `.dbf`, the
 `.prj` that names its coordinate system, and the `.cpg` that names the encoding of its text. Each record becomes a feature with its attributes
 and its geometry. When the zip holds more than one shapefile, choose which one to read above
 the triples. When the page says that the coordinate system is not known, or that the coordinates
-cannot be longitude and latitude, add its code to the options in the query's `SERVICE` line, as
-`,geo.crs=EPSG:31370`. `tripletrail lift` prints the same warnings, and also reads the
+cannot be longitude and latitude, give its code in the field **Coordinate system**: it goes into
+the options in the query's `SERVICE` line, as `,geo.crs=EPSG:31370`. `tripletrail lift` prints the same warnings, and also reads the
 coordinate system that a GeoJSON file names in its `crs`.
 
 **Save as lift query** keeps the lift repeatable: it writes the query and the file into a
@@ -413,6 +423,22 @@ grep -o '"file":"[^"]*"\|"shapefiles":[^]]*]\|"class":"[^"]*"' tracks.json
 "file":"tracks.shp"
 "class":"https://data.example.org/src/tracks/Tracks"
 "shapefiles":["tracks.shp","platforms.shp"]
+```
+
+The answer's `options` show what the server found in a CSV file. These poles have coordinates in
+degrees, so the drafted query makes geometries of them:
+
+<!-- test: run -->
+```sh
+printf 'pole,lat,lon\nP1,50.881,4.715\nP2,50.882,4.716\n' > poles.csv
+curl -s -X POST 'http://localhost:7878/rail/import?name=poles.csv' --data-binary @poles.csv > poles.json
+grep -o '"options":"csv[^"]*"\|geo:asWKT ?poles_wkt' poles.json | sort -u
+```
+
+<!-- test: output -->
+```text
+"options":"csv.headers=true,geo.x=lon,geo.y=lat"
+geo:asWKT ?poles_wkt
 ```
 
 ## A database's own semantics

@@ -104,8 +104,10 @@ def test_errors_and_explain(engine):
     assert explanation.startswith('{"rows":4,')
     chain = "\n".join(f"<http://example.com/s{i}> <http://example.com/p> <http://example.com/s{i + 1}> ." for i in range(3000))
     engine.load(chain, "nt")
+    # Four times every row with every row, 8 * 10^13 of them: no build does that in the time.
+    pairs = " . ".join(f"?a{i} <http://example.com/p> ?b{i}" for i in range(4))
     with pytest.raises(TimeoutError):
-        list(engine.query("SELECT (COUNT(*) AS ?n) WHERE { ?a <http://example.com/p>* ?b }", timeout=0.2))
+        list(engine.query(f"SELECT (COUNT(*) AS ?n) WHERE {{ {pairs} FILTER(STR(?a0) < STR(?a3)) }}", timeout=0.2))
 
 
 def test_tripletrail_store_on_disk(tmp_path):

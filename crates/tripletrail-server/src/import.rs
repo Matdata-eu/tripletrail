@@ -92,6 +92,56 @@ fn csv_options(bytes: &[u8], tab: bool) -> String {
     options
 }
 
+/// What separates the cells of a CSV file read with `options`, whose first row names its
+/// columns; `None` for another file.
+fn csv_delimiter(name: &str, options: &str) -> Option<u8> {
+    let lower = name.to_ascii_lowercase();
+    let tab = lower.ends_with(".tsv");
+    if !(tab || lower.ends_with(".csv")) || !options.split(',').any(|o| o == "csv.headers=true") {
+        return None;
+    }
+    let given = options
+        .split(',')
+        .find_map(|o| o.strip_prefix("csv.delimiter="));
+    match given {
+        None => Some(if tab { b'\t' } else { b',' }),
+        Some(d) => match crate::ogc::percent_decode(d)?.as_bytes() {
+            [one] => Some(*one),
+            _ => None,
+        },
+    }
+}
+
+/// Whether a file is GeoJSON: by its name, or a JSON file that starts as one.
+fn is_geojson(name: &str, bytes: &[u8]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".geojson") {
+        return true;
+    }
+    if !lower.ends_with(".json") {
+        return false;
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1 << 16)]);
+    let head: String = head.chars().filter(|c| !c.is_whitespace()).collect();
+    head.contains("\"type\":\"Feature\"") || head.contains("\"type\":\"FeatureCollection\"")
+}
+
+/// A warning when `geo.crs` names a system the geometries cannot be transformed from: they
+/// would be on no map.
+fn unknown_crs(options: &str) -> Option<String> {
+    let crs = options
+        .split(',')
+        .find_map(|o| o.strip_prefix("geo.crs="))?
+        .trim();
+    // An IRI may name a system of the user's own.
+    if crs.contains("://") || tripletrail::geo::crs_of_name(crs).is_ok() {
+        return None;
+    }
+    Some(format!(
+        "{crs} is no coordinate system TripleTrail can transform: the geometries will be on no map"
+    ))
+}
+
 impl Upload {
     /// `upload:NAME` with its options, as the SERVICE IRI names it.
     fn service(&self) -> String {
@@ -265,7 +315,7 @@ pub(crate) fn route(
                 ));
             }
             let bytes: Arc<[u8]> = crate::read_bytes(request, state.options.max_body)?.into();
-            let options = match params.get("options") {
+            let mut options = match params.get("options") {
                 Some(o) => o.trim().trim_matches(',').to_owned(),
                 // A CSV file's first row names its columns, as in most files people drop.
                 None if [".csv", ".tsv"]
@@ -285,8 +335,21 @@ pub(crate) fn route(
                 {
                     "media-type=text/plain".to_owned()
                 }
+                None if is_geojson(name, &bytes) => "geo=true".to_owned(),
                 None => String::new(),
             };
+            // A CSV file's coordinates, as geometries where nothing says otherwise (#1761).
+            let coordinates = csv_delimiter(name, &options)
+                .and_then(|d| crate::import_coordinates::find(&bytes, d));
+            let guess = params.get("options").is_none() || params.get("geometry") == Some("guess");
+            if let Some(c) = &coordinates
+                && guess
+                && !c.needs_crs
+                && !options.contains("geo.")
+            {
+                options.push(',');
+                options.push_str(&c.options);
+            }
             if options.contains(['<', '>', ' ', '{', '}']) {
                 return Err(HttpError::bad_request(
                     "options: name=value pairs, joined with commas",
@@ -351,6 +414,8 @@ pub(crate) fn route(
                 &graph,
             );
             let id = random_id()?;
+            let mut warnings = reading.take_fx_warnings();
+            warnings.extend(unknown_crs(&upload.options));
             let body = serde_json::json!({
                 "id": id,
                 "name": upload.name,
@@ -366,7 +431,8 @@ pub(crate) fn route(
                 "whole": sample.whole,
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
                 // Such as a coordinate system that is not known (#1757).
-                "warnings": reading.take_fx_warnings(),
+                "warnings": warnings,
+                "coordinates": coordinates.map(|c| c.json()),
                 "schema": schema(&upload.bytes),
                 // The file is itself a schema the schema tools read (#276).
                 "schemaTool": schema_tool(&upload.name, &upload.bytes).map(|t| t.name()),
