@@ -1255,7 +1255,9 @@ tail -n 1 audit.jsonl
 ```
 
 `graphs` says how many quads the update added to and removed from each graph (`null` is the
-default graph).
+default graph). The line of an access change has a `change` instead: the id, groups and datasets
+of a key that was made or revoked, or the hash of a dataset's policies before and after. The key
+itself is never in the log.
 
 Each line carries the hash of the line before it, so a line that is removed, changed or moved
 breaks the chain, and `tripletrail audit verify` finds it:

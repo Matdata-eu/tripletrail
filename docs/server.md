@@ -3650,7 +3650,8 @@ version.
   file or a backup) and a write to another store are not counted: the line has
   `"uncounted": true` instead. A line with neither wrote no quads (an update that changed
   nothing; an admin call that holds no data, or removes a whole dataset, which its `path`
-  says).
+  says). A change of access under `/$/access` has `change`: which key, policy, row rule or
+  version, and what it gives (see [TripleTrail Enterprise](enterprise.md#audit-log)).
 
   `hash` is the SHA-256 (hex) of the previous line's `hash` (64 zeros before the first), a
   newline, and the line without `hash` as canonical JSON (keys sorted, no spaces), so a line

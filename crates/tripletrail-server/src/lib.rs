@@ -27,6 +27,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod access;
+mod access_change;
 mod access_history;
 mod access_review;
 mod admin;
@@ -1958,6 +1959,8 @@ struct Context {
     /// `None` when a write could not be counted (a bulk load).
     #[cfg(feature = "enterprise")]
     graph_changes: Option<Vec<tripletrail::GraphChanges>>,
+    /// What a request under `/$/access` changes, for the audit log (enterprise #262).
+    access_change: access_change::Changed,
 }
 
 /// The graphs a caller may add to and remove from; `None`, any.

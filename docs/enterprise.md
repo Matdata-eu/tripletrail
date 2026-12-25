@@ -169,6 +169,28 @@ licence: rotate while the licence is valid, run `tripletrail audit verify` on ea
 and keep its last hash. The check is not copy protection: a copied log counts as running.
 `tripletrail audit verify` and `tripletrail audit report` need no licence.
 
+The line of a change under `/$/access` has a `change` that says what was changed (enterprise #262),
+also when it was refused or failed, which the line's `outcome` says:
+
+| `kind` | What else `change` holds |
+|---|---|
+| `key`, `revokeKey` | The key's `id`, `agent`, `label`, `groups`, `datasets` (`null`: all) and `expires`. Never the key or its hash. A key that was not made has no `id`. |
+| `policy`, `removePolicy`, `shape`, `removeShape` | The `dataset`, the `id` of the policy or of the row rule's shape, and the dataset's policy file `before` and `after`: its `sha256` and its number of `statements`. |
+| `anonymous` | `anonymous`: whether it was turned on. |
+| `restore` | The `version` put back, and the `files` that it changed, each with `before` and `after`. |
+
+The `after` of one policy change is the `before` of the dataset's next one, so an edit of the file
+by hand in between shows. The first `before` of a dataset without policies of its own is the copy
+of the default policies that its new file starts from. With reviewed access changes, `proposal`
+has the proposal's number, `by` whom it was proposed, and what the request `asked`: `propose`,
+`approve` or `reject`. Only an approved change has `before` and `after`.
+
+```json
+{"event":"admin","path":"/$/access/keys","status":201,"outcome":"done","agent":"https://example.org/people/ann","change":{"kind":"key","id":"e8cc3d93","agent":"https://example.org/apps/loader","label":"Loader","groups":["editors"],"datasets":["kg"],"expires":"2027-06-30"}}
+```
+
+(Shortened: a line also has the members that [operations](server.md#operations) lists.)
+
 When the log cannot be written, such as on a full disk, changes go on and the next line says how
 many entries are missing (`lost`); `audit verify` reports it and exits 3. `--audit-required`
 refuses changes instead until the log can be written again (enterprise #255); see
