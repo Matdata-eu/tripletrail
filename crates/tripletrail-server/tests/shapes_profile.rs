@@ -107,10 +107,10 @@ fn search_reads_the_shapes_of_the_profile_and_keeps_each_apart() {
     let base = start(&dir);
     let both = vec!["operator".to_owned(), "station".to_owned()];
     // Asked in turns: what one answer kept is never another's.
-    assert_eq!(classes(&base, Some("Ops")), vec!["operator"]);
+    assert_eq!(classes(&base, Some("Ops")), vec!["Operator"]);
     assert_eq!(classes(&base, None), both);
     assert_eq!(classes(&base, Some("Public")), vec!["station"]);
-    assert_eq!(classes(&base, Some("Ops")), vec!["operator"]);
+    assert_eq!(classes(&base, Some("Ops")), vec!["Operator"]);
     // Two profiles, repeated or with a comma: the shapes of either.
     let two = format!(
         "{}%2C{}",
@@ -144,9 +144,9 @@ fn the_counts_are_kept_per_profile() {
     // in their own fill, the default graph's two, not the shapes' three of every graph.
     assert_eq!(
         counted(&base, Some("Ops")),
-        vec![("operator".to_owned(), 1)]
+        vec![("Operator".to_owned(), 1)]
     );
-    let all = vec![("operator".to_owned(), 1), ("station".to_owned(), 2)];
+    let all = vec![("Operator".to_owned(), 1), ("station".to_owned(), 2)];
     assert_eq!(counted(&base, None), all);
     assert_eq!(
         counted(&base, Some("Public")),

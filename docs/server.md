@@ -947,7 +947,9 @@ percent-encoded, so a customised set can override it by IRI) with:
   `sh:group` for describe pages. A link's `sh:class` is a class that all the values read have; of
   several, the most specific by `rdfs:subClassOf` in the data, then the one with the most
   instances, then the first by IRI (#1729). `tts:inferred true` marks a property whose every value
-  follows from other triples under a kept entailment (#1773). A class
+  follows from other triples under a kept entailment (#1773): such a property gets its key and its
+  name after the others, so the data's own keep theirs, and is `creator (dct, derived)` where its
+  name is taken (#2057). A class
   without a geometry is `tts:hiddenFrom` the map and OGC API Features. Two kinds of classes
   with a geometry are hidden from the map only (#139), as it would draw their features twice:
   GeoSPARQL and Simple Features classes (`geo:Geometry`, `sf:Point`…), whose instances are

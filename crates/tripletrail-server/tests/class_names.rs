@@ -1,5 +1,5 @@
-//! A class has one name in the addresses of the APIs, with and without a shape of the dataset's
-//! own (#2008).
+//! A class and its properties have one name in the addresses of the APIs, with and without a shape
+//! of the dataset's own (#2008) and a kept entailment (#2057).
 
 use serde_json::{Value, json};
 use tripletrail::Engine;
@@ -133,4 +133,64 @@ fn a_class_keeps_its_name_when_it_gets_a_shape() {
     let paths = definition["paths"].as_object().unwrap();
     assert!(paths.contains_key("/v1/WorkOrder"), "{:?}", paths.keys());
     assert!(!definition.to_string().contains("work-order"));
+}
+
+/// The properties of the data keep their keys and names under a kept entailment, whatever the
+/// IRIs of the super-properties it adds (#2057).
+#[test]
+fn inferred_properties_take_no_keys() {
+    const DATA: &str = "@prefix ex: <https://example.org/def/> .\n\
+        @prefix dct: <http://purl.org/dc/terms/> .\n\
+        @prefix up: <http://a.example.org/up/> .\n\
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+        ex:description rdfs:subPropertyOf dct:description . ex:creator rdfs:subPropertyOf dct:creator .\n\
+        ex:creator rdfs:subPropertyOf up:creator .\n\
+        <http://example.org/anna> a ex:Person ; ex:name \"Anna\" .\n\
+        <http://example.org/p1> a ex:Painting ; ex:description \"Oil on canvas\" ; ex:creator <http://example.org/anna> .\n";
+    // The key, the title and the path of each property of a painting.
+    let properties = |entailed: bool| -> Vec<[String; 3]> {
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+        if entailed {
+            engine
+                .set_rdfs_entailment(Some(
+                    tripletrail::oxigraph::model::NamedNode::new("urn:tripletrail:inferred")
+                        .unwrap(),
+                ))
+                .unwrap();
+            engine.set_union_default_graph(true);
+        }
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("ds".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}/ds", server.address());
+        server.spawn();
+        let (_, page) = call("GET", &format!("{base}/search/classes"), None);
+        let class = page["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "Painting")
+            .unwrap_or_else(|| panic!("{page}"));
+        class["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| ["key", "title", "path"].map(|k| p[k].as_str().unwrap().to_owned()))
+            .collect()
+    };
+    let (plain, entailed) = (properties(false), properties(true));
+    for p in &plain {
+        assert!(entailed.contains(p), "{p:?} is not in {entailed:?}");
+    }
+    let mut titles: Vec<&str> = entailed.iter().map(|p| p[1].as_str()).collect();
+    assert!(titles.contains(&"creator (dct, derived)"), "{titles:?}");
+    assert!(titles.contains(&"creator (up, derived)"), "{titles:?}");
+    titles.sort_unstable();
+    let count = titles.len();
+    titles.dedup();
+    assert_eq!(titles.len(), count, "{entailed:?}");
 }
