@@ -121,6 +121,21 @@ pub trait QueryableDataset<'a>: Sized + 'a {
     }
 }
 
+/// tripletrail (#2074): the effective boolean value of a term, by its own value when the dataset
+/// gives it none: a dataset that knows only SPARQL 1.1's kinds (Oxigraph's store) has none for a
+/// string with a language tag, nor for an integer beyond 64 bits.
+pub(crate) fn boolean_value_of_term<'a, D: QueryableDataset<'a>>(
+    dataset: &D,
+    term: D::InternalTerm,
+) -> Result<Option<bool>, D::Error> {
+    if let Some(value) = dataset.internal_term_effective_boolean_value(term.clone())? {
+        return Ok(Some(value));
+    }
+    Ok(dataset
+        .externalize_expression_term(term)?
+        .effective_boolean_value())
+}
+
 impl<'a> QueryableDataset<'a> for &'a Dataset {
     type InternalTerm = TermCow<'a>;
     type Error = Infallible;
@@ -268,6 +283,9 @@ pub enum ExpressionTerm {
     },
     BooleanLiteral(Boolean),
     IntegerLiteral(Integer),
+    /// tripletrail (#2072): an integer outside the 64-bit range of [`Integer`], and only those
+    /// (see [`Self::integer`]), so that equal integers are equal terms.
+    BigIntegerLiteral(i128),
     DecimalLiteral(Decimal),
     FloatLiteral(Float),
     DoubleLiteral(Double),
@@ -333,6 +351,7 @@ impl PartialEq for ExpressionTerm {
                 ) => lv == rv && ll == rl && ld == rd,
                 (Self::BooleanLiteral(l), Self::BooleanLiteral(r)) => l == r,
                 (Self::IntegerLiteral(l), Self::IntegerLiteral(r)) => l == r,
+                (Self::BigIntegerLiteral(l), Self::BigIntegerLiteral(r)) => l == r,
                 (Self::DecimalLiteral(l), Self::DecimalLiteral(r)) => l == r,
                 (Self::FloatLiteral(l), Self::FloatLiteral(r)) => l.is_identical_with(*r),
                 (Self::DoubleLiteral(l), Self::DoubleLiteral(r)) => l.is_identical_with(*r),
@@ -393,6 +412,7 @@ impl Hash for ExpressionTerm {
             } => (value, language, direction).hash(state),
             ExpressionTerm::BooleanLiteral(v) => v.hash(state),
             ExpressionTerm::IntegerLiteral(v) => v.hash(state),
+            ExpressionTerm::BigIntegerLiteral(v) => v.hash(state),
             ExpressionTerm::DecimalLiteral(v) => v.hash(state),
             ExpressionTerm::FloatLiteral(v) => v.to_be_bytes().hash(state),
             ExpressionTerm::DoubleLiteral(v) => v.to_be_bytes().hash(state),
@@ -491,6 +511,9 @@ impl From<ExpressionTerm> for Term {
             .into(),
             ExpressionTerm::BooleanLiteral(value) => Literal::from(value).into(),
             ExpressionTerm::IntegerLiteral(value) => Literal::from(value).into(),
+            ExpressionTerm::BigIntegerLiteral(value) => {
+                Literal::new_typed_literal(value.to_string(), oxrdf::vocab::xsd::INTEGER).into()
+            }
             ExpressionTerm::DecimalLiteral(value) => decimal_literal(value).into(),
             ExpressionTerm::FloatLiteral(value) => Literal::from(value).into(),
             ExpressionTerm::DoubleLiteral(value) => Literal::from(value).into(),
@@ -537,6 +560,13 @@ impl From<bool> for ExpressionTerm {
 }
 
 impl ExpressionTerm {
+    /// tripletrail (#2072): an integer, of 64 bits when it fits.
+    pub fn integer(value: i128) -> Self {
+        i64::try_from(value).map_or(Self::BigIntegerLiteral(value), |v| {
+            Self::IntegerLiteral(v.into())
+        })
+    }
+
     /// tripletrail: a literal as written, with exactly its datatype and lexical form (`STRDT`, a
     /// literal in an expression). A literal whose datatype is derived from a type the
     /// evaluator computes with (`xsd:long`, `xsd:dateTimeStamp`), or whose lexical form is not
@@ -598,9 +628,14 @@ impl ExpressionTerm {
         match self {
             ExpressionTerm::BooleanLiteral(value) => Some((*value).into()),
             ExpressionTerm::StringLiteral(value) => Some(!value.is_empty()),
+            // tripletrail (#2074): as Jena, a tagged string by its length too.
+            ExpressionTerm::LangStringLiteral { value, .. } => Some(!value.is_empty()),
+            #[cfg(feature = "sparql-12")]
+            ExpressionTerm::DirLangStringLiteral { value, .. } => Some(!value.is_empty()),
             ExpressionTerm::FloatLiteral(value) => Some(Boolean::from(*value).into()),
             ExpressionTerm::DoubleLiteral(value) => Some(Boolean::from(*value).into()),
             ExpressionTerm::IntegerLiteral(value) => Some(Boolean::from(*value).into()),
+            ExpressionTerm::BigIntegerLiteral(_) => Some(true),
             ExpressionTerm::DecimalLiteral(value) => Some(Boolean::from(*value).into()),
             _ => None,
         }
@@ -624,6 +659,30 @@ pub fn in_derived_integer_range(datatype: &str, value: i64) -> bool {
         _ => i64::MIN..=i64::MAX,
     };
     range.contains(&value)
+}
+
+/// tripletrail (#2072): whether a text is a valid integer of `datatype` (`xsd:integer` or a type
+/// derived from it) outside 64 bits, of any size.
+pub(crate) fn is_big_integer(value: &str, datatype: &str) -> bool {
+    let (negative, digits) = match value.as_bytes() {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] | digits => (false, digits),
+    };
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) || value.parse::<i64>().is_ok() {
+        return false;
+    }
+    match datatype.strip_prefix("http://www.w3.org/2001/XMLSchema#") {
+        Some("integer") => true,
+        Some("nonNegativeInteger" | "positiveInteger") => !negative,
+        Some("nonPositiveInteger" | "negativeInteger") => negative,
+        Some("unsignedLong") => value.parse::<u64>().is_ok(),
+        _ => false,
+    }
+}
+
+/// tripletrail (#2072): the value of an integer outside 64 bits that fits 128 bits.
+fn parse_big_integer(value: &str, datatype: &str) -> Option<i128> {
+    is_big_integer(value, datatype).then(|| value.parse().ok())?
 }
 
 fn parse_typed_literal(value: &str, datatype: &str) -> Option<ExpressionTerm> {
@@ -654,7 +713,9 @@ fn parse_typed_literal(value: &str, datatype: &str) -> Option<ExpressionTerm> {
         | "http://www.w3.org/2001/XMLSchema#negativeInteger"
         | "http://www.w3.org/2001/XMLSchema#nonPositiveInteger"
         | "http://www.w3.org/2001/XMLSchema#nonNegativeInteger" => {
-            let integer: Integer = value.parse().ok()?;
+            let Ok(integer) = value.parse::<Integer>() else {
+                return parse_big_integer(value, datatype).map(ExpressionTerm::BigIntegerLiteral);
+            };
             // tripletrail: a value outside the range of its derived type (`"300"^^xsd:byte`) is
             // ill-typed, so it has no numeric value (#1272, as Oxigraph 0.5.14 and Jena).
             if !in_derived_integer_range(datatype, i64::from(integer)) {
