@@ -8,7 +8,9 @@
 tripletrail store has triple terms), and the query preparation
 used only by pyoxigraph's `Store` is not used. tripletrail additions, marked `tripletrail:` in
 the code: query results keep the query's timeout alive (`KeepAlive`), a cancelled query
-raises `TimeoutError`, and `QuerySolution.get(key, default)`.
+raises `TimeoutError`, `QuerySolution.get(key, default)`, and a result of the engine that another
+thread reads raises `RuntimeError` instead of a panic (`thread_bound.rs`, #2039), while a parsed
+one can be read in any thread.
 
 pyoxigraph's own tests run against these classes in `python/tests/compat`.
 

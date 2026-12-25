@@ -2704,7 +2704,7 @@ option that a call doesn't have, is an error, so a misspelt name never answers e
 
 Give `token` (sent as `Authorization: Bearer`) or `apiKey` (`X-API-Key`) to a dataset that
 needs one. A refused request throws a `TripleTrailError` with the HTTP `status` and the server's
-message, and `toValue` turns a term into a number, a boolean or text. In Node, `graphs.put` and
+message (`timedOut` is true when the query's timeout passed), and `toValue` turns a term into a number, a boolean or text. In Node, `graphs.put` and
 `graphs.post` take a stream such as `fs.createReadStream("network.ttl")`, so a large file loads
 without being read into memory first. A web page served from another
 origin can call the server only when it was started with `--cors <origin>` (the page's

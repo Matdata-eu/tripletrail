@@ -6,6 +6,7 @@ use tripletrail::language::WriteFormatted as _;
 use crate::ox::errors::map_storage_error;
 use crate::ox::io::*;
 use crate::ox::model::*;
+use crate::ox::thread_bound::ThreadBound;
 use oxigraph::io::RdfSerializer;
 use oxigraph::model::Term;
 use oxigraph::sparql::results::{
@@ -27,6 +28,7 @@ use std::error::Error;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::vec::IntoIter;
 
 pub fn prepare_sparql_query(
@@ -183,12 +185,12 @@ pub fn query_results_to_python<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     match results {
         QueryResults::Solutions(inner) => PyQuerySolutions {
-            inner: PyQuerySolutionsVariant::Query(UngilQuerySolutionIter(inner)),
+            inner: PyQuerySolutionsVariant::Query(ThreadBound::new(UngilQuerySolutionIter(inner))),
             _keep_alive: keep_alive,
         }
         .into_bound_py_any(py),
         QueryResults::Graph(inner) => PyQueryTriples {
-            inner: UngilQueryTripleIter(inner),
+            inner: ThreadBound::new(UngilQueryTripleIter(inner)),
             _keep_alive: keep_alive,
         }
         .into_bound_py_any(py),
@@ -317,7 +319,7 @@ impl SolutionValueIter {
 /// >>> store.add(Quad(NamedNode('http://example.com'), NamedNode('http://example.com/p'), Literal('1')))
 /// >>> list(store.query('SELECT ?s WHERE { ?s ?p ?o }'))
 /// [<QuerySolution s=<NamedNode value=http://example.com>>]
-#[pyclass(unsendable, name = "QuerySolutions", module = "tripletrail")]
+#[pyclass(name = "QuerySolutions", module = "tripletrail")]
 pub struct PyQuerySolutions {
     inner: PyQuerySolutionsVariant,
     _keep_alive: KeepAlive,
@@ -325,9 +327,10 @@ pub struct PyQuerySolutions {
 
 #[allow(clippy::large_enum_variant, clippy::allow_attributes)]
 enum PyQuerySolutionsVariant {
-    Query(UngilQuerySolutionIter),
+    Query(ThreadBound<UngilQuerySolutionIter>),
     Reader {
-        iter: ReaderSolutionsParser<PyReadable>,
+        // tripletrail: any thread may read it; the mutex only makes the class `Sync`.
+        iter: Mutex<ReaderSolutionsParser<PyReadable>>,
         file_path: Option<PathBuf>,
     },
 }
@@ -347,18 +350,16 @@ impl PyQuerySolutions {
     /// >>> store.query('SELECT ?s WHERE { ?s ?p ?o }').variables
     /// [<Variable value=s>]
     #[getter]
-    fn variables(&self) -> Vec<PyVariable> {
-        match &self.inner {
-            PyQuerySolutionsVariant::Query(inner) => inner
-                .0
+    fn variables(&self) -> PyResult<Vec<PyVariable>> {
+        let variables = match &self.inner {
+            PyQuerySolutionsVariant::Query(inner) => inner.get()?.0.variables().to_vec(),
+            PyQuerySolutionsVariant::Reader { iter, .. } => iter
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
                 .variables()
-                .iter()
-                .map(|v| v.clone().into())
-                .collect(),
-            PyQuerySolutionsVariant::Reader { iter, .. } => {
-                iter.variables().iter().map(|v| v.clone().into()).collect()
-            }
-        }
+                .to_vec(),
+        };
+        Ok(variables.into_iter().map(Into::into).collect())
     }
 
     /// Writes the query results into a file.
@@ -394,36 +395,35 @@ impl PyQuerySolutions {
         PyWritable::do_write(
             |output, file_path| {
                 let format = lookup_query_results_format(format, file_path.as_deref())?;
-                py.detach(|| {
-                    let mut serializer = QueryResultsSerializer::from_format(format)
-                        .serialize_solutions_to_writer(
-                            output,
-                            match &self.inner {
-                                PyQuerySolutionsVariant::Query(inner) => {
-                                    inner.0.variables().to_vec()
-                                }
-                                PyQuerySolutionsVariant::Reader { iter, .. } => {
-                                    iter.variables().to_vec()
-                                }
-                            },
-                        )?;
-                    match &mut self.inner {
-                        PyQuerySolutionsVariant::Query(inner) => {
+                let serializer = QueryResultsSerializer::from_format(format);
+                match &mut self.inner {
+                    PyQuerySolutionsVariant::Query(inner) => {
+                        let inner = inner.get_mut()?;
+                        py.detach(move || {
+                            let mut serializer = serializer.serialize_solutions_to_writer(
+                                output,
+                                inner.0.variables().to_vec(),
+                            )?;
                             for solution in &mut inner.0 {
                                 serializer.serialize(&solution.map_err(map_evaluation_error)?)?;
                             }
-                        }
-                        PyQuerySolutionsVariant::Reader { iter, file_path } => {
+                            Ok(serializer.finish()?)
+                        })
+                    }
+                    PyQuerySolutionsVariant::Reader { iter, file_path } => {
+                        let iter = iter.get_mut().unwrap_or_else(PoisonError::into_inner);
+                        py.detach(move || {
+                            let mut serializer = serializer
+                                .serialize_solutions_to_writer(output, iter.variables().to_vec())?;
                             for solution in iter {
                                 serializer.serialize(&solution.map_err(|e| {
                                     map_query_results_parse_error(e, file_path.clone())
                                 })?)?;
                             }
-                        }
+                            Ok(serializer.finish()?)
+                        })
                     }
-
-                    Ok(serializer.finish()?)
-                })
+                }
             },
             output,
             py,
@@ -436,14 +436,18 @@ impl PyQuerySolutions {
 
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyQuerySolution>> {
         Ok(match &mut self.inner {
-            PyQuerySolutionsVariant::Query(inner) => py
-                .detach(move || inner.0.next())
-                .transpose()
-                .map_err(map_evaluation_error),
-            PyQuerySolutionsVariant::Reader { iter, file_path } => py
-                .detach(|| iter.next())
-                .transpose()
-                .map_err(|e| map_query_results_parse_error(e, file_path.clone())),
+            PyQuerySolutionsVariant::Query(inner) => {
+                let inner = inner.get_mut()?;
+                py.detach(move || inner.0.next())
+                    .transpose()
+                    .map_err(map_evaluation_error)
+            }
+            PyQuerySolutionsVariant::Reader { iter, file_path } => {
+                let iter = iter.get_mut().unwrap_or_else(PoisonError::into_inner);
+                py.detach(move || iter.next())
+                    .transpose()
+                    .map_err(|e| map_query_results_parse_error(e, file_path.clone()))
+            }
         }?
         .map(move |inner| PyQuerySolution { inner }))
     }
@@ -522,9 +526,9 @@ impl PyQueryBoolean {
 /// >>> store.add(Quad(NamedNode('http://example.com'), NamedNode('http://example.com/p'), Literal('1')))
 /// >>> list(store.query('CONSTRUCT WHERE { ?s ?p ?o }'))
 /// [<Triple subject=<NamedNode value=http://example.com> predicate=<NamedNode value=http://example.com/p> object=<Literal value=1 datatype=<NamedNode value=http://www.w3.org/2001/XMLSchema#string>>>]
-#[pyclass(unsendable, name = "QueryTriples", module = "tripletrail")]
+#[pyclass(name = "QueryTriples", module = "tripletrail")]
 pub struct PyQueryTriples {
-    inner: UngilQueryTripleIter,
+    inner: ThreadBound<UngilQueryTripleIter>,
     _keep_alive: KeepAlive,
 }
 
@@ -571,9 +575,10 @@ impl PyQueryTriples {
         PyWritable::do_write(
             |output, file_path| {
                 let format = lookup_rdf_format(format, file_path.as_deref())?;
+                let inner = self.inner.get_mut()?;
                 py.detach(move || {
                     let mut serializer = RdfSerializer::from_format(format).for_writer(output);
-                    for triple in &mut self.inner.0 {
+                    for triple in &mut inner.0 {
                         serializer.write_triple(&triple.map_err(map_evaluation_error)?)?;
                     }
                     Ok(serializer.finish()?)
@@ -589,8 +594,9 @@ impl PyQueryTriples {
     }
 
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyTriple>> {
+        let inner = self.inner.get_mut()?;
         Ok(py
-            .detach(move || self.inner.0.next())
+            .detach(move || inner.0.next())
             .transpose()
             .map_err(map_evaluation_error)?
             .map(Into::into))
@@ -638,7 +644,7 @@ pub fn parse_query_results(
     match results {
         ReaderQueryResultsParserOutput::Solutions(iter) => PyQuerySolutions {
             inner: PyQuerySolutionsVariant::Reader {
-                iter,
+                iter: Mutex::new(iter),
                 file_path: path,
             },
             _keep_alive: None,
