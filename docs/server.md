@@ -6074,8 +6074,9 @@ curl http://localhost:7878/kg/api/openapi.json
     shape's `tts:iriTemplate` (`{uuid}` a random UUID, `{key}` the body's value of that key,
     percent-encoded; a missing value is a 422), else it is `urn:uuid:` and a random UUID.
   - `PUT /{ds}/api/v1/{dataset}/{id}` replaces the record's writable keys: a key the body leaves
-    out loses its values. It makes the record when it is missing (201).
-  - `PATCH` (JSON Merge Patch) changes only the keys in the body; `null` removes a key's values.
+    out loses the values that a read of the record shows. It makes the record when it is missing (201).
+  - `PATCH` (JSON Merge Patch) changes only the keys in the body; `null` removes a key's values,
+    those that no read shows too, and `[]` only the values it shows.
   - `DELETE` removes the record's type and its writable keys' values (204).
   - `?dry=true` on any of them (#82) runs every check (the body, `If-Match`, the shape, the
     graphs the caller may write) and writes nothing: 200 with `{"dry": true, "id": …,
@@ -6154,7 +6155,14 @@ curl http://localhost:7878/kg/api/openapi.json
   changes.
   A key is writable when its path is one predicate or the inverse of one; other keys, unknown
   keys, `truncated`, and an `id` or `type` that isn't the record's are refused. A record that
-  was read, changed and written back with `PUT` stays as it was.
+  was read and written back with `PUT` stays as it was (#2002): a value given back as it was read
+  keeps its own form (`1.50`), its graph and its blank node. What a read does not show stays too: a
+  blank node with no node shape, such as a plain `geo:hasGeometry [ geo:asWKT … ]`. A `PUT` that
+  would delete such data is refused with a 422 that names the key: one that changes or leaves out
+  an embedded object with data below it that the record does not give, or that removes values
+  of a key with more than the 1,000 a read gives. `PATCH` replaces such an object as a whole. A key
+  of one value (`sh:maxCount 1`) whose value the record does not show takes no other until a
+  `PATCH` has set it to `null`.
   Before writing, the record as it would be is validated against its node shape in the
   dataset's [own shapes](#a-datasets-own-shapes), over the data the caller can read. A record
   with a violation is written all the same, and flagged (#624): the write's answer has
@@ -6175,7 +6183,7 @@ curl http://localhost:7878/kg/api/openapi.json
   checked for every constraint the set's files state; the value list and counts the readers
   take from the generated shape where the files state none (`sh:in`, `sh:minCount`,
   `sh:maxCount`, the profile) are not checked (#1196). The record's triples are in the default graph. When the default graph is the
-  union of all graphs, a key's values are removed from every graph that holds them, new values
+  union of all graphs, the values a write removes go from every graph that holds them, new values
   go to the graph of the record's type triple, and a new record to the default graph or
   `?graph=`. Removing an embedded blank node removes its triples too, and those of the blank
   nodes below it, from every graph that holds them, when nothing else links to them once the
