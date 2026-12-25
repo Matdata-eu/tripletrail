@@ -1519,7 +1519,7 @@ fn collect(
 }
 
 /// The names of the parameters a routing call takes (`pgr:name value`, `tt:name value`), any function's.
-pub(crate) const PARAMETERS: [&str; 56] = [
+pub(crate) const PARAMETERS: [&str; 57] = [
     "K",
     "U_turn_on_edge",
     "cap",
