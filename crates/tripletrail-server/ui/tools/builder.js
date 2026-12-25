@@ -911,31 +911,55 @@ function withKey(url, opts = {}) {
   const { Authorization } = ui.requestHeaders(url);
   return ui.fetch(url, { ...opts, headers: { ...opts.headers, ...(Authorization ? { Authorization } : {}) } });
 }
-/** The facets and the collections of the Map page, once per dataset and collection. */
+/** What the Map page has, once per dataset: `path`'s JSON, or null, which is asked again. */
 const mapFacts = new Map();
-function facts(ds, collection) {
-  const key = ds + "\u0000" + collection;
+function fact(ds, path, init) {
+  const key = ds + "\u0000" + path + "\u0000" + ((init && init.body) || "");
   if (!mapFacts.has(key)) {
-    // With the caller's key, like the page's other requests (#1821). A failure is asked again.
-    const get = (path) => ui.api("GET", "/" + encodeURIComponent(ds) + path).catch(() => { mapFacts.delete(key); return null; });
-    mapFacts.set(key, Promise.all([get("/tiles/facets/" + encodeURIComponent(collection)), get("/ogc/collections")])
-      .then(([f, o]) => ({ facets: (f && f.facets) || [], others: ((o && o.collections) || []).map((x) => x.id) })));
+    // With the caller's key, like the page's other requests (#1821).
+    mapFacts.set(key, withKey(base() + "/" + encodeURIComponent(ds) + path, init).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+      .then((found) => { if (!found) mapFacts.delete(key); return found; }));
   }
   return mapFacts.get(key);
 }
+/** The Map page's layers that show the class `c`: its own, else those of the other classes its
+ *  instances have, as the map leaves a class out whose features it draws under narrower ones
+ *  (#1728). Gives `{layers, all, own}`, or null when the server does not say. */
+async function mapLayers(ds, c) {
+  const style = await fact(ds, "/tiles/style.json");
+  const all = style && style.metadata && style.metadata["tripletrail:collections"];
+  if (!all) return null;
+  const own = all.find((l) => l.class === c.class);
+  if (own) return { layers: [own], all, own: true };
+  const query = SearchMap.typesQuery(c.class);
+  const found = query && await fact(ds, "/sparql", { method: "POST", body: query,
+    headers: { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json" } });
+  if (!found) return null;
+  const types = new Set(found.results.bindings.map((b) => b.type.value));
+  return { layers: all.filter((l) => types.has(l.class)), all, own: false };
+}
 
-/** Open on the Map page: the class's layer alone, with the conditions the Map page's filters
- *  can say; the others are named beside it. */
+/** Open on the Map page: only the layers that show the class, with the conditions the Map
+ *  page's filters can say; the others are named beside it. */
 function mapPageLink(c) {
   const ds = shown.ds;
   const sent = sentModel();
+  const area = model.area && model.area.label;
+  const near = model.near && nearSaid();
   const note = el("span", { class: "muted small sb-map-left", id: "sb-map-left" });
   // The note is the link's description, read out with it (#1380).
   const a = el("a", { class: "btn small", id: "sb-map-page", href: ui.ctx.link("map", ds), "data-route": true, "aria-describedby": "sb-map-left" }, "Open on the Map page");
-  facts(ds, c.map).then(({ facets, others }) => {
-    const { query, left } = SearchMap.mapQuery({ ...sent, areaLabel: model.area && model.area.label, nearSaid: model.near && nearSaid() }, c.map, facets, others);
+  mapLayers(ds, c).then(async (on) => {
+    // Without an answer the link opens the Map page as it is.
+    if (!on) return;
+    const as = on.own ? "" : SearchMap.layersNote(c.title, on.layers.map((l) => l.title || l.id));
+    if (!on.layers.length) { a.remove(); note.textContent = as; return; }
+    // The facets tell what each layer can filter by.
+    const layers = await Promise.all(on.layers.map(async (l) => ({ id: l.id,
+      facets: (sent.where || []).length ? ((await fact(ds, "/tiles/facets/" + encodeURIComponent(l.id))) || {}).facets : [] })));
+    const { query, left } = SearchMap.mapQuery({ ...sent, areaLabel: area, nearSaid: near }, layers, on.all.map((l) => l.id));
     a.href = ui.ctx.link("map", ds, query);
-    note.textContent = SearchMap.leftNote(left);
+    note.textContent = [as, SearchMap.leftNote(left)].filter(Boolean).join(" ");
   });
   return el("span", { class: "sb-map-to" }, note, a);
 }

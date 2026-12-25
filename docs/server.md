@@ -4941,7 +4941,9 @@ the link (`?m=`, the JSON below), so links made before keep working. The results
 as a **Table**, as **Cards** or, for a class with `geometry` and a `map` layer, on a **Map**
 (#1288: each row's geometry from the OGC API's item of the class's `map` collection; **Open on the Map page** turns
 `is`, `true`/`false`, number ranges and `contains` into the Map page's link filters and `area`
-into an area of its own, with `rel` and `dist`, and names the rest) (the link's `view`, which the page keeps and does not send);
+into an area of its own, with `rel` and `dist`, and names the rest; for a class that has no layer of
+its own, such as an umbrella class, it shows the layers of the other classes its instances have, found
+with a SPARQL query for their types, and without such a layer there is no link, #1728) (the link's `view`, which the page keeps and does not send);
 **Columns (n)** sets `show`, a click on a header of the name or of a `single` property sets
 `sort`, and they come 50 at a time (`limit=50`, **Show 50 more** asks the next `offset`, up to
 1,000,000). Each result links to its describe page and to Explore. The results' toolbar (#1268) has
