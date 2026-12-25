@@ -201,12 +201,12 @@ test("Query: the guide's route draws as one line on the Geo tab of the results",
   const route = `PREFIX ex:   <${EX}>
 PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
 PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
-PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 SELECT ?km ?sections ?geometry WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_dijkstra ;
+    [] tt:function pgr:pgr_dijkstra ;
        pgr:start_vid ex:OTN ; pgr:end_vid ex:LG ; pgr:directed false ;
-       pgr:agg_cost ?km ; rail:routeAsList ?sections ; rail:routeGeometry ?geometry .
+       pgr:agg_cost ?km ; tt:routeAsList ?sections ; tt:routeGeometry ?geometry .
     { SELECT ?id ?source ?target ?cost ?geom WHERE {
         ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost ;
             geo:hasGeometry/geo:asWKT ?geom .

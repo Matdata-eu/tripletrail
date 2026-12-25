@@ -439,17 +439,18 @@ fn the_built_in_services_read_the_union_default_graph() {
             RdfFormat::TriG,
             r#"@prefix ex: <http://example.com/> .
                @prefix pgr: <http://w3id.org/tripletrail/pgr#> .
+               @prefix tt: <http://w3id.org/tripletrail/fn#> .
                @prefix geo: <http://www.opengis.net/ont/geosparql#> .
-               <urn:g1> { ex:net a pgr:Network ; pgr:edgeQuery "SELECT ?id ?source ?target ?cost { ?id <http://example.com/from> ?source ; <http://example.com/to> ?target ; <http://example.com/len> ?cost }" . }
+               <urn:g1> { ex:net a tt:Network ; tt:edgeQuery "SELECT ?id ?source ?target ?cost { ?id <http://example.com/from> ?source ; <http://example.com/to> ?target ; <http://example.com/len> ?cost }" . }
                <urn:g2> { ex:e1 ex:from ex:a ; ex:to ex:b ; ex:len 3 .
                           ex:f geo:asWKT "MULTIPOINT((1 1), (2 2))"^^geo:wktLiteral . }"#
                 .as_bytes(),
         )
         .unwrap();
     engine.set_union_default_graph(true);
-    let route = r#"PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+    let route = r#"PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX tt: <http://w3id.org/tripletrail/fn#>
         SELECT (MAX(?c) AS ?n) { SERVICE <http://w3id.org/tripletrail/pgr> {
-          [] pgr:function pgr:pgr_dijkstra ; pgr:network ex:net ; pgr:start_vid ex:a ;
+          [] tt:function pgr:pgr_dijkstra ; tt:network ex:net ; pgr:start_vid ex:a ;
              pgr:end_vid ex:b ; pgr:agg_cost ?c } }"#;
     assert_eq!(
         rows(&engine, route),

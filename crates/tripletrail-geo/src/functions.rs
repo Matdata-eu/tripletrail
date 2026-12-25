@@ -1507,7 +1507,7 @@ pub fn function_table() -> FunctionTable {
                 return None;
             };
             match &l.geometry {
-                // Measured as one line, as the `rail:` functions measure it (#787).
+                // Measured as one line, as `tt:locate` measures it (#787).
                 Geometry::MultiLineString(_) => double(crate::rail::multi_line_locate(&l, p.0)?),
                 g => double(as_linestring(g)?.line_locate_point(&p)?),
             }
