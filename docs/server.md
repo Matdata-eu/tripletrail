@@ -131,6 +131,7 @@ for Fuseki or oxigraph-server work unchanged:
   parsed in full before anything is written, so a body with a syntax error is answered with
   400 and changes nothing (`PUT` does not empty the graph). A triple term nested more than 128
   levels deep is such an error, in every format (in Thrift and Protobuf, more than 64). `--max-upload` (bytes) caps its size.
+  It may be gzipped, sent with `Content-Encoding: gzip` (see **Body limits** below).
   An upload of up to 100,000 quads is one transaction: a `PUT` replaces the graph at once
   (readers never see it empty), and the spatial index and cached counts are updated rather
   than rebuilt. So is a `PUT` of up to 1,000,000 quads that replaces a graph holding quads on
@@ -3731,6 +3732,10 @@ version.
   and `--max-upload` bytes for a Graph Store upload (no limit by default); larger bodies get
   413. An upload is parsed in full before the graph changes, so a body with an error leaves
   the data as it was.
+- **Gzipped bodies**: any request may send its body gzipped, with `Content-Encoding: gzip`, as
+  Fuseki takes it (#2080). The limits above hold for what it unpacks to. Without
+  `--max-upload`, a gzipped upload may unpack to 1 GiB, or to 100 times its own size if that is
+  more. Another `Content-Encoding` (`deflate`, `br`, `zstd`) answers 415.
 - **Per-dataset limits**: `--limits FILE` (`TRIPLETRAIL_LIMITS`) sets limits per dataset, so
   one busy dataset cannot take the whole server. The JSON file has a `default` entry and one
   per dataset name under `datasets`; a dataset's entry overrides `default`, and what neither

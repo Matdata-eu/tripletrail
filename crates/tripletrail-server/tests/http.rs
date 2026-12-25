@@ -795,6 +795,120 @@ fn bodies_over_the_limits_are_413() {
     assert_eq!(status(ureq::get(&format!("{base}/$/ping")).call()), 200);
 }
 
+/// #2080: a body sent with `Content-Encoding: gzip` is unpacked, as on Fuseki, within the
+/// limits; another encoding is refused by name.
+#[test]
+fn gzipped_request_bodies_are_unpacked() {
+    let gz = |text: &str| {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, text.as_bytes()).unwrap();
+        gz.finish().unwrap()
+    };
+    let base = start_with(Options {
+        max_body: Some(256),
+        max_upload: Some(512),
+        ..Options::default()
+    });
+    let send = |method: &str, path: &str, media: &str, coding: &str, body: &[u8]| {
+        let r = ureq::request(method, &format!("{base}{path}"))
+            .set("Content-Type", media)
+            .set("Content-Encoding", coding)
+            .send_bytes(body);
+        let (Ok(r) | Err(ureq::Error::Status(_, r))) = r else {
+            panic!("no answer");
+        };
+        (r.status(), r.into_string().unwrap())
+    };
+    let count = || {
+        let r = ureq::post(&format!("{base}/ds/query"))
+            .set("Content-Type", "application/sparql-query")
+            .set("Accept", "text/csv")
+            .send_string(
+                "SELECT (COUNT(*) AS ?n) { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } }",
+            );
+        r.unwrap()
+            .into_string()
+            .unwrap()
+            .lines()
+            .nth(1)
+            .unwrap()
+            .to_owned()
+    };
+    let nt = "<urn:z:s> <urn:z:p> \"gz\" .\n";
+    let update = "application/sparql-update";
+    let r = send(
+        "PUT",
+        "/ds/data?graph=http://example.org/gz",
+        "text/turtle",
+        "gzip",
+        &gz(nt),
+    );
+    assert_eq!(r.0, 201);
+    // Two gzip files one after the other are one body, and the name's case doesn't matter.
+    let mut two = gz("INSERT DATA { <urn:z:a> ");
+    two.extend(gz("<urn:z:p> 1 }"));
+    assert_eq!(send("POST", "/ds/update", update, "GZip", &two).0, 200);
+    let form = gz("update=INSERT+DATA+%7B+%3Curn%3Az%3Ab%3E+%3Curn%3Az%3Ap%3E+1+%7D");
+    let r = send(
+        "POST",
+        "/ds/update",
+        "application/x-www-form-urlencoded",
+        "x-gzip",
+        &form,
+    );
+    assert_eq!(r.0, 200);
+    let plain = "INSERT DATA { <urn:z:c> <urn:z:p> 1 }";
+    let r = send("POST", "/ds/update", update, "identity", plain.as_bytes());
+    assert_eq!(r.0, 200);
+    let nt_media = "application/n-triples";
+    let r = send(
+        "POST",
+        "/repositories/ds/statements",
+        nt_media,
+        "gzip",
+        &gz("<urn:z:d> <urn:z:p> \"1\" .\n"),
+    );
+    assert_eq!(r.0, 204);
+    assert_eq!(count(), "5");
+
+    // The limits hold for what a body unpacks to.
+    let long = format!("{plain} # {}", "x".repeat(400));
+    assert!(gz(&long).len() < 256);
+    assert_eq!(
+        send("POST", "/ds/update", update, "gzip", &gz(&long)).0,
+        413
+    );
+    let long = nt.repeat(30);
+    assert!(gz(&long).len() < 512);
+    let r = send(
+        "POST",
+        "/ds/data?default",
+        "text/turtle",
+        "gzip",
+        &gz(&long),
+    );
+    assert_eq!(r.0, 413);
+
+    // What isn't gzip, or is cut off, is a 400; another encoding a 415 that names the header.
+    let r = send("POST", "/ds/update", update, "gzip", plain.as_bytes());
+    assert_eq!(r.0, 400);
+    let whole = gz(plain);
+    let r = send(
+        "POST",
+        "/ds/update",
+        update,
+        "gzip",
+        &whole[..whole.len() - 9],
+    );
+    assert_eq!(r.0, 400);
+    for coding in ["br", "deflate", "gzip, gzip", "gzip, zstd"] {
+        let (code, text) = send("POST", "/ds/update", update, coding, &whole);
+        assert_eq!(code, 415, "{coding}");
+        assert!(text.contains("Content-Encoding: "), "{text}");
+    }
+    assert_eq!(count(), "5");
+}
+
 #[test]
 fn uploads_with_an_error_change_nothing() {
     let base = start_with(Options::default());

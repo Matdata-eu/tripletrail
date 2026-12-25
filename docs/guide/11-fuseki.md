@@ -597,6 +597,25 @@ curl -s http://localhost:7878/ds/query -H 'Accept: application/ld+json' \
 [{"@id":"https://example.org/rail#ANT","https://example.org/rail#code":[{"@value":"ANT"}]}]
 ```
 
+A large file goes over the network faster gzipped. Send it with `Content-Encoding: gzip`, as to
+Fuseki, and the server unpacks it:
+
+<!-- test: run -->
+```sh
+echo '<https://example.org/rail#ANT> <https://example.org/rail#platforms> 24 .' | gzip > platforms.ttl.gz
+curl -s -o /dev/null -w '%{http_code}\n' -X PUT -H 'Content-Type: text/turtle' \
+  -H 'Content-Encoding: gzip' --data-binary @platforms.ttl.gz \
+  'http://localhost:7878/ds/data?graph=https://example.org/platforms'
+curl -s -o /dev/null -w '%{http_code}\n' -X DELETE \
+  'http://localhost:7878/ds/data?graph=https://example.org/platforms'
+```
+
+<!-- test: output -->
+```text
+201
+204
+```
+
 Jena's RDF/JSON (`.rj`, `application/rdf+json`), TriX (`.trix`, `application/trix`), RDF
 Thrift (`.trdf`) and RDF Protobuf (`.prdf`) are read and written too, by these commands, by
 `tripletrail load` and by the server's Graph Store and CONSTRUCT answers; SELECT answers come as
