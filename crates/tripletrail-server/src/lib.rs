@@ -5,9 +5,10 @@
 //!
 //! Every dataset `{ds}` has:
 //!
-//! - `/{ds}/query` (`GET ?query=`, `POST` form or `application/sparql-query`),
+//! - `/{ds}/query` and `/{ds}/sparql` (`GET ?query=`, `POST` form or
+//!   `application/sparql-query`): queries only,
 //! - `/{ds}/update` (`POST` form or `application/sparql-update`),
-//! - `/{ds}/sparql` and `/{ds}`: queries and updates,
+//! - `/{ds}`: queries and updates,
 //! - `/{ds}/data` (`GET`/`HEAD`/`PUT`/`POST`/`DELETE`, `?graph=<iri>` or `?default`; without
 //!   either, the whole dataset), and `/{ds}/get` (read only),
 //! - `/{ds}/explain`: evaluates a query and returns its plan with row counts and timings,
@@ -2080,7 +2081,6 @@ fn takes_writer_lock(request: &Request) -> bool {
         });
     match service {
         "update" | "patch" | "data" | "api" => true,
-        "sparql" => sparql_update,
         // A dataset's own address, which takes Graph Store writes too (#2087).
         _ if segments.len() == 1 && !routes::DATASET_SERVICES.contains(&service) => {
             sparql_update
@@ -3615,6 +3615,10 @@ fn route(
                     ([_, tree, ..], Some(entry), _) if DATASET_TREES.contains(tree) => {
                         (entry, *tree)
                     }
+                    // `/{ds}/sparql` takes queries only, as on Fuseki: it is `/{ds}/query`.
+                    ([_, "sparql"], Some(entry), _) | (["sparql"], None, Some(entry)) => {
+                        (entry, "query")
+                    }
                     ([_, service], Some(entry), _) if SERVICES.contains(service) => {
                         (entry, *service)
                     }
@@ -4347,6 +4351,9 @@ pub(crate) fn protocol(
             Some("application/sparql-query") => {
                 query = Some(read_body(request, state.options.max_body)?)
             }
+            Some("application/sparql-update") if service == "query" => {
+                return Err(HttpError(415, queries_only(path)));
+            }
             Some("application/sparql-update") => {
                 update = Some(read_body(request, state.options.max_body)?)
             }
@@ -4549,6 +4556,7 @@ pub(crate) fn protocol(
             Ok(update_answer(request, context, counts))
         }
         (_, Some(_), Some(_)) => Err(HttpError::bad_request("Both a query and an update")),
+        ("query", None, Some(_)) => Err(HttpError::bad_request(queries_only(path))),
         ("query" | "sparql" | "update", None, None)
             if matches!(method, Method::Get | Method::Head) =>
         {
@@ -4564,7 +4572,7 @@ pub(crate) fn protocol(
                 params,
                 path,
                 &name,
-                read_only,
+                read_only || service == "query",
                 context.readable.as_ref(),
             )
         }
@@ -4577,6 +4585,12 @@ pub(crate) fn protocol(
             }
         ))),
     }
+}
+
+/// Why an update sent to `path`, an address that takes queries only, is refused.
+fn queries_only(path: &str) -> String {
+    let dataset = path.rsplit_once('/').map_or("", |(dataset, _)| dataset);
+    format!("{path} takes queries only: send updates to {dataset}/update")
 }
 
 /// The `$name=<term>` parameters of a SPARQL Protocol request (#1522): values for the
@@ -6831,7 +6845,6 @@ mod tests {
         let form = Some("application/x-www-form-urlencoded");
         for (method, path, kind) in [
             (Method::Post, "/ds/update", form),
-            (Method::Post, "/ds/sparql", update),
             (Method::Post, "/ds", update),
             (Method::Post, "/ds/patch", Some("application/rdf-patch")),
             (Method::Put, "/ds/data?default", Some("text/turtle")),
@@ -6845,6 +6858,7 @@ mod tests {
             (Method::Get, "/ds/data?default", None),
             (Method::Post, "/ds/query", form),
             (Method::Post, "/ds/sparql", form),
+            (Method::Post, "/ds/sparql", update),
             (Method::Post, "/ds/graphql", Some("application/json")),
             (Method::Post, "/ds/shacl", Some("text/turtle")),
             (Method::Post, "/ds/search/similar", form),

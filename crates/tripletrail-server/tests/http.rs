@@ -1022,6 +1022,66 @@ fn timeouts_stop_routing_functions() {
     assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
+/// `/{ds}/sparql` takes queries only, as on Fuseki, in every form of the protocol; `/{ds}/update`
+/// and `/{ds}` take updates.
+#[test]
+#[allow(clippy::result_large_err)]
+fn sparql_takes_queries_only() {
+    let base = start(&["kg"], None);
+    let insert = |n: u32| format!("INSERT DATA {{ <urn:s> <urn:p> {n} }}");
+    let as_body = |path: &str, text: &str| {
+        ureq::post(&format!("{base}{path}"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(text)
+    };
+    let as_form = |path: &str, text: &str| {
+        ureq::post(&format!("{base}{path}")).send_form(&[("update", text)])
+    };
+    let count = || {
+        let q = "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }";
+        let r = ureq::post(&format!("{base}/kg/sparql"))
+            .set("Accept", "text/csv")
+            .send_form(&[("query", q)]);
+        body(r.unwrap()).trim().replace("n\r\n", "")
+    };
+    // `/sparql` and `/query` without a dataset are those of the only one.
+    for (path, update) in [
+        ("/kg/sparql", "/kg/update"),
+        ("/kg/query", "/kg/update"),
+        ("/sparql", "/update"),
+        ("/query", "/update"),
+    ] {
+        for (expected, answer) in [
+            (415, as_body(path, &insert(1))),
+            (400, as_form(path, &insert(1))),
+            (
+                400,
+                ureq::get(&format!("{base}{path}?update=CLEAR%20ALL")).call(),
+            ),
+        ] {
+            let Err(ureq::Error::Status(status, r)) = answer else {
+                panic!("{path}: {answer:?}");
+            };
+            let message = body(r);
+            assert_eq!(status, expected, "{path}: {message}");
+            assert!(
+                message.contains(&format!("send updates to {update}")),
+                "{message}"
+            );
+        }
+        assert_eq!(count(), "0", "{path}");
+    }
+    let mut n = 0;
+    for path in ["/kg/update", "/kg", "/update"] {
+        for send in [&as_body as &dyn Fn(&str, &str) -> _, &as_form] {
+            n += 1;
+            let r: Result<ureq::Response, ureq::Error> = send(path, &insert(n));
+            assert_eq!(r.unwrap().status(), 200, "{path}");
+            assert_eq!(count(), n.to_string(), "{path}");
+        }
+    }
+}
+
 #[test]
 fn writes_need_the_update_token_and_cors_answers_listed_origins() {
     let server = Server::bind(
@@ -1055,7 +1115,7 @@ fn writes_need_the_update_token_and_cors_answers_listed_origins() {
     assert_eq!(post(Some("Bearer a-secret")), 200);
     // A form POST, which a web page can send without a preflight, is a write as well.
     assert_eq!(
-        status(ureq::post(&format!("{base}/ds/sparql")).send_form(&[("update", "DROP ALL")])),
+        status(ureq::post(&format!("{base}/ds")).send_form(&[("update", "DROP ALL")])),
         401
     );
     let put = |auth: Option<&str>| {
@@ -1201,7 +1261,13 @@ fn endpoints_describe_themselves() {
             "{path}: {text}"
         );
         assert!(has(&graph, &sd("supportedLanguage"), &sd("SPARQL11Query")));
-        assert!(has(&graph, &sd("supportedLanguage"), &sd("SPARQL11Update")));
+        // `/sparql` and `/query` take queries only.
+        let updates = matches!(path, "/kg" | "/kg/update");
+        assert_eq!(
+            has(&graph, &sd("supportedLanguage"), &sd("SPARQL11Update")),
+            updates,
+            "{path}"
+        );
         assert!(has(&graph, &sd("name"), "http://example.com/g"), "{path}");
 
         for f in tripletrail::extension_functions() {
