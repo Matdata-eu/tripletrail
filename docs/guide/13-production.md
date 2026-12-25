@@ -252,6 +252,12 @@ tripletrail serve --location /replica --follow rail=http://leader:7878/rail --fo
 
 The replica's log has a warning when it lets more people read than its leader does.
 
+A shape pack and the shapes that you made on the Shapes page
+([chapter 6](06-validation-and-reasoning.md)) stay on the leader too, and the replica's log says so.
+Keep their files somewhere else as well: after a promotion you
+put them on the new leader, with `PUT /$/datasets/rail/shapes/pack` and
+`PUT /$/datasets/rail/shapes/files`.
+
 A replica answers queries only. `/$/status` shows how far behind it is. Leave room in its
 `--location` for the largest transaction the leader commits: the replica collects a long one in a
 file there before it applies it.
