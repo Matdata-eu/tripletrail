@@ -840,6 +840,7 @@ admin token is accepted there too. Queries need no token.
 | `POST /$/datasets/{name}/snapshot?location=` | save the dataset as a new dataset directory |
 | `POST /$/datasets/{name}/entailment?entailment=rdfs\|owl-rl\|none` | start keeping the RDFS or OWL 2 RL entailment (entailing once; `entailmentGraph=` as above) or stop. A graph that holds triples (and is not the one kept now) is refused with 409, because entailing replaces its content; give `replace=true` to replace it, as after a restart when it holds the old entailment. Moving it to another graph empties the old one. Stopping leaves the graph as it is, as data that no longer follows writes (`DROP GRAPH` it if it should go). A dataset on disk made or attached through `POST /$/datasets` keeps the setting across restarts ([in `.datasets.json`](#datasets-and-aliases-kept-across-restarts)); for a dataset of the start flags, give `--rdfs` or `--owl-rl` to keep it |
 | `POST /$/datasets/{name}/generated-shapes?generatedShapes=true\|false` | show every class in the data (`true`, the default) or only the classes that a node shape of the dataset's pack, own set or data targets (`false`; #1481): the generated node shapes of the others are hidden from every reader, as if each were named with `tts:hidesGenerated`. A declared class keeps what its generated shape found (geometry, value lists, counts); SPARQL and the data are unchanged. Readers see the change at their next request. Kept in the dataset's shapes folder (`settings.json`), so a restart, a copy, a snapshot and a store backup (`kind=store`) with its restore keep it, as they keep the own shapes (an N-Quads backup holds the data only); `GET /$/datasets/{name}` shows it as `generatedShapes`, and the `TripleTrail-Shapes` header of `…/shapes` adds `generatedShapes=false` |
+| `POST /$/datasets/{name}/on-violation?onViolation=refuse\|flag` | refuse the writes that add a violation of the dataset's shapes, or let them pass (`flag`, the default): see [Refusing writes that break the shapes](#refusing-writes-that-break-the-shapes) (#1660) |
 | `POST /$/backup/{name}` | write `<name>_<date>_<time>.nq.gz` to the backup directory in the background; 202 with a task id. The backup holds exactly what was committed when it started. With `kind=store`, write `<name>_<date>_<time>.store` instead: a copy of the dataset's store (see below) |
 | `GET /$/backups-list` | backup files, each with its kind (`nquads` or `store`), dataset, time and size |
 | `POST /$/backups/{file}/verify` | check a backup in the background; 202 with a task id, whose `quads` is what the backup holds |
@@ -849,6 +850,84 @@ admin token is accepted there too. Queries need no token.
 | `POST /$/datasets/{name}/upgrade[?dry=true]` | rewrite the files of older versions of the dataset's store in a new checkpoint, in the background, while the dataset keeps answering and taking writes, keeping a restore point first: 202 with a task id, whose `store` is what `store info` says afterwards (#516). `dry=true` answers the plan and changes nothing. A plan with a store format step, or a read-only dataset, answers `409`: run `tripletrail store upgrade` with the server stopped. Needs the admin token, or the dataset's admins |
 | `GET /$/tasks`, `GET /$/tasks/{id}` | background tasks and how they ended |
 | `GET /$/stats`, `GET /$/stats/{name}` | requests (Fuseki's keys), queries, updates, uploads, failures, triples, graphs, size on disk, memory-mapped bytes, last write, last swap, result cache hits and misses (`resultCache`), the last count of dead terms (`deadTerms`) and the dictionary's compactions (`compactions`, and what the next one waits for, `compactionWaits`, see [Operations](#operations)) |
+
+### Refusing writes that break the shapes
+
+A dataset's shapes report on its data and don't stop a write. With `onViolation=refuse`
+(#1660) a write that adds a violation is refused as a whole, and nothing of it is written:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  'http://localhost:7878/$/datasets/ds/on-violation?onViolation=refuse'
+```
+
+Setting it needs the right to change the dataset's shapes: its admins or the admin token. The
+setting is kept in the dataset's shapes folder (`settings.json`), like `generatedShapes`, so a
+restart, a copy, a snapshot and a store backup keep it, and after a
+[swap](#releasing-a-new-version-without-downtime) the new dataset has it with the shapes.
+`GET /$/datasets/{name}` shows it as `onViolation`. A dataset in memory needs a server with
+`--location` to keep it in (`409` without).
+
+**What is checked**
+
+- **Shapes:** the dataset's [pack](#shape-packs), the [shapes in its data](#shapes-in-the-data)
+  and its [own set](#a-datasets-own-shapes). Generated shapes never refuse a write: they
+  describe the data as it is. A change of the shapes holds from the next write on. Whoever may
+  write shapes in the data can change what is refused, so limit who writes to that graph.
+- **Data:** the default graph, or all graphs with `unionDefaultGraph`.
+- **Severity:** only `sh:Violation`, the default. A warning or an info never refuses a write.
+- **Only what the write adds:** a violation that was there before is no reason to refuse, so
+  the setting can go on over data with errors, and a write that repairs one of two is accepted.
+  Setting it doesn't validate the data: [validate](#shacl-service) first to know its state.
+- **The whole write:** an update of several operations, a patch or a load is judged by what it
+  leaves, so an operation may break a shape that a later one repairs.
+- A write that changes the shapes in the data is judged by the shapes as they were before it.
+  One that leaves them impossible to read is refused, as no later write could be checked.
+
+**What is refused:** SPARQL Update, [RDF Patch](#endpoints) and the Graph Store Protocol answer
+
+| Status | When |
+|---|---|
+| `422` | the write adds a violation, or leaves the shapes impossible to read |
+| `413` | a load of more than 100,000 triples, which can't be checked in one request. Load it into a new dataset, validate that and swap the alias, or set `onViolation=flag` for the load |
+| `503` | the check took longer than the request's time limit |
+
+The `422` is `application/problem+json`. It lists at most 100 violations; `resultCount` counts
+them all:
+
+```json
+{ "type": "about:blank", "title": "The write breaks the shapes of the dataset", "status": 422,
+  "detail": "Nothing was written: …", "resultCount": 1, "truncated": false,
+  "errors": [ { "focusNode": { "type": "uri", "value": "http://example.com/cat" },
+                "resultPath": "<http://example.com/name>",
+                "shapeIri": "http://example.com/PersonShape-3f9c0a7d51e2b864",
+                "sourceConstraintComponent": { "type": "uri", "value": "http://www.w3.org/ns/shacl#MinCountConstraintComponent" },
+                "messages": [ "A person has a name" ] } ] }
+```
+
+`judgedNode` is the node the write affected, when it is not the focus node itself. With an RDF
+type first in `Accept`, such as `text/turtle`, the answer is a SHACL report instead.
+
+The check reads all the data, whatever the caller may read. A caller who may not read
+everything gets a violation's nodes and values only where the write itself named them or where
+they may read them; otherwise the violation has its shape and message alone. That a write is
+refused still tells something: with a shape that keeps emails unique, a caller who may add a
+person learns that an email is taken, though not by whom.
+
+**What it costs:** a write checks only the nodes it can affect. Shapes with `sh:sparql` can make
+it check many more, and [rules](validation-and-reasoning.md#shacl-af-rules) run before and after
+a write that changes what they read. The answer to setting `refuse` names those shapes as
+`slowShapes`, each with a `reason`: `sparql` or `rules`. Shapes that can't be read are a `409`,
+and the setting stays as it was.
+
+**What else writes**
+
+- The REST and GraphQL APIs, the RDF4J API, pipelines, lifting and the server's own jobs write
+  through the same check, so nothing passes it, but they answer with a plain message instead of
+  the list of violations.
+- A [pipeline](#pipelines) step with `clear: true` fails on such a dataset before it empties the
+  graph, because the data that follows could be refused.
+- `tripletrail load`, `pipeline run` and other commands on the dataset's directory don't check.
 
 ### Dataset profile
 
@@ -2034,7 +2113,8 @@ kind key naming its files (a file, a folder, or a list), relative to the `pipeli
 
 Every step may also have `name` (its number and kind by default), `graph` (the graph it writes or
 exports; an update names its own), `clear: true` (drop `graph` before the step, so running it
-again replaces what it wrote), `variables:` (a map of name to value that this step binds over the
+again replaces what it wrote; refused on a dataset that
+[refuses writes](#refusing-writes-that-break-the-shapes)), `variables:` (a map of name to value that this step binds over the
 parameters, with `${name}` in a value being a parameter's value) and `timeout` (seconds). `parameters:` gives defaults for
 parameters, which `-v name=value` overrides; they bind as for `tripletrail lift`: `?_name` is the
 literal value, `?_name_iri` the IRI, `?_name_number` the number, in lift queries, updates and
