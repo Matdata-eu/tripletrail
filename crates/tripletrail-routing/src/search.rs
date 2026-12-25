@@ -221,6 +221,53 @@ pub fn dijkstra(
     targets.iter().map(|&t| space.path_to(source, t)).collect()
 }
 
+/// The paths to the `count` targets nearest to `source`, and to those as far as the last of
+/// them, one entry per target (`None` for the others). Stops there, so targets further away
+/// cost nothing. `source` itself is not counted.
+///
+/// `is_target` says of each vertex whether it is one of `targets`: a caller with many sources
+/// makes it once.
+pub fn dijkstra_nearest(
+    graph: &Graph,
+    space: &mut SearchSpace,
+    source: u32,
+    targets: &[u32],
+    is_target: &[bool],
+    count: usize,
+) -> Vec<Option<Path>> {
+    space.reset(graph.num_vertices());
+    space.start(source, 0.0);
+    let mut found = 0;
+    let mut last = f64::INFINITY;
+    while let Some(Item { key: d, node: u }) = space.heap.pop() {
+        if d > last || crate::cancel::stopped() {
+            break;
+        }
+        if space.settled[u as usize] || d > space.dist[u as usize] {
+            continue;
+        }
+        space.settled[u as usize] = true;
+        if is_target[u as usize] && u != source {
+            found += 1;
+            if found == count {
+                last = d;
+            }
+        }
+        for (v, w, e) in graph.fwd.arcs(u) {
+            let nd = d + w;
+            space.relax(v, nd, nd, u, e, w);
+        }
+    }
+    targets
+        .iter()
+        .map(|&t| {
+            space.settled[t as usize]
+                .then(|| space.path_to(source, t))
+                .flatten()
+        })
+        .collect()
+}
+
 /// The cheapest path from any of `sources` to any of `targets` using only arcs whose edge
 /// `allow` accepts (a corridor). `allow` is called once per arc scanned, so it should be a
 /// lookup, such as a bitset.

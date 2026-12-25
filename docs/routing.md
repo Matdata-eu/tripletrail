@@ -172,6 +172,25 @@ along its edge in each direction the edge allows.
 `pgr:end_vid`, such as the closest depot or siding; `pgr:cap n` returns the `n` nearest, numbered
 by `pgr:path_id`. `pgr_dijkstraNearCost` returns only their costs.
 
+With several starts, `cap` counts over all of them together, as in pgRouting. `pgr:global false`
+counts it for each start: with `pgr:cap 1`, the nearest depot of each order, and no row for an
+order that reaches none. The rows come cheapest first either way. The search from each start
+stops at its `cap` nearest ends, so many far depots add little. When the starts and the ends are
+both [variables](#vertices-from-the-data), each start is searched with its own ends, so `cap`
+always counts for each start.
+
+```sparql
+SELECT ?order ?depot ?km WHERE {
+  ?order a ex:Order .
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function pgr:pgr_dijkstraNearCost ; pgr:global false ;
+       pgr:start_vid ?order ; pgr:end_vid ex:depot1, ex:depot2 ;
+       pgr:end_vid ?depot ; pgr:agg_cost ?km .
+    { SELECT ?id ?source ?target ?cost WHERE { ?id ex:from ?source ; ex:to ?target ; ex:length ?cost } }
+  }
+}
+```
+
 ### Via points
 
 `pgr_dijkstraVia` takes the vertices to visit as repeated `pgr:via`, in the
