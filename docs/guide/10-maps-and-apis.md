@@ -1841,6 +1841,21 @@ curl -s http://localhost:7878/ds/tiles/style.json | grep -oF "/ds/tiles/all/{z}/
 builds its own tile URLs adds its filters after it with `&`. The map's style, facets and
 search answers carry the token in a `TripleTrail-Tile-Version` header too.
 
+Right after a write, a tile may still be drawn from the data before it, for a moment and also
+under the new token. `/ds/tiles/version` says so with `"tilesBehind":true`. A page that asked for
+tiles meanwhile looks again until it is `false`, and then asks for its tiles once more. The Map
+page does this by itself. Without a write under way it is `false`:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/tiles/version | grep -o '"tilesBehind":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"tilesBehind":false
+```
+
 A tile asked with the current token may be kept for an hour without asking again
 (`--tile-max-age`, see the production chapter): an anonymous caller's tile says so to a CDN or
 proxy in front too, so the next visitors get it from there.
