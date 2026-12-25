@@ -2605,6 +2605,14 @@ fn validate(
     for file in lookup {
         load_file(&engine, file, Some(LOOKUP_GRAPH))?;
     }
+    let shapes_from = match shapes {
+        [] => format!("graph <{}>", shapes_graph.unwrap_or(SHAPES_GRAPH)),
+        files => files
+            .iter()
+            .map(|f| f.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
     let mut lookups = lookup_graphs
         .iter()
         .map(|g| given_graph(&engine, "--lookup-graph", g, &[]))
@@ -2639,30 +2647,71 @@ fn validate(
     let mut error = None;
     let mut results = 0usize;
     let started = std::time::Instant::now();
-    let conforms = engine.validate_report_with(&shapes, data, &lookups, stats, &mut |t| {
-        if t.predicate.as_str() == "http://www.w3.org/ns/shacl#result" {
-            results += 1;
-        }
-        if error.is_none()
-            && let Err(e) = writer.serialize_triple(&t)
-        {
-            error = Some(e);
-        }
-    })?;
+    let (conforms, checked) =
+        engine.validate_report_checked(&shapes, data, &lookups, stats, &mut |t| {
+            if t.predicate.as_str() == "http://www.w3.org/ns/shacl#result" {
+                results += 1;
+            }
+            if error.is_none()
+                && let Err(e) = writer.serialize_triple(&t)
+            {
+                error = Some(e);
+            }
+        })?;
     if let Some(e) = error {
         return Err(e.into());
     }
     writer.finish()?;
+    if let Some(warning) = nothing_checked(&checked, &shapes_from) {
+        eprintln!("warning: {warning}");
+    }
+    let counted = |n: usize, one: &str| {
+        let n_text = grouped(n as u64);
+        format!("{n_text} {one}{}", if n == 1 { "" } else { "s" })
+    };
     eprintln!(
-        "{} in {:.1} s: {results} results",
+        "{} in {:.1} s: {}, {}, {}",
         if conforms {
             "conforms"
         } else {
             "does not conform"
         },
-        started.elapsed().as_secs_f64()
+        started.elapsed().as_secs_f64(),
+        counted(checked.targeted.len(), "shape"),
+        counted(checked.focus_nodes(), "focus node"),
+        counted(results, "result"),
     );
     Ok(conforms)
+}
+
+/// What to warn of when a validation checked nothing, or not all it seems to (#1726): the
+/// shapes graph (`from`: its files or its name) has no shape, none with a target, or shapes
+/// whose targets select no node of the data.
+fn nothing_checked(checked: &tripletrail::shacl::Checked, from: &str) -> Option<String> {
+    /// Shapes named at most.
+    const NAMED: usize = 5;
+    if checked.shapes == 0 {
+        return Some(format!("{from}: no shapes found, so nothing was checked"));
+    }
+    if checked.targeted.is_empty() {
+        return Some(format!(
+            "{from}: no shape has a target, so nothing was checked"
+        ));
+    }
+    let unmatched: Vec<String> = checked.unmatched().map(ToString::to_string).collect();
+    if unmatched.is_empty() {
+        return None;
+    }
+    let more = match unmatched.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    Some(format!(
+        "{} of {} shapes matched no data: {}{more}",
+        unmatched.len(),
+        checked.targeted.len(),
+        unmatched[..unmatched.len().min(NAMED)].join(", ")
+    ))
 }
 
 /// `tripletrail entail --regime`.
