@@ -75,20 +75,50 @@
     return out;
   }
 
+  /** One problem in words. A refused write (#1662) also breaks the shapes at other records:
+   *  those are named, with the property and the value, unless the record is `own`. */
+  function said(e, own) {
+    const message = e.message || e.constraint || "Not allowed";
+    if (e.key || !e.focusNode || e.focusNode === own) return message;
+    const path = (e.resultPath || "").replace(/^<([^<>]*)>$/, "$1");
+    const value = e.value == null ? "" : typeof e.value === "object" ? JSON.stringify(e.value) : String(e.value);
+    const at = [shortName(e.focusNode), path && shortName(path)].filter(Boolean).join(", ");
+    return at + (value ? " (" + (/^[a-z][a-z0-9+.-]*:\S+$/i.test(value) ? shortName(value) : value) + ")" : "") + ": " + message;
+  }
+
   /** The problems of a 422 (`application/problem+json`, `errors`) or of a dry run
-   *  (`violations`) by key; those of no key under "". */
-  function problemsByKey(problem) {
+   *  (`violations`) of the record `own` by key; those of no key under "". */
+  function problemsByKey(problem, own) {
     const out = {};
     for (const e of (problem && (problem.errors || problem.violations)) || []) {
-      const k = e.key || "";
-      (out[k] ||= []).push(e.message || e.constraint || "Not allowed");
+      const list = (out[e.key || ""] ||= []);
+      const message = said(e, own);
+      if (!list.includes(message)) list.push(message);
+    }
+    if (problem && problem.resultCount > (problem.errors || []).length) {
+      (out[""] ||= []).push("And " + (problem.resultCount - (problem.errors || []).length) + " more.");
     }
     return out;
+  }
+
+  /** What a dry run that answers `refused` says (#1662): the violations that the write would
+   *  add are errors, those that the record keeps are warnings. As `show` takes them. */
+  function refusedByKey(answer, own) {
+    const errors = problemsByKey({ errors: answer.errors, resultCount: answer.resultCount }, own);
+    const kept = problemsByKey({ violations: answer.violations || [] });
+    for (const [k, list] of Object.entries(kept)) {
+      kept[k] = list.filter((m) => !(errors[k] || []).includes(m));
+      if (!kept[k].length) delete kept[k];
+    }
+    return { errors, kept };
   }
 
   /** Why the server checked nothing, when the shapes can't be used (#1723): the message of the
    *  one item it then gives as `violations`. Null when it did check. */
   const notChecked = (list) => ((list || []).find((v) => v.constraint === "notChecked") || {}).message || null;
+  /** Whether a write's 422 is that of a dataset that refuses what breaks its shapes (#1662). */
+  const isRefusal = (json) => !!json && json.status === 422 && typeof json.resultCount === "number";
+  const REFUSED = "This dataset refuses writes that break its shapes.";
   /** The key of that message in `flagsByKey`: no key of the REST API has a space. */
   const NOT_CHECKED = "not checked";
 
@@ -248,7 +278,7 @@
     let checking = null;
     let checkedFor = null;
     let answered = {}; // the server's last problems, by key
-    let warned = false; // they are the shapes' violations, which do not stop a save
+    let warnings = {}; // the shapes' violations that do not stop a save, by key
     const unpicked = new Map(); // a reference box whose text names no record: its id → key
     const pending = new Set(); // the lookups of reference boxes just left (#578)
     const redraw = []; // each field's draw
@@ -266,20 +296,30 @@
       // has no feature to ask about).
       let refused = geo && geo.error ? geo.error.message : null;
       let geoFlags = [];
+      let geoErrors = null; // of a geometry that the shapes refuse, by key
       if (!refused && geoChanged() && ctx.iri) {
         const g = await call("PATCH", items + enc(ctx.iri) + "?dry=true", { geometry: geo.now }, geo.etag ? { "If-Match": geo.etag } : {});
         if (text !== checkedFor) return;
-        if (g.status === 200) geoFlags = ((g.json && g.json.violations) || []).map((v) => v.message || "Breaks the shapes");
+        if (g.status === 200 && g.json && g.json.refused) geoErrors = refusedByKey(g.json, ctx.iri).errors;
+        else if (g.status === 200) geoFlags = ((g.json && g.json.violations) || []).map((v) => v.message || "Breaks the shapes");
         else if (g.status !== 412) refused = g.text || "Cannot be written: " + g.status;
       }
       const flagged = r.status === 200 ? problemsByKey({ violations: (r.json && r.json.violations) || [] }) : {};
       if (geoFlags.length) flagged[geoKey.key] = [...(flagged[geoKey.key] || []), ...geoFlags];
       // The text's own error is shown at the text; the server's under the map.
       const byServer = refused && !(geo && geo.error) ? { [geoKey.key]: [refused] } : {};
-      if (r.status === 422) show({ ...problemsByKey(r.json), ...byServer }, false);
-      else if (refused) show(byServer, false);
-      else show(flagged, true);
+      // A dataset that refuses what breaks its shapes (#1662) would refuse this.
+      const refusing = (r.status === 200 && r.json && r.json.refused) || geoErrors;
+      if (r.status === 422) show({ ...problemsByKey(r.json, ctx.iri), ...byServer });
+      else if (refusing) {
+        const { errors, kept } = r.json.refused ? refusedByKey(r.json, ctx.iri) : { errors: {}, kept: flagged };
+        for (const [k, list] of Object.entries({ ...geoErrors, ...byServer })) errors[k] = [...(errors[k] || []), ...list];
+        show(errors, kept);
+      }
+      else if (refused) show(byServer);
+      else show({}, flagged);
       status.textContent = unpicked.size ? "Pick the records marked below."
+        : refusing ? REFUSED + " Fix what is marked below."
         : refused ? "Fix the fields marked below."
         : r.status === 200 && notChecked(r.json && r.json.violations) ? "Can be saved, but could not be checked against the shapes."
         : r.status === 200 && Object.keys(flagged).length ? "Can be saved, but breaks the shapes as marked below."
@@ -289,11 +329,14 @@
         : r.text || "Cannot be saved: " + r.status;
     }
     const later = () => { clearTimeout(checking); checking = setTimeout(check, 400); };
-    function show(server, warn) {
-      if (server) { answered = server; warned = !!warn; }
+    /** Shows the server's problems by key: `errors` stop a save, `kept` do not. Without them
+     *  the last ones, with what the form itself finds. */
+    function show(errors, kept) {
+      if (errors) { answered = errors; warnings = kept || {}; }
       // Each message with whether it is a warning (a shape's violation) or an error.
       const byKey = {};
-      for (const [k, list] of Object.entries(answered)) byKey[k] = list.map((m) => [m, warned]);
+      for (const [k, list] of Object.entries(answered)) byKey[k] = list.map((m) => [m, false]);
+      for (const [k, list] of Object.entries(warnings)) (byKey[k] ||= []).push(...list.map((m) => [m, true]));
       for (const k of new Set(unpicked.values())) (byKey[k] ||= []).unshift(["Pick a record from the list, or give an IRI.", false]);
       const draw = (node, list) => {
         node.replaceChildren(...list.map(([m, w]) => el("span", w ? { class: "warn" } : {}, m)));
@@ -478,7 +521,7 @@
             const g = await saveGeometry(iri, !r);
             if (!g.ok && !r) {
               if (g.status === 412) status.textContent = "Someone changed the record since you opened it: open it again.";
-              else { show({ [geoKey.key]: [g.text] }, false); status.textContent = "Not saved: fix the fields marked below."; }
+              else { show(isRefusal(g.json) ? problemsByKey(g.json, iri) : { [geoKey.key]: [g.text] }); status.textContent = "Not saved: fix the fields marked below."; }
               return;
             }
             if (!g.ok) {
@@ -493,7 +536,11 @@
           ctx.saved(iri);
           return;
         }
-        if (r.status === 422) { show(problemsByKey(r.json), false); status.textContent = "Not saved: fix the fields marked below."; return; }
+        if (r.status === 422) {
+          show(problemsByKey(r.json, ctx.iri));
+          status.textContent = isRefusal(r.json) ? "Not saved. " + REFUSED + " Fix what is marked below." : "Not saved: fix the fields marked below.";
+          return;
+        }
         if (r.status === 412) again = await conflict(body);
         else status.textContent = "Not saved: " + (r.text || r.status);
       } finally { save.disabled = false; }
@@ -518,7 +565,7 @@
         tag = now.etag;
       }
       const g = await call("PATCH", items + enc(iri), { geometry: geo.now }, tag ? { "If-Match": tag } : {});
-      return { ok: g.status === 200, status: g.status, text: g.text || String(g.status), flagged: g.flagged };
+      return { ok: g.status === 200, status: g.status, text: g.text || String(g.status), json: g.json, flagged: g.flagged };
     }
 
     /** Someone changed the record since it was read: their values against these, by key.
@@ -555,9 +602,15 @@
       return choice;
     }
 
+    /** Why a dataset that refuses what breaks its shapes keeps the record (#1662). */
+    function undeletable(answer) {
+      show(refusedByKey(answer, ctx.iri).errors);
+      status.textContent = "Not deleted. " + REFUSED + " What the delete would break is listed above.";
+    }
     if (del) del.onclick = async () => {
       const dry = await call("DELETE", api + "/" + enc(ctx.iri) + "?dry=true", undefined, etag ? { "If-Match": etag } : {});
       if (dry.status !== 200) { status.textContent = "Cannot be deleted: " + (dry.text || dry.status); return; }
+      if (dry.json && dry.json.refused) { undeletable(dry.json); return; }
       const links = (dry.json && dry.json.referencedBy) || 0;
       const answer = await ui.confirmDialog("Delete " + title,
         // Counted under the caller's view: links they cannot read are not in it.
@@ -566,6 +619,7 @@
       if (!answer.ok) return;
       const r = await call("DELETE", api + "/" + enc(ctx.iri), undefined, etag ? { "If-Match": etag } : {});
       if (r.status === 204) { ui.toast("Deleted", "ok"); ctx.deleted(); return; }
+      if (isRefusal(r.json)) { undeletable(r.json); return; }
       status.textContent = r.status === 412 ? "Someone changed the record since you opened it: open it again." : "Not deleted: " + (r.text || r.status);
     };
 
@@ -582,7 +636,7 @@
     if (!ctx.iri) later();
   }
 
-  const api = { open, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
+  const api = { open, violations, said, refusedByKey, isRefusal, REFUSED, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);

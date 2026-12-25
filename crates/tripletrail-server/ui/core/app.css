@@ -1604,6 +1604,13 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .ri-done h3 { margin: 0; font-size: 20px; }
 .ri-tick { width: 52px; height: 52px; border-radius: 26px; display: flex; align-items: center; justify-content: center; font-size: 26px; background: color-mix(in srgb, var(--ok) 18%, var(--surface)); }
 /* A dataset's limits (#18): two fields a row, one on a phone. */
+.checks-choice { border: 0; margin: 0; padding: 0; min-inline-size: 0; display: flex; flex-direction: column; gap: 12px; }
+.checks-choice legend { padding: 0; margin-bottom: 10px; font-weight: 600; }
+.checks-choice .check { align-items: flex-start; }
+.refused { margin: 8px 0; color: var(--text); padding: 8px 12px; border-left: 3px solid var(--danger); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); }
+.refused p { margin: 0 0 6px; }
+#yasgui .redOutline:has(> .refused) { border: 0; padding: 0; }
+.refused td { overflow-wrap: anywhere; }
 .limits-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
 .limits-grid .row { grid-column: 1 / -1; margin-top: 12px; }
 @media (max-width: 560px) { .limits-grid { grid-template-columns: 1fr; } }

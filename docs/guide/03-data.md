@@ -341,7 +341,9 @@ https://example.org/rail#S04,200
 ```
 
 On the Query page of the web UI, an update runs like a query: one that succeeds says
-"Update succeeded." under the editor, and one that fails shows the server's error.
+"Update succeeded." under the editor, and one that fails shows the server's error. On a dataset that
+[refuses writes that break its shapes](06-validation-and-reasoning.md#refuse-writes-that-break-the-shapes),
+a refused update or upload shows a table of what it would break.
 
 From the command line, send an update the same way as a query, as `update=`:
 

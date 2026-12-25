@@ -408,7 +408,7 @@
   // ---------- one dataset (#1211): a header, an "Open in" row, and sections by task ----------
   let current = null;
   /** The dialog's sections: a dataset's, and an alias's. */
-  const DS_SECTIONS = [["overview", "Overview"], ["connect", "Connect"], ["add", "Add data"], ["limits", "Limits"], ["maint", "Maintenance"]];
+  const DS_SECTIONS = [["overview", "Overview"], ["connect", "Connect"], ["add", "Add data"], ["checks", "Write checks"], ["limits", "Limits"], ["maint", "Maintenance"]];
   const ALIAS_SECTIONS = [["overview", "Overview"], ["connect", "Connect"], ["swap", "Swap target"], ["maint", "Remove alias"]];
   let dsSection = "overview";
   /** Shows one section of the dialog, and keeps it in the page's link (`?section=`). */
@@ -509,7 +509,7 @@
       el("div", { class: "ds-connect-label" }, label),
       el("div", { class: "grow" }, el("div", { class: "mono small ds-connect-url" }, url), el("div", { class: "muted small" }, hint)),
       copyButton(url, label + " URL"))));
-    if (!ds.alias) showLimits(ds);
+    if (!ds.alias) { showLimits(ds); showChecks(ds); }
     $("#upload-msg").textContent = "";
     $("#upload-progress").hidden = true;
     if (!d.open) { adding = []; $("#upload-files").replaceChildren(); $("#upload-file").value = ""; }
@@ -595,6 +595,73 @@
     finally { for (const f of fields) f.disabled = false; }
   });
 
+  // ---------- what a dataset does with writes that break its shapes (#1662) ----------
+  const checks = { form: $("#checks-form"), save: $("#checks-save"), now: $("#checks-now"), msg: $("#checks-msg") };
+  let counting = null; // the count that runs, to stop when the choice or the dataset changes
+  const chosenCheck = () => checks.form.elements.onViolation.value;
+  /** Fills the form with the dataset's setting. */
+  function showChecks(ds) {
+    if (counting) counting.abort();
+    checks.form.elements.onViolation.value = ds.onViolation === "refuse" ? "refuse" : "flag";
+    checks.now.textContent = "";
+    checks.msg.replaceChildren();
+    checks.save.disabled = true;
+  }
+  const mayNot = (e) => e.status === 401 || e.status === 403;
+  /** How many violations the dataset has now, before it starts to refuse writes: an admin's
+   *  validation, by the shapes as they are. */
+  async function countViolations(ds) {
+    const run = (counting = new AbortController());
+    const kept = " They stay as they are and block no other write: only a write that adds one is refused.";
+    checks.now.textContent = "Counting the violations that the data has now… You can save without waiting.";
+    let said;
+    try {
+      const r = await api("POST", `/$/datasets/${encodeURIComponent(ds.name)}/shapes/edit`, { params: { dry: "true", validate: "true" }, body: "{}", type: "application/json", signal: run.signal });
+      const v = r.validation || {};
+      if (v.status !== "done") throw new Error(v.error || "the validation failed");
+      said = v.violations ? `The data has ${fmtNum(v.violations)} ${v.violations === 1 ? "violation" : "violations"} now.` + kept
+        : "The data has no violations now.";
+    } catch (e) {
+      if (run.signal.aborted) return;
+      said = mayNot(e) ? "Only an administrator of this dataset can change this."
+        : "The violations could not be counted: " + e.message.replace(/\.$/, "") + ". Those the data has block no other write.";
+      if (mayNot(e)) checks.save.disabled = true;
+    }
+    if (counting === run && current && current.name === ds.name) checks.now.textContent = said;
+  }
+  checks.form.addEventListener("change", () => {
+    if (!current) return;
+    if (counting) counting.abort();
+    checks.msg.replaceChildren();
+    checks.now.textContent = "";
+    const changed = chosenCheck() !== (current.onViolation || "flag");
+    checks.save.disabled = !changed;
+    if (changed && chosenCheck() === "refuse") countViolations(current);
+  });
+  checks.form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!current || checks.save.disabled) return;
+    const ds = current, setting = chosenCheck();
+    const fields = [...checks.form.elements];
+    for (const f of fields) f.disabled = true;
+    checks.msg.textContent = "Saving…";
+    try {
+      const r = await api("POST", `/$/datasets/${encodeURIComponent(ds.name)}/on-violation`, { params: { onViolation: setting } });
+      ds.onViolation = r.onViolation;
+      if (current !== ds) return;
+      const slow = r.slowShapes || [];
+      const why = { sparql: "has a SPARQL constraint", rules: "has rules" };
+      checks.msg.replaceChildren(r.onViolation === "refuse" ? "Saved. A write that adds a violation is refused from now on." : "Saved. Every write passes from now on.",
+        ...(slow.length ? [el("p", {}, slow.length === 1 ? "This shape makes writes slower:" : "These shapes make writes slower:"),
+          el("ul", {}, slow.map((s) => el("li", {}, el("span", { class: "mono", title: s.shape }, s.shape), " " + (why[s.reason] || s.reason))))] : []));
+    } catch (err) {
+      if (current === ds) checks.msg.replaceChildren(el("span", { class: "error" }, "Not saved: " + (mayNot(err) ? "only an administrator of this dataset can change this." : err.message)));
+    } finally {
+      for (const f of fields) f.disabled = false;
+      checks.save.disabled = !current || chosenCheck() === (current.onViolation || "flag");
+    }
+  });
+
   async function backup(ds) {
     try {
       const r = await api("POST", "/$/backup/" + encodeURIComponent(ds.name));
@@ -662,6 +729,9 @@
   async function chooseFiles(files) {
     adding = await Promise.all([...files].map(async (file) => ({ file, how: (await isRdf(file)) ? "rdf" : "lift" })));
     $("#upload-msg").textContent = "";
+    drawAdding();
+  }
+  function drawAdding() {
     $("#upload-files").replaceChildren(...adding.map((a) => el("li", {},
       el("span", { class: "grow" }, a.file.name, el("span", { class: "muted small" }, " " + fmtBytes(a.file.size))),
       el("select", { "aria-label": "How to add " + a.file.name, onchange: (e) => { a.how = e.target.value; } },
@@ -699,7 +769,7 @@
       xhr.onload = () => {
         bar.hidden = true;
         if (xhr.status < 300) done(((performance.now() - started) / 1000).toFixed(1));
-        else failed(new Error(`${file.name} failed (${xhr.status}): ${xhr.responseText}`));
+        else failed(Object.assign(new Error(`${file.name} failed (${xhr.status}): ${xhr.responseText}`), { refusal: Kit.refusal(xhr.responseText) }));
       };
       xhr.onerror = () => { bar.hidden = true; failed(new Error(file.name + ": the upload failed: the connection was lost.")); };
       xhr.send(file);
@@ -713,7 +783,15 @@
     const loaded = [];
     for (const f of rdf) {
       try { loaded.push(`${f.name} in ${await loadRdf(name, f)} s`); }
-      catch (e) { $("#upload-msg").textContent = e.message; return; }
+      catch (e) {
+        // Refused for the shapes (#1662): the files stay chosen, the ones before it are loaded.
+        const before = loaded.length ? "Loaded " + loaded.join(", ") + ". " : "";
+        adding = adding.filter((a) => a.how !== "rdf" || rdf.indexOf(a.file) >= loaded.length);
+        drawAdding();
+        if (e.refusal) $("#upload-msg").replaceChildren(before + "Not loaded: " + f.name + ".", Kit.refusalBox(e.refusal));
+        else $("#upload-msg").textContent = before + e.message;
+        return;
+      }
     }
     adding = [];
     $("#upload-files").replaceChildren();

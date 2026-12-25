@@ -3,6 +3,8 @@
 // as it was; the tools get these through the `ui` the shell gives them. An ES module;
 // the admin pages read it as `window.TripleTrailKit` (admin/modules.js).
 
+import { t } from "./text.js";
+
 const $ = (sel, root = document) => root.querySelector(sel);
 
 // ---------- storage (may be unavailable: private windows, blocked site data) ----------
@@ -122,6 +124,50 @@ const client = ({ headers: extra = () => ({}), unauthorized = () => {} } = {}) =
   try { return JSON.parse(text); } catch (e) { return text; }
 };
 
+// ---------- a write refused for the shapes (#1662) ----------
+/** The end of an IRI, for a table; other text as it is. */
+function localName(iri) {
+  const end = /^[a-z][a-z0-9+.-]*:\S+$/i.test(iri) ? iri.replace(/[#/]+$/, "").split(/[#/]/).pop() : iri;
+  try { return decodeURIComponent(end) || iri; } catch (e) { return end || iri; }
+}
+/** The violations that a write would have added, when `answer` (its problem document, or the
+ *  text of it) says that the dataset refused it for its shapes; else null. SPARQL's and the
+ *  REST API's answers both: `{count, list: [{node, path, value, message, shape}]}`, where
+ *  `node`, `path` and `value` are null when the answer leaves them out. */
+function refusal(answer) {
+  let p = answer;
+  if (typeof p === "string") { try { p = JSON.parse(p); } catch (e) { return null; } }
+  if (!p || p.status !== 422 || typeof p.resultCount !== "number" || !Array.isArray(p.errors)) return null;
+  const text = (v) => (v == null ? null
+    : typeof v !== "object" ? String(v)
+    : v.type === "bnode" ? t("refused.unnamed")
+    : v.value != null ? String(v.value) : v.id || JSON.stringify(v));
+  return {
+    count: p.resultCount,
+    list: p.errors.map((e) => {
+      const shape = e.shape || e.shapeIri || "";
+      return {
+        node: text(e.judgedNode || e.focusNode),
+        path: e.key || (e.resultPath ? e.resultPath.replace(/^<([^<>]*)>$/, "$1") : null),
+        value: text(e.value),
+        message: e.message || (e.messages || [])[0] || t("refused.fails", { shape: localName(shape) }),
+        shape,
+      };
+    }),
+  };
+}
+/** That, as a table that a screen reader announces. */
+function refusalBox(r) {
+  const cell = (text, none) => el("td", text == null ? { class: "muted" } : { title: text }, text == null ? none : localName(text));
+  return el("div", { class: "refused", role: "alert" },
+    el("p", {}, r.count === 1 ? t("refused.one") : t("refused.many", { n: fmtNum(r.count) })),
+    r.list.length ? el("div", { class: "table-wrap" }, el("table", { class: "grid small" },
+      el("thead", {}, el("tr", {}, [t("refused.resource"), t("refused.property"), t("refused.value"), t("refused.wrong")].map((h) => el("th", { scope: "col" }, h)))),
+      el("tbody", {}, r.list.map((x) => el("tr", {}, cell(x.node, t("refused.hidden")), cell(x.path, ""), cell(x.value, ""),
+        el("td", { title: x.shape }, x.message)))))) : null,
+    r.count > r.list.length ? el("p", { class: "muted small" }, t("refused.first", { shown: r.list.length, n: fmtNum(r.count) })) : null);
+}
+
 // ---------- a dataset's shapes profile (#1401) ----------
 /** The readers that take a shapes profile (#1367): Search, Describe and the Map's tiles and
  *  OGC API. Other services of a dataset (`sparql`, `query`, `update`, `data`...) get none. */
@@ -201,4 +247,4 @@ function skipLink() {
   });
 }
 
-export { skipLink, gridRoles, showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };
+export { skipLink, gridRoles, showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, refusal, refusalBox, profiled, fetcher };

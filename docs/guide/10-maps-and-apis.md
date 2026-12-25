@@ -1143,6 +1143,12 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   warning, and **Save** saves the record all the same: the shapes flag what is wrong, they do
   not stop you from saving a record you will finish later. Only what cannot be written at all,
   such as text in a number box, shows as an error, and then **Save** refuses.
+- On a dataset that [refuses writes that break its
+  shapes](06-validation-and-reasoning.md#refuse-writes-that-break-the-shapes), what the change
+  would break shows as an error instead, before you save. **Save** and **Delete** then say that
+  nothing was written and why, also when the reason is another record, such as a section that
+  starts at the station you delete. Your values stay in the form. A grid's changes and a CSV
+  file's rows are marked in the same way. What the record broke before stays a warning.
 - A saved record that breaks the shapes says so where it is read, not only while it is edited:
   when you may write it, the record shows "This record breaks the shapes" above its values and
   the shape's message (its `sh:message`, else "Breaks the shapes") under each value concerned,

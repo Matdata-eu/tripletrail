@@ -117,7 +117,8 @@
     return operations(cls, back, tags);
   }
 
-  /** The problems of a refused batch by record IRI: its message and the keys it names. */
+  /** The problems of a refused batch by record IRI: its message and the keys it names. What the
+   *  shapes refuse at none of the records (#1662) is under "". */
   function refusals(ops, answer) {
     const out = new Map();
     for (const r of (answer && answer.results) || []) {
@@ -126,6 +127,8 @@
       if (!op) continue;
       out.set(op.id, { message: r.message || "Cannot be written", keys: ((r.errors || []).map((e) => e.key).filter(Boolean)), errors: r.errors || [] });
     }
+    const others = (answer && answer.errors) || [];
+    if (others.length) out.set("", { message: "", keys: [], errors: others });
     return out;
   }
 
@@ -213,8 +216,8 @@
       if (note) parts.push(el("span", { class: "records-pending-note" + (kind ? " " + kind : ""), role: kind === "error" ? "alert" : null }, note));
       if (refused.size) {
         parts.push(el("ul", { class: "records-refused" }, [...refused].map(([iri, r]) => el("li", {},
-          el("strong", {}, (read.get(iri) && read.get(iri).label) || iri), ": ",
-          r.errors.length ? r.errors.map((e) => (e.key ? e.key + ": " : "") + (e.message || "")).join("; ") : r.message))));
+          iri ? [el("strong", {}, (read.get(iri) && read.get(iri).label) || iri), ": "] : null,
+          r.errors.length ? r.errors.map((e) => (e.key ? e.key + ": " : "") + window.TripleTrailRecordEdit.said(e, iri)).join("; ") : r.message))));
       }
       ctx.bar.replaceChildren(...parts);
       ctx.bar.hidden = false;
@@ -461,8 +464,11 @@
       }
       if (r.json && r.json.results) {
         refused = refusals(ops, r.json);
-        redrawRows([...refused.keys()]);
-        drawBar("Nothing was saved: " + refused.size + (refused.size === 1 ? " record was" : " records were") + " refused, as marked below.", "error");
+        const n = refused.size - (refused.has("") ? 1 : 0);
+        redrawRows([...refused.keys()].filter(Boolean));
+        // For the shapes (#1662): the changes stay in the bar, to repair and save again.
+        const why = r.json.refused ? " " + window.TripleTrailRecordEdit.REFUSED : "";
+        drawBar("Nothing was saved" + (n ? ": " + n + (n === 1 ? " record was" : " records were") + " refused, as marked below." : ", for the reasons below.") + why, "error");
       } else {
         drawBar("Nothing was saved: " + (r.text || r.status), "error");
       }

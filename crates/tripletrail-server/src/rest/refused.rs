@@ -94,19 +94,8 @@ fn error(v: &SeenViolation<'_>, writes: &[(&ApiSet, &Plan)], lang: &str) -> (Opt
         e.insert("value".into(), json);
     }
     e.insert("constraint".into(), constraint_name(v.component()).into());
-    // In the reader's language (#2007).
-    let message = v
-        .messages
-        .iter()
-        .filter_map(|m| match m {
-            Term::Literal(l) => {
-                let rank = crate::tiles::label_rank(l.language(), lang);
-                Some((rank, l.language(), l.value()))
-            }
-            _ => None,
-        })
-        .min()
-        .map_or_else(|| default_message(&e), |(_, _, text)| text.to_owned());
+    let message =
+        on_violation::message(v, lang).map_or_else(|| default_message(&e), ToOwned::to_owned);
     e.insert("message".into(), message.into());
     e.insert("shape".into(), v.shape().to_string().into());
     // Else the write that names the resource, as one that uses what another record has.

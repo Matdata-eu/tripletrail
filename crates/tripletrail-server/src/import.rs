@@ -642,20 +642,26 @@ pub(crate) fn route(
             };
             let before = count(engine)?;
             let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            reading
-                .update_with_options(
-                    &update.to_string(),
-                    &tripletrail::UpdateOptions {
-                        base_iri: None,
-                        using: None,
-                        readable: context.readable.clone(),
-                        writable: context.writable.clone(),
-                        deletable: context.deletable.clone(),
-                        row_rules: context.row_rules.clone(),
-                        substitutions: Vec::new(),
-                    },
-                )
-                .map_err(|e| caller_error(e.into()))?;
+            let written = reading.update_with_options(
+                &update.to_string(),
+                &tripletrail::UpdateOptions {
+                    base_iri: None,
+                    using: None,
+                    readable: context.readable.clone(),
+                    writable: context.writable.clone(),
+                    deletable: context.deletable.clone(),
+                    row_rules: context.row_rules.clone(),
+                    substitutions: Vec::new(),
+                },
+            );
+            if let Err(e) = written {
+                // By resource and rule when the shapes refuse it (#1662).
+                return if e.write_refused().is_some() {
+                    crate::on_violation::Refusal::of(request, context).answer(e)
+                } else {
+                    Err(caller_error(e.into()))
+                };
+            }
             let after = count(engine)?;
             let body = serde_json::json!({
                 "graph": graph.as_str(),

@@ -520,10 +520,12 @@
       const p = s.parsed;
       const first = await send(true, p.rows);
       s.warnings = first.warnings || [];
+      s.refusals = first.errors || [];
       const result = p.rows.map((row, i) => ({ row, r: first.rows.find((x) => x.row === i + 1) || { action: "create" } }));
       const good = result.filter((x) => x.r.action !== "reject");
       if (good.length < result.length && good.length) {
         const again = await send(true, good.map((x) => x.row));
+        s.refusals = again.errors || [];
         good.forEach((x, i) => { x.r = again.rows.find((y) => y.row === i + 1) || x.r; });
       }
       // The changed records' values now, for old → new and the links' labels: one search of
@@ -566,9 +568,11 @@
     }
     const idOf = (row) => { const i = s.chosen.indexOf("id"); return i >= 0 && s.by === "id" ? row.cells[i].trim() : ""; };
 
-    const kind = (x) => (x.r.action === "reject" ? "bad" : x.r.action === "update" ? "chg" : "new");
-    const notChecked = (r) => window.TripleTrailRecordEdit.notChecked(r.violations);
-    const breaks = (x) => (x.r.violations || []).length > 0 && !notChecked(x.r);
+    // `refused`: the dataset refuses what breaks its shapes (#1662), and this row does.
+    const kind = (x) => (x.r.action === "reject" || x.r.refused ? "bad" : x.r.action === "update" ? "chg" : "new");
+    const Edit = window.TripleTrailRecordEdit;
+    const notChecked = (r) => Edit.notChecked(r.violations);
+    const breaks = (x) => (x.r.violations || []).length > 0 && !notChecked(x.r) && !x.r.refused;
     const FILTERS = [["all", "All", () => true], ["new", "New", (x) => kind(x) === "new"], ["chg", "Changed", (x) => kind(x) === "chg"],
       ["bad", "Needs a fix", (x) => kind(x) === "bad"], ["warn", "Breaks a shape", breaks]];
 
@@ -618,7 +622,7 @@
           geo ? geoCell(x, wrong.get("geometry")) : null);
         const notes = [];
         if (k === "bad") {
-          const reasons = (x.r.errors || []).map((e) => plain(e, prop(e.key)));
+          const reasons = (x.r.errors || []).map((e) => (e.focusNode && !e.key ? Edit.said(e, id) : plain(e, prop(e.key))));
           notes.push(el("tr", { class: "ri-why" + (skipped ? " ri-skipped" : "") }, el("td", {}), el("td", { colspan: String(cols.length + 2 + (geo ? 1 : 0)), class: "ri-why-bad" },
             reasons.length ? reasons.join(" ") : plain({ message: x.r.message }, null))));
         }
@@ -636,6 +640,8 @@
       const out = [chips, table];
       if (unchecked) out.unshift(el("p", { class: "warn", role: "status", id: "records-import-unchecked" }, unchecked));
       if ((s.warnings || []).length) out.unshift(el("div", { id: "records-import-warnings", role: "status" }, s.warnings.map((w) => el("p", { class: "warn" }, w))));
+      // What the shapes refuse at no row (#1662).
+      if ((s.refusals || []).length) out.unshift(el("p", { class: "error", role: "alert", id: "records-import-refused" }, Edit.REFUSED + " " + s.refusals.map((e) => Edit.said(e)).join("; ")));
       if (bad.length) {
         const box = el("input", { type: "checkbox", id: "records-import-skip", checked: s.skip ? "" : null,
           onchange: () => { s.skip = box.checked; drawReview(); } });

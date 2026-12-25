@@ -246,6 +246,19 @@
       <progress id="upload-progress" max="1" value="0" hidden></progress>
       <p class="small" id="upload-msg"></p>
     </div>
+    <section class="ds-sec" id="ds-checks" data-section="checks" aria-labelledby="ds-nav-checks" hidden>
+      <h3 class="visually-hidden">Write checks</h3>
+      <form id="checks-form">
+        <fieldset class="checks-choice">
+          <legend>When a write breaks the dataset's shapes</legend>
+          <label class="check"><input type="radio" name="onViolation" value="flag"> <span><strong>Write it, and say what it breaks</strong><br><span class="muted small">Nothing is held back. Records and validation show the violations.</span></span></label>
+          <label class="check"><input type="radio" name="onViolation" value="refuse"> <span><strong>Refuse it</strong><br><span class="muted small">A write that adds a violation is refused as a whole, and nothing of it is written. The answer names the resource, the rule and the value. Warnings refuse nothing. This holds for every way to write: SPARQL, uploads, Records and the APIs.</span></span></label>
+        </fieldset>
+        <p class="small" id="checks-now" role="status"></p>
+        <button class="btn primary" type="submit" id="checks-save" disabled>Save</button>
+        <div class="small" id="checks-msg" role="status"></div>
+      </form>
+    </section>
     <div class="ds-sec" id="ds-limits" data-section="limits" hidden>
       <h3 class="visually-hidden">Limits</h3>
       <p class="muted small" id="limits-note"></p>

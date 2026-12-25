@@ -387,7 +387,9 @@ window.TripleTrailImport = (function () {
   function fail(e) {
     if (e.status === 404) { upload = null; fill($("imp-work"), el("p", { class: "error" }, e.message + ". Drop the file again.")); return; }
     const out = $("imp-out");
-    fill(out, el("p", { class: "error" }, e.message));
+    // Refused for the shapes (#1662): the query stays in the editor, to repair and run again.
+    const refused = window.TripleTrailKit.refusal(e.message);
+    fill(out, refused ? window.TripleTrailKit.refusalBox(refused) : el("p", { class: "error" }, e.message));
     out.hidden = false;
   }
 

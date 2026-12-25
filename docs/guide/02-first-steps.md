@@ -81,6 +81,8 @@ left switches between the sections, one at a time:
   button that copies it.
 - **Add data**: drop files to load or lift (see [Add data while the server
   runs](03-data.md#add-data-while-the-server-runs)).
+- **Write checks**: whether a write that breaks the dataset's shapes is written or refused (see
+  [Refuse writes that break the shapes](06-validation-and-reasoning.md#refuse-writes-that-break-the-shapes)).
 - **Limits**: the dataset's limits, when the server has a limits file.
 - **Maintenance**: back up, snapshot or detach.
 

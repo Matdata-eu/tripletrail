@@ -925,11 +925,14 @@ them all:
                 "resultPath": "<http://example.com/name>",
                 "shapeIri": "http://example.com/PersonShape-3f9c0a7d51e2b864",
                 "sourceConstraintComponent": { "type": "uri", "value": "http://www.w3.org/ns/shacl#MinCountConstraintComponent" },
+                "message": "A person has a name",
                 "messages": [ "A person has a name" ] } ] }
 ```
 
-`judgedNode` is the node the write affected, when it is not the focus node itself. With an RDF
-type first in `Accept`, such as `text/turtle`, the answer is a SHACL report instead.
+`judgedNode` is the node the write affected, when it is not the focus node itself. `message` is
+the one of `messages` for the request's `Accept-Language` (#1662). With an RDF type first in
+`Accept`, such as `text/turtle`, the answer is a SHACL report instead; `text/plain`, which query
+editors send with an update, asks for no report.
 
 The check reads all the data, whatever the caller may read. A caller who may not read
 everything gets a violation's nodes and values only where the write itself named them or where
@@ -950,8 +953,11 @@ and the setting stays as it was.
 - The [REST API](#rest-api-json-ld), its batches and CSV import, OGC API Features and
   [GraphQL](#graphql) refuse the same writes, and name the record, the key and the value in the
   form of their other errors (#625).
-- Lifting and the server's own jobs write through the same check, so nothing passes it, but
-  they answer with a plain message instead of the list of violations.
+- Running a [lift](#importing-files) answers as an update does (#1662). The server's own jobs
+  write through the same check, so nothing passes it, but they give a plain message instead of
+  the list of violations.
+- A [replica](#read-replicas) that is promoted refuses no write until you give it the pack, the
+  own shapes and the setting: it copies the leader's data only.
 - A [pipeline](#pipelines) doesn't write to a served dataset. In a workspace it runs on a copy,
   which refuses nothing; what the workspace then sends to the dataset is an update or a patch,
   which is refused as above.
@@ -1533,7 +1539,8 @@ two requests:
   `goneResults`, `ms`, or `compared: false` and `moreByShape`). `validate=true` without
   `dry=true` answers `400`. A body with no `changes`, `profiles` or `groups` (`{}`) validates
   the shapes as they are, once (#1166): `current` is `true`, `changed` empty, and every
-  result comes as a new one (`before` 0, `after` the results now). What is validated:
+  result comes as a new one (`before` 0, `after` the results now). `violations` says how many of
+  the `after` results are of severity `sh:Violation` (#1662). What is validated:
   - `shape=<IRI>` validates one node shape, before and after: the other node shapes keep only
     what that one refers to (`sh:node`, `sh:and`…), without targets. A shape in neither set
     answers `404`.
@@ -4133,7 +4140,9 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
 
 - **Datasets**: totals, every dataset and alias with its mode and readiness, and per dataset
   its statistics, back up, snapshot, detach, **Add data** and, for an alias, swap and roll
-  back. **Add data** takes any files (#275): RDF loads through the Graph Store Protocol, with
+  back. **Write checks** (#1662) sets what happens to a write that breaks the shapes
+  ([`onViolation`](#refusing-writes-that-break-the-shapes)), and says how many violations the
+  data has before it starts to refuse. **Add data** takes any files (#275): RDF loads through the Graph Store Protocol, with
   progress (an `.xml` file is RDF when it holds `rdf:RDF`); each other file, or one set to
   *Lift with Facade-X*, opens on the **Import** page with its lift drafted, one after the other. **New dataset** (#1480)
   first asks what you want to do, in four tiles: *Start empty*, *Restore a backup*, *Open a

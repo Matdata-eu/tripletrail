@@ -151,6 +151,8 @@ pub(crate) struct Refusal {
     format: Option<RdfFormat>,
     /// `None` for a caller who reads the whole dataset.
     partly: Option<Partly>,
+    /// The languages of the request, for the message to show.
+    languages: Option<String>,
 }
 
 /// What a caller reads of a dataset who does not read all of it.
@@ -165,13 +167,19 @@ impl Refusal {
             format: accepted(request)
                 .iter()
                 .map_while(|t| match t.as_str() {
-                    "application/json" | "application/problem+json" | "application/*" | "*/*" => {
-                        None
-                    }
+                    // `text/plain`: what YASGUI and other editors send with an update, not a
+                    // wish for N-Triples (#1662).
+                    "application/json"
+                    | "application/problem+json"
+                    | "application/*"
+                    | "text/plain"
+                    | "text/*"
+                    | "*/*" => None,
                     t => Some(RdfFormat::from_media_type(t)),
                 })
                 .flatten()
                 .next(),
+            languages: crate::languages(request),
             ..Self::rdf4j(context)
         }
     }
@@ -183,6 +191,7 @@ impl Refusal {
             partly: (view.graphs.is_some() || view.rows.is_some()).then(|| Partly {
                 graphs: view.graphs.clone().filter(|_| view.rows.is_none()),
             }),
+            languages: None,
         }
     }
 
@@ -196,6 +205,7 @@ impl Refusal {
                     .clone()
                     .filter(|_| context.row_rules.is_none()),
             }),
+            languages: None,
         }
     }
 
@@ -225,7 +235,10 @@ impl Refusal {
                 reply.status = 422;
                 reply
             }
-            None => problem(found, seen.iter().map(error).collect()),
+            None => {
+                let languages = self.languages.as_deref().unwrap_or("en");
+                problem(found, seen.iter().map(|v| error(v, languages)).collect())
+            }
         };
         reply.headers.push(("Vary", "Accept".to_owned()));
         Ok(reply)
@@ -268,8 +281,20 @@ pub(crate) fn problem(found: &AddedViolations, errors: Vec<Value>) -> Reply {
     )
 }
 
+/// The shape's message in the first of `languages` that it has (#2007).
+pub(crate) fn message<'a>(v: &SeenViolation<'a>, languages: &str) -> Option<&'a str> {
+    let messages = v.messages.iter().filter_map(|m| match m {
+        Term::Literal(l) => {
+            let rank = crate::tiles::label_rank(l.language(), languages);
+            Some((rank, l.language(), l.value()))
+        }
+        _ => None,
+    });
+    messages.min().map(|(_, _, text)| text)
+}
+
 /// One violation, named as `/validate` names them. A node or value that the caller may not read is left out.
-fn error(v: &SeenViolation<'_>) -> Value {
+fn error(v: &SeenViolation<'_>, languages: &str) -> Value {
     use crate::profile::term;
     let mut out = Map::new();
     let nodes = [
@@ -287,6 +312,9 @@ fn error(v: &SeenViolation<'_>) -> Value {
     }
     out.insert("shapeIri".to_owned(), v.shape().as_str().into());
     out.insert("sourceConstraintComponent".to_owned(), term(v.component()));
+    if let Some(message) = message(v, languages) {
+        out.insert("message".to_owned(), message.into());
+    }
     out.insert(
         "messages".to_owned(),
         v.messages

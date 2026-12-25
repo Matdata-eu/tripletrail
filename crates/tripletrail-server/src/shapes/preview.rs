@@ -248,6 +248,7 @@ pub(crate) fn compare(
     let mut labels: HashMap<usize, String> = HashMap::new();
     let mut by_shape: Vec<[u64; 3]> = Vec::new(); // before, after, new
     let (mut counts, mut new, mut compared) = ([0u64; 2], 0u64, true);
+    let mut violations = 0u64; // of `after`'s results: what a refused write may not add
     let mut listed: Vec<Value> = Vec::new();
     // Before's results in full, by key, to list the gone ones.
     let mut held: HashMap<u128, Value> = HashMap::new();
@@ -264,6 +265,9 @@ pub(crate) fn compare(
     let outcome =
         engine.validate_graphs_results_in(&data, &[before, after], max_quads, &mut |set, r| {
             counts[set] += 1;
+            if set == 1 && matches!(r.severity, tripletrail::oxigraph::model::Term::NamedNode(s) if s.as_str() == "http://www.w3.org/ns/shacl#Violation") {
+                violations += 1;
+            }
             let (shape, of, label) = match r.source_shape {
                 tripletrail::oxigraph::model::Term::BlankNode(_) => {
                     let (shape, of, label) = blank
@@ -335,6 +339,7 @@ pub(crate) fn compare(
         "status": "done",
         "before": counts[0],
         "after": counts[1],
+        "violations": violations,
         "compared": compared,
         "ms": ms,
     });

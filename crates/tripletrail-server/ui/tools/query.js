@@ -4,6 +4,7 @@
 // (`ui.ctx`), the datasets and the request headers from the page that shows it. An ES
 // module: the shell calls its `render(ui, name)`.
 import { t } from "../core/text.js";
+import { refusal, refusalBox } from "../core/kit.js";
 
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -86,6 +87,12 @@ function registerUpdateResult() {
     getIcon() { return ui.el("span"); }
   }
   Yasr.registerPlugin("updateResult", UpdateResult);
+  // An update refused for the shapes (#1662): what it would break, in place of the answer as
+  // sent. The editor keeps the update.
+  Yasr.defaults.errorRenderers = [...(Yasr.defaults.errorRenderers || []), async (error) => {
+    const refused = refusal(error.text);
+    return refused ? refusalBox(refused) : undefined;
+  }];
 }
 
 // What the server says about an answer besides its rows (#1763: geometries in two coordinate
