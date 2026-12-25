@@ -822,6 +822,8 @@ pub struct StepReport {
     pub results: Option<BTreeMap<&'static str, usize>>,
     pub fail_on: Option<Severity>,
     pub error: Option<String>,
+    /// What the step did that may not be what was meant; it does not stop the pipeline.
+    pub warning: Option<String>,
     /// For infer: each rule run, in order, to find the slow ones.
     pub rules: Vec<RuleReport>,
 }
@@ -870,6 +872,9 @@ impl StepReport {
         }
         if let Some(e) = &self.error {
             out["error"] = e.clone().into();
+        }
+        if let Some(w) = &self.warning {
+            out["warning"] = w.clone().into();
         }
         if !self.rules.is_empty() {
             out["rules"] = self
@@ -971,6 +976,7 @@ pub fn run(
             results: None,
             fail_on: None,
             error: None,
+            warning: None,
             rules: Vec::new(),
         };
         if stopped {
@@ -1326,6 +1332,18 @@ impl Run<'_> {
                 fail_on,
                 report,
             } => {
+                // Not an error: an earlier step may have had nothing to put there.
+                if let Some(g) = data
+                    && !self
+                        .engine
+                        .store()
+                        .contains_named_graph(g.as_ref())
+                        .map_err(|e| e.to_string())?
+                {
+                    self.report.warning = Some(format!(
+                        "the dataset has no graph {g}: nothing was validated"
+                    ));
+                }
                 let data = graph_name(data.as_ref());
                 let shapes = self.load_shapes(files)?;
                 let result = self.validate(&shapes, &data, report.as_deref());

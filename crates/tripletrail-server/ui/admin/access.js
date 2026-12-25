@@ -32,7 +32,7 @@ window.TripleTrailAccess = (function () {
   }
   function badges(p) {
     const out = [];
-    if (p.writeAllGraphs) out.push(el("span", { class: "access-badge write" }, "writes all"));
+    if (p.writeAllGraphs) out.push(el("span", { class: "access-badge write" }, "reads and writes all"));
     else if (p.readAllGraphs) out.push(el("span", { class: "access-badge read" }, "reads all"));
     if (p.readGraphs.length) out.push(el("span", { class: "access-badge read" }, `reads ${p.readGraphs.length} graph${p.readGraphs.length > 1 ? "s" : ""}`));
     if (p.writeGraphs.length) out.push(el("span", { class: "access-badge write" }, `writes ${p.writeGraphs.length} graph${p.writeGraphs.length > 1 ? "s" : ""}`));
@@ -42,6 +42,9 @@ window.TripleTrailAccess = (function () {
     if (appends.length) out.push(el("span", { class: "access-badge write" }, `adds to ${appends.length} graph${appends.length > 1 ? "s" : ""}`));
     return out;
   }
+  /** Who administers a dataset (`admins` in the configuration): agents and groups by name. */
+  const adminNames = (d) => (d.admins || []).flatMap((a, i) => [i ? ", " : null, el("span", { title: a }, a.replace(/^[a-z][a-z0-9+.-]*:\/\/.*[/#]/i, "") || a)]);
+  const when = (t) => el("time", { datetime: t, title: t }, ui.fmtTime(t));
   /** Whether an answer is a proposal (auth.review, #207): the change waits for another admin. */
   const proposed = (r) => r && typeof r === "object" && r.status === "pending" && r.proposal != null;
   const PROPOSED = "Proposed: another admin approves it under Proposals on the Access page.";
@@ -65,13 +68,14 @@ window.TripleTrailAccess = (function () {
         o.review ? "apply when a second admin approves them. " : "apply at once. ", guideLink()),
       warnings.map((w) => el("p", { class: "access-warning", role: "note" }, w)),
       o.review ? await proposalsSection() : null,
-      table("Datasets", ["Dataset", "Policies", "Files", ""], o.datasets.map((d) =>
+      table("Datasets", ["Dataset", "Policies", "Admins", "Files", ""], o.datasets.map((d) =>
         el("tr", {},
           el("th", { scope: "row" }, el("a", { href: "/$/ui/access/" + encodeURIComponent(d.name), "data-route": true }, d.name),
             // A name pattern covers every dataset whose name starts with its prefix (#1535).
             d.pattern ? el("span", { class: "muted small" }, ` (${d.covers} dataset${d.covers === 1 ? "" : "s"})`) : null),
           el("td", {}, d.closed ? el("span", { class: "access-badge bad" }, "closed") :
             d.policies.length ? el("ul", { class: "access-list" }, d.policies.map((p) => el("li", {}, who(p), " ", badges(p)))) : el("span", { class: "muted" }, "open (no policies)")),
+          el("td", {}, (d.admins || []).length ? adminNames(d) : el("span", { class: "muted" }, "–")),
           el("td", { class: "small" }, d.ownPolicies ? d.files.join(", ") : el("span", { class: "muted" }, d.entry ? `policies of ${d.entry}` : "default policies")),
           el("td", {}, el("a", { href: "/$/ui/access/" + encodeURIComponent(d.name), "data-route": true, class: "btn small" }, "Edit access"))))),
       anonymousSwitch(o),
@@ -82,16 +86,25 @@ window.TripleTrailAccess = (function () {
           el("td", {}, k.groups.join(", ")),
           el("td", {}, k.datasets ? k.datasets.join(", ") : "all"),
           el("td", {}, k.expires ? [k.expires, k.expired ? el("span", { class: "access-badge bad" }, " expired") : null] : "never"),
-          el("td", { class: "small" }, k.lastUsed || el("span", { class: "muted" }, "not since start")),
+          el("td", { class: "small" }, k.lastUsed ? when(k.lastUsed) : el("span", { class: "muted" }, "not since start")),
           el("td", {}, el("code", {}, k.id)),
           el("td", {}, k.builtIn ? el("span", { class: "muted small" }, "command line") :
             el("button", { type: "button", class: "btn small", "aria-label": "Revoke key " + (k.label || k.id), onclick: () => revoke(k) }, "Revoke"))))),
       el("p", { class: "muted small" }, "Keys are kept in the configuration file as SHA-256 hashes only, so a new key is shown once."),
       newKeyForm(o),
-      table("Groups", ["Group", "Keys", "Policies"], o.groups.map((g) =>
+      (o.users || []).length ? [table("Users", ["Name", "Agent", "Groups", "Datasets", "Expires"], o.users.map((u) =>
+        el("tr", {},
+          el("th", { scope: "row" }, u.name),
+          el("td", { class: "small" }, u.agent),
+          el("td", {}, u.groups.join(", ") || el("span", { class: "muted" }, "–")),
+          el("td", {}, u.datasets ? u.datasets.join(", ") : "all"),
+          el("td", {}, u.expires ? [u.expires, u.expired ? el("span", { class: "access-badge bad" }, " expired") : null] : "never")))),
+      el("p", { class: "muted small" }, "Users sign in with a name and a password. They are added and removed in the configuration file, which keeps their passwords as hashes only.")] : null,
+      table("Groups", ["Group", "Keys", "Users", "Policies"], o.groups.map((g) =>
         el("tr", {},
           el("th", { scope: "row" }, g.name, g.server ? el("span", { class: "access-badge" }, " server") : null),
           el("td", {}, String(g.keys)),
+          el("td", {}, String(g.users)),
           el("td", { class: "small" }, g.policies.join(", ") || "–")))),
       o.trustedHeaders ? el("p", { class: "muted small" }, `Groups also come from the ${o.trustedHeaders.groups || "(no)"} header of the authenticating proxy.`) : null,
       await historySection());
@@ -170,7 +183,7 @@ window.TripleTrailAccess = (function () {
       table("Proposals waiting for a second admin", ["#", "When", "By", "Change", ""], pending.length ? pending.map((p) =>
         el("tr", {},
           el("td", {}, String(p.proposal)),
-          el("td", { class: "small" }, p.time),
+          el("td", { class: "small" }, when(p.time)),
           el("td", { class: "small" }, p.by),
           el("td", {}, p.description, el("details", {}, el("summary", { class: "small" }, "Details"), el("pre", { class: "small" }, JSON.stringify(p.change, null, 2)))),
           el("td", {},
@@ -198,7 +211,7 @@ window.TripleTrailAccess = (function () {
     return [table("History", ["Version", "When", "By", "Change", ""], h.versions.map((v, k) =>
       el("tr", {},
         el("td", {}, String(v.version)),
-        el("td", { class: "small" }, v.time),
+        el("td", { class: "small" }, when(v.time)),
         el("td", { class: "small" }, v.by || "–"),
         el("td", {}, v.change),
         el("td", {}, el("button", { type: "button", class: "btn small", onclick: () => showVersion(v, detail).catch(ui.fail) }, "Show"), " ",
@@ -407,6 +420,8 @@ window.TripleTrailAccess = (function () {
       !d.editable ? el("p", { class: "access-warning" }, "These policies are not in Turtle (.ttl) files and cannot be edited here.") : null,
       d.pattern ? el("p", { class: "muted" }, `These policies apply to every dataset whose name starts with ${name.slice(0, -1)} and that has no entry of its own.`) : null,
       !d.ownPolicies ? el("p", { class: "muted" }, `This dataset uses ${d.entry ? `the policies of ${d.entry}` : "the default policies"}. Saving gives it its own policy file, starting as a copy of them.`) : null,
+      (d.admins || []).length ? el("p", { id: "access-admins" }, "Admins: ", adminNames(d), ". They may create, swap, back up and delete ", d.pattern ? "these datasets" : "this dataset",
+        ", and read and write all of it. Set in ", el("code", {}, "admins"), " in the configuration file.") : null,
       blank ? el("p", { class: "muted small" }, `${blank} polic${blank > 1 ? "ies" : "y"} without an IRI are not shown and stay as they are.`) : null,
       el("div", { class: "access-scroll" }, grid),
       el("div", { class: "access-row" }, principal, el("button", { type: "button", class: "btn", onclick: addColumn }, "Add column")),

@@ -6,6 +6,7 @@
 
 use crate::View;
 use crate::admin::Entry;
+use crate::api_security::Security;
 use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -748,6 +749,7 @@ pub(crate) fn route(
     view: &View,
     lang: &str,
     may_write: bool,
+    security: Security,
 ) -> Result<Reply, HttpError> {
     let as_html = match params.get("f") {
         Some(f) => f == "html",
@@ -758,7 +760,7 @@ pub(crate) fn route(
         None => fg_first && !html_first,
     };
     let mut reply = answer(
-        state, entry, rest, params, base, timeout, fg, view, lang, may_write,
+        state, entry, rest, params, base, timeout, fg, view, lang, may_write, security,
     )?;
     if as_html {
         reply = html::page(rest, params, base, reply, &state.options.branding)?;
@@ -783,6 +785,7 @@ fn answer(
     view: &View,
     lang: &str,
     may_write: bool,
+    security: Security,
 ) -> Result<Reply, HttpError> {
     let format = params.get("f");
     let json_only = |allowed: &[&str]| -> Result<(), HttpError> {
@@ -833,7 +836,7 @@ fn answer(
             }
             Ok(json(
                 OPENAPI,
-                &openapi(entry, base, &collections, &writable),
+                &openapi(entry, base, &collections, &writable, security),
             ))
         }
         ["collections"] => {
@@ -4006,7 +4009,13 @@ pub(crate) fn percent_decode(s: &str) -> Option<String> {
 /// A minimal OpenAPI 3.0 definition of the API, with a path per collection.
 /// The OpenAPI definition of the OGC API (#367, #659): the reads of every collection, and the
 /// Part 4 writes (#1429) of those in `writable`.
-fn openapi(entry: &Entry, base: &str, collections: &[Collection], writable: &[String]) -> Value {
+fn openapi(
+    entry: &Entry,
+    base: &str,
+    collections: &[Collection],
+    writable: &[String],
+    security: Security,
+) -> Value {
     let param = |name: &str, place: &str, schema: Value, description: &str| {
         let mut p = json!({ "name": name, "in": place, "required": place == "path", "schema": schema, "description": description });
         if place == "query" {
@@ -4213,7 +4222,7 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection], writable: &[St
             }
         }
     }
-    json!({
+    let mut definition = json!({
         "openapi": "3.0.3",
         "info": {
             "title": format!("{} (OGC API – Features)", entry.name),
@@ -4228,7 +4237,9 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection], writable: &[St
         "servers": [{ "url": base }],
         "tags": tags,
         "paths": paths,
-    })
+    });
+    security.describe(&mut definition, &problem);
+    definition
 }
 
 /// The Part 4 operations of a collection the caller may write (#1087, #1429): `POST` on its

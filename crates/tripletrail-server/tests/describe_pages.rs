@@ -308,12 +308,15 @@ ex:g2 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/25832> POINT(500000 6600
         "{page}"
     );
     assert!(page.contains("openstreetmap.org/?mlat=50.85"), "{page}");
-    // A projected CRS is drawn too, without the OpenStreetMap link; a geometry in another CRS
-    // than the first is left out of the drawing.
+    // A projected CRS is drawn too, with its place in OpenStreetMap (#1749); a geometry in
+    // another CRS than the first is left out of the drawing.
     let page = get("http%3A%2F%2Fexample.com%2Fother", "html");
     assert!(page.contains("class=\"line\""), "{page}");
     assert_eq!(page.matches("<circle").count(), 1, "{page}");
-    assert!(!page.contains("openstreetmap"), "{page}");
+    assert!(
+        page.contains("openstreetmap.org/?mlat=59.53") && page.contains("mlon=9.0000"),
+        "{page}"
+    );
 }
 
 #[test]
@@ -1085,6 +1088,8 @@ ex:st geo:hasGeometry ex:g1 , ex:g2 .
 ex:g1 geo:asWKT "POINT(4.35 50.85)"^^geo:wktLiteral .
 ex:g2 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/25832> MULTIPOLYGON(((499000 6599000, 501000 6599000, 501000 6601000, 499000 6599000)))"^^geo:wktLiteral .
 ex:far ex:at "POINT(500 900)"^^geo:wktLiteral .
+ex:node geo:hasGeometry ex:g3 .
+ex:g3 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(172000 173000)"^^geo:wktLiteral .
 "#;
     let page_with = |ui: bool, tiles: Option<&str>| {
         let engine = Engine::new_tripletrail();
@@ -1112,9 +1117,9 @@ ex:far ex:at "POINT(500 900)"^^geo:wktLiteral .
             .into_string()
             .unwrap()
         };
-        (base.clone(), get("st"), get("far"))
+        (base.clone(), get("st"), get("far"), get("node"))
     };
-    let (base, page, far) = page_with(true, None);
+    let (base, page, far, node) = page_with(true, None);
     assert!(
         page.contains("<div class=\"live-map\" id=\"mg-live-map\" hidden></div>"),
         "{page}"
@@ -1148,6 +1153,11 @@ ex:far ex:at "POINT(500 900)"^^geo:wktLiteral .
         .call()
         .unwrap();
     assert_eq!(js.content_type(), "text/javascript");
+    // Also at a projected geometry alone (#1749).
+    assert!(
+        node.contains("/$/ui/map/kg?feature=http%3A%2F%2Fexample.com%2Fnode#17/50.866"),
+        "{node}"
+    );
     // Coordinates that are not longitude/latitude keep the drawing only, and open no map.
     assert!(
         far.contains("<svg class=\"map\"") && !far.contains("mg-live-map"),
@@ -1171,7 +1181,7 @@ ex:far ex:at "POINT(500 900)"^^geo:wktLiteral .
         assert_eq!(r.status(), 200, "{f}");
     }
     // Without the web UI, the page draws the map only, without script or links to the UI.
-    let (_, page, _) = page_with(false, None);
+    let (_, page, _, _) = page_with(false, None);
     assert!(
         page.contains("<svg class=\"map\"") && !page.contains("mg-live-map"),
         "{page}"
@@ -1181,7 +1191,7 @@ ex:far ex:at "POINT(500 900)"^^geo:wktLiteral .
         "{page}"
     );
     // With --map-tiles, the map names its tiles and attribution; the page sends no Referer.
-    let (_, page, _) = page_with(true, Some("https://tiles.example.org/{z}/{x}/{y}.png"));
+    let (_, page, _, _) = page_with(true, Some("https://tiles.example.org/{z}/{x}/{y}.png"));
     assert!(
         page.contains(
             "id=\"mg-live-map\" data-tiles=\"https://tiles.example.org/{z}/{x}/{y}.png\" \

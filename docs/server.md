@@ -809,7 +809,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/role/{name}` | 200 `leader` when the server takes writes to the dataset; 503 `follower` (a read replica), `read-only` or `lease-expired` (a leader past its lease's deadline); open without a token, for load balancers ([promotion](#read-replicas)) |
 | `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. While the datasets open, a request for one that isn't open yet answers 503 with `Retry-After`, not 404. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
 | `GET /$/status` | readiness per dataset |
-| `GET /$/server` | version, uptime, settings, datasets, and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live) |
+| `GET /$/server` | version, uptime, settings, datasets, who may change datasets (`changes`: `auth-config`, the callers its configuration lets, `admin-token`, or `open`, anyone), and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live) |
 | `GET /$/datasets` | datasets and aliases, with Fuseki's `ds.name`, `ds.state`, `ds.services` and ours (mode, location, aliases...), and the `title` and `description` the `--catalog` file gives them (on the name, or the alias that names it), which the Datasets page shows |
 | `GET /$/datasets/{name}` | one of them, with triple and graph counts |
 | `GET /$/datasets/{name}/profile` | what the dataset contains, for generated shapes and the map: see [Dataset profile](#dataset-profile) |
@@ -2093,8 +2093,9 @@ on what earlier runs left in the dataset. It prints each step as it goes on stan
 writes a JSON report to `--report FILE` (standard output by default): per step its `status`
 (`ok`, `failed`, `stopped` by its gate, or `skipped` after one of those), `seconds`,
 `peakMemory` (bytes, Linux), `quadsBefore` and `quadsAfter`, its `files` with their times
-(and triples, for lift), `triples` inferred or exported, and for validate the `results` by
-severity, and for infer its `rules`: each rule run in order with its `pass`, `seconds`,
+(and triples, for lift), `triples` inferred or exported, for validate the `results` by
+severity and a `warning` when the graph it validates (`data:`) does not exist (an earlier step
+may have had nothing to put there, so the pipeline goes on), and for infer its `rules`: each rule run in order with its `pass`, `seconds`,
 `focusNodes`, `constructed` and `new` triples, to find the slow ones. It stops at the first step that fails or whose gate stops it, and then exits with
 status 1. `peakMemory` is the process's, so it is the step's only when nothing else runs in
 it. An export or a validation report is written as `NAME.partial` and renamed when
@@ -2994,7 +2995,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
 - `/$/datasets` and `/$/stats` list only the datasets the caller may read, and
   `/.well-known/void` describes only those. `/$/server`, `/$/metrics`, `/$/status` and
   `/$/limits` name every dataset, so with policies they need `tripletrail:admin` or
-  `tripletrail:monitor` (give the Prometheus scraper a key in that group). With policies,
+  `tripletrail:monitor` (give the Prometheus scraper a key in that group). These two groups
+  also see every dataset in `/$/stats` (#1808): counts and sizes, not the data. With policies,
   `/$/tasks` and `/$/backups-list` show anyone else only the tasks and backups of the datasets
   they administer (#1535).
 - `sg:readGraph <g>` (repeatable) lets the caller read only those graphs of the dataset (#201);
@@ -3212,7 +3214,7 @@ the API the access pages use:
   it is closed (policies are on and none apply to it); the API keys (label, agent, groups,
   datasets, expiry, and the first 8 hex digits of the hash as an id, never the hash); the
   users (name, agent, groups, datasets, expiry; never the password hash); the
-  groups in use, with how many keys and which policies name them; anonymous access and the
+  groups in use, with how many keys and users are in them and which policies name them; anonymous access and the
   trusted headers.
 - `GET /$/access/datasets/{name}/graphs`: the named graphs, with their triple counts and a
   label (`dct:title` or `rdfs:label` of the graph, in any graph), for the graph access matrix.
@@ -3317,7 +3319,7 @@ Once one dataset has policies, every dataset without any is closed to all but ad
 each dataset its policies before opening one to the public.
 
 The UI's **Access** page (`/$/ui/access`) is built on this API: an overview of the datasets
-(with a warning for the closed ones), the API keys (create one, shown once, or revoke one) and the groups, an anonymous access switch, and per dataset a graph
+(with a warning for the closed ones, and each one's `admins`), the API keys (create one, shown once, or revoke one), the password users (changed in the configuration file) and the groups, an anonymous access switch, and per dataset a graph
 access matrix. Its rows are the graphs (with "All graphs" and the default graph), its columns
 the policies, one per group or agent (a new column makes a policy
 `urn:tripletrail:access:{dataset}:{name}`), and each cell is none, read, add only, read and
@@ -4112,7 +4114,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   [Importing files](#importing-files).
 - **Workbench** (`/$/ui/workbench/{workspace}/{file}`): develop shapes, rules and queries in a
   [workspace](#workbench-workspaces), described below.
-- **Access** (`/$/ui/access`): API keys, groups, anonymous access and who may read and write
+- **Access** (`/$/ui/access`): API keys, users, groups, dataset admins, anonymous access and who may read and write
   each dataset and graph, with a history of the changes (see
   [The access admin API](#the-access-admin-api)). It needs `--auth-config`.
 - **Tasks & backups**: background tasks, and backups with restore.
@@ -4652,7 +4654,8 @@ the dataset's DASH shapes when it has them (#140).
 
 - **Layout.** A header with the resource's classes, title and IRI, and its actions: Copy IRI,
   Share (copies the page's URL with the open tab, `&tab=<key>`), Open in map
-  (`/$/ui/map/{ds}?feature=<iri>#zoom/lat/lon`, for longitude/latitude geometries), Explore
+  (`/$/ui/map/{ds}?feature=<iri>#zoom/lat/lon`, for geometries that can be put in
+  longitude/latitude), Explore
   (`/$/ui/explore/{ds}?iri=<iri>`) and Export (the documents below, saved as `{local name}.{format}`; in the tools app,
   signed in, fetched with the key, #1360). Then tabs, each a
   `<section class="tab-panel" data-tab="…">`: `overview` (the map and the groups without
@@ -5705,7 +5708,8 @@ contain (generated for other plain and language-tagged strings, such as names):
   from `rdfs:label` or `skos:prefLabel`: the one in the request's language, `lang=…` or else
   the first of `Accept-Language`, then English, then one without a language, then any, without
   what the shapes' `tts:labelStrip` matches (#260); `count`; the facet's `title` is its shape's
-  `sh:name` in the same language, #1736), with `more` when it has others, and
+  `sh:name` in the same language, #1736; values with the same text, such as `160` and `"160"`, are one, as they are to the
+  filters, with their counts added up), with `more` when it has others, and
   `boolean: true` when all of them are `xsd:boolean`, which the map shows as "yes" and "no" (#1636). A facet's
   counts are under the filters of the other facets only, so they show what choosing another of
   its values gives. A range facet instead has `range: true` and the `min` and `max` of its
@@ -6127,7 +6131,11 @@ curl http://localhost:7878/kg/api/openapi.json
   the same, with `f` and `timeout` (#1305). A write lists the parameters it takes (`dry` and
   `timeout`, and `graph` for a `POST`), its `If-Match`, and its answers: the dry run's `200`,
   `400` for an unknown parameter or a bad body, `403` for a graph the caller may not write or
-  row-level rules, and the write's own (#1430).
+  row-level rules, and the write's own (#1430). On a server with tokens, keys or users,
+  `components.securitySchemes` has `bearerAuth` (and `basicAuth` with password users), each
+  operation that takes credentials lists them in `security`, and its answers have the `401`
+  (#1734): with only an update token, the writes; where anyone may read, credentials are
+  optional for the reads (`{}` in the list). The definition of OGC API Features says the same.
 - **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457, the `Problem` schema):
   `type` (`about:blank`), `title`, `status` and `detail`, such as `No class Nope` or
   `No record https://example.org/rail#NOPE in Station` (the id decoded). A refused write's

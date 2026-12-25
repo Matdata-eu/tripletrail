@@ -145,7 +145,15 @@ pub(crate) fn move_keeping_zm(
 fn snap_coord(c: Coord<f64>, origin: Coord<f64>, size: Coord<f64>) -> Coord<f64> {
     let snap = |v: f64, o: f64, s: f64| {
         if s > 0.0 {
-            o + ((v - o) / s).round() * s
+            let n = ((v - o) / s).round();
+            // A size such as 0.000001 has no exact double, but its inverse is a whole number:
+            // dividing by that gives the double nearest to the decimal (#1798).
+            let inverse = (1.0 / s).round();
+            if inverse > 1.0 && 1.0 / inverse == s {
+                o + n / inverse
+            } else {
+                o + n * s
+            }
         } else {
             v
         }
