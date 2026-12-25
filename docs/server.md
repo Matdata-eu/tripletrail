@@ -4613,7 +4613,9 @@ file) is a YAML file of what the tools app shows (#45). Every key is optional:
 The server does not start when the file has an unknown key or a value that is not as above:
 values are text or checked URLs, never HTML. A dataset the app does not list, or a tool it
 leaves out, answers `/~/{ds}/…` with the same "not found" page as a dataset that does not
-exist, and is not in `/~/config.json`; `/~/{ds}` opens the dataset's first tool. This is
+exist, and is not in `/~/config.json`; `/~/{ds}` opens the dataset's first tool. The dataset's
+describe pages (`/{ds}/describe`) have no **Open in map** or **Explore** button for a tool it leaves out,
+so they can be published without the app: list the dataset with neither `map` nor `explore`. This is
 presentation, not access control: the dataset's own endpoints (`/{ds}/…`) answer as before. The
 admin UI and the describe pages keep the server's branding.
 
