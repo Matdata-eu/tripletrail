@@ -906,7 +906,8 @@ percent-encoded, so a customised set can override it by IRI) with:
   datatypes, such as `12` and `3.5` in Turtle, give SHACL 1.2's list, `sh:datatype ( xsd:integer
   xsd:decimal )`, and every reader takes the property as a number, #1715; `xsd:date` beside
   `xsd:dateTime` gives `sh:datatype ( xsd:date xsd:dateTime )`, and every reader takes the
-  property as a date, #1839), `sh:in` for a code
+  property as a date, #1839; so do `xsd:gYear` and `xsd:gYearMonth` beside those or each other,
+  for dates known only to the year or the month, #2056), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -944,7 +945,9 @@ percent-encoded, so a customised set can override it by IRI) with:
   `sh:group` for describe pages. A link's `sh:class` is a class that all the values read have; of
   several, the most specific by `rdfs:subClassOf` in the data, then the one with the most
   instances, then the first by IRI (#1729). `tts:inferred true` marks a property whose every value
-  follows from other triples under a kept entailment (#1773). A class
+  follows from other triples under a kept entailment (#1773): such a property gets its key and its
+  name after the others, so the data's own keep theirs, and is `creator (dct, derived)` where its
+  name is taken (#2057). A class
   without a geometry is `tts:hiddenFrom` the map and OGC API Features. Two kinds of classes
   with a geometry are hidden from the map only (#139), as it would draw their features twice:
   GeoSPARQL and Simple Features classes (`geo:Geometry`, `sf:Point`…), whose instances are
@@ -1394,7 +1397,8 @@ two requests:
     default graph (with `--union-default-graph`, all graphs). One graph is validated where it
     is, without a copy. Several graphs are validated as one: their union is made in a copy
     (by term id, sharing the store's quads, when the default graph is among them; otherwise
-    as a copy of their quads). An unknown graph answers `404`.
+    as a copy of their quads). An unknown graph answers `404`. The generated shapes are made from
+    the graphs that are validated (#2027), so a value in another graph is not missing to them.
   - `inferred=true` adds the graph that keeps the dataset's RDFS or OWL 2 RL entailment
     (`POST /$/datasets/{name}/entailment`, `--rdfs`, `--owl-rl`: see [Admin API](#admin-api)), so targets reach subclasses' instances; without one kept, `400`.
     SHACL rules (`sh:rule`) run during validation either way.
@@ -5084,6 +5088,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   instance on it. The narrowing is decided on the whole dataset: a caller who may read only
   some graphs gets a later way's geometry for those instances alone, even where an earlier
   way's geometry is in a graph it cannot read.
+- **Two property shapes of one path** are one property (#2013), such as an own shape with only an
+  `sh:order` beside the generated one. What the own shape says goes first; what it leaves out
+  (`tts:facet`, `sh:datatype`, the unit) comes from the generated one. Two shapes with a different
+  `tts:key` stay two properties, and so does a computed facet (`tts:select`).
 - **A line between two features.** A geometry way with `tts:lineBetween ( A B )` in place of
   `sh:path` (two SHACL paths, each to a geometry literal) gives the straight line from the
   geometry at the end of `A` to the one at the end of `B` (`st:ST_MakeLine`), such as a
@@ -5830,11 +5838,14 @@ curl http://localhost:7878/kg/api/openapi.json
 
 - **Datasets.** `/{ds}/api/v1` lists one dataset per node shape with an `sh:targetClass` (one per class
   when it targets several, each under its class's name, #1916): its
-  `id` (the shape's `tts:key`, else the class's local name in kebab case), title, class, URL
+  `id` (the shape's `tts:key`, else the class's local name as written, `WorkOrder`), title, class, URL
   and `count`, the number of records its list gives: counted as for `/search/classes` (#1738), in
   the graphs a query reads. Generated shapes give every class and property an
   `tts:key`, its local name as written (`OperationalPoint`, `hasTrackCount`). A property of the
-  dataset's own shapes that sets no key has that same key.
+  dataset's own shapes that sets no key has that same key, and a class keeps its name when it gets
+  a shape without `tts:key` (#2008). Of two classes with one local name, the second gets a number
+  (`WorkOrder_2`). Up to 1.0.0-rc.1 such a class was `work-order`: that name still answers in 1.x
+  where no other class has it, but no list and no definition gives it.
 - **Records.** `GET /{ds}/api/v1/{dataset}` gives a page of the class's instances (IRIs only,
   in the store's order), `GET /{ds}/api/v1/{dataset}/{id}` one of them; `id` is the
   percent-encoded IRI, its slashes too. Under `tts:mostSpecificOnly` (see
