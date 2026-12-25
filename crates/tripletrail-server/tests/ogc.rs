@@ -1560,6 +1560,84 @@ ex:sol4 a era:SectionOfLine ; geo:hasGeometry [ geo:asWKT "LINESTRING(4 4,5 5)"^
     );
 }
 
+/// An own shape that says one thing about a property takes nothing else from it (#2013): with an
+/// `sh:order` of any value it stays in the items, their types and the map's filters.
+#[test]
+fn an_own_shape_joins_the_generated_one_of_its_path() {
+    let dir = tripletrail_testdir::tempdir("ogc-own-order");
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+               @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+               ex:s1 a ex:Section ; ex:kmFrom 1.5 ; ex:lanes 2 ; geo:hasGeometry [ geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral ] .\n\
+               ex:s2 a ex:Section ; ex:kmFrom 2.5 ; ex:lanes 4 ; geo:hasGeometry [ geo:asWKT \"POINT(5 50)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let facets = || {
+        let (status, _, page) = get(&format!("{base}/kg/tiles/facets/Section"));
+        assert_eq!(status, 200, "{page}");
+        page["facets"].as_array().unwrap().clone()
+    };
+    let generated = facets();
+    let (_, _, queryables) = get(&format!("{base}/kg/ogc/collections/Section/queryables"));
+    let kind = queryables["properties"]["kmFrom"]["type"].clone();
+    assert_eq!(kind, "number", "{queryables}");
+    for (own, title) in [
+        ("sh:order -1", None),
+        ("sh:order 1", None),
+        ("sh:order 99", None),
+        ("sh:order 1 ; sh:name \"Start\"", Some("Start")),
+    ] {
+        ureq::put(&format!("{base}/$/datasets/kg/shapes/files/own.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(&format!(
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                 <urn:s> a sh:NodeShape ; sh:targetClass ex:Section ;\n\
+                   sh:property [ sh:path ex:kmFrom ; {own} ] .\n"
+            ))
+            .unwrap();
+        let now = facets();
+        assert_eq!(now.len(), generated.len(), "{own}: {now:?}");
+        let of = |list: &[serde_json::Value]| {
+            let at = list.iter().position(|f| f["key"] == "kmFrom").unwrap();
+            (at, list[at].clone())
+        };
+        let ((at, mut facet), (_, mut before)) = (of(&now), of(&generated));
+        // The own order is the one that counts.
+        match own {
+            "sh:order -1" => assert_eq!(at, 0, "{now:?}"),
+            "sh:order 99" => assert_eq!(at, 1, "{now:?}"),
+            _ => {}
+        }
+        if let Some(title) = title {
+            assert_eq!(facet["title"], title, "{facet}");
+            facet["title"] = before["title"].clone();
+        }
+        facet.as_object_mut().unwrap().remove("names");
+        before.as_object_mut().unwrap().remove("names");
+        assert_eq!(facet, before, "{own}");
+        let (_, _, page) = get(&format!("{base}/kg/ogc/collections/Section/items"));
+        assert_eq!(
+            page["features"][0]["properties"]["kmFrom"], 1.5,
+            "{own}: {page}"
+        );
+        let (_, _, queryables) = get(&format!("{base}/kg/ogc/collections/Section/queryables"));
+        assert_eq!(queryables["properties"]["kmFrom"]["type"], kind, "{own}");
+    }
+}
+
 #[test]
 fn datetime_reads_marks_on_generated_shapes() {
     // tts:time marks on the generated property shapes, by IRI, without customising the
