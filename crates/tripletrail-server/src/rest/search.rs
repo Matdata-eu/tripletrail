@@ -247,8 +247,12 @@ pub(crate) fn classes(
                     }
                     // Dates with and without a time (#1839): a form lets the reader write both.
                     if f.dates_and_times() {
-                        p["datatypes"] =
-                            f.several.iter().map(|d| json!(d.as_str())).collect::<Vec<_>>().into();
+                        p["datatypes"] = f
+                            .several
+                            .iter()
+                            .map(|d| json!(d.as_str()))
+                            .collect::<Vec<_>>()
+                            .into();
                     }
                     if let Some(d) = f.schema.get("description") {
                         p["description"] = d.clone();
