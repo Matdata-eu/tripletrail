@@ -468,7 +468,8 @@ pub(super) fn header(out: &mut String, view: &View, links: &PageLinks<'_>, title
         } else {
             (format!("/$/ui/map/{ds}"), format!("/$/ui/explore/{ds}"))
         };
-        if let Some((lat, lon, zoom)) = map_position(view) {
+        let offers = |tool| links.offered.contains(&tool);
+        if let Some((lat, lon, zoom)) = map_position(view).filter(|_| offers("map")) {
             let _ = write!(
                 out,
                 "<a class=\"btn\" data-open-in href=\"{map}?feature={}#{zoom}/{lat:.5}/{lon:.5}\" target=\"_top\" \
@@ -476,11 +477,13 @@ pub(super) fn header(out: &mut String, view: &View, links: &PageLinks<'_>, title
                 escape(&query_value(iri)),
             );
         }
-        let _ = write!(
-            out,
-            "<a class=\"btn\" data-open-in href=\"{explore}?iri={}\" target=\"_top\" title=\"Walk the graph from this resource\">Explore</a>",
-            escape(&query_value(iri)),
-        );
+        if offers("explore") {
+            let _ = write!(
+                out,
+                "<a class=\"btn\" data-open-in href=\"{explore}?iri={}\" target=\"_top\" title=\"Walk the graph from this resource\">Explore</a>",
+                escape(&query_value(iri)),
+            );
+        }
     }
     if view.own && !links.documents.is_empty() {
         out.push_str(

@@ -126,7 +126,9 @@ tripletrail serve --load network.ttl --ui admin,tools --tools-config tools.yaml
 ```
 
 A tool that a dataset does not list is gone from the header and the links, and its page answers
-as one that does not exist; a dataset that is not listed is not in the app at all. That is
+as one that does not exist; a dataset that is not listed is not in the app at all. A dataset's
+describe pages follow it too: without `map` or `explore` they have no **Open in map** or **Explore**
+button. That is
 presentation, not access control: the dataset's own endpoints answer as before. The app reads
 the result from its config:
 

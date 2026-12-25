@@ -3741,6 +3741,7 @@ fn route(
                     shapes: &shapes,
                     ui: state.options.ui || state.options.tools,
                     tools: state.options.tools,
+                    offered: state.options.tools_config.tools_of(&entry.name),
                     brand: &state.options.branding,
                     dataset: &entry.name,
                     basemap: state.options.map_tiles.as_deref().map(|t| {
@@ -4779,6 +4780,7 @@ fn dereference(
             shapes: &shapes,
             ui: state.options.ui || state.options.tools,
             tools: state.options.tools,
+            offered: state.options.tools_config.tools_of(&entry.name),
             brand: &state.options.branding,
             dataset: &entry.name,
             basemap: state.options.map_tiles.as_deref().map(|t| {
