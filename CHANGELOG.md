@@ -166,6 +166,9 @@ version by name. No change to the store format is planned between this candidate
 
 ### Fixed
 
+- `/$/ready` no longer answers 503, and the Server page no longer says "building", while a write
+  or a query uses a spatial index that is already built. A load balancer or Kubernetes could take
+  a server that gets many geometry writes out of service for it (#1999).
 - The CSV that the Map page's **Overview** downloads gives each feature's IRI as `id`. Before, it
   had the id of the OGC API, with `#`, `?` and `%` percent-encoded, and with `--base-iri` only the
   local part (#1635).
