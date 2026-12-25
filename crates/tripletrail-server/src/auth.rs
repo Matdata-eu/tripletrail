@@ -1267,7 +1267,6 @@ impl Auth {
     }
 
     /// Whether a caller without credentials may read (the configuration's `anonymous`).
-    #[cfg(feature = "enterprise")]
     pub(crate) fn anonymous(&self) -> bool {
         self.reload_if_changed();
         self.loaded
@@ -1473,6 +1472,20 @@ impl Auth {
         access.append &= !access.write;
         access.partial_append &= !access.write && !access.append;
         access
+    }
+
+    /// What a caller without credentials may do with a dataset, as [`Self::access`].
+    pub(crate) fn anonymous_access(&self, names: &[&str]) -> Access {
+        if !self.anonymous() {
+            return Access::default();
+        }
+        let anyone = Caller {
+            agent: None,
+            groups: Vec::new(),
+            method: Method::Anonymous,
+            datasets: None,
+        };
+        self.access(&anyone, names)
     }
 
     /// Who may read the dataset, for the replicas that follow it (see [`Readers`]).
