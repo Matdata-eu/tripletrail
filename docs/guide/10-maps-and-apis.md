@@ -2175,7 +2175,7 @@ needs nothing more: its `values` already count the features of each colour.
 
 A range facet with `tts:colorClasses` has these counts without `color` too, under the other
 facets' filters as its `min` and `max` are, so a legend can show them before the map is
-coloured (#590). Its `withValue` is how many features have a number, the sum of the classes'
+coloured. Its `withValue` is how many features have a number, the sum of the classes'
 counts; `count` also counts the features whose only value is no number. For a range facet
 without colour classes, `bins=N` (2 to 50) asks for `N` classes of even width from `min` to
 `max`, each with its `count`. The sections' lengths in four bins:
@@ -2250,7 +2250,8 @@ To try the API in a browser, open the **API** tab, in the admin UI
 record of the OpenAPI definition in Swagger UI, and **Try it out** sends a request and shows
 the answer. The requests go out as the page's own do: with your sign-in (the admin UI's token
 and **View as**, or the tools app's key) and, in the tools app, with the dataset's shapes
-profile. Swagger UI links the definition as JSON under its title, the bar above it as YAML
+profile. On a server with tokens, a lock marks each request that takes one, and **Authorize**
+takes another token than the page's. Swagger UI links the definition as JSON under its title, the bar above it as YAML
 and the GraphQL page. In a dark theme Swagger UI is dark too.
 
 <!-- test: run -->
@@ -4030,7 +4031,8 @@ ex:WorksShape a sh:NodeShape ;
 ```
 
 The map's tiles and counts then take `datetime`, as the OGC API's items do: a day, or a span
-`start/end` with `..` for an open end. On 1 April only the first works are on, from 1 May
+`start/end` with `..` for an open end. (The two treat a feature without any time differently: the
+map leaves it out, and the OGC API keeps it, as its standard asks.) On 1 April only the first works are on, from 1 May
 none, and in July the second (it has no end):
 
 <!-- test: run -->

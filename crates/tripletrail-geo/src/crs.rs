@@ -375,7 +375,7 @@ fn bd72_grid_for(at: usize) -> Option<&'static crate::grid::Grid> {
 
 /// `c` converted by `proj4rs` from `src` to `dst` (radians for longitude/latitude); NaN if
 /// it fails.
-fn proj4(src: &proj4rs::Proj, dst: &proj4rs::Proj, c: (f64, f64)) -> (f64, f64) {
+pub(crate) fn proj4(src: &proj4rs::Proj, dst: &proj4rs::Proj, c: (f64, f64)) -> (f64, f64) {
     let mut p = (c.0, c.1, 0.0);
     match proj4rs::transform::transform(src, dst, &mut p) {
         Ok(()) => (p.0, p.1),

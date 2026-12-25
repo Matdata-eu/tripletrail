@@ -905,12 +905,19 @@ const nameLink = (row, cls) => el("a", { class: cls, href: row.describe, title: 
 const base = () => ui.ctx.base;
 const mapLink = (row) => el("a", { href: ui.ctx.link("map", shown.ds, "feature=" + encodeURIComponent(row.iri)), "data-route": true,
   title: "Show " + (row.label || row.iri) + " on the Map page" }, "Map");
+/** `fetch` with the caller's key, like the page's other requests (#1821), so that the map draws
+ *  the results of a dataset closed to anonymous callers too. */
+function withKey(url, opts = {}) {
+  const { Authorization } = ui.requestHeaders(url);
+  return ui.fetch(url, { ...opts, headers: { ...opts.headers, ...(Authorization ? { Authorization } : {}) } });
+}
 /** What the Map page has, once per dataset: `path`'s JSON, or null, which is asked again. */
 const mapFacts = new Map();
 function fact(ds, path, init) {
   const key = ds + "\u0000" + path + "\u0000" + ((init && init.body) || "");
   if (!mapFacts.has(key)) {
-    mapFacts.set(key, ui.fetch(base() + "/" + encodeURIComponent(ds) + path, init).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    // With the caller's key, like the page's other requests (#1821).
+    mapFacts.set(key, withKey(base() + "/" + encodeURIComponent(ds) + path, init).then((r) => (r.ok ? r.json() : null)).catch(() => null)
       .then((found) => { if (!found) mapFacts.delete(key); return found; }));
   }
   return mapFacts.get(key);
@@ -1007,7 +1014,7 @@ function mapView(rows, c, none) {
     } };
   fill(rows, none);
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--brand").trim();
-  SearchMap.show(canvas, { get: ui.fetch, base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.map, rows, accent, hover: lit,
+  SearchMap.show(canvas, { get: withKey, base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.map, rows, accent, hover: lit,
     open: (i) => { location.href = me.rows[i].describe; },
     moving: () => { if (me.follow) clearTimeout(timer); }, moved: () => { if (me.follow) searchView(); },
     tools: (map) => MapTools.panel({ map, ui, icon, id: "sb-map-tools", areaOnly: true, pref: Where.next,

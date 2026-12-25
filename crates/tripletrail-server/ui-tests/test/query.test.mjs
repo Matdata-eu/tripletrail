@@ -144,6 +144,27 @@ test("Query: MatGUI's Explain shows TripleTrail's plan, the only Explain on the 
   assert.match(await page.locator(".yasr").innerText(), /TripleTrail/);
 });
 
+test("Query: a warning of the server stands above the results until the next run (#1763)", async (t) => {
+  const near = (f) => `PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX st: <http://w3id.org/tripletrail/st#>
+SELECT ?s WHERE { ?s geo:asWKT ?w FILTER(${f}) }`;
+  const lambert = '"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(148097 176062)"^^geo:wktLiteral';
+  const page = await openQuery(t, near(`st:ST_DWithin(?w, ${lambert}, 5000)`));
+  await page.click(".yasgui-runButton");
+  const warning = page.locator(".yasr .query-warning");
+  await warning.waitFor();
+  assert.match(await warning.innerText(), /EPSG:31370.*st:ST_Transform/s);
+  assert.equal(await warning.count(), 1);
+
+  // The next run compares geometries of one system: no warning is left.
+  await page.evaluate((q) => document.querySelector(".CodeMirror").CodeMirror.setValue(q),
+    near(`st:ST_DWithin(?w, st:ST_Transform(${lambert}, 4326), 0.0001)`));
+  const answered = page.waitForResponse((r) => r.url().endsWith("/ds/sparql"));
+  await page.click(".yasgui-runButton");
+  assert.equal((await answered).headers()["tripletrail-warning"], undefined);
+  await warning.waitFor({ state: "detached" });
+});
+
 test("Query: a syntax error shows the server's message, not a table", async (t) => {
   const page = await openQuery(t, "SELECT ?s WHERE { ?s ?p }");
   await page.click(".yasgui-runButton");

@@ -82,13 +82,16 @@ test("the Server page shows memory, disk, requests and a row per dataset, each e
   await page.locator("#server-updated").filter({ hasText: "Updated" }).waitFor();
 
   await assert.doesNotReject(tile(page, "Memory in use").locator("dd strong").filter({ hasText: /\d+(\.\d)? (KB|MB|GB)/ }).waitFor());
-  assert.match(await tile(page, "Memory in use").locator("dd").innerText(), /of 512 MB/);
+  assert.match(await tile(page, "Memory in use").locator("dd").first().innerText(), /of 512 MB/);
   assert.match(await tile(page, "Free disk").locator("strong").innerText(), /\d+(\.\d)? (MB|GB|TB)/);
   assert.equal(await tile(page, "Requests / min").locator("strong").innerText(), "measuring…");
   // Every figure has its one-line explanation.
   const tiles = await page.locator("#server-stats > div").count();
   assert.ok(tiles >= 8, `${tiles} figures`);
   assert.equal(await page.locator("#server-stats .stat-hint").count(), tiles);
+
+  // Without tokens or --auth-config, the page warns that anyone can change datasets.
+  assert.match(await page.locator("#server-kv").innerText(), /open: anyone who reaches the server can change datasets/);
 
   const row = page.locator("#server-datasets tbody tr").filter({ hasText: "ds" });
   const cells = row.locator("td");
