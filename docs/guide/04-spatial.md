@@ -110,9 +110,12 @@ Brussels-North,4072
 
 The point may be in another coordinate system than the stations. `geof:distance` transforms the
 second geometry into the first's system and measures there, so the Atomium given in Belgian
-Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. Only Web Mercator
-(EPSG:3857), the system of web maps, has no true metres to measure in: a distance in metres from
-a geometry in it is taken on the ground. The `st:` functions refuse two systems instead,
+Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. National
+grids and the UTM zones measure true to within a few metres in a kilometre in their own area.
+Mercator, such as the system of web maps (EPSG:3857) and World Mercator (EPSG:3395), and
+equidistant cylindrical (EPSG:4087) have no true metres to measure in: a distance in metres from
+a geometry in one of them is taken on the ground. The other systems of a continent or the world
+are measured in their plane, which can be some percent off: 3 % in EPSG:3034 near Belgium. The `st:` functions refuse two systems instead,
 as PostGIS does (the row is left out, and the Query page shows a warning that names the two
 systems), and `tripletrail serve --strict-crs` makes the `geof:` ones refuse them too:
 
@@ -375,8 +378,8 @@ tripletrail disk-usage --location data --dataset stamped
 
 <!-- test: output contains -->
 ```text
-transformations: this build has version 1, BD72 grid 488fb079
-  lon/lat boxes built with version 1, no BD72 geometry: current
+transformations: this build has version 2, BD72 grid 488fb079
+  lon/lat boxes built with version 2, no BD72 geometry: current
 ```
 
 ## Kilometres along a line

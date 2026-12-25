@@ -1450,8 +1450,8 @@ fn geometry_stamps(dir: &Path) -> Vec<(u64, bool)> {
             let mut word = [0; 8];
             file.read_exact(&mut word).ok()?;
             let stamp = u64::from_le_bytes(word);
-            let current = tripletrail_geo::stamp_is_current(stamp, || {
-                // Whether the file holds a BD72 geometry: read as a checkpoint's open does.
+            let current = tripletrail_geo::stamp_is_current(stamp, |_| {
+                // Whether the file holds an affected geometry: read as a checkpoint's open does.
                 Mapped::open(path.clone())
                     .ok()
                     .and_then(|m| {
@@ -3365,7 +3365,8 @@ impl GeomBoxes {
         if let Some(frame) = crate::geobin::frame_box(record) {
             self.frame_ordinals.push(o);
             self.frames.push(frame);
-            self.bd72 = self.bd72 || crate::geobin::uses_bd72_grid(record);
+            self.bd72 =
+                self.bd72 || crate::geobin::affected(record, tripletrail_geo::Affected::Bd72Grid);
         }
     }
 }
@@ -4340,7 +4341,7 @@ fn read_geometries_file(
             let dict = dict.filter(|d| o >= 1 && o as usize <= d.len())?;
             dict.geometry_record(o)
         };
-        if tripletrail_geo::stamp_is_current(stamp, || part.holds_bd72(&frame_ordinals, &compact)) {
+        if tripletrail_geo::stamp_is_current(stamp, |a| part.holds(a, &frame_ordinals, &compact)) {
             frames = crate::geobin::SavedFrames::new(frame_ordinals, corners)?;
         } else {
             current = false;
@@ -5271,24 +5272,12 @@ mod tests {
                 let stamp = u64::from_le_bytes(file[t + 32..t + 40].try_into().unwrap());
                 (dir, cp, stamp, ordinal)
             };
-        let version = u64::from(tripletrail_geo::TRANSFORM_VERSION);
-        let (dir, cp, stamp, ordinal) = stamped(
-            "geo-no-bd72",
-            &format!("<{epsg}32631> LINESTRING(200000 5600000, 800000 5600000)"),
-        );
-        assert_eq!(stamp, tripletrail_geo::transform_stamp_for(false));
-        assert_eq!(stamp >> 32, u64::from(tripletrail_geo::NO_BD72_GEOMETRY));
-        assert_eq!(geometry_stamps(&cp), [(stamp, true)]);
-        // As an earlier build without a grid saved it: kept, as with any stamp of this version.
-        let path = cp.join("geoms.bin");
-        let mut file = fs::read(&path).unwrap();
-        let t = file.len() - GEO4_TRAILER;
-        for (saved, current) in [
-            (version, true),
-            (version | 0x1234 << 32, true),
-            (999, false),
-        ] {
-            file[t + 32..t + 40].copy_from_slice(&saved.to_le_bytes());
+        // Gives the geometries file of the checkpoint `cp` another stamp.
+        let restamp = |cp: &Path, stamp: u64| {
+            let path = cp.join("geoms.bin");
+            let mut file = fs::read(&path).unwrap();
+            let t = file.len() - GEO4_TRAILER;
+            file[t + 32..t + 40].copy_from_slice(&stamp.to_le_bytes());
             fs::write(&path, &file).unwrap();
             let sums = fs::read_to_string(cp.join(CHECKSUMS)).unwrap();
             let sums: String = sums
@@ -5301,6 +5290,22 @@ mod tests {
                 })
                 .collect();
             fs::write(cp.join(CHECKSUMS), sums).unwrap();
+        };
+        let version = u64::from(tripletrail_geo::TRANSFORM_VERSION);
+        let (dir, cp, stamp, ordinal) = stamped(
+            "geo-no-bd72",
+            &format!("<{epsg}32631> LINESTRING(200000 5600000, 800000 5600000)"),
+        );
+        assert_eq!(stamp, tripletrail_geo::transform_stamp_for(false));
+        assert_eq!(stamp >> 32, u64::from(tripletrail_geo::NO_BD72_GEOMETRY));
+        assert_eq!(geometry_stamps(&cp), [(stamp, true)]);
+        // As an earlier build without a grid saved it: kept, as with any stamp of this version.
+        for (saved, current) in [
+            (version, true),
+            (version | 0x1234 << 32, true),
+            (999, false),
+        ] {
+            restamp(&cp, saved);
             let (saved_geoms, linkable) = read_geometries(&cp, false, None);
             assert_eq!(linkable.contains_key("geoms.bin"), current, "{saved:x}");
             let framed = saved_geoms.unwrap().frame_box(ordinal).is_some();
@@ -5308,6 +5313,30 @@ mod tests {
             assert_eq!(geometry_stamps(&cp), [(saved, current)], "{saved:x}");
         }
         fs::remove_dir_all(&dir).unwrap();
+        // Saved by version 1 of the transformations, which had EPSG:4087 25 km off (#2053): only
+        // a file with a geometry in it, by its code or by an IRI, is derived again.
+        let grid = tripletrail_geo::transform_stamp() >> 32 << 32;
+        for (name, crs, current) in [
+            ("geo-v1-utm", "32631", true),
+            ("geo-v1-nz", "2193", true),
+            ("geo-v1-4087", "4087", false),
+            ("geo-v1-iri", "032662", false),
+        ] {
+            let (dir, cp, _, ordinal) = stamped(
+                name,
+                &format!("<{epsg}{crs}> LINESTRING(523257 5638891, 523300 5638900)"),
+            );
+            for saved in [
+                1 | u64::from(tripletrail_geo::NO_BD72_GEOMETRY) << 32,
+                1 | grid,
+            ] {
+                restamp(&cp, saved);
+                assert_eq!(geometry_stamps(&cp), [(saved, current)], "{name}");
+                let framed = read_geometries(&cp, false, None).0.unwrap();
+                assert_eq!(framed.frame_box(ordinal).is_some(), current, "{name}");
+            }
+            fs::remove_dir_all(&dir).unwrap();
+        }
         // EPSG:31370 by an IRI the table does not name: the grid counts.
         let (dir, cp, stamp, _) = stamped(
             "geo-bd72-iri",
@@ -5324,22 +5353,7 @@ mod tests {
             "geo-bd72-other",
             &format!("<{epsg}31370> POINT(150000 170000)"),
         );
-        let path = cp.join("geoms.bin");
-        let mut file = fs::read(&path).unwrap();
-        let t = file.len() - GEO4_TRAILER;
-        file[t + 32..t + 40].copy_from_slice(&(version | 0x1234 << 32).to_le_bytes());
-        fs::write(&path, &file).unwrap();
-        let sums = fs::read_to_string(cp.join(CHECKSUMS)).unwrap();
-        let sums: String = sums
-            .lines()
-            .map(|line| match line.split(' ').next() {
-                Some("geoms.bin") => {
-                    format!("geoms.bin {} {:08x}\n", file.len(), crc32fast::hash(&file))
-                }
-                _ => format!("{line}\n"),
-            })
-            .collect();
-        fs::write(cp.join(CHECKSUMS), sums).unwrap();
+        restamp(&cp, version | 0x1234 << 32);
         let (saved_geoms, linkable) = read_geometries(&cp, false, None);
         assert!(!linkable.contains_key("geoms.bin"));
         assert_eq!(saved_geoms.unwrap().frame_box(ordinal), None);

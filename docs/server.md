@@ -5400,7 +5400,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   went from 8.6 s to 0.06 s there. Not read, and refused with `400`: arithmetic, the array
   (`A_*`) functions, `ACCENTI`, and other functions. A property is compared the way the value asks: as text against a string, as a
   number against a number, as an `xsd:dateTime` against a `TIMESTAMP`, and by its date part
-  against a `DATE`. A property `IN` a list of strings matches a value by its text, whether it is
+  against a `DATE`. An `xsd:gYear`, which the queryables and the items give as text, compares
+  with a whole number (`built BETWEEN 2000 AND 2010`) as with a quoted year. Against a `DATE` or
+  a `TIMESTAMP`, a year or an `xsd:gYearMonth` is its first day, so `built >= DATE('2000-01-01')`
+  keeps 2000; in the temporal functions it covers all its days. A property `IN` a list of strings matches a value by its text, whether it is
   a string, a language-tagged string or an IRI; when the property's values come only in those
   forms, they are looked up as terms (each string in each form), so a list of a thousand
   strings stays fast, and otherwise the text of each value of the collection's features is
