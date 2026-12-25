@@ -945,12 +945,15 @@ and the setting stays as it was.
 
 **What else writes**
 
-- The REST and GraphQL APIs, the RDF4J API, pipelines, lifting and the server's own jobs write
-  through the same check, so nothing passes it, but they answer with a plain message instead of
-  the list of violations.
-- A [pipeline](#pipelines) step with `clear: true` fails on such a dataset before it empties the
-  graph, because the data that follows could be refused.
+- The [RDF4J API](#rdf4j-rest-api) answers `409` with the SHACL report in the type that RDF4J's
+  own client reads (#1661), for statements and for the commit of a transaction.
+- The REST and GraphQL APIs, lifting and the server's own jobs write through the same check, so
+  nothing passes it, but they answer with a plain message instead of the list of violations.
+- A [pipeline](#pipelines) doesn't write to a served dataset. In a workspace it runs on a copy,
+  which refuses nothing; what the workspace then sends to the dataset is an update or a patch,
+  which is refused as above.
 - `tripletrail load`, `pipeline run` and other commands on the dataset's directory don't check.
+  [Validate](#shacl-service) after them.
 
 ### Dataset profile
 
@@ -6595,6 +6598,13 @@ Queries and updates are read as RDF4J's server reads them:
   client sends `preserveNodeId=true`.
 - **Errors.** Errors carry RDF4J's types (`MALFORMED QUERY`, `MALFORMED DATA`, `QUERY
   EVALUATION ERROR`), which the client turns into its exceptions.
+- **Refused writes.** A dataset that [refuses the writes that break its
+  shapes](#refusing-writes-that-break-the-shapes) answers `409` with the report as
+  `application/shacl-validation-report+n-quads`, as RDF4J's own SHACL store does (#1661). The
+  Java client throws a `RepositoryException` (an `UpdateExecutionException` for an update) whose
+  cause is a `ValidationException`; its `validationReportAsModel()` has the violations. Nothing
+  is written. A transaction refused at `COMMIT` stays open, to roll it back or to add what is
+  missing and commit again.
 
 RDF4J's repository test suite (`rdf4j-repository-testsuite` 5.3.2) passes 383 of its 497 tests
 against `HTTPRepository`. The differences:

@@ -161,7 +161,6 @@ struct Partly {
 
 impl Refusal {
     pub(crate) fn of(request: &Request, context: &Context) -> Self {
-        let reads_all = context.reads_all();
         Self {
             format: accepted(request)
                 .iter()
@@ -173,12 +172,31 @@ impl Refusal {
                 })
                 .flatten()
                 .next(),
-            partly: (!reads_all).then(|| Partly {
+            ..Self::rdf4j(context)
+        }
+    }
+
+    /// For [`Self::answer_rdf4j`], which has one format.
+    pub(crate) fn rdf4j(context: &Context) -> Self {
+        Self {
+            format: None,
+            partly: (!context.reads_all()).then(|| Partly {
                 graphs: context
                     .readable
                     .clone()
                     .filter(|_| context.row_rules.is_none()),
             }),
+        }
+    }
+
+    /// The violations as far as the caller may read them.
+    fn seen<'a>(&self, found: &'a AddedViolations) -> Vec<SeenViolation<'a>> {
+        match &self.partly {
+            None => found.all(),
+            Some(partly) => {
+                let graphs = partly.graphs.as_ref();
+                found.seen_by(&|g: GraphNameRef<'_>| graphs.is_some_and(|r| r.contains(g)))
+            }
         }
     }
 
@@ -188,13 +206,7 @@ impl Refusal {
         let Some(WriteRefused::Violations(found)) = e.write_refused() else {
             return Err(e.into());
         };
-        let seen = match &self.partly {
-            None => found.all(),
-            Some(partly) => {
-                let graphs = partly.graphs.as_ref();
-                found.seen_by(&|g: GraphNameRef<'_>| graphs.is_some_and(|r| r.contains(g)))
-            }
-        };
+        let seen = self.seen(found);
         let mut reply = match self.format {
             Some(format) => {
                 let mut triples = Vec::new();
@@ -208,7 +220,25 @@ impl Refusal {
         reply.headers.push(("Vary", "Accept".to_owned()));
         Ok(reply)
     }
+
+    /// The same for an RDF4J client (#1661): `409` with the report as RDF4J's own SHACL store
+    /// sends it, whatever `Accept` says, which its Java client raises as a
+    /// `ValidationException`. It takes the text for ISO 8859-1 when no charset is named.
+    pub(crate) fn answer_rdf4j(&self, e: tripletrail::Error) -> Result<Reply, HttpError> {
+        let Some(WriteRefused::Violations(found)) = e.write_refused() else {
+            return Err(e.into());
+        };
+        let mut triples = Vec::new();
+        found.report(&self.seen(found), &mut |t| triples.push(t));
+        let mut reply = crate::reason::rdf_reply(RdfFormat::NQuads, &triples)?;
+        reply.status = 409;
+        reply.content_type = Some(RDF4J_REPORT.to_owned());
+        Ok(reply)
+    }
 }
+
+/// What RDF4J's client knows a validation report by.
+const RDF4J_REPORT: &str = "application/shacl-validation-report+n-quads; charset=utf-8";
 
 /// `application/problem+json` (RFC 9457), with the violations named as `/validate` names them.
 fn problem(found: &AddedViolations, seen: &[SeenViolation<'_>]) -> Reply {

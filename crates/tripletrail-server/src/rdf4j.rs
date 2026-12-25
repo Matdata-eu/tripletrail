@@ -22,6 +22,7 @@
 
 use crate::admin::{Entry, Mode, Operation};
 use crate::limits::Limits;
+use crate::on_violation::Refusal;
 use crate::{Context, HttpError, Params, Reply, State};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -259,14 +260,7 @@ fn repository(
                 crate::update_within_quota(context, || {
                     tripletrail::Engine::update_only_removes(&update.0)
                 })?;
-                run_update(
-                    &limits,
-                    params,
-                    engine,
-                    &[update],
-                    context.row_rules.as_ref(),
-                )?;
-                return Ok(Reply::empty(204));
+                return run_update(&limits, params, engine, &[update], context, 204);
             }
             context.operation = Some(if method == Method::Delete {
                 Operation::Update
@@ -282,13 +276,14 @@ fn repository(
                 Method::Post => {
                     // Parsed in full before anything is added.
                     let quads = read_statements(&limits, request, params)?;
-                    if let Some(rules) = &context.row_rules {
-                        let update = insert_data(&quads);
-                        run_update(&limits, params, engine, &[unbound(update)], Some(rules))?;
-                    } else {
-                        engine.load_quads(quads)?;
+                    if context.row_rules.is_some() {
+                        let update = unbound(insert_data(&quads));
+                        return run_update(&limits, params, engine, &[update], context, 204);
                     }
-                    Ok(Reply::empty(204))
+                    match engine.load_quads(quads) {
+                        Ok(()) => Ok(Reply::empty(204)),
+                        Err(e) => Refusal::rdf4j(context).answer_rdf4j(e),
+                    }
                 }
                 Method::Put => {
                     // One update: the data is replaced all at once or not at all.
@@ -300,25 +295,11 @@ fn repository(
                         clear(params)?
                     };
                     let update = format!("{cleared} ;\n{}", insert_data(&quads));
-                    run_update(
-                        &limits,
-                        params,
-                        engine,
-                        &[unbound(update)],
-                        context.row_rules.as_ref(),
-                    )?;
-                    Ok(Reply::empty(204))
+                    run_update(&limits, params, engine, &[unbound(update)], context, 204)
                 }
                 Method::Delete => {
                     let update = delete_pattern(params)?;
-                    run_update(
-                        &limits,
-                        params,
-                        engine,
-                        &[unbound(update)],
-                        context.row_rules.as_ref(),
-                    )?;
-                    Ok(Reply::empty(204))
+                    run_update(&limits, params, engine, &[unbound(update)], context, 204)
                 }
                 other => Err(HttpError(405, format!("{other} is not allowed here"))),
             }
@@ -692,16 +673,23 @@ fn transaction(
                 .lock_unpoisoned()
                 .remove(id)
                 .ok_or_else(|| HttpError(404, format!("Unknown transaction: {id}")))?;
-            if !t.operations.is_empty() {
-                run_update(
-                    &limits,
-                    params,
-                    engine,
-                    &t.operations,
-                    context.row_rules.as_ref(),
-                )?;
+            if t.operations.is_empty() {
+                return Ok(Reply::empty(200));
             }
-            Ok(Reply::empty(200))
+            let reply = run_update(&limits, params, engine, &t.operations, context, 200)?;
+            if reply.status == 409 {
+                // Refused for the shapes: kept, as in RDF4J's server, so that the client's
+                // rollback finds it.
+                let mut transactions = state.rdf4j.transactions.lock_unpoisoned();
+                transactions.insert(
+                    id.to_owned(),
+                    Transaction {
+                        touched: Instant::now(),
+                        ..t
+                    },
+                );
+            }
+            Ok(reply)
         }
         "ROLLBACK" => {
             state.rdf4j.transactions.lock_unpoisoned().remove(id);
@@ -1256,21 +1244,24 @@ fn run_update(
     params: &Params,
     engine: &Engine,
     updates: &[BoundUpdate],
-    row_rules: Option<&tripletrail::RowRules>,
-) -> Result<(), HttpError> {
+    context: &Context,
+    done: u16,
+) -> Result<Reply, HttpError> {
     let timeout = timeout(limits, params)?;
     let (engine, _deadline) = crate::with_deadline(engine, timeout);
     let options = tripletrail::UpdateOptions {
-        row_rules: row_rules.cloned(),
+        row_rules: context.row_rules.clone(),
         ..Default::default()
     };
-    engine
-        .update_all(updates, &options)
-        .map(|_| ())
-        .map_err(|e| match HttpError::from(e) {
-            HttpError(400, m) => HttpError(400, format!("MALFORMED QUERY: {m}")),
-            other => other,
-        })
+    match engine.update_all(updates, &options) {
+        Ok(_) => Ok(Reply::empty(done)),
+        Err(e) => Refusal::rdf4j(context)
+            .answer_rdf4j(e)
+            .map_err(|e| match e {
+                HttpError(400, m) => HttpError(400, format!("MALFORMED QUERY: {m}")),
+                other => other,
+            }),
+    }
 }
 
 /// The server's timeout, or a shorter one asked for with `timeout` (seconds, as in RDF4J's
