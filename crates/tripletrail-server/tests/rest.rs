@@ -2802,7 +2802,7 @@ fn a_reader_shape_of_several_classes_lists_each() {
         (
             "replaces",
             "tts:key \"object\" ; sh:name \"Object\" ; tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ]",
-            ["letter", "painting"],
+            ["Letter", "Painting"],
         ),
     ] {
         let engine = Engine::new_tripletrail();

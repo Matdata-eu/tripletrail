@@ -53,9 +53,7 @@ pub(crate) fn labels(
         Some(wanted) => {
             let mut chosen = Vec::new();
             for w in wanted.split(',').map(str::trim).filter(|w| !w.is_empty()) {
-                let set = sets
-                    .iter()
-                    .find(|s| s.slug == w || s.class.as_str() == w)
+                let set = super::lookup_class(&sets, w)
                     .ok_or_else(|| HttpError(404, format!("No class {w} to search")))?;
                 chosen.push(set);
             }
