@@ -1682,7 +1682,8 @@ curl -X POST -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/jso
   `new` and `gone`: results told apart by their
   [finding key](validation-and-reasoning.md#finding-keys) (focus node, path, value, source
   shape by its stable IRI, constraint component and severity). In the answer, a blank source
-  shape is written out, IRIs are as they are and other terms as in N-Triples. With them come `newByShape` (the 20 shapes with the most new results) and
+  shape is written out, IRIs are as they are and other terms as in N-Triples. The rows by shape
+  give a shape without an IRI a `label` too, its node shape and its name or path ("Section › Maximum speed", #1741). With them come `newByShape` (the 20 shapes with the most new results) and
   `newResults` (the first 20), `goneByShape` and `goneResults` (the same for gone results,
   of which the first 10,000 are kept to list), and `ms`. Results are counted as they are found, some 40 bytes
   for each distinct one (about 75 MB for 3 million results on 1 million nodes); past 4 million
