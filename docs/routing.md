@@ -70,6 +70,17 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   in it, written as `[ ... ]` or made by a sequence path such as `ex:vendor/ex:country`, count by
   where they stand, not by name, so the same sub-select finds its graph again.
 
+### Which graphs are read
+
+The sub-selects read the graphs that the calling query reads: those of its `FROM` and `FROM NAMED`,
+of `default-graph-uri` and `named-graph-uri`, or of `USING` and `WITH` in an update. Without them
+they read the default graph (the union of all graphs with `--union-default-graph`). A caller who
+may read only some graphs gets no more than those. Each dataset has networks of its own in the
+cache. The `path`, `st` and `window` services read the same graphs (#2033).
+
+With `FROM`, `tt:shapes`, `tt:vehicle` and the other functions that check shapes validate that
+graph. With several graphs in `FROM` they need `tt:data_graph`, which names the one to check.
+
 ### Vertices from the data
 
 `pgr:start_vid` (also `pgr:root_vid`, `pgr:root_vertex`) and `pgr:end_vid` take a variable whose
@@ -121,7 +132,8 @@ INSERT DATA { ex:rinf a tt:Network ; tt:edgeQuery "SELECT ?id ?source ?target ?c
 ```
 
 The network's description is read from the default graph (the union of all graphs with
-`--union-default-graph`, or the caller's graphs). Its edge query runs inside the routing
+`--union-default-graph`, or the caller's graphs). For a query with `FROM` it is looked for in
+those graphs first, then in the default graph. Its edge query runs inside the routing
 function, where no other SERVICE is answered: an edge query that calls one is refused with 400.
 
 Implemented: `pgr_dijkstra`, `pgr_dijkstraCost` (and `pgr_dijkstraCostMatrix`), `pgr_bdDijkstra`,

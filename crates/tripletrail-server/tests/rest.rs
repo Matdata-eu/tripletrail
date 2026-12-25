@@ -2437,7 +2437,8 @@ fn a_csv_import_matches_links_by_a_key_of_their_records() {
              ex:s1 a ex:Station ; rdfs:label \"Brussels-North\" ; ex:code \"BXN\" .\n\
              ex:s2 a ex:Station ; rdfs:label \"Mechelen\" ; ex:code \"MEC\" .\n\
              ex:s3 a ex:Station ; rdfs:label \"Mechelen\" ; ex:code \"MEX\" .\n\
-             ex:t1 a ex:Section ; ex:line \"25\" ; ex:from ex:s1 ; ex:to ex:s2 .\n"
+             ex:t1 a ex:Section ; ex:line \"25\" ; ex:from ex:s1 ; ex:to ex:s2 ; ex:count 3 ;\n\
+               ex:due \"2026-01-01\"^^<http://www.w3.org/2001/XMLSchema#date> .\n"
                 .as_bytes(),
         )
         .unwrap();
@@ -2510,6 +2511,27 @@ fn a_csv_import_matches_links_by_a_key_of_their_records() {
     }
     let (_, _, all) = get(&format!("{base}/kg/api/v1/Section"));
     assert_eq!(all["@graph"].as_array().unwrap().len(), 2, "{all}");
+
+    // The rejected row's other faults are told in the same answer (#2021), and nothing of the
+    // link it lacks is told twice.
+    let csv = "line,From,To,count,due\n52,XYZ,http://example.com/s2,x,tomorrow\n53,BXN,http://example.com/s2,x,2026-01-01\n54,BXN,http://example.com/s2,1,2026-01-01\n";
+    let body = json!({ "dataset": "Section", "csv": csv, "columns": {
+        "From": { "key": "from", "match": "code" }, "To": "to" } });
+    let (_, _, report) = write("POST", &format!("{import}?dry=true"), &body);
+    let keys = |row: usize| -> Vec<String> {
+        let errors = report["rows"][row]["errors"].as_array();
+        let mut keys: Vec<String> = errors
+            .into_iter()
+            .flatten()
+            .map(|e| e["key"].as_str().unwrap_or("?").to_owned())
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(keys(0), ["count", "due", "from"], "{report}");
+    assert_eq!(keys(1), ["count"], "{report}");
+    assert_eq!(report["rejected"], 2, "{report}");
+    assert_eq!(report["rows"][2]["action"], "create", "{report}");
 
     // A match key that is not one, and a match on a key that is no link, are the request's.
     for (columns, part) in [
@@ -3222,7 +3244,7 @@ fn a_reader_shape_of_several_classes_lists_each() {
         (
             "replaces",
             "tts:key \"object\" ; sh:name \"Object\" ; tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ]",
-            ["letter", "painting"],
+            ["Letter", "Painting"],
         ),
     ] {
         let engine = Engine::new_tripletrail();

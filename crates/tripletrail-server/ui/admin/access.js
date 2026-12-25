@@ -238,9 +238,10 @@ window.TripleTrailAccess = (function () {
   }
 
   async function revoke(k) {
-    if (!confirm(`Revoke the key ${k.label || k.id}? Callers using it get 401 at once.`)) return;
+    const own = k.own ? "This is the key you are signed in with: you will be signed out. " : "";
+    if (!confirm(`${own}Revoke the key ${k.label || k.id}? Callers using it get 401 at once.`)) return;
     try {
-      await ui.api("DELETE", "/$/access/keys/" + encodeURIComponent(k.id));
+      await ui.api("DELETE", "/$/access/keys/" + encodeURIComponent(k.id) + (k.own ? "?confirm=self" : ""));
       await overview();
     } catch (e) {
       alert("Not revoked: " + e.message);
@@ -257,7 +258,7 @@ window.TripleTrailAccess = (function () {
     const [agent, agentField] = input("Agent IRI", { placeholder: "https://example.org/people/…", required: true, size: 36 });
     const [groups, groupsField] = input("Groups", { placeholder: "network-readers, …", list: "access-groups" });
     const [datasets, datasetsField] = input("Datasets", { placeholder: "all" });
-    const [expires, expiresField] = input("Expires", { type: "date" });
+    const [expires, expiresField] = input("Expires after", { type: "date", title: "The key works through this day (UTC)" });
     const out = el("div", { role: "status" });
     const list = (v) => v.split(",").map((x) => x.trim()).filter(Boolean);
     async function create(event) {

@@ -2305,6 +2305,8 @@ curl -s -X POST http://localhost:7878/ds/api/v1/Station -H 'Content-Type: applic
 "code":"HAL","id":"https://example.org/rail#HAL","label":"Halle"
 ```
 
+Numbers keep the digits you write them with, also `0.0000001` and those with more than 15 digits.
+
 A value that cannot be written at all, such as a number for a key of text, is refused (422),
 with the reason per key, and nothing is written:
 
@@ -2701,7 +2703,9 @@ option that a call doesn't have, is an error, so a misspelt name never answers e
 
 Give `token` (sent as `Authorization: Bearer`) or `apiKey` (`X-API-Key`) to a dataset that
 needs one. A refused request throws a `TripleTrailError` with the HTTP `status` and the server's
-message, and `toValue` turns a term into a number, a boolean or text. A web page served from another
+message, and `toValue` turns a term into a number, a boolean or text. In Node, `graphs.put` and
+`graphs.post` take a stream such as `fs.createReadStream("network.ttl")`, so a large file loads
+without being read into memory first. A web page served from another
 origin can call the server only when it was started with `--cors <origin>` (the page's
 origin, such as `--cors https://app.example`). See
 [the JavaScript client](../library.md#javascript-client).
@@ -3008,6 +3012,11 @@ data. Each shape is marked with where it comes from (`own`, `data`, `pack`) and 
 or property, and opens the areas with a match. The arrow keys move through the tree: Right
 opens an area or a shape's property shapes, Left closes it, Enter opens what is picked. On a
 phone a list to pick from takes the tree's place.
+
+A shape goes by its label or name, else by the last part of its IRI with the class it targets
+next to it (`PersonShape · Person`), so several shapes of one class can be told apart. One that is
+switched off says *deactivated*. Shapes written inside another one, such as the members of
+`sh:or`, are in the Turtle of the shape that holds them.
 
 A line at the top says whether the classes without a shape are shown, and how many there are:
 "Classes without a shape: shown (12)", or "not shown (12 in the data)" for a dataset that shows
@@ -3433,7 +3442,8 @@ property's `profiled`.
 Before you keep a change to what validation checks, see what it would find. `dry=true` with
 `validate=true` validates the data with the shapes as they are and as the change would make
 them, saves nothing, and answers how many results are `new` and `gone`, by shape
-(`newByShape`, `goneByShape`), with the first of them (`newResults`, `goneResults`). Two
+(`newByShape`, `goneByShape`), with the first of them (`newResults`, `goneResults`), each with the
+messages of its shape. Two
 stations, Leuven and Liège, have two-letter codes, which the pattern above reports. This asks
 what allowing two or three capitals would change:
 
@@ -4351,10 +4361,9 @@ curl -s 'http://localhost:7878/ds/search/classes' | grep -o '"class":"[^"]*owl#C
 "id":"MainStation"
 "id":"Section"
 "id":"Station"
+"id":"Track"
 "id":"Works"
 "id":"connection"
-"id":"section"
-"id":"track"
 "class":"http://www.w3.org/2002/07/owl#Class"
 ```
 

@@ -77,8 +77,8 @@ pub struct PathService {
     evaluator: fn() -> SparqlEvaluator,
     union_default_graph: bool,
     cancellation: Option<CancellationToken>,
-    /// The graphs the search reads, for a caller who reads only some graphs (#203): the
-    /// calling query's dataset. `None` reads the store as configured.
+    /// The graphs the search reads: the calling query's dataset (#2033), narrowed for a
+    /// caller who reads only some graphs (#203). `None` reads the store as configured.
     dataset: Option<oxigraph::sparql::QueryDataset>,
     /// What a caller under row rules sees (#202): the search reads only those rows.
     rows: Option<tripletrail_store::RowView>,
@@ -223,24 +223,28 @@ impl Edges<'_> {
             return Ok(Arc::from([]));
         }
         NODES_READ.with(|n| n.set(n.get() + 1));
-        // The graphs to read: under a caller's dataset, its default graphs (or the named
-        // graph asked for, if it is one of its own); else as the store reads.
-        let scoped: Option<Vec<GraphName>> =
+        // The graphs to read: under a query's dataset, its default graphs (`None`: every
+        // graph), or the named graph asked for, if it is one of its own; else as the store
+        // reads.
+        let scoped: Option<Vec<Option<GraphName>>> =
             self.service.dataset.as_ref().map(|d| match &self.graph {
                 Some(GraphName::NamedNode(g)) => d
                     .available_named_graphs()
-                    .is_some_and(|named| named.iter().any(|n| n.as_ref() == g.as_ref().into()))
-                    .then(|| GraphName::NamedNode(g.clone()))
+                    .is_none_or(|named| named.iter().any(|n| n.as_ref() == g.as_ref().into()))
+                    .then(|| Some(GraphName::NamedNode(g.clone())))
                     .into_iter()
                     .collect(),
                 Some(_) => Vec::new(),
-                None => d
-                    .default_graph_graphs()
-                    .map(<[_]>::to_vec)
-                    .unwrap_or_default(),
+                None => match d.default_graph_graphs() {
+                    Some(graphs) => graphs.iter().cloned().map(Some).collect(),
+                    None => vec![None],
+                },
             });
         let graphs: Vec<Option<GraphNameRef<'_>>> = match &scoped {
-            Some(graphs) => graphs.iter().map(|g| Some(g.as_ref())).collect(),
+            Some(graphs) => graphs
+                .iter()
+                .map(|g| g.as_ref().map(GraphName::as_ref))
+                .collect(),
             None => vec![match self.graph.as_ref().map(GraphName::as_ref) {
                 Some(g) => Some(g),
                 None if self.service.union_default_graph => None,
