@@ -490,7 +490,9 @@ fn geohash_box(hash: &str, precision: Option<usize>) -> Option<(Coord<f64>, Coor
     Some((Coord { x: lon.0, y: lat.0 }, Coord { x: lon.1, y: lat.1 }))
 }
 
-fn encode_polyline(coords: &[Coord<f64>], precision: i32) -> String {
+/// `coords` as an encoded polyline; `None` when a coordinate, or the step from the one before
+/// it, does not fit 64 bits (#1990).
+fn encode_polyline(coords: &[Coord<f64>], precision: i32) -> Option<String> {
     let factor = 10f64.powi(precision);
     let mut out = String::new();
     let (mut plat, mut plon) = (0i64, 0i64);
@@ -502,13 +504,19 @@ fn encode_polyline(coords: &[Coord<f64>], precision: i32) -> String {
         }
         out.push((v as u8 + 63) as char);
     };
+    // A cast alone would take the nearest number that fits, and 0 for NaN. `i64::MIN` is a power
+    // of two, so it is exact as a float.
+    let scaled = |v: f64| {
+        let v = (v * factor).round();
+        (v >= i64::MIN as f64 && v < -(i64::MIN as f64)).then_some(v as i64)
+    };
     for c in coords {
-        let (lat, lon) = ((c.y * factor).round() as i64, (c.x * factor).round() as i64);
-        put(lat - plat);
-        put(lon - plon);
+        let (lat, lon) = (scaled(c.y)?, scaled(c.x)?);
+        put(lat.checked_sub(plat)?);
+        put(lon.checked_sub(plon)?);
         (plat, plon) = (lat, lon);
     }
-    out
+    Some(out)
 }
 
 fn decode_polyline(s: &str, precision: i32) -> Option<Vec<Coord<f64>>> {
@@ -1550,7 +1558,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             (0..=10).contains(&p).then_some(())?;
             let g = geom(a)?;
             g.crs.is_geographic().then_some(())?;
-            string(encode_polyline(&line(&g.geometry)?.0, p as i32))
+            string(encode_polyline(&line(&g.geometry)?.0, p as i32)?)
         }),
     );
     add(
@@ -2332,4 +2340,38 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             out(Geometry::Point(Point(m)), &g.crs)
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two points on the equator, as an encoded polyline without decimals.
+    fn encoded(x0: f64, x1: f64) -> Option<String> {
+        encode_polyline(&[Coord { x: x0, y: 0.0 }, Coord { x: x1, y: 0.0 }], 0)
+    }
+
+    #[test]
+    fn a_polyline_of_coordinates_that_do_not_fit_is_none() {
+        // The coordinate itself does not fit, before or after the decimals are counted in.
+        for x in [1e300, -1e300, 2f64.powi(63), f64::INFINITY, f64::NAN] {
+            assert_eq!(encoded(0.0, x), None, "{x}");
+        }
+        assert_eq!(
+            encode_polyline(&[Coord { x: 1e15, y: 0.0 }], 5),
+            None,
+            "1e15 with 5 decimals"
+        );
+        // Each coordinate fits, and the step between them does not.
+        assert_eq!(encoded(-6e18, 6e18), None);
+        assert_eq!(encoded(6e18, -6e18), None);
+    }
+
+    #[test]
+    fn a_polyline_of_the_largest_coordinates_that_fit_is_read_back() {
+        for (x0, x1) in [(0.0, 9e18), (0.0, -(2f64.powi(63))), (4e18, -4e18)] {
+            let read = decode_polyline(&encoded(x0, x1).unwrap(), 0).unwrap();
+            assert_eq!(read.iter().map(|c| c.x).collect::<Vec<_>>(), [x0, x1]);
+        }
+    }
 }
