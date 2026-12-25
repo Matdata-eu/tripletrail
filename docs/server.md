@@ -4648,7 +4648,8 @@ the dataset's DASH shapes when it has them (#140).
 
 - **Layout.** A header with the resource's classes, title and IRI, and its actions: Copy IRI,
   Share (copies the page's URL with the open tab, `&tab=<key>`), Open in map
-  (`/$/ui/map/{ds}?feature=<iri>#zoom/lat/lon`, for longitude/latitude geometries), Explore
+  (`/$/ui/map/{ds}?feature=<iri>#zoom/lat/lon`, for geometries that can be put in
+  longitude/latitude), Explore
   (`/$/ui/explore/{ds}?iri=<iri>`) and Export (the documents below, saved as `{local name}.{format}`; in the tools app,
   signed in, fetched with the key, #1360). Then tabs, each a
   `<section class="tab-panel" data-tab="…">`: `overview` (the map and the groups without
