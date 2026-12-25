@@ -1,6 +1,10 @@
 //! Caller identity (#199): API keys, trusted proxy headers and anonymous access, with the
 //! `auth` configuration of sparql-guard.
 
+#[cfg(all(feature = "enterprise", target_os = "linux"))]
+#[path = "support/audit_gap.rs"]
+mod audit_gap;
+
 use std::path::Path;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
