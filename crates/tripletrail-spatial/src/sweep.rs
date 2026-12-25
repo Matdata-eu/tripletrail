@@ -15,6 +15,9 @@ pub(crate) type Bbox = ([f64; 2], [f64; 2]);
 /// Boxes a stripe's sweep takes between two looks at its `stop`.
 const STOP_EVERY: usize = 4096;
 
+/// Pairs a stripe finds between two looks at whether all the stripes are past the limit.
+const COUNT_EVERY: usize = 1 << 16;
+
 /// Stripes per thread: more, smaller stripes even out the work when the data is uneven.
 const STRIPES_PER_THREAD: usize = 4;
 
@@ -81,6 +84,18 @@ pub(crate) fn join_until(
                 bounds[s - 1]
             };
             let mut pairs = Vec::new();
+            // Counted as they are found: one stripe of a dense join may hold most of the pairs.
+            let mut counted = 0;
+            let mut full = |n: usize| {
+                if n - counted >= COUNT_EVERY {
+                    if found.fetch_add(n - counted, Ordering::Relaxed) + n - counted > limit {
+                        over.store(true, Ordering::Relaxed);
+                    }
+                    counted = n;
+                    return over.load(Ordering::Relaxed);
+                }
+                false
+            };
             sweep(
                 left,
                 right,
@@ -89,9 +104,10 @@ pub(crate) fn join_until(
                 start,
                 test,
                 stop,
+                &mut full,
                 &mut pairs,
             );
-            let n = pairs.len();
+            let n = pairs.len() - counted;
             out.push((s, pairs));
             if found.fetch_add(n, Ordering::Relaxed) + n > limit {
                 over.store(true, Ordering::Relaxed);
@@ -326,7 +342,8 @@ fn bands_of(left: &[Bbox], right: &[Bbox], l_ids: &[u32], r_ids: &[u32]) -> Opti
     })
 }
 
-/// Sweeps one stripe starting at `start`, appending the pairs it owns to `out`.
+/// Sweeps one stripe starting at `start`, appending the pairs it owns to `out`, until `full`
+/// holds of how many those are.
 #[allow(clippy::too_many_arguments)]
 fn sweep(
     left: &[Bbox],
@@ -336,6 +353,7 @@ fn sweep(
     start: f64,
     test: &(dyn Fn(usize, usize) -> bool + Sync),
     stop: &(dyn Fn() -> bool + Sync),
+    full: &mut dyn FnMut(usize) -> bool,
     out: &mut Vec<(usize, usize)>,
 ) {
     // Worked out when the sweep first needs them.
@@ -346,7 +364,7 @@ fn sweep(
     let mut r_active = Active::new();
     while li < l_ids.len() || ri < r_ids.len() {
         // The caller sees `stop` too, and drops what this stripe found.
-        if (li + ri) % STOP_EVERY == 0 && stop() {
+        if full(out.len()) || (li + ri) % STOP_EVERY == 0 && stop() {
             return;
         }
         let take_left = ri == r_ids.len()
@@ -503,6 +521,23 @@ mod tests {
             }
         }
         out
+    }
+
+    /// A single dense stripe stops soon after the limit, not once it has all its pairs (#1688).
+    #[test]
+    fn a_dense_stripe_stops_at_the_limit() {
+        // 3,000 boxes on each side, all at the same place: 9 million pairs.
+        let boxes = vec![([0.0, 0.0], [1.0, 1.0]); 3000];
+        let tested = AtomicUsize::new(0);
+        let test = |_: usize, _: usize| {
+            tested.fetch_add(1, Ordering::Relaxed);
+            true
+        };
+        assert_eq!(join(&boxes, &boxes, 2, 100_000, &test), None);
+        let tested = tested.into_inner();
+        assert!(tested < 100_000 + 4 * COUNT_EVERY, "{tested} pairs");
+        let all = join(&boxes, &boxes, 2, 9_000_000, &|_, _| true);
+        assert_eq!(all.map(|p| p.len()), Some(9_000_000));
     }
 
     #[test]

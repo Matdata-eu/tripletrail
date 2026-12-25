@@ -3571,9 +3571,10 @@ version.
   holds the rows and boxes of the side estimated smaller, which must fit in half of the
   limit, reads the other side in parts of a quarter of it, sweeps each part against the
   first, and keeps the pairs' rows: when the three would pass the limit, the query fails
-  with 503 like a hash join (#811). Beyond the limit it holds, while it reads a part, the
-  values of the part's key (8 bytes each), and the geometries of the candidates it tests,
-  parsed (#811).
+  with 503 like a hash join (#811), as soon as it has found the first pairs too many (#1688).
+  Beyond the limit it holds, while it reads a part, the values of the part's key (8 bytes
+  each), the geometries of the candidates it tests, parsed (#811), and the pairs of the part
+  being joined (16 bytes each).
   A side may hold a sub-select among its triples (`{ SELECT DISTINCT ?x { … } }`): it is
   evaluated on its own, and its rows join as term ids. A side of another shape (a `UNION`, an
   `OPTIONAL`), or a sub-select far smaller than the other side, gives the join's pairs as a

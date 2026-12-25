@@ -1066,14 +1066,17 @@ fn a_join_with_a_sub_select_stays_within_the_query_memory() {
     assert_eq!(sorted(&limited, &grouped(few)), whole);
     let stats = limited.last_spatial_stats();
     assert!(on_ids(&stats.decisions).is_some(), "{stats:?}");
-    // What cannot be fails with the memory error, rather than going past it.
-    let error = e
-        .with_query_memory(8 << 20)
-        .query(&format!("{PREFIXES}{}", grouped(union)))
-        .err()
-        .expect("pairs past the query memory fail");
-    assert!(
-        error.to_string().contains("more memory than its limit"),
-        "{error}"
-    );
+    // What cannot be fails with the memory error, rather than going past it, and so does a join
+    // on term ids whose sides fit but whose pairs, more than 60,000 of them, do not.
+    for (side, bytes) in [(union, 8 << 20), (all, 1 << 20)] {
+        let error = e
+            .with_query_memory(bytes)
+            .query(&format!("{PREFIXES}{}", grouped(side)))
+            .err()
+            .expect("pairs past the query memory fail");
+        assert!(
+            error.to_string().contains("more memory than its limit"),
+            "{side}: {error}"
+        );
+    }
 }
