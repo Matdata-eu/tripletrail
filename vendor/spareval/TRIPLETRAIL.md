@@ -132,6 +132,16 @@ version the rest of the workspace uses).
    `GroupConcatAccumulator`): a literal gives its lexical form as stored (`01`, `1.0`), an IRI its
    text and a blank node `_:label`, as Jena 5.6 and 6.4 do; one number made the whole aggregate an
    error. An unbound value or an error still does, as in Jena.
+21. **Integers of up to 128 bits** (#2072, `src/dataset.rs`, `ExpressionTerm::BigIntegerLiteral`,
+   made by `ExpressionTerm::integer`; `src/expression.rs`, `integer_operation`,
+   `cmp_big_integers`, `NumericBinaryOperands::BigInteger`; `src/eval.rs`, `Exact`): an integer
+   outside 64 bits had no value, and a sum or product that left 64 bits was an error. Integers
+   beyond 128 bits are `isNumeric` (`is_big_integer`) and nothing more.
+22. **Tagged strings, `NaN` and `SUBSTR` as Jena** (#2074): a string with a language tag has the
+   boolean value of a plain one (`effective_boolean_value`; the W3C's proposed test `not-not`
+   expects an error there, and is a known failure), `<`, `>`, `<=` and `>=` of numbers
+   with `NaN` are false (`compare`), and `SUBSTR` rounds numbers that are not integers as
+   `fn:substring` does (`substring_rounded`).
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

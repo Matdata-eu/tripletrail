@@ -2225,7 +2225,7 @@ impl Eval<'_> {
         Some(match expr {
             // The effective boolean value of a column (the evaluator's
             // `effective_boolean_value`): a boolean, a number other than zero (and NaN), a
-            // non-empty simple string; an error for any other term. A literal in the dictionary
+            // non-empty string; an error for any other term. A literal in the dictionary
             // whose value the evaluator reads (`"01"^^xsd:integer`) and the terms only this
             // query knows, other than strings and IRIs, are its to decide.
             E::Variable(v) => {
@@ -2260,16 +2260,20 @@ impl Eval<'_> {
                             {
                                 Some(!l.value().is_empty())
                             }
-                            oxigraph::model::Term::Literal(l) if l.language().is_none() => {
+                            // By its length, as a plain string (#2074).
+                            oxigraph::model::Term::Literal(l) if l.language().is_some() => {
+                                Some(!l.value().is_empty())
+                            }
+                            oxigraph::model::Term::Literal(_) => {
                                 return None;
                             }
                             _ => None,
                         },
-                        Kind::Iri
-                        | Kind::Blank
-                        | Kind::LangString
-                        | Kind::DateTime
-                        | Kind::Geometry => None,
+                        Kind::LangString => match snapshot.term(id).ok()? {
+                            oxigraph::model::Term::Literal(l) => Some(!l.value().is_empty()),
+                            _ => None,
+                        },
+                        Kind::Iri | Kind::Blank | Kind::DateTime | Kind::Geometry => None,
                         _ => return None,
                     })
                 })
@@ -3547,11 +3551,8 @@ fn effective_boolean_value(term: oxigraph::model::Term) -> Option<Option<bool>> 
     let oxigraph::model::Term::Literal(l) = term else {
         return Some(None);
     };
-    if l.language().is_some() {
-        return Some(None);
-    }
     let datatype = l.datatype();
-    Some(Some(if datatype == xsd::STRING {
+    Some(Some(if l.language().is_some() || datatype == xsd::STRING {
         !l.value().is_empty()
     } else if datatype == xsd::BOOLEAN {
         match l.value() {
@@ -5429,6 +5430,7 @@ impl<'a> Pick<'a> {
             matches!(
                 t.clone().value(),
                 T::IntegerLiteral(_)
+                    | T::BigIntegerLiteral(_)
                     | T::DecimalLiteral(_)
                     | T::DoubleLiteral(_)
                     | T::FloatLiteral(_)
@@ -5698,7 +5700,7 @@ mod tests {
             effective_boolean_value(
                 Literal::new_language_tagged_literal_unchecked("a", "en").into()
             ),
-            Some(None)
+            Some(Some(true))
         );
         assert_eq!(
             effective_boolean_value(Term::from(NamedNode::new_unchecked("http://e/x"))),

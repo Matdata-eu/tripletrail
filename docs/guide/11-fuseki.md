@@ -848,10 +848,32 @@ v
 2020-01-01T03:00:00
 ```
 
+Integers may be larger than 64 bits, a string with a language tag is true in a `FILTER` when it
+is not empty, a comparison with `NaN` is false, and `SUBSTR` rounds its numbers:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/kg/sparql -H 'Accept: text/csv' \
+  --data-urlencode 'query=PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+    SELECT ("18446744073709551615"^^xsd:unsignedLong + 1 AS ?next) (IF("x"@en, 1, 2) AS ?label)
+           ("NaN"^^xsd:double < 1 AS ?nan) (SUBSTR("hello", 1.5, 2.6) AS ?part) WHERE {}'
+```
+
+<!-- test: output -->
+```text
+next,label,nan,part
+18446744073709551616,1,false,ell
+```
+
 A few things differ on purpose:
 
 - Typed literals keep the form they were loaded in (`"100.0"` stays `"100.0"`), while
   comparisons and arithmetic go by value.
+- Integers are computed with up to 128 bits, so from -170141183460469231731687303715884105728
+  to 170141183460469231731687303715884105727; Fuseki has no limit. A larger one is stored,
+  returned and `isNumeric`, but arithmetic with it is an error and it sorts as text. A decimal
+  goes up to about 1.7 × 10^20, and so does an integer that is divided or computed with a
+  decimal.
 - Without a property, `text:query` searches every indexed label property, not only
   `rdfs:label`, and scores are BM25 scores, not Lucene's.
 - `SUM` and `AVG` of stored `xsd:double` values, however they are written (`"0.1"^^xsd:double`
