@@ -151,6 +151,8 @@ impl Members {
             .args(["--follow-token", TOKEN, "--admin-token", TOKEN])
             .args(["--sync-replicas", "1"])
             .args(["--failover", &format!("kubernetes+{}/default", self.api)])
+            // Only TripleTrail's own store replicates; CI runs the tests again on the other.
+            .env_remove("TRIPLETRAIL_STORE")
             .stdout(Stdio::null());
         for j in (0..3).filter(|j| *j != i) {
             command.args(["--follow", &format!("ds={}/ds", self.base(j))]);
