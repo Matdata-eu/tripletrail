@@ -63,3 +63,15 @@ allocations their own pages in transparent huge pages. Now:
 - `src/lib.rs`, `src/util/task_pool.rs`: `on_connection_thread_start(f)` names a function that
   each thread reading connections runs first (`TaskPool::with_thread_setup`); the server uses
   it to give those threads an allocator pool of their own.
+
+Issues ent#251, ent#257 and ent#259: requests that wait for a worker held up the ones that
+must be answered at once. Now:
+
+- `src/lib.rs`: `Server::set_front(f)` shows each request to `f` before it is queued, so the
+  server can answer some of them on threads of their own.
+- `src/client.rs`, `src/util/sequential.rs`: a connection's next request is handed on once the
+  answer before it is written (`SequentialWriter::wait_turn`), so pipelined requests take one
+  thread at a time.
+- `src/request.rs`, `src/client.rs`: a request that offers to upgrade the connection is read as
+  any other, by its `Content-Length` or its chunks, and the connection stays open after it.
+  `Request::upgrade` is gone: the server upgrades no connection.

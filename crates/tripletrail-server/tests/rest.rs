@@ -3428,3 +3428,86 @@ fn the_definition_has_schemas_of_what_a_write_takes() {
         true
     );
 }
+
+/// Of a shape's messages in several languages, a violation gives the reader's one, each time:
+/// in REST, a batch, an import and GraphQL (#2007).
+#[test]
+fn a_violation_is_told_in_the_readers_language() {
+    let dir = tripletrail_testdir::tempdir("rest-message-language");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> . ex:w1 a ex:WorkOrder ; ex:status \"open\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+        @prefix ex: <http://example.com/> .\n\
+        @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+        ex:WO a sh:NodeShape ; sh:targetClass ex:WorkOrder ; tts:key \"WorkOrder\" ;\n\
+          sh:property [ sh:path ex:status ; sh:in ( \"open\" \"done\" ) ; sh:maxCount 1 ;\n\
+            sh:message \"Open or done\"@en, \"Open of klaar\"@nl, \"Offen\"@de, \"?\" ] .\n";
+    ureq::put(&format!("{base}/$/datasets/kg/shapes/files/WorkOrder.ttl"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .send_string(shape)
+        .unwrap();
+    let record = json!({ "status": "nope" });
+    let requests = [
+        ("api/v1/WorkOrder?dry=true", record.clone()),
+        (
+            "api/batch?dry=true",
+            json!({ "operations": [{ "method": "POST", "dataset": "WorkOrder", "record": record }] }),
+        ),
+        (
+            "api/import?dry=true",
+            json!({ "dataset": "WorkOrder", "csv": "status\nnope\n" }),
+        ),
+        (
+            "graphql",
+            json!({ "query": "mutation($r: JSON!) { updateWorkOrder(id: \"http://example.com/w1\", record: $r) { id } }",
+                    "variables": { "r": record } }),
+        ),
+    ];
+    let messages = ["Open or done", "Open of klaar", "Offen", "\"?\""];
+    for (accept, expected) in [
+        (None, 0),
+        (Some("en"), 0),
+        (Some("fr"), 0),
+        (Some("nl-BE,en;q=0.5"), 1),
+        (Some("de"), 2),
+    ] {
+        for (path, body) in &requests {
+            // The messages came in another order each time.
+            for _ in 0..8 {
+                let mut request = ureq::post(&format!("{base}/kg/{path}"))
+                    .set("Content-Type", "application/json");
+                if let Some(accept) = accept {
+                    request = request.set("Accept-Language", accept);
+                }
+                let answer = request.send_string(&body.to_string()).unwrap();
+                let answer = answer.into_string().unwrap();
+                for (i, message) in messages.iter().enumerate() {
+                    assert_eq!(
+                        answer.contains(message),
+                        i == expected,
+                        "{path} in {accept:?}: {answer}"
+                    );
+                }
+            }
+        }
+    }
+}
