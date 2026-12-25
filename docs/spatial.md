@@ -96,7 +96,8 @@ More PostGIS functions:
   `ST_GeomFromGeoJSON`, `ST_GeomFromGML`, `ST_GeomFromKML`, `ST_AsGeoJSON`, `ST_AsGML`,
   `ST_AsKML`.
 - Processing: `ST_Boundary`, `ST_ConcaveHull`, `ST_MinimumBoundingCircle`, `ST_PointOnSurface`,
-  `ST_BoundingDiagonal`, `ST_LineMerge`, `ST_ShortestLine`, `ST_ClipByBox2D`, `ST_Segmentize`,
+  `ST_BoundingDiagonal`, `ST_LineMerge`, `ST_ShortestLine`, `ST_ClipByBox2D`, `ST_Segmentize`
+  (no value when it would add more than 10 million points),
   `ST_SimplifyVW`, `ST_ChaikinSmoothing`, `ST_ForcePolygonCW`, `ST_ForcePolygonCCW`,
   `ST_Force2D`, `ST_FlipCoordinates`.
 - Editing and affine transforms: `ST_AddPoint`, `ST_RemovePoint`, `ST_SetPoint`, `ST_Translate`,
@@ -324,7 +325,8 @@ which filters the row out. The `st:` functions keep refusing two SRIDs, as PostG
 out, so the server says so: an answer for which an `st:` function got two coordinate systems has
 a `TripleTrail-Warning` header that names both, the log has the same line, and the Query page
 shows it above the results (#1763). A test that the spatial index answers warns when it finds
-nothing and the data has geometries in another system. The header tells what happened before the
+nothing and the geometries that the query asks for are in another system: it looks at the first
+200 of them, without the query's other tests (#1928). The header tells what happened before the
 answer began, so for a long, streamed answer it can miss what a later row does. The spatial index answers these tests the same way (see
 [spatial-index.md](spatial-index.md#crss)). `serve --strict-crs` (`TRIPLETRAIL_STRICT_CRS`) makes
 every mix an error again on every dataset, as before 0.4.0; in the library,
