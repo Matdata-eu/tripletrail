@@ -132,9 +132,10 @@ struct Field {
     iri: bool,
     /// `sh:class`.
     class: Option<NamedNode>,
-    /// The datatypes of a number whose values are of several (#1715), the narrowest first;
-    /// `datatype` is then the one that holds them all. Empty for any other key.
-    numbers: Vec<NamedNode>,
+    /// The datatypes of a number (#1715) or a date (#1839) whose values are of several, the
+    /// narrowest first; `datatype` is then the one that says what they are. Empty for any other
+    /// key.
+    several: Vec<NamedNode>,
     /// The JSON Schema of one value.
     schema: Value,
     /// The keys of the values' node shape: blank nodes, and IRIs that are no dataset's
@@ -143,6 +144,11 @@ struct Field {
 }
 
 impl Field {
+    /// Whether its values are dates, some with a time and some without (#1839).
+    fn dates_and_times(&self) -> bool {
+        crate::ogc::mixed_dates(&self.several)
+    }
+
     fn lang(&self) -> bool {
         self.datatype
             .as_ref()
@@ -1051,7 +1057,7 @@ fn fields_of(
             required,
             inferred: text(p, &tts("inferred")).is_some_and(|b| b == "true"),
             datatype: common_datatype(&datatypes),
-            numbers: if datatypes.len() > 1 {
+            several: if datatypes.len() > 1 {
                 datatypes
             } else {
                 Vec::new()
@@ -1202,8 +1208,8 @@ fn key_terms(sets: &[ApiSet], fields: &[Field], ctx: &mut Map<String, Value>) {
             }
         } else if let Some(d) = &field.datatype {
             // JSON's own numbers and booleans, and plain strings, need no type.
-            // Numbers of several datatypes have no one type to give.
-            let native = !field.numbers.is_empty()
+            // Values of several datatypes have no one type to give.
+            let native = !field.several.is_empty()
                 || ["string", "boolean", "integer", "double"]
                     .iter()
                     .any(|t| d.as_str() == format!("{XSD}{t}"));
