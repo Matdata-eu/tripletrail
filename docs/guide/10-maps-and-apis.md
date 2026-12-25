@@ -1190,7 +1190,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     as they will be written: links by their labels, yes/no, numbers with their unit, and a changed
     value as old → new, and the geometry as the point's latitude and longitude. A cell that cannot
     be written is outlined, with the reason under the row ("maxSpeed: “fast” is not a whole
-    number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). A row that breaks a
+    number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). Columns of numbers with a decimal comma (`23,689`)
+    are named above the rows: only the geometry reads them, so write the others with a point. A row that breaks a
     shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **Needs
     a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
     that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves

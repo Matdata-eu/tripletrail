@@ -333,6 +333,10 @@ are. For other numbers, such as metres, the page says which columns hold them an
 drafted with geometries. The numbers need a decimal point: with a decimal comma (`4,35`), the
 [Records page's CSV import](10-maps-and-apis.md) reads them.
 
+Other numbers with a decimal comma stay text, which cannot be compared or added up. For a file with
+`;` or tabs between the cells the page names their columns. Write them with a point in the file, or
+convert them in the query: `xsd:decimal(REPLACE(STR(?km), ",", "."))`.
+
 A shapefile goes in as a zip of its files: at least the `.shp`, `.shx` and `.dbf`, the
 `.prj` that names its coordinate system, and the `.cpg` that names the encoding of its text. Each record becomes a feature with its attributes
 and its geometry. When the zip holds more than one shapefile, choose which one to read above

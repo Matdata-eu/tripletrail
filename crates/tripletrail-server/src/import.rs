@@ -339,8 +339,10 @@ pub(crate) fn route(
                 None => String::new(),
             };
             // A CSV file's coordinates, as geometries where nothing says otherwise (#1761).
-            let coordinates = csv_delimiter(name, &options)
-                .and_then(|d| crate::import_coordinates::find(&bytes, d));
+            let delimiter = csv_delimiter(name, &options);
+            let coordinates = delimiter.and_then(|d| crate::import_coordinates::find(&bytes, d));
+            let commas =
+                delimiter.and_then(|d| crate::import_coordinates::decimal_commas(&bytes, d));
             let guess = params.get("options").is_none() || params.get("geometry") == Some("guess");
             if let Some(c) = &coordinates
                 && guess
@@ -416,6 +418,7 @@ pub(crate) fn route(
             let id = random_id()?;
             let mut warnings = reading.take_fx_warnings();
             warnings.extend(unknown_crs(&upload.options));
+            warnings.extend(commas);
             let body = serde_json::json!({
                 "id": id,
                 "name": upload.name,
