@@ -148,7 +148,10 @@ impl ClientConnection {
         };
 
         // building the writer for the request
-        let writer = self.sink.next().unwrap();
+        // tripletrail (ent#251): once the answer before it is written, so that a connection has
+        // one request at a time with the server, not a thread waiting per pipelined request
+        let mut writer = self.sink.next().unwrap();
+        writer.wait_turn();
 
         // follow-up for next potential request
         let mut data_source = self.source.next().unwrap();
@@ -262,7 +265,6 @@ impl Iterator for ClientConnection {
 
             match lowercase {
                 Some(ref val) if val.contains("close") => self.no_more_requests = true,
-                Some(ref val) if val.contains("upgrade") => self.no_more_requests = true,
                 Some(ref val)
                     if !val.contains("keep-alive") && *rq.http_version() == HTTPVersion(1, 0) =>
                 {
