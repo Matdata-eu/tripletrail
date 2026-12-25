@@ -2105,7 +2105,7 @@ fn distinct_sums_on_ids_are_the_evaluators() {
 }
 
 /// An alternative of predicates and their inverses (`ex:a|^ex:b`) on ids is the evaluator's
-/// union of their pairs without duplicates.
+/// union of their pairs, duplicates kept.
 #[test]
 fn alternative_paths_on_ids_are_the_evaluators() {
     let engine = Engine::new_tripletrail();

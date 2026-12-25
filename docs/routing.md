@@ -1018,6 +1018,10 @@ SELECT ?near WHERE { ex:switch12 ex:connectedTo{1,3} ?near }
 `{0,}`, `{1,}`, `{0,1}` and `{1}` are `*`, `+`, `?` and the predicate itself. Groups take
 bounds too: `(ex:next/ex:next){2}`.
 
+Paths without a repetition give a row for each way they match, as SPARQL 1.1 has it: `ex:a|ex:b`
+is the `UNION` of its sides, so two nodes joined by both predicates give two rows. Write
+`DISTINCT` to have each pair once.
+
 ### Path search
 
 `SERVICE <http://w3id.org/tripletrail/path>` returns the paths themselves, as rows, in the manner
