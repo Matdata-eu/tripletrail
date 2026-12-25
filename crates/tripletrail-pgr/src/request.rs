@@ -1,5 +1,5 @@
 use crate::service::PgrError;
-use crate::{PGR, RAIL};
+use crate::{PGR, RAIL, TT};
 use oxigraph::model::{Literal, NamedNode, Term};
 use oxigraph::sparql::Variable;
 use spargebra::algebra::GraphPattern;
@@ -109,11 +109,17 @@ pub enum PgrFunction {
     NetworkInfo,
     /// `rail:paretoRoutes`: the Pareto-optimal paths under several cost columns.
     ParetoRoutes,
+    /// [`ALTERNATIVE_ROUTES`]: up to K routes that differ from each other (#946).
+    AlternativeRoutes,
     /// `rail:shaclRules`: the triples the SHACL-AF rules of a shapes graph infer.
     ShaclRules,
     /// `rail:compatibilityReport`: which edge fails which rule of the filter, and why (#952).
     CompatibilityReport,
 }
+
+/// The local name of the function that finds alternative routes, in `tt:` only: TripleTrail's
+/// own names go there, not among pgRouting's (decision record 0021).
+const ALTERNATIVE_ROUTES: &str = "alternativeRoutes";
 
 impl PgrFunction {
     /// Functions on edge geometries, which read the edge sub-select's rows as they are
@@ -305,6 +311,9 @@ impl PgrFunction {
     /// The function an IRI names, and whether it is a `withPoints` form (which runs the same
     /// search on the network with the points of `points_sql` added).
     fn from_iri(iri: &str) -> Option<(Self, bool)> {
+        if let Some(local) = iri.strip_prefix(TT) {
+            return (local == ALTERNATIVE_ROUTES).then_some((Self::AlternativeRoutes, false));
+        }
         let local = iri.strip_prefix(PGR).or_else(|| iri.strip_prefix(RAIL))?;
         let local = local.strip_prefix("pgr_").unwrap_or(local);
         let with_points = match local {
@@ -478,8 +487,17 @@ pub struct Request {
     pub distance: Option<f64>,
     /// `max_depth` of the traversals.
     pub max_depth: u64,
-    /// `K` of pgr_KSP.
+    /// `K` of pgr_KSP and of the alternative routes.
     pub k: usize,
+    /// `tt:max_shared` of the alternative routes: the largest share of a route's cost on
+    /// edges of any one cheaper route.
+    pub max_shared: f64,
+    /// `tt:max_stretch` of the alternative routes: the most a route may cost, as a multiple of
+    /// the best one's cost.
+    pub max_stretch: f64,
+    /// `tt:group_by` of the alternative routes: the `?c_*` column whose value says which edges
+    /// count as the same.
+    pub group_by: Option<String>,
     /// `heap_paths` of pgr_KSP.
     pub heap_paths: bool,
     /// `stop_on_first` of pgr_turnRestrictedPath.
@@ -570,6 +588,9 @@ impl Request {
         let mut distance = None;
         let mut max_depth = None;
         let mut k = None;
+        let mut max_shared = None;
+        let mut max_stretch = None;
+        let mut group_by = None;
         let mut heap_paths = false;
         let mut stop_on_first = true;
         let mut cap = 1.0;
@@ -601,11 +622,7 @@ impl Request {
         let mut outputs = Vec::new();
         let mut single = HashMap::new();
         for (predicate, object) in triples {
-            let name = predicate
-                .strip_prefix(PGR)
-                .or_else(|| predicate.strip_prefix(RAIL))
-                .ok_or_else(|| PgrError::Request(format!("unknown predicate <{predicate}>")))?
-                .to_owned();
+            let name = parameter_name(&predicate)?.to_owned();
             // Parameters whose value is a vertex, given as an IRI or a literal.
             let vertex: Option<Term> = match &object {
                 TermPattern::NamedNode(n) => Some(n.clone().into()),
@@ -713,6 +730,9 @@ impl Request {
                         "concavity" => concavity = number()?,
                         "max_depth" => max_depth = Some(number()?),
                         "K" | "k" => k = Some(number()?),
+                        "max_shared" => max_shared = Some(number()?),
+                        "max_stretch" => max_stretch = Some(number()?),
+                        "group_by" => group_by = Some(value.trim_start_matches('?').to_owned()),
                         "heap_paths" => heap_paths = flag()?,
                         "stop_on_first" => stop_on_first = flag()?,
                         "focus" => focus = Some(value.trim_start_matches('?').to_owned()),
@@ -966,6 +986,11 @@ impl Request {
                     "pgr_turnRestrictedPath needs pgr:K".into(),
                 ));
             }
+            (PgrFunction::AlternativeRoutes, None) => {
+                return Err(PgrError::Request(format!(
+                    "tt:{ALTERNATIVE_ROUTES} needs pgr:K, the most routes to return"
+                )));
+            }
             (_, Some(k)) if k < 1.0 => {
                 return Err(PgrError::Request("pgr:K must be at least 1".into()));
             }
@@ -1118,6 +1143,32 @@ impl Request {
                 "pgr:criteria is only for rail:paretoRoutes".into(),
             ));
         }
+        if function == PgrFunction::AlternativeRoutes {
+            if contracted {
+                return Err(PgrError::Request(format!(
+                    "tt:{ALTERNATIVE_ROUTES} does not run on a contraction hierarchy"
+                )));
+            }
+            if max_shared.is_some_and(|m| !(0.0..=1.0).contains(&m)) {
+                return Err(PgrError::Request(
+                    "tt:max_shared is a share between 0 and 1".into(),
+                ));
+            }
+            if max_stretch.is_some_and(|m: f64| !(m >= 1.0 && m.is_finite())) {
+                return Err(PgrError::Request(
+                    "tt:max_stretch is a multiple of the best route's cost, at least 1".into(),
+                ));
+            }
+            if let Some(c) = group_by.as_ref().filter(|c| !c.starts_with("c_")) {
+                return Err(PgrError::Request(format!(
+                    "tt:group_by names a ?c_* column, not {c}"
+                )));
+            }
+        } else if max_shared.is_some() || max_stretch.is_some() || group_by.is_some() {
+            return Err(PgrError::Request(format!(
+                "tt:max_shared, tt:max_stretch and tt:group_by are only for tt:{ALTERNATIVE_ROUTES}"
+            )));
+        }
         if function == PgrFunction::CompatibilityShapes {
             if vehicle.is_none() || rules.is_none() || shape_nodes.len() > 1 {
                 return Err(PgrError::Request(
@@ -1191,6 +1242,9 @@ impl Request {
             max_paths: max_paths as usize,
             function,
             k,
+            max_shared: max_shared.unwrap_or(0.6),
+            max_stretch: max_stretch.unwrap_or(1.5),
+            group_by,
             heap_paths,
             stop_on_first,
             cap: cap as usize,
@@ -1279,8 +1333,49 @@ fn given_once(
         "it takes one"
     };
     Err(PgrError::Request(format!(
-        "pgr:{name} is given two different values, {first} and {value}: {advice}"
+        "{}{name} is given two different values, {first} and {value}: {advice}",
+        prefix_of(name)
     )))
+}
+
+/// The parameters that are TripleTrail's own and written in `tt:` only.
+const TT_PARAMETERS: [&str; 3] = ["group_by", "max_shared", "max_stretch"];
+
+/// The prefix the parameter `name` is written with.
+fn prefix_of(name: &str) -> &'static str {
+    if TT_PARAMETERS.contains(&name) {
+        "tt:"
+    } else {
+        "pgr:"
+    }
+}
+
+/// The local name of the parameter or result `predicate`. One of [`TT_PARAMETERS`] is known in
+/// `tt:` only, and any other in `pgr:` (or `rail:`) only.
+fn parameter_name(predicate: &str) -> Result<&str, PgrError> {
+    let (prefix, name) = if let Some(name) = predicate.strip_prefix(TT) {
+        ("tt:", name)
+    } else if let Some(name) = predicate.strip_prefix(PGR) {
+        ("pgr:", name)
+    } else if let Some(name) = predicate.strip_prefix(RAIL) {
+        ("rail:", name)
+    } else {
+        return Err(PgrError::Request(format!(
+            "unknown predicate <{predicate}>"
+        )));
+    };
+    if (prefix == "tt:") == TT_PARAMETERS.contains(&name) {
+        return Ok(name);
+    }
+    Err(PgrError::Request(
+        match tripletrail_store::names::nearest(name, PARAMETERS) {
+            Some(near) => format!(
+                "unknown parameter {prefix}{name}; did you mean {}{near}?",
+                prefix_of(near)
+            ),
+            None => format!("unknown parameter {prefix}{name}"),
+        },
+    ))
 }
 
 /// Whether two values of a parameter say the same: `2` and `2.0`, `true` and `"1"`.
@@ -1356,7 +1451,7 @@ fn projected(pattern: &GraphPattern) -> Vec<Variable> {
 }
 
 /// The names of the parameters a routing call takes (`pgr:name value`), any function's.
-pub(crate) const PARAMETERS: [&str; 52] = [
+pub(crate) const PARAMETERS: [&str; 55] = [
     "K",
     "U_turn_on_edge",
     "cap",
@@ -1384,6 +1479,7 @@ pub(crate) const PARAMETERS: [&str; 52] = [
     "forbidden",
     "forbidden_vertices",
     "function",
+    "group_by",
     "heap_paths",
     "heuristic",
     "initial_sol",
@@ -1392,6 +1488,8 @@ pub(crate) const PARAMETERS: [&str; 52] = [
     "max_cycles",
     "max_depth",
     "max_paths",
+    "max_shared",
+    "max_stretch",
     "methods",
     "network",
     "point",
@@ -1537,11 +1635,25 @@ const PGROUTING_MISSING: &[&str] = &[
 /// The error for a `pgr:function` TripleTrail does not run (#1440): a pgRouting function it
 /// lacks is named as one, any other name as unknown, with the nearest function when one is near.
 fn unknown_function(iri: &str) -> String {
+    let own = |local| tripletrail_store::names::nearest(local, [ALTERNATIVE_ROUTES]);
     let (prefix, local) = match (iri.strip_prefix(PGR), iri.strip_prefix(RAIL)) {
         (Some(local), _) => ("pgr:", local),
         (_, Some(local)) => ("rail:", local),
-        _ => return format!("unknown function <{iri}>; routing functions are in pgr: or rail:"),
+        _ => {
+            return match iri.strip_prefix(TT).map(|local| (local, own(local))) {
+                Some((local, Some(near))) => {
+                    format!("unknown function tt:{local}; did you mean tt:{near}?")
+                }
+                Some((local, None)) => format!("unknown function tt:{local}"),
+                None => {
+                    format!("unknown function <{iri}>; routing functions are in pgr:, rail: or tt:")
+                }
+            };
+        }
     };
+    if let Some(near) = own(local) {
+        return format!("unknown function {prefix}{local}; did you mean tt:{near}?");
+    }
     let (pgr_, bare) = match local.strip_prefix("pgr_") {
         Some(bare) => ("pgr_", bare),
         None => ("", local),
@@ -1565,10 +1677,13 @@ fn unknown_function(iri: &str) -> String {
 /// `otherwise` ("unexpected IRI for", …).
 fn unknown_or(name: &str, otherwise: &str) -> PgrError {
     if PARAMETERS.contains(&name) {
-        return PgrError::Request(format!("{otherwise} pgr:{name}"));
+        return PgrError::Request(format!("{otherwise} {}{name}", prefix_of(name)));
     }
     PgrError::Request(match tripletrail_store::names::nearest(name, PARAMETERS) {
-        Some(near) => format!("unknown parameter pgr:{name}; did you mean pgr:{near}?"),
+        Some(near) => format!(
+            "unknown parameter pgr:{name}; did you mean {}{near}?",
+            prefix_of(near)
+        ),
         None => format!("unknown parameter pgr:{name}"),
     })
 }
@@ -1591,6 +1706,9 @@ mod function_names {
                 "{name}"
             );
         }
+        let alternatives = |ns: &str| PgrFunction::from_iri(&format!("{ns}{ALTERNATIVE_ROUTES}"));
+        assert!(alternatives(TT).is_some());
+        assert!(alternatives(PGR).or(alternatives(RAIL)).is_none());
         for name in PGROUTING_MISSING {
             assert!(
                 PgrFunction::from_iri(&format!("{PGR}pgr_{name}")).is_none(),
@@ -1609,6 +1727,15 @@ mod function_names {
             unknown_function(&format!("{RAIL}rout")),
             "unknown function rail:rout; did you mean rail:route?"
         );
+        for (ns, name, prefix) in [
+            (TT, "alternativeRoute", "tt:"),
+            (RAIL, ALTERNATIVE_ROUTES, "rail:"),
+        ] {
+            assert_eq!(
+                unknown_function(&format!("{ns}{name}")),
+                format!("unknown function {prefix}{name}; did you mean tt:alternativeRoutes?")
+            );
+        }
         assert_eq!(
             unknown_function(&format!("{PGR}nothing_like_it")),
             "unknown function pgr:nothing_like_it"

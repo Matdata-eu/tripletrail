@@ -205,6 +205,7 @@ network built from one. That contract is unchanged in the target state.
 | `rail:routeGeometry`, `rail:routeAsList` | S | ✅ | | |
 | `rail:routeAt` (time-dependent) | T | ✅ | | |
 | `rail:paretoRoutes` | T | ✅ | | |
+| `tt:alternativeRoutes` | T | ✅ | | ✅ #946 |
 | `rail:checkTopology`, `rail:conflate` | T | ✅ | | |
 | `rail:materializeRelations` (write `geo:sf*` triples for a whole graph) | Update | ⬜ | Not built; no issue. | none |
 | Route results joined back to the data (`pgr:node`/`pgr:edge` → triples → spatial FILTER) | | ✅ | Service rows look up their triples laterally, so "route, then signals within 50 m" runs in 0.82 s on the large set (17 s before; PostGIS 1.16 s). | ✅ #75 (#64) |
