@@ -281,7 +281,12 @@ pub struct SeenViolation<'a> {
 impl<'a> SeenViolation<'a> {
     /// `sh:resultPath`, in SPARQL syntax.
     pub fn path(&self) -> Option<String> {
-        self.violation.path.as_ref().map(Path::to_sparql)
+        self.result_path().map(Path::to_sparql)
+    }
+
+    /// `sh:resultPath`.
+    pub fn result_path(&self) -> Option<&'a Path> {
+        self.violation.path.as_ref()
     }
 
     /// The source shape's IRI, a stable one for a blank node.
@@ -522,7 +527,7 @@ impl Checker {
         self.judge(&shapes, &limited(&shapes.engine), write, before, after)?;
         *self.kept.lock_unpoisoned() = (!touched).then(|| Kept {
             shapes,
-            generations: generation..=generation + 1,
+            generations: generation..=generation + u64::from(write.commits()),
         });
         Ok(())
     }

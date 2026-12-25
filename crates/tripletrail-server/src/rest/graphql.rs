@@ -779,7 +779,12 @@ fn mutate(
             };
             let violations = GqlValue::from_json(errors).unwrap_or(GqlValue::Null);
             let status = reply.status;
+            // Only the refusal of a dataset that takes no violation counts them (#625).
+            let refused = answer.get("resultCount").is_some();
             Err(async_graphql::Error::new(message).extend_with(|_, e| {
+                if refused {
+                    e.set("code", "SHAPES_VIOLATED");
+                }
                 e.set("status", status);
                 e.set("violations", violations.clone());
             }))
@@ -795,7 +800,11 @@ fn details(errors: &[Value]) -> Vec<String> {
             let message = e.get("message").and_then(Value::as_str).unwrap_or_default();
             match e.get("key").and_then(Value::as_str) {
                 Some(key) => format!("{key}: {message}"),
-                None => message.to_owned(),
+                // Of a refused write: another record, or a rule of the whole record.
+                None => match e.get("focusNode").and_then(Value::as_str) {
+                    Some(node) => format!("<{node}>: {message}"),
+                    None => message.to_owned(),
+                },
             }
         })
         .collect()

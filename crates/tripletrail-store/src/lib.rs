@@ -1579,7 +1579,7 @@ impl Store {
         self.check_grant(txn.pending.iter())?;
         self.keep_entailed(&mut txn);
         if !from_leader {
-            self.check_write(&txn)?;
+            self.check_write(&txn, true)?;
         }
         // One list from here on: it is the log, the commit and the changes returned (#1563).
         let fold = txn.fold;
@@ -2470,7 +2470,7 @@ impl Store {
             txn.insert_ids(ids);
         }
         self.keep_entailed(&mut txn);
-        self.check_write(&txn)?;
+        self.check_write(&txn, true)?;
         let fold = txn.fold;
         let mut pending = txn.finish();
         if let Some(disk) = writer.as_mut()

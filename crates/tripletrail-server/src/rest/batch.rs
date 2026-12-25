@@ -13,11 +13,13 @@
 //! when one cannot be written (the status its own request would answer: 404, 409, 412, 422,
 //! 403…) nothing is written, the answer has that status, and the other operations say `424`.
 //! A record is written by one operation at most. Records that break their shapes are written
-//! and flagged, as by the single writes. `dry=true` checks the whole batch and writes nothing.
+//! and flagged, as by the single writes; a dataset set to refuse them answers `422`, with the
+//! violations at the operation that adds each. `dry=true` checks the whole batch and writes nothing.
 
+use super::refused::told;
 use super::write::{
     GeometryEdit, Method, Op, Plan, Refused, commit, may_write_plan, plan, referenced_by,
-    violations, writer,
+    violations, would_refuse, writer,
 };
 use super::{Sets, find, records, sets};
 use crate::View;
@@ -248,7 +250,12 @@ pub(crate) fn batch_with(
             plans[*k].0.violations = v;
         }
     }
+    let writes: Vec<(&super::ApiSet, &Plan)> = plans
+        .iter()
+        .filter_map(|(p, i)| Some((ops[*i].as_ref().ok()?.set, p)))
+        .collect();
     if dry {
+        let refusal = would_refuse(entry, &writes, timeout, view)?;
         drop(writing);
         let mut results = Vec::with_capacity(plans.len());
         for (p, i) in &plans {
@@ -262,18 +269,54 @@ pub(crate) fn batch_with(
             if method(*i) == Some(Method::Delete) {
                 r["referencedBy"] = referenced_by(entry, &p.named, timeout, view)?.into();
             }
+            let errors = refusal.as_ref().map(|r| r.of(Some(*i))).unwrap_or_default();
+            if !errors.is_empty() {
+                told(&mut r, errors);
+            }
             results.push(r);
         }
-        let answer = json!({ "dry": true, "written": false, "results": results });
+        let mut answer = json!({ "dry": true, "written": false, "results": results });
+        if let Some(refusal) = refusal {
+            told(&mut answer, refusal.of(None));
+        }
         return Ok(Reply::bytes(
             200,
             "application/json",
             answer.to_string().into_bytes(),
         ));
     }
-    let just_plans: Vec<&Plan> = plans.iter().map(|(p, _)| p).collect();
-    commit(entry, &just_plans, options, timeout)?;
+    let refusal = commit(entry, &writes, options, timeout, view)?;
     drop(writing);
+    if let Some(refusal) = refusal {
+        let results: Vec<Value> = (0..plans.len())
+            .map(|i| match refusal.of(Some(i)) {
+                errors if errors.is_empty() => failed(
+                    i,
+                    424,
+                    "Not written: the batch is refused".to_owned(),
+                    errors,
+                ),
+                errors => failed(
+                    i,
+                    422,
+                    "It breaks the shapes of the dataset".to_owned(),
+                    errors,
+                ),
+            })
+            .collect();
+        let mut answer = json!({
+            "written": false,
+            "detail": refusal.detail(),
+            "resultCount": refusal.count(),
+            "results": results,
+        });
+        told(&mut answer, refusal.of(None));
+        return Ok(Reply::bytes(
+            422,
+            "application/json",
+            answer.to_string().into_bytes(),
+        ));
+    }
     // The records as they are now, under the new data's shapes, read per dataset.
     let sets: Sets = super::sets(state, entry, view)?;
     let mut read: HashMap<String, (String, Value)> = HashMap::new();

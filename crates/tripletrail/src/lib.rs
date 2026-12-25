@@ -4674,6 +4674,26 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether [`Engine::change_quads`] would write these: the error of a write that the shapes
+    /// refuse ([`Engine::check_writes`]), without writing anything.
+    pub fn check_changes(
+        &self,
+        changes: impl IntoIterator<Item = (bool, Quad)>,
+    ) -> Result<(), Error> {
+        let Dataset::TripleTrail(store) = &self.store else {
+            return Ok(());
+        };
+        let _limit = self.limit_check();
+        let mut _reading = None;
+        store
+            .check_transaction(|t| {
+                _reading = self.reading();
+                apply_changes(t, changes.into_iter().map(Ok))
+            })
+            .map_err(DatasetError::from)?;
+        Ok(())
+    }
+
     /// RDFS entailment (#187): makes the named graph `into` hold the triples the RDFS rules
     /// derive from the other graphs ([`tripletrail_store::entail`]), in one transaction, and
     /// says how many it holds, added and removed. Run again after the data changes. Only on

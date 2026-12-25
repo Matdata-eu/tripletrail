@@ -303,8 +303,9 @@ pub(crate) fn import(
         .into_iter()
         .filter_map(|mut r| {
             let i = *of.get(r["index"].as_u64()? as usize)?;
+            // Those for which the dataset refuses the row are not of its cells.
             match r["errors"].take() {
-                Value::Array(errors) => Some((i, errors)),
+                Value::Array(errors) if r["refused"] != true => Some((i, errors)),
                 _ => None,
             }
         })
@@ -918,7 +919,11 @@ fn report(
                     row["message"] = "Not written: another row cannot be".into();
                 }
             }
-            for key in ["id", "violations"] {
+            if r["refused"] == true {
+                // In a dry run, which rejects no row for it.
+                row["errors"] = r["errors"].clone();
+            }
+            for key in ["id", "violations", "refused"] {
                 if let Some(v) = r.get(key) {
                     row[key] = v.clone();
                 }
@@ -959,6 +964,14 @@ fn report(
             if dry { "would be" } else { "was" }
         )
         .into();
+    }
+    // Refused for the shapes of the dataset, also where no row is to blame for it.
+    if batch["refused"] == true {
+        for key in ["refused", "errors", "detail", "resultCount"] {
+            if let Some(v) = batch.get(key) {
+                out[key] = v.clone();
+            }
+        }
     }
     out
 }

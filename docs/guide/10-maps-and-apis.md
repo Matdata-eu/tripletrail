@@ -1702,7 +1702,8 @@ curl -s -X PATCH -H 'Content-Type: application/geo+json' \
 
 - A write is a write of the [REST API](#the-rest-api) on the same record: the same access
   rights, the same check against the record's shape (what breaks it is written all the same and
-  counted in `TripleTrail-Violations`), and the same audit log. A property is the REST key of
+  counted in `TripleTrail-Violations`, unless the dataset
+  [refuses it](06-validation-and-reasoning.md#refuse-writes-that-break-the-shapes)), and the same audit log. A property is the REST key of
   the same path; one whose path is more than one property is read-only. The layer's
   queryables mark those `readOnly`, so QGIS shows them but does not let you edit them.
 - A property you send back as you read it changes nothing, so a feature read without
@@ -2370,7 +2371,14 @@ the dataset has shapes of its own, every write is checked against the record's s
 `TripleTrail-Violations` header with how many violations it has, and a dry run (below) lists
 them. If the shapes themselves have a mistake and can't be used, that list holds one item with
 the constraint `notChecked` and the reason. GraphQL mutations return the record with the
-violations as an error beside it. A record
+violations as an error beside it.
+
+A dataset can also [refuse such writes](06-validation-and-reasoning.md#refuse-writes-that-break-the-shapes).
+The REST API then answers 422 and names the record, the key and the value of each violation, a
+batch or a CSV import does so at the operation or the row, and a GraphQL error has the code
+`SHAPES_VIOLATED`. A dry run answers 200 with `"refused": true`.
+
+A record
 comes with an `ETag`: send it back as `If-Match`, and the write is refused (412) if someone
 changed the record since you read it. A tag that is no longer the record's is refused:
 
@@ -2639,7 +2647,9 @@ checked against the dataset's own shapes (see [Make it yours](#make-it-yours-sha
 breaks them is written all the same, and an error beside the data flags it, naming each key and
 what is wrong with it (`tracks: A station has at least one track`), with the full violations
 under `extensions.violations`. A value that cannot be written at all changes nothing, and the
-error says why.
+error says why. So does a dataset that
+[refuses writes that break its shapes](06-validation-and-reasoning.md#refuse-writes-that-break-the-shapes),
+with the code `SHAPES_VIOLATED` under `extensions`.
 
 ## From JavaScript
 

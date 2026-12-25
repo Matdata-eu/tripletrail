@@ -176,6 +176,16 @@ impl Refusal {
         }
     }
 
+    /// For what `view` shows, where the answer has one format.
+    pub(crate) fn seen_in(view: &crate::View) -> Self {
+        Self {
+            format: None,
+            partly: (view.graphs.is_some() || view.rows.is_some()).then(|| Partly {
+                graphs: view.graphs.clone().filter(|_| view.rows.is_none()),
+            }),
+        }
+    }
+
     /// For [`Self::answer_rdf4j`], which has one format.
     pub(crate) fn rdf4j(context: &Context) -> Self {
         Self {
@@ -190,7 +200,7 @@ impl Refusal {
     }
 
     /// The violations as far as the caller may read them.
-    fn seen<'a>(&self, found: &'a AddedViolations) -> Vec<SeenViolation<'a>> {
+    pub(crate) fn seen<'a>(&self, found: &'a AddedViolations) -> Vec<SeenViolation<'a>> {
         match &self.partly {
             None => found.all(),
             Some(partly) => {
@@ -215,7 +225,7 @@ impl Refusal {
                 reply.status = 422;
                 reply
             }
-            None => problem(found, &seen),
+            None => problem(found, seen.iter().map(error).collect()),
         };
         reply.headers.push(("Vary", "Accept".to_owned()));
         Ok(reply)
@@ -240,9 +250,8 @@ impl Refusal {
 /// What RDF4J's client knows a validation report by.
 const RDF4J_REPORT: &str = "application/shacl-validation-report+n-quads; charset=utf-8";
 
-/// `application/problem+json` (RFC 9457), with the violations named as `/validate` names them.
-fn problem(found: &AddedViolations, seen: &[SeenViolation<'_>]) -> Reply {
-    let errors: Vec<Value> = seen.iter().map(error).collect();
+/// `application/problem+json` (RFC 9457), with the violations listed as `errors`.
+pub(crate) fn problem(found: &AddedViolations, errors: Vec<Value>) -> Reply {
     let body = json!({
         "type": "about:blank",
         "title": "The write breaks the shapes of the dataset",
@@ -259,7 +268,7 @@ fn problem(found: &AddedViolations, seen: &[SeenViolation<'_>]) -> Reply {
     )
 }
 
-/// One violation. A node or value that the caller may not read is left out.
+/// One violation, named as `/validate` names them. A node or value that the caller may not read is left out.
 fn error(v: &SeenViolation<'_>) -> Value {
     use crate::profile::term;
     let mut out = Map::new();
