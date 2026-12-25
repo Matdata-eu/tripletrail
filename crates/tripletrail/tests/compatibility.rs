@@ -688,6 +688,67 @@ fn a_missing_value_can_be_unknown() {
     }
 }
 
+/// A road that says a height limit does not apply passes a rule that wants one, and one of a
+/// class without signs counts as having the height of its class (#979).
+#[test]
+fn a_missing_value_can_be_implied() {
+    let e = road_engine();
+    let update = |u: &str| e.update(&format!("{PREFIXES} {u}")).unwrap();
+    // 4 m: s2's bridge is too low, s3's 4.5 m enough. Of the others only s1 says nothing.
+    update(
+        "INSERT DATA {
+            ex:s1 ex:notApplicable osm:maxheight .
+            ex:s4 ex:notApplicable osm:maxheight .
+            ex:s5 ex:class ex:Motorway . ex:s6 ex:class ex:Alley .
+            GRAPH ex:roadRules { ex:heightRule compat:whenMissing compat:Fail ;
+                compat:implied
+                    [ compat:when [ sh:path ex:notApplicable ; sh:hasValue osm:maxheight ] ] ,
+                    [ compat:when [ sh:path ex:class ; sh:hasValue ex:Motorway ] ;
+                      compat:value 4.5 ] ,
+                    [ compat:when [ sh:path ex:class ; sh:hasValue ex:Alley ] ;
+                      compat:value 2.5 ] } }",
+    );
+    let engines = ["dijkstra", "ch"];
+    for engine in engines {
+        let params = format!("{} tt:engine \"{engine}\" ;", vehicle("tall"));
+        assert_eq!(drive(&e, &params), ["s1", "s4", "s5", "s3"]);
+    }
+    let report = || {
+        let q = format!(
+            r#"SELECT ?edge ?path ?value ?message WHERE {{
+            SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] tt:function tt:compatibilityReport ; {} pgr:edge ?edge ; tt:rule ?rule ;
+               tt:path ?path ; tt:value ?value ; tt:message ?message .
+            {ROAD_EDGES} }} FILTER(?rule = ex:heightRule) }} ORDER BY ?edge"#,
+            vehicle("tall")
+        );
+        let rows = rows(&e, &q).unwrap_or_else(|err| panic!("{err}\n{q}"));
+        let line = |r: &Vec<Option<String>>| {
+            assert!(r[1].as_deref().unwrap().contains("maxheight"), "{r:?}");
+            let of = |i: usize| r[i].as_deref().unwrap_or("-");
+            let says = of(3).rsplit_once(": ").unwrap().1;
+            format!("{} {} {says}", of(0), of(2))
+        };
+        rows.iter().map(line).collect::<Vec<_>>()
+    };
+    let needs = "the vehicle needs at least 4, the edge has";
+    assert_eq!(
+        report(),
+        [
+            format!("s2 3.8 {needs} 3.8"),
+            format!("s6 - {needs} none, which counts as 2.5"),
+            format!("s7 - {needs} none"),
+        ]
+    );
+    // The data that implies a value is read by the filter: a change asks for another.
+    update("DELETE DATA { ex:s4 ex:notApplicable osm:maxheight }");
+    for engine in engines {
+        let params = format!("{} tt:engine \"{engine}\" ;", vehicle("tall"));
+        assert!(drive(&e, &params).is_empty());
+    }
+    assert_eq!(report()[1], format!("s4 - {needs} none"));
+}
+
 /// What a vehicle's value stands for (#980), on roads that want a toll transponder (#978) and
 /// roads that take trailers, some only with a permit.
 #[test]

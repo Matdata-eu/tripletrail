@@ -53,7 +53,7 @@ pub(crate) struct Endpoint<'a> {
     /// The endpoint's absolute URL.
     pub(crate) url: String,
     pub(crate) engine: &'a Engine,
-    /// Updates are refused: no `sd:SPARQL11Update`.
+    /// Updates are refused, by the dataset or at this address: no `sd:SPARQL11Update`.
     pub(crate) read_only: bool,
     /// The IRI of the dataset's VoID description (see [`crate::void`]).
     pub(crate) void: String,

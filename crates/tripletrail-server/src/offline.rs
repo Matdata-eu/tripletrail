@@ -6,7 +6,9 @@
 use crate::{Result, StoreKind, load_file, open};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tripletrail::Engine;
+use tripletrail::geo::{MixedCrs, noting_mixed_crs};
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
 use tripletrail::oxigraph::model::{BlankNode, NamedOrBlankNode, Term, Triple};
 use tripletrail::oxigraph::model::{GraphName, NamedNode, Quad};
@@ -140,7 +142,25 @@ pub(crate) fn query(
 ) -> Result<()> {
     let query = text(query)?;
     let engine = source.engine()?;
-    let results = engine.query(&query)?;
+    // What the server says in its `TripleTrail-Warning` header (#1763, #2032).
+    let mixed = Arc::new(MixedCrs::default());
+    noting_mixed_crs(Some(Arc::clone(&mixed)), || {
+        write_results(&engine, &query, format, output)
+    })?;
+    if let Some(warning) = mixed.warning() {
+        eprintln!("warning: {warning}");
+    }
+    Ok(())
+}
+
+/// Evaluates `query` and writes its results: rows are evaluated while they are written.
+fn write_results(
+    engine: &Engine,
+    query: &str,
+    format: Option<&str>,
+    output: Option<&Path>,
+) -> Result<()> {
+    let results = engine.query(query)?;
     // The format of the file written to, when no format is given.
     let by_extension = || output.and_then(|p| p.extension()).and_then(|e| e.to_str());
     let mut out = writer(output)?;

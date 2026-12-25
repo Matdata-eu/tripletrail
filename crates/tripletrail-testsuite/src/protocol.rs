@@ -395,21 +395,22 @@ fn schema_errors(graph: &Graph, sd: &dyn Fn(&str) -> NamedNode) -> Option<String
     (!errors.is_empty()).then(|| errors.join("; "))
 }
 
-/// The suites' paths on the server: `/sparql/…` is the dataset's SPARQL endpoint and
-/// `/gsp…` its Graph Store endpoint.
+/// The suites' paths on the server: `/sparql/…`, which gets queries and updates, is the
+/// dataset's own address (its `/sparql` takes queries only), and `/gsp…` its Graph Store
+/// endpoint.
 fn server_path(path: &str) -> Result<String, String> {
     let (path, query) = match path.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (path, None),
     };
     let service = match path.trim_end_matches('/') {
-        "/sparql" => "sparql",
-        "/gsp" => "data",
+        "/sparql" => "",
+        "/gsp" => "/data",
         other => return Err(format!("no endpoint for the path {other}")),
     };
     Ok(match query {
-        Some(query) => format!("/{DATASET}/{service}?{query}"),
-        None => format!("/{DATASET}/{service}"),
+        Some(query) => format!("/{DATASET}{service}?{query}"),
+        None => format!("/{DATASET}{service}"),
     })
 }
 
@@ -643,11 +644,8 @@ mod tests {
 
     #[test]
     fn suite_paths_map_to_the_dataset() {
-        assert_eq!(
-            server_path("/sparql/?query=x").unwrap(),
-            "/ds/sparql?query=x"
-        );
-        assert_eq!(server_path("/sparql/").unwrap(), "/ds/sparql");
+        assert_eq!(server_path("/sparql/?query=x").unwrap(), "/ds?query=x");
+        assert_eq!(server_path("/sparql/").unwrap(), "/ds");
         assert_eq!(server_path("/gsp?default").unwrap(), "/ds/data?default");
         assert!(server_path("/gsp/person/1.ttl").is_err());
     }

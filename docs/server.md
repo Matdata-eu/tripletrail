@@ -52,7 +52,9 @@ with it (see [Ship the command in another image](guide/13-production.md#ship-the
 Every dataset `{ds}` has these endpoints, at the same paths as on Fuseki, so clients written
 for Fuseki or oxigraph-server work unchanged:
 
-- `/{ds}/query`: `GET ?query=`, `POST` form or `application/sparql-query`. Results as JSON
+- `/{ds}/query` and `/{ds}/sparql`: `GET ?query=`, `POST` form or `application/sparql-query`.
+  They take queries only, as on Fuseki: an update is answered 400 as a form and 415 as
+  `application/sparql-update`, and the message names `/{ds}/update`. Results as JSON
   (default), XML, CSV, TSV, a text table (`text/plain`, with the columns measured on the first
   1,000 rows) or GeoParquet by `Accept` (or `?format=json|xml|csv|tsv|text|parquet`; `output=`
   is the same parameter);
@@ -76,7 +78,7 @@ for Fuseki or oxigraph-server work unchanged:
   aggregate, an update sent as a query (`error at 1:22: unknown prefix foo: in
   foo:bar; declare it with PREFIX foo: <…>`). Otherwise it names the token the parser stopped
   at and the keywords it expected there.
-- `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}/sparql` and `/{ds}` take both.
+- `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}` takes queries and updates.
   `/{ds}` also takes the Graph Store requests of `/{ds}/data` (below), as on Fuseki, whose Java
   client sends everything there: a `POST` of RDF, `PUT`, `DELETE`, and a `GET` with `?default` or
   `?graph=`. A `GET` of `/{ds}` alone is the service description, unless `Accept` names a format
@@ -129,6 +131,7 @@ for Fuseki or oxigraph-server work unchanged:
   parsed in full before anything is written, so a body with a syntax error is answered with
   400 and changes nothing (`PUT` does not empty the graph). A triple term nested more than 128
   levels deep is such an error, in every format (in Thrift and Protobuf, more than 64). `--max-upload` (bytes) caps its size.
+  It may be gzipped, sent with `Content-Encoding: gzip` (see **Body limits** below).
   An upload of up to 100,000 quads is one transaction: a `PUT` replaces the graph at once
   (readers never see it empty), and the spatial index and cached counts are updated rather
   than rebuilt. So is a `PUT` of up to 1,000,000 quads that replaces a graph holding quads on
@@ -145,7 +148,8 @@ for Fuseki or oxigraph-server work unchanged:
   (Turtle by default, or any RDF format by `Accept`): the languages, result and input
   formats, every extension function and aggregate the engine registers, the built-in SERVICEs
   (`pgr`, `st`, `path`, `window`: each an `sd:Service` of its own that supports SPARQL 1.1
-  Query), and the named graphs. It passes the W3C Service Description tests. It is generated from the engine's registries, so new
+  Query), and the named graphs. SPARQL Update is among the languages of `/{ds}/update` and
+  `/{ds}` only, and not when the dataset is read-only. It passes the W3C Service Description tests. It is generated from the engine's registries, so new
   functions appear without anyone writing them down. A browser (`Accept: text/html`) is sent
   to the UI.
 - `/.well-known/void` (every dataset) and `/{ds}/void`: [VoID](https://www.w3.org/TR/void/)
@@ -575,7 +579,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   long request on a small machine doesn't hold up the others) is the number of worker threads
   that answer requests, and also
   the number of write threads that the requests taking a dataset's writer lock are handed to,
-  where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to `…/sparql` or the
+  where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to the
   dataset with `Content-Type: application/sparql-update`), an RDF Patch, a Graph Store write
   (`…/data`) and a REST API write. Writes to a dataset wait for one another, and a few slow
   ones (with a kept entailment, say) would otherwise hold every worker while reads queue
@@ -2343,7 +2347,8 @@ tripletrail serve --location /replica --follow kg=http://leader:7878/kg --follow
 
 `--follow NAME=URL` (`TRIPLETRAIL_FOLLOW`, comma-separated) names the dataset the replica
 serves and the leader's dataset URL; `--follow-token` (`TRIPLETRAIL_FOLLOW_TOKEN`) is the
-leader's admin token, or an API key of its `tripletrail:admin` group with `--auth-config`. The
+leader's admin token, or an API key of its `tripletrail:admin` group with `--auth-config` (one
+limited to `datasets` that cover the dataset is enough). The
 replica first copies a base backup of the dataset into `--location` (`NAME.r1`); the dataset
 is served once it is in place, and `/$/ready` answers `503` (listing it under `copying`) until
 then. While the leader cannot be reached or has no such dataset yet (both started together,
@@ -3104,6 +3109,11 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   `datasets.<name>.admins` lists agents or groups that may detach, back up, compact, upgrade
   and swap that dataset, and create a dataset of that name; snapshots to a server path,
   opening a directory of the server and everything server-wide stay with `tripletrail:admin`.
+- A key or user in `tripletrail:admin` with `datasets` of its own administers those datasets only,
+  as if it were in their `admins`. It can also follow them as a replica (`--follow-token`), but
+  not promote one. The access pages, `/$/server`, `/$/metrics`, changes of `/$/limits`,
+  running a request as someone else ("view as") and everything else server-wide need an admin
+  without `datasets`.
 - A key of `datasets` that ends in `*` is a name pattern (#1535): `net*` covers every dataset
   (and alias) whose name starts with `net`. A dataset's own entry wins, then the longest
   pattern that covers it, then the top-level `policies`; a `*` anywhere else stops the server
@@ -3343,7 +3353,8 @@ longer parses keeps the previous configuration and the error goes to standard er
 
 ### The access admin API
 
-Server admins (`tripletrail:admin`) read and change who may do what under `/$/access` (#205),
+Server admins (`tripletrail:admin`, not limited to `datasets`) read and change who may do what
+under `/$/access` (#205),
 the API the access pages use:
 
 - `GET /$/access`: for each dataset, its policies (as JSON: `id`, `agents`, `groups`,
@@ -3406,7 +3417,7 @@ the API the access pages use:
   answer (201, `{"id", "key"}`) shows once. Only its SHA-256 hash goes into the configuration's
   `apiKeys`. An `expires` in the past is a 400. `DELETE /$/access/keys/{id}` revokes the key with
   that id; 409 for a built-in token (`--admin-token`, `--update-token`) or an id that is the start
-  of several hashes. Two more are a 409 (#2103): the last key that gives `tripletrail:admin`, when no
+  of several hashes. Two more are a 409 (#2103): the last key that gives `tripletrail:admin` without a limit to `datasets`, when no
   user with a password and no `--admin-token` gives it either, and the key of the request itself,
   unless `?confirm=self` is there. An admin who signed in through a proxy or an identity provider
   may revoke the last key. The overview shows when each key was last used since the server
@@ -3457,7 +3468,7 @@ A server admin can run a request as someone else, to check what they see ("view 
 header `X-TripleTrail-View-As` names an agent IRI (or `anonymous`) and
 `X-TripleTrail-View-As-Groups` that caller's groups, separated by commas. The request then has
 exactly that caller's access, and none of the admin's own (so `/$/` admin pages answer 403).
-A caller outside `tripletrail:admin` sending the header gets 403.
+A caller outside `tripletrail:admin`, or limited to `datasets`, sending the header gets 403.
 
 Once one dataset has policies, every dataset without any is closed to all but admins: give
 each dataset its policies before opening one to the public.
@@ -3804,6 +3815,10 @@ version.
   and `--max-upload` bytes for a Graph Store upload (no limit by default); larger bodies get
   413. An upload is parsed in full before the graph changes, so a body with an error leaves
   the data as it was.
+- **Gzipped bodies**: any request may send its body gzipped, with `Content-Encoding: gzip`, as
+  Fuseki takes it (#2080). The limits above hold for what it unpacks to. Without
+  `--max-upload`, a gzipped upload may unpack to 1 GiB, or to 100 times its own size if that is
+  more. Another `Content-Encoding` (`deflate`, `br`, `zstd`) answers 415.
 - **Per-dataset limits**: `--limits FILE` (`TRIPLETRAIL_LIMITS`) sets limits per dataset, so
   one busy dataset cannot take the whole server. The JSON file has a `default` entry and one
   per dataset name under `datasets`; a dataset's entry overrides `default`, and what neither
@@ -6728,7 +6743,8 @@ node already stored, give it an IRI, or load its triples in one file.
   `xml`; `ttl`, `nt`, `nq`, `trig`, `rdf`, `jsonld`, `rj`, `trix`, `trdf`, `prdf`) or the extension of `--output` says
   otherwise. `--union-default-graph` queries the union of all graphs, as on the server, and
   `--text-properties IRI` (repeated, or a comma-separated list) indexes more properties for
-  full-text search, as `serve --text-properties` does for a dataset.
+  full-text search, as `serve --text-properties` does for a dataset. What the server says in
+  `TripleTrail-Warning` (geometries in two coordinate systems) goes to standard error.
 - `tripletrail update --update U` runs an update. A dataset folder keeps the changes. With
   `--data`, the dataset after the update is written to `--output` (or as N-Quads to standard
   output). The number of quads before and after goes to standard error.
