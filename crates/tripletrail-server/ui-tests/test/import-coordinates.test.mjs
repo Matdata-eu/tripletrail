@@ -94,9 +94,15 @@ test("a GeoJSON file gives its features, with their geometry", async () => {
   await page.close();
 });
 
-test("a CSV file with decimal commas says that they stay text (#2014)", async () => {
+test("a CSV file with decimal commas reads them as numbers, unless told not to (#2100)", async () => {
   const { page, errors } = await open("bridges.csv", "code;km;height\nB1;23,689;4,0\nB2;7;\n");
-  assert.match(await page.locator("#imp-warnings").textContent(), /^Numbers with a decimal comma in km and height: they stay text/);
+  assert.match(await page.locator("#imp-warnings").textContent(), /^Numbers with a decimal comma in km and height: they are read as numbers, 23,689 as 23\.689/);
+  const sign = page.locator("#imp-decimal");
+  assert.equal(await sign.inputValue(), "comma");
+  assert.match(await page.inputValue("#imp-query"), /xsd:decimal\(REPLACE\(STR\(\?_\w*km\), ",", "\."\)\)/);
+  await sign.selectOption("point");
+  await page.locator("#imp-warnings", { hasText: "they stay text" }).waitFor();
+  assert.doesNotMatch(await page.inputValue("#imp-query"), /REPLACE/);
   assert.deepEqual(errors, []);
   await page.close();
 });

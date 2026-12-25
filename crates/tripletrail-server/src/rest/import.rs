@@ -78,10 +78,12 @@ pub(crate) fn import(
         Ok(_) => return Err(HttpError::bad_request(SHAPE)),
         Err(e) => return Err(HttpError::bad_request(format!("Unreadable JSON: {e}"))),
     };
-    if let Some(key) = request
-        .keys()
-        .find(|k| !matches!(k.as_str(), "dataset" | "csv" | "columns" | "geometry"))
-    {
+    if let Some(key) = request.keys().find(|k| {
+        !matches!(
+            k.as_str(),
+            "dataset" | "csv" | "columns" | "geometry" | "decimal"
+        )
+    }) {
         return Err(HttpError::bad_request(format!(
             "Unknown key {key}: {SHAPE}"
         )));
@@ -94,6 +96,10 @@ pub(crate) fn import(
         .get("csv")
         .and_then(Value::as_str)
         .ok_or_else(|| HttpError::bad_request(SHAPE))?;
+    let asked = match request.get("decimal") {
+        None | Some(Value::Null) => None,
+        Some(sign) => crate::decimal_comma::asked(Some(sign.as_str().unwrap_or("that")))?,
+    };
     let columns = match request.get("columns") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map.clone(),
@@ -108,7 +114,7 @@ pub(crate) fn import(
     let Csv {
         delimiter,
         headers,
-        rows,
+        mut rows,
         lines,
     } = read_csv(text)?;
     if rows.is_empty() {
@@ -153,7 +159,7 @@ pub(crate) fn import(
     };
     let targets = mapping(set, &headers, &columns, &geometry_columns)?;
     let matched = matching(&all, set, &headers, &columns, &targets)?;
-    let warnings = decimal_commas(set, delimiter, &headers, &rows, &targets);
+    let commas = read_commas(set, delimiter, &headers, &mut rows, &targets, asked);
     // Each matched column's values, looked up once: value → the records that have it.
     let mut found: Vec<HashMap<String, Vec<String>>> = vec![HashMap::new(); headers.len()];
     for (c, m) in matched.iter().enumerate() {
@@ -365,8 +371,16 @@ pub(crate) fn import(
             }
         }
     }
-    if !warnings.is_empty() {
-        report["warnings"] = warnings.into();
+    report["decimal"] = crate::decimal_comma::sign(commas.comma).into();
+    if let Some(Value::Array(columns)) = report.get_mut("columns") {
+        for c in &commas.columns {
+            if let Some(column) = columns.get_mut(*c) {
+                column["decimal"] = "comma".into();
+            }
+        }
+    }
+    if !commas.warnings.is_empty() {
+        report["warnings"] = commas.warnings.into();
     }
     let mut reply = Reply::bytes(status, "application/json", report.to_string().into_bytes());
     reply.headers.append(&mut headers_out);
@@ -376,48 +390,106 @@ pub(crate) fn import(
 const SHAPE: &str =
     "The body must be {\"dataset\": \"…\", \"csv\": \"…\", \"columns\": {\"header\": \"key\", …}}";
 
-/// What to say of the columns whose numbers have a decimal comma (#2014): refused where their
-/// key takes numbers, else kept as text.
-fn decimal_commas(
+/// Reads the numbers with a decimal comma (#2014, #2100) in the columns whose key takes numbers:
+/// when `asked` says so, or when it says nothing and one of those columns has nothing else (in a
+/// file not separated by commas). A column with points too is left alone, as `1.234` beside `1,5`
+/// may be a thousand.
+fn read_commas(
     set: &ApiSet,
     delimiter: u8,
     headers: &[String],
-    rows: &[Vec<String>],
+    rows: &mut [Vec<String>],
     targets: &[Option<Target>],
-) -> Vec<String> {
-    let (mut refused, mut text) = (Vec::new(), Vec::new());
+    asked: Option<bool>,
+) -> Commas {
+    // The column, whether its key takes numbers, and its first number with a comma.
+    let found: Vec<(usize, bool, String)> = targets
+        .iter()
+        .enumerate()
+        .filter_map(|(c, target)| {
+            let field = set_field(set, target).filter(|f| !f.iri)?;
+            let kind = field.schema.get("type").and_then(Value::as_str);
+            let cells = || rows.iter().map(|r| r[c].as_str());
+            let example = crate::decimal_comma::example(delimiter, cells())?;
+            Some((
+                c,
+                matches!(kind, Some("number" | "integer")),
+                example.to_owned(),
+            ))
+        })
+        .collect();
+    let comma = asked.unwrap_or(found.iter().any(|(_, number, _)| *number));
+    let mut read = Vec::new();
     let mut example = None;
-    for (c, (header, target)) in headers.iter().zip(targets).enumerate() {
-        let Some(field) = set_field(set, target).filter(|f| !f.iri) else {
-            continue;
-        };
-        let cells = rows.iter().map(|r| r[c].as_str());
-        let Some(cell) = crate::decimal_comma::example(delimiter, cells) else {
-            continue;
-        };
-        example.get_or_insert(cell);
-        let kind = field.schema.get("type").and_then(Value::as_str);
-        if matches!(kind, Some("number" | "integer")) {
-            refused.push(header.as_str());
-        } else {
-            text.push(header.as_str());
+    if comma {
+        for (c, target) in targets.iter().enumerate() {
+            let Some(field) = set_field(set, target).filter(|f| !f.iri) else {
+                continue;
+            };
+            let kind = field.schema.get("type").and_then(Value::as_str);
+            if !matches!(kind, Some("number" | "integer"))
+                || rows.iter().any(|r| r[c].contains('.'))
+            {
+                continue;
+            }
+            let mut any = false;
+            for row in rows.iter_mut() {
+                let values = cells(Some(field), row[c].trim());
+                if let Some(first) = values
+                    .iter()
+                    .find(|v| crate::decimal_comma::pointed(v).is_some())
+                {
+                    example.get_or_insert_with(|| (*first).to_owned());
+                    any = true;
+                    row[c] = values
+                        .iter()
+                        .map(|v| crate::decimal_comma::pointed(v).unwrap_or((*v).to_owned()))
+                        .collect::<Vec<_>>()
+                        .join("|");
+                }
+            }
+            if any {
+                read.push(c);
+            }
         }
     }
-    let Some(example) = example else {
-        return Vec::new();
+    let names = |columns: &mut dyn Iterator<Item = usize>| -> Vec<&str> {
+        columns.map(|c| headers[c].as_str()).collect()
     };
-    [(refused, "are refused"), (text, "stay text")]
-        .into_iter()
-        .filter(|(names, _)| !names.is_empty())
-        .map(|(names, what)| {
-            format!(
+    let mut warnings = Vec::new();
+    if let Some(example) = &example {
+        warnings.push(crate::decimal_comma::read_so(
+            &names(&mut read.iter().copied()),
+            example,
+        ));
+    }
+    for (number, what) in [(true, "are refused"), (false, "stay text")] {
+        let left: Vec<_> = found
+            .iter()
+            .filter(|(c, n, _)| *n == number && !read.contains(c))
+            .collect();
+        if let Some((_, _, example)) = left.first() {
+            warnings.push(format!(
                 "Numbers with a decimal comma in {}: they {what}. Write them with a point in the \
                  file ({} for {example}).",
-                crate::decimal_comma::listed(&names),
+                crate::decimal_comma::listed(&names(&mut left.iter().map(|(c, ..)| *c))),
                 example.replace(',', "."),
-            )
-        })
-        .collect()
+            ));
+        }
+    }
+    Commas {
+        comma,
+        columns: read,
+        warnings,
+    }
+}
+
+/// What [`read_commas`] did.
+struct Commas {
+    comma: bool,
+    /// The columns with numbers read so.
+    columns: Vec<usize>,
+    warnings: Vec<String>,
 }
 
 /// The field of a column's key.
