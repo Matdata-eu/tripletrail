@@ -424,11 +424,14 @@ pub(crate) fn graph_table(request: &Request, network: &Network) -> Result<Vec<Ro
             let capacities: Vec<(f64, f64)> = view
                 .row_index
                 .iter()
-                .map(|&i| match capacities[i] {
-                    (cap, rcap) if request.directed => (cap, rcap),
-                    (cap, rcap) if cap >= 0.0 && !(rcap >= 0.0) => (cap, cap),
-                    (cap, rcap) if rcap >= 0.0 && !(cap >= 0.0) => (rcap, rcap),
-                    both => both,
+                .map(|&i| {
+                    let (cap, rcap) = capacities[i];
+                    if request.directed || (cap >= 0.0 && rcap >= 0.0) {
+                        (cap, rcap)
+                    } else {
+                        // The one that is given (a negative one means none).
+                        (cap.max(rcap), cap.max(rcap))
+                    }
                 })
                 .collect();
             let units = Units::new(&view, &capacities)?;
