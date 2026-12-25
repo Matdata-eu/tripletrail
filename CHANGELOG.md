@@ -179,12 +179,17 @@ version by name. No change to the store format is planned between this candidate
 - `geof:buffer` in metres on longitude and latitude has the width `geof:distance` measures. It was up
   to 0.5 % too wide, so a search in a buffer found a few more features than a search by distance
   (#1797).
+- A GeoSPARQL function of two geometries in different coordinate systems no longer runs for minutes, or
+  out of memory, for a line that goes to and fro many times or has coordinates that are not on earth.
+  `st:ST_Segmentize` gives no value when it would add more than 10 million points (#1966).
 - `st:ST_SnapToGrid` writes clean decimals on a grid such as 0.000001: `50.942883`, not
   `50.942882999999995` (#1798).
 - A query in which an `st:` function gets geometries in two coordinate systems says so: the
   answer has a `TripleTrail-Warning` header that names the two systems, the server's log has the
   same line, and the Query page shows it above the results. Until now the rows were left out
   without a word ([#1763](https://github.com/Matdata-eu/tripletrail/issues/1763)).
+- A query's timeout also stops the filter, `BIND`, `DISTINCT` or `GROUP BY` that follows a large join.
+  They ran on to their end first, seconds after the timeout (#1959).
 - A property shape on an inverse path without `sh:name` is shown with its direction, `← from`, on
   describe pages, in Records and in Search, which lists its values as links instead of text (#1735).
 - The Import page and `POST /{ds}/import` read CSV files whose cells are separated by semicolons or

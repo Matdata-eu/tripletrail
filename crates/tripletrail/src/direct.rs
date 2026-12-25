@@ -228,19 +228,28 @@ fn select(pattern: &GraphPattern, eval: &Eval, top: bool) -> Option<Selected> {
     };
     let columns: Vec<Option<usize>> = variables.iter().map(|v| t.col(v)).collect();
     let mut seen = std::collections::HashSet::new();
+    let (mut n, mut stopped) = (0usize, false);
     let picked = rows.into_iter().filter(|&r| {
+        if distinct && !stopped {
+            stopped = n % 4096 == 0 && (eval.cancelled)();
+            n += 1;
+        }
         !distinct
-            || seen.insert(
-                columns
-                    .iter()
-                    .map(|c| c.map(|c| t.row(r)[c]))
-                    .collect::<Vec<_>>(),
-            )
+            || !stopped
+                && seen.insert(
+                    columns
+                        .iter()
+                        .map(|c| c.map(|c| t.row(r)[c]))
+                        .collect::<Vec<_>>(),
+                )
     });
     let rows: Vec<usize> = match length {
         Some(l) => picked.skip(start).take(l).collect(),
         None => picked.skip(start).collect(),
     };
+    if stopped {
+        return None;
+    }
     Some(Selected {
         variables: variables.clone(),
         table: t,
@@ -525,7 +534,10 @@ fn decode(
         HashMap::default();
     let mut ids: Vec<TermId> = Vec::new();
     let mut cells: Vec<u32> = Vec::with_capacity(picked.len() * columns.len());
-    for &r in picked {
+    for (n, &r) in picked.iter().enumerate() {
+        if n % 65_536 == 0 && (eval.cancelled)() {
+            return None;
+        }
         let row = t.row(r);
         for c in columns {
             let id = c.map_or(TermId(0), |c| row[c]);
