@@ -1,3 +1,4 @@
+use crate::crs::is_web_mercator;
 use crate::geosparql11::literal_like;
 use crate::literal::{Crs, Geom, parse_wkt_literal, wkt_literal};
 use geo::algorithm::dimensions::Dimensions;
@@ -184,9 +185,7 @@ fn metre_buffer(g: &Geometry<f64>, r: f64) -> Option<geo::MultiPolygon<f64>> {
     let bend = bounds.min().y.abs().max(bounds.max().y.abs()).min(89.0);
     let bend = bend.to_radians().tan() + (bounds.width() / 2.0).to_radians();
     let piece = (8.0 * (r.abs() / 2000.0).max(1e-3) * EARTH_RADIUS / bend.max(1e-9)).sqrt();
-    let step = (piece / EARTH_RADIUS)
-        .to_degrees()
-        .max(2.0 * (bounds.width() + bounds.height()) / DENSIFY_POINTS);
+    let step = densify_step(g, (piece / EARTH_RADIUS).to_degrees())?;
     let flat = crate::postgis::densify(g, step)
         .try_map_coords(|c| plane.forward(c).ok_or(()))
         .ok()?;
@@ -321,10 +320,65 @@ impl std::ops::Deref for Aligned<'_> {
 }
 
 /// The longest edge, in degrees, of a geographic geometry transformed into a projected CRS
-/// to be compared with a geometry there ([`aligned`]); longer for a large geometry, so that
-/// one has at most [`DENSIFY_POINTS`] points.
+/// to be compared with a geometry there ([`aligned`]); longer for a large geometry
+/// ([`densify_step`]).
 const DENSIFY_DEGREES: f64 = 0.01;
 const DENSIFY_POINTS: f64 = 16_384.0;
+
+/// The most points [`densify_step`] lets a geometry of many edges have.
+const DENSIFY_ALL: f64 = 131_072.0;
+
+/// The longest edge to cut `g` into, in its own unit: `step`, or longer for a large geometry,
+/// so that its bounds have at most [`DENSIFY_POINTS`] points around them and all its edges at
+/// most [`DENSIFY_ALL`]. Edges that lie on each other are cut into fewer pieces still: a
+/// relation computes where each piece meets each other one, which took minutes for a line of a
+/// hundred points that goes to and fro (#1966). `None` when the length is not a number.
+fn densify_step(g: &Geometry<f64>, step: f64) -> Option<f64> {
+    let edges = crate::postgis::edges(g);
+    let length = crate::postgis::edges_length(&edges);
+    let bounds = g.bounding_rect().map_or(0.0, |r| r.width() + r.height());
+    length.is_finite().then(|| {
+        step.max(2.0 * bounds / DENSIFY_POINTS)
+            .max(length.max(shared_length(&edges)) / DENSIFY_ALL)
+    })
+}
+
+/// The length that each two of `edges` share, over all pairs.
+fn shared_length(edges: &[geo::Line<f64>]) -> f64 {
+    // The edges on one infinite line, as where they start and end along it.
+    let mut lines: std::collections::HashMap<(i64, i64), Vec<(f64, f64)>> = Default::default();
+    for e in edges {
+        let length = e.dx().hypot(e.dy());
+        if length == 0.0 {
+            continue;
+        }
+        let (mut x, mut y) = (e.dx() / length, e.dy() / length);
+        if x < 0.0 || (x == 0.0 && y < 0.0) {
+            (x, y) = (-x, -y);
+        }
+        let aside = x * e.start.y - y * e.start.x;
+        let along = |c: Coord<f64>| x * c.x + y * c.y;
+        let (from, to) = (along(e.start), along(e.end));
+        let on = lines
+            .entry(((y * 1e6).round() as i64, (aside * 1e6).round() as i64))
+            .or_default();
+        on.push((from.min(to), 1.0));
+        on.push((from.max(to), -1.0));
+    }
+    let mut shared = 0.0;
+    for ends in lines.values_mut().filter(|e| e.len() > 2) {
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut last, mut depth) = (0.0, 0.0);
+        for &(at, change) in ends.iter() {
+            if depth > 1.0 {
+                shared += (at - last) * depth * (depth - 1.0) / 2.0;
+            }
+            depth += change;
+            last = at;
+        }
+    }
+    shared
+}
 
 /// The geographic geometries densified and transformed lately on this thread, by their CRS,
 /// geometry and target CRS ([`moved_densified`]).
@@ -361,11 +415,17 @@ fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
             return hit;
         }
     }
-    let step = b.geometry.bounding_rect().map_or(DENSIFY_DEGREES, |r| {
-        DENSIFY_DEGREES.max(2.0 * (r.width() + r.height()) / DENSIFY_POINTS)
+    // Past the poles or a full turn, a projection gives no curve but points all over
+    // the plane, where every edge crosses the others (#1966): no points are added there.
+    let on_earth = b.geometry.bounding_rect().is_none_or(|r| {
+        r.min().x >= -360.0 && r.max().x <= 360.0 && r.min().y >= -90.0 && r.max().y <= 90.0
     });
     let dense = Geom {
-        geometry: crate::postgis::densify(&b.geometry, step),
+        geometry: if on_earth {
+            crate::postgis::densify(&b.geometry, densify_step(&b.geometry, DENSIFY_DEGREES)?)
+        } else {
+            b.geometry.clone()
+        },
         crs: b.crs.clone(),
         zm: b.zm.clone(),
         surface: None,
@@ -387,6 +447,41 @@ fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
         });
     }
     Some(moved)
+}
+
+/// A Web Mercator geometry in longitude and latitude, for the measures in metres (#1795): its
+/// edges are straight in the projection, so the long ones are densified first, to about a
+/// kilometre.
+pub(crate) fn on_the_ground(g: &Geom) -> Option<Geom> {
+    const STEP: f64 = DENSIFY_DEGREES * 111_320.0;
+    if g.surface.is_some() {
+        return crate::crs::transform_geom(g, &Crs::Crs84);
+    }
+    let r = g.geometry.bounding_rect()?;
+    let step = STEP.max(2.0 * (r.width() + r.height()) / DENSIFY_POINTS);
+    let dense = crate::postgis::densify(&g.geometry, step);
+    Some(Geom::new(
+        crate::crs::transform(&dense, &g.crs, &Crs::Crs84)?,
+        Crs::Crs84,
+    ))
+}
+
+/// The distance in metres of `geof:distance`: measured in the CRS of `a`, as GeoSPARQL 1.1
+/// has it, and on the ground when that is Web Mercator (#1795).
+pub(crate) fn distance_in_metres(a: &Geom, b: &Geom) -> Option<f64> {
+    if !is_web_mercator(&a.crs) || same_space(a, b) {
+        return metric_distance(a, &*aligned(a, b)?);
+    }
+    if strict_crs() {
+        return None;
+    }
+    // `b` straight into longitude and latitude, not by way of Web Mercator.
+    let a = on_the_ground(a)?;
+    if b.crs.is_geographic() {
+        metric_distance(&a, b)
+    } else {
+        metric_distance(&a, &crate::crs::transform_geom(b, &Crs::Crs84)?)
+    }
 }
 
 /// The geometry and the unit of a measure that takes one (GeoSPARQL 1.1's `geof:length`,
@@ -498,16 +593,22 @@ fn point_metric_distance(p: Point<f64>, g: &Geometry<f64>) -> Option<f64> {
     }
 }
 
+/// The distance in the plane of the projected CRS both are in, from the CRS's own unit to
+/// metres; `None` when the unit is not known (#529).
+pub(crate) fn planar_distance(a: &Geom, b: &Geom) -> Option<f64> {
+    Some(Euclidean.distance(&a.geometry, &b.geometry) * crate::crs::metres_per_unit(&a.crs)?)
+}
+
+/// The distance in metres between two geometries in one coordinate space.
 pub(crate) fn metric_distance(a: &Geom, b: &Geom) -> Option<f64> {
     if !one_space(a, b) {
         return None;
     }
+    if is_web_mercator(&a.crs) {
+        return metric_distance(&on_the_ground(a)?, &on_the_ground(b)?);
+    }
     if !a.crs.is_geographic() {
-        // Planar, in the CRS's own unit: converted to metres, or none when the unit is not
-        // known (#529).
-        return Some(
-            Euclidean.distance(&a.geometry, &b.geometry) * crate::crs::metres_per_unit(&a.crs)?,
-        );
+        return planar_distance(a, b);
     }
     match (&a.geometry, &b.geometry) {
         (Geometry::Point(p), g) | (g, Geometry::Point(p)) => point_metric_distance(*p, g),
@@ -909,6 +1010,10 @@ fn metric_length(g: &Geom) -> f64 {
     }
     if g.crs.is_geographic() {
         geodesic(&g.geometry)
+    } else if is_web_mercator(&g.crs)
+        && let Some(ground) = on_the_ground(g)
+    {
+        geodesic(&ground.geometry)
     } else {
         planar(&g.geometry)
     }
@@ -1034,11 +1139,11 @@ pub fn function_table() -> FunctionTable {
                 _ => return None,
             };
             let (a, b) = (geom(a)?, geom(b)?);
-            let b = aligned(&a, &b)?;
             match unit_iri(unit)? {
-                "metre" => double(metric_distance(&a, &b)?),
-                "kilometre" => double(metric_distance(&a, &b)? / 1000.0),
+                "metre" => double(distance_in_metres(&a, &b)?),
+                "kilometre" => double(distance_in_metres(&a, &b)? / 1000.0),
                 "degree" if a.crs.is_geographic() => {
+                    let b = aligned(&a, &b)?;
                     double(Euclidean.distance(&a.geometry, &b.geometry))
                 }
                 _ => None,
@@ -1395,6 +1500,14 @@ pub fn function_table() -> FunctionTable {
             }
             let parts = match (unit_iri(unit)?, g.crs.is_geographic()) {
                 ("metre", true) => metre_buffer(&g.geometry, r)?,
+                ("metre", false) if is_web_mercator(&g.crs) => {
+                    let ground = on_the_ground(&g)?;
+                    let grown = Geometry::MultiPolygon(metre_buffer(&ground.geometry, r)?);
+                    match crate::crs::transform(&grown, &Crs::Crs84, &g.crs)? {
+                        Geometry::MultiPolygon(parts) => parts,
+                        _ => return None,
+                    }
+                }
                 ("metre", false) => {
                     buffer_parts(&g.geometry, r / crate::crs::metres_per_unit(&g.crs)?)
                 }
@@ -1673,6 +1786,70 @@ mod tests {
 
     fn wkt(s: &str) -> Term {
         Literal::new_typed_literal(s, WKT_LITERAL).into()
+    }
+
+    #[test]
+    fn points_added_to_a_moved_geometry_are_bounded() {
+        use geo::CoordsIter;
+        let zone = geom(&wkt(
+            "<http://www.opengis.net/def/crs/EPSG/0/25832> POINT(0 0)",
+        ))
+        .unwrap()
+        .crs
+        .clone();
+        let points = |text: &str| {
+            let g = geom(&wkt(text)).unwrap();
+            moved_densified(&g, &zone).map(|g| g.geometry.coords_count())
+        };
+        // The input the fuzzer found: past the poles nothing is added (#1966).
+        let found = "LINESTRING(0 -31, 6.2e-227 3.8e-227, 3.8e-227 3.8e-227, \
+                     -31 1.3034546188519292e187, 1.3034546188519292e187 1.3034546188519292e187)";
+        assert!(points(found).is_none_or(|n| n == 5));
+        let line = wkt(
+            "<http://www.opengis.net/def/crs/EPSG/0/25832> LINESTRING(500000 6600000, 501000 6601000)",
+        );
+        let started = std::time::Instant::now();
+        assert_ne!(
+            call(&format!("{GEOF}sfEquals"), &[line, wkt(found)]),
+            boolean(true)
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // A line that goes to and fro: the more often, the fewer pieces each time.
+        let to_and_fro = |times: usize| {
+            let corners: Vec<&str> = (0..times).map(|i| ["5 50", "15 50"][i % 2]).collect();
+            points(&format!("LINESTRING({})", corners.join(", "))).unwrap()
+        };
+        assert_eq!(to_and_fro(2), 1001);
+        assert!((9_001..=9_010).contains(&to_and_fro(10)));
+        assert!(to_and_fro(1000) < 2_000, "{}", to_and_fro(1000));
+        // Many areas side by side, with shared edges, still have an edge a hundredth of a
+        // degree long.
+        let sheets: Vec<String> = (0..400)
+            .map(|i| (i % 20, 40 + i / 20))
+            .map(|(x, y)| {
+                let (r, t) = (x + 1, y + 1);
+                format!("(({x} {y}, {r} {y}, {r} {t}, {x} {t}, {x} {y}))")
+            })
+            .collect();
+        let n = points(&format!("MULTIPOLYGON({})", sheets.join(", "))).unwrap();
+        assert!(n >= 400 * 4 * 75, "{n}");
+    }
+
+    #[test]
+    fn segmentize_refuses_too_many_points() {
+        let segmentize = |g: &str, d: f64| {
+            call(
+                &format!("{ST}ST_Segmentize"),
+                &[wkt(g), Literal::from(d).into()],
+            )
+        };
+        assert_eq!(segmentize("LINESTRING(0 0, 1 1)", 1e-9), None);
+        assert_eq!(segmentize("LINESTRING(0 0, 1e200 1e200)", 1.0), None);
+        assert_eq!(
+            segmentize("LINESTRING(0 0, 4 0)", 2.0),
+            Some(wkt("LINESTRING(0 0,2 0,4 0)"))
+        );
+        assert_eq!(segmentize("POINT(1 2)", 2.0), Some(wkt("POINT(1 2)")));
     }
 
     #[test]
@@ -2052,6 +2229,62 @@ mod tests {
                 None
             );
         }
+    }
+
+    /// Web Mercator's unit is a metre at the equator only: the measures in metres are taken
+    /// on the ground, whichever geometry comes first (#1795).
+    #[test]
+    fn web_mercator_measures_are_metres_on_the_ground() {
+        let merc = "<http://www.opengis.net/def/crs/EPSG/0/3857> ";
+        let metre: Term = NamedNode::new_unchecked(format!("{UOM}metre")).into();
+        let g = |name: &str, args: &[Term]| f(call(&format!("{GEOF}{name}"), args));
+        let (m, c) = (
+            wkt(&format!("{merc}POINT(523258.3 6602940.6)")),
+            wkt("POINT(4.7005 50.8814)"),
+        );
+        // The reference is pyproj's Geod(ellps="WGS84").inv.
+        for (a, b) in [(&m, &c), (&c, &m)] {
+            let d = g("distance", &[a.clone(), b.clone(), metre.clone()]);
+            assert!((d - 1638.5).abs() < 0.1, "{d}");
+        }
+        // The same in Web Mercator on both sides, and with one in Lambert 72.
+        let to = |g: &Term, code: u32| {
+            let crs =
+                NamedNode::new_unchecked(format!("http://www.opengis.net/def/crs/EPSG/0/{code}"));
+            call(&format!("{GEOF}transform"), &[g.clone(), crs.into()]).expect("transform")
+        };
+        for other in [to(&c, 3857), to(&c, 31370)] {
+            let d = g("distance", &[m.clone(), other, metre.clone()]);
+            assert!((d - 1638.5).abs() < 0.1, "{d}");
+        }
+        // Lengths, areas and perimeters are those of the geometry in CRS84.
+        let line = wkt("LINESTRING(4.70 50.88, 4.705 50.885, 4.71 50.88)");
+        let area = wkt("POLYGON((4.70 50.88, 4.71 50.88, 4.71 50.89, 4.70 50.89, 4.70 50.88))");
+        for (name, shape) in [
+            ("metricLength", &line),
+            ("length", &line),
+            ("metricArea", &area),
+            ("metricPerimeter", &area),
+            ("metricSize", &area),
+        ] {
+            let (there, here) = (
+                g(name, &[to(shape, 3857)]),
+                g(name, std::slice::from_ref(shape)),
+            );
+            assert!((there - here).abs() < here * 1e-6, "{name}: {there} {here}");
+        }
+        // A buffer of 100 m reaches 100 m: 158 units there.
+        let buffered = call(
+            &format!("{GEOF}buffer"),
+            &[m.clone(), Literal::from(100.0).into(), metre],
+        );
+        let b = parse_wkt_literal(&buffered.expect("buffer")).expect("wkt");
+        assert!(is_web_mercator(&b.crs));
+        let r = b.geometry.bounding_rect().expect("box");
+        assert!((r.width() / 2.0 - 158.3).abs() < 0.5, "{}", r.width());
+        // ST_Distance and ST_Length stay in the plane, as in PostGIS.
+        let planar = f(call(&format!("{ST}ST_Distance"), &[m, to(&c, 3857)]));
+        assert!((planar - 2599.1).abs() < 0.1, "{planar}");
     }
 
     #[test]

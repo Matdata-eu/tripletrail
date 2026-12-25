@@ -4719,6 +4719,7 @@ dependencies = [
  "spargebra",
  "tar",
  "thiserror 2.0.21",
+ "tripletrail-geo",
  "tripletrail-testdir",
  "ureq 3.5.2",
  "yaml-rust2",

@@ -779,3 +779,104 @@ fn a_semicolon_file_has_its_columns() {
         );
     }
 }
+
+/// A zip of the Shapefiles `tracks` and `platforms`.
+const SHAPEFILES: &[u8] = include_bytes!("../../../docs/guide/data/tracks.zip");
+
+#[test]
+fn a_zipped_shapefile_is_drafted_with_its_geometry() {
+    let base = start();
+    let (code, body) = post(&base, "/kg/import?name=gis.zip", SHAPEFILES);
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(upload["file"], "tracks.shp");
+    assert_eq!(
+        upload["shapefiles"],
+        serde_json::json!(["tracks.shp", "platforms.shp"])
+    );
+    assert_eq!(upload["namespace"], "https://data.example.org/src/tracks/");
+    assert_eq!(upload["kinds"][0]["sampled"], 2);
+    assert_eq!(upload["kinds"][0]["key"], "code");
+    let query = upload["query"].as_str().unwrap();
+    assert!(
+        query.contains("<x-sparql-anything:from-archive=upload:gis.zip,location=tracks.shp>"),
+        "{query}"
+    );
+    let id = upload["id"].as_str().unwrap();
+    let run = format!("/kg/import/{id}/run?graph=urn:tracks");
+    let (code, body) = post(&base, &run, query.as_bytes());
+    assert_eq!(code, 200, "{body}");
+    let rows = ask(
+        &base,
+        "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+         PREFIX src: <https://data.example.org/src/tracks/>
+         SELECT ?t ?name ?length ?g ?wkt { GRAPH <urn:tracks> {
+           ?t a src:Tracks ; src:name ?name ; src:length_m ?length ; geo:hasGeometry ?g .
+           ?g geo:asWKT ?wkt } } ORDER BY ?t",
+    );
+    let track = "https://data.example.org/src/tracks/tracks/T125";
+    assert_eq!(rows.lines().count(), 3, "{rows}");
+    assert!(
+        rows.contains(&format!(
+            "{track},Liège – Namur,60000,{track}/geometry,\"LINESTRING(5.5667 50.6244, 4.8622 50.4689)\""
+        )),
+        "{rows}"
+    );
+
+    // The other Shapefile, by its name, and drafted again.
+    let path = "/kg/import?name=gis.zip&file=platforms.shp";
+    let (code, body) = post(&base, path, SHAPEFILES);
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(upload["file"], "platforms.shp");
+    let id = upload["id"].as_str().unwrap();
+    let (code, body) = post(&base, &format!("/kg/import/{id}/draft"), b"{}");
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("src:Platforms"), "{body}");
+    assert!(body.contains("geo:asWKT ?platforms_wkt"), "{body}");
+
+    // The names in the zip, when the options ask for them.
+    let path = "/kg/import?name=gis.zip&options=archive.matches%3D.*prj";
+    let (code, body) = post(&base, path, SHAPEFILES);
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert!(upload["file"].is_null(), "{body}");
+    assert!(
+        upload["tree"].as_str().unwrap().contains("\"tracks.prj\""),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_part_of_a_shapefile_says_what_to_upload() {
+    let base = start();
+    for name in ["pipe.shp", "PIPE.SHP", "pipe.dbf", "pipe.shx"] {
+        let (code, body) = post(&base, &format!("/kg/import?name={name}"), b"x");
+        assert_eq!(code, 422, "{body}");
+        assert!(body.contains(".shp, .shx and .dbf"), "{body}");
+        assert!(body.contains("in one zip"), "{body}");
+    }
+}
+
+#[test]
+fn a_file_without_a_known_coordinate_system_gives_a_warning() {
+    let base = start();
+    let file = br#"{"type":"Feature","geometry":{"type":"Point","coordinates":[150000,170000]}}"#;
+    let ask = |options: &str| {
+        let path = format!("/kg/import?name=p.geojson&options={options}");
+        let (code, body) = post(&base, &path, file);
+        assert_eq!(code, 201, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()["warnings"].clone()
+    };
+    let warnings = ask("geo%3Dtrue");
+    assert_eq!(warnings.as_array().unwrap().len(), 1, "{warnings}");
+    let text = warnings[0].as_str().unwrap();
+    assert!(
+        text.starts_with("p.geojson: ") && text.contains("geo.crs=EPSG:"),
+        "{text}"
+    );
+    assert_eq!(
+        ask("geo%3Dtrue,geo.crs%3DEPSG:31370"),
+        serde_json::json!([])
+    );
+}
