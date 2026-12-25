@@ -54,8 +54,22 @@ fn the_guide_is_served_from_its_folder() {
         (home.status(), home.header("Location")),
         (302, Some("/$/docs/"))
     );
+    // A folder's page too, also when the address is written in another way.
+    write("site/reference/index.html", "<h1>Reference</h1>");
+    for (path, to) in [
+        ("reference", "/$/docs/reference/"),
+        ("reference?x=1", "/$/docs/reference/"),
+        ("/reference", "/$/docs/reference/"),
+    ] {
+        let folder = get(&format!("{base}/$/docs/{path}"));
+        assert_eq!(
+            (folder.status(), folder.header("Location")),
+            (302, Some(to))
+        );
+    }
     for (path, text) in [
         ("", "<h1>Guide</h1>"),
+        ("reference/", "<h1>Reference</h1>"),
         ("index.html", "<h1>Guide</h1>"),
         ("guide/01-install", "<h1>Install</h1>"),
         ("guide/01-install.html", "<h1>Install</h1>"),

@@ -43,7 +43,15 @@ pub(crate) fn serve(folder: &Path, url: &str, path: &[&str]) -> Result<Reply, Ht
             format!("The user guide has no such page; it starts at {PATH}/"),
         )
     };
-    let file = find(folder, path).ok_or_else(missing)?;
+    let (file, is_folder) = find(folder, path).ok_or_else(missing)?;
+    // A folder's page has relative links too: they need the final slash as well.
+    if is_folder && !url.split('?').next().is_some_and(|u| u.ends_with('/')) {
+        let mut reply = Reply::empty(302);
+        reply
+            .headers
+            .push(("Location", format!("{PATH}/{}/", path.join("/"))));
+        return Ok(reply);
+    }
     let bytes = std::fs::read(&file).map_err(|_| missing())?;
     let media = media_type(&file);
     let mut reply = Reply::bytes(200, media, bytes);
@@ -64,8 +72,9 @@ pub(crate) fn serve(folder: &Path, url: &str, path: &[&str]) -> Result<Reply, Ht
 }
 
 /// The file of `path` in `folder`: itself, a folder's `index.html`, or the page without its
-/// `.html`, as docs.tripletrail.eu writes its links. Nothing outside the folder, by a link either.
-fn find(folder: &Path, path: &[&str]) -> Option<PathBuf> {
+/// `.html`, as docs.tripletrail.eu writes its links, and whether it is a folder's page. Nothing
+/// outside the folder, by a link either.
+fn find(folder: &Path, path: &[&str]) -> Option<(PathBuf, bool)> {
     let mut at = folder.to_path_buf();
     for segment in path {
         let name = crate::ogc::percent_decode(segment)?;
@@ -75,7 +84,8 @@ fn find(folder: &Path, path: &[&str]) -> Option<PathBuf> {
         }
         at.push(name);
     }
-    if at.is_dir() {
+    let is_folder = at.is_dir();
+    if is_folder {
         at.push("index.html");
     } else if !at.is_file() {
         let mut page = at.into_os_string();
@@ -83,7 +93,7 @@ fn find(folder: &Path, path: &[&str]) -> Option<PathBuf> {
         at = page.into();
     }
     let real = at.canonicalize().ok()?;
-    (real.starts_with(folder) && real.is_file()).then_some(real)
+    (real.starts_with(folder) && real.is_file()).then_some((real, is_folder))
 }
 
 fn media_type(file: &Path) -> &'static str {
