@@ -982,7 +982,7 @@ pub fn line_metres(g: &Geometry<f64>) -> f64 {
     }
 }
 
-fn metric_length(g: &Geom) -> f64 {
+pub(crate) fn metric_length(g: &Geom) -> f64 {
     fn planar(g: &Geometry<f64>) -> f64 {
         match g {
             Geometry::Line(l) => Euclidean.length(l),
@@ -1297,22 +1297,7 @@ pub fn function_table() -> FunctionTable {
         "dimension",
         func(|args| {
             let [a] = args else { return None };
-            let g = geom(a)?;
-            if let Some(s) = &g.surface {
-                use crate::literal::SurfaceKind as K;
-                return integer(match s.kind {
-                    _ if s.solid => 3,
-                    K::Point | K::MultiPoint => 0,
-                    K::LineString | K::MultiLineString => 1,
-                    _ => 2,
-                });
-            }
-            integer(match g.geometry.dimensions() {
-                Dimensions::Empty => -1,
-                Dimensions::ZeroDimensional => 0,
-                Dimensions::OneDimensional => 1,
-                Dimensions::TwoDimensional => 2,
-            })
+            integer(geom(a)?.dimension())
         }),
     );
     add(
@@ -1320,7 +1305,7 @@ pub fn function_table() -> FunctionTable {
         "isEmpty",
         func(|args| {
             let [a] = args else { return None };
-            boolean(geom(a)?.geometry.is_empty())
+            boolean(geom(a)?.is_empty())
         }),
     );
     add(

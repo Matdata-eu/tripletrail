@@ -15,7 +15,7 @@ use oxigraph::sparql::AggregateFunctionAccumulator;
 use std::fmt::Write;
 use std::sync::Arc;
 
-const SF: &str = "http://www.opengis.net/ont/sf#";
+pub(crate) const SF: &str = "http://www.opengis.net/ont/sf#";
 const GML_LITERAL: NamedNodeRef<'static> =
     NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#gmlLiteral");
 const KML_LITERAL: NamedNodeRef<'static> =
@@ -183,7 +183,7 @@ fn ordinates(t: &Term) -> Option<Ordinates> {
     Some(out)
 }
 
-fn type_name(g: &Geometry<f64>) -> &'static str {
+pub(crate) fn type_name(g: &Geometry<f64>) -> &'static str {
     match g {
         Geometry::Point(_) => "Point",
         Geometry::Line(_) | Geometry::LineString(_) => "LineString",
@@ -763,14 +763,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "geometryType",
         func(|args| {
             let [a] = args else { return None };
-            let g = geom(a)?;
-            let name = match g.surface.as_deref().map(|s| s.kind) {
-                Some(crate::literal::SurfaceKind::PolyhedralSurface) => "PolyhedralSurface",
-                Some(crate::literal::SurfaceKind::Tin) => "TIN",
-                Some(crate::literal::SurfaceKind::Triangle) => "Triangle",
-                _ => type_name(&g.geometry),
-            };
-            typed(format!("{SF}{name}"), xsd::ANY_URI)
+            typed(geom(a)?.type_iri(), xsd::ANY_URI)
         }),
     );
     add(

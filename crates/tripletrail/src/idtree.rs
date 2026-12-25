@@ -731,7 +731,7 @@ impl Eval<'_> {
         let rows = t.len();
         // Gives up here, before any chunk, when the kernels can't compute it.
         let _ = crate::idvalue::compile_output(expression, t, self.snapshot, Ahead::None)?;
-        let parts = tripletrail_store::par::chunks(rows, |range| {
+        let parts = crate::idvalue::chunks(expression, rows, |range| {
             let kernel = crate::idvalue::compile_output(
                 expression,
                 t,
@@ -2172,7 +2172,7 @@ impl Eval<'_> {
                 // with the evaluator's own code when the filter depends on the values alone
                 // (`idstring::evaluated`).
                 let evaluated = crate::idstring::evaluated(expr);
-                let parts = tripletrail_store::par::chunks(t.len(), |range| {
+                let parts = crate::idvalue::chunks(expr, t.len(), |range| {
                     let kernel = self.kernel(expr, &t, range.clone());
                     let other = if evaluated {
                         crate::idstring::evaluator_condition(expr, &t, self.snapshot)
@@ -2341,6 +2341,14 @@ impl Eval<'_> {
                     Some(crate::temporal::sides_intersect(s, e, when))
                 })
             }
+            // `geof:isEmpty(?g)` (#1692).
+            E::FunctionCall(f, args) if is_empty(f, args).is_some() => {
+                let c = t.col(is_empty(f, args)?);
+                let snapshot = self.snapshot;
+                Box::new(move |row| {
+                    Some(crate::idvalue::geometry(snapshot, row[c?]).map(|g| g.is_empty()))
+                })
+            }
             E::SameTerm(a, b) => {
                 let (a, b) = (self.operand(a, t)?, self.operand(b, t)?);
                 Box::new(move |row| match (a.get(row), b.get(row)) {
@@ -2501,6 +2509,23 @@ impl Eval<'_> {
                     }))
                 })
             }
+            // Of a value that is computed, as a filter on a `BIND` becomes: `FILTER(isNumeric(?v))`
+            // after `BIND(geof:metricLength(?g) AS ?v)` (#1692).
+            E::FunctionCall(Function::IsNumeric, args) if computed_number(args).is_some() => {
+                let value = crate::idvalue::compile(
+                    computed_number(args)?,
+                    t,
+                    self.snapshot,
+                    crate::idvalue::Ahead::Span(rows.start, rows.end),
+                )?;
+                Box::new(move |row| {
+                    Some(
+                        value(row)?
+                            .ok()
+                            .map(|v| !matches!(v, crate::idvalue::Value::DateTime { .. })),
+                    )
+                })
+            }
             E::FunctionCall(Function::IsNumeric, args) => {
                 let [E::Variable(v)] = args.as_slice() else {
                     return None;
@@ -2513,8 +2538,13 @@ impl Eval<'_> {
                     };
                     Some(Some(match id.kind() {
                         Kind::Integer | Kind::Double | Kind::Decimal => true,
-                        Kind::Typed => cache.numeric(id)?,
-                        Kind::Ephemeral => return None,
+                        // A number the query computed (#1692).
+                        Kind::Ephemeral
+                            if crate::idvalue::of_stored(self.snapshot, id).is_some() =>
+                        {
+                            true
+                        }
+                        Kind::Typed | Kind::Ephemeral => cache.numeric(id)?,
                         _ => false,
                     }))
                 })
@@ -3273,6 +3303,8 @@ pub(crate) fn value_expression(e: &Expression) -> bool {
             | Function::Seconds,
             args,
         ) => matches!(args.as_slice(), [a] if value_expression(a)),
+        // A geometry's dimension, length or area (#1692).
+        E::FunctionCall(f, args) if crate::idvalue::of_geometry(f, args).is_some() => true,
         // The length of a string, and a text test cast to 0 or 1 (#165).
         E::FunctionCall(Function::StrLen, args) => {
             matches!(args.as_slice(), [a] if crate::idvalue::text_part(a).is_some())
@@ -3290,6 +3322,21 @@ pub(crate) fn value_expression(e: &Expression) -> bool {
             matches!(args.as_slice(), [a] if value_expression(a))
         }
         _ => false,
+    }
+}
+
+/// The variable of `geof:isEmpty(?g)`.
+fn is_empty<'e>(f: &Function, args: &'e [Expression]) -> Option<&'e Variable> {
+    crate::idvalue::accessor(f, args)
+        .filter(|(_, a)| *a == tripletrail_geo::Accessor::IsEmpty)
+        .map(|(v, _)| v)
+}
+
+/// The one argument of `isNumeric`, when the kernels compute it.
+fn computed_number(args: &[Expression]) -> Option<&Expression> {
+    match args {
+        [a] if computed(a) && value_expression(a) => Some(a),
+        _ => None,
     }
 }
 
@@ -3467,6 +3514,7 @@ fn covered(e: &Expression) -> bool {
         E::In(a, list) => list
             .iter()
             .all(|b| filter_covered(&E::Equal(a.clone(), Box::new(b.clone())))),
+        E::FunctionCall(Function::IsNumeric, args) if computed_number(args).is_some() => true,
         E::FunctionCall(
             Function::IsLiteral | Function::IsIri | Function::IsBlank | Function::IsNumeric,
             args,
@@ -3487,6 +3535,7 @@ fn covered(e: &Expression) -> bool {
                     matches!(a, E::Variable(_)) || crate::idstring::computable(a)
                 })
         }
+        E::FunctionCall(f, args) if is_empty(f, args).is_some() => true,
         e => crate::idstring::computable(e) || crate::direct::number_computable(e),
     }
 }
@@ -5365,7 +5414,7 @@ impl<'a> Pick<'a> {
         use spareval::ExpressionTerm as T;
         if !matches!(
             id.kind(),
-            Kind::Integer | Kind::Decimal | Kind::Double | Kind::Typed
+            Kind::Integer | Kind::Decimal | Kind::Double | Kind::Typed | Kind::Ephemeral
         ) {
             return None;
         }
