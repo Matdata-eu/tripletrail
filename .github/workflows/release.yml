@@ -35,7 +35,7 @@ name: Release
 # goes ahead without the macOS files, and says which ones are missing in its log and its notes
 # (#1958). "Re-run failed jobs" adds them within 14 days, as long as this run's files are kept: the
 # jobs after the macOS ones run again too, and leave alone what is published already. A build that
-# fails, on any platform, still stops the release, and so does cancelling the run.
+# fails or runs out of time, on any platform, still stops the release, and so does cancelling the run.
 
 on:
   push:
@@ -388,7 +388,22 @@ jobs:
       contents: write
       # For cosign's keyless signing: a short-lived certificate for this workflow's identity.
       id-token: write
+      # For the step below, which reads this run's jobs.
+      actions: read
     steps:
+      # GitHub also cancels a job that runs out of time. That is a build that failed: it stops the
+      # release. Only a job that never got a machine has no runner and no steps.
+      - name: macOS got no machine
+        if: github.event_name == 'push' && needs.macos.result == 'cancelled'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+          macos=$(gh api "$jobs" --jq '.jobs[] | select(.name == "macos") | "runner \(.runner_id // 0), \(.steps | length) steps"')
+          if [ "$macos" != "runner 0, 0 steps" ]; then
+            echo "::error title=No release::The job macos had a machine and was cancelled (${macos:-not found}): it ran out of time. Re-run the failed jobs of this run."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

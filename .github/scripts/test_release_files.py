@@ -75,11 +75,15 @@ class Steps(unittest.TestCase):
     """The workflow's own steps, with `gh` and `npm` that keep their state in files."""
 
     GH = """
-        import json, os, pathlib, sys
+        import json, os, pathlib, subprocess, sys
         args, state = sys.argv[1:], pathlib.Path(os.environ["STATE"])
         release = json.loads(state.read_text()) if state.exists() else None
         def value(flag):
             return args[args.index(flag) + 1]
+        if args[0] == "api":
+            assert args[1] == "repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100", args[1]
+            jq = ["jq", "-r", value("--jq")]
+            sys.exit(subprocess.run(jq, input=os.environ["JOBS"], text=True).returncode)
         if args[:2] == ["pr", "list"]:
             print(os.environ.get("OPEN_PR", ""))
             sys.exit()
@@ -195,6 +199,26 @@ class Steps(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertIn(f"::error::{file} was not built", done.stderr)
             self.assertFalse(self.state.exists())
+
+    def test_a_macos_build_that_ran_out_of_time_stops_the_release(self):
+        """GitHub cancels it as it cancels a job without a machine; the jobs as its API lists them."""
+        steps = [{"name": "Set up job"}, {"name": "Build"}]
+        linux = {"name": "linux", "runner_id": 8, "steps": steps}
+        for macos, goes_on in (
+            ([{"name": "macos", "runner_id": 0, "steps": []}], True),
+            ([{"name": "macos", "runner_id": None, "steps": []}], True),
+            ([{"name": "macos", "runner_id": 9, "steps": steps}], False),
+            ([{"name": "macos", "runner_id": 9, "steps": []}], False),
+            ([], False),
+        ):
+            done = self.run_step("release", "macOS got no machine", GITHUB_RUN_ID="7", GITHUB_RUN_ATTEMPT="2",
+                                 JOBS=json.dumps({"jobs": [linux, *macos]}))
+            self.assertEqual(done.returncode == 0, goes_on, (macos, done.stdout, done.stderr))
+            self.assertEqual("::error title=No release::The job macos" in done.stdout, not goes_on)
+        # Before anything is published, and only when the macOS job was cancelled.
+        release = job("release")
+        self.assertLess(release.index("macOS got no machine"), release.index("Publish the release"))
+        self.assertIn("name: macOS got no machine\n        if: github.event_name == 'push' && needs.macos.result == 'cancelled'\n", release)
 
     def test_the_wheels_that_are_missing_are_named(self):
         dist = self.root / "dist"
