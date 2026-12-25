@@ -7,6 +7,7 @@
 //! - one property per column, key or attribute, with values typed from what they look like
 //!   (`xsd:integer`, `xsd:decimal`, `xsd:double`, `xsd:boolean`, `xsd:date`,
 //!   `xsd:dateTime`) when the file has only text, and as the file types them otherwise;
+//! - the geometry of a feature (Shapefile, KML, GPX), as `geo:hasGeometry` and `geo:asWKT`;
 //! - links from a record to the records in it, under the key or element name that holds them;
 //! - IRIs from a key column (`fx:entity`), chosen by the caller or found (unique, on every
 //!   record, named like an id), else from a row's position, else blank nodes;
@@ -28,6 +29,7 @@ use tripletrail::oxigraph::model::{
 const FX: &str = "http://sparql.xyz/facade-x/ns/";
 const XYZ: &str = "http://sparql.xyz/facade-x/data/";
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const GEO: &str = "http://www.opengis.net/ont/geosparql#";
 const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 
 /// Kinds of records a draft maps at most.
@@ -92,6 +94,8 @@ struct Kind {
     /// Literal values in the record's slots (an XML element's text): `rdf:value`.
     text: bool,
     many_texts: bool,
+    /// Records have a geometry: `geo:hasGeometry [ geo:asWKT … ]`.
+    geometry: bool,
     /// The column whose value names a record, if any.
     key: Option<usize>,
     /// Its one record is the document (the root element of XML).
@@ -378,6 +382,7 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
                     links: Vec::new(),
                     text: false,
                     many_texts: false,
+                    geometry: false,
                     key: None,
                     document: false,
                 });
@@ -447,6 +452,8 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
                             }
                         }
                     }
+                } else if p.as_str().strip_prefix(GEO) == Some("hasGeometry") {
+                    kinds[k].geometry = true;
                 } else if is_slot(p) {
                     match o {
                         TermRef::Literal(_) => texts += 1,
@@ -957,7 +964,7 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
         .map(|k| var(&mut taken, &[&path_part(&k.name).replace('-', "_")]))
         .collect();
     for (k, kind) in kinds.iter().enumerate() {
-        if kind.columns.is_empty() && kind.links.is_empty() && !kind.text {
+        if kind.columns.is_empty() && kind.links.is_empty() && !kind.text && !kind.geometry {
             continue;
         }
         let subject = &subjects[k];
@@ -1064,6 +1071,23 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
             name(target, &m, &m, &v, &mut branch);
             extra.push(branch);
         }
+        if kind.geometry {
+            let g = var(&mut taken, &[subject, "geometry"]);
+            let wkt = var(&mut taken, &[subject, "wkt"]);
+            let raw = var(&mut taken, &["_", &g]);
+            let _ = write!(
+                template,
+                " ;\n    geo:hasGeometry ?{g} .\n  ?{g} geo:asWKT ?{wkt}"
+            );
+            let _ = writeln!(
+                main,
+                "      OPTIONAL {{ ?{node} geo:hasGeometry ?{raw} . ?{raw} geo:asWKT ?{wkt} }}"
+            );
+            let _ = writeln!(
+                main,
+                "      BIND(IF(BOUND(?{raw}) && isIRI(?{subject}), IRI(CONCAT(STR(?{subject}), \"/geometry\")), ?{raw}) AS ?{g})"
+            );
+        }
         template.push_str(" .\n");
         branches.push(main);
         branches.extend(extra);
@@ -1075,10 +1099,15 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
          PREFIX xyz: <{XYZ}>\n\
          PREFIX rdf: <{RDF}>\n\
          PREFIX xsd: <{XSD}>\n\
-         PREFIX prov: <http://www.w3.org/ns/prov#>\n\
+         PREFIX prov: <http://www.w3.org/ns/prov#>\n{}\
          PREFIX src: <{namespace}>\n\n\
          # {} in its own vocabulary: a class per kind of record, a property per key.\n{}\
          CONSTRUCT {{\n{template}}} WHERE {{\n  SERVICE <{service}> {{\n",
+        if kinds.iter().any(|k| k.geometry) {
+            format!("PREFIX geo: <{GEO}>\n")
+        } else {
+            String::new()
+        },
         comment(file),
         if whole {
             ""

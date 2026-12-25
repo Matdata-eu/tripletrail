@@ -151,3 +151,74 @@ fn csv_unknown_column_is_an_error() {
     let e = result.unwrap_err().to_string();
     assert!(e.contains("no such column"), "{e}");
 }
+
+/// The WKT of the points of a GeoJSON file with this member `crs`, and the warnings.
+fn with_crs(crs: &str, options: &str, coordinates: &str) -> (Vec<String>, Vec<String>) {
+    let file = format!(
+        r#"{{"type":"FeatureCollection",{crs}"features":[
+            {{"type":"Feature","geometry":{{"type":"Point","coordinates":{coordinates}}}}},
+            {{"type":"Feature","geometry":{{"type":"Point","coordinates":{coordinates}}}}}]}}"#
+    );
+    let fx = FxService::new(FxConfig::default(), SparqlEvaluator::new)
+        .with_upload("a.geojson", file.into_bytes().into())
+        .unwrap();
+    let graph = fx
+        .graph(&format!(
+            "x-sparql-anything:location=upload:a.geojson,geo=true{options}"
+        ))
+        .unwrap();
+    let wkt = graph
+        .triples()
+        .filter(|t| t.predicate.as_str().ends_with("#asWKT"))
+        .map(|t| t.object.to_string().split("\"^^").next().unwrap()[1..].to_owned())
+        .collect();
+    (wkt, fx.take_warnings())
+}
+
+#[test]
+fn a_geojson_file_names_its_crs() {
+    let named =
+        |name: &str| format!(r#""crs":{{"type":"name","properties":{{"name":"{name}"}}}},"#);
+    let lambert = named("urn:ogc:def:crs:EPSG::31370");
+    let (wkt, warnings) = with_crs(&lambert, "", "[150000,170000]");
+    let point = "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)";
+    assert_eq!(wkt, [point, point]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // `geo.crs` wins.
+    let (wkt, warnings) = with_crs(&lambert, ",geo.crs=EPSG:3812", "[650000,670000]");
+    assert!(wkt[0].contains("/3812> POINT(650000"), "{wkt:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // Longitude first, whatever the order of the axes of the CRS is.
+    for name in ["urn:ogc:def:crs:OGC:1.3:CRS84", "EPSG:4326", "EPSG:4258"] {
+        let (wkt, warnings) = with_crs(&named(name), "", "[4.35,50.85]");
+        assert_eq!(wkt[0], "POINT(4.35 50.85)", "{name}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+    let (_, warnings) = with_crs("\"crs\":null,", "", "[4.35,50.85]");
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn coordinates_that_cannot_be_degrees_give_a_warning() {
+    let (wkt, warnings) = with_crs("", "", "[150000,170000]");
+    assert_eq!(wkt[0], "POINT(150000 170000)");
+    // Once for the file.
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("a.geojson: coordinates such as 150000 170000"));
+    assert!(warnings[0].contains("geo.crs=EPSG:"), "{warnings:?}");
+    // Not when the reader has said what they are.
+    let (_, warnings) = with_crs("", ",geo.crs=CRS84", "[150000,170000]");
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let unknown = r#""crs":{"type":"name","properties":{"name":"EPSG:99999"}},"#;
+    let (wkt, warnings) = with_crs(unknown, "", "[150000,170000]");
+    assert_eq!(wkt[0], "POINT(150000 170000)");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("not known here, \"EPSG:99999\""));
+    let link = r#""crs":{"type":"link","properties":{"href":"http://example.com/crs"}},"#;
+    let (_, warnings) = with_crs(link, "", "[4.35,50.85]");
+    assert!(
+        warnings[0].contains("not known here, \"link\""),
+        "{warnings:?}"
+    );
+}
