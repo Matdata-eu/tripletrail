@@ -314,6 +314,7 @@ pub(crate) fn serve(
             // and the map views name only datasets the caller may list, so it tells no one
             // the name of a dataset they may not see.
             let private = state.auth.is_some();
+            let mut caller = None;
             if let Some(auth) = &state.auth {
                 let header = |name: &str| {
                     request
@@ -323,7 +324,7 @@ pub(crate) fn serve(
                         .map(|h| h.value.as_str().to_owned())
                 };
                 let remote = crate::remote_addr(state, request).map(|a| a.ip());
-                let caller = auth.identify(&header, remote).ok();
+                caller = auth.identify(&header, remote).ok();
                 let defaults = &mut config["site"]["defaults"];
                 if defaults["dataset"]
                     .as_str()
@@ -335,6 +336,23 @@ pub(crate) fn serve(
                     views.retain(|name, _| may_list(state, caller.as_ref(), name));
                 }
             }
+            // The warning over the pages of a licence that ends (enterprise #263): for admins
+            // only. A server without any licence shows that on its Server page alone.
+            #[cfg(feature = "enterprise")]
+            {
+                let status = state.options.license_status();
+                if let Some(warning) = status.warning().filter(|_| status.word() != "missing")
+                    && crate::admin::administers(state, request, caller.as_ref())
+                {
+                    config["license"] = serde_json::json!({
+                        "status": status.word(),
+                        "expires": status.license.map(|l| l.expires.to_string()),
+                        "warning": warning,
+                    });
+                }
+            }
+            #[cfg(not(feature = "enterprise"))]
+            drop(caller);
             let mut reply = crate::json_reply(200, &config);
             reply.headers.push((
                 "Cache-Control",

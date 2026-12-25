@@ -601,6 +601,27 @@ tripletrail_budget_trips_total{dataset="rail_v1",budget="rows"} 1
 tripletrail_budget_trips_total{dataset="rail_v1",budget="partial"} 0
 ```
 
+- On an Enterprise server, `tripletrail_license_expiry_timestamp_seconds` is when the licence
+  ends. Administrators see the same on the Server page, and a warning over every page from 30 days
+  before. This Prometheus rule tells you two months ahead, and when the server has no licence that
+  it accepts (`job="tripletrail"` is the name of your scrape job):
+
+```yaml
+groups:
+  - name: tripletrail-licence
+    rules:
+      - alert: TripleTrailLicenceEnds
+        expr: tripletrail_license_expiry_timestamp_seconds - time() < 60 * 86400
+        for: 1h
+        annotations:
+          summary: "The TripleTrail licence of {{ $labels.instance }} ends in {{ $value | humanizeDuration }}"
+      - alert: TripleTrailLicenceMissing
+        expr: up{job="tripletrail"} == 1 unless on (instance) tripletrail_license_expiry_timestamp_seconds
+        for: 1h
+        annotations:
+          summary: "{{ $labels.instance }} has no TripleTrail licence that it accepts"
+```
+
 - For Grafana, import [`deploy/grafana/tripletrail.json`](../../deploy/grafana/tripletrail.json)
   (Dashboards → New → Import) and pick your Prometheus data source: requests, errors,
   latency, timeouts, limits and memory per dataset, commits, checkpoints and the

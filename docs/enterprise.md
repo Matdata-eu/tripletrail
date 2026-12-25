@@ -78,6 +78,13 @@ the same JSON as `GET /$/license` on a running server. That endpoint is part of 
 and is open to the same callers as `GET /$/server`: with access policies on, only
 `tripletrail:admin` and `tripletrail:monitor`.
 
+In the web UI, administrators see the licence on the **Server** page: its standing, holder,
+features and last day, and what stops when it lapses. In its last 30 days, in the grace period
+and after it, or when the server refuses it, a warning is over every page of the admin UI; it can
+be closed for the browser session. Nobody else sees either. For alerts, `/$/metrics` has
+`tripletrail_license_expiry_timestamp_seconds`, the end of the licence's last day (UTC); without
+a licence that the server accepts it is absent.
+
 ### What happens when a licence expires
 
 A licence never stops the server.
@@ -85,8 +92,8 @@ A licence never stops the server.
 | When | What happens |
 |---|---|
 | More than 30 days left | Nothing; the start log names the licence. |
-| The last 30 days | Everything works. A warning at start and once a day in the log, and in `/$/license`. |
-| Up to 30 days after expiry (grace) | Everything still works, with a daily warning. |
+| The last 30 days | Everything works. A warning at start and once a day in the log, in `/$/license` and over the pages of the admin UI. |
+| Up to 30 days after expiry (grace) | Everything still works, with the same warnings. |
 | Later | The enterprise features turn off. The open features keep working. |
 | No licence, a changed licence, or an unknown key | As after the grace period, with the reason in the log. |
 | More cores than the licence covers | A warning only. |

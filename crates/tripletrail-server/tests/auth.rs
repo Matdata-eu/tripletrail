@@ -3205,6 +3205,126 @@ fn a_lapsed_licence_keeps_row_rules_enforced_and_turns_off_changing_them() {
     assert_eq!(docs(&covered), "1");
 }
 
+/// The licence in the web UI and the metrics (enterprise #263): each standing is in
+/// `/$/server` and, when it needs attention, in the web UI's configuration, for admins only.
+#[cfg(feature = "enterprise")]
+#[test]
+fn licence_state_is_shown_to_admins_only() {
+    use tripletrail_enterprise::license::{Date, License, LicenseError};
+    let dir = tripletrail_testdir::tempdir("auth-licence-state");
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"anonymous": true, "apiKeys": [
+                {{"sha256": "{}", "agent": "https://example.org/people/root", "groups": ["tripletrail:admin"]}},
+                {{"sha256": "{}", "agent": "https://example.org/people/kgadmin", "groups": ["tripletrail:admin"], "datasets": ["kg"]}},
+                {{"sha256": "{}", "agent": "https://example.org/people/grafana", "groups": ["tripletrail:monitor"]}}]}}}}"#,
+            hash("root"),
+            hash("kgadmin"),
+            hash("grafana")
+        ),
+    )
+    .unwrap();
+    let today = Date::today();
+    let ends = |days: i64| {
+        Ok(License {
+            id: "2026-042".into(),
+            kid: "test".into(),
+            customer: "Example Rail AS".into(),
+            issued: today.plus_days(-400),
+            expires: today.plus_days(days),
+            features: ["sso".to_owned()].into(),
+            max_nodes: None,
+            max_cores: None,
+            note: None,
+        })
+    };
+    let serve = |license, options: Options| {
+        let server = Server::bind(
+            "127.0.0.1:0",
+            [("kg".to_owned(), Engine::new_tripletrail())],
+            Options {
+                threads: 2,
+                license,
+                ..options
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        base
+    };
+    let get = |base: &str, path: &str, header: Option<(&str, &str)>| -> Option<String> {
+        let mut request = ureq::get(&format!("{base}{path}"));
+        if let Some((name, value)) = header {
+            request = request.set(name, value);
+        }
+        request.call().ok().map(|r| r.into_string().unwrap())
+    };
+    let license = |text: Option<String>| -> serde_json::Value {
+        text.map_or(serde_json::Value::Null, |t| {
+            serde_json::from_str::<serde_json::Value>(&t).unwrap()["license"].take()
+        })
+    };
+    for (given, standing, warns) in [
+        (ends(300), "valid", false),
+        (ends(20), "expiring", true),
+        (ends(-10), "grace", true),
+        (ends(-40), "lapsed", true),
+        (Err(LicenseError::BadSignature), "invalid", true),
+        (Err(LicenseError::Missing), "missing", false),
+    ] {
+        let expires = given.as_ref().ok().map(|l: &License| l.expires);
+        let base = serve(
+            given,
+            Options {
+                auth_config: Some(dir.join("guard.json")),
+                ..Options::default()
+            },
+        );
+        let root = Some(("X-API-Key", "root"));
+        let shown = license(get(&base, "/$/server", root));
+        assert_eq!(shown["status"], standing);
+        let whole: serde_json::Value =
+            serde_json::from_str(&get(&base, "/$/license", root).unwrap()).unwrap();
+        assert_eq!(shown, whole);
+        let banner = license(get(&base, "/$/ui/config.json", root));
+        assert_eq!(banner["status"] == standing, warns, "{standing}: {banner}");
+        // Anyone else: nothing, not even that there is one.
+        for other in [
+            None,
+            Some(("X-API-Key", "kgadmin")),
+            Some(("X-API-Key", "grafana")),
+        ] {
+            for path in ["/$/server", "/$/ui/config.json"] {
+                let seen = license(get(&base, path, other));
+                assert!(seen.is_null(), "{standing} {path} {other:?}: {seen}");
+            }
+        }
+        let metrics = get(&base, "/$/metrics", root).unwrap();
+        let end = metrics
+            .lines()
+            .find_map(|l| l.strip_prefix("tripletrail_license_expiry_timestamp_seconds "))
+            .map(|v| v.parse::<i64>().unwrap());
+        // The end of the last day.
+        let epoch = Date::new(1970, 1, 1).unwrap();
+        assert_eq!(end, expires.map(|e| (epoch.days_until(e) + 1) * 86_400));
+    }
+    // With an admin token instead: its holder.
+    let base = serve(
+        ends(20),
+        Options {
+            admin_token: Some("secret".into()),
+            ..Options::default()
+        },
+    );
+    for path in ["/$/server", "/$/ui/config.json"] {
+        let token = Some(("Authorization", "Bearer secret"));
+        assert_eq!(license(get(&base, path, token))["status"], "expiring");
+        assert!(license(get(&base, path, None)).is_null());
+    }
+}
+
 /// Single sign-on (#198, TripleTrail Enterprise): a JWT from a trusted issuer, checked against
 /// its JWKS (served here on a local port), gives the agent and groups its claims map to.
 /// Tokens from another issuer, for another audience, expired or with a bad signature are
