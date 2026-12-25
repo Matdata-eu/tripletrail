@@ -29,7 +29,7 @@ pub(crate) mod write;
 pub(crate) use write::{Edit, allow, write};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
-const TTS: &str = "http://w3id.org/tripletrail/shapes#";
+pub(crate) const TTS: &str = "http://w3id.org/tripletrail/shapes#";
 const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
@@ -2277,8 +2277,8 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
     // The classes whose validity the shapes declare (#302).
     let declared = tripletrail::validity::declarations(shapes);
     let mut listed = HashSet::new();
-    for (node, class, shared) in &targets_of(shapes) {
-        let (node, shared) = (node.as_ref(), *shared);
+    for named in &crate::class_names::class_names(shapes) {
+        let (node, class, shared) = (named.node.as_ref(), &named.class, named.shared);
         // A class that has a collection from a shape of its own keeps that one.
         if shared && listed.contains(class) {
             continue;
@@ -2286,10 +2286,7 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
         let Some(geometry) = crate::geometry_ways::Ways::of(shapes, node) else {
             continue;
         };
-        // A shape's key and name can't be those of several classes: each has its own name.
-        let id = text(node, &tts("key"))
-            .filter(|_| !shared)
-            .unwrap_or_else(|| local_name(class.as_str()).to_owned());
+        let id = named.name.clone();
         if !taken.insert(id.clone())
             || !id
                 .chars()

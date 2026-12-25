@@ -43,6 +43,7 @@ mod binary_rdf;
 pub mod branding;
 mod browser;
 mod class_crs;
+mod class_names;
 pub mod config;
 #[cfg(feature = "postgres")]
 pub mod database_sources;

@@ -4351,10 +4351,9 @@ curl -s 'http://localhost:7878/ds/search/classes' | grep -o '"class":"[^"]*owl#C
 "id":"MainStation"
 "id":"Section"
 "id":"Station"
+"id":"Track"
 "id":"Works"
 "id":"connection"
-"id":"section"
-"id":"track"
 "class":"http://www.w3.org/2002/07/owl#Class"
 ```
 
