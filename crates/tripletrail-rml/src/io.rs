@@ -186,9 +186,13 @@ pub fn write_target(target: &LogicalTarget, quads: &[Quad]) -> Result<Vec<u8>, R
         Some(format) => {
             let mut writer = RdfSerializer::from_format(format).for_writer(Vec::new());
             for q in quads {
-                writer
-                    .serialize_quad(q.as_ref())
-                    .map_err(|e| error(e.to_string()))?;
+                // JSON-LD's writer does not format the language tags itself.
+                let object = oxttl::language::format_term(q.object.as_ref());
+                let mut q = q.as_ref();
+                if let Some(object) = &object {
+                    q.object = object.as_ref();
+                }
+                writer.serialize_quad(q).map_err(|e| error(e.to_string()))?;
             }
             writer.finish().map_err(|e| error(e.to_string()))?
         }
@@ -294,7 +298,7 @@ fn rdf_json(quads: &[Quad]) -> String {
             Term::Literal(l) => {
                 let mut o = serde_json::json!({"type": "literal", "value": l.value()});
                 if let Some(lang) = l.language() {
-                    o["lang"] = lang.into();
+                    o["lang"] = oxttl::language::format_language_tag(lang).into();
                 } else if l.datatype() != xsd::STRING {
                     o["datatype"] = l.datatype().as_str().into();
                 }

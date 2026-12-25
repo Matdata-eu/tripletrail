@@ -137,6 +137,8 @@ version the rest of the workspace uses).
    sequence and in `!(p|^q)`. It was deduplicated. With both ends bound, `closed_count_in_graph`
    counts the solutions. `*`, `+`, `?` and `{n,m}` over an alternative still give a pair once,
    and `GRAPH ?g { :a :p+ :b }` gives each graph once, however many first steps lead there.
+21. **`LANG` gives the form of RFC 5646** (`src/expression.rs`, `Function::Lang`, with
+   `oxttl::language`, #2073): `"en-GB"` for a literal the data has as `en-gb`, as Jena does.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

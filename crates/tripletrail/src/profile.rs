@@ -796,7 +796,9 @@ impl Profiler<'_> {
                         c.literals += 1;
                         *c.datatypes.entry(l.datatype().into_owned()).or_default() += 1;
                         if let Some(lang) = l.language() {
-                            *c.languages.entry(lang.to_owned()).or_default() += 1;
+                            *c.languages
+                                .entry(crate::language::format_language_tag(lang).into_owned())
+                                .or_default() += 1;
                         }
                     }
                     #[allow(unreachable_patterns)]

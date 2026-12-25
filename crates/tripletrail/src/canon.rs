@@ -416,6 +416,12 @@ fn nested_blank_node(t: &oxigraph::model::Triple) -> Option<&str> {
     }
 }
 
+/// `quad` as a line of canonical N-Quads (of canonical N-Triples in the default graph), with its
+/// line feed and its blank node labels as they are.
+pub fn canonical_line(quad: &Quad) -> String {
+    nquad(quad, &|label| label)
+}
+
 /// `quad` in canonical N-Quads, with a line feed, its blank node labels mapped by `label`.
 pub(crate) fn nquad<'a>(quad: &'a Quad, label: &impl Fn(&'a str) -> &'a str) -> String {
     let mut out = String::new();
