@@ -749,6 +749,64 @@ fn a_missing_value_can_be_implied() {
     assert_eq!(report()[1], format!("s4 - {needs} none"));
 }
 
+/// A road without a limit of its own has that of its district (#943), and one with a limit is
+/// not compared with the district's.
+#[test]
+fn a_missing_value_can_come_from_a_fallback() {
+    let e = road_engine();
+    let update = |u: &str| e.update(&format!("{PREFIXES} {u}")).unwrap();
+    // 4 m: s2's bridge is too low, s3's own 4.5 m enough, though its district's is not.
+    update(
+        "INSERT DATA {
+            ex:s1 ex:district ex:Harbour . ex:s4 ex:district ex:Harbour .
+            ex:s5 ex:district ex:Harbour . ex:s3 ex:district ex:Old . ex:s6 ex:district ex:Old .
+            ex:Harbour osm:maxheight 4.2 . ex:Old osm:maxheight 2.5 , 3.5 , 5.0 .
+            GRAPH ex:roadRules { ex:heightRule compat:whenMissing compat:Fail ;
+                compat:fallbackPath ( ex:district osm:maxheight ) } }",
+    );
+    let engines = ["dijkstra", "ch"];
+    for engine in engines {
+        let params = format!("{} tt:engine \"{engine}\" ;", vehicle("tall"));
+        assert_eq!(drive(&e, &params), ["s1", "s4", "s5", "s3"]);
+    }
+    let q = format!(
+        r#"SELECT ?edge ?path ?value ?message WHERE {{
+        SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] tt:function tt:compatibilityReport ; {} pgr:edge ?edge ; tt:rule ?rule ;
+           tt:path ?path ; tt:value ?value ; tt:message ?message .
+        {ROAD_EDGES} }} FILTER(?rule = ex:heightRule) }} ORDER BY ?edge ?value"#,
+        vehicle("tall")
+    );
+    let report: Vec<String> = rows(&e, &q)
+        .unwrap_or_else(|err| panic!("{err}\n{q}"))
+        .iter()
+        .map(|r| {
+            let of = |i: usize| r[i].as_deref().unwrap_or("-");
+            let district = of(1).contains("district");
+            let says = of(3).rsplit(", ").next().unwrap();
+            format!("{} {district} {} {says}", of(0), of(2))
+        })
+        .collect();
+    assert_eq!(
+        report,
+        [
+            "s2 false 3.8 the edge has 3.8",
+            "s6 true 2.5 the edge has 2.5",
+            "s6 true 3.5 the edge has 3.5",
+            "s7 false - the edge has none",
+        ]
+    );
+    // A change of the district's limit changes the filter.
+    update(
+        "DELETE DATA { ex:Harbour osm:maxheight 4.2 } ;
+         INSERT DATA { ex:Harbour osm:maxheight 3.9 }",
+    );
+    for engine in engines {
+        let params = format!("{} tt:engine \"{engine}\" ;", vehicle("tall"));
+        assert!(drive(&e, &params).is_empty());
+    }
+}
+
 /// What a vehicle's value stands for (#980), on roads that want a toll transponder (#978) and
 /// roads that take trailers, some only with a permit.
 #[test]
