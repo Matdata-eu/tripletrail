@@ -1,5 +1,6 @@
 use crate::network::{
-    BuildStats, Constrained, Grades, Network, NetworkCache, edge_key, number, predicates_read,
+    BuildStats, Constrained, Grades, Network, NetworkCache, Renewed, edge_key, number,
+    predicates_read,
 };
 use crate::request::{EdgeSource, PgrFunction, Request, written};
 use crate::tables::{self, Row, Rows, View, go_on};
@@ -328,17 +329,7 @@ impl PgrService {
                 request.directed,
                 predicates_read(pattern),
                 false,
-                || {
-                    Network::build_prefixed(
-                        &self.store,
-                        self.dataset.as_ref(),
-                        self.rows.as_ref(),
-                        &*self.evaluator,
-                        pattern,
-                        request.directed,
-                        "",
-                    )
-                },
+                |old| self.made(old, pattern, request.directed, ""),
             ),
             EdgeSource::Network(iri) => {
                 let pattern = self.named_edge_query(iri)?;
@@ -352,20 +343,39 @@ impl PgrService {
                     request.directed,
                     reads,
                     true,
-                    || {
-                        Network::build_prefixed(
-                            &self.store,
-                            self.dataset.as_ref(),
-                            self.rows.as_ref(),
-                            &*self.evaluator,
-                            &pattern,
-                            request.directed,
-                            "",
-                        )
-                    },
+                    |old| self.made(old, &pattern, request.directed, ""),
                 )
             }
         }
+    }
+
+    /// The network of an edge query: `old` with the edges that writes touched evaluated again,
+    /// or built from nothing.
+    fn made(
+        &self,
+        old: Option<&Network>,
+        pattern: &GraphPattern,
+        directed: bool,
+        prefix: &str,
+    ) -> Result<Renewed, PgrError> {
+        let (store, dataset) = (&self.store, self.dataset.as_ref());
+        if let Some(old) = old.filter(|_| self.rows.is_none())
+            && let Some(renewed) =
+                old.renew(store, dataset, &*self.evaluator, pattern, directed, prefix)
+        {
+            return Ok(renewed);
+        }
+        let rows = self.rows.as_ref();
+        let built = Network::build_prefixed(
+            store,
+            dataset,
+            rows,
+            &*self.evaluator,
+            pattern,
+            directed,
+            prefix,
+        )?;
+        Ok(Renewed::Changed(Box::new(built)))
     }
 
     /// The network without the edges the request's filter (`tt:constraint`, `tt:shapes`,
@@ -1769,17 +1779,7 @@ impl PgrService {
                 request.directed,
                 predicates_read(pattern),
                 false,
-                || {
-                    Network::build_prefixed(
-                        &self.store,
-                        self.dataset.as_ref(),
-                        self.rows.as_ref(),
-                        &*self.evaluator,
-                        pattern,
-                        request.directed,
-                        "fine_",
-                    )
-                },
+                |old| self.made(old, pattern, request.directed, "fine_"),
             )?,
             EdgeSource::Network(_) => self.network_of(fine, request)?,
         };

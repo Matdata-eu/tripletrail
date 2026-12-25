@@ -38,6 +38,8 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
   GeoSPARQL relations (`geo:sfWithin`, …) and computed properties (`geo:hasMetricLength`, …).
   Its values are terms, `Literal("NL:1234")` or `NamedNode("http://…")`: a plain `str` is a
   `TypeError`, as it could mean either.
+  An `st:` function that gets geometries in two coordinate systems gives no value: the query
+  then gives a `UserWarning` that names both, once, when it runs or while its rows are read.
 - `prepare(q, *, base_iri=None, prefixes=None)`: a `PreparedQuery`, parsed once, that
   `query(prepared, substitutions={...})` runs with new values for the variables in its
   `variables` (the ones it selects), without writing them into the query's text.
@@ -203,7 +205,7 @@ A report of a server has the texts of `sh:message` without their languages.
   `TRIPLETRAIL_TOKEN`) goes as `Authorization: Bearer`.
 - Both: `query` (`QuerySolutions`, `QueryBoolean`, or a list of `Triple` with `serialize`;
   past `timeout`, `TimeoutError`, also when the answer had begun; an answer that breaks off for
-  another reason is a `RemoteError`), `explain`, `load`, `dump`, `validate` (a report with
+  another reason is a `RemoteError`; a server's `TripleTrail-Warning` is a `UserWarning`), `explain`, `load`, `dump`, `validate` (a report with
   `conforms`, `results`, `shape_counts`, `triples()`, `serialize()`), `infer`.
 - A workspace's store holds what its files hold: `load` writes a file of `data/`, `update`
   is refused unless it is an overlay (put it in `updates/` and run it in the pipeline), and there are `files`,

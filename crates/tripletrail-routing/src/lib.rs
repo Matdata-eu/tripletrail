@@ -42,7 +42,7 @@ pub use contraction::{Contracted, ContractionMethod, Shortcut, contract};
 pub use flow::{
     FlowArc, MaxFlowAlgorithm, chinese_postman, edge_disjoint_paths, max_flow, min_cost_max_flow,
 };
-pub use graph::{EdgeRow, Graph, GraphBuilder, InternedGraph};
+pub use graph::{EdgeRow, FxMap, FxSet, Graph, GraphBuilder, InternedGraph};
 pub use ksp::ksp;
 pub use linegraph::{LineEdge, LineGraphFull, line_graph, line_graph_full};
 pub use ordering::{
