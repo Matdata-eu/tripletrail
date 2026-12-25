@@ -419,6 +419,7 @@ fn rdf_xml_answers_say_what_they_cannot_write() {
         large.push_str(&format!("<http://e/{i}> <http://e/p> \"{i}\" .\n"));
     }
     put("http://e/large", &large);
+    #[allow(clippy::result_large_err)]
     let get = || {
         ureq::get(&format!("{base}/kg/data?graph=http://e/large"))
             .set("Accept", "application/rdf+xml")
