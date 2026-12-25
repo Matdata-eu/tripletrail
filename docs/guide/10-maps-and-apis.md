@@ -2144,8 +2144,8 @@ refused. In the same way a key that holds dates with and without a time takes bo
 
 The generated shapes describe the data as it is, so they only decide how values are read. Once
 the dataset has shapes of its own, every write is checked against the record's shape:
-`sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s. A record
-that breaks its shape is written all the same, and flagged: the answer has a
+`sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s (in the language of the request's
+`Accept-Language`, where a shape has them in several). A record that breaks its shape is written all the same, and flagged: the answer has a
 `TripleTrail-Violations` header with how many violations it has, and a dry run (below) lists
 them. If the shapes themselves have a mistake and can't be used, that list holds one item with
 the constraint `notChecked` and the reason. GraphQL mutations return the record with the
