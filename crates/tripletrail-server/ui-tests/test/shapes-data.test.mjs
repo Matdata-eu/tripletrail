@@ -187,6 +187,8 @@ test("a question asked right after another was cancelled takes its own answer (#
   await page.locator("#shapes-save").click();
   const dialog = page.locator("#confirm-dialog");
   await dialog.waitFor();
+  const writes = [];
+  page.on("request", (r) => { if (r.method() === "PATCH") writes.push(r.url()); });
   // Cancelled and asked again in one go: the "close" of the first comes when the second is open.
   await page.evaluate(() => {
     document.querySelector("#confirm-dialog").close();
@@ -194,6 +196,8 @@ test("a question asked right after another was cancelled takes its own answer (#
   });
   await dialog.getByRole("button", { name: "OK" }).click();
   await page.getByText(/Saved in the data/).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(writes.length, 1, "the cancelled question writes nothing: " + writes.join(" "));
   assert.match(await model(base), /"Line section"/);
 });
 
