@@ -132,12 +132,15 @@ version the rest of the workspace uses).
    `GroupConcatAccumulator`): a literal gives its lexical form as stored (`01`, `1.0`), an IRI its
    text and a blank node `_:label`, as Jena 5.6 and 6.4 do; one number made the whole aggregate an
    error. An unbound value or an error still does, as in Jena.
-20. **An alternative path keeps its duplicates** (#2071, `src/eval.rs`): `p|q` is the union of its
+20. **`DESCRIBE` reads the named graphs too** (#2075, `src/eval.rs`, `quads_to_describe`): the
+   triples of the resource in every graph of the query's dataset, each once, as Jena does. It
+   read the default graph only. `FROM` and `FROM NAMED` still decide which graphs those are.
+21. **An alternative path keeps its duplicates** (#2071, `src/eval.rs`): `p|q` is the union of its
    sides (SPARQL 1.1, 18.4), so a pair both join is two solutions, also inside `GRAPH`, in a
    sequence and in `!(p|^q)`. It was deduplicated. With both ends bound, `closed_count_in_graph`
    counts the solutions. `*`, `+`, `?` and `{n,m}` over an alternative still give a pair once,
    and `GRAPH ?g { :a :p+ :b }` gives each graph once, however many first steps lead there.
-21. **`LANG` gives the form of RFC 5646** (`src/expression.rs`, `Function::Lang`, with
+22. **`LANG` gives the form of RFC 5646** (`src/expression.rs`, `Function::Lang`, with
    `oxttl::language`, #2073): `"en-GB"` for a literal the data has as `en-gb`, as Jena does.
 23. **Integers of up to 128 bits** (#2072, `src/dataset.rs`, `ExpressionTerm::BigIntegerLiteral`,
    made by `ExpressionTerm::integer`; `src/expression.rs`, `integer_operation`,

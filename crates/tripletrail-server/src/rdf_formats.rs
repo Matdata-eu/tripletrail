@@ -58,7 +58,7 @@ impl Format {
             "rj" => Some(Self::RdfJson),
             "trix" => Some(Self::TriX),
             "trdf" | "rt" => Some(Self::Thrift),
-            "prdf" | "rpb" => Some(Self::Protobuf),
+            "prdf" | "rpb" | "pbrdf" => Some(Self::Protobuf),
             e => RdfFormat::from_extension(e).map(Self::Rdf),
         }
     }

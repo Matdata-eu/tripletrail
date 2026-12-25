@@ -281,6 +281,51 @@ impl<'a, D: QueryableDataset<'a>> EvalDataset<'a, D> {
         }
     }
 
+    /// tripletrail: the triples `DESCRIBE` gives of `subject` (#2075): those of the default
+    /// graph and of the named graphs of the query's dataset, as Jena does, each once. Whether
+    /// a triple was given is looked up in the graphs before, so no set of them is held.
+    fn quads_to_describe(
+        &self,
+        subject: &D::InternalTerm,
+    ) -> Box<dyn Iterator<Item = Result<InternalQuad<D::InternalTerm>, QueryEvaluationError>> + 'a>
+    {
+        let default = self.internal_quads_for_pattern(Some(subject), None, None, Some(None));
+        if self.specification.default.is_none() {
+            return default; // The union of all graphs
+        }
+        let dataset = self.clone();
+        let named = self
+            .internal_quads_for_pattern(Some(subject), None, None, None)
+            .filter_map(move |quad| {
+                let quad = match quad {
+                    Ok(quad) => quad,
+                    Err(e) => return Some(Err(e)),
+                };
+                let first = |graph_name| {
+                    dataset
+                        .internal_quads_for_pattern(
+                            Some(&quad.subject),
+                            Some(&quad.predicate),
+                            Some(&quad.object),
+                            graph_name,
+                        )
+                        .next()
+                        .transpose()
+                };
+                match first(Some(None)) {
+                    Ok(None) => (),
+                    Ok(Some(_)) => return None,
+                    Err(e) => return Some(Err(e)),
+                }
+                match first(None) {
+                    Ok(Some(f)) if f.graph_name != quad.graph_name => None,
+                    Ok(_) => Some(Ok(quad)),
+                    Err(e) => Some(Err(e)),
+                }
+            });
+        Box::new(default.chain(named))
+    }
+
     fn internal_named_graphs(
         &self,
     ) -> Box<dyn Iterator<Item = Result<D::InternalTerm, QueryEvaluationError>> + 'a> {
@@ -5247,12 +5292,7 @@ impl<'a, D: QueryableDataset<'a>> Iterator for DescribeIterator<'a, D> {
             }
             if let Some(node_to_describe) = self.nodes_to_describe.pop() {
                 // We have a new node to describe
-                self.quads = self.eval.dataset.internal_quads_for_pattern(
-                    Some(&node_to_describe),
-                    None,
-                    None,
-                    Some(None),
-                );
+                self.quads = self.eval.dataset.quads_to_describe(&node_to_describe);
             } else {
                 let tuple = match self.tuples_to_describe.next()? {
                     Ok(tuple) => tuple,

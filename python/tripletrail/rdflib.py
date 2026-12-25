@@ -15,7 +15,7 @@ It needs only rdflib (`pip install tripletrail[rdflib]`). It is adapted from oxr
 """
 
 import shutil
-from typing import Any, Dict, Generator, Iterable, Iterator, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Generator, Iterable, Iterator, Mapping, Optional, Tuple, Union
 
 from rdflib import Graph
 from rdflib.graph import DATASET_DEFAULT_GRAPH_ID
@@ -86,7 +86,9 @@ def from_tripletrail(term: Any) -> Any:
         # Literal("a", datatype=XSD.string) there (#1783).
         if term.datatype.value == _XSD_STRING:
             return Literal(term.value)
-        return Literal(term.value, datatype=URIRef(term.datatype.value))
+        # As stored: rdflib would rewrite "01" to "1", a term the store does not have, and the
+        # triple could then be neither found nor removed (#2038).
+        return Literal(term.value, datatype=URIRef(term.datatype.value), normalize=False)
     if isinstance(term, Triple):
         return from_tripletrail(term.subject), from_tripletrail(term.predicate), from_tripletrail(term.object)
     raise ValueError(f"Unexpected tripletrail term: {term!r}")
@@ -95,6 +97,21 @@ def from_tripletrail(term: Any) -> Any:
 def _pattern(triple: _TriplePattern, context: Optional[Graph]) -> Tuple[Any, Any, Any, Any]:
     s, p, o = triple
     return to_tripletrail(s), to_tripletrail(p), to_tripletrail(o), to_tripletrail(context)
+
+
+def _with_bindings(run: Callable[[Dict[Any, Any]], Any], bindings: Mapping[str, Identifier]) -> Any:
+    """`run` with rdflib's `initBindings` as substitutions. As in rdflib, a name may have its `?`
+    or `$`, and one that the query does not have is left out (#2045), where the engine refuses it
+    (before it runs anything)."""
+    names = {str(k).lstrip("?$"): to_tripletrail(v) for k, v in bindings.items()}
+    while True:
+        try:
+            return run({MgVariable(k): v for k, v in names.items()})
+        except RuntimeError as e:
+            unused = [k for k in names if str(e).startswith(f"${k}: the ") and str(e).endswith(f" has no ?{k}")]
+            if not unused:
+                raise
+            del names[unused[0]]
 
 
 class TripleTrailStore(Store):
@@ -199,12 +216,15 @@ class TripleTrailStore(Store):
             raise NotImplementedError("Already parsed queries are not supported by the tripletrail store")
         for kwarg in kwargs:
             raise NotImplementedError(f"The parameter {kwarg} is not supported by the tripletrail store")
-        result = self._inner.query(
-            query,
-            use_default_graph_as_union=queryGraph == "__UNION__",
-            default_graph=(to_tripletrail(queryGraph) if isinstance(queryGraph, Node) else None),
-            prefixes=dict(self._namespace_for_prefix, **initNs),
-            substitutions={MgVariable(k): to_tripletrail(v) for k, v in initBindings.items()},
+        result = _with_bindings(
+            lambda substitutions: self._inner.query(
+                query,
+                use_default_graph_as_union=queryGraph == "__UNION__",
+                default_graph=(to_tripletrail(queryGraph) if isinstance(queryGraph, Node) else None),
+                prefixes=dict(self._namespace_for_prefix, **initNs),
+                substitutions=substitutions,
+            ),
+            initBindings,
         )
         if isinstance(result, QueryBoolean):
             out = Result("ASK")
@@ -235,10 +255,13 @@ class TripleTrailStore(Store):
             raise NotImplementedError("Already parsed updates are not supported by the tripletrail store")
         for kwarg in kwargs:
             raise NotImplementedError(f"The parameter {kwarg} is not supported by the tripletrail store")
-        self._inner.update(
-            update,
-            prefixes=dict(self._namespace_for_prefix, **initNs),
-            substitutions={MgVariable(k): to_tripletrail(v) for k, v in initBindings.items()},
+        _with_bindings(
+            lambda substitutions: self._inner.update(
+                update,
+                prefixes=dict(self._namespace_for_prefix, **initNs),
+                substitutions=substitutions,
+            ),
+            initBindings,
         )
 
     def commit(self) -> None:

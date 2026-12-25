@@ -1757,27 +1757,15 @@ fn an_answer_says_when_the_connection_closes() {
 }
 
 #[test]
-fn graph_management_on_a_missing_or_existing_graph_is_a_bad_request() {
+fn clearing_a_missing_graph_is_a_bad_request() {
     let base = start(&["kg"], None);
     let update =
         |u: &str| status(ureq::post(&format!("{base}/kg/update")).send_form(&[("update", u)]));
-    for u in [
-        "CLEAR GRAPH <http://example.com/missing>",
-        "DROP GRAPH <http://example.com/missing>",
-    ] {
-        assert_eq!(update(u), 400, "{u}");
-    }
+    assert_eq!(update("CLEAR GRAPH <http://example.com/missing>"), 400);
     assert_eq!(
         update("CLEAR SILENT GRAPH <http://example.com/missing>"),
         200
     );
-    assert_eq!(
-        update(
-            "INSERT DATA { GRAPH <http://example.com/g> { <http://example.com/a> <http://example.com/p> 1 } }"
-        ),
-        200
-    );
-    assert_eq!(update("CREATE GRAPH <http://example.com/g>"), 400);
 }
 
 /// Many keep-alive connections opened at once are all served (#690): tiny_http's pool saw

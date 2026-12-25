@@ -77,6 +77,8 @@ export type Bindings = Record<string, IriTerm | LiteralTerm | Term>;
 export class TripleTrailError extends Error {
   status: number;
   body: string;
+  /** True when the query's timeout passed, before the answer began or during it. */
+  timedOut: boolean;
 }
 
 export interface ClientOptions {
