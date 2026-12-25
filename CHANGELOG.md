@@ -118,6 +118,23 @@ version by name. No change to the store format is planned between this candidate
   longitudes and latitudes. A system that is not recognised is never guessed: `tripletrail lift`,
   a pipeline and the Import page then warn, as they do for coordinates that cannot be longitudes
   and latitudes. A lift that relied on the old answer keeps it with `geo.crs=CRS84` (#1757).
+- Python: a plain `str` as a value of `substitutions` is a `TypeError` that names the variable and
+  asks for `Literal('…')` or `NamedNode('…')`, as in pyoxigraph, in the engine and the remote
+  client. The engine read it as an IRI, so a text with a colon found nothing, without an error
+  (#1721).
+- The Python package's README and the guide show `Engine.export_geoparquet` and
+  `Engine.load_geoparquet`, with an example for GeoPandas (#1801).
+- `tripletrail --help` has one short line per command; `tripletrail COMMAND --help` keeps the long
+  text (#1819). `tripletrail load` ends with the number of quads in the dataset, and writes its
+  `load step` lines only for a file that took 10 seconds or more, or with the new `--verbose`.
+- Every command but `lift` takes several files after one `--data`, `--shapes` or `--lookup`, as
+  `query` and `update` did: `tripletrail validate --data a.ttl b.ttl --shapes s.ttl` (#1799).
+- OGC API: a collection whose shapes mark no time says so in its `description`, and its items
+  answer a `datetime` with the header `TripleTrail-Ignored: datetime`, as every feature is kept
+  (#1792).
+- OGC API: `datetime` keeps the features of a collection that have no time, as OGC API – Features
+  Part 1 asks (requirement 26 C). They were left out. The map's tiles and facets, `tt:validAt` and
+  `tt:validDuring` still leave them out (#1932).
 
 ### Performance
 
@@ -303,6 +320,14 @@ version by name. No change to the store format is planned between this candidate
   application/ld+json` or `format=jsonld`), as the documentation said. They answered 406 (#1767).
 - Python: `validate` on a dataset of a server (`tripletrail.connect`) no longer fails with a
   `TypeError` when a result has a `sh:message` (#1725).
+- Shapes in the data keep the prefixes that their SPARQL constraints take from an ontology
+  (`sh:prefixes`, `sh:declare`). Without them the shapes could not be used, and REST writes and
+  the Records page checked nothing without saying so. When shapes can't be used for another
+  reason, a write's `violations` now hold one `notChecked` item with the reason, never an empty
+  list, and the Records page shows it (#1723).
+- A join on `geof:sfEquals`, `st:ST_Equals` or `geo:sfEquals` between two variables returns the
+  pairs in which both geometries are empty (`POINT EMPTY`), as the function counts them equal.
+  The spatial index holds no empty geometries, so these rows were missing (#1712).
 - Shapefiles keep their accents, heights and whole numbers:
   - Text is decoded with the encoding that the `.cpg` file or the `.dbf` names, or the new
     `charset` option. Before, it was always read as UTF-8, and other text came out with `�`
@@ -321,6 +346,85 @@ version by name. No change to the store format is planned between this candidate
   PostGIS doesn't do either (#1750).
 - The describe page of a resource whose geometry is in a projected system, such as Belgian Lambert
   72, has its **Open in map** and **Open in OpenStreetMap** too (#1749).
+- `infer=false` on the RDF4J endpoints (queries and `statements`) leaves out the inferred
+  triples of a dataset that keeps its entailment (`--rdfs`, `--owl-rl`), so an export of the
+  asserted data holds only that. It was ignored. GraphDB's `FROM <http://www.ontotext.com/explicit>`
+  and `…/implicit` work there too (#1772).
+- With a kept entailment (`--rdfs`, `--owl-rl`), a class has the same properties in Search, Records
+  and the APIs as without it, and its links keep their target (#1773). Before, it also showed the
+  properties of its sibling classes. What is inferred of its own records, such as a
+  super-property, stays and is marked: `tts:inferred` in the generated shapes, `"inferred": true`
+  in `/{ds}/search/classes`. Without an entailment too, a generated shape no longer takes over
+  the generated properties of a superclass. See [Shapes](docs/server.md#shapes).
+- A link to resources with several classes shows their names again in Search, Records, REST and
+  GraphQL, instead of their IRIs (#1729). It leads to a class they all have, the most specific one.
+- `tripletrail validate` warns when it checked nothing (#1726): the shapes files hold no shapes, no
+  shape has a target, or a shape matched no data. Its last line counts the shapes and focus nodes
+  that were checked. The exit status stays 0. In Python, `Engine.validate` raises a `ValueError`
+  for a graph that does not exist, where it answered that the data conforms. See
+  [SHACL validation](docs/validation-and-reasoning.md#shacl-validation).
+- SHACL value ranges and `sh:lessThan` compare `xsd:gYear`, `xsd:gYearMonth`, `xsd:gMonthDay`,
+  `xsd:gMonth` and `xsd:gDay` values, as queries do (#1765). Before, every such value was reported
+  as out of range.
+- `GROUP_CONCAT` over numbers, dates, booleans, IRIs or a mix of them gives their text joined, as
+  Fuseki does (`1 2.5 "abc"` gives `1|2.5|abc`). It gave no value as soon as a group held anything but
+  strings. A group with an unbound value still has none, as in Fuseki (#1794).
+- A dataset named by `--dataset` or `--attach` that a swap or a `DELETE` removed with its files
+  (`delete-files=true`) is no longer made again, empty, by a restart with the same command line.
+  The log says why it is not served, and `POST /$/datasets` can make one of that name again (#1818).
+- Python: the rdflib store gives a string back as `Literal("oak")`, as rdflib's own stores do. It
+  gave `Literal("oak", datatype=XSD.string)`, which rdflib does not treat as equal, so a
+  comparison or a lookup in a set found nothing (#1783).
+- The index of the REST API (`/{ds}/api/v1`) counts the records that each class's list gives. It
+  counted those of every graph, so a class with records only in named graphs had a count there and
+  an empty list. Classes with a shape of the dataset's own have a `count` now too (#1738).
+- The documentation says how a Rust project depends on the `tripletrail` crate: from Git at a
+  release's tag, with six `[patch.crates-io]` lines. Without those it does not compile (#1724, see
+  [the library](docs/library.md#add-it-to-your-project)).
+- The Map page's *Colour by* draws the colours of its key when a property has the same value in two
+  datatypes, such as `160` and `"160"`: every feature stayed in the layer's own colour. The key and
+  the filters list such a value once, and `/{ds}/tiles/facets` answers it once with its counts added
+  up (#1727).
+- A JSON-LD file that names a remote context (`"@context": "https://schema.org/"`) is refused with a
+  message that names the context and says what to do: TripleTrail does not fetch it, so put the
+  context in the file, or convert the file to Turtle or N-Triples first. Before, the message was "No
+  LoadDocumentCallback has been set to load remote contexts" (#1768).
+- Python: other threads run while `Engine.query` evaluates a query. It held the GIL until the query
+  was evaluated, so one slow query stopped every other request of a threaded web application, and
+  queries on several threads ran one after another (#1720).
+- On the Shapes page's Diagram, the Mermaid text stays open when the page draws itself again, for
+  example after a zoom, and follows the filters and the draft (#1837).
+- The web UI's Server page says who may change datasets. With `--auth-config` it no longer claims
+  that anyone who reaches the server can; `/$/server` has the same as `changes` (#1811).
+- The web UI's Access page shows the users who sign in with a password, the admins of each dataset
+  and name pattern, and when a key was last used as a local time. `GET /$/access` answers
+  `readAllGraphs: true` for a policy that writes all graphs, as its callers read them too, and how
+  many users are in each group (#1812).
+- `/$/stats` and the Datasets page show a `tripletrail:monitor` key the figures of every dataset, as
+  `/$/metrics` does, also of those whose policies don't let it read the data (#1808).
+- On a dataset closed to anonymous callers, the web UI's Search page draws its results on the map, and
+  "Open on the Map page" carries the filters: these requests were sent without the key (#1821).
+- An online compaction (`POST /$/compact/{ds}`) no longer gives up because several clients write
+  without a pause. At the switch to the new data it waited for updates that were themselves
+  waiting for the compaction (#1616).
+- Signing out of the tools app no longer signs in again by itself when the page still waited for an
+  answer of the server (single sign-on, #1905).
+- `tripletrail validate` and `tripletrail infer` stop with an error that names the graph when the
+  graph given with `--shapes-graph`, `--data-graph` or `--lookup-graph` does not exist (#1714).
+  They said that the data conforms, so a misspelt name passed in a script. The `validate` step of a
+  pipeline gives a warning in its report. See
+  [validation](docs/validation-and-reasoning.md).
+- The OpenAPI definitions of the REST API and of OGC API Features say which operations take a
+  token, and list the `401` answer (#1734): a generated client has a place for the token, and
+  Swagger UI shows **Authorize**. A server without tokens says nothing. See
+  [the REST API](docs/server.md#rest-api-json-ld).
+- The Helm chart's ServiceMonitor scrapes each pod once with `failover.enabled` (#1809). It matched
+  all three Services, so figures summed over the pods counted double or triple. Each Service has an
+  `app.kubernetes.io/component` label now.
+- Four accessibility findings of axe (WCAG 2.1 AA) are gone (#1820): the name of a map layer that is
+  switched off is readable, the Server page's figures are a proper list, the Records grid has the
+  roles a screen reader needs, and the links in the sketch of an OGC items page, and in the network
+  drawings of describe pages, can be reached.
 - `/$/datasets/{name}/validate` and `…/infer` answer `404` with the graph's name when the shapes
   graph or the data graph does not exist (#1709). They answered that the data conforms, or that
   nothing is inferred, so a misspelt name looked like valid data. See
@@ -335,6 +439,8 @@ version by name. No change to the store format is planned between this candidate
 - `pgr:directed` and the other true-or-false routing parameters answer 400 for any value but `true`,
   `false`, `1` and `0`. Before, `"yes"` or `"True"` meant false, so a route could go against a
   one-way street (#1718).
+- A load into Oxigraph's store (`--store oxigraph`), and `read_target` of the RML crate, name a
+  JSON-LD file's remote context and what to do about it, as the other loads do (#1896).
 
 ## 0.7.0 - 2026-12-23
 

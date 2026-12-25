@@ -1984,7 +1984,7 @@ needs nothing more: its `values` already count the features of each colour.
 
 A range facet with `tts:colorClasses` has these counts without `color` too, under the other
 facets' filters as its `min` and `max` are, so a legend can show them before the map is
-coloured (#590). Its `withValue` is how many features have a number, the sum of the classes'
+coloured. Its `withValue` is how many features have a number, the sum of the classes'
 counts; `count` also counts the features whose only value is no number. For a range facet
 without colour classes, `bins=N` (2 to 50) asks for `N` classes of even width from `min` to
 `max`, each with its `count`. The sections' lengths in four bins:
@@ -2059,7 +2059,8 @@ To try the API in a browser, open the **API** tab, in the admin UI
 record of the OpenAPI definition in Swagger UI, and **Try it out** sends a request and shows
 the answer. The requests go out as the page's own do: with your sign-in (the admin UI's token
 and **View as**, or the tools app's key) and, in the tools app, with the dataset's shapes
-profile. Swagger UI links the definition as JSON under its title, the bar above it as YAML
+profile. On a server with tokens, a lock marks each request that takes one, and **Authorize**
+takes another token than the page's. Swagger UI links the definition as JSON under its title, the bar above it as YAML
 and the GraphQL page. In a dark theme Swagger UI is dark too.
 
 <!-- test: run -->
@@ -2142,7 +2143,9 @@ the dataset has shapes of its own, every write is checked against the record's s
 `sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s. A record
 that breaks its shape is written all the same, and flagged: the answer has a
 `TripleTrail-Violations` header with how many violations it has, and a dry run (below) lists
-them. GraphQL mutations return the record with the violations as an error beside it. A record
+them. If the shapes themselves have a mistake and can't be used, that list holds one item with
+the constraint `notChecked` and the reason. GraphQL mutations return the record with the
+violations as an error beside it. A record
 comes with an `ETag`: send it back as `If-Match`, and the write is refused (412) if someone
 changed the record since you read it. A tag that is no longer the record's is refused:
 
@@ -3812,7 +3815,8 @@ ex:WorksShape a sh:NodeShape ;
 ```
 
 The map's tiles and counts then take `datetime`, as the OGC API's items do: a day, or a span
-`start/end` with `..` for an open end. On 1 April only the first works are on, from 1 May
+`start/end` with `..` for an open end. (The two treat a feature without any time differently: the
+map leaves it out, and the OGC API keeps it, as its standard asks.) On 1 April only the first works are on, from 1 May
 none, and in July the second (it has no end):
 
 <!-- test: run -->
@@ -3829,6 +3833,20 @@ done
 2026-04-01 "features":1
 2026-05-01 "features":0
 2026-07-01 "features":1
+```
+
+TripleTrail does not guess which property is the time. Without `tts:time`, a client that sends
+`datetime` gets every feature. The collection's description says so, and so does a header of the
+answer, here for the stations:
+
+<!-- test: run -->
+```sh
+curl -s -D - -o /dev/null 'http://localhost:7878/ds/ogc/collections/Station/items?datetime=2026-04-01' | tr -d '\r' | grep Ignored
+```
+
+<!-- test: output -->
+```text
+TripleTrail-Ignored: datetime
 ```
 
 On the Map page, the clock button above the zoom shows the time: two sliders over the span of

@@ -121,11 +121,11 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   first and last order date 489 → 5 ms, the last per customer 309 → 16 ms). Other values (blank
   nodes, language strings, other typed literals, mixed literal kinds) leave the group to the
   evaluator. `GROUP_CONCAT` of a variable (with `DISTINCT` and `SEPARATOR`) joins the
-  group's strings on ids into a simple literal, in order of their text (#11). SPARQL leaves
+  group's values on ids into a simple literal, in order of their text (#11): a literal as it
+  is written, an IRI's text or a blank node's label, as in Fuseki (#1794). SPARQL leaves
   the order open; the evaluator's follows its plan, so it can differ from the evaluator's
-  and from versions before. The text counts against the query's memory; a group with
-  another value (unbound, a number, an IRI), which the evaluator makes an error, is left to
-  it (133k orders, the labels per customer 155 → 60 ms). Under `ORDER BY` of counts with `LIMIT k`,
+  and from versions before. The text counts against the query's memory; a group with an
+  unbound value, which has no answer (as in Fuseki), is left to the evaluator (133k orders, the labels per customer 155 → 60 ms). Under `ORDER BY` of counts with `LIMIT k`,
   only the first k groups are kept, before their other aggregates are computed. A `GROUP BY`
   over `BIND`s with few distinct inputs (`BIND(?q * 2 AS ?k) … GROUP BY ?k`) counts the rows
   per input first and computes the expression once per input, under `--executor ids` too
@@ -598,23 +598,27 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   2. catch up by applying the transactions logged meanwhile, read from the log, until fewer than
      1,000 transactions and 8 MB are left (three rounds at most, else it gives up);
   3. the cutover. First, holding nothing back, wait for the reads running then to end
-     (`Store::reading`, which the engine's queries and the server's dataset requests hold) and
-     for the writer lock, 10 s at most in all (`OnlineCompaction::drain`). Then, with the
-     lock, hold new reads back while the last running ones end, 250 ms at most
-     (`OnlineCompaction::hold`); past that, let them through, let the lock go and try again,
-     four times at most (`holds`). Once none runs: apply the rest of the log, write the result
+     (`Store::reading`, which the engine's queries and the server's dataset requests hold),
+     10 s at most (`OnlineCompaction::drain`). Then hold new reads back while the last running
+     ones end, and take the writer lock, 250 ms at most in all (`OnlineCompaction::hold`); past
+     that, let them through and try again, four times at most (`holds`). The lock comes last
+     because an update sent to the server is a read too, also while it waits for that lock: with
+     the lock taken first, several clients that wrote without a pause made the cutover give up
+     (#1616). Reads begun in a transaction, as the engine's own writes do, are waited for with
+     the lock, when no other write can begin one. Once it has the lock and no read runs: apply the rest of the log, write the result
      as the next checkpoint (linking the scratch files), replace the data, bumping the
      generation and `Store::data_epoch`, and let reads through again.
 
-  What waits: writes wait from the moment the cutover takes the writer lock; reads of the
+  What waits: reads and writes of the
   dataset (queries, and the server's requests to it) wait for 250 ms at most for the last
-  running reads, then for the rest of the cutover (applying at most 1,000 transactions or 8 MB
+  running ones, then for the rest of the cutover (applying at most 1,000 transactions or 8 MB
   of log, linking the checkpoint, the swap). Requests that read no dataset (`/$/ping`,
   `/$/ready`, `/$/metrics`, the web UI's files) never wait. A query running across the
   cutover is waited for, not stopped. For the log, followers and backups this is an ordinary
   checkpoint. It gives up, changing nothing, when writes outrun it, a bulk load or another
   checkpoint comes in between, reads still run after 10 s (a slow client reading a large
-  answer, say) or after four holds, or the store closes. Regular checkpoints wait while it runs (unless
+  answer, say) or after four holds, a write that is no read (a bulk load, say) holds the writer
+  lock for as long, or the store closes. Regular checkpoints wait while it runs (unless
   the log passes four times its limit). A `compact-*` directory that `CURRENT` doesn't name
   is removed when the store opens, and a background merge of the replaced data is dropped.
   Work derived from the data by id is built again: the engine drops its spatial index,
@@ -914,8 +918,8 @@ limit a block), but cost 10 to 15% of the load time, so the blocks stay 64 MB.
 
 A bulk load records the wall time of each of its steps and the process's peak memory
 (`VmHWM`) at the end of each, and the time a thread was busy with each part of a step.
-`tripletrail load` writes them as `load step` lines when a file is loaded (other commands
-that load files, such as `serve --load`, only when the file took 10 s or more), and
+`tripletrail load` writes them as `load step` lines with `--verbose`, or when the file took 10 s
+or more (as do the other commands that load files, such as `serve --load`), and
 `Store::load_steps()` gives them to code. The parts:
 
 | Part | What a thread does in it |

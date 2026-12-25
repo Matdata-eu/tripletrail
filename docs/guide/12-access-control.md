@@ -352,7 +352,7 @@ points to as well, so an alias that a server admin points elsewhere gives the bu
 A dataset's own entry in `datasets` wins over a pattern, and a longer pattern over a shorter
 one, so `"net-archive": {"admins": ["archivists"]}` keeps that one dataset from the builder.
 The pattern's `policies` and `shapeEditors` apply to its datasets in the same way, and the
-Access page shows the pattern as a row of its own, with how many datasets it covers.
+Access page shows the pattern as a row of its own, with how many datasets it covers and its admins.
 
 ## Rows hidden from some callers
 
@@ -659,7 +659,8 @@ curl -s -H 'Authorization: Bearer admin-secret-3' 'http://localhost:7878/$/acces
 
 The files are reloaded when they change, without a restart. The **Access** page of the web UI
 (`/$/ui/access`) edits the same files: a matrix of graphs and groups, API keys created and
-revoked, **View as** someone else to check what they see, and a history of every change that
+revoked, the users who sign in with a password and the admins of each dataset (both changed in
+the configuration file), **View as** someone else to check what they see, and a history of every change that
 can be restored. While you view as someone, the query page, the map, the graph explorer and the
 search box show their view, under a banner that names them; describe pages still show yours. On a
 server started without `--auth-config`, the page says that access control is off and links to

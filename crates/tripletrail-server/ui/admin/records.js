@@ -524,6 +524,7 @@ window.TripleTrailRecords = (function () {
       ],
     });
     table.on("tableBuilt", () => {
+      window.TripleTrailKit.gridRoles(holder);
       holder.querySelector(".tabulator-page-size")?.setAttribute("aria-label", "Records per page");
     });
     // Ctrl+click (⌘ on a Mac) on an IRI describes it in place, in the record panel, and
@@ -1103,6 +1104,8 @@ window.TripleTrailRecords = (function () {
       const flags = await window.TripleTrailRecordEdit.violations(ui, { ds: state.ds, cls, iri });
       go.disabled = false;
       if (!flags) { said.textContent = "The record could not be checked."; return; }
+      const unchecked = flags[window.TripleTrailRecordEdit.NOT_CHECKED];
+      if (unchecked) { said.textContent = unchecked.join("; "); return; }
       const all = Object.values(flags).flat();
       said.textContent = all.length
         ? "It still breaks the shapes: " + all.join("; ") + "."
@@ -1120,6 +1123,12 @@ window.TripleTrailRecords = (function () {
   function mark(flags, drawn, note, cls) {
     const keys = Object.keys(flags || {});
     if (!keys.length) return;
+    const unchecked = flags[window.TripleTrailRecordEdit.NOT_CHECKED];
+    if (unchecked) {
+      note.replaceChildren(el("span", { class: "records-flag-icon", "aria-hidden": "true" }, "⚠"), " " + unchecked.join("; "));
+      note.hidden = false;
+      return;
+    }
     const paths = {};
     for (const p of (cls && cls.properties) || []) paths[p.key] = p.path;
     const placed = new Set();

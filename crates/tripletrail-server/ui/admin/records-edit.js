@@ -86,12 +86,18 @@
     return out;
   }
 
+  /** Why the server checked nothing, when the shapes can't be used (#1723): the message of the
+   *  one item it then gives as `violations`. Null when it did check. */
+  const notChecked = (list) => ((list || []).find((v) => v.constraint === "notChecked") || {}).message || null;
+  /** The key of that message in `flagsByKey`: no key of the REST API has a space. */
+  const NOT_CHECKED = "not checked";
+
   /** The messages of a dry run's `violations` by key (#1054), each once; a violation without
    *  a message says only that the record breaks the shapes. */
   function flagsByKey(answer) {
     const out = {};
     for (const v of (answer && answer.violations) || []) {
-      const list = (out[v.key || ""] ||= []);
+      const list = (out[v.constraint === "notChecked" ? NOT_CHECKED : v.key || ""] ||= []);
       const message = v.message || "Breaks the shapes";
       if (!list.includes(message)) list.push(message);
     }
@@ -274,6 +280,7 @@
       else show(flagged, true);
       status.textContent = unpicked.size ? "Pick the records marked below."
         : refused ? "Fix the fields marked below."
+        : r.status === 200 && notChecked(r.json && r.json.violations) ? "Can be saved, but could not be checked against the shapes."
         : r.status === 200 && Object.keys(flagged).length ? "Can be saved, but breaks the shapes as marked below."
         : r.status === 200 ? (Object.keys(body).length || geoChanged() ? "Ready to save." : "No changes.")
         : r.status === 422 ? "Fix the fields marked below."
@@ -574,7 +581,7 @@
     if (!ctx.iri) later();
   }
 
-  const api = { open, violations, flagsByKey, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
+  const api = { open, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);

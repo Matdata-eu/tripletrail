@@ -157,6 +157,7 @@ cli load --predicate-prefix [default: urn:x-tripletrail:column:]
 cli load --render-wkt
 cli load --store [default: tripletrail]
 cli load --subject
+cli load --verbose
 cli load <files>
 cli pipeline
 cli pipeline export

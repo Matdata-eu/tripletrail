@@ -29,6 +29,7 @@ mod access;
 mod access_history;
 mod access_review;
 mod admin;
+mod api_security;
 pub mod auto_compact;
 mod kept;
 #[doc(hidden)]
@@ -987,6 +988,18 @@ impl Handle {
                 }
             }
         }
+    }
+
+    /// Takes the datasets that the start flags name, each with its directory, and answers those
+    /// that the program must not open: the admin API removed them with their files (a swap with
+    /// `release=true&delete-files=true`, or `DELETE …?delete-files=true`), as `.datasets.json`
+    /// remembers, and opening them would make them again, empty (#1818). One whose directory
+    /// holds a store again is served. Call it before [`Handle::set_opening`].
+    pub fn removed_since(
+        &self,
+        flags: Vec<(String, std::path::PathBuf)>,
+    ) -> std::collections::BTreeSet<String> {
+        self.state.kept.lock_unpoisoned().flags(flags)
     }
 
     /// Serves the datasets and aliases made through the admin API that the server's
@@ -2675,7 +2688,7 @@ fn send_reply(
             "Access-Control-Expose-Headers",
             "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations, \
              TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, \
-             TripleTrail-Warning, ETag, Location, \
+             TripleTrail-Warning, TripleTrail-Ignored, ETag, Location, \
              Content-Crs",
         ));
         if *request.method() == Method::Options {
@@ -3659,6 +3672,7 @@ fn route(
                 timeout,
                 &view,
                 &accept,
+                api_security::Security::of(state, &[asked, entry.name.as_str()]),
             );
         }
         "mcp" => {
@@ -3978,6 +3992,7 @@ fn route(
                 // Only the OpenAPI definition asks (#1429).
                 segments.get(2..) == Some(&["api"][..])
                     && ogc_may_write(state, request, context, read_only),
+                api_security::Security::of(state, &[asked, entry.name.as_str()]),
             ))
             .map(|reply| gzipped(request, reply));
         }
@@ -5194,7 +5209,10 @@ fn shacl_service(
         .transpose()?;
     let body = read_body(request, state.options.max_body)?;
     let mut shapes = Graph::new();
-    for triple in RdfParser::from_format(format).for_slice(body.as_bytes()) {
+    for triple in RdfParser::from_format(format)
+        .for_slice(body.as_bytes())
+        .with_document_loader(tripletrail::store::no_remote_context)
+    {
         let triple = triple.map_err(|e| HttpError::bad_request(format!("The shapes: {e}")))?;
         shapes.insert(&tripletrail::oxigraph::model::Triple::from(triple));
     }
@@ -6110,7 +6128,11 @@ fn graph_store_rows(
                         .with_base_iri(n.as_str())
                         .map_err(|e| HttpError::bad_request(e.to_string()))?;
                 }
-                for quad in parser.with_default_graph(graph.clone()).for_slice(&part) {
+                for quad in parser
+                    .with_default_graph(graph.clone())
+                    .for_slice(&part)
+                    .with_document_loader(tripletrail::store::no_remote_context)
+                {
                     let quad = quad.map_err(|e| HttpError::bad_request(e.to_string()))?;
                     if quad.graph_name != graph {
                         return Err(HttpError(
@@ -6352,7 +6374,11 @@ pub(crate) fn graph_store(
             for (format, part) in &parts {
                 // Each part's blank nodes are its own, as on Fuseki (#840); a large body is
                 // scoped the same way by `Engine::load` below.
-                for quad in parser(*format)?.rename_blank_nodes().for_slice(part) {
+                for quad in parser(*format)?
+                    .rename_blank_nodes()
+                    .for_slice(part)
+                    .with_document_loader(tripletrail::store::no_remote_context)
+                {
                     let quad = quad.map_err(|e| HttpError::bad_request(e.to_string()))?;
                     // With write access to some graphs only (#201), a quad body may not name
                     // another graph than the target.

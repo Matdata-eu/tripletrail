@@ -1670,6 +1670,24 @@ impl RowsByGeometry {
     }
 }
 
+/// The rows of a side whose geometry is empty, by geometry, for the ones that pass `tests`.
+fn empty_rows(side: &IdSide, tests: &[&Plan]) -> Vec<(Arc<Geom>, Vec<usize>)> {
+    let mut rows: HashMap<TermId, Vec<usize>> = HashMap::new();
+    for (r, row) in side.rows.ids.chunks_exact(side.rows.width).enumerate() {
+        let id = row[side.geometry];
+        // Neither empty geometries nor values that are none are among the side's geometries.
+        if side.geometries.binary_search_by_key(&id, |g| g.id).is_err() {
+            rows.entry(id).or_default().push(r);
+        }
+    }
+    rows.into_iter()
+        .filter_map(|(id, rows)| Some(((side.load)(id)?, rows)))
+        .filter(|(g, _)| {
+            g.geometry.bounding_rect().is_none() && tests.iter().all(|p| p.accepts_one(g))
+        })
+        .collect()
+}
+
 impl IndexKey for TermId {
     fn of_entry<'a>(_: &'a SpatialIndex, _: &'a crate::index::Entry) -> Option<&'a Self> {
         None
@@ -3187,6 +3205,21 @@ impl<'a> Rewriter<'a> {
             let (ga, gb) = pair(f);
             total += rows_a.of(ga).len() * rows_b.of(gb).len();
         }
+        // The pairs of empty geometries, which have no box to sweep (#1712).
+        let mut empties: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+        if plan.joins_empties() {
+            let empties_b = empty_rows(side_b, &tests(b));
+            if !empties_b.is_empty() {
+                for (geom_a, ra) in empty_rows(side_a, &tests(a)) {
+                    for (geom_b, rb) in &empties_b {
+                        if plan.accepts(&|v: &Variable| if v == a { &geom_a } else { geom_b }) {
+                            total += ra.len() * rb.len();
+                            empties.push((ra.clone(), rb.clone()));
+                        }
+                    }
+                }
+            }
+        }
         if total.saturating_mul(width).saturating_add(ids.len()) > MAX_TABLE_IDS {
             return None;
         }
@@ -3212,7 +3245,16 @@ impl<'a> Rewriter<'a> {
                 }
             }
         }
-        Some(Some((found.len(), total)))
+        // No distances here: the distance of an empty geometry is an error.
+        for (ra, rb) in &empties {
+            for &x in ra {
+                for &y in rb {
+                    ids.extend_from_slice(&side_a.rows.ids[x * wa..(x + 1) * wa]);
+                    ids.extend_from_slice(&side_b.rows.ids[y * wb..(y + 1) * wb]);
+                }
+            }
+        }
+        Some(Some((found.len() + empties.len(), total)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3399,8 +3441,26 @@ impl<'a> Rewriter<'a> {
                 }
             })
         };
+        // The empty geometries each side may take, when the test holds between them (#1712).
+        let empties: Vec<(&Literal, Arc<Geom>)> = if plan.joins_empties() {
+            index
+                .unreadable()
+                .iter()
+                .filter_map(|l| Some((l, ctx.geometry(l)?)))
+                .filter(|(_, g)| g.geometry.bounding_rect().is_none())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let empties_of = |var: &Variable, set: Option<&LiteralSet>| -> Vec<(&Literal, &Geom)> {
+            empties
+                .iter()
+                .filter(|(l, g)| set.is_none_or(|s| s.contains(*l)) && passes(var, g))
+                .map(|(l, g)| (*l, &**g))
+                .collect()
+        };
         let pairing = Instant::now();
-        let pairs: Vec<(&Literal, &Literal)> = if sweep {
+        let mut pairs: Vec<(&Literal, &Literal)> = if sweep {
             let limit = if global { MAX_SWEEP_PAIRS } else { usize::MAX };
             let Some(found) = sweep_pairs(
                 &index,
@@ -3451,6 +3511,14 @@ impl<'a> Rewriter<'a> {
             .flatten()
             .collect()
         };
+        let other_empties = empties_of(other_var, other.as_ref());
+        for (p, probe_geom) in empties_of(probe_var, probe_set.as_ref()) {
+            for &(o, other_geom) in &other_empties {
+                if accepts(probe_geom, other_geom) {
+                    pairs.push((p, o));
+                }
+            }
+        }
         self.stats.lookup += start.elapsed();
         self.stats.pairing += pairing.elapsed();
         if ctx.cancelled() {

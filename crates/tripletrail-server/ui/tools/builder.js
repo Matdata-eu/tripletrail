@@ -753,12 +753,18 @@ const nameLink = (row, cls) => el("a", { class: cls, href: row.describe, title: 
 const base = () => ui.ctx.base;
 const mapLink = (row) => el("a", { href: ui.ctx.link("map", shown.ds, "feature=" + encodeURIComponent(row.iri)), "data-route": true,
   title: "Show " + (row.label || row.iri) + " on the Map page" }, "Map");
+/** `fetch` with the caller's key, like the page's other requests (#1821), so that the map draws
+ *  the results of a dataset closed to anonymous callers too. */
+function withKey(url, opts = {}) {
+  const { Authorization } = ui.requestHeaders(url);
+  return ui.fetch(url, { ...opts, headers: { ...opts.headers, ...(Authorization ? { Authorization } : {}) } });
+}
 /** What the Map page has, once per dataset: `path`'s JSON, or null, which is asked again. */
 const mapFacts = new Map();
 function fact(ds, path, init) {
   const key = ds + "\u0000" + path + "\u0000" + ((init && init.body) || "");
   if (!mapFacts.has(key)) {
-    mapFacts.set(key, ui.fetch(base() + "/" + encodeURIComponent(ds) + path, init).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    mapFacts.set(key, withKey(base() + "/" + encodeURIComponent(ds) + path, init).then((r) => (r.ok ? r.json() : null)).catch(() => null)
       .then((found) => { if (!found) mapFacts.delete(key); return found; }));
   }
   return mapFacts.get(key);
@@ -812,7 +818,7 @@ function mapView(rows, c) {
   const status = el("p", { class: "muted small sb-map-status", "aria-live": "polite" }, "Drawing the results…");
   const lit = (i) => { for (const li of list.children) li.classList.toggle("sb-lit", Number(li.dataset.i) === i); };
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--brand").trim();
-  SearchMap.show(canvas, { get: ui.fetch, base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.map, rows, accent, hover: lit,
+  SearchMap.show(canvas, { get: withKey, base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.map, rows, accent, hover: lit,
     open: (i) => { location.href = rows[i].describe; } }).then((m) => {
     if (!canvas.isConnected) { m && m.map.remove(); return; }
     if (!m) { status.textContent = "The map cannot be drawn in this browser."; return; }

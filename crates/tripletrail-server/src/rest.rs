@@ -32,6 +32,7 @@ pub(crate) use write::{
 
 use crate::View;
 use crate::admin::Entry;
+use crate::api_security::Security;
 use crate::ogc::{
     local_name, number, percent_decode, property_schema, run, sparql_path, subject, value,
 };
@@ -124,6 +125,8 @@ struct Field {
     /// `sh:minCount` of 1 or more (#82), in a shape that is not generated (#576): a key a
     /// write that leaves it out is flagged for.
     required: bool,
+    /// `tts:inferred`: every value the data has is a kept entailment's (#1773).
+    inferred: bool,
     datatype: Option<NamedNode>,
     /// Values are IRIs (`sh:nodeKind sh:IRI` or `sh:class`).
     iri: bool,
@@ -228,6 +231,7 @@ pub(crate) fn route(
     timeout: Option<Duration>,
     view: &View,
     accept: &[String],
+    security: Security,
 ) -> Result<Reply, HttpError> {
     let only = |allowed: &[&str]| -> Result<(), HttpError> {
         match params
@@ -271,9 +275,10 @@ pub(crate) fn route(
         [] | ["v1"] => {
             only(&["f"])?;
             let sets = sets(state, entry, view)?;
+            let counts = search::rest_counts(state, entry, view, &sets)?;
             Ok(reply(
                 false,
-                &index(base, &sets, state.options.ui, state.options.tools),
+                &index(base, &sets, &counts, state.options.ui, state.options.tools),
             ))
         }
         ["openapi.json"] => {
@@ -282,7 +287,9 @@ pub(crate) fn route(
             Ok(Reply::bytes(
                 200,
                 OPENAPI,
-                openapi(entry, base, &sets).to_string().into_bytes(),
+                openapi(entry, base, &sets, security)
+                    .to_string()
+                    .into_bytes(),
             ))
         }
         ["openapi.yaml"] => {
@@ -290,7 +297,7 @@ pub(crate) fn route(
             let sets = sets(state, entry, view)?;
             let mut out = String::new();
             yaml_rust2::YamlEmitter::new(&mut out)
-                .dump(&yaml(&openapi(entry, base, &sets)))
+                .dump(&yaml(&openapi(entry, base, &sets, security)))
                 .map_err(|e| HttpError(500, format!("Writing the YAML failed: {e:?}")))?;
             out.push('\n');
             Ok(Reply::bytes(200, OPENAPI_YAML, out.into_bytes()))
@@ -648,11 +655,12 @@ pub(crate) fn write_keys(
     }))
 }
 
-/// `/{ds}/api/v1`: the datasets.
-fn index(base: &str, sets: &[ApiSet], ui: bool, tools: bool) -> Value {
+/// `/{ds}/api/v1`: the datasets, each with the number of its records.
+fn index(base: &str, sets: &[ApiSet], counts: &[Option<u64>], ui: bool, tools: bool) -> Value {
     let datasets: Vec<Value> = sets
         .iter()
-        .map(|s| {
+        .zip(counts)
+        .map(|(s, count)| {
             let mut d = json!({
                 "id": s.slug,
                 "title": s.title,
@@ -662,8 +670,8 @@ fn index(base: &str, sets: &[ApiSet], ui: bool, tools: bool) -> Value {
             if let Some(description) = &s.description {
                 d["description"] = description.as_str().into();
             }
-            if let Some(n) = s.instances {
-                d["count"] = n.into();
+            if let Some(n) = count {
+                d["count"] = (*n).into();
             }
             d
         })
@@ -1266,6 +1274,7 @@ fn fields_of(
             predicate,
             single: text(p, &sh("maxCount")).is_some_and(|n| n.trim() == "1"),
             required,
+            inferred: text(p, &tts("inferred")).is_some_and(|b| b == "true"),
             datatype: common_datatype(&datatypes),
             several: if datatypes.len() > 1 {
                 datatypes
@@ -2210,7 +2219,7 @@ fn yaml(value: &Value) -> yaml_rust2::Yaml {
 }
 
 /// An OpenAPI 3.1 definition of the API, from the same datasets.
-fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
+fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Value {
     let param = |name: &str, place: &str, schema: Value, description: &str| json!({ "name": name, "in": place, "required": place == "path", "schema": schema, "description": description });
     let error = json!({ "description": "An error (RFC 9457)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
     let mut paths = Map::new();
@@ -2679,7 +2688,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
             },
         }}),
     );
-    json!({
+    let mut definition = json!({
         "openapi": "3.1.0",
         "info": {
             "title": format!("{}: REST API", entry.name),
@@ -2691,7 +2700,12 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
         "tags": tags,
         "paths": paths,
         "components": { "schemas": schemas },
-    })
+    });
+    security.describe(
+        &mut definition,
+        &json!({ "$ref": "#/components/schemas/Problem" }),
+    );
+    definition
 }
 
 /// A schema name OpenAPI accepts: `operational-point` → `OperationalPoint`.

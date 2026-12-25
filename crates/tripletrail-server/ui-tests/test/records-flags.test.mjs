@@ -132,6 +132,26 @@ test("a record that breaks the shapes is marked where it is read, also after a s
   assert.deepEqual(m.marks, ["⚠Breaks the shapes: A section's maximum speed is at most 250 km/h"]);
 });
 
+test("shapes that can't be used: the record says that it was not checked (#1723)", async (t) => {
+  const base = await serve();
+  // A SPARQL constraint in the data whose prefix nothing declares, beside the speed limit.
+  const loaded = await fetch(base + "/ds/data?default", { method: "POST", headers: { "Content-Type": "text/turtle" },
+    body: SPEED + `ex:SpeedShape sh:sparql [ sh:select "SELECT $this WHERE { $this ex:maxSpeed ?v FILTER(?v < 0) }" ] .` });
+  assert.ok(loaded.ok, `the shapes: ${loaded.status}`);
+  const { context, page, errors } = await open(base, section("S07"));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const m = await shown(page, "S07", "maxSpeed");
+  assert.match(m.note ?? "", /Not checked against the shapes.*unknown prefix ex:/);
+  assert.doesNotMatch(m.note, /breaks the shapes/);
+  await page.click("#records-edit");
+  await page.fill("#records-edit-maxSpeed-0", "900");
+  await page.locator("#records-edit-maxSpeed-0").blur();
+  await page.locator(".records-edit-status", { hasText: "could not be checked against the shapes" }).waitFor();
+});
+
 test("without such shapes, a record shows no marks", async (t) => {
   const base = await serve();
   const { context, page, errors } = await open(base, section("S07"));
