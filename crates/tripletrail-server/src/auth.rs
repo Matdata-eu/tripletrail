@@ -84,8 +84,10 @@ impl Caller {
         self.in_group(WRITER) || self.in_group(ADMIN)
     }
 
+    /// Whether the caller administers the server: an admin whose key or user is limited to
+    /// some datasets administers only those ([`Auth::access`]).
     pub fn is_admin(&self) -> bool {
-        self.in_group(ADMIN)
+        self.in_group(ADMIN) && self.datasets.is_none()
     }
 
     /// Whether the caller may use the dataset (by its name, or an alias's): one its key or
@@ -1380,7 +1382,8 @@ impl Auth {
         if !caller.may_use(names) {
             return Access::default();
         }
-        if caller.is_admin() {
+        // Also one limited to datasets: this is one of them.
+        if caller.in_group(ADMIN) {
             return Access {
                 read: true,
                 write: true,
@@ -1648,7 +1651,7 @@ pub(crate) fn view_as(
     if !caller.is_admin() {
         return Err(refuse(
             &caller,
-            "Viewing as someone else needs the group tripletrail:admin",
+            "Viewing as someone else needs the group tripletrail:admin, not limited to datasets",
         ));
     }
     let groups: Vec<String> = header(VIEW_AS_GROUPS)

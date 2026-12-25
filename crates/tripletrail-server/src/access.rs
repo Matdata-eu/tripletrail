@@ -47,7 +47,7 @@ pub(crate) fn route(
     if let Some(caller) = caller.filter(|c| !c.is_admin()) {
         return Err(crate::auth::refuse(
             caller,
-            "The access pages need the group tripletrail:admin",
+            "The access pages need the group tripletrail:admin, not limited to datasets",
         ));
     }
     let method = request.method().clone();
