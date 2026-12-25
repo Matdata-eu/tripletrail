@@ -147,7 +147,8 @@ struct Field {
 }
 
 impl Field {
-    /// Whether its values are dates, some with a time and some without (#1839).
+    /// Whether its values are dates of several precisions: with and without a time (#1839), or
+    /// years and months too (#2056).
     fn dates_and_times(&self) -> bool {
         crate::ogc::mixed_dates(&self.several)
     }
@@ -755,6 +756,13 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
     {
         return Ok(Arc::clone(sets));
     }
+    // Kept for every request: not stopped with this one.
+    let _outside = crate::stop::enter(None);
+    let view = &View {
+        stop: None,
+        turns: false,
+        ..view.clone()
+    };
     let shapes = crate::shapes::projected(state, entry, reader, view)?;
     let mut sets = make_sets(&shapes);
     file_most_specific(state, entry, view, &shapes, &mut sets)?;
@@ -819,7 +827,8 @@ pub(crate) fn sets_kept_or_fresh(
         refreshing.insert(key.clone())
     };
     if started {
-        let (state, entry, view) = (Arc::clone(state), Arc::clone(entry), view.clone());
+        // For every request: not stopped with this one.
+        let (state, entry, view) = (Arc::clone(state), Arc::clone(entry), view.detached());
         let mine = key.clone();
         std::thread::spawn(move || {
             // Done, failed or panicked, the refresh is over: a key left behind would keep
@@ -1480,14 +1489,21 @@ fn list(
             " ?f {label} ?label . FILTER(REGEX(STR(?label), {pattern}, \"i\"))"
         ));
     }
-    if let Some(window) = params.get("bbox") {
+    // `bbox=4,50,5,51`, or a parameter per number, as some clients send a list (#2003).
+    let window: Vec<&str> = params
+        .0
+        .iter()
+        .filter(|(name, _)| name == "bbox")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    if !window.is_empty() {
         let Some(geometry) = &set.geometry else {
             return Err(HttpError::bad_request(format!(
                 "{} has no geometry to filter on",
                 set.slug
             )));
         };
-        let wkt = crate::ogc::crs84_bbox(window)?;
+        let wkt = crate::ogc::crs84_bbox(&window.join(","))?;
         filter.push_str(&format!(
             " {}",
             geometry.near(entry, view, "?f", &wkt).filtered(
@@ -2199,6 +2215,82 @@ fn key_schema(sets: &[ApiSet], field: &Field) -> Value {
     }
 }
 
+/// The JSON Schema of a key's value in the body of a write (#2004): what
+/// [`write`] takes, which is what a record gives and shorter forms of it.
+fn input_schema(sets: &[ApiSet], field: &Field) -> Value {
+    if field.lang() {
+        return key_schema(sets, field);
+    }
+    let iri = json!({ "type": "string", "format": "uri", "description": "The IRI of a resource" });
+    let link = json!({
+        "type": "object",
+        "description": "A link to a resource, as a record gives it: only id is read",
+        "required": ["id"],
+        "properties": {
+            "id": { "type": "string", "format": "uri" },
+            "type": { "type": "string", "format": "uri" },
+            "label": { "type": "string" },
+        },
+    });
+    let mut forms = Vec::new();
+    if field.iri {
+        forms.push(iri);
+    }
+    if field.iri || field.embed.is_some() {
+        forms.push(link);
+    }
+    if let Some(keys) = &field.embed {
+        let mut properties = Map::new();
+        properties.insert(
+            "type".into(),
+            json!({ "type": "string", "format": "uri", "description": "Its class; may be left out" }),
+        );
+        for key in keys.iter().filter(|k| k.predicate.is_some()) {
+            properties.insert(key.key.clone(), input_schema(sets, key));
+        }
+        forms.push(json!({
+            "type": "object",
+            "description": "A new embedded object",
+            "properties": properties,
+        }));
+    }
+    let one = match forms.len() {
+        0 => field.schema.clone(),
+        1 => forms.remove(0),
+        _ => json!({ "anyOf": forms }),
+    };
+    if field.single {
+        one
+    } else {
+        json!({ "anyOf": [ { "type": "array", "items": one }, one ] })
+    }
+}
+
+/// Every object of a definition that says nothing about its keys, as one that may have any:
+/// client generators read a bare `"type": "object"` as an object without keys (#2004).
+fn open_objects(schema: &mut Value) {
+    match schema {
+        Value::Object(map) => {
+            if map.get("type").is_some_and(|t| t == "object")
+                && ![
+                    "properties",
+                    "additionalProperties",
+                    "allOf",
+                    "anyOf",
+                    "oneOf",
+                ]
+                .iter()
+                .any(|k| map.contains_key(*k))
+            {
+                map.insert("additionalProperties".into(), true.into());
+            }
+            map.values_mut().for_each(open_objects);
+        }
+        Value::Array(values) => values.iter_mut().for_each(open_objects),
+        _ => {}
+    }
+}
+
 /// JSON as YAML, keys in the same order.
 fn yaml(value: &Value) -> yaml_rust2::Yaml {
     use yaml_rust2::Yaml;
@@ -2278,6 +2370,14 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
         },
     } } } });
     let forbidden = json!({ "description": "The write changes a graph the caller may not write, or row-level rules limit what the caller sees of the dataset (RFC 9457)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
+    // The names of the schemas of the writes' bodies, besides the records' own.
+    let mut taken: HashSet<String> = sets.iter().map(|s| schema_name(&s.slug)).collect();
+    let mut free = |mut name: String| {
+        while !taken.insert(name.clone()) {
+            name.push('_');
+        }
+        name
+    };
     for set in sets {
         // GeoJSON only for a dataset with a geometry (else 400).
         let format = if set.geometry.is_some() {
@@ -2311,8 +2411,24 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
         let mut properties = Map::new();
         properties.insert("id".into(), json!({ "type": "string", "format": "uri" }));
         properties.insert("type".into(), json!({ "type": "string", "format": "uri" }));
+        // The body of a POST or PUT, and of a PATCH, where null takes a key's values away.
+        let mut input = Map::new();
+        input.insert("id".into(), json!({ "type": "string", "format": "uri", "description": "The record's IRI. A new record without one is given one" }));
+        input.insert("type".into(), json!({ "type": "string", "format": "uri", "description": "The dataset's class; may be left out", "examples": [set.class.as_str()] }));
+        let mut change = input.clone();
         for field in &set.fields {
-            properties.insert(field.key.clone(), key_schema(sets, field));
+            let mut schema = key_schema(sets, field);
+            if field.predicate.is_some() {
+                let given = input_schema(sets, field);
+                change.insert(
+                    field.key.clone(),
+                    json!({ "anyOf": [ given, { "type": "null" } ] }),
+                );
+                input.insert(field.key.clone(), given);
+            } else {
+                schema["readOnly"] = true.into();
+            }
+            properties.insert(field.key.clone(), schema);
         }
         let mut record = json!({
             "type": "object",
@@ -2324,6 +2440,24 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             record["description"] = d.as_str().into();
         }
         schemas.insert(name.clone(), record);
+        let input_name = free(format!("{name}Input"));
+        schemas.insert(
+            input_name.clone(),
+            json!({
+                "type": "object",
+                "description": format!("{}: a record to write. Every key may be left out", set.title),
+                "properties": input,
+            }),
+        );
+        let change_name = free(format!("{name}Patch"));
+        schemas.insert(
+            change_name.clone(),
+            json!({
+                "type": "object",
+                "description": format!("{}: the keys to change; null removes a key's values", set.title),
+                "properties": change,
+            }),
+        );
         let mut list_params = vec![
             format.clone(),
             param(
@@ -2355,6 +2489,12 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                 json!({ "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 6 }),
                 "Records whose geometry meets this box (CRS84): min lon, min lat, max lon, max lat",
             ));
+            // One parameter with commas, as the endpoint reads it: by default a list is sent as
+            // a parameter per number (#2003).
+            if let Some(bbox) = list_params.last_mut() {
+                bbox["style"] = "form".into();
+                bbox["explode"] = false.into();
+            }
         }
         for field in &set.fields {
             list_params.push(param(
@@ -2404,7 +2544,9 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             list
         };
         let record_ref = json!({ "$ref": format!("#/components/schemas/{name}") });
-        let body = json!({ "required": true, "content": { JSON: { "schema": record_ref }, JSON_LD: { "schema": record_ref } } });
+        let input_ref = json!({ "$ref": format!("#/components/schemas/{input_name}") });
+        let change_ref = json!({ "$ref": format!("#/components/schemas/{change_name}") });
+        let body = json!({ "required": true, "content": { JSON: { "schema": input_ref }, JSON_LD: { "schema": input_ref } } });
         let written = json!({ JSON_LD: { "schema": record_ref } });
         // A PUT or PATCH answers 200 with the record, or with dry=true the dry run's JSON.
         let with_dry = |written: &Value| {
@@ -2478,7 +2620,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                 "operationId": format!("change-{}", set.slug),
                 "summary": format!("{}: change the keys in the body (null removes a key's values)", set.title),
                 "parameters": on_record(WriteMethod::Change),
-                "requestBody": { "required": true, "content": { "application/merge-patch+json": { "schema": { "type": "object" } }, JSON: { "schema": { "type": "object" } } } },
+                "requestBody": { "required": true, "content": { "application/merge-patch+json": { "schema": change_ref }, JSON: { "schema": change_ref } } },
                 "responses": {
                     "200": { "description": "The record as written; with dry=true, what the write would do (JSON)", "content": with_dry(&written), "headers": flagged },
                     "400": error,
@@ -2612,7 +2754,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                         "method": { "enum": ["POST", "PUT", "PATCH", "DELETE"] },
                         "dataset": { "type": "string", "description": "The dataset, as in /v1/{dataset}" },
                         "id": { "type": "string", "format": "uri", "description": "The record's IRI (not encoded); for PUT, PATCH and DELETE" },
-                        "record": { "type": "object", "description": "The body its own request would send; not for DELETE" },
+                        "record": { "type": "object", "description": "The body its own request would send, as the dataset's …Input (or, for a PATCH, …Patch) schema says; not for DELETE" },
                         "ifMatch": { "type": "string", "description": "The ETag the record must still have, as If-Match" },
                         "graph": { "type": "string", "format": "uri", "description": "For a POST on a union default graph: where the new record goes" },
                     },
@@ -2702,6 +2844,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
         "paths": paths,
         "components": { "schemas": schemas },
     });
+    open_objects(&mut definition);
     security.describe(
         &mut definition,
         &json!({ "$ref": "#/components/schemas/Problem" }),
@@ -2727,6 +2870,58 @@ fn schema_name(slug: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{camel, kebab, schema_name};
+
+    /// What is kept for every request is not made short by the client that first asks for it
+    /// (ent#251): the same collections and classes come out when that client has left.
+    #[test]
+    fn a_client_that_left_leaves_what_is_kept_whole() {
+        use crate::stop::{Stop, enter};
+        use tripletrail::oxigraph::io::RdfFormat;
+        use tripletrail::shapes::Reader;
+        // Stations have a geometry of their own, and a link to one that has another: the
+        // second way is left out once a query says that no station needs it.
+        let ttl: String = (0..50)
+            .map(|i| {
+                format!(
+                    "<urn:s{i}> a <urn:Station> ; <urn:next> <urn:s{}> ; \
+                     <http://www.opengis.net/ont/geosparql#hasGeometry> <urn:g{i}> .\n\
+                     <urn:g{i}> <http://www.opengis.net/ont/geosparql#asWKT> \
+                     \"POINT({i} 1)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n",
+                    (i + 1) % 50
+                )
+            })
+            .collect();
+        let made = |left: bool| {
+            let engine = tripletrail::Engine::new_tripletrail();
+            engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+            let server = crate::Server::bind(
+                "127.0.0.1:0",
+                vec![("kg".to_owned(), engine)],
+                crate::Options::default(),
+            )
+            .unwrap();
+            let state = std::sync::Arc::clone(&server.state);
+            let entry = std::sync::Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+            let (stop, _) = Stop::new(None);
+            let _answering = enter(Some(std::sync::Arc::clone(&stop)));
+            if left {
+                stop.gone();
+            }
+            let view = crate::View::of(&crate::Context::default());
+            let sets = super::sets_for(&state, &entry, &view, Reader::Search).unwrap();
+            let (collections, _) =
+                crate::ogc::collections_for(&state, &entry, Reader::Map).unwrap();
+            assert!(!sets.is_empty() && !collections.is_empty());
+            let ways: Vec<String> = collections
+                .iter()
+                .map(|c| c.geometry.pattern("?f", "?g"))
+                .collect();
+            (sets.len(), ways)
+        };
+        let whole = made(false);
+        assert!(!whole.1.iter().any(|w| w.contains("UNION")), "{whole:?}");
+        assert_eq!(made(true), whole);
+    }
 
     /// After a write, the Search API's classes are made again on a thread (#1466): a request
     /// waits a moment for them, and past that answers those kept from before the write; one

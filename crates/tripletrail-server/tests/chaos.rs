@@ -771,3 +771,125 @@ fn a_follower_with_a_full_disk_holds_up_nothing_and_catches_up() {
     drop(members);
     let _ = std::fs::remove_dir_all(&small);
 }
+
+/// One server on a disk that is full: a write is a 507 with nothing written, a stop is clean, a
+/// start opens the dataset, and no refused write is in it, nor is an accepted one missing.
+#[test]
+fn a_full_disk_refuses_writes_and_keeps_none_of_them() {
+    let Some(small) = std::env::var_os("TRIPLETRAIL_TEST_SMALL_DIR").map(PathBuf::from) else {
+        eprintln!("skipped: give a small file system with TRIPLETRAIL_TEST_SMALL_DIR");
+        return;
+    };
+    const BATCH: usize = 5_000;
+    let dir = tripletrail_testdir::tempdir("full-disk");
+    let small = small.join(format!("full-{}", std::process::id()));
+    std::fs::create_dir_all(&small).unwrap();
+    let log = dir.join("log");
+    let port = free_port();
+    let base = format!("http://127.0.0.1:{port}");
+    let start = || {
+        let out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .args(["serve", "--dataset", "d", "--bind"])
+            .arg(format!("127.0.0.1:{port}"))
+            .arg("--location")
+            .arg(&small)
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while ureq::get(&format!("{base}/d/query"))
+            .query("query", "ASK {}")
+            .call()
+            .is_err()
+        {
+            let log = || std::fs::read_to_string(&log).unwrap();
+            assert!(child.try_wait().unwrap().is_none(), "it ended:\n{}", log());
+            assert!(Instant::now() < deadline, "it did not open:\n{}", log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        child
+    };
+    let stop = |mut child: Child| {
+        let sent = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let ended = child.wait().unwrap();
+        let log = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            ended.success() && !log.contains("panicked"),
+            "{ended}\n{log}"
+        );
+    };
+    let triples = || -> usize {
+        ureq::get(&format!("{base}/d/query"))
+            .query("query", "SELECT (COUNT(*) AS ?n) { ?s ?p ?o }")
+            .set("Accept", "text/csv")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap()
+            .lines()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let write = |n: usize| -> (u16, String) {
+        let body: String = (0..BATCH)
+            .map(|i| format!("<http://e/s{n}_{i}> <http://e/p> \"value {n} {i}\" .\n"))
+            .collect();
+        match ureq::post(&format!("{base}/d/data?default"))
+            .set("Content-Type", "application/n-triples")
+            .send_string(&body)
+        {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+
+    let child = start();
+    // A few MB of room, then none.
+    let filler = small.join("filler");
+    {
+        let mut f = std::fs::File::create(&filler).unwrap();
+        let chunk = vec![0u8; 1 << 20];
+        while f.write_all(&chunk).is_ok() {}
+        let _ = f.sync_all();
+        let len = f.metadata().unwrap().len();
+        f.set_len(len.saturating_sub(12 << 20)).unwrap();
+    }
+    let (mut accepted, mut refused) = (0, 0);
+    for n in 0..60 {
+        match write(n) {
+            (204, _) | (201, _) => accepted += BATCH,
+            (507, text) => {
+                assert!(text.contains("disk is full"), "{text}");
+                refused += 1;
+            }
+            (code, text) => panic!("{code}: {text}"),
+        }
+    }
+    assert!(refused > 3 && accepted > 0, "{refused} {accepted}");
+    assert_eq!(triples(), accepted);
+    stop(child);
+    // Still full: it opens, with what it accepted.
+    let child = start();
+    assert_eq!(triples(), accepted);
+    // With room again, it writes on without a restart.
+    std::fs::remove_file(&filler).unwrap();
+    assert!(write(1_000).0 < 300);
+    stop(child);
+    let child = start();
+    assert_eq!(triples(), accepted + BATCH);
+    stop(child);
+    let _ = std::fs::remove_dir_all(&small);
+}

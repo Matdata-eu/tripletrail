@@ -1552,6 +1552,33 @@ fn past_the_grant(e: &tripletrail::store::DatasetError) -> bool {
     )
 }
 
+/// A fault of the server that says its disk is full is a 507, as a write over the dataset's own
+/// quota is, and says what to do.
+fn disk_full(status: u16, message: String) -> (u16, String) {
+    // As Linux and macOS, and Windows, say it, and Rust for an error without a system's code.
+    let full = [
+        "No space left on device",
+        "Disk quota exceeded",
+        "not enough space on the disk",
+        "no storage space",
+    ];
+    if status != 500 || !full.iter().any(|f| message.contains(f)) {
+        return (status, message);
+    }
+    // See `persist::Durable` in the store.
+    let then = if message.contains("an earlier write to the write-ahead log failed") {
+        "free space on it, then restart the server"
+    } else {
+        "free space on it, then write again"
+    };
+    (
+        507,
+        format!(
+            "The server's disk is full, so nothing was written: {then}; reads still work ({message})"
+        ),
+    )
+}
+
 impl From<tripletrail::Error> for HttpError {
     fn from(e: tripletrail::Error) -> Self {
         let message = e.to_string();
@@ -2244,6 +2271,12 @@ fn handle(state: &Arc<State>, mut request: Request) {
     }
     let _running = InFlight::new(&state.in_flight);
     let started = Instant::now();
+    // Its queries stop when its client goes away (ent#251), until the answer is sent.
+    let (stop, _) = stop::Stop::new(None);
+    let _watch = (!answered_at_once(&request))
+        .then(|| stop::watch(request.socket_fd(), &stop))
+        .flatten();
+    let _answering = stop::enter(Some(Arc::clone(&stop)));
     let mut context = Context::default();
     // A trace left on this worker (by a panic between `enter` and `take`) is never another
     // request's.
@@ -2306,7 +2339,10 @@ fn handle(state: &Arc<State>, mut request: Request) {
         }
         routed => routed,
     };
+    // What a query stopped with its request failed with is the request's end, not a timeout.
+    let routed = routed.map_err(|e| stop.error().unwrap_or(e));
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
+        let (status, message) = disk_full(status, message);
         context.trip = metrics::Trip::of_error(status, &message);
         // The map's queries were all busy (#1544), or a dataset is still being opened
         // (#1580): a turn comes soon.
@@ -3981,10 +4017,11 @@ fn route(
             ogc::refresh_collections(state, &entry, reader);
             // The request's end (#878): its queries stop after --map-timeout, or when its client
             // closes the connection; what they made then is not kept.
-            let (stop, _limit) = stop::Stop::new(state.options.map_timeout);
-            let _watch = stop::watch(request.socket_fd(), &stop);
+            let stop = stop::current().unwrap_or_else(|| stop::Stop::new(None).0);
+            let _limit = stop.limit(state.options.map_timeout);
             let mut view = tiles::map_view(state, &entry, View::of(context));
             view.stop = Some(Arc::clone(&stop));
+            view.turns = true;
             let ended = |reply: Result<Reply, HttpError>| match stop.error() {
                 Some(e) => Err(e),
                 None => reply,
@@ -4957,9 +4994,12 @@ pub(crate) struct View {
     /// API, REST and search, which read through this view. `None`: the server's
     /// `--query-memory` alone. Not part of [`View::fingerprint`]: it changes no answer.
     pub(crate) query_memory: Option<u64>,
-    /// The end of the request the view reads for (#878): its queries stop with it, when it
-    /// runs past `--map-timeout` or its client goes away. Not part of [`View::fingerprint`].
+    /// The end of the request the view reads for (#878): its queries stop with it, when its
+    /// client goes away or, for the map and the OGC API, it runs past `--map-timeout`. Not part of [`View::fingerprint`].
     pub(crate) stop: Option<Arc<stop::Stop>>,
+    /// Whether its queries wait for a turn among those of the map's requests (#1544). Not part
+    /// of [`View::fingerprint`].
+    pub(crate) turns: bool,
     /// Where the request's time goes, for the slow query log (#885): its queries and steps
     /// are added here. Not part of [`View::fingerprint`].
     pub(crate) steps: Option<slow_log::Steps>,
@@ -4986,7 +5026,8 @@ impl View {
             graphs: context.readable.clone(),
             rows: context.row_rules.clone(),
             query_memory: context.limits.query_memory(None),
-            stop: None,
+            stop: stop::current(),
+            turns: false,
             steps: context.steps.clone(),
             lang: None,
         }
@@ -5023,6 +5064,7 @@ impl View {
     pub(crate) fn detached(&self) -> Self {
         Self {
             stop: None,
+            turns: false,
             steps: None,
             ..self.clone()
         }
@@ -5414,13 +5456,20 @@ fn with_query_memory(engine: Engine, limits: &limits::Limits, asked: Option<u64>
     }
 }
 
+/// `engine` for a query that stops after `timeout`, or when the client of the request this
+/// thread answers goes away (ent#251), while the [`Deadline`] is kept.
 pub(crate) fn with_deadline(engine: &Engine, timeout: Option<Duration>) -> (Engine, Deadline) {
-    let Some(timeout) = timeout else {
+    let request = stop::current();
+    if timeout.is_none() && request.is_none() {
         return (engine.clone(), Deadline::NONE);
-    };
+    }
     // Its own token, cancelled too with the request's (#878).
     let (engine, token) = engine.with_child_cancellation();
-    (engine, Deadline::after(timeout, token))
+    let deadline = match timeout {
+        Some(timeout) => Deadline::after(timeout, token.clone()),
+        None => Deadline::NONE,
+    };
+    (engine, deadline.or_end_of(request.map(|r| r.join(token))))
 }
 
 /// Media types from an `Accept` header, best first (by `q`, then order, with CSV and TSV after

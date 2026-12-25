@@ -369,3 +369,56 @@ fn without_changes_the_shapes_are_validated_as_they_are() {
     assert_eq!(new_focus(&answer), ["o1"], "{answer}");
     assert_eq!(preview(&base, "&shape=urn:x:none", &json!({})).0, 404);
 }
+
+/// Values in a named graph are not missing to the generated shapes (#2027): those are made from
+/// the graphs that are validated, and a value that is missing there is still reported when a
+/// written shape asks for it.
+#[test]
+fn values_in_named_graphs_break_no_generated_shape() {
+    let dir = tripletrail_testdir::tempdir("shapes-preview-named");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::TriG,
+            br#"@prefix ex: <http://example.com/> .
+                @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+                ex:A a ex:Cat ; rdfs:label "A" . ex:B a ex:Cat ; rdfs:label "B" .
+                <urn:g> { ex:A ex:rank 1 . ex:B ex:rank 2 }
+                <urn:h> { ex:C a ex:Cat }"#
+                .as_slice(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            location: Some(dir.join("data")),
+            admin_token: Some("admin".to_owned()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    for graphs in [
+        "",
+        "&graph=default&graph=urn:g",
+        "&graph=urn:h",
+        "&graph=default&graph=urn:g&graph=urn:h",
+    ] {
+        let (status, answer) = preview(&base, graphs, &json!({ "changes": [] }));
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["validation"]["status"], "done", "{graphs}: {answer}");
+        assert_eq!(answer["validation"]["new"], 0, "{graphs}: {answer}");
+    }
+    let written = "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.com/> .
+        ex:CatShape a sh:NodeShape ; sh:targetClass ex:Cat ; sh:property [ sh:path ex:rank ; sh:minCount 1 ] .";
+    ureq::put(&format!("{base}/$/datasets/kg/shapes/files/cat.ttl"))
+        .set("Authorization", "Bearer admin")
+        .send_string(written)
+        .unwrap();
+    let all = "&graph=default&graph=urn:g&graph=urn:h";
+    let (_, answer) = preview(&base, all, &json!({ "changes": [] }));
+    assert_eq!(new_focus(&answer), ["C"], "{answer}");
+}

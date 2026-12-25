@@ -422,6 +422,112 @@ fn queries_read_like_rdf4j() {
     );
 }
 
+/// The values a prepared update gives its variables (`$name=`, #2083) are bound, sent alone or
+/// in a transaction: a `DELETE` with a bound subject removes that subject's triples only.
+#[test]
+#[allow(clippy::result_large_err)] // the test's closures return ureq's own error
+fn an_update_s_bindings_are_bound() {
+    let base = start(None);
+    let repo = format!("{base}/repositories/kg");
+    let statements = format!("{repo}/statements");
+    let triples = || {
+        let mut rows: Vec<String> = bindings(
+            &ureq::post(&repo)
+                .set("Accept", "application/sparql-results+json")
+                .send_form(&[("query", "SELECT * { ?s ?p ?o }")])
+                .unwrap()
+                .into_string()
+                .unwrap(),
+        )
+        .iter()
+        .map(|r| {
+            ["s", "p", "o"]
+                .map(|v| r[v]["value"].as_str().unwrap().to_owned())
+                .join(" ")
+        })
+        .collect();
+        rows.sort();
+        rows
+    };
+    let update = |form: &[(&str, &str)]| write("POST", &statements).send_form(form);
+    let refused = |answer: Result<ureq::Response, ureq::Error>| match answer {
+        Err(ureq::Error::Status(400, r)) => r.into_string().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    update(&[(
+        "update",
+        "INSERT DATA { <urn:a> <urn:p> 1 . <urn:b> <urn:p> 2 . <urn:c> <urn:p> 3 }",
+    )])
+    .unwrap();
+    // A value of a variable that the update does not have is ignored, as on RDF4J.
+    let delete = "DELETE { ?s ?p ?o } WHERE { ?s ?p ?o }";
+    let answer = update(&[("update", delete), ("$s", "<urn:a>"), ("$other", "1")]).unwrap();
+    assert_eq!(answer.status(), 204);
+    assert_eq!(triples(), ["urn:b urn:p 2", "urn:c urn:p 3"]);
+    update(&[
+        ("update", "INSERT { <urn:d> <urn:p> ?v } WHERE {}"),
+        ("$v", "\"x\""),
+    ])
+    .unwrap();
+    assert_eq!(
+        triples(),
+        ["urn:b urn:p 2", "urn:c urn:p 3", "urn:d urn:p x"]
+    );
+    // With the update as the body, its values are in the URL.
+    write("POST", &statements)
+        .query("$s", "<urn:d>")
+        .set("Content-Type", "application/sparql-update")
+        .send_string("DELETE WHERE { ?s ?p ?o }")
+        .unwrap();
+    assert_eq!(triples(), ["urn:b urn:p 2", "urn:c urn:p 3"]);
+    // A value that cannot be bound refuses the update rather than run it unbound.
+    for value in ["_:b", "nonsense"] {
+        let error = refused(update(&[("update", delete), ("$s", value)]));
+        assert!(error.starts_with("MALFORMED QUERY: "), "{error}");
+    }
+    assert_eq!(triples().len(), 2);
+
+    // In a transaction, each update has values of its own for variables of the same name.
+    let begin = || {
+        write("POST", &format!("{repo}/transactions"))
+            .call()
+            .unwrap()
+            .header("Location")
+            .unwrap()
+            .to_owned()
+    };
+    let commit = |transaction: &str| {
+        write("PUT", &format!("{transaction}?action=COMMIT"))
+            .call()
+            .unwrap();
+    };
+    let transaction = begin();
+    let step = |form: &[(&str, &str)]| {
+        write("PUT", &format!("{transaction}?action=UPDATE")).send_form(form)
+    };
+    step(&[("update", delete), ("$s", "<urn:b>")]).unwrap();
+    step(&[
+        ("update", "INSERT { ?s <urn:q> ?v } WHERE {}"),
+        ("$s", "<urn:e>"),
+        ("$v", "5"),
+    ])
+    .unwrap();
+    refused(step(&[("update", delete), ("$s", "_:b")]));
+    assert_eq!(triples(), ["urn:b urn:p 2", "urn:c urn:p 3"]);
+    commit(&transaction);
+    assert_eq!(triples(), ["urn:c urn:p 3", "urn:e urn:q 5"]);
+    // As RDF4J's client sends it: the update as the body, the values in the URL.
+    let transaction = begin();
+    write("PUT", &transaction)
+        .query("action", "UPDATE")
+        .query("$s", "<urn:c>")
+        .set("Content-Type", "application/sparql-update")
+        .send_string(delete)
+        .unwrap();
+    commit(&transaction);
+    assert_eq!(triples(), ["urn:e urn:q 5"]);
+}
+
 #[test]
 fn compressed_uploads_and_fresh_blank_nodes() {
     use std::io::Write;
