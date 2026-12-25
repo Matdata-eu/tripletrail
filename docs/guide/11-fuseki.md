@@ -76,6 +76,39 @@ sparql.setReturnFormat(JSON)
 print(sparql.queryAndConvert())
 ```
 
+As on Fuseki, `/ds/query` and `/ds/sparql` take queries only. Send updates to `/ds/update`, or to
+the dataset itself, `/ds`:
+
+<!-- test: run -->
+```sh
+curl -s -w '\n%{http_code}\n' http://localhost:7878/ds/sparql \
+  --data-urlencode 'update=DELETE DATA { <urn:example:a> <urn:example:b> 1 }'
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:7878/ds \
+  --data-urlencode 'update=DELETE DATA { <urn:example:a> <urn:example:b> 1 }'
+```
+
+<!-- test: output -->
+```text
+/ds/sparql takes queries only: send updates to /ds/update
+400
+200
+```
+
+These addresses can change a dataset, when the caller may write and the dataset is not read-only:
+
+| Address | What it writes |
+|---|---|
+| `/ds/update`, `/ds` | SPARQL updates |
+| `/ds/data` | the Graph Store: `PUT`, `POST` and `DELETE` |
+| `/ds/patch` | RDF Patch |
+| `/ds/api/…`, `/ds/ogc/…`, `/ds/graphql` | records through the REST API, OGC API Features and GraphQL mutations |
+| `/ds/import/…`, `/ds/data-shape` | the CSV import, and shapes kept in the data |
+| `/repositories/ds/…` | the RDF4J API: `statements`, `transactions`, `rdf-graphs`, `namespaces` |
+| `/$/…` | the admin API |
+
+A proxy that offers queries only lets through `/ds/query` and `/ds/sparql`, and no other address.
+To decide who may write on the server itself, see [chapter 12](12-access-control.md).
+
 ## What maps to what
 
 | Fuseki | TripleTrail |

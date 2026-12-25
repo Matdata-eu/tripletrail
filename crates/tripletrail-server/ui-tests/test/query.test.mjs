@@ -179,7 +179,10 @@ test("Query: an update shows one line saying it succeeded, and a failed one its 
     // Deletes a triple the store does not hold: it succeeds and changes nothing.
     const page = await openQuery(t, "DELETE DATA { <urn:tt:none> <urn:tt:p> <urn:tt:o> }");
     await page.setViewportSize({ width, height: 900 });
+    // The tab's endpoint is /ds/sparql, which takes queries only: the update goes to /ds/update.
+    const sent = page.waitForRequest((r) => r.method() === "POST" && /\/ds\/(sparql|update)$/.test(r.url()));
     await page.click(".yasgui-runButton");
+    assert.match((await sent).url(), /\/ds\/update$/, `${width}`);
     const status = page.locator('.yasr [role="status"]');
     await status.waitFor();
     assert.equal((await status.innerText()).trim(), "Update succeeded.", `${width}`);

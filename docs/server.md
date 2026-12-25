@@ -52,7 +52,9 @@ with it (see [Ship the command in another image](guide/13-production.md#ship-the
 Every dataset `{ds}` has these endpoints, at the same paths as on Fuseki, so clients written
 for Fuseki or oxigraph-server work unchanged:
 
-- `/{ds}/query`: `GET ?query=`, `POST` form or `application/sparql-query`. Results as JSON
+- `/{ds}/query` and `/{ds}/sparql`: `GET ?query=`, `POST` form or `application/sparql-query`.
+  They take queries only, as on Fuseki: an update is answered 400 as a form and 415 as
+  `application/sparql-update`, and the message names `/{ds}/update`. Results as JSON
   (default), XML, CSV, TSV or GeoParquet by `Accept` (or `?format=json|xml|csv|tsv|parquet`);
   CONSTRUCT/DESCRIBE as
   Turtle (default), N-Triples, RDF/XML, JSON-LD, RDF/JSON (`application/rdf+json`), TriX
@@ -69,7 +71,7 @@ for Fuseki or oxigraph-server work unchanged:
   aggregate, an update sent as a query (`error at 1:22: unknown prefix foo: in
   foo:bar; declare it with PREFIX foo: <…>`). Otherwise it names the token the parser stopped
   at and the keywords it expected there.
-- `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}/sparql` and `/{ds}` take both.
+- `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}` takes queries and updates.
   An update that succeeds answers 200 with Fuseki's page. It says what it changed in the headers
   `TripleTrail-Added` and `TripleTrail-Removed`, the quads added and removed (#1521). With `Accept:
   application/json`, the body is `{"added": n, "removed": m}` instead of the page. The counts are
@@ -134,7 +136,8 @@ for Fuseki or oxigraph-server work unchanged:
   (Turtle by default, or any RDF format by `Accept`): the languages, result and input
   formats, every extension function and aggregate the engine registers, the built-in SERVICEs
   (`pgr`, `st`, `path`, `window`: each an `sd:Service` of its own that supports SPARQL 1.1
-  Query), and the named graphs. It passes the W3C Service Description tests. It is generated from the engine's registries, so new
+  Query), and the named graphs. SPARQL Update is among the languages of `/{ds}/update` and
+  `/{ds}` only, and not when the dataset is read-only. It passes the W3C Service Description tests. It is generated from the engine's registries, so new
   functions appear without anyone writing them down. A browser (`Accept: text/html`) is sent
   to the UI.
 - `/.well-known/void` (every dataset) and `/{ds}/void`: [VoID](https://www.w3.org/TR/void/)
@@ -562,7 +565,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   long request on a small machine doesn't hold up the others) is the number of worker threads
   that answer requests, and also
   the number of write threads that the requests taking a dataset's writer lock are handed to,
-  where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to `…/sparql` or the
+  where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to the
   dataset with `Content-Type: application/sparql-update`), an RDF Patch, a Graph Store write
   (`…/data`) and a REST API write. Writes to a dataset wait for one another, and a few slow
   ones (with a kept entailment, say) would otherwise hold every worker while reads queue
