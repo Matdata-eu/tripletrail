@@ -76,6 +76,9 @@ pub struct Network {
     /// Graphs without the edges a filter (`tt:constraint`, `tt:shapes`, `tt:vehicle`)
     /// rejects, by filter key, with what they read in the store; the last used last.
     constrained: Mutex<Vec<(String, FilterReads, Arc<Constrained>)>>,
+    /// What single compatibility rules say of every edge, by rule and the vehicle's values,
+    /// with what they read in the store; the last used last (#944).
+    rule_results: Mutex<Vec<(String, FilterReads, Arc<RuleResults>)>>,
     /// Vertex and edge ids in pgRouting's id order, built on first use (see [`Network::id_order`]).
     id_order: OnceLock<(Vec<u32>, Vec<u32>)>,
     /// Every vertex's position when the vertices are sorted by their text, built on first use.
@@ -125,6 +128,10 @@ pub struct Constrained {
     pub graph: Graph,
     /// Rejected edges, by edge id.
     pub disabled: Vec<bool>,
+    /// What the rules say of the edges that are left, when the request needs to know.
+    pub grades: Option<Grades>,
+    /// How many rules were checked one by one to make it.
+    pub rules_checked: usize,
     hierarchy: OnceLock<Cch>,
     /// Evaluating the constraint and filtering the graph.
     pub build: Duration,
@@ -140,6 +147,9 @@ impl Constrained {
     fn approx_bytes(&self) -> usize {
         self.graph.approx_bytes()
             + self.disabled.len()
+            + self.grades.as_ref().map_or(0, |g| {
+                g.results.len() + g.penalties.as_ref().map_or(0, |p| p.len() * 8)
+            })
             + self.hierarchy.get().map_or(0, Cch::approx_bytes)
     }
 }
@@ -174,6 +184,91 @@ impl FilterReads {
 
 /// How many constrained graphs a network keeps.
 const CONSTRAINED_CACHE: usize = 8;
+
+/// Of how many single rules a network keeps the results: two bits per edge each.
+const RULE_CACHE: usize = 256;
+
+/// What a rule, or all that are checked, say of an edge; the worst is the greatest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RuleResult {
+    #[default]
+    Pass,
+    Unknown,
+    Fail,
+}
+
+impl RuleResult {
+    /// As `tt:result` gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Unknown => "unknown",
+            Self::Fail => "fail",
+        }
+    }
+}
+
+/// What the chosen rules say of every edge, by edge id.
+#[derive(Debug)]
+pub struct Grades {
+    /// The worst result.
+    pub results: Vec<RuleResult>,
+    /// The sum of the penalties, as a multiple of the edge's cost, when the request gives any.
+    pub penalties: Option<Vec<f64>>,
+}
+
+/// What a filter does to a network.
+#[derive(Debug)]
+pub struct Filter {
+    /// The edges it rejects, by edge id.
+    pub disabled: Vec<bool>,
+    pub reads: FilterReads,
+    pub grades: Option<Grades>,
+    /// How many rules were checked one by one for it.
+    pub rules_checked: usize,
+}
+
+/// One rule's result for every edge.
+#[derive(Debug)]
+pub(crate) struct RuleResults {
+    failed: Vec<u64>,
+    unknown: Vec<u64>,
+}
+
+impl RuleResults {
+    pub(crate) fn new(edges: usize) -> Self {
+        let words = edges.div_ceil(64);
+        Self {
+            failed: vec![0; words],
+            unknown: vec![0; words],
+        }
+    }
+
+    /// Adds the result of one of the edge's focus nodes: the worst of them counts.
+    pub(crate) fn add(&mut self, edge: u32, result: RuleResult) {
+        let (word, bit) = (edge as usize / 64, 1u64 << (edge % 64));
+        match result {
+            RuleResult::Pass => {}
+            RuleResult::Unknown => self.unknown[word] |= bit,
+            RuleResult::Fail => self.failed[word] |= bit,
+        }
+    }
+
+    pub(crate) fn of(&self, edge: usize) -> RuleResult {
+        let (word, bit) = (edge / 64, 1u64 << (edge % 64));
+        if self.failed[word] & bit != 0 {
+            RuleResult::Fail
+        } else if self.unknown[word] & bit != 0 {
+            RuleResult::Unknown
+        } else {
+            RuleResult::Pass
+        }
+    }
+
+    fn approx_bytes(&self) -> usize {
+        (self.failed.len() + self.unknown.len()) * 8
+    }
+}
 
 /// One usable row of an edge set.
 struct EdgeRow {
@@ -310,6 +405,7 @@ impl Network {
             edge_rows: OnceLock::new(),
             vertex_xy: OnceLock::new(),
             constrained: Mutex::default(),
+            rule_results: Mutex::default(),
             id_order: OnceLock::new(),
             text_ranks: OnceLock::new(),
             hierarchy: OnceLock::new(),
@@ -695,6 +791,7 @@ impl Network {
             edge_rows: OnceLock::new(),
             vertex_xy: OnceLock::new(),
             constrained: Mutex::default(),
+            rule_results: Mutex::default(),
             id_order: OnceLock::new(),
             text_ranks: OnceLock::new(),
             hierarchy: OnceLock::new(),
@@ -791,7 +888,12 @@ impl Network {
     /// of its rows fails.
     pub fn constrained(&self, constraint: &str) -> Result<(Arc<Constrained>, bool), PgrError> {
         self.filtered(constraint, |n| {
-            Ok((n.constraint_rejects(constraint)?, FilterReads::Rows))
+            Ok(Filter {
+                disabled: n.constraint_rejects(constraint)?,
+                reads: FilterReads::Rows,
+                grades: None,
+                rules_checked: 0,
+            })
         })
     }
 
@@ -818,7 +920,7 @@ impl Network {
     pub fn filtered(
         &self,
         key: &str,
-        build: impl FnOnce(&Self) -> Result<(Vec<bool>, FilterReads), PgrError>,
+        build: impl FnOnce(&Self) -> Result<Filter, PgrError>,
     ) -> Result<(Arc<Constrained>, bool), PgrError> {
         {
             let mut cache = self.constrained.lock_unpoisoned();
@@ -828,11 +930,21 @@ impl Network {
             }
         }
         let start = Instant::now();
-        let (disabled, reads) = build(self)?;
-        let graph = self.graph.graph.without_edges(&disabled);
+        let Filter {
+            disabled,
+            reads,
+            grades,
+            rules_checked,
+        } = build(self)?;
+        let mut graph = self.graph.graph.without_edges(&disabled);
+        if let Some(penalties) = grades.as_ref().and_then(|g| g.penalties.as_ref()) {
+            graph = graph.with_penalties(penalties);
+        }
         let c = Arc::new(Constrained {
             graph,
             disabled,
+            grades,
+            rules_checked,
             hierarchy: OnceLock::new(),
             build: start.elapsed(),
         });
@@ -844,19 +956,45 @@ impl Network {
         Ok((c, true))
     }
 
-    /// Roughly how many bytes the filtered graphs take.
-    fn filter_bytes(&self) -> usize {
-        let filters = self.constrained.lock_unpoisoned();
-        filters.iter().map(|(_, _, c)| c.approx_bytes()).sum()
+    /// The results kept of the rule with this key (see [`Network::keep_rule`]).
+    pub(crate) fn rule(&self, key: &str) -> Option<Arc<RuleResults>> {
+        let mut cache = self.rule_results.lock_unpoisoned();
+        let i = cache.iter().position(|(k, _, _)| k == key)?;
+        cache[i..].rotate_left(1);
+        cache.last().map(|(_, _, r)| Arc::clone(r))
     }
 
-    /// Drops the filtered graphs used longest ago, but `keep` of them, until `bytes` are freed;
-    /// how many were.
+    /// Keeps what one rule says of every edge, for another choice of rules or other penalties.
+    pub(crate) fn keep_rule(&self, key: String, reads: FilterReads, results: Arc<RuleResults>) {
+        let mut cache = self.rule_results.lock_unpoisoned();
+        if cache.len() >= RULE_CACHE {
+            cache.remove(0);
+        }
+        cache.push((key, reads, results));
+    }
+
+    /// Roughly how many bytes the filtered graphs and the results of single rules take.
+    fn filter_bytes(&self) -> usize {
+        let filters = self.constrained.lock_unpoisoned();
+        let rules = self.rule_results.lock_unpoisoned();
+        filters
+            .iter()
+            .map(|(_, _, c)| c.approx_bytes())
+            .chain(rules.iter().map(|(_, _, r)| r.approx_bytes()))
+            .sum()
+    }
+
+    /// Drops the filtered graphs used longest ago, but `keep` of them, and then the results of
+    /// single rules, until `bytes` are freed; how many were.
     fn drop_filters(&self, bytes: usize, keep: usize) -> usize {
         let mut filters = self.constrained.lock_unpoisoned();
         let mut freed = 0;
         while freed < bytes && filters.len() > keep {
             freed += filters.remove(0).2.approx_bytes();
+        }
+        let mut rules = self.rule_results.lock_unpoisoned();
+        while freed < bytes && !rules.is_empty() {
+            freed += rules.remove(0).2.approx_bytes();
         }
         freed
     }
@@ -864,6 +1002,9 @@ impl Network {
     /// Drops the filtered graphs a write of quads with `predicates` may change.
     fn forget_filters(&self, predicates: &HashSet<&str>) {
         self.constrained
+            .lock_unpoisoned()
+            .retain(|(_, reads, _)| !reads.affected_by(predicates));
+        self.rule_results
             .lock_unpoisoned()
             .retain(|(_, reads, _)| !reads.affected_by(predicates));
     }

@@ -186,6 +186,18 @@ impl Graph {
         }
     }
 
+    /// The same graph with the weight of every arc raised by its edge's penalty: `weight * (1 +
+    /// penalty)` (`penalties` is indexed by edge id; ids past its end have none). Penalties are
+    /// not negative. The arcs stay, so a contraction hierarchy can be customized for the result.
+    pub fn with_penalties(mut self, penalties: &[f64]) -> Self {
+        for csr in [&mut self.fwd, &mut self.bwd] {
+            for (weight, &edge) in csr.weight.iter_mut().zip(&csr.edge) {
+                *weight *= 1.0 + penalties.get(edge as usize).copied().unwrap_or(0.0);
+            }
+        }
+        self
+    }
+
     /// Attaches vertex coordinates (used by A*). `coords.len()` must equal the vertex count.
     pub fn with_coords(mut self, coords: Vec<(f64, f64)>) -> Self {
         assert_eq!(coords.len(), self.num_vertices);

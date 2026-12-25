@@ -562,9 +562,50 @@ serves several levels of strictness. What tells the rules apart is a property of
 ```
 
 `VALUES ?rule { ex:weight ex:height }` names them. This goes for every function that takes `tt:rules`.
-Each choice has a cached filter of its own. A `?rule` that is no rule of the graph is an error, and so
+What a rule says of the edges is kept per rule, with the network: another choice for the same vehicle
+only checks the rules that were not checked before. A `?rule` that is no rule of the graph is an error, and so
 is a sub-select that gives none: with nothing to check, every edge would pass. The sub-rules of a
 record (`compat:field`, `compat:selectBy`) come with their rule and are not chosen themselves.
+
+#### Penalties instead of leaving edges out
+
+When no route passes every rule, the next question is which one is the least bad. The `?rule`
+sub-select can give each rule a price:
+
+```sparql
+[] tt:function tt:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+   tt:vehicle ex:truck ; tt:rules ex:roadRules ;
+   pgr:seq ?seq ; pgr:edge ?edge ; pgr:cost ?cost ; tt:penalty ?penalty ; tt:result ?result .
+{ SELECT ?rule ?fail ?unknown WHERE {
+    GRAPH ex:roadRules { ?rule ex:level ?level }
+    VALUES (?level ?fail ?unknown) { (ex:technical UNDEF 1) (ex:operational 10 0) } } }
+{ SELECT ?id ?source ?target ?cost WHERE { ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost } }
+```
+
+| Column | Value |
+|---|---|
+| `?fail` | a number `p` of at least 0: an edge that fails the rule stays and costs `p` times its cost more. Unbound: the edge is left out |
+| `?unknown` | the same for an edge that the rule [leaves open](#when-the-data-does-not-say). Unbound: as `tt:unknown` says, so nothing is added, or with `"fail"` it counts as a failure of the rule |
+
+So a road of 2 km that fails an operational rule counts as 22 km here, and one that fails a technical
+rule is still left out. The penalties of all rules an edge fails add up. With a large number, such as
+1000, a route that fails less goes before a shorter one. Because a penalty is a multiple of the
+cost, it does not depend on how finely the network is cut into edges, and an edge that costs 0
+gets none.
+
+The search takes the cheapest route with the penalties in it, and the answer keeps them apart:
+
+- `pgr:cost`, `pgr:agg_cost` and `pgr:route_agg_cost` are the edge set's own costs.
+- `tt:penalty` is what was added on the step.
+- `tt:result` is the worst that a checked rule says of the step's edge: `pass`, `unknown` or `fail`.
+  It is there without penalties too, for every call with a vehicle and rules.
+
+This works with `tt:route` and `pgr_dijkstra`, `pgr_dijkstraVia`, `pgr_KSP` and
+`tt:alternativeRoutes`, also with `tt:engine "ch"`. The last two order their routes by the cost with
+penalties, and `tt:max_shared` and `tt:max_stretch` compare those costs. In
+[`tt:paretoRoutes`](#multi-criteria-routes) `penalty` can be a criterion. The other functions refuse
+penalties; [`tt:compatibilityReport`](#why-an-edge-is-left-out-ttcompatibilityreport) takes the same
+sub-select without them, and gives the reasons.
 
 #### A value from somewhere else
 
@@ -958,7 +999,10 @@ one and better in one. `tt:criteria` names the cost columns of the edge set (or 
 and `?reverse_cost` the other way) and `?c_*` columns, whose value applies both ways along an
 edge. Which arcs exist still follows `?cost`/`?reverse_cost`; rows with an unbound criterion and
 arcs with a negative one are left out, and `tt:constraint`, `tt:shapes` and `tt:vehicle` filter
-as for the other functions.
+as for the other functions. `penalty` is a criterion too: what
+[the rules add](#penalties-instead-of-leaving-edges-out) to the edges' costs, so
+`tt:criteria "cost penalty"` gives the shortest route, the most compatible one and the trade-offs
+between them.
 
 ```sparql
 [] tt:function tt:paretoRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;

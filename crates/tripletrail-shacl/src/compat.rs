@@ -139,6 +139,9 @@ pub struct Compiled {
     /// skipped), in order. For the same rules, the same values compile to the same shapes,
     /// whatever the vehicle's name (#942).
     pub vehicle_values: Vec<(Term, Vec<Term>)>,
+    /// Each rule that is checked, with where its entries, and those of its sub-rules, are in
+    /// [`Compiled::vehicle_values`] (#944).
+    pub rules: Vec<(Term, std::ops::Range<usize>)>,
     /// For each shape a rule compiled to (its property shapes, and those of its `compat:field`
     /// and `compat:selectBy` sub-rules), where it came from (#951).
     pub sources: HashMap<Term, Source>,
@@ -368,10 +371,13 @@ pub fn compile_with(
     c.reads
         .extend(predicates.iter().map(|p| p.as_str().to_owned()));
     let (mut checked, mut skipped) = (0, 0);
+    let mut compared = Vec::new();
     for rule in nodes {
         c.rule = Some(rule.clone());
+        let from = c.vehicle_values.len();
         if c.rule(&rule, &shape, 0)? {
             checked += 1;
+            compared.push((rule, from..c.vehicle_values.len()));
         } else {
             skipped += 1;
         }
@@ -385,6 +391,7 @@ pub fn compile_with(
         reads: c.reads,
         vehicle_reads: c.vehicle_reads,
         vehicle_values: c.vehicle_values,
+        rules: compared,
         sources: c.sources,
         messages: c.messages,
     })
