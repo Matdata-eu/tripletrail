@@ -3897,6 +3897,10 @@ fn geometries(
                     .filter(|g| Some(g.geometry.coords_count()) == most)
                     .collect()
             };
+            if let [one] = kept[..] {
+                let geometry = tripletrail::geo::as_geojson_value(one, Some(DEGREE_DECIMALS));
+                return (f, geometry.unwrap_or_default());
+            }
             let mut texts: Vec<String> = kept
                 .into_iter()
                 .filter_map(|g| tripletrail::geo::as_geojson(g))
