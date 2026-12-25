@@ -254,6 +254,9 @@ pub fn breadth_first(graph: &Graph, root: u32, max_depth: u64) -> Vec<TreeStep> 
     let mut out = vec![TreeStep::root(root)];
     let mut next = 0;
     while next < out.len() {
+        if crate::cancel::stopped() {
+            break;
+        }
         let at = out[next];
         next += 1;
         if u64::from(at.depth) >= max_depth {
@@ -284,6 +287,9 @@ pub fn depth_first(graph: &Graph, root: u32, max_depth: u64) -> Vec<TreeStep> {
     // (index in `out` of the vertex, next arc slot)
     let mut stack = vec![(0usize, graph.fwd.offsets[root as usize] as usize)];
     while let Some(&mut (i, ref mut slot)) = stack.last_mut() {
+        if crate::cancel::stopped() {
+            break;
+        }
         let at = out[i];
         let end = graph.fwd.offsets[at.node as usize + 1] as usize;
         if u64::from(at.depth) >= max_depth || *slot >= end {

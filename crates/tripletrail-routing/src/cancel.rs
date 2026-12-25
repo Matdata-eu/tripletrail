@@ -5,42 +5,99 @@
 //! once it says so. Their result is then incomplete, so the caller must test the check itself
 //! afterwards and discard it. Outside a scope [`stopped`] is always `false`.
 //!
-//! The check is per thread: work handed to other threads takes it along with [`current`] and
+//! A scope may also have a [`Budget`]: the bytes its results may take. An algorithm whose answer
+//! can be far larger than the network (every circuit, every pair of vertices) counts what it
+//! holds with a [`Tally`], and the caller what it keeps with [`hold`]. Past the budget the work
+//! stops as it does when cancelled, and [`Budget::is_over`] says why.
+//!
+//! Both are per thread: work handed to other threads takes them along with [`current`] and
 //! a [`scope`] of its own.
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Whether the work should stop. Must be cheap and safe to call from any thread.
 pub type Check = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The bytes that the results made in a [`scope`] may take.
+#[derive(Debug)]
+pub struct Budget {
+    limit: usize,
+    held: AtomicUsize,
+    over: AtomicBool,
+}
+
+impl Budget {
+    pub fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            limit,
+            held: AtomicUsize::new(0),
+            over: AtomicBool::new(false),
+        })
+    }
+
+    /// Whether the results went past the limit, so that the work stopped.
+    pub fn is_over(&self) -> bool {
+        self.over.load(Ordering::Relaxed)
+    }
+}
+
+/// What a [`scope`] stops its work with.
+#[derive(Clone)]
+pub struct Control {
+    check: Check,
+    budget: Option<Arc<Budget>>,
+}
+
+impl Control {
+    pub fn new(check: Check) -> Self {
+        Self {
+            check,
+            budget: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_budget(self, budget: Arc<Budget>) -> Self {
+        Self {
+            budget: Some(budget),
+            ..self
+        }
+    }
+
+    fn says_stop(&self) -> bool {
+        (self.check)() || self.budget.as_ref().is_some_and(|b| b.is_over())
+    }
+}
 
 /// How many calls to [`stopped`] go by between two calls of the check.
 const EVERY: u32 = 1024;
 
 thread_local! {
-    static CHECK: RefCell<Option<Check>> = const { RefCell::new(None) };
+    static CONTROL: RefCell<Option<Control>> = const { RefCell::new(None) };
     static COUNT: Cell<u32> = const { Cell::new(0) };
     static STOPPED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `f` with `check` as this thread's cancellation check, then restores the previous one
-/// (also when `f` panics).
-pub fn scope<R>(check: Option<Check>, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Check>, bool);
+/// Runs `f` with `control` as this thread's, then restores the previous one (also when `f`
+/// panics).
+pub fn scope<R>(control: Option<Control>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Control>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            CHECK.with(|c| *c.borrow_mut() = self.0.take());
+            CONTROL.with(|c| *c.borrow_mut() = self.0.take());
             STOPPED.with(|s| s.set(self.1));
         }
     }
-    let previous = CHECK.with(|c| c.replace(check));
+    let previous = CONTROL.with(|c| c.replace(control));
     let _restore = Restore(previous, STOPPED.with(|s| s.replace(false)));
     f()
 }
 
-/// This thread's check, to pass to the threads it hands work to.
-pub fn current() -> Option<Check> {
-    CHECK.with(|c| c.borrow().clone())
+/// This thread's control, to pass to the threads it hands work to.
+pub fn current() -> Option<Control> {
+    CONTROL.with(|c| c.borrow().clone())
 }
 
 /// Whether the current work should stop. Calls the check only every [`EVERY`] calls, so it
@@ -66,17 +123,71 @@ pub fn stopped_now() -> bool {
     if STOPPED.with(Cell::get) {
         return true;
     }
-    let hit = CHECK.with(|c| c.borrow().as_ref().is_some_and(|check| check()));
+    let hit = CONTROL.with(|c| c.borrow().as_ref().is_some_and(Control::says_stop));
     if hit {
         STOPPED.with(|s| s.set(true));
     }
     hit
 }
 
+/// Counts `bytes` of results that are kept until the scope ends. `false` once the work should
+/// stop, for the budget or another reason: there is no use in keeping them then.
+pub fn hold(bytes: usize) -> bool {
+    count(bytes, true)
+}
+
+/// Whether `bytes` more, held for a while, fit in the budget next to what is kept; past it the
+/// work stops. `false` once the work should stop.
+pub fn fits(bytes: usize) -> bool {
+    count(bytes, false)
+}
+
+fn count(bytes: usize, keep: bool) -> bool {
+    if STOPPED.with(Cell::get) {
+        return false;
+    }
+    let over = CONTROL.with(|c| {
+        let control = c.borrow();
+        let Some(budget) = control.as_ref().and_then(|c| c.budget.as_ref()) else {
+            return false;
+        };
+        let held = if keep {
+            budget.held.fetch_add(bytes, Ordering::Relaxed)
+        } else {
+            budget.held.load(Ordering::Relaxed)
+        };
+        let over = held.saturating_add(bytes) > budget.limit;
+        if over {
+            budget.over.store(true, Ordering::Relaxed);
+        }
+        over
+    });
+    if over {
+        STOPPED.with(|s| s.set(true));
+    }
+    !over
+}
+
+/// The bytes an algorithm holds until it returns, against the scope's budget.
+#[derive(Default)]
+pub(crate) struct Tally(usize);
+
+impl Tally {
+    /// Counts `bytes` more. `false` once the work should stop.
+    pub(crate) fn add(&mut self, bytes: usize) -> bool {
+        self.0 = self.0.saturating_add(bytes);
+        fits(self.0)
+    }
+
+    /// [`Tally::add`] for a path.
+    pub(crate) fn path(&mut self, path: &crate::search::Path) -> bool {
+        self.add(size_of_val(path) + size_of_val(path.steps.as_slice()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn stops_inside_the_scope_only() {
@@ -84,7 +195,7 @@ mod tests {
         let f = Arc::clone(&flag);
         let check: Check = Arc::new(move || f.load(Ordering::Relaxed));
         assert!(!stopped_now());
-        scope(Some(check), || {
+        scope(Some(Control::new(check)), || {
             assert!(!stopped_now());
             flag.store(true, Ordering::Relaxed);
             assert!((0..=EVERY).any(|_| stopped()));
@@ -97,5 +208,26 @@ mod tests {
         });
         assert!(!stopped_now());
         assert!(!stopped());
+    }
+
+    #[test]
+    fn a_budget_stops_the_work_of_every_thread() {
+        let budget = Budget::new(100);
+        let control = Control::new(Arc::new(|| false)).with_budget(Arc::clone(&budget));
+        scope(Some(control), || {
+            assert!(hold(60));
+            // What is held for a while counts next to it, and not after.
+            assert!(fits(40));
+            assert!(fits(40));
+            let other = current();
+            std::thread::scope(|s| {
+                s.spawn(|| scope(other, || assert!(!hold(41))));
+            });
+            assert!(budget.is_over());
+            assert!(stopped_now());
+            assert!(!fits(0));
+        });
+        // Without a budget nothing is counted.
+        assert!(hold(usize::MAX) && fits(usize::MAX));
     }
 }
