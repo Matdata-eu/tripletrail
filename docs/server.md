@@ -67,7 +67,10 @@ for Fuseki or oxigraph-server work unchanged:
   it, and for an unknown `?format=`, the answer is 406. An ASK as CSV is Fuseki's `_askResult`
   header and the value. `DESCRIBE` gives the triples of the resource in the default graph and in
   every named graph that the caller may read, each once; `FROM` and `FROM NAMED` limit it to
-  their graphs. JSON-LD is
+  their graphs. RDF/XML writes a
+  predicate as an element, so data with a predicate that does not end in an XML name (such as
+  `http://example.com/12`) answers 406 with that predicate, or is cut off when part of the
+  answer is already sent. JSON-LD is
   `application/ld+json`: `application/json` asks for a SELECT's results only. SELECT results also
   come as Jena's Thrift (`application/sparql-results+thrift`) and Protobuf (`application/sparql-results+protobuf`),
   or `?format=thrift|protobuf`; an unbound value is `UNDEF`. A syntax error, or a wrong
@@ -6741,7 +6744,8 @@ node already stored, give it an IRI, or load its triples in one file.
 - `tripletrail dump` writes every quad of a dataset folder as N-Quads, or in `--format`;
   `--graph IRI` (or `--graph default`) writes one graph, which Turtle, N-Triples and RDF/XML
   need when the dataset has named graphs. Without it they are refused before anything is
-  written.
+  written. As with the other commands, an output file that could not be written whole (RDF/XML
+  can't hold every predicate) is removed again, and the command exits with status 1.
 - `tripletrail store info` and `tripletrail store upgrade` show the versions of a dataset
   folder's files and bring them to this build's (#516): see
   [upgrading TripleTrail](#upgrading-tripletrail).

@@ -242,7 +242,7 @@ pub(crate) fn serialize(triples: &[Triple], format: RdfFormat) -> Result<Vec<u8>
     }
     let mut writer = serializer.for_writer(Vec::new());
     for triple in triples {
-        writer.write_triple(triple)?;
+        writer.write_triple(triple).map_err(crate::io_to_http)?;
     }
     Ok(writer.finish()?)
 }
