@@ -878,6 +878,16 @@ v
 
 A few things differ on purpose:
 
+- `LOAD <address>` is not run: the server fetches nothing for an update, and answers 400. As
+  SPARQL has it, `LOAD SILENT` answers 200 all the same, and loads nothing, so change the
+  scripts that use it. Fetch the file and send it to the Graph Store instead (`PUT` replaces the
+  graph, `POST` adds to it), or load it with `tripletrail load`:
+
+  ```sh
+  curl -sL https://example.org/stations.ttl | curl -X PUT -H 'Content-Type: text/turtle' \
+    --data-binary @- 'http://localhost:7878/kg/data?graph=https://example.org/stations'
+  ```
+
 - Typed literals keep the form they were loaded in (`"100.0"` stays `"100.0"`), while
   comparisons and arithmetic go by value.
 - Without a property, `text:query` searches every indexed label property, not only

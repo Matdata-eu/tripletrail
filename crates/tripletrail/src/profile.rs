@@ -1136,7 +1136,8 @@ impl Profiler<'_> {
     }
 
     /// Whether every instance of `class` is another resource's geometry
-    /// ([`ClassProfile::geometry_nodes`]). The first instance that is not ends the read.
+    /// ([`ClassProfile::geometry_nodes`]), blank nodes that none holds aside. The first instance
+    /// that is not ends the read.
     fn geometry_nodes(&self, class: &NamedNode) -> Result<bool, Error> {
         if !is_geometry_class(class) {
             return Ok(false);
@@ -1178,6 +1179,7 @@ impl Profiler<'_> {
             .quad_ids_sorted(None, Some(rdf_type), Some(class), GraphSelector::All, 0)
             .filter(readable);
         let mut read = 0u64;
+        let mut some_held = false;
         for [node, ..] in instances {
             read += 1;
             if read.is_multiple_of(4096) {
@@ -1187,11 +1189,14 @@ impl Profiler<'_> {
                 while values.next_if(|v| *v < node).is_some() {}
                 values.peek() == Some(&node)
             });
-            if !is_held {
+            some_held |= is_held;
+            // A blank node is no record of any API, whoever holds it: under row rules that hide
+            // some features, their geometries would be an empty class (#2065).
+            if !is_held && node.kind() != tripletrail_store::Kind::Blank {
                 return Ok(false);
             }
         }
-        Ok(read > 0)
+        Ok(some_held)
     }
 
     /// As [`Profiler::geometry_nodes`], for a store without ids to read.
@@ -1201,6 +1206,7 @@ impl Profiler<'_> {
         links: &[NamedNode],
     ) -> Result<bool, Error> {
         let mut read = 0u64;
+        let mut some_held = false;
         for q in self.quads(None, Some(rdf::TYPE), Some(TermRef::from(class.as_ref()))) {
             let node = q?.subject;
             read += 1;
@@ -1215,11 +1221,12 @@ impl Profiler<'_> {
                     break;
                 }
             }
-            if !held {
+            some_held |= held;
+            if !held && !node.is_blank_node() {
                 return Ok(false);
             }
         }
-        Ok(read > 0)
+        Ok(some_held)
     }
 
     /// The paths from `start` (whose outgoing pairs are `first`) to geometry literals, each
