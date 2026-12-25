@@ -112,15 +112,16 @@ fn query_update_and_graph_store() {
     // LOAD is the request's fault, and nothing of the request is done (#2067).
     let insert = "INSERT DATA { <urn:load> <urn:load> 1 } ;";
     let load = |silent: &str| {
-        ureq::post(&format!("{base}/kg/update")).send_form(&[(
+        let sent = ureq::post(&format!("{base}/kg/update")).send_form(&[(
             "update",
             &format!("{insert} LOAD {silent} <http://127.0.0.1:1/x.ttl>"),
-        )])
+        )]);
+        let r = sent.unwrap_or_else(|e| e.into_response().unwrap());
+        (r.status(), body(r))
     };
-    let Err(ureq::Error::Status(400, r)) = load("") else {
-        panic!("LOAD was not refused");
-    };
-    assert!(body(r).contains("send it to the Graph Store"));
+    let (code, said) = load("");
+    assert_eq!(code, 400);
+    assert!(said.contains("send it to the Graph Store"), "{said}");
     let there = || {
         let r = ureq::get(&format!("{base}/kg/query"))
             .query("query", "ASK { <urn:load> ?p ?o }")
@@ -129,7 +130,7 @@ fn query_update_and_graph_store() {
         body(r.unwrap()).contains("true")
     };
     assert!(!there());
-    assert_eq!(load("SILENT").unwrap().status(), 200);
+    assert_eq!(load("SILENT").0, 200);
     assert!(there());
     ureq::post(&format!("{base}/kg/update"))
         .send_form(&[("update", "DELETE WHERE { <urn:load> ?p ?o }")])

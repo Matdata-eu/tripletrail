@@ -1341,7 +1341,7 @@ fn a_graph_write_grant_writes_only_its_graphs() {
         "COPY GRAPH <urn:wip> TO DEFAULT",
         "COPY GRAPH <urn:wip> TO GRAPH <urn:other>",
         "ADD GRAPH <urn:wip> TO GRAPH <urn:release>",
-        "LOAD <http://127.0.0.1:9/data.ttl> INTO GRAPH <urn:release>",
+        "LOAD SILENT <http://127.0.0.1:9/data.ttl> INTO GRAPH <urn:release>",
         "CLEAR GRAPH <urn:wip> ; DROP GRAPH <urn:release>",
     ] {
         assert_eq!(update("editor", refused), 403, "{refused}");
