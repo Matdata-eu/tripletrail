@@ -1035,6 +1035,8 @@ fn writes_need_the_update_token_and_cors_answers_listed_origins() {
     assert!(allowed.contains("X-API-Key"), "{allowed}");
     // A static bundle of the tools app on another site names itself (#47).
     assert!(allowed.contains("X-TripleTrail-Client"), "{allowed}");
+    // A page may read its own write from a replica (#2099).
+    assert!(allowed.contains("TripleTrail-Min-Version"), "{allowed}");
     let answer = ureq::get(&format!("{base}/ds/query?query=ASK{{}}"))
         .set("Origin", "https://ok.example")
         .call()
@@ -1043,6 +1045,7 @@ fn writes_need_the_update_token_and_cors_answers_listed_origins() {
         .header("Access-Control-Expose-Headers")
         .unwrap_or_default();
     assert!(exposed.contains("X-Result-Incomplete"), "{exposed}");
+    assert!(exposed.contains("TripleTrail-Version"), "{exposed}");
     let other = preflight("https://evil.example");
     assert_eq!(other.header("Access-Control-Allow-Origin"), None);
     assert_eq!(other.header("Access-Control-Allow-Methods"), None);

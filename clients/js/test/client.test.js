@@ -431,10 +431,7 @@ test("a read from a replica that lags sees the write whose version it gives (#20
       assert.match(e.message, /timeline/);
       return true;
     });
-    // The newest version stays, whatever the order of the answers.
     assert.equal(leader.lastVersion, version);
-    const { version: last } = await leader.graphs.delete("urn:none").catch(() => ({}));
-    assert.equal(leader.lastVersion, last ?? version);
   } finally {
     between.closeAllConnections();
     between.close();

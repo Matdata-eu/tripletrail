@@ -9,6 +9,11 @@ import pathlib
 import re
 import subprocess
 import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -441,3 +446,96 @@ def test_answers_that_break_off():
                 ds.query("SELECT * { ?s ?p ?o }", timeout=timeout)
             assert e.value.__cause__ is not None
         fake.shutdown()
+
+
+def test_a_read_from_a_replica_that_lags_sees_the_write_whose_version_it_gives(tmp_path):
+    """#2099: the replica follows its leader through a proxy that can hold the leader's answers."""
+    binary = _binary()
+    if binary is None:
+        pytest.skip("no tripletrail binary: set TRIPLETRAIL_BIN")
+    flowing = threading.Event()
+    flowing.set()
+    servers = []
+
+    def start(*args):
+        log = open(tmp_path / f"log{len(servers)}", "w+")
+        servers.append((subprocess.Popen([binary, "serve", "--bind", "127.0.0.1:0", *args], stderr=log), log))
+        for _ in range(600):
+            found = re.search(r"listening on (http://[^/ ]+)", pathlib.Path(log.name).read_text())
+            try:
+                if found:
+                    urllib.request.urlopen(found.group(1) + "/$/ready").close()
+                    return found.group(1)
+            except urllib.error.HTTPError as e:
+                e.close()  # 503: a dataset is still being opened
+            time.sleep(0.05)
+        raise AssertionError(pathlib.Path(log.name).read_text())
+
+    class Between(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked = urllib.request.Request(
+                leader_url + self.path, headers={"Authorization": self.headers["Authorization"]}
+            )
+            try:
+                answer = urllib.request.urlopen(asked)
+            except urllib.error.HTTPError as e:
+                answer = e
+            except OSError:
+                return
+            with answer:
+                body = answer.read()
+            flowing.wait()
+            self.send_response(answer.status)
+            for name, value in answer.headers.items():
+                if name.lower() not in ("content-length", "transfer-encoding", "connection"):
+                    self.send_header(name, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    between = ThreadingHTTPServer(("127.0.0.1", 0), Between)
+    between.daemon_threads = True
+    threading.Thread(target=between.serve_forever, daemon=True).start()
+    try:
+        leader_url = start("--location", str(tmp_path / "leader"), "--dataset", "kg", "--admin-token", "t")
+        leader = remote.connect(leader_url, dataset="kg", token="t")
+        assert leader.last_version is None
+        assert leader.update("INSERT DATA { <http://e/a> <http://e/p> 1 }") == {"added": 1, "removed": 0}
+        first = leader.last_version
+        replica_url = start(
+            "--location", str(tmp_path / "replica"), "--follow-token", "t",
+            "--follow", f"kg=http://127.0.0.1:{between.server_port}/kg",
+        )
+        replica = remote.connect(replica_url, dataset="kg")
+        assert replica.query("ASK { <http://e/a> <http://e/p> 1 }", min_version=first)
+
+        flowing.clear()
+        leader.load("<http://e/a> <http://e/p> 2 .", "text/turtle")
+        assert leader.last_version != first and leader.last_replicas is None
+        ask = "ASK { <http://e/a> <http://e/p> 2 }"
+        assert not replica.query(ask)
+        threading.Timer(0.3, flowing.set).start()
+        assert replica.query(ask, min_version=leader.last_version)
+        assert b'"2"' in replica.dump(min_version=leader.last_version)
+
+        # The version of another leader is an error, not an old answer.
+        with pytest.raises(remote.RemoteError, match="timeline") as refused:
+            replica.query(ask, min_version="00:" + leader.last_version.split(":", 1)[1])
+        assert refused.value.status == 503
+    finally:
+        flowing.set()
+        for process, log in reversed(servers):
+            process.terminate()
+            process.wait(timeout=30)
+            log.close()
+        between.shutdown()
+        between.server_close()
+
+
+def test_the_newest_version_is_kept():
+    later = remote._is_later
+    assert later("t:2:5", "t:1:900") and later("t:1:100", "t:1:99")
+    assert not later("t:1:99", "t:1:99") and not later("t:9:9", "u:1:1") and not later(None, "t:1:1")

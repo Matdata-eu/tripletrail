@@ -267,6 +267,9 @@ curl -H "TripleTrail-Min-Version: $version" --data-urlencode 'query=ASK { <x:a> 
   http://replica:7878/rail/query
 ```
 
+The JavaScript client and the Python package have this built in: see
+[reading your own writes](14-high-availability.md#stale-reads-and-reading-your-own-writes).
+
 To lose no answered write when the leader's machine dies, start the leader with
 `--sync-replicas 1`: each write then answers only once a replica holds it too (a millisecond or
 two more per write), and its `TripleTrail-Replicas` header says how many do. If no replica answers

@@ -394,9 +394,11 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (`TRIPLETRAIL_NO_WARM_UP`) leaves all of them to the first query or map request that needs them. A dataset that is not on
   TripleTrail's store keeps no such caches and is skipped.
 - `--cors <origin>` (repeatable) allows cross-origin requests from those origins, `--cors`
-  alone from every origin. Pages may send `Authorization`, `Content-Type`, `Accept` and `X-API-Key`, and
+  alone from every origin. Pages may send `Authorization`, `Content-Type`, `Accept`, `X-API-Key` and
+  `TripleTrail-Min-Version`, and
   read `X-Result-Incomplete`, `X-Cache`, `X-Truncated`, `Server`, `TripleTrail-Violations`,
-  `TripleTrail-Warning` and `TripleTrail-Tile-Version` from answers. Every answer
+  `TripleTrail-Warning`, `TripleTrail-Version`, `TripleTrail-Replicas` and
+  `TripleTrail-Tile-Version` from answers. Every answer
   carries `Server: TripleTrail/<version>`, which names the engine so that query tools can
   recognise it: MatGUI's Explain view (from 6.15.0) and YASGUI's explain plugin (from 1.1.0)
   then ask `/{ds}/explain` for the plan.
@@ -2335,7 +2337,9 @@ until it has applied the leader's log that far, for up to 10 s, then answers `50
 counts under the dataset's `maxConcurrent`, and at most half of the server's `--threads` wait
 at once (over all its replicas): past that, and for a version of another timeline (the leader's dataset was
 replaced), the replica answers `503` at once. Datasets that are not replicas ignore the
-header.
+header. The [JavaScript client](library.md#javascript-client) (`minVersion`) and the
+[Python package](../python/README.md#a-server-workspaces-and-datasets) (`min_version`) send it for
+you (#2099), and with `--cors` a page may read and send both headers.
 
 **Synchronous replicas.** With `--sync-replicas N` (`TRIPLETRAIL_SYNC_REPLICAS`, default 0) on the
 leader, a write to an on-disk dataset answers only once N replicas hold it, so losing the leader

@@ -202,14 +202,14 @@ const { variables, rows, incomplete } = await kg.select("SELECT * { ?s ?p ?o }")
 | `select(q, options)` | `POST /{ds}/query`: `{variables, rows, incomplete}`, each row a map from variable to SPARQL JSON term; `incomplete` when the row budget cut the answer (`partial: true`) |
 | `ask(q)`, `construct(q, {accept})` | a boolean; RDF text (N-Triples unless `accept` names another format) |
 | `query(q, {accept})` | the raw `Response` |
-| `update(u, {bindings, usingGraphs, usingNamedGraphs})` | `POST /{ds}/update`: what it changed, net, as `{added, removed}`, or `null` when the server doesn't say (a caller who may not read the whole dataset, a dataset on Oxigraph's store) |
-| `graphs.get/put/post/delete(graph, …)` | the Graph Store Protocol on `/{ds}/data`; `null` is the default graph |
+| `update(u, {bindings, usingGraphs, usingNamedGraphs})` | `POST /{ds}/update`: what it changed, net, as `{added, removed}` (and `version` and `replicas`, below), or `null` when the server doesn't say (a caller who may not read the whole dataset, a dataset on Oxigraph's store) |
+| `graphs.get/put/post/delete(graph, …)` | the Graph Store Protocol on `/{ds}/data`; `null` is the default graph. The writes give `{version, replicas}` |
 | `admin.ping/ready/server/datasets/dataset/stats` | `/$/ping`, `/$/ready` (no throw on 503), `/$/server`, `/$/datasets`, `/$/datasets/{name}`, `/$/stats` |
 | `admin.createDataset(name, {type, location, mode, aliasOf, …})`, `admin.deleteDataset(name, {deleteFiles, force})` | `POST`/`DELETE /$/datasets` |
 | `dataset(name)` | the same client for another dataset |
 
 Query options: `bindings`, `defaultGraphs`, `namedGraphs` (the protocol's `default-graph-uri` and
-`named-graph-uri`), `timeout` (seconds), `maxRows`, `partial`, `signal` (an `AbortSignal`: on
+`named-graph-uri`), `timeout` (seconds), `maxRows`, `partial`, `minVersion`, `signal` (an `AbortSignal`: on
 Linux the server stops the query too).
 An option that a call doesn't have is a `TypeError`.
 `bindings` (#1722), for queries and updates, gives values to variables without writing them into
@@ -226,6 +226,22 @@ number (a `bigint` for an integer beyond 2^53), a boolean or the text of a term 
 its N-Triples text, `<<( <urn:s> <urn:p> "o" )>>`), and `toValues(result)` does that for every row.
 In a row itself the `value` of a triple term is an object with `subject`, `predicate` and
 `object`; the type `Term` tells the kinds of term apart by `type`.
+
+A replica may lag its leader by a moment. To read your own write from one, give the write's
+`version` as `minVersion` (#2099), also for `graphs.get`:
+
+```js
+const leader = new TripleTrail("http://leader:7878", { dataset: "rail", token });
+const replica = new TripleTrail("http://replica:7878", { dataset: "rail" });
+const { version } = await leader.update("INSERT DATA { <urn:a> <urn:b> 1 }");
+await replica.ask("ASK { <urn:a> <urn:b> 1 }", { minVersion: version }); // true
+```
+
+The replica waits until it holds that write. If it doesn't within 10 seconds, or follows another
+leader by now, the call throws a `TripleTrailError` with status 503: read from the leader then. The
+version is there for datasets on disk, `replicas` (how many replicas hold the write) on a server with
+`--sync-replicas`. `lastVersion` of the client is the version of the newest write made with it, also
+when `update` gives `null`. See [read replicas](server.md) for the headers behind this.
 
 In Node, `graphs.put` and `graphs.post` also take a stream, which is sent as it is read. A large
 file then never is in memory as a whole:
