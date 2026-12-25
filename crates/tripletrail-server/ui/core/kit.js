@@ -190,4 +190,15 @@ function gridRoles(holder) {
   }
 }
 
-export { gridRoles, showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };
+/** The page's "Skip to the content" link: the focus goes to `<main>`, without the link's `#main`
+ *  in the address, whose hash the Query and Map pages use for what they show. */
+function skipLink() {
+  document.querySelector(".skip-link")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    const main = document.getElementById("main");
+    main.tabIndex = -1;
+    main.focus();
+  });
+}
+
+export { skipLink, gridRoles, showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };

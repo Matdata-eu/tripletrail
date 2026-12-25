@@ -254,6 +254,24 @@ test("the features in view list the map as text, and open one by keyboard", asyn
   await page.frameLocator("#map-detail iframe").getByText("Brussels-South").first().waitFor();
 });
 
+test("Search with its More menu, and a long GraphQL query, pass axe (#2105)", async (t) => {
+  const page = await open(t);
+  const classes = [...Array(14)].map((_, i) => ({ id: "C" + i, title: "Class " + i, class: EX + "C" + i, count: 60 - i, geometry: false, properties: [] }));
+  await page.route(/\/ds\/search\/classes/, (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ classes }) }));
+  await page.route(/\/ds\/search\/results/, (route) => route.fulfill({ contentType: "application/json",
+    body: JSON.stringify({ class: "C0", title: "Class 0", count: 0, offset: 0, more: false, columns: [], sparql: "", rows: [] }) }));
+  await page.goto(base + "/~/ds/search");
+  await page.getByRole("button", { name: "More (10)" }).waitFor();
+  await passes(page, "search with More", { axeOnly: true });
+  await page.getByRole("button", { name: "More (10)" }).click();
+  await passes(page, "search with More open", { axeOnly: true });
+  await page.goto(base + "/~/ds/graphql");
+  await page.locator(".cm-content").click();
+  await page.keyboard.insertText("{\n" + "  # a line\n".repeat(120) + "}");
+  await page.waitForFunction(() => { const s = document.querySelector(".cm-scroller"); return s.scrollHeight > s.clientHeight + 20; });
+  await passes(page, "a long GraphQL query", { axeOnly: true });
+});
+
 test("the graph as a list names each node and its links, and opens a node by keyboard", async (t) => {
   const page = await open(t);
   await page.goto(base + "/~/ds/explore?iri=" + BXS);
