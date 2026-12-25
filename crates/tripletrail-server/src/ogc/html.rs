@@ -468,7 +468,8 @@ struct Axes {
     geographic: bool,
 }
 
-/// An SVG sketch of the geometries: each feature a link, fitted to their bounds.
+/// An SVG sketch of the geometries: each feature a link, fitted to their bounds. A group and
+/// not an image, in which a screen reader finds no links (#1820).
 fn sketch(shapes: &[(String, String, &Value)], axes: Axes) -> String {
     let mut parts: Vec<Vec<Part>> = Vec::with_capacity(shapes.len());
     let (mut min, mut max) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
@@ -508,7 +509,7 @@ fn sketch(shapes: &[(String, String, &Value)], axes: Axes) -> String {
     let at = |p: &[f64; 2]| ((p[0] * shrink - min[0]) * scale, (max[1] - p[1]) * scale);
     let pad = 8.0;
     let mut out = format!(
-        "<svg class=\"sketch\" viewBox=\"{:.1} {:.1} {:.1} {:.1}\" role=\"img\" aria-label=\"The geometries\">",
+        "<svg class=\"sketch\" viewBox=\"{:.1} {:.1} {:.1} {:.1}\" role=\"group\" aria-label=\"The geometries\">",
         -pad,
         -pad,
         width + 2.0 * pad,
