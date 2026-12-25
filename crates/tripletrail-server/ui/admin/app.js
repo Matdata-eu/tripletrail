@@ -106,8 +106,13 @@
       if (e.target === d || e.target.closest("[data-close]")) d.close();
     });
   }
+  // The question asked last, until it is answered: answers it with what the dialog closed with.
+  let answer = null;
   function confirmDialog(title, text, extra) {
     const d = $("#confirm-dialog");
+    // The browser sends "close" a moment after the dialog closed. A question asked before that
+    // answers the one before it first, which then can't take its answer (#1963).
+    if (answer) answer();
     $("#confirm-title").textContent = title;
     $("#confirm-text").textContent = text;
     $("#confirm-extra").hidden = !extra;
@@ -115,8 +120,16 @@
     if (extra) $("#confirm-extra span").textContent = extra;
     d.returnValue = "";
     d.showModal();
-    return new Promise((resolve) => d.addEventListener("close", () =>
-      resolve(d.returnValue === "ok" ? { ok: true, checked: $("#confirm-check").checked } : { ok: false }), { once: true }));
+    return new Promise((resolve) => {
+      const closed = () => { if (!d.open) own(); };
+      const own = () => {
+        d.removeEventListener("close", closed);
+        answer = null;
+        resolve(d.returnValue === "ok" ? { ok: true, checked: $("#confirm-check").checked } : { ok: false });
+      };
+      answer = own;
+      d.addEventListener("close", closed);
+    });
   }
 
   // ---------- admin token ----------

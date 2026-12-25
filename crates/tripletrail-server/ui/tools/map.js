@@ -397,10 +397,10 @@ async function render(shared, args) {
   state.onlyShaped = !!style.metadata && style.metadata["tripletrail:generatedShapes"] === false;
   viewPicker(views, state.views, collections, state, apply);
   legend(layers, collections, name, tiles, state);
-  const zoomNote = () => {
+  zoomNote = () => {
     const z = map.getZoom();
     for (const row of layers.querySelectorAll("[data-min]")) row.classList.toggle("map-off", z < Number(row.dataset.min));
-    status.textContent = `zoom ${z.toFixed(1)}`;
+    status.textContent = `zoom ${z.toFixed(1)}` + (seeking ? ", finding where the data is…" : "");
   };
   map.on("zoomend", zoomNote);
   map.on("load", zoomNote);
@@ -1158,23 +1158,48 @@ function startOf(ds) {
   return [zoom, lat, lon].every(Number.isFinite) ? { zoom, center: [lon, lat] } : null;
 }
 
-/** Fits the map to the collections' extents (from the OGC API), or keeps the start view. */
+/** The box of the collections' extents (from the OGC API), or null, and whether some have none:
+ *  the server reads them in the background, and answers without those it has not read yet. */
+async function dataBox(ds) {
+  const out = await getJson(service(ds, "ogc/collections"));
+  let box = null, missing = false;
+  for (const c of out.collections || []) {
+    const b = c.extent && c.extent.spatial && c.extent.spatial.bbox && c.extent.spatial.bbox[0];
+    if (!b || b.length < 4 || !b.every(Number.isFinite)) { missing = true; continue; }
+    box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.max(box[2], b[2]), Math.max(box[3], b[3])] : b.slice(0, 4);
+  }
+  return { box, missing };
+}
+
+/** How long to wait before asking the extents again while some are missing (#1947), in ms. */
+const FIT_AGAIN = [1000, 2000, 4000, 8000];
+let fits = 0; // the fits begun: a new one ends the one before
+let seeking = false; // whether the map waits for the extents to know where the data is
+let zoomNote = () => {};
+
+/** Fits the map to the collections' extents, or keeps the start view. Extents that the server
+ *  does not have yet are asked again, unless the map has been moved meanwhile. */
 async function fit(ds, animate) {
+  const m = map, turn = ++fits;
+  const camera = () => { const c = m.getCenter(); return [c.lng, c.lat, m.getZoom()].join(); };
+  let at = camera(), done = "";
+  const note = (on) => { if (turn === fits && m === map) { seeking = on; zoomNote(); } };
   try {
-    const out = await getJson(service(ds, "ogc/collections"));
-    let b = null;
-    for (const c of out.collections || []) {
-      const bbox = c.extent && c.extent.spatial && c.extent.spatial.bbox && c.extent.spatial.bbox[0];
-      if (!bbox || bbox.length < 4 || !bbox.every(Number.isFinite)) continue;
-      b = b ? [Math.min(b[0], bbox[0]), Math.min(b[1], bbox[1]), Math.max(b[2], bbox[2]), Math.max(b[3], bbox[3])] : bbox.slice(0, 4);
+    for (const wait of [...FIT_AGAIN, 0]) {
+      const { box: b, missing } = await dataBox(ds);
+      if (m !== map || shown !== ds || turn !== fits || camera() !== at) return;
+      const start = startOf(ds);
+      if (b && b.join() !== done && !(start && (b[2] - b[0] >= 180 || b[3] - b[1] >= 90))) {
+        done = b.join();
+        m.fitBounds([[b[0], Math.max(b[1], -85)], [b[2], Math.min(b[3], 85)]], { padding: 40, maxZoom: 16, animate: !!animate });
+        if (animate) return; // the camera is on its way: where it was says nothing of a move
+      } else if (start && !done) m.jumpTo(start);
+      if (!missing || !wait) return;
+      at = camera();
+      note(!b);
+      await new Promise((r) => setTimeout(r, wait));
     }
-    const start = startOf(ds);
-    if (start && (!b || b[2] - b[0] >= 180 || b[3] - b[1] >= 90)) {
-      if (map && shown === ds) map.jumpTo(start);
-      return;
-    }
-    if (b && map && shown === ds) map.fitBounds([[b[0], Math.max(b[1], -85)], [b[2], Math.min(b[3], 85)]], { padding: 40, maxZoom: 16, animate: !!animate });
-  } catch (e) { /* the world view stays */ }
+  } catch (e) { /* the world view stays */ } finally { note(false); }
 }
 
 /** The number of feature `iri` in a generalised low-zoom tile, which carries no IRI. */
@@ -1476,6 +1501,9 @@ function leave() {
   inViewKey = "";
   // Removing the map removes its controls, the tools' key listener with them.
   if (map) { map.remove(); map = null; }
+  fits++;
+  seeking = false;
+  zoomNote = () => {};
   stopVersion();
   tileVersion = null;
   tools = null;

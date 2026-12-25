@@ -30,6 +30,9 @@ pub struct DataShapes {
     pub graph: Graph,
     /// The graphs each named node shape is in (`None`: the default graph).
     pub homes: BTreeMap<NamedNode, BTreeSet<Option<NamedNode>>>,
+    /// The profiles the graphs declare (`a tts:Profile`) or `graph` puts a shape in
+    /// (`tts:inProfile`) (#1922).
+    pub profiles: BTreeSet<NamedNode>,
     /// Node shapes found, before the cap.
     pub found: usize,
     /// Whether the cap left some out.
@@ -308,13 +311,34 @@ impl Reader<'_> {
             }
         }
         self.prefixes(&mut graph)?;
+        let profiles = self.profiles(&graph)?;
         Ok(DataShapes {
             graph,
             homes,
+            profiles,
             found: total,
             cut: total > MAX_DATA_SHAPES || triples >= MAX_TRIPLES,
             generation: None,
         })
+    }
+
+    /// The profiles that the graphs read declare, and those `graph` puts a shape in.
+    fn profiles(&self, graph: &Graph) -> Result<BTreeSet<NamedNode>, Error> {
+        let tts = |local: &str| NamedNode::new_unchecked(format!("{}{local}", crate::shapes::TTS));
+        let mut out: BTreeSet<NamedNode> = graph
+            .triples_for_predicate(&tts("inProfile"))
+            .filter_map(|t| match t.object {
+                TermRef::NamedNode(n) => Some(n.into_owned()),
+                _ => None,
+            })
+            .collect();
+        let profile: Term = tts("Profile").into();
+        for q in self.quads(None, Some(rdf::TYPE), Some(profile.as_ref())) {
+            if let NamedOrBlankNode::NamedNode(n) = q?.subject {
+                out.insert(n);
+            }
+        }
+        Ok(out)
     }
 
     /// Adds the prefixes that the SPARQL constraints of `graph` take from other nodes (#1723):

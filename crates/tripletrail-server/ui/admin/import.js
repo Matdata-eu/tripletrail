@@ -160,10 +160,10 @@ window.TripleTrailImport = (function () {
     status("Reading…");
     try {
       const u = JSON.parse(await send("POST", base() + "?name=" + encodeURIComponent(was.name) + "&options=" + encodeURIComponent(options)
-        + "&namespace=" + encodeURIComponent($("imp-ns").value.trim()), was.body));
+        + "&namespace=" + encodeURIComponent($("imp-ns").value.trim()) + (was.entry ? "&file=" + encodeURIComponent(was.entry) : ""), was.body));
       if (upload !== was) { send("DELETE", base() + "/" + u.id).catch(() => { /* gone already */ }); return; }
       forget();
-      upload = Object.assign(u, { file: was.file, sample: was.sample, body: was.body });
+      upload = Object.assign(u, { entry: u.file, file: was.file, sample: was.sample, body: was.body });
       show();
       $("imp-separator").focus();
     } catch (e) {
