@@ -182,8 +182,9 @@ version by name. No change to the store format is planned between this candidate
 - A GeoSPARQL function of two geometries in different coordinate systems no longer runs for minutes, or
   out of memory, for a line that goes to and fro many times or has coordinates that are not on earth.
   `st:ST_Segmentize` gives no value when it would add more than 10 million points (#1966).
-- `st:ST_AsEncodedPolyline` gives no value for coordinates that are too large for an encoded polyline.
-  Before, it gave a polyline of other coordinates (#1990).
+- `st:ST_AsEncodedPolyline` gives no value for coordinates that are too large for an encoded polyline,
+  and `st:ST_LineFromEncodedPolyline` none for a text with such coordinates. Before, they gave other
+  coordinates (#1990, #1993).
 - `st:ST_SnapToGrid` writes clean decimals on a grid such as 0.000001: `50.942883`, not
   `50.942882999999995` (#1798).
 - A query in which an `st:` function gets geometries in two coordinate systems says so: the
