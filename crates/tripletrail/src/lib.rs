@@ -1205,7 +1205,11 @@ struct SpatialState {
     costed: AtomicBool,
     /// Whether the cost model may answer a join of two large sides with the sweep-line join.
     sweep: AtomicBool,
+    /// Changed with [`SpatialState::keep`] only.
     index: Mutex<Option<Arc<SpatialIndex>>>,
+    /// Whether `index` holds one, to ask without its lock: a write holds that while it patches
+    /// the index (#1999).
+    built: AtomicBool,
     /// Held while the index is built, so queries that need it wait for one build instead
     /// of each starting their own. Writes never take it.
     build: Mutex<()>,
@@ -1255,6 +1259,14 @@ struct SpatialState {
     union_default_graph: AtomicBool,
     /// Compiled row rules (#202), see [`Engine::compile_row_rules_cached`].
     row_filters: Mutex<row_rules::Cache>,
+}
+
+impl SpatialState {
+    /// Puts `new` in place of the index whose lock is `index`.
+    fn keep(&self, index: &mut Option<Arc<SpatialIndex>>, new: Option<Arc<SpatialIndex>>) {
+        self.built.store(new.is_some(), Ordering::SeqCst);
+        *index = new;
+    }
 }
 
 /// The spatial index's saves beside the checkpoints (#491).
@@ -4626,7 +4638,7 @@ impl Engine {
         if let Some(i) = index.as_mut()
             && geometries(i).is_err()
         {
-            *index = None;
+            self.spatial.keep(&mut index, None);
             dropped = true;
         }
         // With the index, so a reader never sees the patched index at the old generation.
@@ -4684,7 +4696,7 @@ impl Engine {
             });
             let mut index = self.spatial.index.lock_unpoisoned();
             if self.spatial.generation.load(Ordering::SeqCst) == generation {
-                *index = Some(Arc::clone(&built));
+                self.spatial.keep(&mut index, Some(Arc::clone(&built)));
                 self.spatial
                     .indexed_at
                     .store(quads_at.unwrap_or(u64::MAX), Ordering::SeqCst);
@@ -5217,7 +5229,7 @@ impl Engine {
         let mut index = self.spatial.index.lock_unpoisoned();
         self.spatial.generation.fetch_add(1, Ordering::SeqCst);
         self.spatial.indexed_at.store(u64::MAX, Ordering::SeqCst);
-        *index = None;
+        self.spatial.keep(&mut index, None);
         drop(index);
         if self.spatial.warm.load(Ordering::Relaxed) {
             self.build_index_in_background();
@@ -5304,12 +5316,10 @@ impl Engine {
         self.spatial.index.lock_unpoisoned().is_some()
     }
 
-    /// Whether the spatial index is built: a spatial query would not wait for it.
+    /// Whether the spatial index is built: a spatial query would not build it, nor wait for a
+    /// build. It stays built while a write patches it. Never waits itself.
     pub fn spatial_index_ready(&self) -> bool {
-        self.spatial
-            .index
-            .try_lock()
-            .is_ok_and(|index| index.is_some())
+        self.spatial.built.load(Ordering::SeqCst)
     }
 
     /// Roughly the heap memory the engine holds for its dataset, by part (#225): what a
@@ -5411,7 +5421,7 @@ impl Engine {
                     let mut index = self.spatial.index.lock_unpoisoned();
                     self.spatial.generation.fetch_add(1, Ordering::SeqCst);
                     self.spatial.evictions.fetch_add(1, Ordering::SeqCst);
-                    *index = None;
+                    self.spatial.keep(&mut index, None);
                     drop(index);
                     self.spatial.views.lock_unpoisoned().clear();
                 }
@@ -6675,6 +6685,19 @@ mod background_index_tests {
             "the index is built again after the failed builds"
         );
         assert_eq!(engine.spatial.failing_builds.load(Ordering::SeqCst), 0);
+    }
+
+    /// #1999: an index in use, or being patched by a write, is still built.
+    #[test]
+    fn an_index_whose_lock_is_held_is_ready() {
+        let engine = Engine::new_tripletrail();
+        assert!(!engine.spatial_index_ready(), "not built yet");
+        engine.spatial_index().unwrap();
+        let held = engine.spatial.index.lock_unpoisoned();
+        assert!(engine.spatial_index_ready());
+        drop(held);
+        engine.invalidate();
+        assert!(!engine.spatial_index_ready(), "dropped, and not warm");
     }
 
     /// Writes while builds keep failing leave one thread retrying, and it ends with the
