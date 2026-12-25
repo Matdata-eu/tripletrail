@@ -559,6 +559,9 @@ version by name. No change to the store format is planned between this candidate
   each edge only as it was drawn, and could answer 0 (#2024).
 - The flow functions add up capacities with decimals exactly. They cut the decimals off, so that
   two edges of 6.3 carried 12 instead of 12.6 (#2025).
+- The Map page, asking for a tile within a moment of a write, could keep it as it was before
+  that write, until the next one or a reload. It now asks again once the server's map is up to
+  date, which `/{ds}/tiles/version` says with `tilesBehind` (#2184).
 - `pgr_edgeDisjointPaths` with `pgr:directed false` no longer gives two paths over the same edge
   when the edges have a reverse cost (#2034).
 
