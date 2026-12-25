@@ -399,6 +399,7 @@ progress { width: 100%; height: 6px; accent-color: var(--brand-fill); margin-top
 #yasgui { flex: 1; min-height: 0; }
 #yasgui > .yasgui { min-height: 460px; }
 #yasgui .loading { padding: 24px; }
+#yasgui .query-warning { margin: 8px 0; padding: 8px 12px; border-left: 3px solid var(--warn); }
 #yasgui .update-result { margin: 12px 0; padding: 8px 12px; border-left: 3px solid var(--ok); }
 
 /* map page (#139) */
