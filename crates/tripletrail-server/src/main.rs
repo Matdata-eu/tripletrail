@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tripletrail::Engine;
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
 use tripletrail::oxigraph::model::{NamedNode, NamedNodeRef};
 use tripletrail::oxigraph::store::Store;
@@ -2670,7 +2671,7 @@ fn validate(
                 results += 1;
             }
             if error.is_none()
-                && let Err(e) = writer.serialize_triple(&t)
+                && let Err(e) = writer.write_triple(&t)
             {
                 error = Some(e);
             }
@@ -2799,7 +2800,7 @@ fn entail(
         .store()
         .quads_for_pattern(None, None, None, Some(into.as_ref().into()))
     {
-        writer.serialize_triple(&tripletrail::oxigraph::model::Triple::from(q?))?;
+        writer.write_triple(&tripletrail::oxigraph::model::Triple::from(q?))?;
     }
     writer.finish()?;
     Ok(())
@@ -2948,7 +2949,7 @@ fn infer(
         let mut writer =
             RdfSerializer::from_format(format).for_writer(std::io::BufWriter::new(out));
         for t in inferred.iter() {
-            writer.serialize_triple(t)?;
+            writer.write_triple(t)?;
         }
         writer.finish()?;
     }

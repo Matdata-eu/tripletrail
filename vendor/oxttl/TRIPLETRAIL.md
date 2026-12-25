@@ -23,6 +23,11 @@ PR 2019) before an oxttl release has it (0.2.6 does not).
    in `src/trig.rs`; upstream's `test_write` expects `<http://example.com/p/o.>` where upstream
    writes `exl:o\.`.
 
+3. **Language tags are written in the form of RFC 5646** (`src/language.rs`, used by
+   `src/ntriples.rs`, `src/nquads.rs` and `src/trig.rs`, #2073): `"colour"@en-GB`, as Jena
+   does, where oxrdf keeps and prints `en-gb`. The module is public: the other vendored crates
+   and TripleTrail's own writers use it. The terms themselves, and `Display`, stay as they are.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxttl: copy it over `src/` and apply the `tripletrail:` changes again (if

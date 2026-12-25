@@ -1996,7 +1996,8 @@ fn field_value(
         let mut map: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         for t in terms {
             if let Term::Literal(l) = t {
-                map.entry(l.language().unwrap_or("@none").to_owned())
+                let lang = l.language().unwrap_or("@none");
+                map.entry(tripletrail::language::format_language_tag(lang).into_owned())
                     .or_default()
                     .push(l.value().into());
             }

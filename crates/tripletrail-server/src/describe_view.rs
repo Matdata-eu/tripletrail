@@ -2554,7 +2554,9 @@ fn value_json(v: &Value) -> Json {
     match v {
         Value::Iri(l) => json!({"type": "uri", "value": l.iri.as_str(), "label": l.label}),
         Value::Literal(l) => match l.language() {
-            Some(lang) => json!({"type": "literal", "value": l.value(), "xml:lang": lang}),
+            Some(lang) => {
+                json!({"type": "literal", "value": l.value(), "xml:lang": tripletrail::language::format_language_tag(lang)})
+            }
             None => {
                 json!({"type": "literal", "value": l.value(), "datatype": l.datatype().as_str()})
             }
@@ -2727,7 +2729,11 @@ fn html_value(out: &mut String, links: &PageLinks<'_>, v: &Value, viewer: &str) 
         Value::Literal(l) => {
             let _ = write!(out, "<span class=\"lit\">{}</span>", escape(l.value()));
             if let Some(lang) = l.language() {
-                let _ = write!(out, " <small class=\"dt\">@{}</small>", escape(lang));
+                let _ = write!(
+                    out,
+                    " <small class=\"dt\">@{}</small>",
+                    escape(&tripletrail::language::format_language_tag(lang))
+                );
             } else if l.datatype() != xsd::STRING {
                 let _ = write!(
                     out,

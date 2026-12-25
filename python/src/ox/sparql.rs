@@ -2,6 +2,7 @@
 // MIT OR Apache-2.0, Copyright (c) Oxigraph contributors. Classes registered in the `tripletrail`
 // module instead of `pyoxigraph`; see python/src/ox/README.md.
 
+use tripletrail::language::WriteFormatted as _;
 use crate::ox::errors::map_storage_error;
 use crate::ox::io::*;
 use crate::ox::model::*;
@@ -573,7 +574,7 @@ impl PyQueryTriples {
                 py.detach(move || {
                     let mut serializer = RdfSerializer::from_format(format).for_writer(output);
                     for triple in &mut self.inner.0 {
-                        serializer.serialize_triple(&triple.map_err(map_evaluation_error)?)?;
+                        serializer.write_triple(&triple.map_err(map_evaluation_error)?)?;
                     }
                     Ok(serializer.finish()?)
                 })

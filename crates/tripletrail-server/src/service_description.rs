@@ -10,6 +10,7 @@
 
 use crate::HttpError;
 use tripletrail::Engine;
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{JsonLdProfileSet, RdfFormat, RdfSerializer};
 use tripletrail::oxigraph::model::vocab::{rdf, rdfs, xsd};
 use tripletrail::oxigraph::model::{
@@ -241,7 +242,7 @@ pub(crate) fn serialize(triples: &[Triple], format: RdfFormat) -> Result<Vec<u8>
     }
     let mut writer = serializer.for_writer(Vec::new());
     for triple in triples {
-        writer.serialize_triple(triple)?;
+        writer.write_triple(triple)?;
     }
     Ok(writer.finish()?)
 }

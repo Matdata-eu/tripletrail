@@ -373,7 +373,7 @@ fn term_json(t: TermRef<'_>) -> Value {
         TermRef::Literal(l) => {
             let dt = l.datatype();
             if let Some(lang) = l.language() {
-                json!({ "value": l.value(), "lang": lang })
+                json!({ "value": l.value(), "lang": tripletrail::language::format_language_tag(lang) })
             } else if dt == xsd::STRING {
                 json!(l.value())
             } else if dt == xsd::BOOLEAN {
@@ -524,7 +524,11 @@ pub(crate) fn of(
                 let mut by_lang = serde_json::Map::new();
                 for v in &values {
                     if let TermRef::Literal(l) = v {
-                        by_lang.insert(l.language().unwrap_or("").to_owned(), json!(l.value()));
+                        let lang = l.language().unwrap_or("");
+                        by_lang.insert(
+                            tripletrail::language::format_language_tag(lang).into_owned(),
+                            json!(l.value()),
+                        );
                     }
                 }
                 let first = by_lang
