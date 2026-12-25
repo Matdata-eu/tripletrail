@@ -914,14 +914,15 @@ impl Auth {
     /// Removes the API key whose id (the first 8 hex digits of its hash, as the access pages
     /// show it) is `id` from the configuration's `apiKeys`, asked by `caller`, who signed in with
     /// the key `own`. The last credential of the group `tripletrail:admin` stays, and the
-    /// caller's own key goes only when `confirmed` (#2103).
+    /// caller's own key goes only when `confirmed` (#2103). Answers the key's id and what the
+    /// configuration had for it.
     pub(crate) fn revoke_key(
         &self,
         id: &str,
         caller: Option<&Caller>,
         own: Option<&str>,
         confirmed: bool,
-    ) -> Result<(), HttpError> {
+    ) -> Result<(String, serde_json::Value), HttpError> {
         let id = id.to_ascii_lowercase();
         if self.builtin.iter().any(|k| to_hex(&k.sha256[..4]) == id) {
             return Err(HttpError(
@@ -932,6 +933,7 @@ impl Auth {
         }
         let mut found = 0;
         let mut kept = None;
+        let mut entry = serde_json::Value::Null;
         let edited = self.edit_config(|root| {
             let Some(keys) = auth_object(root)?
                 .get_mut("apiKeys")
@@ -950,7 +952,9 @@ impl Auth {
                     // An error leaves the file as it is.
                     return Err(why.clone());
                 }
-                keys.retain(|k| !matches(k));
+                if let Some(at) = keys.iter().position(&matches) {
+                    entry = keys.remove(at);
+                }
             }
             Ok(())
         });
@@ -959,7 +963,12 @@ impl Auth {
         }
         edited.map_err(|e| HttpError(422, e))?;
         match found {
-            1 => Ok(()),
+            1 => {
+                // The whole id: a key may be asked for by the first digits of it.
+                let hash = string(&entry, "sha256").unwrap_or_default();
+                let id = hash.get(..8).unwrap_or(&id).to_ascii_lowercase();
+                Ok((id, entry))
+            }
             0 => Err(HttpError(
                 404,
                 format!("No API key {id} in the configuration"),

@@ -4099,6 +4099,202 @@ fn audit_licence() -> tripletrail_enterprise::license::License {
     }
 }
 
+/// The line of an access change says what it changed, and holds no secret (enterprise #262).
+#[cfg(feature = "enterprise")]
+#[test]
+fn audit_lines_of_access_changes_say_what_changed() {
+    use serde_json::{Value, json};
+    let dir = tripletrail_testdir::tempdir("audit-access");
+    let log = dir.join("audit.jsonl");
+    let hash = |key: &str| {
+        tripletrail_server::auth::to_hex(&tripletrail_server::auth::sha256(key.as_bytes()))
+    };
+    let config = dir.join("auth.json");
+    let admin = |name: &str| json!({"sha256": hash(name), "agent": format!("urn:{name}"), "groups": ["tripletrail:admin"]});
+    let auth = json!({"auth": {"apiKeys": [admin("ann"), admin("bob")]}});
+    std::fs::write(&config, auth.to_string()).unwrap();
+    let serve = || {
+        let server = Server::bind(
+            "127.0.0.1:0",
+            [("kg".to_owned(), Engine::new_tripletrail())],
+            Options {
+                threads: 2,
+                auth_config: Some(config.clone()),
+                audit_log: Some(log.clone()),
+                license: Ok(audit_licence()),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}/$/access", server.address());
+        server.spawn();
+        base
+    };
+    // The answer to a request, and the line it made.
+    let call = |method: &str, url: String, key: &str, body: Value| {
+        let request = ureq::request(method, &url).set("Authorization", &format!("Bearer {key}"));
+        let answer = match request.send_string(&body.to_string()) {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => panic!("{e}"),
+        };
+        let status = answer.status();
+        let answer = serde_json::from_str(&answer.into_string().unwrap()).unwrap_or(Value::Null);
+        let text = std::fs::read_to_string(&log).unwrap();
+        let line: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(line["status"], status, "{line}");
+        (status, answer, line["change"].clone())
+    };
+    let base = serve();
+
+    // A key made: its id and what it gives, not the key. And one refused.
+    let spec = json!({"agent": "urn:carol", "label": "Loader", "groups": ["editors"],
+                      "datasets": ["kg"], "expires": "2099-01-01", "password": "pa55word"});
+    let (status, made, change) = call("POST", format!("{base}/keys"), "ann", spec);
+    assert_eq!(status, 201);
+    let (id, key) = (made["id"].as_str().unwrap(), made["key"].as_str().unwrap());
+    assert_eq!(
+        change,
+        json!({"kind": "key", "id": id, "agent": "urn:carol", "label": "Loader",
+               "groups": ["editors"], "datasets": ["kg"], "expires": "2099-01-01"})
+    );
+    let (status, _, change) = call(
+        "POST",
+        format!("{base}/keys"),
+        "ann",
+        json!({"agent": "carol"}),
+    );
+    assert_eq!(status, 400);
+    assert_eq!(
+        (&change["kind"], &change["agent"]),
+        (&json!("key"), &json!("carol"))
+    );
+
+    // Policies: from one hash to the next.
+    let policies = format!("{base}/datasets/kg/policies");
+    let policy = |id: &str| json!({"id": id, "groups": ["editors"], "readAllGraphs": true});
+    let (status, _, first) = call("PUT", policies.clone(), "ann", policy("urn:p:1"));
+    assert_eq!(status, 200);
+    assert_eq!(
+        (&first["kind"], &first["dataset"], &first["id"]),
+        (&json!("policy"), &json!("kg"), &json!("urn:p:1"))
+    );
+    let (_, _, second) = call("PUT", policies.clone(), "ann", policy("urn:p:2"));
+    assert_eq!(second["before"], first["after"]);
+    assert_ne!(second["after"]["sha256"], first["after"]["sha256"]);
+    assert!(
+        second["after"]["statements"].as_u64() > first["after"]["statements"].as_u64(),
+        "{second}"
+    );
+    let file = std::fs::read(dir.join("policies/kg.ttl")).unwrap();
+    assert_eq!(
+        second["after"]["sha256"],
+        tripletrail_server::auth::to_hex(&tripletrail_server::auth::sha256(&file))
+    );
+    let (status, _, removed) = call(
+        "DELETE",
+        format!("{policies}?id=urn:p:2"),
+        "ann",
+        Value::Null,
+    );
+    assert_eq!(status, 204);
+    assert_eq!(
+        (&removed["kind"], &removed["id"]),
+        (&json!("removePolicy"), &json!("urn:p:2"))
+    );
+    assert_eq!(removed["before"], second["after"]);
+
+    // Anonymous access, and an earlier version put back: which files changed.
+    let (_, _, change) = call(
+        "PUT",
+        format!("{base}/anonymous"),
+        "ann",
+        json!({"anonymous": true}),
+    );
+    assert_eq!(change, json!({"kind": "anonymous", "anonymous": true}));
+    let (_, history, _) = call("GET", format!("{base}/history"), "ann", Value::Null);
+    let version = history["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| {
+            v["change"]
+                .as_str()
+                .unwrap()
+                .contains("urn:p:2 of kg written")
+        })
+        .unwrap()["version"]
+        .clone();
+    let (status, _, change) = call(
+        "POST",
+        format!("{base}/history/{version}/restore"),
+        "ann",
+        Value::Null,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(
+        (&change["kind"], &change["version"]),
+        (&json!("restore"), &version)
+    );
+    let files = change["files"].as_array().unwrap();
+    let kg = files.iter().find(|f| f["file"] == "kg.ttl").unwrap();
+    assert_eq!(
+        (&kg["before"], &kg["after"]),
+        (&removed["after"], &second["after"])
+    );
+    assert!(files.iter().any(|f| f["file"] == "auth.json"), "{change}");
+
+    // A key revoked: whose it was.
+    let (status, _, change) = call("DELETE", format!("{base}/keys/{id}"), "ann", Value::Null);
+    assert_eq!(status, 204);
+    assert_eq!(
+        (
+            &change["kind"],
+            &change["id"],
+            &change["agent"],
+            &change["groups"]
+        ),
+        (
+            &json!("revokeKey"),
+            &json!(id),
+            &json!("urn:carol"),
+            &json!(["editors"])
+        )
+    );
+
+    // With review: proposed by one, approved or rejected by the other.
+    let mut auth: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    auth["auth"]["review"] = true.into();
+    std::fs::write(&config, auth.to_string()).unwrap();
+    let base = serve();
+    let policies = format!("{base}/datasets/kg/policies");
+    for (n, decision) in [(1, "approve"), (2, "reject")] {
+        let (status, _, change) = call("PUT", policies.clone(), "ann", policy("urn:p:3"));
+        assert_eq!(status, 202);
+        assert_eq!(
+            change["proposal"],
+            json!({"proposal": n, "by": "urn:ann", "asked": "propose"})
+        );
+        let url = format!("{base}/proposals/{n}/{decision}");
+        let (status, _, change) = call("POST", url, "bob", Value::Null);
+        assert_eq!(status, 200);
+        assert_eq!(
+            change["proposal"],
+            json!({"proposal": n, "by": "urn:ann", "asked": decision})
+        );
+        assert_eq!(
+            (&change["kind"], &change["dataset"], &change["id"]),
+            (&json!("policy"), &json!("kg"), &json!("urn:p:3"))
+        );
+        assert_eq!(change["after"].is_null(), decision == "reject", "{change}");
+    }
+
+    let text = std::fs::read_to_string(&log).unwrap();
+    for secret in [key, "pa55word", &hash(key), &hash("ann")] {
+        assert!(!text.contains(secret), "{secret} is in the log");
+    }
+    tripletrail_enterprise::audit::verify(&log).unwrap();
+}
+
 #[cfg(feature = "enterprise")]
 #[test]
 fn changes_are_written_to_the_audit_log() {

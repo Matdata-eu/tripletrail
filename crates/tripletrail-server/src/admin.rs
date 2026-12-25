@@ -982,7 +982,8 @@ pub(crate) fn route(
         }
         ["access", more @ ..] => {
             let viewing_as = context.viewer.is_some();
-            crate::access::route(state, request, more, params, caller, viewing_as)
+            let changed = &mut context.access_change;
+            crate::access::route(state, request, more, params, caller, viewing_as, changed)
         }
         ["metrics"] if get => Ok(crate::metrics::render(state)),
         ["limits"] if get => {
