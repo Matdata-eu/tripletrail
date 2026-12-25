@@ -173,11 +173,9 @@ test("Explore: a start IRI draws its node and its neighbours", async (t) => {
   const page = await open(t);
   await page.goto(base + "/$/ui/explore/ds?iri=" + encodeURIComponent(EX + "BXS"));
   const nodes = page.locator(".ex-node");
-  await nodes.filter({ hasText: "S01" }).first().waitFor();
-  const labels = await nodes.allTextContents();
-  assert.ok(labels.some((l) => l.includes("Brussels-South")), labels.join(" | "));
-  // Brussels-South starts sections S01, S08 and S09.
-  for (const s of ["S01", "S08", "S09"]) assert.ok(labels.some((l) => l.includes(s)), `${s} in ${labels.join(" | ")}`);
+  // Brussels-South starts sections S01, S08 and S09. The labels come with a request of their own,
+  // after the nodes are drawn (#1939).
+  for (const text of ["Brussels-South", "S01", "S08", "S09"]) await nodes.filter({ hasText: text }).first().waitFor();
   assert.ok(await page.locator(".ex-node.start").count(), "the start node is marked");
 });
 
@@ -187,9 +185,9 @@ test("Explore: a blank node is named by its link, and CONSTRUCT gives every link
   const nodes = page.locator(".ex-node");
   // The station's geometry is a blank node: named by its link and its WKT type (#1056).
   await nodes.filter({ hasText: "hasGeometry · Point" }).first().waitFor();
+  for (const text of ["Brussels-Central", "S01", "S02"]) await nodes.filter({ hasText: text }).first().waitFor();
   const labels = await nodes.allTextContents();
   assert.ok(!labels.some((l) => l.includes("blank node")), labels.join(" | "));
-  for (const s of ["Brussels-Central", "S01", "S02"]) assert.ok(labels.some((l) => l.includes(s)), `${s} in ${labels.join(" | ")}`);
   // CONSTRUCT gives the three links drawn, the blank node's included.
   const query = await page.evaluate(() => window.TripleTrailExplore.constructQuery());
   const r = await fetch(base + "/ds/sparql", {
