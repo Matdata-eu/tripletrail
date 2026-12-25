@@ -1907,6 +1907,7 @@ pub const OWN_NAMES: &[&str] = &[
     "network",
     "object",
     "path",
+    "penalty",
     "persisted",
     "predicate",
     "problem",

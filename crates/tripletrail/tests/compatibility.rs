@@ -1170,7 +1170,7 @@ fn rules_can_add_to_the_cost() {
             "pgr:pgr_drivingDistance",
             format!("pgr:start_vid ex:A ; pgr:distance 3 ; {}", vehicle("big")),
             "tt:penalty ?p",
-            "is a result column of tt:route",
+            "tt:penalty is a result column of tt:route",
         ),
     ] {
         let error = error(function, &params, columns);
