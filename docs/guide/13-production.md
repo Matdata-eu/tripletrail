@@ -504,7 +504,8 @@ below instead.
   builds the spatial index again by itself, so `/$/ready` turns `200` without a spatial query
   asking for it. A script or dashboard that shows
   the state rather than routing traffic asks `/$/ready?report`, which answers `200` either
-  way, with `ready` in its body. The Docker image's health check calls `tripletrail health`.
+  way, with `ready` in its body. The body names the datasets to callers who may see them; a closed
+  server tells a probe without a key only how many there are. The Docker image's health check calls `tripletrail health`.
 
 <!-- test: run -->
 ```sh

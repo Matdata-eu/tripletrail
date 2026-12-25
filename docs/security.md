@@ -52,7 +52,17 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
 - **With only tokens:** `--update-token` guards writes and `--admin-token` the `/$/` admin
   calls. Queries stay open.
 - **With `--auth-config`:**
-  - Every request needs an identity, except `/$/ping`, `/$/ready` and `/$/role/{name}`.
+  - Every request needs an identity, except `/$/ping`, `/$/ready` and `/$/role/{name}`, and
+    the web UI's own pages and files.
+  - With `"anonymous": false`, a caller without credentials can still learn:
+    - from `/$/ready`, whether the server is ready, and how many datasets it has, copies and
+      found damaged, but not their names;
+    - from `/$/role/{name}`, whether a dataset with a name that they guess exists, and whether
+      this server takes its writes: load balancers ask it without a key. Where names are
+      sensitive, let only the load balancer reach `/$/role/`;
+    - from the web UI's files and settings (`/$/ui/config.json`, `/~/config.json`), the version,
+      also with `--hide-version`, which leaves out the `Server` header, and the name, links and
+      ways to sign in that you configured.
   - Unknown keys and wrong passwords get 401, never anonymous access.
   - After 10 failures in a minute, an address gets 429.
   - Keys are compared by their SHA-256 hash in constant time.

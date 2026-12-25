@@ -952,7 +952,7 @@ pub(crate) fn route(
     let get = matches!(method, Method::Get | Method::Head);
     match rest {
         ["ping"] => Ok(Reply::bytes(200, "text/plain", b"ok\n".to_vec())),
-        ["ready"] => Ok(ready(state, params.has("report"))),
+        ["ready"] => Ok(ready(state, caller, params.has("report"))),
         ["role", name] if get => Ok(role(state, name)),
         ["status"] => Ok(status(state)),
         #[cfg(feature = "replication")]
@@ -1294,11 +1294,6 @@ fn damaged_file(entry: &Entry) -> Option<String> {
     }
 }
 
-/// `/$/ready`: 200 once the server has started and every dataset's spatial index is built.
-/// A dataset whose files failed their check does not hold readiness back (it answers
-/// queries, and its index may never build): it is listed under `damaged` and reported per
-/// dataset with the file. The check of a large store's files runs in the background and does
-/// not hold readiness back either.
 /// `GET /$/role/{name}` (#217), open like `/$/ready`, for a load balancer to send writes to
 /// the server that takes them: 200 `leader` when this server takes writes to the dataset
 /// (and serves its log to replicas, when on disk), 503 `follower` for a read replica,
@@ -1329,10 +1324,18 @@ fn role(state: &State, name: &str) -> Reply {
     Reply::bytes(status, "text/plain", role.to_vec())
 }
 
-/// `/$/ready`: 200 when every dataset is open and indexed, 503 before. With `report` it answers
-/// 200 either way, with the same body, for a page that shows the state: a browser logs a 503
-/// as a failed request (#420).
-fn ready(state: &State, report: bool) -> Reply {
+/// `/$/ready`: 200 once the server has started and every dataset is open and indexed, 503
+/// before. With `report` it answers 200 either way, with the same body, for a page that shows
+/// the state: a browser logs a 503 as a failed request (#420).
+///
+/// A dataset whose files failed their check does not hold readiness back (it answers
+/// queries, and its index may never build): it is listed under `damaged` and reported per
+/// dataset with the file. The check of a large store's files runs in the background and does
+/// not hold readiness back either.
+///
+/// Anyone may ask, and the status says the same to all. The datasets are named only to who sees
+/// them in `/$/datasets` or `/$/stats` (enterprise #256); `hidden` counts the others.
+fn ready(state: &State, caller: Option<&crate::auth::Caller>, report: bool) -> Reply {
     let registry = state.registry.read_unpoisoned();
     let starting = state.starting.load(Ordering::Relaxed);
     let stopping = state.stopping.load(Ordering::Relaxed);
@@ -1370,14 +1373,32 @@ fn ready(state: &State, report: bool) -> Reply {
         .filter(|(.., d)| d.is_some())
         .map(|(k, ..)| *k)
         .collect();
-    let body = json!({
+    // Without `--auth-config`, everyone may read every dataset.
+    let named = |name: &str| {
+        state.auth.is_none()
+            || (caller.is_some()
+                && (sees_figures(state, caller, &registry, name)
+                    || listed(state, caller, &registry, name).is_some()))
+    };
+    let hidden = json!({
+        "datasets": datasets.iter().filter(|(k, ..)| !named(k)).count(),
+        "copying": copying.iter().filter(|k| !named(k)).count(),
+        "damaged": damaged.iter().filter(|k| !named(k)).count(),
+    });
+    let any_hidden = datasets
+        .iter()
+        .map(|(k, ..)| *k)
+        .chain(&copying)
+        .any(|k| !named(k));
+    let mut body = json!({
         "ready": ready,
         "starting": starting,
         "stopping": stopping,
-        "damaged": damaged,
-        "copying": copying,
+        "damaged": damaged.iter().filter(|k| named(k)).collect::<Vec<_>>(),
+        "copying": copying.iter().filter(|k| named(k)).collect::<Vec<_>>(),
         "datasets": datasets
             .iter()
+            .filter(|(k, ..)| named(k))
             .map(|(k, index, check, damaged)| {
                 let mut v = json!({"spatial_index": index});
                 if let Some(check) = check {
@@ -1390,6 +1411,9 @@ fn ready(state: &State, report: bool) -> Reply {
             })
             .collect::<serde_json::Map<_, _>>(),
     });
+    if any_hidden {
+        body["hidden"] = hidden;
+    }
     json_reply(if ready || report { 200 } else { 503 }, &body)
 }
 
