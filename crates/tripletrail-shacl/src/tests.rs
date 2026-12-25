@@ -626,7 +626,7 @@ fn compatibility_rules() {
 fn three_states(rules: &str, vehicle: &str, data: &str, edges: &[&str]) -> Vec<&'static str> {
     let (rules, vehicles, data) = (graph(rules), graph(vehicle), graph(data));
     let conforms = |unknown| {
-        let c = compat::compile_with(&rules, &vehicles, &ex("v"), None, unknown).unwrap();
+        let c = compat::compile_with(&rules, &vehicles, &ex("v"), None, unknown, None).unwrap();
         assert!(c.open);
         let s = Shapes::compile_with(&c.graph, std::slice::from_ref(&c.shape)).unwrap();
         let id = s.shape(&c.shape).unwrap();
@@ -776,7 +776,7 @@ fn bad_options() {
 fn both_ways(rules: &str, vehicle: &str, data: &str, edges: &[&str]) -> [Vec<bool>; 2] {
     let (rules, vehicles, data) = (graph(rules), graph(vehicle), graph(data));
     [compat::Unknown::Pass, compat::Unknown::Fail].map(|unknown| {
-        let c = compat::compile_with(&rules, &vehicles, &ex("v"), None, unknown).unwrap();
+        let c = compat::compile_with(&rules, &vehicles, &ex("v"), None, unknown, None).unwrap();
         let s = Shapes::compile_with(&c.graph, std::slice::from_ref(&c.shape)).unwrap();
         let id = s.shape(&c.shape).unwrap();
         let v = Validator::new(&s, &data);

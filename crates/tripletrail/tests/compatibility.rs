@@ -807,6 +807,94 @@ fn a_missing_value_can_come_from_a_fallback() {
     }
 }
 
+/// One rules graph at several strictness levels (#1951): a `?rule` sub-select on an annotation of
+/// the caller's own chooses the rules, for a route and for the report.
+#[test]
+fn a_sub_select_chooses_the_rules() {
+    let e = road_engine();
+    // The truck fails on s2 (height) and s5 (length), and has a weight too for s4.
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{ ex:big ex:weight 11 ; ex:height 4.0 ; ex:length 18 .
+            GRAPH ex:roadRules {{ ex:heightRule ex:level 1 . ex:weightRule ex:level 2 .
+                ex:lengthRule ex:level 3 .
+                [] a compat:Rule ; ex:level 9 ; compat:vehiclePath ex:length ;
+                    compat:edgePath ex:nothing ; compat:constraint sh:in ;
+                    compat:whenMissing compat:Fail }} }}"
+    ))
+    .unwrap();
+    let choose = |rules: &str| {
+        format!(
+            "{} pgr:directed true . {rules} [] pgr:directed true ;",
+            vehicle("big")
+        )
+    };
+    let level = |filter: &str| {
+        choose(&format!(
+            "{{ SELECT ?rule WHERE {{ GRAPH ex:roadRules {{
+                ?rule a compat:Rule ; ex:level ?l FILTER({filter}) }} }} }}"
+        ))
+    };
+    let all = ["s1", "s2", "s3"];
+    for engine in ["dijkstra", "ch"] {
+        let drive = |p: &str| drive(&e, &format!("{p} tt:engine \"{engine}\" ;"));
+        // Each choice in turn, twice: none takes the cached filter of another.
+        for _ in 0..2 {
+            assert_eq!(drive(&level("?l = 1")), ["s1", "s4", "s5", "s3"]);
+            assert_eq!(drive(&level("?l = 2")), all);
+            assert_eq!(drive(&level("?l = 3")), all);
+            assert_eq!(drive(&level("?l IN (1, 3)")), ["s6", "s7"]);
+            assert_eq!(drive(&choose("VALUES ?rule { ex:weightRule }")), all);
+            // A rule without a name, which no edge passes; and every rule, as without a choice.
+            assert!(drive(&level("?l = 9")).is_empty());
+            assert!(drive(&level("true")).is_empty());
+            assert!(drive(&vehicle("big")).is_empty());
+        }
+    }
+    let edges = |params: &str| {
+        let rows = report(&e, params, ROAD_EDGES).unwrap();
+        let mut rows: Vec<String> = rows
+            .iter()
+            .map(|r| r.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(edges(&level("?l = 1")), ["s2 heightRule"]);
+    assert_eq!(
+        edges(&level("?l IN (1, 3)")),
+        ["s2 heightRule", "s5 lengthRule"]
+    );
+    // Along the best route without the rules.
+    let route = |filter: &str| format!("{} pgr:start_vid ex:A ; pgr:end_vid ex:D ;", level(filter));
+    assert_eq!(
+        edges(&route("?l = 1"))
+            .iter()
+            .filter(|r| r.contains("Rule"))
+            .count(),
+        1
+    );
+    // What the choice cannot be.
+    for (params, says) in [
+        (level("?l = 5"), "gives no rule"),
+        (
+            choose("VALUES ?rule { ex:weightRule ex:nothing }"),
+            "nothing>: not a rule",
+        ),
+        (
+            "tt:constraint \"1 = 1\" . VALUES ?rule { ex:weightRule } [] pgr:directed true ;"
+                .to_owned(),
+            "tt:rules",
+        ),
+        (
+            choose("VALUES ?rule { ex:weightRule } VALUES ?rule { ex:heightRule }"),
+            "more than one rules",
+        ),
+    ] {
+        let error = report_error(&e, &params);
+        assert!(error.contains(says), "{error}");
+    }
+}
+
 /// What a vehicle's value stands for (#980), on roads that want a toll transponder (#978) and
 /// roads that take trailers, some only with a permit.
 #[test]
