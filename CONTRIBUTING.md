@@ -251,9 +251,9 @@ is no source package, which would need the workspace and `vendor/` around `pytho
 the JavaScript client.
 After the GitHub release, it publishes them to PyPI (`tripletrail`) and npm
 (`@matdata/tripletrail-client`, a pre-release under the `next` tag), each only while the repository
-variable `PUBLISH_PYPI` or `PUBLISH_NPM` is `true`. A wheel that fails to build, such as the macOS wheel when
-GitHub has no macOS runner free, does not hold back PyPI: the other wheels are published, and
-re-running the failed jobs uploads the missing one later. Both use trusted publishing (no token):
+variable `PUBLISH_PYPI` or `PUBLISH_NPM` is `true`. A wheel that fails to build does not hold back
+PyPI: the other wheels are published, and re-running the failed jobs uploads the missing one
+later. Both use trusted publishing (no token):
 the publisher on pypi.org and npmjs.com names `Matdata-eu/tripletrail`, the workflow
 `release.yml` and the environment `pypi` or `npm`. PyPI takes a "pending" publisher before the
 project exists. npm does not, so the client's first version is published once by hand, by a
@@ -262,6 +262,21 @@ npm publish --access public`), and its trusted publisher is added after that. Th
 build on the patched Oxigraph crates in `vendor/`, which a published crate cannot use. A Rust
 project takes them from Git, as [docs/library.md](docs/library.md#add-it-to-your-project) says;
 `.github/scripts/library-project.py` builds that page's project against the checkout, in CI too.
+
+### A release without macOS
+
+GitHub sometimes has no macOS machine for a release. It then cancels the macOS jobs, after up to an
+hour. The release goes ahead without them (#1958): the run's warnings and the top of the release
+notes name the files that are missing, and PyPI, npm and the upgrade fixture get theirs.
+
+To add the macOS files, open the release's run within 14 days and choose "Re-run failed jobs". It
+adds the archives and the wheel, writes `SHA256SUMS` and the signatures again, and takes the note
+out. The other files stay the same, and what is on npm or on `main` already is left alone. After
+14 days GitHub has removed the files the run built, and only "Re-run all jobs" is left, which
+builds every file again.
+
+A build that fails stops the release, on macOS too. A run that someone cancels publishes nothing
+more.
 
 ## Security issues
 
