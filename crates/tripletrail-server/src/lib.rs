@@ -49,6 +49,7 @@ pub mod config;
 #[cfg(feature = "postgres")]
 pub mod database_sources;
 mod dcat;
+mod decimal_comma;
 mod describe_view;
 pub mod examples;
 mod facet_index;
@@ -3381,6 +3382,29 @@ fn route(
                     && !(e.0 == 429 && segments.as_slice() == ["~", "config.json"]) =>
             {
                 return ui::tools(state, request, &segments[1..], &method, None, false);
+            }
+            // So do the admin UI's own (#2062): the page asks for the key when the server
+            // refuses it the list of datasets. `/` leads to them.
+            Err(_)
+                if state.options.ui
+                    && matches!(segments.as_slice(), ["$", "ui", ..])
+                    && matches!(method, Method::Get | Method::Head) =>
+            {
+                return ui::serve(state, request, &segments[2..], None);
+            }
+            Err(HttpError(401, _))
+                if (state.options.ui || state.options.tools)
+                    && segments.is_empty()
+                    && params.0.is_empty()
+                    && matches!(method, Method::Get | Method::Head)
+                    && request_header(request, "Accept")
+                        .is_some_and(|a| a.contains("text/html")) =>
+            {
+                let mut reply = Reply::empty(302);
+                reply
+                    .headers
+                    .push(("Location", ui::home(&state.options).to_owned()));
+                return Ok(reply);
             }
             Err(e) => return Err(e),
         };

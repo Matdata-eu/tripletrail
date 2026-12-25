@@ -847,7 +847,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/datasets/{name}/shapes/diagram` | every node shape as a class diagram, as JSON or Mermaid: see [The shapes editor](#the-shapes-editor) |
 | `GET`/`POST /$/datasets/{name}/shapes/sparql` | a SPARQL query over the shapes: see [Querying the shapes](#querying-the-shapes) |
 | `GET /$/datasets/{name}/shapes/history` | the record of the shapes' changes, newest first: see [The shapes history](#the-shapes-history) |
-| `POST /$/datasets` | `name` (or Fuseki's `dbName`) and one of: `location` + `mode` (attach a directory), `type=mem` or `type=disk` (new empty dataset; `disk` goes to `<location>/<name>`), `alias-of` (an alias), plus `from=<backup file>` to restore into a new dataset; `unionDefaultGraph=true`; `entailment=rdfs` or `entailment=owl-rl` (with `entailmentGraph=`, default `urn:tripletrail:inferred`) keeps the RDFS or OWL 2 RL entailment up to date with every write, like `--rdfs` and `--owl-rl`; `generatedShapes=false` shows only the classes that have a shape (see below; needs a disk dataset or `--location`) |
+| `POST /$/datasets` | `name` (or Fuseki's `dbName`) and one of: `location` + `mode` (attach a directory), `type=mem` or `type=disk` (new empty dataset; `disk` goes to `<location>/<name>`), `alias-of` (an alias), plus `from=<backup file>` to restore into a new dataset (a cut-off or damaged file answers `422` and leaves no dataset behind); `unionDefaultGraph=true`; `entailment=rdfs` or `entailment=owl-rl` (with `entailmentGraph=`, default `urn:tripletrail:inferred`) keeps the RDFS or OWL 2 RL entailment up to date with every write, like `--rdfs` and `--owl-rl`; `generatedShapes=false` shows only the classes that have a shape (see below; needs a disk dataset or `--location`) |
 | `DELETE /$/datasets/{name}` | detach once its running requests finish; `delete-files=true` also removes its directory (only a dataset directory); refused while an alias points at it unless `force=true` |
 | `POST /$/datasets/{alias}/swap?to=` | point an alias elsewhere; `release=true` detaches the old target when idle, and `delete-files=true` with it also removes the old target's directory, as `DELETE` does (#1571; without `release=true`, a `400`) |
 | `POST /$/datasets/{name}/snapshot?location=` | save the dataset as a new dataset directory |
@@ -2447,6 +2447,8 @@ tripletrail serve --location /data --node-url http://b:7878 \
   share one environment): one is elected, and the others, whose copies are new and empty, follow
   it as an old leader does. A leader takes no writes (`503`, and `/$/role` answers `503
   lease-expired`) until it holds the lease, and its log and base answer `503` meanwhile.
+  Each member keeps its command from then on: one that has rejoined as a follower, or was
+  elected later, starts from its own copy, and the log says that `--dataset` is passed over.
 - **The lease.** The leader keeps a key in etcd, bound to an etcd lease of 6 s that it renews
   every 2 s, and takes writes only before its deadline (see the fencing above). The epoch is
   kept in etcd too, and never goes back. When the leader stops, it gives the lease up at once.
@@ -2677,7 +2679,9 @@ Without policies, the groups decide what a caller may do: every identified calle
 included, when allowed) may read, the groups `tripletrail:writer` and `tripletrail:admin` may write,
 and `tripletrail:admin` may change things under `/$/`. A request with no identity is 401 (with
 `WWW-Authenticate: Bearer`, and `Basic` when there are users), an identity that is not enough is 403. `/$/ping`, `/$/role/{name}` and `/$/ready`
-stay open for health checks. `--update-token` and `--admin-token` keep working as two built-in
+stay open for health checks. The web UI's own pages and files (`/$/ui/`, and `/~/` with the tools
+app) hold no data and answer without credentials too, so that a browser can open them and give its
+key; `/` leads a browser there. `--update-token` and `--admin-token` keep working as two built-in
 keys (agent `urn:tripletrail:admin`, groups `tripletrail:writer` and `tripletrail:admin`).
 
 ### Behind a reverse proxy
@@ -4069,7 +4073,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   `id` is the feature's IRI, the GeoJSON's the id of the OGC API, #1635); a layer
   whose request fails is left out and named (#1282). A feature's describe page opens in a panel
   beside the map (at once when the click hit one feature), and its links to other resources
-  open there too. The page's link holds the view, so it can be shared: the position in its
+  open there too. On a narrow screen the panel is a sheet over the lower part of the map. It takes
+  the focus, and Escape closes it and gives the focus back. The page's link holds the view, so it can be shared: the position in its
   hash (`#zoom/lat/lon`), the hidden layers as `hide=id,id`, the feature open beside the map as
   `feature=IRI` and the filters as the tiles take them (`{collection}.{key}=value`, `.min`,
   `.max`) in its query. A collection's filter panel
@@ -4544,8 +4549,9 @@ dataset answers 405.
   `null`), `shapefiles` (the `.shp` files in it), `location` (`upload:NAME`), `tree` (the
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
   `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
-  coordinate system that is [not known](facade-x.md#coordinate-systems), and on what the drafted
-  lift does not keep), `coordinates` (the
+  coordinate system that is [not known](facade-x.md#coordinate-systems), the columns of a CSV
+  file with `;` or tabs whose numbers have a decimal comma: they stay text, #2014, and what the
+  drafted lift does not keep), `coordinates` (the
   coordinates found in a CSV file, else `null`: `{"options", "columns", "needsCrs"}`, the options
   that read them, and whether they are no degrees and need `geo.crs` with those), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
@@ -6195,6 +6201,8 @@ curl http://localhost:7878/kg/api/openapi.json
     answer reports `columns` (each column's key), `created`, `updated`, `rejected`, `flagged`
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
     id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
+    `warnings` names the columns of a `;` separated file whose numbers have a decimal comma
+    (`23,689`): a key of numbers refuses them, a key of text keeps them as text (#2014).
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
     A column of a link (a key whose values are records of another dataset) takes their IRIs,
     or (#1495) `{"key": "from", "match": "code"}`: each value (each of several, separated by
@@ -6606,7 +6614,8 @@ tripletrail serve --location data \
 ## Offline tools
 
 Four commands work without a server, as Jena's command-line tools do, on files loaded in memory
-(`--data a.ttl b.nq`, or `--data` repeated; format from the extension) or on a dataset folder
+(`--data a.ttl b.nq`, or `--data` repeated; format from the extension, before `.gz` when the file
+is gzipped, as the server's backups are) or on a dataset folder
 (`--location`, `--dataset`, `--store`) that no server has open. Blank node labels belong to
 their file, as in Jena: when several files are read, those of file *i* become `f<i>_<label>`,
 so two files that both say `_:b1` have two blank nodes. `tripletrail load` and `serve --load`

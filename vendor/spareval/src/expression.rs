@@ -1,6 +1,6 @@
 #[cfg(feature = "sparql-12")]
 use crate::ExpressionTriple;
-use crate::dataset::{ExpressionTerm, decimal_divide, decimal_multiply};
+use crate::dataset::{ExpressionTerm, decimal_divide, decimal_multiply, is_big_integer};
 use md5::{Digest, Md5};
 use oxiri::Iri;
 use oxrdf::vocab::{rdf, xsd};
@@ -223,40 +223,28 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
             let a = build_value_evaluator(a, context)?;
             let b = build_value_evaluator(b, context)?;
             Rc::new(move |tuple| {
-                Some((partial_cmp(&a(tuple)?, &b(tuple)?)? == Ordering::Greater).into())
+                compare(&a(tuple)?, &b(tuple)?, Ordering::is_gt).map(Into::into)
             })
         }
         Expression::GreaterOrEqual(a, b) => {
             let a = build_value_evaluator(a, context)?;
             let b = build_value_evaluator(b, context)?;
             Rc::new(move |tuple| {
-                Some(
-                    match partial_cmp(&a(tuple)?, &b(tuple)?)? {
-                        Ordering::Greater | Ordering::Equal => true,
-                        Ordering::Less => false,
-                    }
-                    .into(),
-                )
+                compare(&a(tuple)?, &b(tuple)?, Ordering::is_ge).map(Into::into)
             })
         }
         Expression::Less(a, b) => {
             let a = build_value_evaluator(a, context)?;
             let b = build_value_evaluator(b, context)?;
             Rc::new(move |tuple| {
-                Some((partial_cmp(&a(tuple)?, &b(tuple)?)? == Ordering::Less).into())
+                compare(&a(tuple)?, &b(tuple)?, Ordering::is_lt).map(Into::into)
             })
         }
         Expression::LessOrEqual(a, b) => {
             let a = build_value_evaluator(a, context)?;
             let b = build_value_evaluator(b, context)?;
             Rc::new(move |tuple| {
-                Some(
-                    match partial_cmp(&a(tuple)?, &b(tuple)?)? {
-                        Ordering::Less | Ordering::Equal => true,
-                        Ordering::Greater => false,
-                    }
-                    .into(),
-                )
+                compare(&a(tuple)?, &b(tuple)?, Ordering::is_le).map(Into::into)
             })
         }
         Expression::Add(a, b) => {
@@ -276,7 +264,10 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                     NumericBinaryOperands::Float(v1, v2) => ExpressionTerm::FloatLiteral(v1 + v2),
                     NumericBinaryOperands::Double(v1, v2) => ExpressionTerm::DoubleLiteral(v1 + v2),
                     NumericBinaryOperands::Integer(v1, v2) => {
-                        ExpressionTerm::IntegerLiteral(v1.checked_add(v2)?)
+                        integer_operation(v1, v2, Integer::checked_add, i128::checked_add)?
+                    }
+                    NumericBinaryOperands::BigInteger(v1, v2) => {
+                        ExpressionTerm::integer(v1.checked_add(v2)?)
                     }
                     NumericBinaryOperands::Decimal(v1, v2) => {
                         ExpressionTerm::DecimalLiteral(v1.checked_add(v2)?)
@@ -340,7 +331,10 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                     NumericBinaryOperands::Float(v1, v2) => ExpressionTerm::FloatLiteral(v1 - v2),
                     NumericBinaryOperands::Double(v1, v2) => ExpressionTerm::DoubleLiteral(v1 - v2),
                     NumericBinaryOperands::Integer(v1, v2) => {
-                        ExpressionTerm::IntegerLiteral(v1.checked_sub(v2)?)
+                        integer_operation(v1, v2, Integer::checked_sub, i128::checked_sub)?
+                    }
+                    NumericBinaryOperands::BigInteger(v1, v2) => {
+                        ExpressionTerm::integer(v1.checked_sub(v2)?)
                     }
                     NumericBinaryOperands::Decimal(v1, v2) => {
                         ExpressionTerm::DecimalLiteral(v1.checked_sub(v2)?)
@@ -412,7 +406,10 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                     NumericBinaryOperands::Float(v1, v2) => ExpressionTerm::FloatLiteral(v1 * v2),
                     NumericBinaryOperands::Double(v1, v2) => ExpressionTerm::DoubleLiteral(v1 * v2),
                     NumericBinaryOperands::Integer(v1, v2) => {
-                        ExpressionTerm::IntegerLiteral(v1.checked_mul(v2)?)
+                        integer_operation(v1, v2, Integer::checked_mul, i128::checked_mul)?
+                    }
+                    NumericBinaryOperands::BigInteger(v1, v2) => {
+                        ExpressionTerm::integer(v1.checked_mul(v2)?)
                     }
                     // tripletrail: as Jena, exact (`oxsdatatypes` refuses a product with more
                     // than 18 fraction digits).
@@ -433,6 +430,9 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                     NumericBinaryOperands::Integer(v1, v2) => {
                         decimal_divide(Decimal::from(v1), Decimal::from(v2))?
                     }
+                    NumericBinaryOperands::BigInteger(v1, v2) => {
+                        decimal_divide(big_to_decimal(v1)?, big_to_decimal(v2)?)?
+                    }
                     NumericBinaryOperands::Decimal(v1, v2) => decimal_divide(v1, v2)?,
                     #[cfg(feature = "sep-0002")]
                     _ => return None,
@@ -451,6 +451,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                     return matches!(
                         written.clone().value(),
                         ExpressionTerm::IntegerLiteral(_)
+                            | ExpressionTerm::BigIntegerLiteral(_)
                             | ExpressionTerm::DecimalLiteral(_)
                             | ExpressionTerm::FloatLiteral(_)
                             | ExpressionTerm::DoubleLiteral(_)
@@ -461,6 +462,9 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                     ExpressionTerm::FloatLiteral(value) => ExpressionTerm::FloatLiteral(value),
                     ExpressionTerm::DoubleLiteral(value) => ExpressionTerm::DoubleLiteral(value),
                     ExpressionTerm::IntegerLiteral(value) => ExpressionTerm::IntegerLiteral(value),
+                    ExpressionTerm::BigIntegerLiteral(value) => {
+                        ExpressionTerm::BigIntegerLiteral(value)
+                    }
                     ExpressionTerm::DecimalLiteral(value) => ExpressionTerm::DecimalLiteral(value),
                     #[cfg(feature = "sep-0002")]
                     ExpressionTerm::DurationLiteral(value) => {
@@ -485,7 +489,10 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                     ExpressionTerm::FloatLiteral(value) => ExpressionTerm::FloatLiteral(-value),
                     ExpressionTerm::DoubleLiteral(value) => ExpressionTerm::DoubleLiteral(-value),
                     ExpressionTerm::IntegerLiteral(value) => {
-                        ExpressionTerm::IntegerLiteral(value.checked_neg()?)
+                        ExpressionTerm::integer(-i128::from(i64::from(value)))
+                    }
+                    ExpressionTerm::BigIntegerLiteral(value) => {
+                        ExpressionTerm::integer(value.checked_neg()?)
                     }
                     ExpressionTerm::DecimalLiteral(value) => {
                         ExpressionTerm::DecimalLiteral(value.checked_neg()?)
@@ -629,7 +636,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         #[cfg(feature = "sparql-12")]
                         ExpressionTerm::DirLangStringLiteral { .. } => rdf::DIR_LANG_STRING.into(),
                         ExpressionTerm::BooleanLiteral(_) => xsd::BOOLEAN.into(),
-                        ExpressionTerm::IntegerLiteral(_) => xsd::INTEGER.into(),
+                        ExpressionTerm::IntegerLiteral(_)
+                        | ExpressionTerm::BigIntegerLiteral(_) => xsd::INTEGER.into(),
                         ExpressionTerm::DecimalLiteral(_) => xsd::DECIMAL.into(),
                         ExpressionTerm::FloatLiteral(_) => xsd::FLOAT.into(),
                         ExpressionTerm::DoubleLiteral(_) => xsd::DOUBLE.into(),
@@ -705,7 +713,10 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                 let e = build_value_evaluator(&parameters[0], context)?;
                 Rc::new(move |tuple| match e(tuple)? {
                     ExpressionTerm::IntegerLiteral(value) => {
-                        Some(ExpressionTerm::IntegerLiteral(value.checked_abs()?))
+                        Some(ExpressionTerm::integer(i128::from(i64::from(value)).abs()))
+                    }
+                    ExpressionTerm::BigIntegerLiteral(value) => {
+                        Some(ExpressionTerm::BigIntegerLiteral(value.checked_abs()?))
                     }
                     ExpressionTerm::DecimalLiteral(value) => {
                         Some(ExpressionTerm::DecimalLiteral(value.checked_abs()?))
@@ -725,6 +736,9 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                     ExpressionTerm::IntegerLiteral(value) => {
                         Some(ExpressionTerm::IntegerLiteral(value))
                     }
+                    ExpressionTerm::BigIntegerLiteral(value) => {
+                        Some(ExpressionTerm::BigIntegerLiteral(value))
+                    }
                     ExpressionTerm::DecimalLiteral(value) => {
                         Some(ExpressionTerm::DecimalLiteral(value.checked_ceil()?))
                     }
@@ -743,6 +757,9 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                     ExpressionTerm::IntegerLiteral(value) => {
                         Some(ExpressionTerm::IntegerLiteral(value))
                     }
+                    ExpressionTerm::BigIntegerLiteral(value) => {
+                        Some(ExpressionTerm::BigIntegerLiteral(value))
+                    }
                     ExpressionTerm::DecimalLiteral(value) => {
                         Some(ExpressionTerm::DecimalLiteral(value.checked_floor()?))
                     }
@@ -760,6 +777,9 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                 Rc::new(move |tuple| match e(tuple)? {
                     ExpressionTerm::IntegerLiteral(value) => {
                         Some(ExpressionTerm::IntegerLiteral(value))
+                    }
+                    ExpressionTerm::BigIntegerLiteral(value) => {
+                        Some(ExpressionTerm::BigIntegerLiteral(value))
                     }
                     ExpressionTerm::DecimalLiteral(value) => {
                         Some(ExpressionTerm::DecimalLiteral(value.checked_round()?))
@@ -805,22 +825,26 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                 Rc::new(move |tuple| {
                     let (source, language) = to_string_and_language(source(tuple)?)?;
 
-                    let starting_location =
-                        if let ExpressionTerm::IntegerLiteral(v) = starting_loc(tuple)? {
-                            i64::from(v)
-                        } else {
-                            return None;
-                        };
-                    let length = if let Some(length) = &length {
-                        if let ExpressionTerm::IntegerLiteral(v) = length(tuple)? {
-                            Some(i64::from(v))
-                        } else {
-                            return None;
-                        }
-                    } else {
-                        None
+                    let start = starting_loc(tuple)?;
+                    let length = match &length {
+                        Some(length) => Some(length(tuple)?),
+                        None => None,
                     };
-                    let result = substring(&source, starting_location, length)?;
+                    let result = match (&start, &length) {
+                        (ExpressionTerm::IntegerLiteral(start), None) => {
+                            substring(&source, i64::from(*start), None)?
+                        }
+                        (
+                            ExpressionTerm::IntegerLiteral(start),
+                            Some(ExpressionTerm::IntegerLiteral(length)),
+                        ) => substring(&source, i64::from(*start), Some(i64::from(*length)))?,
+                        // tripletrail (#2074): other numbers are rounded, as `fn:substring`.
+                        _ => substring_rounded(
+                            &source,
+                            as_double(&start)?,
+                            length.as_ref().map_or(Some(f64::INFINITY), as_double)?,
+                        ),
+                    };
                     Some(build_plain_literal(result.into(), language))
                 })
             }
@@ -1301,13 +1325,19 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                 let e = build_value_evaluator(&parameters[0], context)?;
                 Rc::new(move |tuple| {
                     Some(
-                        matches!(
-                            e(tuple)?,
+                        match e(tuple)? {
                             ExpressionTerm::IntegerLiteral(_)
-                                | ExpressionTerm::DecimalLiteral(_)
-                                | ExpressionTerm::FloatLiteral(_)
-                                | ExpressionTerm::DoubleLiteral(_)
-                        )
+                            | ExpressionTerm::BigIntegerLiteral(_)
+                            | ExpressionTerm::DecimalLiteral(_)
+                            | ExpressionTerm::FloatLiteral(_)
+                            | ExpressionTerm::DoubleLiteral(_) => true,
+                            // tripletrail (#2072): an integer of more than 128 bits, which
+                            // the evaluator doesn't compute with, is a number all the same.
+                            ExpressionTerm::OtherTypedLiteral { value, datatype } => {
+                                is_big_integer(&value, datatype.as_str())
+                            }
+                            _ => false,
+                        }
                         .into(),
                     )
                 })
@@ -2012,7 +2042,16 @@ fn equals(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<bool> {
     // tripletrail: literals kept as written compare by value.
     let (a, b) = (a.value_ref(), b.value_ref());
     let (a, b) = (a.as_ref(), b.as_ref());
+    if is_big(a) || is_big(b) {
+        return if as_double(a).is_some() && as_double(b).is_some() {
+            Some(cmp_big_integers(a, b) == Some(Ordering::Equal))
+        } else {
+            let unknown = |t: &_| matches!(t, ExpressionTerm::OtherTypedLiteral { .. });
+            (!unknown(a) && !unknown(b)).then_some(false)
+        };
+    }
     match a {
+        ExpressionTerm::BigIntegerLiteral(_) => None, // Compared above.
         ExpressionTerm::NamedNode(_)
         | ExpressionTerm::BlankNode(_)
         | ExpressionTerm::LangStringLiteral { .. } => Some(a == b),
@@ -2158,6 +2197,83 @@ fn triple_equals(a: &ExpressionTriple, b: &ExpressionTriple) -> Option<bool> {
     Some(a.subject == b.subject && a.predicate == b.predicate && equals(&a.object, &b.object)?)
 }
 
+fn is_big(t: &ExpressionTerm) -> bool {
+    matches!(t, ExpressionTerm::BigIntegerLiteral(_))
+}
+
+/// tripletrail: a number as a double; `None` for another term.
+pub(crate) fn as_double(t: &ExpressionTerm) -> Option<f64> {
+    Some(match t {
+        ExpressionTerm::IntegerLiteral(v) => Double::from(*v).into(),
+        ExpressionTerm::BigIntegerLiteral(v) => *v as f64,
+        ExpressionTerm::DecimalLiteral(v) => Double::from(*v).into(),
+        ExpressionTerm::FloatLiteral(v) => Double::from(*v).into(),
+        ExpressionTerm::DoubleLiteral(v) => (*v).into(),
+        _ => return None,
+    })
+}
+
+/// tripletrail (#2072): an integer of 128 bits as a decimal, whose largest whole number is
+/// about 1.7 × 10^20.
+fn big_to_decimal(value: i128) -> Option<Decimal> {
+    Decimal::new(value, 0).ok()
+}
+
+/// tripletrail (#2072): an operation on integers of 64 bits, with 128 bits for a result that
+/// doesn't fit.
+pub(crate) fn integer_operation(
+    a: Integer,
+    b: Integer,
+    short: fn(Integer, Integer) -> Option<Integer>,
+    long: fn(i128, i128) -> Option<i128>,
+) -> Option<ExpressionTerm> {
+    short(a, b).map_or_else(
+        || long(i64::from(a).into(), i64::from(b).into()).map(ExpressionTerm::integer),
+        |v| Some(ExpressionTerm::IntegerLiteral(v)),
+    )
+}
+
+/// tripletrail (#2072): the order of two numbers of which one at least is a
+/// [`ExpressionTerm::BigIntegerLiteral`]: exact with integers and decimals, and as doubles or
+/// floats with those. `None` for other terms, and with `NaN`.
+fn cmp_big_integers(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
+    use ExpressionTerm as T;
+    let integer = |t: &T| match t {
+        T::IntegerLiteral(v) => Some(i128::from(i64::from(*v))),
+        T::BigIntegerLiteral(v) => Some(*v),
+        _ => None,
+    };
+    match (a, b) {
+        (T::BigIntegerLiteral(a), T::FloatLiteral(b)) => (*a as f32).partial_cmp(&f32::from(*b)),
+        (T::FloatLiteral(a), T::BigIntegerLiteral(b)) => f32::from(*a).partial_cmp(&(*b as f32)),
+        // An integer that no decimal reaches is beyond every decimal, on its side of zero.
+        (T::BigIntegerLiteral(a), T::DecimalLiteral(b)) => {
+            Some(big_to_decimal(*a).map_or(a.cmp(&0), |a| a.cmp(b)))
+        }
+        (T::DecimalLiteral(_), T::BigIntegerLiteral(_)) => {
+            cmp_big_integers(b, a).map(Ordering::reverse)
+        }
+        _ => match (integer(a), integer(b)) {
+            (Some(a), Some(b)) => Some(a.cmp(&b)),
+            _ => as_double(a)?.partial_cmp(&as_double(b)?),
+        },
+    }
+}
+
+/// tripletrail (#2074): `<`, `>`, `<=` and `>=`. A comparison of numbers with `NaN` is false, as
+/// in XPath and Jena, not an error.
+fn compare(a: &ExpressionTerm, b: &ExpressionTerm, test: fn(Ordering) -> bool) -> Option<bool> {
+    let nan = |t: &ExpressionTerm| match t {
+        ExpressionTerm::FloatLiteral(v) => v.is_nan(),
+        ExpressionTerm::DoubleLiteral(v) => v.is_nan(),
+        _ => false,
+    };
+    if (nan(a) || nan(b)) && as_double(a).is_some() && as_double(b).is_some() {
+        return Some(false);
+    }
+    partial_cmp(a, b).map(test)
+}
+
 /// Comparison for <, >, <= and >= operators
 fn partial_cmp(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
     if a == b {
@@ -2209,7 +2325,9 @@ pub fn order_cmp_literals(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Orde
     let nan = |t: &ExpressionTerm| match t {
         ExpressionTerm::FloatLiteral(f) => Some(f.is_nan()),
         ExpressionTerm::DoubleLiteral(d) => Some(d.is_nan()),
-        ExpressionTerm::IntegerLiteral(_) | ExpressionTerm::DecimalLiteral(_) => Some(false),
+        ExpressionTerm::IntegerLiteral(_)
+        | ExpressionTerm::BigIntegerLiteral(_)
+        | ExpressionTerm::DecimalLiteral(_) => Some(false),
         _ => None,
     };
     match (va.as_ref(), vb.as_ref()) {
@@ -2257,6 +2375,9 @@ pub fn partial_cmp_literals(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Or
     // tripletrail: literals kept as written compare by value.
     let (a, b) = (a.value_ref(), b.value_ref());
     let (a, b) = (a.as_ref(), b.as_ref());
+    if is_big(a) || is_big(b) {
+        return cmp_big_integers(a, b);
+    }
     match a {
         ExpressionTerm::StringLiteral(a) => {
             if let ExpressionTerm::StringLiteral(b) = b {
@@ -2448,6 +2569,8 @@ pub enum NumericBinaryOperands {
     Float(Float, Float),
     Double(Double, Double),
     Integer(Integer, Integer),
+    /// tripletrail (#2072): two integers of which one at least is outside 64 bits.
+    BigInteger(i128, i128),
     Decimal(Decimal, Decimal),
     #[cfg(feature = "sep-0002")]
     Duration(Duration, Duration),
@@ -2481,8 +2604,36 @@ pub enum NumericBinaryOperands {
 
 impl NumericBinaryOperands {
     pub fn new(a: ExpressionTerm, b: ExpressionTerm) -> Option<Self> {
+        use ExpressionTerm as T;
         // tripletrail: literals kept as written compute with their value.
         match (a.value(), b.value()) {
+            // An integer outside 64 bits: with a decimal as a decimal, with a float or a double
+            // as one of those (#2072).
+            (T::BigIntegerLiteral(v1), T::BigIntegerLiteral(v2)) => Some(Self::BigInteger(v1, v2)),
+            (T::BigIntegerLiteral(v1), T::IntegerLiteral(v2)) => {
+                Some(Self::BigInteger(v1, i64::from(v2).into()))
+            }
+            (T::IntegerLiteral(v1), T::BigIntegerLiteral(v2)) => {
+                Some(Self::BigInteger(i64::from(v1).into(), v2))
+            }
+            (T::BigIntegerLiteral(v1), T::DecimalLiteral(v2)) => {
+                Some(Self::Decimal(big_to_decimal(v1)?, v2))
+            }
+            (T::DecimalLiteral(v1), T::BigIntegerLiteral(v2)) => {
+                Some(Self::Decimal(v1, big_to_decimal(v2)?))
+            }
+            (T::BigIntegerLiteral(v1), T::FloatLiteral(v2)) => {
+                Some(Self::Float((v1 as f32).into(), v2))
+            }
+            (T::FloatLiteral(v1), T::BigIntegerLiteral(v2)) => {
+                Some(Self::Float(v1, (v2 as f32).into()))
+            }
+            (T::BigIntegerLiteral(v1), T::DoubleLiteral(v2)) => {
+                Some(Self::Double((v1 as f64).into(), v2))
+            }
+            (T::DoubleLiteral(v1), T::BigIntegerLiteral(v2)) => {
+                Some(Self::Double(v1, (v2 as f64).into()))
+            }
             (ExpressionTerm::FloatLiteral(v1), ExpressionTerm::FloatLiteral(v2)) => {
                 Some(Self::Float(v1, v2))
             }
@@ -2698,9 +2849,37 @@ fn substring(source_string: &str, start: i64, length: Option<i64>) -> Option<&st
     Some(start_position.map_or("", |start_position| &source_string[start_position..]))
 }
 
+/// tripletrail (#2074): `fn:substring` with numbers that are not integers: the characters from
+/// `round(start)`, before `round(start) + round(length)`. None with `NaN`.
+fn substring_rounded(source: &str, start: f64, length: f64) -> &str {
+    let round = |v: f64| (v + 0.5).floor();
+    let (start, end) = (round(start), round(start) + round(length));
+    let mut position = 0.0;
+    let mut range = None;
+    for (at, c) in source.char_indices() {
+        position += 1.0;
+        if position >= start && position < end {
+            range = Some((range.map_or(at, |(from, _)| from), at + c.len_utf8()));
+        }
+    }
+    range.map_or("", |(from, to)| &source[from..to])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn substr_rounds() {
+        assert_eq!(substring_rounded("12345", 1.5, 2.6), "234");
+        assert_eq!(substring_rounded("12345", 0.0, 3.0), "12");
+        assert_eq!(substring_rounded("12345", f64::NAN, 3.0), "");
+        assert_eq!(substring_rounded("12345", 1.0, f64::NAN), "");
+        assert_eq!(substring_rounded("12345", -42.0, f64::INFINITY), "12345");
+        let all = substring_rounded("12345", f64::NEG_INFINITY, f64::INFINITY);
+        assert_eq!(all, "");
+        assert_eq!(substring_rounded("a\u{e9}z", 1.5, 1.4), "\u{e9}");
+    }
 
     #[test]
     fn substr() {
@@ -2733,11 +2912,11 @@ mod tests {
 /// multiplying by 10^18 in floating point, which is inexact: `xsd:integer(xsd:double("2573"))`
 /// gave 2572 (TripleTrail patch, as Jena).
 #[expect(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-pub(crate) fn double_to_integer(value: f64) -> Option<Integer> {
+pub(crate) fn double_to_integer(value: f64) -> Option<ExpressionTerm> {
     let whole = value.trunc();
-    // i64::MAX as f64 rounds up to 2^63, which is out of range.
-    (whole.is_finite() && whole >= i64::MIN as f64 && whole < i64::MAX as f64)
-        .then(|| Integer::from(whole as i64))
+    // i128::MAX as f64 rounds up to 2^127, which is out of range.
+    (whole.is_finite() && whole >= i128::MIN as f64 && whole < i128::MAX as f64)
+        .then(|| ExpressionTerm::integer(whole as i128))
 }
 
 /// `xsd:decimal` of a double: the shortest decimal that reads back as the same double, as
@@ -2764,17 +2943,25 @@ mod numeric_cast_tests {
 
     #[test]
     fn whole_doubles_cast_exactly() {
+        let integer = |v| {
+            double_to_integer(v).map(|t| match t {
+                ExpressionTerm::IntegerLiteral(v) => i128::from(i64::from(v)),
+                ExpressionTerm::BigIntegerLiteral(v) => v,
+                _ => panic!("not an integer"),
+            })
+        };
         for n in [1_i64, 28, 2573, 6297, 123_456_789, -2573, 0] {
             #[expect(clippy::cast_precision_loss)]
             let d = n as f64;
-            assert_eq!(double_to_integer(d), Some(Integer::from(n)));
+            assert_eq!(integer(d), Some(n.into()));
             assert_eq!(double_to_decimal(d), Some(Decimal::from(n)));
         }
-        assert_eq!(double_to_integer(2573.9), Some(Integer::from(2573)));
-        assert_eq!(double_to_integer(-2573.9), Some(Integer::from(-2573)));
-        assert_eq!(double_to_integer(f64::NAN), None);
-        assert_eq!(double_to_integer(f64::INFINITY), None);
-        assert_eq!(double_to_integer(1e300), None);
+        assert_eq!(integer(2573.9), Some(2573));
+        assert_eq!(integer(-2573.9), Some(-2573));
+        assert_eq!(integer(1e20), Some(100_000_000_000_000_000_000));
+        assert_eq!(integer(f64::NAN), None);
+        assert_eq!(integer(f64::INFINITY), None);
+        assert_eq!(integer(1e300), None);
         assert_eq!(double_to_decimal(0.1).unwrap().to_string(), "0.1");
         assert_eq!(
             double_to_decimal(526_216.596).unwrap().to_string(),
@@ -2802,6 +2989,7 @@ fn is_numeric_datatype(datatype: &str) -> bool {
 fn double_text(t: &ExpressionTerm) -> Option<String> {
     match t {
         ExpressionTerm::IntegerLiteral(v) => Some(v.to_string()),
+        ExpressionTerm::BigIntegerLiteral(v) => Some(v.to_string()),
         ExpressionTerm::DecimalLiteral(v) => Some(crate::dataset::decimal_lexical(*v)),
         ExpressionTerm::OtherTypedLiteral { value, datatype }
             if (datatype.as_str() == "http://www.w3.org/2001/XMLSchema#integer"
@@ -2906,6 +3094,7 @@ fn cast_double(t: ExpressionTerm) -> Option<ExpressionTerm> {
         ExpressionTerm::FloatLiteral(value) => value.into(),
         ExpressionTerm::DoubleLiteral(value) => value,
         ExpressionTerm::IntegerLiteral(value) => value.into(),
+        ExpressionTerm::BigIntegerLiteral(value) => (value as f64).into(),
         ExpressionTerm::DecimalLiteral(value) => value.into(),
         ExpressionTerm::BooleanLiteral(value) => value.into(),
         ExpressionTerm::StringLiteral(value) => {
@@ -2939,6 +3128,7 @@ fn cast_value(name: NamedNodeRef<'_>, t: ExpressionTerm) -> Option<ExpressionTer
             ExpressionTerm::FloatLiteral(value) => value.into(),
             ExpressionTerm::DoubleLiteral(value) => value.into(),
             ExpressionTerm::IntegerLiteral(value) => value.into(),
+            ExpressionTerm::BigIntegerLiteral(_) => true.into(),
             ExpressionTerm::DecimalLiteral(value) => value.into(),
             ExpressionTerm::StringLiteral(value) => xsd_trim(&value).parse().ok()?,
             _ => return None,
@@ -2947,6 +3137,7 @@ fn cast_value(name: NamedNodeRef<'_>, t: ExpressionTerm) -> Option<ExpressionTer
             ExpressionTerm::FloatLiteral(value) => value,
             ExpressionTerm::DoubleLiteral(value) => value.into(),
             ExpressionTerm::IntegerLiteral(value) => value.into(),
+            ExpressionTerm::BigIntegerLiteral(value) => (value as f32).into(),
             ExpressionTerm::DecimalLiteral(value) => value.into(),
             ExpressionTerm::BooleanLiteral(value) => value.into(),
             ExpressionTerm::StringLiteral(value) => {
@@ -2958,19 +3149,25 @@ fn cast_value(name: NamedNodeRef<'_>, t: ExpressionTerm) -> Option<ExpressionTer
             }
             _ => return None,
         }),
-        xsd::INTEGER => ExpressionTerm::IntegerLiteral(match t {
+        // tripletrail (#2072): integers of up to 128 bits.
+        xsd::INTEGER => match t {
             ExpressionTerm::FloatLiteral(value) => double_to_integer(f64::from(f32::from(value)))?,
             ExpressionTerm::DoubleLiteral(value) => double_to_integer(f64::from(value))?,
-            ExpressionTerm::IntegerLiteral(value) => value,
-            ExpressionTerm::DecimalLiteral(value) => value.try_into().ok()?,
-            ExpressionTerm::BooleanLiteral(value) => value.into(),
-            ExpressionTerm::StringLiteral(value) => xsd_trim(&value).parse().ok()?,
+            ExpressionTerm::IntegerLiteral(_) | ExpressionTerm::BigIntegerLiteral(_) => t,
+            ExpressionTerm::DecimalLiteral(value) => ExpressionTerm::integer(
+                i128::from_be_bytes(value.to_be_bytes()) / 1_000_000_000_000_000_000,
+            ),
+            ExpressionTerm::BooleanLiteral(value) => ExpressionTerm::IntegerLiteral(value.into()),
+            ExpressionTerm::StringLiteral(value) => {
+                ExpressionTerm::integer(xsd_trim(&value).parse().ok()?)
+            }
             _ => return None,
-        }),
+        },
         xsd::DECIMAL => ExpressionTerm::DecimalLiteral(match t {
             ExpressionTerm::FloatLiteral(value) => float_to_decimal(f32::from(value))?,
             ExpressionTerm::DoubleLiteral(value) => double_to_decimal(f64::from(value))?,
             ExpressionTerm::IntegerLiteral(value) => value.into(),
+            ExpressionTerm::BigIntegerLiteral(value) => big_to_decimal(value)?,
             ExpressionTerm::DecimalLiteral(value) => value,
             ExpressionTerm::BooleanLiteral(value) => value.into(),
             ExpressionTerm::StringLiteral(value) => xsd_trim(&value).parse().ok()?,

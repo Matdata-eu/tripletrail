@@ -94,6 +94,13 @@ test("a GeoJSON file gives its features, with their geometry", async () => {
   await page.close();
 });
 
+test("a CSV file with decimal commas says that they stay text (#2014)", async () => {
+  const { page, errors } = await open("bridges.csv", "code;km;height\nB1;23,689;4,0\nB2;7;\n");
+  assert.match(await page.locator("#imp-warnings").textContent(), /^Numbers with a decimal comma in km and height: they stay text/);
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
 test("a CSV file in metres asks for its coordinate system, and gets geometries with it", async () => {
   const { page, errors } = await open("poles.csv", "id,x,y\nP1,150000,170000\nP2,150100,170100\n");
   const query = page.locator("#imp-query");

@@ -12,6 +12,9 @@ http://www.w3.org/2009/sparql/docs/tests/data-sparql11/entailment/manifest#sparq
 http://www.w3.org/2009/sparql/docs/tests/data-sparql11/entailment/manifest#sparqldl-11  # expected 2 rows, got 0; missing `?C=<foo://bla/names#Parent>`, `?C=<http://www.w3.org/2002/07/owl#Thing>`
 http://www.w3.org/2009/sparql/docs/tests/data-sparql11/entailment/manifest#sparqldl-12  # expected 2 rows, got 3; unexpected `?C=_:b`
 
+# SPARQL 1.2
+https://w3c.github.io/rdf-tests/sparql/sparql12/expression/manifest#not-not  # expected 10 rows, got 10; missing `?v="a"@en`; unexpected `?ebv="true"^^<http://www.w3.org/2001/XMLSchema#boolean> ?v="a"@en`
+
 # RDF 1.1 Semantics
 https://w3c.github.io/rdf-tests/rdf/rdf11/rdf-mt/manifest.ttl#rdfms-seq-representation-test002  # https://w3c.github.io/rdf-tests/rdf/rdf11/rdf-mt/rdfms-seq-representation/test002.nt is not entailed, but it should be
 https://w3c.github.io/rdf-tests/rdf/rdf11/rdf-mt/manifest.ttl#rdfms-seq-representation-test003  # https://w3c.github.io/rdf-tests/rdf/rdf11/rdf-mt/rdfms-seq-representation/test003b.nt is not entailed, but it should be

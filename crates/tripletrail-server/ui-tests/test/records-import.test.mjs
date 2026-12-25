@@ -202,6 +202,18 @@ test("a row that needs a fix is explained, can be skipped and downloaded, or hol
   assert.equal(readFileSync(await download.path(), "utf8"), "line,maxSpeed,electrified\nX2,fast,true\nX3,120,maybe\n");
 });
 
+test("numbers with a decimal comma are named in the review (#2014)", async (t) => {
+  const { base, dir } = await serve();
+  const page = await open(t, base, "Section");
+  await importFile(page, dir, "line;maxSpeed\n1,5;160\n2;120\n");
+  await page.click("#records-import-next");
+  await page.click("#records-import-next");
+  await page.locator("#records-import-rows").waitFor();
+  assert.equal(await page.locator("#records-import-warnings").innerText(),
+    "Numbers with a decimal comma in line: they stay text. Write them with a point in the file (1.5 for 1,5).");
+  await axeOn(page);
+});
+
 test("hundreds of rows: old values for every changed record, and the grid keeps to them, with short addresses (#1494)", async (t) => {
   const { base, dir } = await serve();
   const page = await open(t, base, "Station");

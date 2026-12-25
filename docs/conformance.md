@@ -45,7 +45,7 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 | SPARQL 1.1 Graph Store Protocol | 8 | 1 | 4 | 88.9 % |
 | SPARQL 1.1 Service Description | 3 | 0 | 0 | 100.0 % |
 | SPARQL 1.1 Entailment Regimes | 39 | 5 | 26 | 88.6 % |
-| SPARQL 1.2 | 271 | 0 | 0 | 100.0 % |
+| SPARQL 1.2 | 270 | 1 | 0 | 99.6 % |
 | RDF 1.1 N-Triples | 70 | 0 | 0 | 100.0 % |
 | RDF 1.1 N-Quads | 87 | 0 | 0 | 100.0 % |
 | RDF 1.1 Turtle | 313 | 0 | 0 | 100.0 % |
@@ -61,7 +61,7 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 | SHACL-SPARQL | 22 | 0 | 0 | 100.0 % |
 | SHACL 1.2 Core | 163 | 10 | 0 | 94.2 % |
 | GeoSPARQL 1.0 Compliance Benchmark | 148 | 58 | 0 | 71.8 % |
-| **All** | **3020** | **68** | **39** | **97.8 %** |
+| **All** | **3019** | **69** | **39** | **97.8 %** |
 
 ## SPARQL 1.0 Query
 
@@ -204,11 +204,15 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 | Negative Syntax Triple Terms | 65 | 0 | 0 |
 | Positive Syntax Triple Terms | 113 | 0 | 0 |
 | Evaluation Triple Terms | 41 | 0 | 0 |
-| Expression | 5 | 0 | 0 |
+| Expression | 4 | 1 | 0 |
 | Language and base direction | 13 | 0 | 0 |
 | RDF 1.1 literals handling | 3 | 0 | 0 |
 | Version announcement | 9 | 0 | 0 |
 | Syntax | 6 | 0 | 0 |
+
+### Failures
+
+- [not-not: not-not](https://github.com/w3c/rdf-tests/blob/main/sparql/sparql12/expression/not-not.rq) (Expression): expected 10 rows, got 10; missing `?v="a"@en`; unexpected `?ebv="true"^^<http://www.w3.org/2001/XMLSchema#boolean> ?v="a"@en`
 
 ## RDF 1.1 N-Triples
 

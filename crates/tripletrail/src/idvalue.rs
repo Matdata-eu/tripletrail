@@ -1033,7 +1033,8 @@ pub(crate) fn compare(x: Value, y: Value) -> Option<Option<Ordering>> {
         // A float with a float, a decimal or an integer: as floats, as the evaluator.
         (Value::Float(_), Value::Integer(_) | Value::Decimal(_) | Value::Float(_))
         | (Value::Integer(_) | Value::Decimal(_), Value::Float(_)) => {
-            Some(to_float(x)?.partial_cmp(&to_float(y)?))
+            // With `NaN`: the evaluator's to decide.
+            Some(Some(to_float(x)?.partial_cmp(&to_float(y)?)?))
         }
         (Value::Integer(a), Value::Integer(b)) => Some(Some(a.cmp(&b))),
         (Value::Integer(_) | Value::Decimal(_), Value::Integer(_) | Value::Decimal(_)) => {

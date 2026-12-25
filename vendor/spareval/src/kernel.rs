@@ -152,7 +152,7 @@ pub fn condition_kernel<'a, D: QueryableDataset<'a>>(
         let i = variables.iter().position(|x| x == v);
         return Some(Box::new(move |tuple: &Vec<Option<D::InternalTerm>>| {
             let t = tuple.get(i?)?.clone()?;
-            dataset.internal_term_effective_boolean_value(t).ok()?
+            crate::dataset::boolean_value_of_term(dataset, t).ok()?
         }));
     }
     let eval = build(dataset, expression, variables)?;
