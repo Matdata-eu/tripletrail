@@ -519,6 +519,9 @@ kg.nq: 146 triples
 network.nt: valid, 158 triples
 ```
 
+The commands also read gzipped files (`kg.nq.gz`, `network.ttl.gz`), so they read the backups of
+Fuseki and of `tripletrail serve` as they are.
+
 The server answers a CONSTRUCT, a DESCRIBE or a graph of the Graph Store in the format that
 `Accept` or `?format=` names, Turtle without one. JSON-LD for a web developer:
 
@@ -532,9 +535,6 @@ curl -s http://localhost:7878/ds/query -H 'Accept: application/ld+json' \
 ```text
 [{"@id":"https://example.org/rail#ANT","https://example.org/rail#code":[{"@value":"ANT"}]}]
 ```
-
-The commands also read gzipped files (`kg.nq.gz`, `network.ttl.gz`), so they read the backups of
-Fuseki and of `tripletrail serve` as they are.
 
 Jena's RDF/JSON (`.rj`, `application/rdf+json`), TriX (`.trix`, `application/trix`), RDF
 Thrift (`.trdf`) and RDF Protobuf (`.prdf`) are read and written too, by these commands, by

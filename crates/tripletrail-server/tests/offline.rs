@@ -199,6 +199,99 @@ fn update_on_files_writes_the_dataset() {
     );
 }
 
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut out, data).unwrap();
+    out.finish().unwrap()
+}
+
+/// #2063: the commands read `.gz` files, as the server writes its backups, and refuse one that
+/// is cut off.
+#[test]
+fn gzipped_files_are_read() {
+    let dir = scratch("gzip");
+    let turtle = std::fs::read(dir.join("a.ttl")).unwrap();
+    std::fs::write(dir.join("a.ttl.gz"), gzip(&turtle)).unwrap();
+    std::fs::write(dir.join("a.trig.gz"), gzip(&turtle)).unwrap();
+    for (from, to) in [("a.ttl", "a.nt"), ("a.ttl", "a.nq"), ("a.ttl", "a.trix")] {
+        ok(tripletrail(&dir, &["convert", from, "--output", to]));
+        let data = std::fs::read(dir.join(to)).unwrap();
+        std::fs::write(dir.join(format!("{to}.gz")), gzip(&data)).unwrap();
+    }
+    let digest = ok(tripletrail(&dir, &["canon", "--digest", "a.ttl"]));
+    std::fs::write(
+        dir.join("shapes.ttl"),
+        "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://ex/> .
+         ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:name ;
+           sh:property [ sh:path ex:name ; sh:minCount 1 ] .",
+    )
+    .unwrap();
+    for (i, file) in ["a.ttl.gz", "a.trig.gz", "a.nt.gz", "a.nq.gz", "a.trix.gz"]
+        .into_iter()
+        .enumerate()
+    {
+        let run = |args: &[&str]| ok(tripletrail(&dir, args));
+        assert_eq!(run(&["canon", "--digest", file]), digest, "{file}");
+        assert_eq!(run(&["convert", file, "--to", "nt"]).lines().count(), 3);
+        run(&["diff", "a.ttl", file]);
+        let count = "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }";
+        let out = run(&["query", "--data", file, "--query", count]);
+        assert_eq!(out.lines().last(), Some("3"), "{file}");
+        run(&["validate", "--data", file, "--shapes", "shapes.ttl"]);
+        let dataset = format!("d{i}");
+        run(&["load", "--location", "db", "--dataset", &dataset, file]);
+        let dump = run(&["dump", "--location", "db", "--dataset", &dataset]);
+        assert_eq!(dump.lines().count(), 3, "{file}");
+    }
+
+    let whole = std::fs::read(dir.join("a.nq.gz")).unwrap();
+    std::fs::write(dir.join("cut.nq.gz"), &whole[..whole.len() - 12]).unwrap();
+    for args in [
+        &["canon", "--digest", "cut.nq.gz"][..],
+        &["convert", "cut.nq.gz", "--to", "nt"],
+        &[
+            "query",
+            "--data",
+            "cut.nq.gz",
+            "--query",
+            "ASK { ?s ?p ?o }",
+        ],
+        &["load", "--location", "db", "--dataset", "cut", "cut.nq.gz"],
+    ] {
+        let out = tripletrail(&dir, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("cut.nq.gz: ")
+                && error.contains("the file ends in the middle of its compressed data"),
+            "{error}"
+        );
+    }
+    let left = tripletrail(&dir, &["dump", "--location", "db", "--dataset", "cut"]);
+    assert_eq!(left.stdout, b"", "nothing of the cut file is loaded");
+}
+
+/// #2082: Jena names TriX's root element `trix`.
+#[test]
+fn trix_is_read_with_either_root_element() {
+    let dir = scratch("trix");
+    for (root, reads) in [("trix", true), ("TriX", true), ("rdf", false)] {
+        std::fs::write(
+            dir.join("j.trix"),
+            format!(
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<{root} xmlns="http://www.w3.org/2004/03/trix/trix-1/"><graph><triple><uri>urn:t:s</uri><uri>urn:t:p</uri><plainLiteral>x</plainLiteral></triple></graph></{root}>"#
+            ),
+        )
+        .unwrap();
+        let out = tripletrail(&dir, &["convert", "j.trix"]);
+        assert_eq!(out.status.success(), reads, "{root}");
+        if reads {
+            assert_eq!(ok(out), "<urn:t:s> <urn:t:p> \"x\" .\n");
+        }
+    }
+}
+
 #[test]
 fn convert_validate_and_count() {
     let dir = scratch("convert");
@@ -626,97 +719,4 @@ fn store_compact_drops_dead_terms() {
         &["store", "compact", "--location", "db", "--dataset", "x"],
     );
     assert!(!refused.status.success());
-}
-
-fn gzip(data: &[u8]) -> Vec<u8> {
-    let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    std::io::Write::write_all(&mut out, data).unwrap();
-    out.finish().unwrap()
-}
-
-/// #2063: the commands read `.gz` files, as the server writes its backups, and refuse one that
-/// is cut off.
-#[test]
-fn gzipped_files_are_read() {
-    let dir = scratch("gzip");
-    let turtle = std::fs::read(dir.join("a.ttl")).unwrap();
-    std::fs::write(dir.join("a.ttl.gz"), gzip(&turtle)).unwrap();
-    std::fs::write(dir.join("a.trig.gz"), gzip(&turtle)).unwrap();
-    for (from, to) in [("a.ttl", "a.nt"), ("a.ttl", "a.nq"), ("a.ttl", "a.trix")] {
-        ok(tripletrail(&dir, &["convert", from, "--output", to]));
-        let data = std::fs::read(dir.join(to)).unwrap();
-        std::fs::write(dir.join(format!("{to}.gz")), gzip(&data)).unwrap();
-    }
-    let digest = ok(tripletrail(&dir, &["canon", "--digest", "a.ttl"]));
-    std::fs::write(
-        dir.join("shapes.ttl"),
-        "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://ex/> .
-         ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:name ;
-           sh:property [ sh:path ex:name ; sh:minCount 1 ] .",
-    )
-    .unwrap();
-    for (i, file) in ["a.ttl.gz", "a.trig.gz", "a.nt.gz", "a.nq.gz", "a.trix.gz"]
-        .into_iter()
-        .enumerate()
-    {
-        let run = |args: &[&str]| ok(tripletrail(&dir, args));
-        assert_eq!(run(&["canon", "--digest", file]), digest, "{file}");
-        assert_eq!(run(&["convert", file, "--to", "nt"]).lines().count(), 3);
-        run(&["diff", "a.ttl", file]);
-        let count = "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }";
-        let out = run(&["query", "--data", file, "--query", count]);
-        assert_eq!(out.lines().last(), Some("3"), "{file}");
-        run(&["validate", "--data", file, "--shapes", "shapes.ttl"]);
-        let dataset = format!("d{i}");
-        run(&["load", "--location", "db", "--dataset", &dataset, file]);
-        let dump = run(&["dump", "--location", "db", "--dataset", &dataset]);
-        assert_eq!(dump.lines().count(), 3, "{file}");
-    }
-
-    let whole = std::fs::read(dir.join("a.nq.gz")).unwrap();
-    std::fs::write(dir.join("cut.nq.gz"), &whole[..whole.len() - 12]).unwrap();
-    for args in [
-        &["canon", "--digest", "cut.nq.gz"][..],
-        &["convert", "cut.nq.gz", "--to", "nt"],
-        &[
-            "query",
-            "--data",
-            "cut.nq.gz",
-            "--query",
-            "ASK { ?s ?p ?o }",
-        ],
-        &["load", "--location", "db", "--dataset", "cut", "cut.nq.gz"],
-    ] {
-        let out = tripletrail(&dir, args);
-        assert_eq!(out.status.code(), Some(1), "{args:?}");
-        let error = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            error.contains("cut.nq.gz: ")
-                && error.contains("the file ends in the middle of its compressed data"),
-            "{error}"
-        );
-    }
-    let left = tripletrail(&dir, &["dump", "--location", "db", "--dataset", "cut"]);
-    assert_eq!(left.stdout, b"", "nothing of the cut file is loaded");
-}
-
-/// #2082: Jena names TriX's root element `trix`.
-#[test]
-fn trix_is_read_with_either_root_element() {
-    let dir = scratch("trix");
-    for (root, reads) in [("trix", true), ("TriX", true), ("rdf", false)] {
-        std::fs::write(
-            dir.join("j.trix"),
-            format!(
-                r#"<?xml version="1.0" encoding="utf-8"?>
-<{root} xmlns="http://www.w3.org/2004/03/trix/trix-1/"><graph><triple><uri>urn:t:s</uri><uri>urn:t:p</uri><plainLiteral>x</plainLiteral></triple></graph></{root}>"#
-            ),
-        )
-        .unwrap();
-        let out = tripletrail(&dir, &["convert", "j.trix"]);
-        assert_eq!(out.status.success(), reads, "{root}");
-        if reads {
-            assert_eq!(ok(out), "<urn:t:s> <urn:t:p> \"x\" .\n");
-        }
-    }
 }
