@@ -174,6 +174,27 @@ fn a_query_stops_when_its_client_goes_away() {
     assert_eq!(count(&base, "?s <http://example.com/new> ?o"), 0);
 }
 
+/// A client that closes only its sending side while it waits is taken for one that left: until
+/// the answer is written the server cannot tell the two apart. Its query stops, and it reads
+/// why.
+#[test]
+fn a_client_that_closes_its_sending_side_counts_as_gone() {
+    use std::io::Read;
+    let base = server();
+    let mut client = send(
+        &base,
+        "POST /kg/query HTTP/1.1\r\nContent-Type: application/sparql-query",
+        &format!("ASK {{ {JOINS} }}"),
+    );
+    wait_for("the query", &base, 1);
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    wait_for("the query", &base, 0);
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+    assert!(answer.contains("closed the connection"), "{answer}");
+}
+
 /// An update whose client leaves at any moment writes all of it or nothing, and the dataset
 /// goes on taking writes.
 #[test]

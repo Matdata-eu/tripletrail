@@ -83,7 +83,7 @@ impl Stop {
     }
 
     /// Stops the request as its client went away.
-    fn gone(&self) {
+    pub(crate) fn gone(&self) {
         let _ = self
             .why
             .compare_exchange(RUNNING, GONE, Ordering::AcqRel, Ordering::Acquire);

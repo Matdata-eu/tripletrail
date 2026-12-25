@@ -1957,6 +1957,11 @@ fn make_collections_in(
     view: &View,
     profiles: &[NamedNode],
 ) -> Result<Vec<Collection>, HttpError> {
+    // Those of the whole dataset are kept for every request: the client of the one that makes
+    // them does not stop them, as a query that failed for it could pass for an answer (a
+    // geometry way read whole, [`Ways::narrowed`](crate::geometry_ways::Ways::narrowed)).
+    // Those of a limited view stop, and are not kept then.
+    let _outside = view.stop.is_none().then(|| crate::stop::enter(None));
     let shapes = crate::shapes::projected_in(state, entry, reader, view, profiles)?;
     let mut collections = collections_of(&shapes)?;
     if reader == Reader::Map && view.fingerprint().is_none() && profiles.is_empty() {

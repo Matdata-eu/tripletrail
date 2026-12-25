@@ -248,7 +248,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   commits, it finishes. Connections are looked at four times a second. Behind a reverse proxy
   the server sees only the proxy's connection: nginx and Caddy close it when their client
   leaves, but a query whose proxy keeps it open runs on until `--timeout`, so set one. A client
-  that closes only its sending side and still waits for the answer is taken for one that left.
+  that closes only its sending side while it waits is taken for one that left, and gets a 503
+  if it still reads: keep the connection open both ways until the answer is in.
   On other systems than Linux only `--timeout` stops a query.
 - Once the datasets are open, `serve` builds each one's string ranks (the order of its IRIs
   and strings, which `MIN`, `MAX` and `ORDER BY` on the id executor read; 8 bytes a term, for
