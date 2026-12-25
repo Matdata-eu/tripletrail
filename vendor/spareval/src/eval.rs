@@ -1,10 +1,12 @@
 #[cfg(feature = "sparql-12")]
 use crate::dataset::ExpressionTriple;
-use crate::dataset::{ExpressionTerm, InternalQuad, QueryableDataset, decimal_divide};
+use crate::dataset::{
+    ExpressionTerm, InternalQuad, QueryableDataset, boolean_value_of_term, decimal_divide,
+};
 use crate::error::QueryEvaluationError;
 use crate::expression::{
     CustomFunctionRegistry, ExpressionEvaluator, ExpressionEvaluatorContext, NumericBinaryOperands,
-    build_expression_evaluator, order_cmp_literals, try_build_internal_expression_evaluator,
+    build_expression_evaluator, integer_operation, order_cmp_literals, try_build_internal_expression_evaluator,
 };
 use crate::model::{QuerySolutionIter, QueryTripleIter};
 use crate::service::ServiceHandlerRegistry;
@@ -404,8 +406,7 @@ impl<'a, D: QueryableDataset<'a>> EvalDataset<'a, D> {
         &self,
         term: D::InternalTerm,
     ) -> Result<Option<bool>, QueryEvaluationError> {
-        self.dataset
-            .internal_term_effective_boolean_value(term)
+        boolean_value_of_term(&*self.dataset, term)
             .map_err(|e| QueryEvaluationError::Dataset(Box::new(e)))
     }
 }
@@ -3010,7 +3011,10 @@ impl Accumulator for SumAccumulator {
                     Some(ExpressionTerm::DoubleLiteral(v1 + v2))
                 }
                 NumericBinaryOperands::Integer(v1, v2) => {
-                    v1.checked_add(v2).map(ExpressionTerm::IntegerLiteral)
+                    integer_operation(v1, v2, Integer::checked_add, i128::checked_add)
+                }
+                NumericBinaryOperands::BigInteger(v1, v2) => {
+                    v1.checked_add(v2).map(ExpressionTerm::integer)
                 }
                 NumericBinaryOperands::Decimal(v1, v2) => {
                     v1.checked_add(v2).map(ExpressionTerm::DecimalLiteral)
@@ -3058,6 +3062,9 @@ impl Accumulator for AvgAccumulator {
             // tripletrail (#8): the sum divided by the count as Jena divides decimals.
             ExpressionTerm::IntegerLiteral(sum) => {
                 decimal_divide(Decimal::from(sum), Decimal::from(count))
+            }
+            ExpressionTerm::BigIntegerLiteral(sum) => {
+                decimal_divide(Decimal::new(sum, 0).ok()?, Decimal::from(count))
             }
             ExpressionTerm::DecimalLiteral(sum) => decimal_divide(sum, Decimal::from(count)),
             _ => None,
@@ -3223,6 +3230,7 @@ fn jena_kind(t: &ExpressionTerm) -> u16 {
         #[cfg(feature = "sparql-12")]
         ExpressionTerm::DirLangStringLiteral { .. } => 55,
         ExpressionTerm::IntegerLiteral(_)
+        | ExpressionTerm::BigIntegerLiteral(_)
         | ExpressionTerm::DecimalLiteral(_)
         | ExpressionTerm::FloatLiteral(_)
         | ExpressionTerm::DoubleLiteral(_) => 110,
@@ -3328,17 +3336,36 @@ fn duration_seconds(_: &ExpressionTerm) -> Option<Decimal> {
     None
 }
 
+/// The exact value of an integer or a decimal, in order: an integer that no decimal holds is
+/// below or above them all.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Exact {
+    Below(i128),
+    Decimal(Decimal),
+    Above(i128),
+}
+
 /// tripletrail (#148): a number for sorting, as its value in a double, then, for an integer or
 /// a decimal, its exact value. Comparing an integer or decimal with a double in a double alone
 /// ties numbers that differ (`9007199254740993` and `9007199254740992` both equal the double
 /// `9007199254740992.0`), which is not an order; the exact value orders those ties.
-fn number_key(t: &ExpressionTerm) -> Option<(f64, Option<Decimal>)> {
+fn number_key(t: &ExpressionTerm) -> Option<(f64, Option<Exact>)> {
     match t {
         ExpressionTerm::IntegerLiteral(i) => {
             let d = Decimal::from(*i);
-            Some((f64::from(Double::from(d)), Some(d)))
+            Some((f64::from(Double::from(d)), Some(Exact::Decimal(d))))
         }
-        ExpressionTerm::DecimalLiteral(d) => Some((f64::from(Double::from(*d)), Some(*d))),
+        ExpressionTerm::BigIntegerLiteral(i) => Some((
+            *i as f64,
+            Some(match Decimal::new(*i, 0) {
+                Ok(d) => Exact::Decimal(d),
+                Err(_) if *i < 0 => Exact::Below(*i),
+                Err(_) => Exact::Above(*i),
+            }),
+        )),
+        ExpressionTerm::DecimalLiteral(d) => {
+            Some((f64::from(Double::from(*d)), Some(Exact::Decimal(*d))))
+        }
         ExpressionTerm::FloatLiteral(f) => Some((f64::from(Double::from(*f)), None)),
         ExpressionTerm::DoubleLiteral(d) => Some((f64::from(*d), None)),
         _ => None,
@@ -3347,7 +3374,7 @@ fn number_key(t: &ExpressionTerm) -> Option<(f64, Option<Decimal>)> {
 
 /// [`number_key`]s in order: `NaN` after every other number, equal doubles first, then
 /// integers and decimals by exact value.
-fn cmp_number_keys((x, ex): (f64, Option<Decimal>), (y, ey): (f64, Option<Decimal>)) -> Ordering {
+fn cmp_number_keys((x, ex): (f64, Option<Exact>), (y, ey): (f64, Option<Exact>)) -> Ordering {
     match (x.is_nan(), y.is_nan()) {
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Greater,
