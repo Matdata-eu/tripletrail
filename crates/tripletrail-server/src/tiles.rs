@@ -4900,14 +4900,30 @@ const MERGED_VALUES: usize = 10_000;
 /// [`FACET_VALUES`] of them and `more` when there are others.
 fn values_out(facet: &Facet, counted: &[(Option<Term>, u64)]) -> serde_json::Value {
     use serde_json::json;
-    let values: Vec<serde_json::Value> = counted
-        .iter()
-        .take(FACET_VALUES)
-        .filter_map(|(v, n)| {
-            let value = crate::numbers::value_text(v.as_ref()?)?;
-            // Labelled for the reader's language by `label_values` (#260).
-            Some(json!({ "value": value, "label": null, "count": n }))
-        })
+    use std::borrow::Cow;
+    use std::collections::hash_map::Entry as Slot;
+    // By their text, as filters and tiles compare them: `160` and `"160"` are one value, with
+    // their counts added up. The map's colours need each text once (#1727).
+    let mut texts: Vec<(Cow<'_, str>, u64)> = Vec::with_capacity(counted.len().min(FACET_VALUES));
+    let mut at: HashMap<Cow<'_, str>, usize> = HashMap::new();
+    for (v, n) in counted.iter().take(FACET_VALUES) {
+        let Some(text) = v.as_ref().and_then(crate::numbers::value_text) else {
+            continue;
+        };
+        match at.entry(text) {
+            Slot::Occupied(e) => texts[*e.get()].1 += n,
+            Slot::Vacant(e) => {
+                texts.push((e.key().clone(), *n));
+                e.insert(texts.len() - 1);
+            }
+        }
+    }
+    // Stable: values of one count stay in the order they came.
+    texts.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+    let values: Vec<serde_json::Value> = texts
+        .into_iter()
+        // Labelled for the reader's language by `label_values` (#260).
+        .map(|(value, n)| json!({ "value": value, "label": null, "count": n }))
         .collect();
     let mut out = json!({
         "key": facet.key,
