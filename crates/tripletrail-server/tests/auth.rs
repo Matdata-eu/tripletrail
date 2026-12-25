@@ -1,6 +1,10 @@
 //! Caller identity (#199): API keys, trusted proxy headers and anonymous access, with the
 //! `auth` configuration of sparql-guard.
 
+#[cfg(all(feature = "enterprise", target_os = "linux"))]
+#[path = "support/audit_gap.rs"]
+mod audit_gap;
+
 use std::path::Path;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
@@ -5298,6 +5302,25 @@ fn a_dataset_pattern_admin_keeps_its_own_datasets() {
     assert!(datasets_of("/$/tasks", "root", "dataset").contains(&"geo-1".to_owned()));
     assert!(!datasets_of("/$/tasks", "net", "dataset").contains(&"geo-1".to_owned()));
     assert!(datasets_of("/$/tasks", "net", "dataset").contains(&"net-2".to_owned()));
+
+    // Figures and limits of its own datasets, also in the monitor group, and of no other
+    // (#2102).
+    for key in ["net", "netmon"] {
+        let (code, body) = call("GET", "/$/stats", key, &[]);
+        assert_eq!(code, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let mut seen: Vec<&String> = v["datasets"].as_object().unwrap().keys().collect();
+        seen.sort();
+        assert_eq!(seen, ["/net-2", "/net-kept"], "{key}");
+        for path in ["/$/stats/net-2", "/$/stats/net", "/$/limits/net-2"] {
+            ok(call("GET", path, key, &[]));
+        }
+        for path in ["/$/stats/geo-1", "/$/limits/geo-1"] {
+            assert_eq!(call("GET", path, key, &[]).0, 404, "{key} {path}");
+        }
+        refused(call("GET", "/$/limits", key, &[]));
+        refused(call("PUT", "/$/limits/net-2", key, &[]));
+    }
 }
 
 /// DR 0020: with the routes' own checks switched off (tests only), the RDF4J API's writes

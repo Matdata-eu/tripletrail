@@ -61,6 +61,9 @@ version by name. No change to the store format is planned between this candidate
     GraphQL APIs, OpenAPI and Search, where it was text (#2056).
   - A class of GeoSPARQL geometries that all belong to other resources is no OGC API collection
     and no class to search (#1815).
+- `expires` of a key or user in the access configuration must be a date that exists: `2027-02-30` was read
+  as 2 March, and now stops the server from starting, with the entry named. A key with a date alone
+  works one day longer than before, through the end of that day in UTC (#2066).
 
 ### Changed
 
@@ -133,6 +136,10 @@ version by name. No change to the store format is planned between this candidate
 - OGC API: `datetime` keeps the features of a collection that have no time, as OGC API – Features
   Part 1 asks (requirement 26 C). They were left out. The map's tiles and facets, `tt:validAt` and
   `tt:validDuring` still leave them out (#1932).
+- **Enterprise:** `--audit-required` refuses changes (503) while the audit log cannot be written,
+  such as on a full disk, and reads go on; `tripletrail_audit_log_failures_total` and
+  `tripletrail_audit_log_writable` on `/$/metrics` and `auditLog` in `GET /$/server` say how
+  the log is doing (enterprise #255).
 
 ### Deprecated
 
@@ -560,6 +567,20 @@ version by name. No change to the store format is planned between this candidate
 - What a routing function finds counts against the query memory (`--query-memory`, `queryMemory`,
   else 1 GiB), and every function stops at the query's timeout (enterprise#253, enterprise#254). Past
   the limit the query answers 503. See [Routing](docs/routing.md#graph-analysis).
+- A key or user with a date as `expires` works through that day, until midnight UTC. It stopped when the
+  day began. A new key that has expired already is refused (#2066).
+- A key limited to some datasets reads the figures (`/$/stats`) and limits (`/$/limits/{name}`) of those
+  it may read, so the Datasets page shows them. They answered 403, also to the admin of the
+  datasets (#2102). See [Access control](docs/guide/12-access-control.md#admins-of-a-group-of-datasets).
+- The last key that lets someone administer the server can no longer be revoked, and revoking the key you
+  are signed in with asks for a confirmation (`?confirm=self` in the API). Either one could lock every
+  administrator out (#2103). See [Access control](docs/server.md#authentication).
+- **Enterprise:** entries that could not be written to the audit log are no longer missing
+  without a trace: the next line has their number (`lost`) and the time of the first
+  (`lostSince`), `tripletrail audit verify` prints the gap and exits 3, and `audit report`
+  warns (enterprise #255).
+- A replica no longer takes a log of its leader for finished at the length it had when a checkpoint
+  failed. In rare cases it could miss the writes made after that (tripletrail-enterprise#260).
 
 ## 0.7.0 - 2026-12-23
 

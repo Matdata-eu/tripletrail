@@ -421,6 +421,9 @@ pub struct Options {
     /// Where audit lines also go: `udp://HOST:PORT` or `tcp://HOST:PORT`, a syslog collector.
     #[cfg(feature = "enterprise")]
     pub audit_syslog: Option<String>,
+    /// Changes are refused while the audit log cannot be written.
+    #[cfg(feature = "enterprise")]
+    pub audit_required: bool,
 }
 
 /// The edition of this build: `open` (Apache-2.0) or `enterprise` (#734).
@@ -546,6 +549,8 @@ impl Default for Options {
             audit_reads: false,
             #[cfg(feature = "enterprise")]
             audit_syslog: None,
+            #[cfg(feature = "enterprise")]
+            audit_required: false,
         }
     }
 }
@@ -1173,9 +1178,12 @@ impl Server {
                     .as_deref()
                     .map(tripletrail_enterprise::syslog::Shipper::start)
                     .transpose()?;
-                Some(tripletrail_enterprise::audit::Log::open_licensed(
-                    path, ship, &status,
-                )?)
+                let log = tripletrail_enterprise::audit::Log::open_licensed(path, ship, &status)?;
+                if options.audit_required {
+                    log.require()
+                        .map_err(|e| format!("--audit-required: {e}"))?;
+                }
+                Some(log)
             }
             None => None,
         };
@@ -5203,6 +5211,8 @@ pub(crate) fn may_write_as(
     context: &Context,
 ) -> Result<(), HttpError> {
     may_write_by_rights(state, request, context)?;
+    #[cfg(feature = "enterprise")]
+    audit::may_change(state)?;
     // A leader whose lease ran out takes no write (#778).
     #[cfg(feature = "replication")]
     if let Some(entry) = &context.dataset {

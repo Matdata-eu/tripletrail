@@ -87,3 +87,22 @@ test("a name pattern is a row of its own, and the datasets it covers name it", a
   const covered = page.getByRole("row").filter({ has: page.getByRole("link", { name: "net-1", exact: true }) });
   assert.match(await covered.textContent(), /policies of net\*/);
 });
+
+test("the Access page says which key is one's own, and keeps the last admin key", async (t) => {
+  const context = await browser.newContext({ viewport: { width: 1300, height: 1000 } });
+  t.after(() => context.close());
+  await context.addInitScript(() => {
+    localStorage.setItem("tripletrail-tour", "9999");
+    localStorage.setItem("tripletrail-admin-token", "admin-secret");
+  });
+  const page = await context.newPage();
+  const said = [];
+  page.on("dialog", async (d) => { said.push(d.message()); await d.accept(); });
+  await page.goto(base + "/$/ui/access");
+  const refused = page.waitForResponse((r) => r.request().method() === "DELETE");
+  await page.getByRole("button", { name: /^Revoke key/ }).click();
+  assert.equal((await refused).status(), 409);
+  for (let i = 0; i < 100 && said.length < 2; i++) await page.waitForTimeout(20);
+  assert.match(said[0], /This is the key you are signed in with/);
+  assert.match(said[1], /^Not revoked: .*last way in/);
+});

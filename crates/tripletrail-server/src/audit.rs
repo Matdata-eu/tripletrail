@@ -153,6 +153,24 @@ pub(crate) fn record(
     }
 }
 
+/// With `--audit-required`, refuses a change while its line could not be written; without it,
+/// every change goes on.
+pub(crate) fn may_change(state: &crate::State) -> Result<(), crate::HttpError> {
+    let Some(log) = &state.audit else {
+        return Ok(());
+    };
+    log.check().map_err(|e| {
+        // The path of the file is for the server's log, not for the caller.
+        eprintln!("tripletrail: a change was refused, --audit-required: {e}");
+        crate::HttpError(
+            503,
+            "The audit log cannot be written, and this server takes no changes without it \
+             (--audit-required). Reads go on; changes do once the log can be written again"
+                .to_owned(),
+        )
+    })
+}
+
 fn auth_name(method: Method) -> &'static str {
     match method {
         Method::ApiKey => "apiKey",

@@ -1066,11 +1066,13 @@ fn record_retired(dir: &Path, generation: u64, len: u64) -> io::Result<()> {
     fs::rename(&tmp, &path)
 }
 
-/// The length of the retired log of `generation`, if [`RETIRED_FILE`] lists it.
+/// The length of the retired log of `generation`, if [`RETIRED_FILE`] lists it. The last line
+/// counts: an earlier one is of a checkpoint that failed, after which the log grew on.
 fn retired_len(dir: &Path, generation: u64) -> Option<u64> {
     fs::read_to_string(dir.join(RETIRED_FILE))
         .ok()?
         .lines()
+        .rev()
         .filter_map(|l| {
             let (g, len) = l.split_once(' ')?;
             Some((g.parse::<u64>().ok()?, len.parse::<u64>().ok()?))
@@ -4716,6 +4718,17 @@ fn le64(b: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retired_log_has_the_length_noted_last() {
+        let dir = tripletrail_testdir::tempdir("retired-len");
+        for (generation, len) in [(1, 10), (2, 20), (2, 35), (3, 5)] {
+            record_retired(&dir, generation, len).unwrap();
+        }
+        assert_eq!(retired_len(&dir, 2), Some(35));
+        assert_eq!(retired_len(&dir, 3), Some(5));
+        assert_eq!(retired_len(&dir, 4), None);
+    }
     use crate::id::{Kind, TermId};
     use crate::index::Pattern;
 
