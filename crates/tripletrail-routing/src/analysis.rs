@@ -3,6 +3,7 @@
 //! pgr_stoerWagner. Results use the dense vertex and edge ids of the [`Graph`]; where pgRouting
 //! breaks ties by id, these break them by dense id.
 
+use crate::cancel::Tally;
 use crate::components::connected_components;
 use crate::graph::{Graph, Undirected};
 use crate::search::{NONE, Path, PathStep};
@@ -14,24 +15,32 @@ pub fn transitive_closure(graph: &Graph) -> Vec<Vec<u32>> {
     let n = graph.num_vertices();
     let mut mark = vec![NONE; n];
     let mut stack = Vec::new();
-    (0..n as u32)
-        .map(|s| {
-            let mut reached = Vec::new();
-            stack.clear();
-            stack.push(s);
-            while let Some(u) = stack.pop() {
-                for (v, _, _) in graph.fwd.arcs(u) {
-                    if mark[v as usize] != s {
-                        mark[v as usize] = s;
-                        reached.push(v);
-                        stack.push(v);
-                    }
+    let mut tally = Tally::default();
+    let mut out = Vec::with_capacity(n);
+    for s in 0..n as u32 {
+        let mut reached = Vec::new();
+        stack.clear();
+        stack.push(s);
+        while let Some(u) = stack.pop() {
+            if crate::cancel::stopped() {
+                break;
+            }
+            for (v, _, _) in graph.fwd.arcs(u) {
+                if mark[v as usize] != s {
+                    mark[v as usize] = s;
+                    reached.push(v);
+                    stack.push(v);
                 }
             }
-            reached.sort_unstable();
-            reached
-        })
-        .collect()
+        }
+        if !tally.add(size_of_val(&reached) + size_of_val(reached.as_slice())) {
+            break;
+        }
+        reached.sort_unstable();
+        reached.shrink_to_fit();
+        out.push(reached);
+    }
+    out
 }
 
 /// The immediate dominator of every vertex reachable from `root` (pgr_lengauerTarjanDominatorTree);
@@ -77,6 +86,10 @@ pub fn dominator_tree(graph: &Graph, root: u32) -> Vec<Option<u32>> {
     while changed {
         changed = false;
         for &v in post.iter().rev() {
+            if crate::cancel::stopped() {
+                changed = false;
+                break;
+            }
             if v == root {
                 continue;
             }
@@ -185,6 +198,7 @@ pub fn make_connected(graph: &Graph) -> Vec<(u32, u32)> {
 pub fn circuits(graph: &Graph) -> Vec<Path> {
     let n = graph.num_vertices();
     let mut out = Vec::new();
+    let mut tally = Tally::default();
     let mut blocked = vec![false; n];
     let mut blocked_by: Vec<Vec<u32>> = vec![Vec::new(); n];
     // (vertex, next arc slot, found a circuit)
@@ -193,6 +207,9 @@ pub fn circuits(graph: &Graph) -> Vec<Path> {
     let mut path: Vec<usize> = Vec::new();
     let mut unblock_stack = Vec::new();
     for s in 0..n as u32 {
+        if crate::cancel::stopped() {
+            break;
+        }
         for v in s as usize..n {
             blocked[v] = false;
             blocked_by[v].clear();
@@ -214,8 +231,12 @@ pub fn circuits(graph: &Graph) -> Vec<Path> {
                 if w == s {
                     *found = true;
                     path.push(a);
-                    out.push(circuit_path(graph, s, &path));
+                    let circuit = circuit_path(graph, s, &path);
                     path.pop();
+                    if !tally.path(&circuit) {
+                        return out;
+                    }
+                    out.push(circuit);
                 } else if !blocked[w as usize] {
                     blocked[w as usize] = true;
                     path.push(a);
@@ -446,6 +467,9 @@ pub fn stoer_wagner(graph: &Graph) -> Option<(f64, Vec<(u32, f64)>)> {
         }
     }
     while alive.len() > 1 {
+        if crate::cancel::stopped_now() {
+            return None;
+        }
         // Maximum adjacency order.
         for &v in &alive {
             weight[v as usize] = 0.0;
@@ -455,8 +479,9 @@ pub fn stoer_wagner(graph: &Graph) -> Option<(f64, Vec<(u32, f64)>)> {
         let (mut prev, mut last) = (NONE, NONE);
         let mut count = 0;
         while let Some(Key(w, v)) = heap.pop() {
+            // A phase cut short has no last vertex to merge.
             if crate::cancel::stopped() {
-                break;
+                return None;
             }
             if added[v as usize] || w != weight[v as usize] {
                 continue;
@@ -538,6 +563,22 @@ pub(crate) mod tests {
             dominator_tree(&d, 0),
             [None, Some(0), Some(0), Some(0), Some(3), None]
         );
+    }
+
+    #[test]
+    fn stops_at_the_start_of_a_phase() {
+        use crate::cancel::{Control, scope};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        // Told to stop at every one of the first checks in turn: the start of a phase and
+        // its first vertex are among them.
+        let edges: Vec<(u32, u32)> = (0..2000).map(|i| (i, i + 1)).collect();
+        let g = graph(&edges, 2001, false);
+        for at in 0..6 {
+            let calls = AtomicU32::new(0);
+            let calls = std::sync::Arc::new(calls);
+            let check = std::sync::Arc::new(move || calls.fetch_add(1, Ordering::Relaxed) >= at);
+            assert_eq!(scope(Some(Control::new(check)), || stoer_wagner(&g)), None);
+        }
     }
 
     #[test]

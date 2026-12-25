@@ -9,6 +9,7 @@ use crate::tables::{Row, list_item, ranks};
 use oxigraph::model::{Literal, Term};
 use oxigraph::sparql::Variable;
 use std::collections::HashMap;
+use tripletrail_routing::cancel;
 use tripletrail_routing::{Order, Plan, Stop, StopKind, Vehicle, pick_deliver};
 
 /// The result columns of pgr_pickDeliver and pgr_pickDeliverEuclidean.
@@ -141,6 +142,11 @@ impl Locations {
             ("src_id", "dest_id", "cost")
         };
         let n = self.labels.len();
+        // The matrix as given, and as used.
+        let cells = n.saturating_mul(n).saturating_mul(2);
+        if !cancel::fits(cells.saturating_mul(size_of::<f64>())) {
+            return Err(PgrError::Cancelled);
+        }
         let mut given = vec![f64::INFINITY; n * n];
         for row in rows {
             let (Some(a), Some(b), Some(v)) =
