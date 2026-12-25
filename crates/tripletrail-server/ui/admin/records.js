@@ -802,10 +802,18 @@ window.TripleTrailRecords = (function () {
   }
 
   // ---------- the record, in the drawer (#1260) ----------
+  /** Says that something else opens in the drawer, or that it closes; answers whether that is
+   *  still the last thing. What was asked for before it is not drawn over it (#1980). */
+  function turn() {
+    const of = state;
+    const mine = of.turn = (of.turn || 0) + 1;
+    return () => state === of && of.turn === mine;
+  }
   /** Closes the drawer; with `back`, focus goes back to the record's row in the grid. */
   function closeRecord(back) {
     const box = document.getElementById("records-record");
     const iri = state && state.iri;
+    if (state) turn();
     if (box) {
       const had = !box.hidden;
       box.hidden = true;
@@ -857,6 +865,7 @@ window.TripleTrailRecords = (function () {
   /** The record `iri` in the drawer; with `incoming`, its Linked from tab (#1217); `focus` names
    *  the element that takes the focus once it is drawn (the heading by default). */
   async function record(iri, { incoming = false, focus = null, cls: asked } = {}) {
+    const current = turn();
     state.iri = iri;
     // Focus moves to the record only while the person has done nothing else since (#1530).
     const since = state.acted || 0;
@@ -887,7 +896,7 @@ window.TripleTrailRecords = (function () {
     let view;
     try { view = await ui.api("GET", base() + "/describe", { params: { iri, format: "view", reader: "forms" } }); }
     catch (e) {
-      if (state.iri !== iri) return;
+      if (!current()) return;
       // A record that is not (or no longer) there: said in the drawer; the grid stays as it is.
       drawRecord(box, el("h2", { id: "records-record-title", tabindex: "-1" }, shortName(iri)),
         el("p", { class: "muted small mono records-record-iri" }, iri),
@@ -898,7 +907,7 @@ window.TripleTrailRecords = (function () {
       if (!focus && mayFocus()) box.querySelector("h2").focus({ preventScroll: true });
       return;
     }
-    if (state.iri !== iri) return;
+    if (!current()) return;
     if (asked === null) {
       cls = state.recCls = classOf(view.classes);
       writeLink();
@@ -952,9 +961,9 @@ window.TripleTrailRecords = (function () {
     // they do not move it; a late answer adds them where the record still shows.
     // It started with the record's read: a little more wait, never long.
     const early = await Promise.race([flagging, new Promise((done) => setTimeout(() => done(undefined), 200))]);
-    if (state.iri !== iri) return;
+    if (!current()) return;
     if (early !== undefined) mark(early, drawn, note, cls);
-    else flagging.then((flags) => { if (state.iri === iri && box.contains(head)) mark(flags, drawn, note, cls); });
+    else flagging.then((flags) => { if (current() && box.contains(head)) mark(flags, drawn, note, cls); });
     // A link's field on a record that cannot be edited: its row marked (#1157).
     const linked = state.field && cls && keyOf(cls, state.field);
     let hit = null;
@@ -1074,6 +1083,7 @@ window.TripleTrailRecords = (function () {
     // The record's own class (#1500), the grid's for a new record.
     const cls = (iri && state.recCls) || state.cls;
     if (!box || !cls || !window.TripleTrailRecordEdit) return;
+    const current = turn();
     box.hidden = false;
     // The form fills the drawer, widened for a geometry's map; Esc no longer closes it.
     box.classList.add("records-editing", "records-drawer-wide");
@@ -1085,18 +1095,19 @@ window.TripleTrailRecords = (function () {
     state.field = null;
     reveal(box);
     Promise.resolve(window.TripleTrailRecordEdit.open(ui, {
-      box, ds: state.ds, cls, iri, label: label || null, field: focus,
-      saved: (id) => { refresh(); record(id, { cls }).then(() => { if (focus) recheck(id, cls); }); },
-      closed: () => (iri ? record(iri, { cls }) : shut()),
-      deleted: () => { shut(); refresh(); },
-    })).then(() => reveal(box));
+      box, ds: state.ds, cls, iri, label: label || null, field: focus, current,
+      // An answer that arrives once something else is open changes the grid only (#1980).
+      saved: (id) => { refresh(); if (current()) record(id, { cls }).then(() => { if (focus) recheck(id, cls); }); },
+      closed: () => { if (current()) { if (iri) record(iri, { cls }); else shut(); } },
+      deleted: () => { if (current()) shut(); refresh(); },
+    })).then(() => { if (current()) reveal(box); });
   }
 
   /** After a save from a finding (#1157): a button that checks the record against its shapes
    *  again (the edit form's dry check with no change), and says what it found. */
   function recheck(iri, cls) {
     const box = document.getElementById("records-record");
-    if (!box || state.iri !== iri) return;
+    if (!box || state.iri !== iri || box.classList.contains("records-editing")) return;
     const said = el("span", { class: "small", role: "status" });
     const go = el("button", { type: "button", class: "btn small", id: "records-recheck", onclick: async () => {
       go.disabled = true;

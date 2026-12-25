@@ -267,6 +267,8 @@ version by name. No change to the store format is planned between this candidate
 - **Open on the Map page** in Search no longer opens an empty map for a class whose features the
   map draws under narrower classes (roads that are each a motorway or a local road): it shows the
   layers of those classes, with the search's filters (#1728).
+- In Records, **+ New** pressed right after a save keeps its empty form. The record that was just saved
+  could be drawn over it when its answer arrived later (#1980).
 - In Records, a click on ↓ or ↑ in the record drawer is no longer lost when the record that is
   loading arrives during the press (#1952).
 - In the Records page's CSV import, **Next** is enabled as soon as the coordinate system of X and Y
