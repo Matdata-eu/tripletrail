@@ -151,6 +151,15 @@ test("signed in, MatGUI keeps no query history and sends the key to this server 
   assert.equal((await asked.allHeaders())["authorization"], "Bearer " + KEY);
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => localStorage.getItem(k).includes("COUNT(*)"))), [],
     "no tabs or history kept");
+  // An address of this server other than the one MatGUI started with gets the key too: MatGUI
+  // alone sends headers only to the endpoint of its configuration (6.19).
+  await page.evaluate(async (endpoint) => { (await import(document.documentElement.dataset.assets + "tools/query.js")).matgui().getTab().setEndpoint(endpoint); }, base + "/ds/query");
+  const [again] = await Promise.all([
+    page.waitForRequest((r) => new URL(r.url()).pathname === "/ds/query" && r.method() === "POST"),
+    page.click(".yasgui-runButton"),
+  ]);
+  assert.equal((await again.allHeaders())["authorization"], "Bearer " + KEY);
+  assert.equal((await again.response()).status(), 200);
   await page.evaluate(async () => { (await import(document.documentElement.dataset.assets + "tools/query.js")).matgui().getTab().setEndpoint("http://other.example/sparql"); });
   await page.click(".yasgui-runButton");
   for (let i = 0; i < 50 && !elsewhere.length; i++) await page.waitForTimeout(100);

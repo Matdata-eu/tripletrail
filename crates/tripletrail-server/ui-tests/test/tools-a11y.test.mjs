@@ -160,8 +160,8 @@ for (const theme of ["light", "dark"]) {
     // Query: MatGUI on the dataset.
     await page.goto(base + "/~/ds/query");
     await page.locator("#yasgui .CodeMirror").first().waitFor();
-    // MatGUI's own findings, open as Matdata-eu/MatGUI#285; every other rule still runs here.
-    await passes(page, "query", { axeKnown: ["aria-hidden-focus", "aria-input-field-name", "aria-required-children", "label-content-name-mismatch"] });
+    // MatGUI's own finding: its editor's resize bar has no aria-valuenow (Matdata-eu/MatGUI#348).
+    await passes(page, "query", { axeKnown: ["aria-required-attr"] });
     // The API page: Swagger UI over the REST API's definition (#1489).
     await page.goto(base + "/~/ds/api");
     await page.locator("#page-api .swagger-ui .info .title").waitFor();

@@ -173,6 +173,13 @@ version by name. No change to the store format is planned between this candidate
   filter that compares with a lower-case tag, such as `LANG(?l) = "en-gb"`, no longer matches:
   write `"en-GB"`, or use `langMatches`, which ignores case. Tags without a region or script (`en`,
   `nl`) don't change, and stored data needs no reload (#2073).
+- The web UI's built-in MatGUI is 6.19.0 (was 6.15.0) (#1639). The results table shows small numbers
+  as they are, not as 0.00. An answer without rows says so in every view, also on the Geo tab.
+  Graph results download as Turtle, N-Triples, TriG, N-Quads, JSON-LD or RDF/XML. A query's
+  prefixes start folded, and an unfinished query is flagged before you run it. The editor, the
+  tabs and all views work with the keyboard and a screen reader. An update says "Update done" with
+  its time. See [MatGUI's release notes](https://github.com/Matdata-eu/MatGUI/releases). If you load
+  your own MatGUI with `--matgui-url`, use 6.19.0 there too.
 
 ### Deprecated
 
