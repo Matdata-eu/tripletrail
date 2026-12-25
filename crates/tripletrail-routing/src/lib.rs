@@ -26,6 +26,7 @@ pub use persist::SavedHierarchy;
 mod planar;
 mod search;
 mod spanning;
+mod staged;
 mod timedep;
 mod trsp;
 mod tsp;
@@ -61,6 +62,7 @@ pub use search::{
     dijkstra_between, dijkstra_nearest, driving_distance,
 };
 pub use spanning::{minimum_spanning_forest, minimum_spanning_forest_arcs};
+pub use staged::{Handover, StagedPath, staged_routes};
 pub use timedep::{Period, TimeTable, td_dijkstra};
 pub use trsp::{Restriction, Restrictions, trsp, trsp_avoiding, turn_restricted_path};
 pub use tsp::{CostMatrix, tsp};
