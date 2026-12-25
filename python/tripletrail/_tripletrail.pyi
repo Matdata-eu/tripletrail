@@ -205,10 +205,22 @@ class Engine:
         rename_blank_nodes: bool = False,
         lenient: bool = False,
     ) -> None: ...
+    @overload
     def dump(
         self,
         /,
-        output: _Output | None = None,
+        output: None = None,
+        format: _AnyFormat | None = None,
+        *,
+        from_graph: _AnyGraph | None = None,
+        base_iri: str | None = None,
+        prefixes: _Prefixes | None = None,
+    ) -> bytes: ...
+    @overload
+    def dump(
+        self,
+        /,
+        output: _Output | None,
         format: _AnyFormat | None = None,
         *,
         from_graph: _AnyGraph | None = None,
@@ -291,11 +303,25 @@ class Engine:
     def with_functions(
         self, /, input: bytes | str | None = None, format: _AnyFormat | None = None, *, path: _Path | None = None
     ) -> Engine: ...
+    @overload
     def export_geoparquet(
         self,
         /,
         query: str,
-        output: _Output | None = None,
+        output: None = None,
+        *,
+        row_group_size: int = 65536,
+        projjson: str | None = None,
+        crs: str | None = None,
+        split_crs: bool = False,
+        epoch: float | None = None,
+    ) -> bytes: ...
+    @overload
+    def export_geoparquet(
+        self,
+        /,
+        query: str,
+        output: _Output | None,
         *,
         row_group_size: int = 65536,
         projjson: str | None = None,
@@ -346,7 +372,10 @@ class ValidationReport:
     @property
     def summary(self, /) -> ValidationSummary | None: ...
     def triples(self, /) -> list[Triple]: ...
-    def serialize(self, /, output: _Output | None = None, format: _AnyFormat | None = None) -> bytes | None: ...
+    @overload
+    def serialize(self, /, output: None = None, format: _AnyFormat | None = None) -> bytes: ...
+    @overload
+    def serialize(self, /, output: _Output | None, format: _AnyFormat | None = None) -> bytes | None: ...
     def __len__(self, /) -> int: ...
 
 def diff(a: Engine, b: Engine) -> Difference: ...
@@ -519,7 +548,10 @@ class QuadParser:
 
 @final
 class QueryBoolean:
-    def serialize(self, /, output: _Output | None = None, format: QueryResultsFormat | None = None) -> bytes | None: ...
+    @overload
+    def serialize(self, /, output: None = None, format: QueryResultsFormat | None = None) -> bytes: ...
+    @overload
+    def serialize(self, /, output: _Output | None, format: QueryResultsFormat | None = None) -> bytes | None: ...
     def __bool__(self, /) -> bool: ...
     def __eq__(self, value: Any, /) -> bool: ...
     def __ge__(self, value: Any, /) -> bool: ...
@@ -575,13 +607,19 @@ class QuerySolution:
 @final
 class QuerySolutions:
     variables: list[Variable]
-    def serialize(self, /, output: _Output | None = None, format: QueryResultsFormat | None = None) -> bytes | None: ...
+    @overload
+    def serialize(self, /, output: None = None, format: QueryResultsFormat | None = None) -> bytes: ...
+    @overload
+    def serialize(self, /, output: _Output | None, format: QueryResultsFormat | None = None) -> bytes | None: ...
     def __iter__(self, /) -> QuerySolutions: ...
     def __next__(self, /) -> QuerySolution: ...
 
 @final
 class QueryTriples:
-    def serialize(self, /, output: _Output | None = None, format: RdfFormat | None = None) -> bytes | None: ...
+    @overload
+    def serialize(self, /, output: None = None, format: RdfFormat | None = None) -> bytes: ...
+    @overload
+    def serialize(self, /, output: _Output | None, format: RdfFormat | None = None) -> bytes | None: ...
     def __iter__(self, /) -> QueryTriples: ...
     def __next__(self, /) -> Triple: ...
 
@@ -662,4 +700,7 @@ def parse(input: _Input | None = None, format: RdfFormat | None = None, *, path:
 
 def parse_query_results(input: _Input | None = None, format: QueryResultsFormat | None = None, *, path: _Path | None = None) -> QuerySolutions | QueryBoolean: ...
 
-def serialize(input: Iterable[Triple] | Iterable[Quad], output: _Output | None = None, format: RdfFormat | None = None, *, prefixes: dict[str, str] | None = None, base_iri: str | None = None) -> bytes | None: ...
+@overload
+def serialize(input: Iterable[Triple] | Iterable[Quad], output: None = None, format: RdfFormat | None = None, *, prefixes: dict[str, str] | None = None, base_iri: str | None = None) -> bytes: ...
+@overload
+def serialize(input: Iterable[Triple] | Iterable[Quad], output: _Output | None, format: RdfFormat | None = None, *, prefixes: dict[str, str] | None = None, base_iri: str | None = None) -> bytes | None: ...

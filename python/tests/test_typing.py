@@ -11,7 +11,7 @@ pytest.importorskip("mypy")
 pytest.importorskip("rdflib")
 
 PROGRAM = '''
-from typing import List, Optional
+from typing import List
 
 import rdflib
 
@@ -35,10 +35,13 @@ def local(path: str) -> List[str]:
     names += [t.predicate.value for t in triples]
     for quad in engine.quads_for_pattern(None, None, None, None):
         names.append(quad.predicate.value)
+    data: bytes = engine.dump(format=ox.RdfFormat.N_QUADS)
+    engine.dump("copy.nq", ox.RdfFormat.N_QUADS)
+    names.append(data.decode())
     return names
 
 
-def remote(url: str) -> Optional[bytes]:
+def remote(url: str) -> bytes:
     dataset: RemoteDataset = connect(url, dataset="ds", token="t")
     dataset.update("CLEAR DEFAULT", timeout=5)
     workspace: Workspace = connect(url, "w1", create=True)

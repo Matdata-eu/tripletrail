@@ -240,11 +240,6 @@ def _read_input(input: _Input | None, path: _Path | None) -> bytes:
     raise TypeError("give input (bytes, str or a file object) or path")
 
 
-def _serialized(statements: Iterable[Triple] | Iterable[Quad], format: RdfFormat) -> bytes:
-    """`statements` as bytes: `serialize` without an output always returns them."""
-    return cast(bytes, serialize(statements, None, format))
-
-
 def _write_output(data: bytes, output: _Output | None) -> bytes | None:
     if output is None:
         return data
@@ -266,6 +261,12 @@ def _graph_param(graph: _AnyGraph | None) -> str | None:
 
 class QueryTriples(List[Triple]):
     """The triples of a CONSTRUCT or DESCRIBE answered by a server: a list of `Triple`."""
+
+    @overload
+    def serialize(self, output: None = None, format: _AnyFormat | None = None) -> bytes: ...
+
+    @overload
+    def serialize(self, output: _Output | None, format: _AnyFormat | None = None) -> bytes | None: ...
 
     def serialize(self, output: _Output | None = None, format: _AnyFormat | None = None) -> bytes | None:
         """Writes the triples (`format`: a `RdfFormat`, N-Triples by default) to `output`, or
@@ -352,6 +353,12 @@ class RemoteValidationReport:
             data = self._fetch_report()
             self._triples = [q.triple for q in parse(data, RdfFormat.N_TRIPLES)]
         return list(self._triples)
+
+    @overload
+    def serialize(self, output: None = None, format: _AnyFormat | None = None) -> bytes: ...
+
+    @overload
+    def serialize(self, output: _Output | None, format: _AnyFormat | None = None) -> bytes | None: ...
 
     def serialize(self, output: _Output | None = None, format: _AnyFormat | None = None) -> bytes | None:
         """Writes the W3C validation report (`format`: a `RdfFormat`, media type or extension;
@@ -498,14 +505,32 @@ class RemoteDataset(_Client):
             quads = parse(data, format, base_iri=base_iri)
             if format.supports_datasets:
                 format = RdfFormat.N_QUADS
-                data = _serialized(quads, format)
+                data = serialize(quads, None, format)
             else:
                 format = RdfFormat.N_TRIPLES
-                data = _serialized((q.triple for q in quads), format)
+                data = serialize((q.triple for q in quads), None, format)
         self._http.request(
             "POST", self._base + "/data", params=params, data=data,
             headers={"Content-Type": format.media_type},
         )
+
+    @overload
+    def dump(
+        self,
+        output: None = None,
+        format: _AnyFormat | None = None,
+        *,
+        from_graph: _AnyGraph | None = None,
+    ) -> bytes: ...
+
+    @overload
+    def dump(
+        self,
+        output: _Output | None,
+        format: _AnyFormat | None = None,
+        *,
+        from_graph: _AnyGraph | None = None,
+    ) -> bytes | None: ...
 
     def dump(
         self,
@@ -718,7 +743,7 @@ class Workspace(_Client):
         data = _read_input(input, path)
         if base_iri is not None:
             to = RdfFormat.N_QUADS if format.supports_datasets else RdfFormat.N_TRIPLES
-            data = _serialized(parse(data, format, base_iri=base_iri), to)
+            data = serialize(parse(data, format, base_iri=base_iri), None, to)
             format = to
         if file is None:
             name = os.path.basename(str(path)) if path is not None else f"loaded.{format.file_extension}"
@@ -727,6 +752,26 @@ class Workspace(_Client):
             "PUT", self._base + "/files/" + _file_path(file), data=data,
             headers={"Content-Type": format.media_type},
         )
+
+    @overload
+    def dump(
+        self,
+        output: None = None,
+        format: _AnyFormat | None = None,
+        *,
+        from_graph: _AnyGraph | None = None,
+        step: int | None = None,
+    ) -> bytes: ...
+
+    @overload
+    def dump(
+        self,
+        output: _Output | None,
+        format: _AnyFormat | None = None,
+        *,
+        from_graph: _AnyGraph | None = None,
+        step: int | None = None,
+    ) -> bytes | None: ...
 
     def dump(
         self,
