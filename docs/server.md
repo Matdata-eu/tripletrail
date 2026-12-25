@@ -6653,7 +6653,8 @@ node already stored, give it an IRI, or load its triples in one file.
   `xml`; `ttl`, `nt`, `nq`, `trig`, `rdf`, `jsonld`, `rj`, `trix`, `trdf`, `prdf`) or the extension of `--output` says
   otherwise. `--union-default-graph` queries the union of all graphs, as on the server, and
   `--text-properties IRI` (repeated, or a comma-separated list) indexes more properties for
-  full-text search, as `serve --text-properties` does for a dataset.
+  full-text search, as `serve --text-properties` does for a dataset. What the server says in
+  `TripleTrail-Warning` (geometries in two coordinate systems) goes to standard error.
 - `tripletrail update --update U` runs an update. A dataset folder keeps the changes. With
   `--data`, the dataset after the update is written to `--output` (or as N-Quads to standard
   output). The number of quads before and after goes to standard error.
