@@ -1840,6 +1840,11 @@ fn make_collections_in(
     view: &View,
     profiles: &[NamedNode],
 ) -> Result<Vec<Collection>, HttpError> {
+    // Those of the whole dataset are kept for every request: the client of the one that makes
+    // them does not stop them, as a query that failed for it could pass for an answer (a
+    // geometry way read whole, [`Ways::narrowed`](crate::geometry_ways::Ways::narrowed)).
+    // Those of a limited view stop, and are not kept then.
+    let _outside = view.stop.is_none().then(|| crate::stop::enter(None));
     let shapes = crate::shapes::projected_in(state, entry, reader, view, profiles)?;
     let mut collections = collections_of(&shapes)?;
     if reader == Reader::Map && view.fingerprint().is_none() && profiles.is_empty() {
@@ -2635,14 +2640,14 @@ impl QueryTurns {
 
     /// Waits for a turn for a query of the request `view` reads for, at most `timeout`: 503
     /// when the request stops first (its client left, or `--map-timeout` passed) or the time
-    /// runs out. Work that is no request's (a warm-up, a facet index build: `view.stop` is
-    /// None) runs at once: it is kept for every request, one build at a time.
+    /// runs out. Other work (`view.turns` is false) runs at once: other requests' queries, and
+    /// what is kept for every request (a warm-up, a facet index build), one build at a time.
     pub(crate) fn take(
         &self,
         view: &View,
         timeout: Option<Duration>,
     ) -> Result<Turn<'_>, HttpError> {
-        if view.stop.is_none() {
+        if !view.turns {
             return Ok(Turn {
                 of: None,
                 held: false,
@@ -4344,6 +4349,7 @@ mod tests {
         let (stop, _deadline) = crate::stop::Stop::new(None);
         let request = View {
             stop: Some(Arc::clone(&stop)),
+            turns: true,
             ..View::default()
         };
         let first = turns.take(&request, None).unwrap();

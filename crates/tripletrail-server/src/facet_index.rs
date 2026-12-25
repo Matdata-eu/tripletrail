@@ -824,9 +824,11 @@ pub(crate) fn make(
     // Nor stopped with the request that makes it (#878): it is made for every request of the
     // view, within its own time, and a client that left would only have the next one start it
     // again.
+    let _outside = crate::stop::enter(None);
     let view = &View {
         query_memory: None,
         stop: None,
+        turns: false,
         ..view.clone()
     };
     // Within what the dataset's facet indexes may hold (#809, #796), less what the others
@@ -941,9 +943,11 @@ pub(crate) fn update(
 ) -> Result<Option<(Index, Option<Changed>)>, HttpError> {
     // Under the server's query memory alone, and not stopped with the request, as [`make`]
     // (#771, #878).
+    let _outside = crate::stop::enter(None);
     let view = &View {
         query_memory: None,
         stop: None,
+        turns: false,
         ..view.clone()
     };
     let tripletrail::store::Dataset::TripleTrail(store) = entry.engine.store() else {
@@ -2354,6 +2358,7 @@ mod tests {
             rows: None,
             query_memory: None,
             stop: None,
+            turns: false,
             steps: None,
         };
         let version = (1, None);
