@@ -42,6 +42,7 @@ pub mod auth;
 mod binary_rdf;
 pub mod branding;
 mod browser;
+mod class_crs;
 pub mod config;
 #[cfg(feature = "postgres")]
 pub mod database_sources;
@@ -6404,7 +6405,11 @@ pub(crate) fn graph_store(
             } else {
                 204
             };
+            // While writes are checked against shapes, a body is one transaction or none
+            // (#1659): more than that is refused before the graph is emptied.
+            let checked = engine.checks_writes();
             let small_up_to = match &target {
+                _ if checked => tripletrail::store::Store::LARGEST_CHECKED_LOAD,
                 Some(g)
                     if replace
                         && !created
@@ -6468,6 +6473,15 @@ pub(crate) fn graph_store(
                 };
                 engine.write_quads(replace, quads)?;
                 return Ok(Reply::empty(shown));
+            }
+            if checked {
+                return Err(HttpError(
+                    413,
+                    format!(
+                        "This dataset refuses writes that break its shapes, and checks at most \
+                         {small_up_to} triples in one request"
+                    ),
+                ));
             }
             if replace {
                 match &target {

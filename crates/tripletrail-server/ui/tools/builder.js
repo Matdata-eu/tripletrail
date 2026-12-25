@@ -12,6 +12,7 @@
 // its describe page; /{ds}/search/sparql gives the query to open on the Query page.
 import * as Facets from "./search-facets.js";
 import * as SearchMap from "./search-map.js";
+import * as Sort from "./search-sort.js";
 import * as Where from "./search-where.js";
 import * as Near from "./search-near.js";
 import * as MapTools from "./map-tools.js";
@@ -62,9 +63,12 @@ function readModel() {
     const m = JSON.parse(new URLSearchParams(location.search).get("m") || new URLSearchParams(location.hash.slice(1)).get("m") || "null");
     if (m && typeof m.class === "string") {
       const area = Where.read(m.area);
-      return { class: m.class, where: Array.isArray(m.where) ? m.where : [], show: Array.isArray(m.show) ? m.show : [], area, near: readNear(m.near),
-        q: typeof m.q === "string" && m.q ? m.q : undefined, sort: m.sort && typeof m.sort.key === "string" ? m.sort : undefined,
+      const read = { class: m.class, where: Array.isArray(m.where) ? m.where : [], show: Array.isArray(m.show) ? m.show : [], area, near: readNear(m.near),
+        q: typeof m.q === "string" && m.q ? m.q : undefined, sort: Sort.read(m.sort),
         view: typeof m.view === "string" ? m.view : undefined, mode: m.mode === "meaning" ? "meaning" : undefined };
+      // A link may sort by the distance to an area that the page cannot use.
+      read.sort = Sort.fit(read);
+      return read;
     }
   } catch (e) { /* a broken link starts afresh */ }
   return null;
@@ -76,6 +80,8 @@ function readNear(from) {
   return c ? { ...near, class: c.id } : near;
 }
 function writeModel() {
+  // Without the area it measures to, a distance sorts nothing: the sort before it is back.
+  model.sort = Sort.fit(model, sortBefore);
   const m = "m=" + encodeURIComponent(JSON.stringify(model));
   // A long one goes behind the #, which stays in the browser: no server or proxy cuts it off.
   const url = location.pathname + (m.length > LONG ? (previewId() ? "?preview=" + previewId() : "") + "#" + m : "?" + m + withPreview());
@@ -766,8 +772,16 @@ const PAGE = 50;
 const MAX_OFFSET = 1000000;
 const VIEWS = [["table", "Table"], ["cards", "Cards"]];
 let found = null; // { r: the first answer, rows: all rows shown, more, c, sent }
-let sortFocus = null; // the key of the header clicked to sort, which keeps the focus
+let sortFocus = null; // the control used to sort (a header's key, or "menu"), which keeps the focus
+let sortBefore; // the sort before one by distance
 let mapNow = null; // the Map view's map, while it is shown
+
+/** Sorts by `sort`; `from` is the control that asked, a header's key or "menu". */
+function sortBy(sort, from) {
+  if (sort.distance && !(model.sort && model.sort.distance)) sortBefore = model.sort;
+  model.sort = sort.key === "label" && !sort.desc ? undefined : sort;
+  sortFocus = from; writeModel(); clearTimeout(timer); run();
+}
 
 async function run(more) {
   clearTimeout(timer);
@@ -808,6 +822,10 @@ async function run(more) {
         : /^area: not a WKT geometry/.test(e.message) ? "The server cannot read the geometry given under Where: check its coordinates and its CRS." : e.message, " ",
       gone ? [el("button", { class: "btn small", type: "button", onclick: () => { model.area = undefined; draw(); changed(); } }, "Search anywhere"), " "] : null,
       notNear ? [el("button", { class: "btn small", type: "button", onclick: () => { model.near = undefined; draw(); changed(); } }, `Not near ${Near.one(Near.lower(nearTitle))}`), " "] : null,
+      // Of very many results, the nearest take longer to find than the first by name.
+      sent.sort && sent.sort.distance && e.status === 503
+        ? ["Sorting by distance takes longer: choose a smaller distance or area. ",
+          el("button", { class: "btn small", type: "button", onclick: () => sortBy(Sort.NAME) }, "Sort by name"), " "] : null,
       el("button", { class: "btn small", type: "button", onclick: () => run() }, "Retry")));
   }
 }
@@ -826,6 +844,7 @@ function results() {
       views.map(([v, title]) => el("button", { type: "button", role: "radio", class: "sb-view", "aria-checked": String(v === view),
         onclick: () => { model.view = v === "table" ? undefined : v; writeModel(); results(); box.querySelector(".sb-view[aria-checked=true]")?.focus(); } }, title))),
     columnsMenu(c),
+    sortMenu(r, c),
     el("span", { class: "grow" }),
     c.geometry && c.map ? mapPageLink(c) : null,
     el("button", { class: "btn small", type: "button", id: "sb-save", "aria-expanded": "false", "aria-controls": "sb-save-form",
@@ -865,10 +884,19 @@ function results() {
     body.before(tools, saveForm);
     if (foot) body.after(foot);
   } else box.replaceChildren(tools, saveForm, body, ...(foot ? [foot] : []));
+  if (sortFocus === "menu") { document.getElementById("sb-sort").focus(); sortFocus = null; }
   if (sortFocus) {
     [...box.querySelectorAll("thead th")].find((th) => th.dataset.key === sortFocus)?.querySelector(".sb-sort")?.focus();
     sortFocus = null;
   }
+}
+
+/** Sort: the name, a shown property with one value a result, or the nearest first. */
+function sortMenu(r, c) {
+  const list = Sort.choices(model, r.columns.filter((col) => propOf(c, col.key)?.single));
+  const select = el("select", { id: "sb-sort", "aria-label": "Sort", onchange: () => sortBy(list[select.selectedIndex].sort, "menu") },
+    list.map((x) => el("option", { selected: x.on }, x.title)));
+  return el("label", { class: "small sb-sortby" }, "Sort ", select);
 }
 
 /** Columns (n): the properties shown beside each result (the model's `show`). */
@@ -985,7 +1013,8 @@ function mapView(rows, c, none) {
   const light = (i) => me.api && me.api.highlight(i);
   const fill = (now, message) => {
     list.replaceChildren(...now.map((row, i) => el("li", { "data-i": i, onmouseenter: () => light(i), onmouseleave: () => light(-1),
-      onfocusin: () => light(i), onfocusout: () => light(-1) }, nameLink(row, "sb-row-first"))));
+      onfocusin: () => light(i), onfocusout: () => light(-1) }, nameLink(row, "sb-row-first"),
+      away(row) ? el("span", { class: "muted small" }, " " + away(row)) : null)));
     list.hidden = !now.length;
     empty.replaceChildren(...(now.length ? [] : [message]));
   };
@@ -1034,20 +1063,23 @@ function mapView(rows, c, none) {
 /** The table: a click on a header sorts by it (the model's `sort`), again the other way. Only
  *  the name and properties with one value a result (sh:maxCount 1) sort. */
 function table(r, rows, c) {
-  const sort = model.sort || { key: "label", desc: false };
+  const sort = model.sort || Sort.NAME;
+  // The rows have a distance when they were sorted by it: the last column, as in the CSV.
+  const far = found.sent.sort && found.sent.sort.distance;
+  const sorting = (by, on, title, num) => {
+    const id = by.key || "distance";
+    return el("th", { scope: "col", class: num ? "num" : null, "data-key": id, "aria-sort": on ? (sort.desc ? "descending" : "ascending") : "none" },
+      el("button", { type: "button", class: "sb-sort", title: "Sort by " + title, onclick: () => sortBy({ ...by, desc: on && !sort.desc }, id) },
+        title, el("span", { class: "sb-sort-mark", "aria-hidden": "true" }, on ? (sort.desc ? " ▼" : " ▲") : "")));
+  };
   const header = (key, title, num) => {
-    const on = sort.key === key;
     const p = key === "label" ? null : propOf(c, key);
     if (key !== "label" && !(p && p.single)) return el("th", { scope: "col", class: num ? "num" : null }, title);
-    return el("th", { scope: "col", class: num ? "num" : null, "data-key": key, "aria-sort": on ? (sort.desc ? "descending" : "ascending") : "none" },
-      el("button", { type: "button", class: "sb-sort", title: "Sort by " + title,
-        onclick: () => {
-          model.sort = on && !sort.desc ? { key, desc: true } : key === "label" && on ? undefined : { key, desc: false };
-          sortFocus = key; writeModel(); clearTimeout(timer); run();
-        } }, title, el("span", { class: "sb-sort-mark", "aria-hidden": "true" }, on ? (sort.desc ? " ▼" : " ▲") : "")));
+    return sorting({ key }, sort.key === key, title, num);
   };
   return el("div", { class: "sb-table" }, el("table", { class: "grid" },
     el("thead", {}, el("tr", {}, header("label", r.title), r.columns.map((col) => header(col.key, col.title, Facets.numeric(col))),
+      far ? sorting({ distance: far }, sort.distance === far, "Distance", true) : null,
       el("th", { scope: "col" }, "Open in"))),
     el("tbody", {}, rows.map((row) => el("tr", {},
       el("th", { scope: "row", class: "name" }, nameLink(row, "sb-row-first"), ui.copyButton(row.iri)),
@@ -1056,18 +1088,22 @@ function table(r, rows, c) {
         const single = !Array.isArray(row.values[col.key]);
         return v ? el("td", { class: Facets.numeric(col) && single ? "num" : null }, v) : el("td", { class: "muted" }, "–");
       }),
+      far ? el("td", { class: "num" }, away(row)) : null,
       el("td", { class: "sb-open" }, c.geometry ? [mapLink(row), " · "] : null, exploreLink(row)))))));
 }
+
+/** How far a result is from the area or the other class it was sorted by, or null. */
+const away = (row) => (row.distance == null ? null : Sort.distance(row.distance));
 
 /** Cards: the label, the class and the shown values of each result. */
 function cards(r, rows) {
   return el("ul", { class: "sb-cards" }, rows.map((row) => el("li", { class: "sb-cardx" },
     el("h3", {}, nameLink(row, "sb-row-first")),
     el("p", { class: "muted small" }, r.title),
-    r.columns.length ? el("dl", {}, r.columns.flatMap((col) => {
+    r.columns.length || away(row) ? el("dl", {}, r.columns.flatMap((col) => {
       const v = values(row.values[col.key], row.moreValues && row.moreValues[col.key]);
       return v ? [el("dt", {}, col.title), el("dd", {}, v)] : [];
-    })) : null,
+    }), away(row) ? [el("dt", {}, "Distance"), el("dd", {}, away(row))] : null) : null,
     el("p", { class: "small" }, exploreLink(row)))));
 }
 const short = (iri) => iri.replace(/^.*[/#](?=[^/#]+$)/, "");
@@ -1296,7 +1332,7 @@ function openSaved(x) {
   const c = classOf(x.m.class);
   if (!c) { ui.toast(`"${x.name}" searches ${x.m.class}, which this dataset has no more.`, "bad"); return; }
   model = { class: c.id, where: Array.isArray(x.m.where) ? x.m.where : [], show: Array.isArray(x.m.show) ? x.m.show : [],
-    area: Where.read(x.m.area), near: readNear(x.m.near), q: x.m.q, sort: x.m.sort, view: x.m.view };
+    area: Where.read(x.m.area), near: readNear(x.m.near), q: x.m.q, sort: Sort.read(x.m.sort), view: x.m.view };
   openFacets = null;
   document.getElementById("sb-q").value = model.q || "";
   writeModel();

@@ -90,6 +90,11 @@ fn areas_computed_ahead_are_the_evaluators() {
     engine.load(RdfFormat::TriG, d.as_bytes()).unwrap();
     for q in queries {
         let q = format!("{prefixes} {q}");
+        // The id executor computes them itself (#1692): this is for what the evaluator answers.
+        assert_eq!(sorted(&engine, &q), sorted(&reference, &q), "{q}");
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::TriG, d.as_bytes()).unwrap();
+        let q = format!("#pragma tt.executor spareval\n{q}");
         let before = tripletrail::measures_warmed();
         let got = sorted(&engine, &q);
         let warmed = tripletrail::measures_warmed() - before;
@@ -126,7 +131,7 @@ fn areas_computed_ahead_are_the_evaluators() {
             true,
         ),
     ] {
-        let q = format!("{prefixes} {q}");
+        let q = format!("#pragma tt.executor spareval\n{prefixes} {q}");
         let before = tripletrail::measures_warmed();
         let got = sorted(&fresh, &q);
         let warmed = tripletrail::measures_warmed() - before;

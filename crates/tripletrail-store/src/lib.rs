@@ -17,6 +17,7 @@
 mod bgp;
 mod buf;
 mod changes;
+mod check;
 mod compact;
 mod dataset;
 mod dict;
@@ -47,6 +48,7 @@ pub use bgp::{
     BgpCount, CompiledBgp, DEFAULT_JOIN_MEMORY, IdRows, IdSlot, IdTriple, join_memory,
     memory_limit, set_join_memory, with_join_memory,
 };
+pub use check::{CheckedWrite, WriteCheck};
 pub use compact::{Compacted, OnlineCompaction, OnlineOutcome, Reading};
 pub use dataset::{Dataset, DatasetError, QuadIter, RowView};
 pub use dict::KindUsage;
@@ -160,6 +162,15 @@ pub enum StoreError {
     /// A commit past the write grant of the request ([`grant`]): nothing was written.
     #[error("{0}")]
     Forbidden(String),
+    /// The check of writes ([`Store::set_write_check`]) refused this one: nothing was written.
+    #[error("{0}")]
+    Refused(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// A bulk load of so many quads while writes are checked: nothing was loaded.
+    #[error(
+        "a load of {0} quads is too large to be checked: while writes are checked, one load has \
+         at most {SMALL_LOAD}"
+    )]
+    LoadNotChecked(usize),
     /// Another process has the store open for writing (or, to write, has it open at all).
     #[error("the store {0} is in use by another process")]
     Locked(String),
@@ -532,6 +543,8 @@ struct Inner {
     /// The graph kept holding the RDFS entailment of the others (#187), if any: every
     /// transaction and load brings it up to date (see [`Store::set_rdfs_entailment`]).
     rdfs_into: RwLock<Option<(NamedNode, entail::Regime)>>,
+    /// The check every write passes before its commit, if any ([`Store::set_write_check`]).
+    write_check: RwLock<Option<check::WriteCheck>>,
     /// The check of the checkpoint's files against their sums, run in the background after
     /// the store opens (#436).
     verification: Arc<VerifyState>,
@@ -725,6 +738,7 @@ impl Store {
             merging: Default::default(),
             background_merges: std::sync::atomic::AtomicBool::new(true),
             rdfs_into: Default::default(),
+            write_check: Default::default(),
             render_wkt: Default::default(),
             verification: Default::default(),
             load: LoadState::default(),
@@ -1563,12 +1577,9 @@ impl Store {
         };
         // What the caller changed, before the store keeps its entailment up to date.
         self.check_grant(txn.pending.iter())?;
-        if !txn.entailed
-            && let Some((into, regime)) = self.kept_entailment()
-        {
-            // On half the cores (#1036): reads answer meanwhile, from the last commit, and an
-            // OWL 2 RL removal entails the whole store again.
-            maintain_pool().install(|| txn.maintain(into.as_ref(), regime));
+        self.keep_entailed(&mut txn);
+        if !from_leader {
+            self.check_write(&txn)?;
         }
         // One list from here on: it is the log, the commit and the changes returned (#1563).
         let fold = txn.fold;
@@ -1653,6 +1664,17 @@ impl Store {
                 generation,
             },
         ))
+    }
+
+    /// Brings the entailment the store keeps, if any, up to date in `txn`.
+    fn keep_entailed(&self, txn: &mut Transaction<'_>) {
+        if !txn.entailed
+            && let Some((into, regime)) = self.kept_entailment()
+        {
+            // On half the cores (#1036): reads answer meanwhile, from the last commit, and an
+            // OWL 2 RL removal entails the whole store again.
+            maintain_pool().install(|| txn.maintain(into.as_ref(), regime));
+        }
     }
 
     /// Refuses a transaction's changes past the write grant of this thread ([`grant`]): an
@@ -2361,6 +2383,9 @@ impl Store {
             ));
         }
         let added = sorter.len();
+        if self.checks_writes() {
+            return self.checked_load(sorter, writer);
+        }
         self.inner.load.set(LoadPhase::Sorting);
         let steps = Arc::clone(&self.inner.load.steps);
         let sorting = std::time::Instant::now();
@@ -2430,6 +2455,38 @@ impl Store {
         self.set_quads(index);
         steps.since("sort", sorting);
         self.write_load(writer, &steps)?;
+        Ok(added)
+    }
+
+    /// [`Store::bulk_finish`] while writes are checked: a transaction, also into an empty
+    /// store, and refused when it is too large for one.
+    fn checked_load(
+        &self,
+        sorter: Sorter,
+        writer: &mut Option<persist::Disk>,
+    ) -> Result<usize, StoreError> {
+        let added = sorter.len();
+        if sorter.spilled() || added > SMALL_LOAD {
+            return Err(StoreError::LoadNotChecked(added));
+        }
+        self.note_write();
+        self.inner.load.set(LoadPhase::Writing);
+        let mut txn = Transaction::new(self);
+        for ids in sorter.into_vec() {
+            txn.insert_ids(ids);
+        }
+        self.keep_entailed(&mut txn);
+        self.check_write(&txn)?;
+        let fold = txn.fold;
+        let mut pending = txn.finish();
+        if let Some(disk) = writer.as_mut()
+            && !pending.is_empty()
+        {
+            let data = self.inner.d();
+            let dict = data.dict.read_unpoisoned();
+            disk.append(&pending, |q| decode_quad(&dict, q))?;
+        }
+        self.commit(&mut pending, true, fold, writer)?;
         Ok(added)
     }
 

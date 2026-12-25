@@ -74,11 +74,12 @@ still computes its own.
 A join on a geometry that a `BIND` computes with a `geof:` or `st:` function, such as
 `BIND(geof:buffer(?rw, 500, uom:metre) AS ?buf) FILTER(geof:sfWithin(?w, ?buf))`, evaluates the
 side with the `BIND` once, and each computed geometry then searches the index as a constant one
-does (#1796). It does not matter where in the group the `BIND` stands, as long as what it reads
+does (#1796). The call written in the FILTER itself,
+`FILTER(geof:sfWithin(?w, geof:buffer(?rw, 500, uom:metre)))`, is planned the same way (#1914). It does not matter where in the group the `BIND` stands, as long as what it reads
 is not connected to the other geometry. The evaluator still tests every pair when that side has
-more than 10,000 rows by the estimate, when the `BIND` gives no value for one of them, when it
-stands in a sub-select or under an `OPTIONAL`, when the call is written in the FILTER itself,
-and for the tests that hold between empty geometries (`sfEquals`).
+more than 10,000 rows by the estimate, when the call gives no value for one of them, when the `BIND`
+stands in a sub-select or under an `OPTIONAL`, when both geometries of the test are calls written
+in the FILTER, and for the tests that hold between empty geometries (`sfEquals`).
 
 It then replaces `FILTER(e) { P }` with `FILTER(e') { VALUES ?w { candidates } P }`. Every
 candidate has passed the test itself, on the geometry parsed once for the index, so the test is
@@ -154,7 +155,9 @@ polygons and 308,000 lines (`cargo run --release -p tripletrail --example landus
 join answers in 23 to 26 s at 6 GB peak; before, it kept every polygon it tested and ran out of
 the machine's 15 GB. Beyond 64 million candidates (1 GB), the probe side is split in two along
 x and each half is swept again against the polygons within its reach, until each part's
-candidates fit (#340). Before, the pairs were then tested as the sweep found them, which kept
+candidates fit (#340). Within a `--query-memory` under 16 GB the parts are smaller, for their
+candidates to take about an eighth of it, though never under 1 million candidates (#1688).
+Before #340, the pairs were then tested as the sweep found them, which kept
 every polygon it read: on the synthetic set above with 2 million polygons and the cap lowered to
 300,000, the join took 4.4 s at 3.4 GB before and takes 4.4 s at 450 MB now. On OSM Europe
 (1.25 million tracks, 33 million landuse polygons) the heap reached 55 GB on a 64 GB machine
@@ -236,6 +239,9 @@ combinations), and the same count as a box filter plus a test per pair in a `BIN
 Aggregates over a plain basic graph pattern (`SUM(geof:metricLength(?w))` over every linear
 element) are evaluated the same way: the pattern is joined on ids and the functions read each
 geometry by its id, parsed, instead of by its text.
+
+`geof:dimension`, `geof:geometryType`, `geof:isEmpty`, `geof:metricLength` and `geof:metricArea`
+of a variable are read the same way in a `FILTER` or a `BIND`, on the query threads (#1692).
 
 On benchmark v2 (large set, 4 cores), against the previous `VALUES` path:
 
@@ -440,7 +446,8 @@ halves. Within `--query-memory` the join
 holds the side estimated smaller whole, in at most half of it, and sweeps the other against it
 in parts of a quarter of it, the pairs' rows added to one table; when the held side, a part and
 the table would pass the memory, the join stops (`past the query memory`) and the query fails
-with the memory error (#811).
+with the memory error (#811). It stops at the first pairs past what is left, without finding
+the others (#1688).
 
 A side's group may hold one sub-select beside its triples (#1688). It is evaluated on its own,
 and its rows, as term ids, start the join of the side, a part of them at a time. A sub-select

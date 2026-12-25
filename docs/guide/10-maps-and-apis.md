@@ -703,6 +703,9 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
   as every station a line runs through.
 - In the table, click a column's header to sort by it, and again for the other way. The name and
   the properties with one value per result sort; the arrow shows which.
+- **Sort** offers the same for the cards and the map's list. Once a place is chosen under
+  **Where**, it also offers **Nearest first**: each result then shows its **Distance** to the
+  place, 0 m for one that is in it. When the place goes, the sort before it comes back.
 - **Cards** show each result's name, its class and the shown properties, for a few results with
   long values.
 - **Map**, for a class the Map page has a layer of, lists the results beside a map of them
@@ -1709,7 +1712,8 @@ curl -s -X PATCH -H 'Content-Type: application/geo+json' \
 - The geometry is written through the shape's first geometry way when it is one property or
   two (`geo:hasGeometry/geo:asWKT`): into the feature's geometry node, or a new one for a new
   feature, and in the CRS of the literal it replaces, so data kept in a projected CRS stays in
-  it. A geometry sent back unchanged (to the centimetre) is not written again. `Content-Crs`
+  it. A feature without a geometry gets the CRS that all the geometries of its class are in, or
+  CRS84 when they are in several; one that CRS cannot hold is refused with 422. A geometry sent back unchanged (to the centimetre) is not written again. `Content-Crs`
   says the CRS of the coordinates you send: CRS84 (the default), EPSG:4326 or EPSG:3857.
 - Each feature has an `ETag`; a write with `If-Match` and an older tag is refused with 412, so
   two editors do not silently overwrite each other.
@@ -2461,7 +2465,8 @@ The geometry comes from columns too, named in `geometry`: `{"lat": "Lat", "lon":
 WGS 84 degrees, `{"x": "X", "y": "Y", "crs": "EPSG:31370"}` for coordinates in another system,
 or `{"wkt": "Geometry"}` (with an optional `crs`). The dry run gives each row's geometry in
 WGS 84; a point outside the system's area rejects its row. A station given in Belgian Lambert 72
-is kept as the class keeps its geometry, here in WGS 84:
+is kept in the coordinate system the class's geometries are in, here WGS 84 (also used when they
+are in several):
 
 <!-- test: run -->
 ```sh
@@ -2631,6 +2636,36 @@ ANT Antwerp-Central
 BXC Brussels-Central
 BXN Brussels-North
 ```
+
+Don't paste what a user typed into the text of a query: a quote or a `}` in it would change the
+query. Give it in `bindings`, by the name of a variable, as a `literal` (text, a number or a
+boolean) or an `iri`. This script looks up the station whose code is its first argument:
+
+<!-- test: file station.mjs -->
+```js
+import { TripleTrail, iri, literal, toValues } from "./clients/js/src/index.js";
+
+const rail = new TripleTrail("http://localhost:7878", { dataset: "ds" });
+const query = `
+  PREFIX ex: <https://example.org/rail#>
+  PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+  SELECT ?label { ?s a ?class ; ex:code ?code ; rdfs:label ?label }`;
+const result = await rail.select(query, {
+  bindings: { code: literal(process.argv[2]), class: iri("https://example.org/rail#Station") },
+});
+console.log(toValues(result));
+```
+
+`node station.mjs BXC` prints:
+
+<!-- output of station.mjs: checked by the tests in clients/js -->
+```text
+[ { label: 'Brussels-Central' } ]
+```
+
+An `update` takes `bindings` too. Text in a language is `literal("Gare", "fr")`, a date
+`literal("2026-12-24", iri("http://www.w3.org/2001/XMLSchema#date"))`. A missing value, and an
+option that a call doesn't have, is an error, so a misspelt name never answers every row.
 
 Give `token` (sent as `Authorization: Bearer`) or `apiKey` (`X-API-Key`) to a dataset that
 needs one. A refused request throws a `TripleTrailError` with the HTTP `status` and the server's

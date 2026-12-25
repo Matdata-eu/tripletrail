@@ -18,6 +18,7 @@ use regex::{Regex, RegexBuilder};
 use spargebra::algebra::{Expression, Function};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use tripletrail_geo::Accessor;
 use tripletrail_store::{Kind, Snapshot, TermId};
 
 use crate::idtree::Table;
@@ -50,6 +51,7 @@ fn own(e: &Expression) -> bool {
             || crate::direct::number_computable(e)
     };
     match e {
+        Expression::FunctionCall(f, args) if geometry_text(f, args).is_some() => true,
         Expression::FunctionCall(F::Str | F::Iri, args) => args.len() == 1 && arg(&args[0]),
         Expression::FunctionCall(F::Concat, args) => args.iter().all(arg),
         Expression::FunctionCall(F::StrLang | F::StrDt | F::StrBefore | F::StrAfter, args) => {
@@ -113,6 +115,15 @@ fn own(e: &Expression) -> bool {
                 || (evaluated(e) && !crate::direct::number_computable(e))
         }
     }
+}
+
+/// `geof:geometryType(?g)` or `geof:isEmpty(?g)` (#1692), whose value is no number.
+fn geometry_text<'e>(
+    f: &Function,
+    args: &'e [Expression],
+) -> Option<(&'e spargebra::term::Variable, Accessor)> {
+    crate::idvalue::accessor(f, args)
+        .filter(|(_, a)| matches!(a, Accessor::GeometryType | Accessor::IsEmpty))
 }
 
 /// Whether `e` depends only on the values of its variables, so the evaluator's own code
@@ -220,6 +231,20 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
         Expression::NamedNode(n) => {
             let term = Term::from(n.clone());
             Box::new(move |_| Some(Ok(term.clone())))
+        }
+        Expression::FunctionCall(f, args) if geometry_text(f, args).is_some() => {
+            let (v, what) = geometry_text(f, args)?;
+            let c = t.col(v);
+            Box::new(move |row| {
+                let Some(g) = crate::idvalue::geometry(snapshot, row[c?]) else {
+                    return Some(Err(()));
+                };
+                Some(Ok(match what {
+                    Accessor::IsEmpty => Literal::from(g.is_empty()),
+                    _ => Literal::new_typed_literal(g.type_iri(), xsd::ANY_URI),
+                }
+                .into()))
+            })
         }
         Expression::FunctionCall(F::Str, args) if args.len() == 1 => {
             let a = compile(&args[0], t, snapshot)?;

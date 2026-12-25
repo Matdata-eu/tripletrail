@@ -112,6 +112,62 @@ fn a_buffer_made_with_bind_probes_the_index() {
 }
 
 #[test]
+fn a_buffer_written_in_the_filter_probes_the_index() {
+    let e = engine("");
+    const CALL: &str = "geof:buffer(?rw, 60, uom:metre)";
+    for (q, joined) in [
+        (
+            format!("SELECT ?r ?s {{ {SPOTS} {RIVERS} FILTER(geof:sfWithin(?w, {CALL})) }}"),
+            1,
+        ),
+        (
+            format!("SELECT * {{ {RIVERS} {SPOTS} FILTER(geof:sfContains({CALL}, ?w)) }}"),
+            1,
+        ),
+        (
+            format!(
+                "SELECT ?r ?s {{ {RIVERS} {SPOTS} FILTER(geof:distance(?w, {CALL}, uom:metre) < 30) }}"
+            ),
+            1,
+        ),
+        // A call in a call, the bound and the test of a side in the same FILTER.
+        (
+            format!(
+                "SELECT ?r ?s {{ {RIVERS} {SPOTS} FILTER(?width > 1 && ?row < 20 && \
+                 geof:sfIntersects(?w, geof:envelope({CALL}))) }}"
+            ),
+            1,
+        ),
+        // The second of two such tests stays in the FILTER, with its call.
+        (
+            format!(
+                "SELECT ?r ?s {{ {RIVERS} {SPOTS} FILTER(geof:sfWithin(?w, {CALL}) && \
+                 geof:sfWithin(?w, geof:buffer(?rw, 50, uom:metre))) }}"
+            ),
+            1,
+        ),
+        // Calls on both sides, and under a NOT or an OR, are left to the FILTER.
+        (
+            format!(
+                "SELECT ?r ?s {{ {RIVERS} {SPOTS} \
+                 FILTER(geof:sfIntersects(geof:buffer(?w, 20, uom:metre), {CALL})) }}"
+            ),
+            0,
+        ),
+        (
+            format!(
+                "SELECT ?r ?s {{ {RIVERS} {SPOTS} FILTER(!geof:sfWithin(?w, {CALL}) || ?row = 3) }}"
+            ),
+            0,
+        ),
+    ] {
+        let (rows, joins) = check(&e, &q);
+        assert!(rows > 50, "{rows} rows for {q}");
+        assert_eq!(joins, joined, "{q}");
+    }
+}
+
+#[test]
 fn rows_whose_buffer_fails_do_not_join() {
     // A river whose geometry is no geometry has no buffer: its variable is unbound, and the
     // test an error.
@@ -119,9 +175,14 @@ fn rows_whose_buffer_fails_do_not_join() {
         "ex:bad a ex:River ; ex:width 9 ; geo:hasGeometry [ geo:asWKT \"LINE(1)\"^^geo:wktLiteral ] .",
     );
     let q = format!("SELECT ?r ?s {{ {RIVERS} {BUFFER} {SPOTS} FILTER(geof:sfWithin(?w, ?buf)) }}");
-    let (rows, joins) = check(&e, &q);
-    assert!(rows > 50);
-    assert_eq!(joins, 0);
+    let written = format!(
+        "SELECT ?r ?s {{ {RIVERS} {SPOTS} FILTER(geof:sfWithin(?w, geof:buffer(?rw, 60, uom:metre))) }}"
+    );
+    for q in [q, written] {
+        let (rows, joins) = check(&e, &q);
+        assert!(rows > 50);
+        assert_eq!(joins, 0);
+    }
 }
 
 #[test]

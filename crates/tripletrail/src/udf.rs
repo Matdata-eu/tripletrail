@@ -477,9 +477,10 @@ pub(crate) fn call(engine: &crate::Engine, f: &Function, args: &[Term]) -> Optio
         .map(|(v, _)| v.clone())
         .collect();
     let body = tripletrail_shacl::prebind(f.body.clone(), variables, args.to_vec());
-    let r = engine
-        .store()
-        .execute(engine.prepare(crate::plan::plan_query(body)));
+    let r = engine.store().execute_on(
+        engine.prepare(crate::plan::plan_query(body)),
+        crate::pinned_snapshot(engine.store()),
+    );
     match r.ok()? {
         oxigraph::sparql::QueryResults::Solutions(mut rows) => {
             let row = rows.next()?.ok()?;

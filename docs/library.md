@@ -198,14 +198,22 @@ const { variables, rows, incomplete } = await kg.select("SELECT * { ?s ?p ?o }")
 | `select(q, options)` | `POST /{ds}/query`: `{variables, rows, incomplete}`, each row a map from variable to SPARQL JSON term; `incomplete` when the row budget cut the answer (`partial: true`) |
 | `ask(q)`, `construct(q, {accept})` | a boolean; RDF text (N-Triples unless `accept` names another format) |
 | `query(q, {accept})` | the raw `Response` |
-| `update(u, {usingGraphs, usingNamedGraphs})` | `POST /{ds}/update`: what it changed, net, as `{added, removed}`, or `null` when the server doesn't say (a caller who may not read the whole dataset, a dataset on Oxigraph's store) |
+| `update(u, {bindings, usingGraphs, usingNamedGraphs})` | `POST /{ds}/update`: what it changed, net, as `{added, removed}`, or `null` when the server doesn't say (a caller who may not read the whole dataset, a dataset on Oxigraph's store) |
 | `graphs.get/put/post/delete(graph, …)` | the Graph Store Protocol on `/{ds}/data`; `null` is the default graph |
 | `admin.ping/ready/server/datasets/dataset/stats` | `/$/ping`, `/$/ready` (no throw on 503), `/$/server`, `/$/datasets`, `/$/datasets/{name}`, `/$/stats` |
 | `admin.createDataset(name, {type, location, mode, aliasOf, …})`, `admin.deleteDataset(name, {deleteFiles, force})` | `POST`/`DELETE /$/datasets` |
 | `dataset(name)` | the same client for another dataset |
 
-Query options: `defaultGraphs`, `namedGraphs` (the protocol's `default-graph-uri` and
+Query options: `bindings`, `defaultGraphs`, `namedGraphs` (the protocol's `default-graph-uri` and
 `named-graph-uri`), `timeout` (seconds), `maxRows`, `partial`, `signal` (an `AbortSignal`).
+An option that a call doesn't have is a `TypeError`.
+`bindings` (#1722), for queries and updates, gives values to variables without writing them into
+the text: `{ code: literal(input), station: iri("https://…") }`. They go out as the server's
+[`$name` parameters](server.md), in the request's body. `literal(value)` takes text, a number
+(`xsd:integer`, or `xsd:double` when it is not whole), a `bigint` or a boolean, and a language tag or
+`iri(datatype)` after it. RDF/JS named nodes and literals, and the terms of a `select` row, are values
+too. Anything else, such as plain text or `undefined`, is a `TypeError`. A value is matched as a term, as
+in a query's text: `literal(0.5)` is a double and doesn't match a decimal `0.5` in a triple pattern.
 A refused request throws `TripleTrailError` with `status` and `body`. `toValue(term)` gives a
 number (a `bigint` for an integer beyond 2^53), a boolean or the text of a term, and
 `toValues(result)` does that for every row.
