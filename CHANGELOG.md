@@ -221,6 +221,8 @@ version by name. No change to the store format is planned between this candidate
   APIs and the map list each class with its own records and properties. Where such a shape
   replaces the generated ones, each class goes by its own local name, not by the `tts:key` and
   name of the shape (#1916).
+- `profile=` knows the profiles that the shapes in the data declare or name, as the readers already
+  read those shapes. Such a profile was refused as unknown (#1922).
 - In Records, a date and time with whole minutes, as the browser's picker gives it, can be saved, in
   the form and in the grid, and an edited value keeps its time zone, which the field now shows and
   lets you change. Before, the first was refused and the second lost its `Z` or offset (#1716).
@@ -395,6 +397,10 @@ version by name. No change to the store format is planned between this candidate
   up (#1727).
 - Map: a colour, a filter or a hidden layer picked while the map is still loading is drawn. It
   was lost before, while the key showed it (#1964).
+- Map: the page goes to the data also when the server doesn't have the extents of the layers at the
+  first request, as after a start or a write. It stayed at the whole world (#1947).
+- Explore: the list of a class stays after a click on its chip. It closed again at once when the
+  answer came fast (#1955).
 - A JSON-LD file that names a remote context (`"@context": "https://schema.org/"`) is refused with a
   message that names the context and says what to do: TripleTrail does not fetch it, so put the
   context in the file, or convert the file to Turtle or N-Triples first. Before, the message was "No
