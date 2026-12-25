@@ -465,12 +465,12 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (#232): the store's step (`reading`, `sorting`, `writing`, `entailing`), the triples read so
   far, and how much of the file has been read. `Store::load_progress()` gives the same step
   and count to code that loads through the store.
-- When a file is loaded, `tripletrail load` writes a `load step` line for each step of the
+- With `--verbose`, or for a file that took 10 s or more, `tripletrail load` writes a `load step` line for each step of the
   load (`read`, `sort`, `write`, `entail`) with its wall time and the process's peak memory so
   far, each followed by the time its parts kept a thread busy (`read/parse`,
   `read/add terms`, `sort/posg`, `write/dict-0.bin`...) (#730). The other commands that load
-  files (`serve --load`, `validate --data`, ...) write them only for a file that took 10 s or
-  more (#898).
+  files (`serve --load`, `validate --data`, ...) write them for a file that took 10 s or
+  more (#898). Its last line says how many quads the dataset has.
   `Store::load_steps()` gives them to code that loads through the store. See
   [store.md](store.md#where-a-bulk-load-spends-its-time-730).
 - `tripletrail load` (and every command that loads files: `serve --load`, `query --data`,
@@ -946,6 +946,10 @@ percent-encoded, so a customised set can override it by IRI) with:
   `era:InfrastructureElement` over operational points, tracks and sections). The sample of the
   first instances tells first; when it says yes, the profile reads every instance's types to
   confirm, as the instances outside the sample may have no other type.
+  A GeoSPARQL or Simple Features class is hidden from OGC API Features and Search too when each of
+  its instances is another resource's geometry (the object of `geo:hasGeometry`,
+  `geo:hasDefaultGeometry`, `geo:defaultGeometry`, `geo:hasCentroid` or `geo:hasBoundingBox`, #1815); features typed `geo:Geometry` themselves, with a WKT of their own, keep their
+  collection.
   The vocabularies' own classes are not records (#1499): SHACL's classes (`sh:NodeShape`,
   `sh:PropertyShape`, SHACL-AF's rules and functions: shapes held in the data) get no
   generated shape, and the classes of OWL, RDF and RDFS (`owl:Class`, `owl:ObjectProperty`,
@@ -1051,9 +1055,10 @@ An entity of no declared class is valid in the period of each `time:hasTime` of 
 `dcat:startDate` or `schema:startDate` to its `dcat:endDate` or `schema:endDate`, and from its
 `schema:validFrom` to its `schema:validThrough`; one of a declared class only by its
 declaration. An entity with none of these is never valid at a time. With `?x a C` in the same
-group, and `C` declared, only `C`'s declaration is read. The OGC API's `datetime` keeps the
-features `tt:validDuring` keeps, so a collection with `tts:validity` or `tts:time` gives the
-same features for `datetime=2026-11-26` as `tt:validAt "2026-11-26"^^xsd:date` does. The
+group, and `C` declared, only `C`'s declaration is read. For a collection with `tts:validity` or `tts:time`, the map's
+`datetime=2026-11-26` keeps the features that `tt:validAt "2026-11-26"^^xsd:date` does. The OGC
+API's items keep those and the features without a time, as [its standard
+asks](#ogc-api--features). The
 declarations are read again when the pack, the own set or the [shapes in the
 data](#shapes-in-the-data) change; outside the server,
 `Engine::set_validity` takes them (`tripletrail::validity::declarations` reads a shapes graph).
@@ -4643,7 +4648,8 @@ the dataset's DASH shapes when it has them (#140).
 
 - **Layout.** A header with the resource's classes, title and IRI, and its actions: Copy IRI,
   Share (copies the page's URL with the open tab, `&tab=<key>`), Open in map
-  (`/$/ui/map/{ds}?feature=<iri>#zoom/lat/lon`, for longitude/latitude geometries), Explore
+  (`/$/ui/map/{ds}?feature=<iri>#zoom/lat/lon`, for geometries that can be put in
+  longitude/latitude), Explore
   (`/$/ui/explore/{ds}?iri=<iri>`) and Export (the documents below, saved as `{local name}.{format}`; in the tools app,
   signed in, fetched with the key, #1360). Then tabs, each a
   `<section class="tab-panel" data-tab="…">`: `overview` (the map and the groups without
@@ -5303,7 +5309,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   marked with `tts:time`: `tts:Time-Instant` (it holds then), or
   `tts:Time-Start` and `tts:Time-End` (a missing start or end leaves that side open, so work
   without an end still holds). An instant meets the filter when it is in the interval, a
-  start and end when the two overlap; a feature without any time is left out. Values and
+  start and end when the two overlap. A feature without a time (or without one that can be
+  read) is kept too, as Part 1 asks (requirement 26 C). `tt:validAt`, `tt:validDuring` and the
+  map's tiles and facets leave it out: they ask what is valid then, and nothing says that such a
+  feature is. So a map can count fewer features than `numberMatched` does. Values and
   bounds without a timezone are read at the dataset's `--time-offset` (UTC by default; RFC
   3339 asks for one in `datetime`), and a date with a timezone covers its day in that timezone.
   JSON-FG's `time` and the temporal extent read the `tts:time` marks. Generated shapes mark no
