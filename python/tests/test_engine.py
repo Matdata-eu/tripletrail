@@ -3,6 +3,7 @@
 import io
 import threading
 import time
+import warnings
 
 import tripletrail as ox
 import pytest
@@ -262,3 +263,37 @@ def test_language_tags_are_written_as_rfc_5646():
     assert b'"colour"@en-GB' in ox.serialize(iter(e), format=ox.RdfFormat.N_QUADS)
     results = e.query("SELECT ?l { ?s ?p ?l }").serialize(format=ox.QueryResultsFormat.JSON)
     assert b'"en-GB"' in results
+
+
+MIXED = """PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX st: <http://w3id.org/tripletrail/st#>
+"""
+DISTANCE = 'st:ST_Distance(?w, "<http://www.opengis.net/def/crs/EPSG/0/28992> POINT(1 1)"^^geo:wktLiteral)'
+TWO_SYSTEMS = "Geometries in two coordinate systems, CRS84 and EPSG:28992"
+
+
+@pytest.mark.parametrize("read", [list, lambda r: r.serialize(format=ox.QueryResultsFormat.CSV)])
+def test_two_coordinate_systems_give_one_warning(engine, read):
+    """#2032: the text of the server's `TripleTrail-Warning`, at the line that reads the rows."""
+    query = MIXED + f"SELECT ({DISTANCE} AS ?d) {{ ?g geo:asWKT ?w }}"
+    for q in [query, engine.prepare(query)]:
+        with pytest.warns(UserWarning) as said:
+            read(engine.query(q))
+        assert len(said) == 1
+        assert str(said[0].message).startswith(TWO_SYSTEMS)
+        assert said[0].filename == __file__
+
+
+def test_two_coordinate_systems_in_ask_and_construct(engine):
+    with pytest.warns(UserWarning, match=TWO_SYSTEMS):
+        assert not engine.query(MIXED + f"ASK {{ ?g geo:asWKT ?w FILTER({DISTANCE} < 5) }}")
+    construct = MIXED + f"CONSTRUCT {{ ?g <http://e/d> ?d }} {{ ?g geo:asWKT ?w BIND({DISTANCE} AS ?d) }}"
+    with pytest.warns(UserWarning, match=TWO_SYSTEMS):
+        assert list(engine.query(construct)) == []
+
+
+def test_one_coordinate_system_gives_no_warning(engine):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rows = engine.query(MIXED + 'SELECT (st:ST_Distance(?w, "POINT(1 1)"^^geo:wktLiteral) AS ?d) { ?g geo:asWKT ?w }')
+        assert all(row["d"] is not None for row in rows)

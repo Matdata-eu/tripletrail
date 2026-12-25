@@ -8,7 +8,7 @@ use crate::path::{Path, dedup};
 use crate::shapes::{Component, ShapeId, Shapes, Target};
 use crate::sparql::{Bindings, Evaluator, QueryData, Runner, ShapeQuery, plain_evaluator, var};
 use crate::validate::{SPARQL_BATCH, Validator};
-use crate::vocab::{rdf, rdfs};
+use crate::vocab::{rdf, rdfs, sh};
 use oxigraph::model::{NamedNode, NamedOrBlankNode, Term, Triple};
 use oxigraph::sparql::QuerySolution;
 use rustc_hash::FxHashSet;
@@ -949,24 +949,79 @@ pub(crate) fn triple_key(p: &NamedNode, o: &Term) -> String {
 pub(crate) fn query_reads(shapes: &Shapes, q: &Query) -> Option<BTreeSet<String>> {
     let mut reads = Reads::new(shapes);
     reads.query(q)?;
-    if reads.calls_unknown {
-        return None;
+    reads.of_the_data()
+}
+
+impl Shapes {
+    /// The predicates that the rules read in the data graph, or `None` when a triple of any may
+    /// change what they infer. A change of other predicates leaves it as it was.
+    pub fn rules_read(&self) -> Option<BTreeSet<String>> {
+        let mut reads = Reads::new(self);
+        for rule in &self.rules {
+            // Its focus nodes are the targets of its shape, whether or not they conform to it.
+            reads.targets(rule.shape)?;
+            reads.rule(rule)?;
+        }
+        reads.predicates()
     }
-    // A path of no steps gives every node of the graph, unless a triple binds one of its ends.
-    let bound = |t: &TermPattern| match end_name(t) {
-        Some(name) => name == "this" || reads.bound.contains(&name),
-        None => true,
-    };
-    if !reads.empty_paths.iter().all(|(s, o)| bound(s) || bound(o)) {
-        return None;
+
+    /// The predicates that validation reads in the data graph and in what the rules infer, or
+    /// `None` when a triple of any may change its results. More precise than [`Shapes::reads`]:
+    /// a SPARQL query reads the predicates it names.
+    pub fn constraints_read(&self) -> Option<BTreeSet<String>> {
+        let mut reads = Reads::new(self);
+        for &shape in self.targeted() {
+            reads.shape(shape)?;
+        }
+        // A node that names a shape with `sh:shape` is a focus node of it, whichever it is.
+        for i in 0..self.len() {
+            reads.shape(ShapeId(i as u32))?;
+        }
+        reads.predicates()
     }
-    let mut out = reads.out;
-    if out.remove(HAS_PERIOD) {
-        out.extend(PERIOD_READS.map(str::to_owned));
+}
+
+impl Reads<'_> {
+    /// The predicates of what was walked. The type of any class counts as `rdf:type`: a
+    /// subclass's instance is one of the class.
+    fn predicates(mut self) -> Option<BTreeSet<String>> {
+        self.add(sh::SHAPE.as_str());
+        Some(
+            self.of_the_data()?
+                .into_iter()
+                .map(|k| {
+                    if is_type_key(&k) {
+                        rdf::TYPE.as_str().to_owned()
+                    } else {
+                        k
+                    }
+                })
+                .collect(),
+        )
     }
-    // The other property functions read predicates that the query does not name.
-    let computed = |p: &String| PROPERTY_FUNCTIONS.iter().any(|ns| p.starts_with(ns));
-    (!out.iter().any(computed)).then_some(out)
+
+    /// What was walked as keys of the data graph's triples, or `None` when it may read any.
+    fn of_the_data(self) -> Option<BTreeSet<String>> {
+        if self.calls_unknown {
+            return None;
+        }
+        // A path of no steps gives every node of the graph, unless a triple binds one of its
+        // ends.
+        let bound = |t: &TermPattern| match end_name(t) {
+            Some(name) => name == "this" || self.bound.contains(&name),
+            None => true,
+        };
+        if !self.empty_paths.iter().all(|(s, o)| bound(s) || bound(o)) {
+            return None;
+        }
+        let mut out = self.out;
+        if out.remove(HAS_PERIOD) {
+            out.extend(PERIOD_READS.map(str::to_owned));
+        }
+        // The other property functions read predicates that the query does not name.
+        let computed = |p: &String| PROPERTY_FUNCTIONS.iter().any(|ns| p.starts_with(ns));
+        (!out.iter().any(computed)).then_some(out)
+    }
 }
 
 /// The variable or blank node at an end of a path; `None` for a constant.
@@ -1663,21 +1718,7 @@ pub(crate) struct RuleReads {
 pub(crate) fn rule_reads(shapes: &Shapes, rule: &Rule) -> Option<RuleReads> {
     let mut r = Reads::new(shapes);
     r.shape(rule.shape)?;
-    for &c in &rule.conditions {
-        r.shape(c)?;
-    }
-    match &rule.kind {
-        RuleKind::Triple {
-            subject,
-            predicate,
-            object,
-        } => {
-            r.node_expr(subject)?;
-            r.node_expr(predicate)?;
-            r.node_expr(object)?;
-        }
-        RuleKind::Sparql(q) => r.query(&q.query)?,
-    }
+    r.rule(rule)?;
     Some(RuleReads {
         all: r.out,
         positive: r.positive,
@@ -1816,6 +1857,25 @@ impl<'a> Reads<'a> {
             calls_unknown: false,
             empty_paths: Vec::new(),
             bound: BTreeSet::new(),
+        }
+    }
+
+    /// What a rule reads besides its focus nodes: its conditions and its body.
+    fn rule(&mut self, rule: &Rule) -> Option<()> {
+        for &c in &rule.conditions {
+            self.shape(c)?;
+        }
+        match &rule.kind {
+            RuleKind::Triple {
+                subject,
+                predicate,
+                object,
+            } => {
+                self.node_expr(subject)?;
+                self.node_expr(predicate)?;
+                self.node_expr(object)
+            }
+            RuleKind::Sparql(q) => self.query(&q.query),
         }
     }
 

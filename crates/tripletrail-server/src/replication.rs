@@ -239,9 +239,10 @@ pub(crate) fn route(
     params: &Params,
     caller: Option<&crate::auth::Caller>,
 ) -> Result<Reply, HttpError> {
-    // The log and the base are the whole dataset: for the server's admins only.
+    // The log and the base are the whole dataset: for the server's admins, and for one limited
+    // to datasets that include it, who only reads them (see `admin::scope`).
     let admin = match caller {
-        Some(caller) => caller.is_admin(),
+        Some(caller) => caller.in_group(crate::auth::ADMIN) && caller.may_use(&[name]),
         None => crate::admin::authorized(state, request),
     };
     if !admin {

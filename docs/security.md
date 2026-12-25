@@ -146,6 +146,12 @@ TripleTrail cannot do these for you:
 
 - **Authentication** before the port is reachable by anyone who should not write:
   `--auth-config`, or at least `--update-token` and `--admin-token`.
+- **Addresses that write:** without tokens or `--auth-config`, whoever reaches one of these can
+  change data: `/{ds}/update`, `/{ds}`, `/{ds}/data`, `/{ds}/patch`, `/{ds}/api/…`,
+  `/{ds}/ogc/…`, `/{ds}/graphql`, `/{ds}/import/…`, `/{ds}/data-shape`, `/repositories/{ds}/…`,
+  and the admin API under `/$/`. On a server with one dataset, the services also answer without
+  `/{ds}` (`/update`, `/data`). `/{ds}/query` and `/{ds}/sparql` take queries only, so a proxy that
+  offers nothing but queries lets through those two and blocks the rest.
 - **TLS:** HTTPS from a reverse proxy or the server itself. Passwords and keys travel with
   every request.
 - **Host names:** `--allowed-host` with the names the server is reached by, and `--cors`

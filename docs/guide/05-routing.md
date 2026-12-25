@@ -609,7 +609,55 @@ HarbourMarket,fail,"Nominal track gauge: the vehicle needs 1435, the edge has 16
 MillQuarry,fail,"Nominal track gauge: the vehicle needs 1435, the edge has none, which counts as 1668"
 ```
 
-Without a `compat:value`, such a track passes the rule: that is for data which says that a property
+A value may also be recorded one level up, on the section instead of its track. For that a rule
+has a `compat:fallbackPath`, which is read only where the track itself says nothing:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/era/update --data-urlencode 'update=
+  PREFIX ex:     <https://example.org/rail#>
+  PREFIX era:    <http://data.europa.eu/949/>
+  PREFIX compat: <http://w3id.org/tripletrail/compat#>
+  INSERT DATA {
+    ex:MillQuarry era:wheelSetGauge <http://data.europa.eu/949/concepts/nominal-track-gauges/1435> .
+    GRAPH ex:rinf {
+      <http://w3id.org/tripletrail/compat/rinf#wheelSetGauge>
+        compat:fallbackPath ( era:isPartOf era:wheelSetGauge ) .
+    }
+  }'
+```
+
+Now the section says that it has been rebuilt to standard gauge, which goes before what the railway
+implies, so the Quarry is no longer in the report:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX era:  <http://data.europa.eu/949/>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?section ?result WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:compatibilityReport ;
+       tt:vehicle ex:standardGauge ; tt:rules ex:rinf ; tt:focus "c_track" ;
+       pgr:edge ?edge ; tt:result ?result .
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+```
+
+<!-- test: output -->
+```text
+section,result
+HarbourMarket,fail
+```
+
+Without a `compat:value`, a track that `compat:implied` is about passes the rule: that is for data which says that a property
 [does not apply](../routing.md#when-other-data-tells-what-a-missing-value-means).
 
 A rule of your own can also say what a vehicle's value stands for. Here a track may be for quiet
