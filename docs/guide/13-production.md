@@ -219,6 +219,14 @@ The setting stays with the dataset. Only `tripletrail load` makes binary form th
 on-disk datasets the server creates keep the WKT text, as do other storages. See [the
 store](../store.md).
 
+When the disk is full, a write is refused with `507` and a text that says so. Nothing of it is
+kept, also not after a restart, so a client can send it again. Reads still work, and the server
+starts and stops as usual. Free space on the disk, or make it larger, and the next write is
+taken without a restart. Only when the text asks for a restart, because the disk failed while a
+write was brought to it, the server takes no more writes until then. Watch the free space of the
+volume of `--location` as well as the server's own figures: a checkpoint needs room for a second
+copy of what changed.
+
 ## Read replicas
 
 For more query capacity, or a copy in another place, a replica follows a leader's dataset and
@@ -353,9 +361,10 @@ tripletrail serve --keep-alive-timeout=-1
 - `--query-memory 2G` bounds the memory of one query. `queryMemory` in the limits file sets
   a lower limit for one dataset, and a request may ask for less with `query-memory`. A map
   tile, facet count or OGC API page holds that limit for all of its queries together (1 GiB
-  without either). A query whose joins, sorts and groups together would hold more fails
-  with 503 instead of taking the server's memory, and so does a spatial join of two large
-  sides that would not fit even read in parts:
+  without either), and the paths and rows of a routing function have the same limit. A query
+  whose joins, sorts and groups together would hold more fails with 503 instead of taking the
+  server's memory, and so does a spatial join of two large sides that would not fit even read
+  in parts:
 
 <!-- test: run -->
 ```sh

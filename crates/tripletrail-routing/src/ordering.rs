@@ -77,6 +77,9 @@ pub fn edge_coloring(graph: &Graph) -> Vec<(u32, u32)> {
     let mut used: Vec<Vec<u32>> = vec![Vec::new(); n];
     let mut out = Vec::with_capacity(u.edges.len());
     for &(a, b, e, _) in &u.edges {
+        if crate::cancel::stopped_now() {
+            break;
+        }
         let (ua, ub) = (&used[a as usize], &used[b as usize]);
         let mut c = 1;
         while ua.contains(&c) || ub.contains(&c) {

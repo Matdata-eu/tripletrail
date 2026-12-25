@@ -925,10 +925,20 @@ fn add_defined_variables<'a>(pattern: &'a GraphPattern, set: &mut HashSet<&'a Va
 }
 
 // tripletrail: the variables of COPY, MOVE and ADD are ones a query cannot name (#782).
-fn copy_graph(from: impl Into<GraphName>, to: impl Into<GraphNamePattern>) -> GraphUpdateOperation {
+// The subject's says how a copy of a named graph was written (#2077).
+fn copy_graph(
+    from: impl Into<GraphName>,
+    to: impl Into<GraphNamePattern>,
+    copy: crate::CopyFrom,
+) -> GraphUpdateOperation {
+    let from = from.into();
+    let subject = match from {
+        GraphName::NamedNode(_) => copy.subject(),
+        GraphName::DefaultGraph => crate::COPY_VARIABLES[0],
+    };
     let bgp = GraphPattern::Bgp {
         patterns: vec![TriplePattern::new(
-            Variable::new_unchecked(crate::COPY_VARIABLES[0]),
+            Variable::new_unchecked(subject),
             Variable::new_unchecked(crate::COPY_VARIABLES[1]),
             Variable::new_unchecked(crate::COPY_VARIABLES[2]),
         )],
@@ -936,13 +946,13 @@ fn copy_graph(from: impl Into<GraphName>, to: impl Into<GraphNamePattern>) -> Gr
     GraphUpdateOperation::DeleteInsert {
         delete: Vec::new(),
         insert: vec![QuadPattern::new(
-            Variable::new_unchecked(crate::COPY_VARIABLES[0]),
+            Variable::new_unchecked(subject),
             Variable::new_unchecked(crate::COPY_VARIABLES[1]),
             Variable::new_unchecked(crate::COPY_VARIABLES[2]),
             to,
         )],
         using: None,
-        pattern: Box::new(match from.into() {
+        pattern: Box::new(match from {
             GraphName::NamedNode(from) => GraphPattern::Graph {
                 name: from.into(),
                 inner: Box::new(bgp),
@@ -1394,7 +1404,7 @@ parser! {
                 Vec::new() // identity case
             } else {
                 let bgp = GraphPattern::Bgp { patterns: vec![TriplePattern::new(Variable::new_unchecked("s"), Variable::new_unchecked("p"), Variable::new_unchecked("o"))] };
-                vec![copy_graph(from, to)]
+                vec![copy_graph(from, to, crate::CopyFrom { replaces: false, silent })]
             }
         }
 
@@ -1404,7 +1414,7 @@ parser! {
                 Vec::new() // identity case
             } else {
                 let bgp = GraphPattern::Bgp { patterns: vec![TriplePattern::new(Variable::new_unchecked("s"), Variable::new_unchecked("p"), Variable::new_unchecked("o"))] };
-                vec![GraphUpdateOperation::Drop { silent: true, graph: to.clone().into() }, copy_graph(from.clone(), to), GraphUpdateOperation::Drop { silent, graph: from.into() }]
+                vec![GraphUpdateOperation::Drop { silent: true, graph: to.clone().into() }, copy_graph(from.clone(), to, crate::CopyFrom { replaces: true, silent }), GraphUpdateOperation::Drop { silent, graph: from.into() }]
             }
         }
 
@@ -1414,7 +1424,7 @@ parser! {
                 Vec::new() // identity case
             } else {
                 let bgp = GraphPattern::Bgp { patterns: vec![TriplePattern::new(Variable::new_unchecked("s"), Variable::new_unchecked("p"), Variable::new_unchecked("o"))] };
-                vec![GraphUpdateOperation::Drop { silent: true, graph: to.clone().into() }, copy_graph(from, to)]
+                vec![GraphUpdateOperation::Drop { silent: true, graph: to.clone().into() }, copy_graph(from, to, crate::CopyFrom { replaces: true, silent })]
             }
         }
 

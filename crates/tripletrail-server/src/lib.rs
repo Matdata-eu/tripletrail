@@ -1315,6 +1315,7 @@ impl Server {
         // with every worker so held, reads queued behind writes instead of answering from the
         // last commit.
         let (writes, queue) = mpsc::channel::<(Request, Running)>();
+        let writes = Arc::new(writes);
         let queue = Arc::new(Mutex::new(queue));
         let mut threads: Vec<_> = (0..self.threads)
             .map(|_| {
@@ -1335,10 +1336,39 @@ impl Server {
                 })
             })
             .collect();
+        // Neither these writes nor the requests answered at once wait for a worker (ent#251):
+        // slow reads that hold them all hold up nothing else. Held weakly: an open connection
+        // must not keep the write threads, nor the state with its stores, after the server.
+        let (state, to_writers) = (Arc::downgrade(&self.state), Arc::downgrade(&writes));
+        self.http.set_front(move |request| {
+            let Some(state) = state.upgrade() else {
+                return Some(request);
+            };
+            if state.stopping.load(Ordering::Relaxed) {
+                return Some(request);
+            }
+            if answered_at_once(&request) {
+                // On a thread of its own, one at most per connection.
+                run_deep(move || {
+                    let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(&state, request)));
+                });
+                return None;
+            }
+            if takes_writer_lock(&request)
+                && let Some(writes) = to_writers.upgrade()
+            {
+                let running = Running::new(&state);
+                return match writes.send((request, running)) {
+                    Ok(()) => None,
+                    Err(mpsc::SendError((request, _))) => Some(request),
+                };
+            }
+            Some(request)
+        });
         threads.extend((0..self.threads).map(|_| {
             let http = Arc::clone(&self.http);
             let state = Arc::clone(&self.state);
-            let writes = writes.clone();
+            let writes = Arc::clone(&writes);
             spawn_deep(move || {
                 while !state.stopping.load(Ordering::Relaxed) {
                     match http.recv_timeout(Duration::from_millis(250)) {
@@ -1519,6 +1549,33 @@ fn past_the_grant(e: &tripletrail::store::DatasetError) -> bool {
         e,
         DatasetError::Store(StoreError::Forbidden(_))
             | DatasetError::StoreUpdate(UpdateError::Store(StoreError::Forbidden(_)))
+    )
+}
+
+/// A fault of the server that says its disk is full is a 507, as a write over the dataset's own
+/// quota is, and says what to do.
+fn disk_full(status: u16, message: String) -> (u16, String) {
+    // As Linux and macOS, and Windows, say it, and Rust for an error without a system's code.
+    let full = [
+        "No space left on device",
+        "Disk quota exceeded",
+        "not enough space on the disk",
+        "no storage space",
+    ];
+    if status != 500 || !full.iter().any(|f| message.contains(f)) {
+        return (status, message);
+    }
+    // See `persist::Durable` in the store.
+    let then = if message.contains("an earlier write to the write-ahead log failed") {
+        "free space on it, then restart the server"
+    } else {
+        "free space on it, then write again"
+    };
+    (
+        507,
+        format!(
+            "The server's disk is full, so nothing was written: {then}; reads still work ({message})"
+        ),
     )
 }
 
@@ -1891,6 +1948,24 @@ impl Drop for Running {
     }
 }
 
+/// Whether `request` is answered without waiting for a worker (ent#251, ent#259): the health
+/// checks, which say that the process answers however busy its workers are, and what replicas
+/// ask their leader, on which writes with `--sync-replicas` wait.
+fn answered_at_once(request: &Request) -> bool {
+    use tiny_http::Method;
+    if !matches!(request.method(), Method::Get | Method::Head) {
+        return false;
+    }
+    let path = request.url().split(['?', '#']).next().unwrap_or_default();
+    let mut segments = path.split('/').filter(|s| !s.is_empty());
+    segments.next() == Some("$")
+        && match segments.next() {
+            Some("ping" | "ready") => segments.next().is_none(),
+            Some("role" | "replication") => true,
+            _ => false,
+        }
+}
+
 /// Whether `request` takes a dataset's writer lock (#1036), told from its method, path and
 /// `Content-Type` alone: a SPARQL update (to `…/update`, or with `Content-Type:
 /// application/sparql-update` to `…/sparql` or the dataset), an RDF Patch, a Graph Store write
@@ -1990,7 +2065,7 @@ fn respond<R: Read>(request: Request, response: Response<R>, close: bool) -> std
 fn client_closes(request: &Request) -> bool {
     let old = *request.http_version() == tiny_http::HTTPVersion(1, 0);
     match request_header(request, "Connection").map(str::to_ascii_lowercase) {
-        Some(v) if v.contains("close") || v.contains("upgrade") => true,
+        Some(v) if v.contains("close") => true,
         Some(v) => old && !v.contains("keep-alive"),
         None => old,
     }
@@ -2259,6 +2334,7 @@ fn handle(state: &Arc<State>, mut request: Request) {
         routed => routed,
     };
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
+        let (status, message) = disk_full(status, message);
         context.trip = metrics::Trip::of_error(status, &message);
         // The map's queries were all busy (#1544), or a dataset is still being opened
         // (#1580): a turn comes soon.

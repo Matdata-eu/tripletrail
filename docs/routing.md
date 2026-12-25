@@ -49,6 +49,10 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   `tt:wait`, `pgr:heap_paths`, `pgr:stop_on_first`) take `true`, `false`, `1` or `0`, also as a
   string. Anything else, such as `"yes"` or `"True"`, answers 400: `pgr:directed must be true or
   false, not "yes"` (#1718).
+- The parameters that count something (`pgr:K`, `pgr:cap`, `pgr:max_depth`, `tt:max_paths`,
+  `pgr:cycles`, and `pgr:heuristic`, `pgr:methods` and `pgr:initial_sol`, which number a choice)
+  take a whole number, written `2` or `2.0`; `pgr:distance` and `pgr:tolerance` take a number of
+  at least 0. Anything else answers 400: `pgr:K takes a whole number, not 1.9`.
 - A negative `cost`/`reverse_cost` means no arc in that direction; `pgr:directed false` makes every
   arc usable both ways. Rows with an unbound id, source, target or cost are skipped, and an
   unbound `reverse_cost` leaves out the reverse arc. A bound `cost` or `reverse_cost` that is not
@@ -228,6 +232,15 @@ term, numbers by value. The colourings and orderings are greedy or heuristic as 
 `pgr_edgeColoring` may use more colours than Boost's Misra-Gries (at most twice the largest
 degree, less one).
 
+The answer of some functions grows much faster than the network: every pair of vertices
+(`pgr_transitiveClosure`, `pgr_floydWarshall`, `pgr_johnson`), every circuit
+(`pgr_hawickCircuits`) or as many paths as `pgr:K` asks for (`pgr_KSP`). What a function of this
+service finds counts against the
+[query memory](server.md#operations): `--query-memory` or the dataset's `queryMemory`, else
+1 GiB. Past it the query fails with "needs more memory than its limit" (503 over HTTP): ask for
+fewer vertices or paths, or give the edges of a part of the network. All functions stop at the
+query's timeout.
+
 ### More shortest paths
 
 `pgr_bellmanFord` and `pgr_edwardMoore` (queue-based Bellman-Ford) accept
@@ -244,8 +257,9 @@ traverse the minimum spanning tree the same way, `pgr_kruskalDD` and `pgr_primDD
 
 `pgr_maxFlow`, `pgr_pushRelabel`, `pgr_edmondsKarp` and `pgr_boykovKolmogorov` read
 `?capacity` and optionally `?reverse_capacity` from the edge sub-select (a negative capacity means
-no arc) and send flow from the `pgr:start_vid`s to the `pgr:end_vid`s. `pgr_maxFlow` returns the
-total; the others return the flow on each arc (`pgr:edge`, `pgr:start_vid`, `pgr:end_vid`,
+no arc) and send flow from the `pgr:start_vid`s to the `pgr:end_vid`s. Capacities may have
+decimals, which are added up exactly. With `pgr:directed false` an edge without a capacity for the
+way back has its `?capacity` both ways. `pgr_maxFlow` returns the total; the others return the flow on each arc (`pgr:edge`, `pgr:start_vid`, `pgr:end_vid`,
 `pgr:flow`, `pgr:residual_capacity`). All give a maximum flow, but may spread it differently;
 `pgr_boykovKolmogorov` is computed with Dinic's algorithm. `pgr_maxFlowMinCost` and
 `pgr_maxFlowMinCost_Cost` also read `?cost` (and `?reverse_cost`) per unit of flow.
@@ -648,9 +662,12 @@ With `pgr:start_vid` and `pgr:end_vid`, or with two or more `pgr:via` vertices, 
 is in route mode (#953): it finds the route `pgr_dijkstra` (or `pgr_dijkstraVia`) finds on
 the network without the rules and without `tt:constraint`, the route the vehicle would take
 if it were allowed everywhere, and checks that route's edges, step by step. Each step gives
-one row with `pgr:seq`, `pgr:edge`, `pgr:agg_cost` and `tt:conforms` (the other columns
-unbound), followed by one row per failing result of its edge, as in edge mode, with the same
-`pgr:seq` and `pgr:agg_cost`. The rows of the vertices where a route or a leg ends are left
+one row with `pgr:seq`, `pgr:edge`, `pgr:agg_cost`, `tt:conforms` and `tt:result` (the other
+columns unbound), followed by one row per failing result of its edge, as in edge mode, with the same
+`pgr:seq` and `pgr:agg_cost`. A step whose edge has one row in the sub-select also gives its
+`tt:focus_node`. Of an edge with several rows (one per track, with `tt:focus "c_track"`), every
+row's node is checked, and the step fails when any of them does, as `tt:route` leaves the edge
+out then. The rows of the vertices where a route or a leg ends are left
 out. With the bridge above, the truck's direct route from `ex:A` to `ex:D` (over `ex:s1`, `ex:s2` and
 `ex:s3`, 1 each) gives
 
@@ -912,6 +929,23 @@ These read the rows of an edge sub-select as they are, not a network:
   Its rows fit a `withPoints` points sub-select. The points must be in the coordinate system of
   the edges, whose unit is that of the tolerance: a point in another one is an error that names
   both (#1924). Transform it with `st:ST_Transform`. A geometry without a system is in CRS84.
+  On longitude and latitude the closest edge in degrees is often not the closest on the ground
+  (a degree of longitude is shorter), so the answer has a `TripleTrail-Warning` header, which the
+  Query page shows. Transform both sides to a system in metres, with the tolerance in metres:
+
+  ```sparql
+  SELECT ?pid ?edge ?fraction ?metres WHERE {
+    SERVICE <http://w3id.org/tripletrail/pgr> {
+      [] tt:function pgr:pgr_findCloseEdges ; pgr:tolerance 200 ;
+         pgr:pid ?pid ; pgr:edge_id ?edge ; pgr:fraction ?fraction ; pgr:distance ?metres .
+      { SELECT ?pid ?geom WHERE {
+          ?pid a ex:Vehicle ; geo:asWKT ?p . BIND(st:ST_Transform(?p, 31370) AS ?geom) } }
+      { SELECT ?id ?source ?target ?cost ?geom WHERE {
+          ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:length ?cost ; geo:asWKT ?g .
+          BIND(st:ST_Transform(?g, 31370) AS ?geom) } }
+    }
+  }
+  ```
 
 Lengths and fractions are measured in the geometries' coordinates (planar).
 

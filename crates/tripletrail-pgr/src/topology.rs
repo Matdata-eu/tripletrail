@@ -5,14 +5,15 @@
 
 use crate::geometry::{self, line, locate};
 use crate::service::PgrError;
-use crate::tables::{Row, ranks};
+use crate::tables::{Row, Rows, go_on, ranks};
 use geo::{Coord, Geometry, Line, Point};
 use oxigraph::model::{Literal, Term};
 use oxigraph::sparql::Variable;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 use std::collections::HashMap;
-use tripletrail_geo::{Crs, parse_wkt_literal};
+use tripletrail_geo::{Crs, in_degrees, mixed_crs_notes, parse_wkt_literal};
+use tripletrail_routing::cancel;
 
 /// The rows of an evaluated edge sub-select.
 pub(crate) struct Table {
@@ -140,6 +141,9 @@ fn crossing_cuts(edges: &[GeoEdge], tree: &RTree<Indexed>, tol: f64) -> Vec<Vec<
     let near = tol.max(EPSILON);
     for (i, a) in edges.iter().enumerate() {
         for other in tree.locate_in_envelope_intersecting(bbox(&a.line, tol)) {
+            if cancel::stopped() {
+                return cuts;
+            }
             let j = other.data;
             if j <= i {
                 continue;
@@ -147,6 +151,9 @@ fn crossing_cuts(edges: &[GeoEdge], tree: &RTree<Indexed>, tol: f64) -> Vec<Vec<
             let b = &edges[j];
             let mut along_a = 0.0;
             for sa in a.line.windows(2) {
+                if cancel::stopped() {
+                    return cuts;
+                }
                 let mut along_b = 0.0;
                 for sb in b.line.windows(2) {
                     if let Some(geo::LineIntersection::SinglePoint {
@@ -157,6 +164,8 @@ fn crossing_cuts(edges: &[GeoEdge], tree: &RTree<Indexed>, tol: f64) -> Vec<Vec<
                     ) && ends(&a.line).iter().all(|&e| dist(e, p) > near)
                         && ends(&b.line).iter().all(|&e| dist(e, p) > near)
                     {
+                        // One cut on each edge, and the two pieces it makes.
+                        cancel::hold(2 * size_of::<(f64, Vec<Coord>)>());
                         cuts[i].push(along_a + dist(sa[0], p));
                         cuts[j].push(along_b + dist(sb[0], p));
                     }
@@ -178,6 +187,9 @@ fn touching_cuts(edges: &[GeoEdge], tree: &RTree<Indexed>, tol: f64) -> Vec<Vec<
         for p in ends(&a.line) {
             let probe = AABB::from_corners([p.x - tol, p.y - tol], [p.x + tol, p.y + tol]);
             for other in tree.locate_in_envelope_intersecting(probe) {
+                if cancel::stopped() {
+                    return cuts;
+                }
                 let j = other.data;
                 if j == i {
                     continue;
@@ -414,9 +426,17 @@ pub(crate) fn find_close_edges(
             systems.push(&e.crs);
         }
     }
+    // Measured in the plane, which degrees are not: the query's user is told.
+    if let Some(crs) = systems.iter().find(|c| in_degrees(c))
+        && !points.is_empty()
+        && let Some(notes) = mixed_crs_notes()
+    {
+        notes.note_degrees(crs);
+    }
     let tree = index(&edges);
-    let mut rows = Vec::new();
+    let mut rows = Rows::default();
     for (pid, geom) in points {
+        go_on()?;
         let Some(g) = parse_wkt_literal(geom) else {
             continue;
         };
@@ -451,7 +471,7 @@ pub(crate) fn find_close_edges(
             ]);
         }
     }
-    Ok(rows)
+    Ok(rows.into_vec())
 }
 
 /// The source and target end coordinates of a row: `?x1 ?y1` / `?x2 ?y2`, or else the ends

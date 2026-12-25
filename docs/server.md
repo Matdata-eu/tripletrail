@@ -386,7 +386,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   graph, and `FROM` / `USING` keep their own dataset. The `st:`, `window`, `path` and `pgr`
   services read the union too, including the `tt:edgeQuery` of a named network stored in a
   named graph (#861). `COPY`, `MOVE` and `ADD DEFAULT TO <g>`
-  take the stored default graph, not the union, as Fuseki does. As in Jena,
+  take the stored default graph, not the union, as Fuseki does. `COPY`, `MOVE` or `ADD` of a
+  named graph that does not exist (one without triples) answers 400 and changes nothing; with
+  `SILENT` it does nothing, so the target keeps its triples, as on Fuseki. As in Jena,
   `<urn:x-arq:DefaultGraph>` names the stored default graph, with or without the union (#706): in
   `FROM`, `FROM NAMED` and `GRAPH` of a query (where `GRAPH ?g` binds `?g` to it when
   `FROM NAMED` names it, and otherwise lists only the named graphs), in `default-graph-uri` and
@@ -555,7 +557,10 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (`…/data`) and a REST API write. Writes to a dataset wait for one another, and a few slow
   ones (with a kept entailment, say) would otherwise hold every worker while reads queue
   behind them. However many writes wait, they hold no more than `--threads` threads; other
-  requests, POSTs that only read included, run on the workers. Each of those threads holds the
+  requests, POSTs that only read included, run on the workers. Neither do slow reads hold up
+  the writes: when every worker is busy, writes still go to their threads, and `/$/ping`,
+  `/$/ready`, `/$/role/{name}` and the replicas' requests (`/$/replication/…`) are answered on
+  threads of their own. Each of those threads holds the
   update it is waiting with in memory, a few times the size of its text.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
@@ -909,7 +914,8 @@ percent-encoded, so a customised set can override it by IRI) with:
   datatypes, such as `12` and `3.5` in Turtle, give SHACL 1.2's list, `sh:datatype ( xsd:integer
   xsd:decimal )`, and every reader takes the property as a number, #1715; `xsd:date` beside
   `xsd:dateTime` gives `sh:datatype ( xsd:date xsd:dateTime )`, and every reader takes the
-  property as a date, #1839), `sh:in` for a code
+  property as a date, #1839; so do `xsd:gYear` and `xsd:gYearMonth` beside those or each other,
+  for dates known only to the year or the month, #2056), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -1425,7 +1431,8 @@ two requests:
     default graph (with `--union-default-graph`, all graphs). One graph is validated where it
     is, without a copy. Several graphs are validated as one: their union is made in a copy
     (by term id, sharing the store's quads, when the default graph is among them; otherwise
-    as a copy of their quads). An unknown graph answers `404`.
+    as a copy of their quads). An unknown graph answers `404`. The generated shapes are made from
+    the graphs that are validated (#2027), so a value in another graph is not missing to them.
   - `inferred=true` adds the graph that keeps the dataset's RDFS or OWL 2 RL entailment
     (`POST /$/datasets/{name}/entailment`, `--rdfs`, `--owl-rl`: see [Admin API](#admin-api)), so targets reach subclasses' instances; without one kept, `400`.
     SHACL rules (`sh:rule`) run during validation either way.
@@ -2315,8 +2322,8 @@ waiting: each answers at once, its `TripleTrail-Replicas` saying how many replic
 0), so a replica that is down costs one timeout, not one per write. Once N replicas hold the last
 write that answered that way, writes wait for them again. The leader logs both changes
 (availability over safety while a replica is down). A write waits for its replicas on a thread
-of its own, not on one of the `--threads` workers, so writers waiting never hold up the replicas'
-reads of the log. On one machine, a single-triple write with one synchronous replica took
+of its own, not on one of the `--threads` workers, and the replicas' reads of the log do not
+wait for a worker either, so neither waiting writers nor slow queries hold them up. On one machine, a single-triple write with one synchronous replica took
 1.9 ms (p50) instead of 0.7 ms.
 
 `GET /$/replication/{name}` (admin) shows the leader's view under `sync`: `syncReplicas` (N),
@@ -3075,8 +3082,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   without either it reads the union of the readable named graphs, never the stored default
   graph. So for a caller that may write only the default graph, `DELETE WHERE { <s> ?p ?o }`
   matches nothing and deletes nothing (200); use `DELETE DATA` there. A `WHERE` that names a
-  graph the caller may not read sees it empty, so `COPY <unreadable> TO <mine>` empties
-  `<mine>`. `COPY DEFAULT TO <mine>` reads the caller's default graph (the union of the graphs it
+  graph the caller may not read sees it empty, so `COPY <unreadable> TO <mine>` answers that the
+  graph does not exist, as for one that doesn't, and leaves `<mine>` as it is. `COPY DEFAULT TO <mine>` reads the caller's default graph (the union of the graphs it
   reads) as it was before the request, so `<mine>` ends up holding all of it, its own triples
   included. Over the Graph Store Protocol such a caller writes one writable graph, named with
   `?graph=` (or `?default` with `<urn:x-arq:DefaultGraph>`); a TriG or N-Quads body that names
@@ -3604,7 +3611,8 @@ version.
   holds only about twice the rows the `LIMIT` and `OFFSET` read (#874). These parts of the
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
-  once it is done with them. A join on ids has the limit to itself. Without the option,
+  once it is done with them. A join on ids has the limit to itself, and so has a function of
+  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Without the option,
   id joins take up to 1 GB and the evaluator has no limit, as
   before. On a shared server with many concurrent queries, a lower value caps what each
   query takes before its timeout. Raise it for ETL queries with
@@ -3723,7 +3731,8 @@ version.
     that only remove data (`DELETE DATA`, `DELETE WHERE`, `DELETE` without `INSERT`, `CLEAR`,
     `DROP`) still work, so the dataset can be brought back under. A write is checked before
     it starts: the one that crosses a quota completes. The terms of removed data stay in the
-    dictionary, so deleting data frees less memory than it held.
+    dictionary, so deleting data frees less memory than it held. A full disk under the server
+    is a `507` too: nothing of the write is kept.
 
   A limit isolates worker threads, not cores: to keep other datasets fast during a flood,
   the `maxConcurrent` of the heavy datasets together should stay below the server's cores.
@@ -5243,6 +5252,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   instance on it. The narrowing is decided on the whole dataset: a caller who may read only
   some graphs gets a later way's geometry for those instances alone, even where an earlier
   way's geometry is in a graph it cannot read.
+- **Two property shapes of one path** are one property (#2013), such as an own shape with only an
+  `sh:order` beside the generated one. What the own shape says goes first; what it leaves out
+  (`tts:facet`, `sh:datatype`, the unit) comes from the generated one. Two shapes with a different
+  `tts:key` stay two properties, and so does a computed facet (`tts:select`).
 - **A line between two features.** A geometry way with `tts:lineBetween ( A B )` in place of
   `sh:path` (two SHACL paths, each to a geometry literal) gives the straight line from the
   geometry at the end of `A` to the one at the end of `B` (`st:ST_MakeLine`), such as a
@@ -6073,8 +6086,9 @@ curl http://localhost:7878/kg/api/openapi.json
     shape's `tts:iriTemplate` (`{uuid}` a random UUID, `{key}` the body's value of that key,
     percent-encoded; a missing value is a 422), else it is `urn:uuid:` and a random UUID.
   - `PUT /{ds}/api/v1/{dataset}/{id}` replaces the record's writable keys: a key the body leaves
-    out loses its values. It makes the record when it is missing (201).
-  - `PATCH` (JSON Merge Patch) changes only the keys in the body; `null` removes a key's values.
+    out loses the values that a read of the record shows. It makes the record when it is missing (201).
+  - `PATCH` (JSON Merge Patch) changes only the keys in the body; `null` removes a key's values,
+    those that no read shows too, and `[]` only the values it shows.
   - `DELETE` removes the record's type and its writable keys' values (204).
   - `?dry=true` on any of them (#82) runs every check (the body, `If-Match`, the shape, the
     graphs the caller may write) and writes nothing: 200 with `{"dry": true, "id": …,
@@ -6153,13 +6167,22 @@ curl http://localhost:7878/kg/api/openapi.json
   changes.
   A key is writable when its path is one predicate or the inverse of one; other keys, unknown
   keys, `truncated`, and an `id` or `type` that isn't the record's are refused. A record that
-  was read, changed and written back with `PUT` stays as it was.
+  was read and written back with `PUT` stays as it was (#2002): a value given back as it was read
+  keeps its own form (`1.50`), its graph and its blank node. What a read does not show stays too: a
+  blank node with no node shape, such as a plain `geo:hasGeometry [ geo:asWKT … ]`. A `PUT` that
+  would delete such data is refused with a 422 that names the key: one that changes or leaves out
+  an embedded object with data below it that the record does not give, or that removes values
+  of a key with more than the 1,000 a read gives. `PATCH` replaces such an object as a whole. A key
+  of one value (`sh:maxCount 1`) whose value the record does not show takes no other until a
+  `PATCH` has set it to `null`.
   Before writing, the record as it would be is validated against its node shape in the
   dataset's [own shapes](#a-datasets-own-shapes), over the data the caller can read. A record
   with a violation is written all the same, and flagged (#624): the write's answer has
   `TripleTrail-Violations` with the number of violations (exposed to other origins by CORS),
   and a dry run lists them in `violations`, each with its `key`, `value`, `constraint`
-  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one) and `shape`. When the
+  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one; of several languages,
+  the one for the first of `Accept-Language`, else English, then one without a language, then
+  the first by language tag) and `shape`. When the
   shapes can't be used, such as for a SPARQL constraint with a prefix that nothing declares,
   the record is not checked, and the answer says so in place of an empty list (#1723): one
   item with `constraint` `notChecked` and the reason in `message`. What
@@ -6172,7 +6195,7 @@ curl http://localhost:7878/kg/api/openapi.json
   checked for every constraint the set's files state; the value list and counts the readers
   take from the generated shape where the files state none (`sh:in`, `sh:minCount`,
   `sh:maxCount`, the profile) are not checked (#1196). The record's triples are in the default graph. When the default graph is the
-  union of all graphs, a key's values are removed from every graph that holds them, new values
+  union of all graphs, the values a write removes go from every graph that holds them, new values
   go to the graph of the record's type triple, and a new record to the default graph or
   `?graph=`. Removing an embedded blank node removes its triples too, and those of the blank
   nodes below it, from every graph that holds them, when nothing else links to them once the
@@ -6189,7 +6212,10 @@ curl http://localhost:7878/kg/api/openapi.json
   or with authentication a policy that may write those graphs; under row-level rules writes go
   through SPARQL only (403).
 - **`/{ds}/api/openapi.json`** (and **`openapi.yaml`**, the same as YAML) is an OpenAPI 3.1 definition made from the same shapes: a path
-  per dataset and per record, with their reads and writes, and a schema per dataset. A list
+  per dataset and per record, with their reads and writes, and three schemas per dataset: a
+  record as it is read (`Station`), the body of a `POST` or `PUT` (`StationInput`: the keys that
+  can be written, none required, a reference as an IRI or `{"id": …}`) and that of a `PATCH`
+  (`StationPatch`, where a key may also be `null`) (#2004). A list
   names every parameter it takes (`f`, `limit`, `offset`, `timeout`, `q` when the dataset
   has a label, `bbox` when it has a geometry, and a key filter per key), its answers in each
   format `f` names (`application/ld+json`, `application/json`, `application/geo+json` for a
@@ -6399,7 +6425,10 @@ Queries and updates are read as RDF4J's server reads them:
   may be used without a `PREFIX` declaration.
 - **Requests.** `baseURI`, `$name` bindings, `default-graph-uri` and `named-graph-uri` are
   read. A bound variable keeps GeoSPARQL's relations (`?f geo:sfWithin $area`) and computed
-  properties (`geo:hasMetricLength`), as an unbound one does. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
+  properties (`geo:hasMetricLength`), as an unbound one does. Updates take `$name` bindings
+  too, alone and in a transaction, where each update has its own; one whose value can't be bound
+  (a blank node) is refused. A value of a variable that the query or update does not have is
+  ignored. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
   refused; write `USING`, `WITH` or `GRAPH` in the update instead.
 - **Uploads.** Uploads may be gzip or zip files. Their blank nodes are new ones unless the
   client sends `preserveNodeId=true`.

@@ -1,38 +1,60 @@
 //! Geometries in two coordinate systems that a function refused (#1763). The PostGIS-style
 //! `st:` functions give no value for them, as PostGIS stops with an error: a FILTER then drops
 //! the row, and the answer looks as if nothing was near. A query run in [`noting_mixed_crs`]
-//! can say so.
+//! can say so. The same goes for a nearest edge measured in degrees.
 
 use crate::Crs;
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
-/// What was refused while a query ran: the first two coordinate systems. Read without a lock
-/// once they are known, as a join of two systems refuses every pair (#1928).
+/// What a query's user should know of its coordinate systems. Read without a lock once it is
+/// known, as a join of two systems refuses every pair (#1928).
 #[derive(Debug, Default)]
-pub struct MixedCrs(OnceLock<(Crs, Crs)>);
+pub struct MixedCrs {
+    /// The first two systems of geometries that were not compared.
+    refused: OnceLock<(Crs, Crs)>,
+    /// The system in degrees in which `pgr_findCloseEdges` measured.
+    degrees: OnceLock<Crs>,
+}
 
 impl MixedCrs {
     /// Notes geometries in `a` and `b` that were not compared.
     pub fn note(&self, a: &Crs, b: &Crs) {
-        self.0.get_or_init(|| (a.clone(), b.clone()));
+        self.refused.get_or_init(|| (a.clone(), b.clone()));
     }
 
-    /// Whether anything was refused.
+    /// Notes that the closest edges were looked for in `crs`, whose unit is the degree.
+    pub fn note_degrees(&self, crs: &Crs) {
+        self.degrees.get_or_init(|| crs.clone());
+    }
+
+    /// Whether there is anything to tell.
     pub fn any(&self) -> bool {
-        self.0.get().is_some()
+        self.refused.get().is_some() || self.degrees.get().is_some()
     }
 
-    /// What to tell the user, on one line of ASCII; `None` when nothing was refused.
+    /// What to tell the user, on one line of ASCII; `None` when there is nothing.
     pub fn warning(&self) -> Option<String> {
-        let (a, b) = self.0.get()?;
-        Some(format!(
+        let degrees = self.degrees.get().map(|crs| {
+            format!(
+                "pgr_findCloseEdges measured in degrees, as the geometries are in {}: a degree of \
+                 longitude is shorter than one of latitude, so the edge it gives may not be the \
+                 closest on the ground. Transform the points and the edges with st:ST_Transform \
+                 to a coordinate system in metres, and give pgr:tolerance in metres.",
+                name(crs)
+            )
+        });
+        let refused = self.refused.get().map(|(a, b)| format!(
             "Geometries in two coordinate systems, {} and {}, were not compared: an st: function \
              (and a geof: one under --strict-crs) gives no value for them, so a FILTER leaves them out. Transform one with \
              st:ST_Transform, or use the geof: function, which transforms the second one.",
             name(a),
             name(b)
-        ))
+        ));
+        match (refused, degrees) {
+            (Some(a), Some(b)) => Some(format!("{a} {b}")),
+            (a, b) => a.or(b),
+        }
     }
 }
 

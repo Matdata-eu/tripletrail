@@ -328,7 +328,7 @@ Mixing CRSs: a `geof:` function of two geometries in different CRSs (a relation,
 and computes there, as GeoSPARQL 1.1 asks: `geof:distance(?lambert72, ?crs84, uom:metre)` is
 measured in Lambert 72 (on the ground if the first is in Mercator), and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
 (#525). A pair that cannot be transformed (a CRS the list below does not have) is still an error,
-which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does. In a FILTER that leaves the row
+which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does; only `ST_AsMVTGeom` moves a geometry into the system of its tile. In a FILTER that leaves the row
 out, so the server says so: an answer for which an `st:` function got two coordinate systems has
 a `TripleTrail-Warning` header that names both, the log has the same line, and the Query page
 shows it above the results (#1763). A test that the spatial index answers warns when it finds
