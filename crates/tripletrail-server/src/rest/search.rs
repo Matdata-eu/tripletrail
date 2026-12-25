@@ -145,12 +145,14 @@ pub(crate) fn labels(
 /// After a write the list may lag it by a moment (#1466): the classes and the map's
 /// collections are made again on a thread, as the map's are (#438), and the request waits up to
 /// [`SETS_WAIT`] for them before it answers those kept from before the write; the counts are
-/// those of the last finished count until the new ones are made.
+/// those of the last finished count until the new ones are made. The keys are named in `lang`
+/// where their shapes have names in several languages (#1736).
 pub(crate) fn classes(
     state: &Arc<State>,
     entry: &Arc<Entry>,
     view: &View,
     writable: bool,
+    lang: &str,
 ) -> Result<Reply, HttpError> {
     let until = std::time::Instant::now() + SETS_WAIT;
     let sets = super::sets_kept_or_fresh(state, entry, view, Reader::Search, until)?;
@@ -182,16 +184,16 @@ pub(crate) fn classes(
     } else {
         Vec::new()
     };
-    let out: Vec<_> =
-        sets.iter()
-            .zip(&counts)
-            // SHACL's own classes are the shapes, not records (as on the map).
-            .filter(|(s, _)| !s.class.as_str().starts_with(SH))
-            .map(|(s, count)| {
-                let api = rest
-                    .as_ref()
-                    .and_then(|r| r.iter().find(|a| a.class == s.class));
-                let properties: Vec<_> = s
+    let out: Vec<_> = sets
+        .iter()
+        .zip(&counts)
+        // SHACL's own classes are the shapes, not records (as on the map).
+        .filter(|(s, _)| !s.class.as_str().starts_with(SH))
+        .map(|(s, count)| {
+            let api = rest
+                .as_ref()
+                .and_then(|r| r.iter().find(|a| a.class == s.class));
+            let properties: Vec<_> = s
                 .fields
                 .iter()
                 .map(|f| {
@@ -209,7 +211,7 @@ pub(crate) fn classes(
                     }
                     let mut p = json!({
                         "key": f.key,
-                        "title": f.schema.get("title").and_then(|t| t.as_str()).unwrap_or(&f.key),
+                        "title": f.title(lang),
                         "path": f.path,
                         "kind": kind,
                         "single": f.single,
@@ -229,7 +231,11 @@ pub(crate) fn classes(
                             .iter()
                             .find(|x| x.slug == t)
                             .and_then(|x| rest.as_ref()?.iter().find(|a| a.class == x.class))
-                            .map(|a| super::import::match_keys(a).map(|f| f.key.as_str()).collect())
+                            .map(|a| {
+                                super::import::match_keys(a)
+                                    .map(|f| f.key.as_str())
+                                    .collect()
+                            })
                             .unwrap_or_default();
                         if !by.is_empty() {
                             p["match"] = by.into();
@@ -241,8 +247,12 @@ pub(crate) fn classes(
                     }
                     // Dates with and without a time (#1839): a form lets the reader write both.
                     if f.dates_and_times() {
-                        p["datatypes"] =
-                            f.several.iter().map(|d| json!(d.as_str())).collect::<Vec<_>>().into();
+                        p["datatypes"] = f
+                            .several
+                            .iter()
+                            .map(|d| json!(d.as_str()))
+                            .collect::<Vec<_>>()
+                            .into();
                     }
                     if let Some(d) = f.schema.get("description") {
                         p["description"] = d.clone();
@@ -253,56 +263,56 @@ pub(crate) fn classes(
                     p
                 })
                 .collect();
-                let mut c = json!({
-                    "id": s.slug,
-                    "title": s.title,
-                    "class": s.class.as_str(),
-                    "geometry": s.geometry.is_some(),
-                    "properties": properties,
-                });
-                // The node shape the class's keys come from, which the Records page adds a
-                // column (a property shape) to (#1487).
-                if let Term::NamedNode(n) = &s.node {
-                    c["shape"] = n.as_str().into();
+            let mut c = json!({
+                "id": s.slug,
+                "title": s.title,
+                "class": s.class.as_str(),
+                "geometry": s.geometry.is_some(),
+                "properties": properties,
+            });
+            // The node shape the class's keys come from, which the Records page adds a
+            // column (a property shape) to (#1487).
+            if let Term::NamedNode(n) = &s.node {
+                c["shape"] = n.as_str().into();
+            }
+            if let Some((n, blank)) = count {
+                c["count"] = (*n).into();
+                // Members, but no records to list: they are all blank nodes (#1382).
+                if *blank {
+                    c["blankNodes"] = true.into();
                 }
-                if let Some((n, blank)) = count {
-                    c["count"] = (*n).into();
-                    // Members, but no records to list: they are all blank nodes (#1382).
-                    if *blank {
-                        c["blankNodes"] = true.into();
-                    }
+            }
+            if let Some((_, id)) = served.iter().find(|(class, _)| *class == s.class) {
+                c["map"] = id.as_str().into();
+            }
+            if let Some(a) = api {
+                c["writable"] = true.into();
+                c["rest"] = a.slug.as_str().into();
+                if let Some((_, id)) = editable.iter().find(|(class, _)| *class == s.class) {
+                    c["collection"] = id.as_str().into();
                 }
-                if let Some((_, id)) = served.iter().find(|(class, _)| *class == s.class) {
-                    c["map"] = id.as_str().into();
-                }
-                if let Some(a) = api {
-                    c["writable"] = true.into();
-                    c["rest"] = a.slug.as_str().into();
-                    if let Some((_, id)) = editable.iter().find(|(class, _)| *class == s.class) {
-                        c["collection"] = id.as_str().into();
-                    }
-                }
-                if let Some(t) = &s.iri_template {
-                    c["iriTemplate"] = t.as_str().into();
-                }
-                if let Some(l) = &s.label {
-                    c["label"] = l.as_str().into();
-                }
-                if let Some(d) = &s.description {
-                    c["description"] = d.as_str().into();
-                }
-                // A shape of the dataset's own or of its pack, not only a generated one (#1283).
-                let shaped = shaped.contains(&s.class)
-                    || !matches!(&s.node, Term::NamedNode(n) if n.as_str().starts_with(GENERATED));
-                if shaped {
-                    c["shaped"] = true.into();
-                }
-                if meta(&s.class) {
-                    c["meta"] = true.into();
-                }
-                c
-            })
-            .collect();
+            }
+            if let Some(t) = &s.iri_template {
+                c["iriTemplate"] = t.as_str().into();
+            }
+            if let Some(l) = &s.label {
+                c["label"] = l.as_str().into();
+            }
+            if let Some(d) = &s.description {
+                c["description"] = d.as_str().into();
+            }
+            // A shape of the dataset's own or of its pack, not only a generated one (#1283).
+            let shaped = shaped.contains(&s.class)
+                || !matches!(&s.node, Term::NamedNode(n) if n.as_str().starts_with(GENERATED));
+            if shaped {
+                c["shaped"] = true.into();
+            }
+            if meta(&s.class) {
+                c["meta"] = true.into();
+            }
+            c
+        })
+        .collect();
     let mut out = out;
     out.sort_by(|a, b| {
         first_rank(a)
@@ -1949,6 +1959,7 @@ const MAX_OFFSET: usize = 1_000_000;
 /// `GET /{ds}/search/results?m=`: the resources a search finds: how many, and the first
 /// `limit` (100; at most 1,000) by label, each with its label and the values of the
 /// conditions' and shown properties (a reference with its label), and the SPARQL it ran.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn results(
     state: &State,
     entry: &Entry,
@@ -1957,6 +1968,7 @@ pub(crate) fn results(
     ds: &str,
     timeout: Option<Duration>,
     view: &View,
+    lang: &str,
 ) -> Result<Reply, HttpError> {
     use std::collections::HashMap;
     use tripletrail::oxigraph::model::{NamedNode, Term};
@@ -2195,7 +2207,7 @@ pub(crate) fn results(
         .map(|c| {
             json!({
                 "key": c.field.key,
-                "title": c.field.schema.get("title").and_then(|t| t.as_str()).unwrap_or(&c.field.key),
+                "title": c.field.title(lang),
                 "kind": kind(&sets, c.field).0,
             })
         })
