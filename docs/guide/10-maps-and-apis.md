@@ -2107,6 +2107,29 @@ curl -s -X PATCH http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.o
 {"errors":[{"key":"code","message":"Expects a string","value":5}],"status":422
 ```
 
+A record that you read and send back with `PUT` stays as it was, with what the record does not
+show. The stations' geometries, for example, are blank nodes without a shape, which a record leaves
+out:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.org%2Frail%23LV > leuven.json
+curl -s -o /dev/null -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' \
+  http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.org%2Frail%23LV -d @leuven.json
+curl -s http://localhost:7878/ds/query -H 'Accept: text/csv' --data-urlencode 'query=
+  PREFIX ex: <https://example.org/rail#> PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+  SELECT ?wkt WHERE { ex:LV geo:hasGeometry/geo:asWKT ?wkt }'
+```
+
+<!-- test: output -->
+```text
+200
+wkt
+POINT(4.7158 50.8813)
+```
+
+A `PUT` that would delete something the record does not show is refused (422), with the key.
+
 Every error of the REST API, and of the OGC API, is such a problem (RFC 9457): its `detail`
 says what is wrong, here a record that is not there:
 

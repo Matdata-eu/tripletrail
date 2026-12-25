@@ -4,6 +4,7 @@
 //! - `POST /{ds}/api/v1/{dataset}`: a new record, its IRI in `id` (201, `Location`).
 //! - `PUT /{ds}/api/v1/{dataset}/{id}`: the record's writable keys replaced by the body's;
 //!   a key the body leaves out loses its values. Creates the record when it is missing.
+//!   What a read of the record does not show stays, or the write is refused ([`super::shown`]).
 //! - `PATCH /{ds}/api/v1/{dataset}/{id}`: only the keys in the body (JSON Merge Patch:
 //!   `null` removes a key's values).
 //! - `DELETE /{ds}/api/v1/{dataset}/{id}`: the record's type and writable keys (204).
@@ -30,13 +31,14 @@
 //! take turns, from reading the record to writing it; a SPARQL update at the same time is not
 //! held back.
 
-use super::{ApiSet, Field, Sets, find, records, sets};
+use super::shown::{Reading, shows};
+use super::{ApiSet, Field, MAX_VALUES, Sets, find, records, sets};
 use crate::View;
 use crate::admin::Entry;
 use crate::ogc::percent_decode;
 use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tripletrail::oxigraph::model::vocab::{rdf, xsd};
@@ -427,10 +429,8 @@ pub(crate) fn plan(
             problems.push(json!({ "key": "type", "value": given, "message": format!("Records of {} are of type {class}", set.slug) }));
         }
     }
-    // The keys the write changes, with their new values.
-    let mut changed: Vec<(&Field, Vec<Term>)> = Vec::new();
-    // The triples of new embedded objects.
-    let mut embedded: Vec<Triple> = Vec::new();
+    // The keys the write changes, with their new values and the triples of new embedded objects.
+    let mut changed: Vec<(&Field, Vec<Given<'_>>)> = Vec::new();
     for (key, value) in body {
         if matches!(key.as_str(), "id" | "type" | "@context") {
             continue;
@@ -451,8 +451,8 @@ pub(crate) fn plan(
             .predicate
             .as_ref()
             .is_some_and(|(_, inverse)| *inverse);
-        match terms(field, value, &mut embedded) {
-            Ok(values) if inverse && values.iter().any(|v| node(v).is_none()) => {
+        match given(field, value) {
+            Ok(values) if inverse && values.iter().any(|v| node(&v.term).is_none()) => {
                 problems.push(json!({ "key": key, "value": value, "message": "Expects IRIs: the record is their object" }));
             }
             Ok(values) => changed.push((field, values)),
@@ -595,11 +595,20 @@ pub(crate) fn plan(
     };
     // The triples the write takes away (by graph) and adds.
     let mut removed: Vec<(GraphName, Triple)> = Vec::new();
-    let mut added: Vec<Triple> = std::mem::take(&mut embedded);
+    let mut added: Vec<Triple> = Vec::new();
     // The embedded blank nodes whose links the write takes away.
     let mut blanks: Vec<BlankNode> = Vec::new();
     let subject_term: Term = named.clone().into();
-    for (field, values) in &changed {
+    let inferred = entry.engine.rdfs_entailment().map(GraphName::NamedNode);
+    let reading = Reading {
+        store,
+        readable: &readable,
+        inferred: inferred.as_ref(),
+    };
+    for (field, values) in changed {
+        // DELETE, and a key that PATCH sets to null, take the values that no read shows too.
+        let all = op.method == Method::Delete
+            || (op.method == Method::Change && body.get(&field.key) == Some(&Value::Null));
         let (predicate, inverse) = field
             .predicate
             .as_ref()
@@ -614,26 +623,89 @@ pub(crate) fn plan(
         } else {
             store.quads_for_pattern(Some(subject), Some(predicate.as_ref()), None, None)
         };
+        let mut held: Vec<Quad> = Vec::new();
         for q in quads {
             let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
             if readable(q.graph_name.as_ref()) {
-                if let (Term::BlankNode(b), false, Some(_)) = (&q.object, inverse, &field.embed) {
-                    blanks.push(b.clone());
-                }
-                removed.push((q.graph_name, Triple::new(q.subject, q.predicate, q.object)));
+                held.push(q);
             }
         }
-        for v in values {
+        // Each value once: `matched` says which of them each value given is.
+        let mut seen: HashSet<Term> = HashSet::new();
+        let values_held: Vec<Term> = held
+            .iter()
+            .map(|q| held_value(q, *inverse))
+            .filter(|v| seen.insert(v.clone()))
+            .collect();
+        let matched = reading.matches(field, &values_held, &values)?;
+        let back: HashSet<usize> = matched.iter().flatten().copied().collect();
+        // What the write takes away: not a value given back, nor one that no read shows.
+        let goes: HashSet<&Term> = values_held
+            .iter()
+            .enumerate()
+            .filter(|(k, v)| !back.contains(k) && (all || shows(field, v)))
+            .map(|(_, v)| v)
+            .collect();
+        let hidden = !all && values_held.iter().any(|v| !shows(field, v));
+        let shown = values_held.iter().any(|v| shows(field, v));
+        let mut why = None;
+        if field.single && hidden && !shown && !values.is_empty() {
+            why = Some(
+                "The key takes one value and has one that the record does not show: remove it first, with a PATCH that sets the key to null",
+            );
+        } else if op.method == Method::Replace && !goes.is_empty() {
+            if values_held.len() > MAX_VALUES {
+                why = Some(
+                    "The key has more values than a read gives, and PUT would delete the others: change it with PATCH",
+                );
+            }
+            for v in &goes {
+                if let (Term::BlankNode(b), Some(keys)) = (v, &field.embed)
+                    && reading.hides(b, keys)?
+                {
+                    why = Some(
+                        "The object there has data that the record does not show, and PUT would delete it: change it with SPARQL, or replace the whole object with PATCH",
+                    );
+                }
+            }
+        }
+        if let Some(message) = why {
+            problems.push(json!({
+                "key": field.key,
+                "value": body.get(&field.key),
+                "message": message,
+            }));
+            continue;
+        }
+        for q in held {
+            if !goes.contains(&held_value(&q, *inverse)) {
+                continue;
+            }
+            if let (Term::BlankNode(b), false, Some(_)) = (&q.object, inverse, &field.embed) {
+                blanks.push(b.clone());
+            }
+            removed.push((q.graph_name, Triple::new(q.subject, q.predicate, q.object)));
+        }
+        for (v, is) in values.into_iter().zip(matched) {
+            // Given back as it was read: it stays where it is.
+            if is.is_some() {
+                continue;
+            }
+            added.extend(v.extra);
             added.push(if *inverse {
                 Triple::new(
-                    node(v).ok_or_else(|| crate::internal("an inverse value that is a literal"))?,
+                    node(&v.term)
+                        .ok_or_else(|| crate::internal("an inverse value that is a literal"))?,
                     predicate.clone(),
                     named.clone(),
                 )
             } else {
-                Triple::new(named.clone(), predicate.clone(), v.clone())
+                Triple::new(named.clone(), predicate.clone(), v.term)
             });
         }
+    }
+    if !problems.is_empty() {
+        return refuse("The record cannot be written", problems);
     }
     if let Some(edit) = geometry {
         geometry_change(store, &named, edit, &readable, &mut removed, &mut added)?;
@@ -679,6 +751,15 @@ pub(crate) fn plan(
         target,
         violations,
     })
+}
+
+/// The value that a quad of a key, or of an inverse one, gives the record.
+fn held_value(q: &Quad, inverse: bool) -> Term {
+    if inverse {
+        q.subject.clone().into()
+    } else {
+        q.object.clone()
+    }
 }
 
 /// Refuses `plan` when it changes a graph the caller may not write.
@@ -920,7 +1001,6 @@ fn orphans(
     blanks: Vec<BlankNode>,
     may: &dyn Fn(GraphNameRef<'_>) -> bool,
 ) -> Result<Vec<(GraphName, Triple)>, HttpError> {
-    use std::collections::{HashMap, HashSet};
     let failed = |e| HttpError::from(tripletrail::Error::from(e));
     let links: HashSet<(&GraphName, &Triple)> = links.iter().map(|(g, t)| (g, t)).collect();
     // The blank nodes below, with their quads out and in.
@@ -1028,8 +1108,17 @@ pub(crate) fn percent_encode(s: &str) -> String {
     out
 }
 
+/// One value a write gives of a key.
+pub(super) struct Given<'a> {
+    pub(super) term: Term,
+    /// Its JSON; `None` for text by language, whose term says it all.
+    pub(super) json: Option<&'a Value>,
+    /// The triples of a new embedded object.
+    extra: Vec<Triple>,
+}
+
 /// A key's values from its JSON, as a record gives them.
-fn terms(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Vec<Term>, String> {
+pub(super) fn given<'a>(field: &Field, value: &'a Value) -> Result<Vec<Given<'a>>, String> {
     if field.lang() {
         return match value {
             Value::Null => Ok(Vec::new()),
@@ -1044,12 +1133,17 @@ fn terms(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Vec<Te
                         let Some(text) = text.as_str() else {
                             return Err(format!("The text for {lang} must be a string"));
                         };
-                        out.push(if lang == "@none" {
+                        let term = if lang == "@none" {
                             Literal::new_simple_literal(text).into()
                         } else {
                             Literal::new_language_tagged_literal(text, lang)
                                 .map_err(|e| format!("{lang} is not a language tag: {e}"))?
                                 .into()
+                        };
+                        out.push(Given {
+                            term,
+                            json: None,
+                            extra: Vec::new(),
                         });
                     }
                 }
@@ -1066,7 +1160,17 @@ fn terms(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Vec<Te
     if field.single && values.len() > 1 {
         return Err("Takes one value".to_owned());
     }
-    values.into_iter().map(|v| term(field, v, extra)).collect()
+    values
+        .into_iter()
+        .map(|json| {
+            let mut extra = Vec::new();
+            Ok(Given {
+                term: term(field, json, &mut extra)?,
+                json: Some(json),
+                extra,
+            })
+        })
+        .collect()
 }
 
 /// One value of a key.
@@ -1171,8 +1275,9 @@ fn blank(
                 "{key}: the path of this key is not one property: it is read-only"
             ));
         };
-        let values = terms(inner, value, extra).map_err(|e| format!("{key}: {e}"))?;
-        for v in values {
+        for v in given(inner, value).map_err(|e| format!("{key}: {e}"))? {
+            extra.extend(v.extra);
+            let v = v.term;
             extra.push(if *inverse {
                 let Some(s) = node(&v) else {
                     return Err(format!("{key}: expects IRIs: the object is their object"));

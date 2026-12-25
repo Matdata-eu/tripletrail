@@ -9,7 +9,7 @@
 use crate::network::{Network, number};
 use crate::request::Request;
 use crate::service::PgrError;
-use crate::tables::{Row, list_item};
+use crate::tables::{Row, Rows, go_on, list_item};
 use oxigraph::model::{Literal, Term};
 use tripletrail_routing::{MultiEdge, MultiGraph, ParetoPath, pareto_paths};
 
@@ -170,11 +170,12 @@ pub(crate) fn pareto_table(
     let g = &network.graph;
     let per_path = columns.iter().all(|c| c.per_path());
     let float = |v: f64| Some(Term::from(Literal::from(v)));
-    let mut rows = Vec::new();
+    let mut rows = Rows::default();
     let mut seq = 0i64;
     for s in &request.start_vids {
         let Some(s) = g.vertex_id(s) else { continue };
         for t in &request.end_vids {
+            go_on()?;
             let Some(t) = g.vertex_id(t) else { continue };
             let paths: Vec<ParetoPath> = pareto_paths(&graph, s, t, request.max_paths);
             for (p, path) in paths.iter().enumerate() {
@@ -220,5 +221,5 @@ pub(crate) fn pareto_table(
             }
         }
     }
-    Ok(rows)
+    Ok(rows.into_vec())
 }

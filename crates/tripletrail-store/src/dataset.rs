@@ -38,6 +38,88 @@ pub enum Dataset {
     TripleTrail(Store),
 }
 
+/// On Oxigraph's store, `COPY` and `MOVE` of a graph that does not exist leave their target
+/// alone (#2077): the parser's clearing of it becomes a `DELETE` that needs a triple of the
+/// source. Without `SILENT` they are an error, as `ADD` is, when they are the update's first
+/// operation: what the operations before one make is not known here.
+fn keep_targets(
+    store: &oxigraph::store::Store,
+    update: &mut spargebra::Update,
+) -> Result<(), DatasetError> {
+    use oxigraph::model::{NamedNode, Variable};
+    use spargebra::algebra::{Expression, GraphPattern, GraphTarget, QueryDataset};
+    use spargebra::term::{
+        GraphNamePattern, GroundQuadPattern, GroundTermPattern, NamedNodePattern, TriplePattern,
+    };
+    use spargebra::{GraphUpdateOperation as Op, Update};
+    let Update { operations, .. } = update;
+    for i in 0..operations.len() {
+        let cleared =
+            i > 0 && crate::update::clears_for(&operations[i - 1], operations.get(i), |_| true);
+        let Some(copy) = crate::update::copied(&operations[i]) else {
+            continue;
+        };
+        let (from, readable) = (copy.from.clone(), copy.readable());
+        if !copy.copy.silent
+            && (!readable || i == usize::from(cleared) && !store.contains_named_graph(&from)?)
+        {
+            return Err(crate::UpdateError::GraphDoesNotExist(from.to_string()).into());
+        }
+        if !cleared {
+            continue;
+        }
+        if !readable {
+            // Nothing is copied, so nothing is cleared.
+            operations[i - 1] = Op::InsertData { data: Vec::new() };
+            continue;
+        }
+        let Op::Drop { graph, .. } = &operations[i - 1] else {
+            continue;
+        };
+        let (name, using) = match graph {
+            GraphTarget::NamedNode(to) => (GraphNamePattern::NamedNode(to.clone()), None),
+            _ => (
+                GraphNamePattern::DefaultGraph,
+                Some(QueryDataset {
+                    default: vec![NamedNode::new_unchecked(crate::STORED_DEFAULT_GRAPH)],
+                    named: None,
+                }),
+            ),
+        };
+        let triples = |s: &str, p: &str, o: &str| GraphPattern::Bgp {
+            patterns: vec![TriplePattern {
+                subject: Variable::new_unchecked(s).into(),
+                predicate: Variable::new_unchecked(p).into(),
+                object: Variable::new_unchecked(o).into(),
+            }],
+        };
+        let in_graph = |name: &NamedNode, inner| GraphPattern::Graph {
+            name: NamedNodePattern::NamedNode(name.clone()),
+            inner: Box::new(inner),
+        };
+        let all = triples("s", "p", "o");
+        let target = match &name {
+            GraphNamePattern::NamedNode(to) => in_graph(to, all),
+            _ => all,
+        };
+        operations[i - 1] = Op::DeleteInsert {
+            delete: vec![GroundQuadPattern {
+                subject: GroundTermPattern::Variable(Variable::new_unchecked("s")),
+                predicate: NamedNodePattern::Variable(Variable::new_unchecked("p")),
+                object: GroundTermPattern::Variable(Variable::new_unchecked("o")),
+                graph_name: name,
+            }],
+            insert: Vec::new(),
+            using,
+            pattern: Box::new(GraphPattern::Filter {
+                expr: Expression::Exists(Box::new(in_graph(&from, triples("a", "b", "c")))),
+                inner: Box::new(target),
+            }),
+        };
+    }
+    Ok(())
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DatasetError {
     #[error(transparent)]
@@ -329,6 +411,8 @@ impl Dataset {
     ) -> Result<Option<Changes>, DatasetError> {
         match self {
             Self::Oxigraph(s) => {
+                let mut update = update;
+                keep_targets(s, &mut update)?;
                 let mut prepared = evaluator().for_update(update);
                 for d in prepared.using_datasets_mut() {
                     if union_default_graph && d.is_default_dataset() {

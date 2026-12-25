@@ -22,6 +22,7 @@ pub(crate) mod graphql;
 mod import;
 mod import_geometry;
 pub(crate) mod search;
+mod shown;
 mod write;
 pub(crate) use batch::{batch, batch_with};
 pub(crate) use import::import;
@@ -679,6 +680,13 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
     {
         return Ok(Arc::clone(sets));
     }
+    // Kept for every request: not stopped with this one.
+    let _outside = crate::stop::enter(None);
+    let view = &View {
+        stop: None,
+        turns: false,
+        ..view.clone()
+    };
     let shapes = crate::shapes::projected(state, entry, reader, view)?;
     let mut sets = make_sets(&shapes);
     file_most_specific(state, entry, view, &shapes, &mut sets)?;
@@ -743,7 +751,8 @@ pub(crate) fn sets_kept_or_fresh(
         refreshing.insert(key.clone())
     };
     if started {
-        let (state, entry, view) = (Arc::clone(state), Arc::clone(entry), view.clone());
+        // For every request: not stopped with this one.
+        let (state, entry, view) = (Arc::clone(state), Arc::clone(entry), view.detached());
         let mine = key.clone();
         std::thread::spawn(move || {
             // Done, failed or panicked, the refresh is over: a key left behind would keep
@@ -2257,7 +2266,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
                 }
                 ("get", true, true) => "One record, with its ETag.",
                 ("put", ..) => {
-                    "Replaces the record's writable keys, validated against the dataset's own shapes first. A key the body leaves out loses its values."
+                    "Replaces the record's writable keys, validated against the dataset's own shapes first. A key the body leaves out loses its values. What a read of the record does not give stays, or the write is refused (422)."
                 }
                 ("patch", ..) => {
                     "Changes the keys in the body (JSON Merge Patch), validated against the dataset's own shapes first."
@@ -2432,6 +2441,58 @@ fn schema_name(slug: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{camel, kebab, schema_name};
+
+    /// What is kept for every request is not made short by the client that first asks for it
+    /// (ent#251): the same collections and classes come out when that client has left.
+    #[test]
+    fn a_client_that_left_leaves_what_is_kept_whole() {
+        use crate::stop::{Stop, enter};
+        use tripletrail::oxigraph::io::RdfFormat;
+        use tripletrail::shapes::Reader;
+        // Stations have a geometry of their own, and a link to one that has another: the
+        // second way is left out once a query says that no station needs it.
+        let ttl: String = (0..50)
+            .map(|i| {
+                format!(
+                    "<urn:s{i}> a <urn:Station> ; <urn:next> <urn:s{}> ; \
+                     <http://www.opengis.net/ont/geosparql#hasGeometry> <urn:g{i}> .\n\
+                     <urn:g{i}> <http://www.opengis.net/ont/geosparql#asWKT> \
+                     \"POINT({i} 1)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n",
+                    (i + 1) % 50
+                )
+            })
+            .collect();
+        let made = |left: bool| {
+            let engine = tripletrail::Engine::new_tripletrail();
+            engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+            let server = crate::Server::bind(
+                "127.0.0.1:0",
+                vec![("kg".to_owned(), engine)],
+                crate::Options::default(),
+            )
+            .unwrap();
+            let state = std::sync::Arc::clone(&server.state);
+            let entry = std::sync::Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+            let (stop, _) = Stop::new(None);
+            let _answering = enter(Some(std::sync::Arc::clone(&stop)));
+            if left {
+                stop.gone();
+            }
+            let view = crate::View::of(&crate::Context::default());
+            let sets = super::sets_for(&state, &entry, &view, Reader::Search).unwrap();
+            let (collections, _) =
+                crate::ogc::collections_for(&state, &entry, Reader::Map).unwrap();
+            assert!(!sets.is_empty() && !collections.is_empty());
+            let ways: Vec<String> = collections
+                .iter()
+                .map(|c| c.geometry.pattern("?f", "?g"))
+                .collect();
+            (sets.len(), ways)
+        };
+        let whole = made(false);
+        assert!(!whole.1.iter().any(|w| w.contains("UNION")), "{whole:?}");
+        assert_eq!(made(true), whole);
+    }
 
     /// After a write, the Search API's classes are made again on a thread (#1466): a request
     /// waits a moment for them, and past that answers those kept from before the write; one

@@ -236,6 +236,15 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   over `--max-body` (16 MiB by default) are answered with 413. Cancellation is checked at each
   store access, while the spatial rewrite plans the query, in the routing algorithms and in
   long-running geo functions.
+- On Linux, a query also stops when its client closes the connection, whichever path it came by
+  (SPARQL, explain, RDF4J, REST, GraphQL, search, MCP), also while its answer is being sent. So
+  does an update, as long as it has not started to commit: it then writes nothing, and once it
+  commits, it finishes. Connections are looked at four times a second. Behind a reverse proxy
+  the server sees only the proxy's connection: nginx and Caddy close it when their client
+  leaves, but a query whose proxy keeps it open runs on until `--timeout`, so set one. A client
+  that closes only its sending side while it waits is taken for one that left, and gets a 503
+  if it still reads: keep the connection open both ways until the answer is in.
+  On other systems than Linux only `--timeout` stops a query.
 - Once the datasets are open, `serve` builds each one's string ranks (the order of its IRIs
   and strings, which `MIN`, `MAX` and `ORDER BY` on the id executor read; 8 bytes a term, for
   dictionaries of up to 16 million terms; logged as `{ds}: string ranks of N terms in S s`,
@@ -379,7 +388,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   graph, and `FROM` / `USING` keep their own dataset. The `st:`, `window`, `path` and `pgr`
   services read the union too, including the `pgr:edgeQuery` of a named network stored in a
   named graph (#861). `COPY`, `MOVE` and `ADD DEFAULT TO <g>`
-  take the stored default graph, not the union, as Fuseki does. As in Jena,
+  take the stored default graph, not the union, as Fuseki does. `COPY`, `MOVE` or `ADD` of a
+  named graph that does not exist (one without triples) answers 400 and changes nothing; with
+  `SILENT` it does nothing, so the target keeps its triples, as on Fuseki. As in Jena,
   `<urn:x-arq:DefaultGraph>` names the stored default graph, with or without the union (#706): in
   `FROM`, `FROM NAMED` and `GRAPH` of a query (where `GRAPH ?g` binds `?g` to it when
   `FROM NAMED` names it, and otherwise lists only the named graphs), in `default-graph-uri` and
@@ -545,7 +556,10 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (`…/data`) and a REST API write. Writes to a dataset wait for one another, and a few slow
   ones (with a kept entailment, say) would otherwise hold every worker while reads queue
   behind them. However many writes wait, they hold no more than `--threads` threads; other
-  requests, POSTs that only read included, run on the workers. Each of those threads holds the
+  requests, POSTs that only read included, run on the workers. Neither do slow reads hold up
+  the writes: when every worker is busy, writes still go to their threads, and `/$/ping`,
+  `/$/ready`, `/$/role/{name}` and the replicas' requests (`/$/replication/…`) are answered on
+  threads of their own. Each of those threads holds the
   update it is waiting with in memory, a few times the size of its text.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
@@ -2199,8 +2213,8 @@ waiting: each answers at once, its `TripleTrail-Replicas` saying how many replic
 0), so a replica that is down costs one timeout, not one per write. Once N replicas hold the last
 write that answered that way, writes wait for them again. The leader logs both changes
 (availability over safety while a replica is down). A write waits for its replicas on a thread
-of its own, not on one of the `--threads` workers, so writers waiting never hold up the replicas'
-reads of the log. On one machine, a single-triple write with one synchronous replica took
+of its own, not on one of the `--threads` workers, and the replicas' reads of the log do not
+wait for a worker either, so neither waiting writers nor slow queries hold them up. On one machine, a single-triple write with one synchronous replica took
 1.9 ms (p50) instead of 0.7 ms.
 
 `GET /$/replication/{name}` (admin) shows the leader's view under `sync`: `syncReplicas` (N),
@@ -2902,8 +2916,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   without either it reads the union of the readable named graphs, never the stored default
   graph. So for a caller that may write only the default graph, `DELETE WHERE { <s> ?p ?o }`
   matches nothing and deletes nothing (200); use `DELETE DATA` there. A `WHERE` that names a
-  graph the caller may not read sees it empty, so `COPY <unreadable> TO <mine>` empties
-  `<mine>`. `COPY DEFAULT TO <mine>` reads the caller's default graph (the union of the graphs it
+  graph the caller may not read sees it empty, so `COPY <unreadable> TO <mine>` answers that the
+  graph does not exist, as for one that doesn't, and leaves `<mine>` as it is. `COPY DEFAULT TO <mine>` reads the caller's default graph (the union of the graphs it
   reads) as it was before the request, so `<mine>` ends up holding all of it, its own triples
   included. Over the Graph Store Protocol such a caller writes one writable graph, named with
   `?graph=` (or `?default` with `<urn:x-arq:DefaultGraph>`); a TriG or N-Quads body that names
@@ -3408,7 +3422,8 @@ version.
   holds only about twice the rows the `LIMIT` and `OFFSET` read (#874). These parts of the
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
-  once it is done with them. A join on ids has the limit to itself. Without the option,
+  once it is done with them. A join on ids has the limit to itself, and so has a function of
+  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Without the option,
   id joins take up to 1 GB and the evaluator has no limit, as
   before. On a shared server with many concurrent queries, a lower value caps what each
   query takes before its timeout. Raise it for ETL queries with
@@ -3527,7 +3542,8 @@ version.
     that only remove data (`DELETE DATA`, `DELETE WHERE`, `DELETE` without `INSERT`, `CLEAR`,
     `DROP`) still work, so the dataset can be brought back under. A write is checked before
     it starts: the one that crosses a quota completes. The terms of removed data stay in the
-    dictionary, so deleting data frees less memory than it held.
+    dictionary, so deleting data frees less memory than it held. A full disk under the server
+    is a `507` too: nothing of the write is kept.
 
   A limit isolates worker threads, not cores: to keep other datasets fast during a flood,
   the `maxConcurrent` of the heavy datasets together should stay below the server's cores.
@@ -5154,7 +5170,7 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   proxy, the request stops when the proxy closes its connection to the server, which nginx and
   Caddy do when their client leaves. A client that closes only its sending side and still waits
   for the answer is taken for one that left, as nginx does; browsers, curl and QGIS do not do
-  that. On other systems only the time limit applies. A facet index such a request makes, or
+  that. Queries of the other services stop the same way (see `--timeout`). On other systems only the time limit applies. A facet index such a request makes, or
   waits for while another request makes it, is not stopped with it: it is made for every
   request, within its own time (`--timeout`, or 60 seconds), and the request holds its worker
   thread until it is ready, also after its client left. Before, a slow request ran to its end
@@ -5711,8 +5727,9 @@ curl http://localhost:7878/kg/api/openapi.json
     shape's `tts:iriTemplate` (`{uuid}` a random UUID, `{key}` the body's value of that key,
     percent-encoded; a missing value is a 422), else it is `urn:uuid:` and a random UUID.
   - `PUT /{ds}/api/v1/{dataset}/{id}` replaces the record's writable keys: a key the body leaves
-    out loses its values. It makes the record when it is missing (201).
-  - `PATCH` (JSON Merge Patch) changes only the keys in the body; `null` removes a key's values.
+    out loses the values that a read of the record shows. It makes the record when it is missing (201).
+  - `PATCH` (JSON Merge Patch) changes only the keys in the body; `null` removes a key's values,
+    those that no read shows too, and `[]` only the values it shows.
   - `DELETE` removes the record's type and its writable keys' values (204).
   - `?dry=true` on any of them (#82) runs every check (the body, `If-Match`, the shape, the
     graphs the caller may write) and writes nothing: 200 with `{"dry": true, "id": …,
@@ -5778,7 +5795,14 @@ curl http://localhost:7878/kg/api/openapi.json
   changes.
   A key is writable when its path is one predicate or the inverse of one; other keys, unknown
   keys, `truncated`, and an `id` or `type` that isn't the record's are refused. A record that
-  was read, changed and written back with `PUT` stays as it was.
+  was read and written back with `PUT` stays as it was (#2002): a value given back as it was read
+  keeps its own form (`1.50`), its graph and its blank node. What a read does not show stays too: a
+  blank node with no node shape, such as a plain `geo:hasGeometry [ geo:asWKT … ]`. A `PUT` that
+  would delete such data is refused with a 422 that names the key: one that changes or leaves out
+  an embedded object with data below it that the record does not give, or that removes values
+  of a key with more than the 1,000 a read gives. `PATCH` replaces such an object as a whole. A key
+  of one value (`sh:maxCount 1`) whose value the record does not show takes no other until a
+  `PATCH` has set it to `null`.
   Before writing, the record as it would be is validated against its node shape in the
   dataset's [own shapes](#a-datasets-own-shapes), over the data the caller can read. A record
   with a violation is written all the same, and flagged (#624): the write's answer has
@@ -5794,7 +5818,7 @@ curl http://localhost:7878/kg/api/openapi.json
   checked for every constraint the set's files state; the value list and counts the readers
   take from the generated shape where the files state none (`sh:in`, `sh:minCount`,
   `sh:maxCount`, the profile) are not checked (#1196). The record's triples are in the default graph. When the default graph is the
-  union of all graphs, a key's values are removed from every graph that holds them, new values
+  union of all graphs, the values a write removes go from every graph that holds them, new values
   go to the graph of the record's type triple, and a new record to the default graph or
   `?graph=`. Removing an embedded blank node removes its triples too, and those of the blank
   nodes below it, from every graph that holds them, when nothing else links to them once the
@@ -6004,7 +6028,10 @@ Queries and updates are read as RDF4J's server reads them:
   may be used without a `PREFIX` declaration.
 - **Requests.** `baseURI`, `$name` bindings, `default-graph-uri` and `named-graph-uri` are
   read. A bound variable keeps GeoSPARQL's relations (`?f geo:sfWithin $area`) and computed
-  properties (`geo:hasMetricLength`), as an unbound one does. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
+  properties (`geo:hasMetricLength`), as an unbound one does. Updates take `$name` bindings
+  too, alone and in a transaction, where each update has its own; one whose value can't be bound
+  (a blank node) is refused. A value of a variable that the query or update does not have is
+  ignored. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
   refused; write `USING`, `WITH` or `GRAPH` in the update instead.
 - **Uploads.** Uploads may be gzip or zip files. Their blank nodes are new ones unless the
   client sends `preserveNodeId=true`.

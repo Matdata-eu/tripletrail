@@ -72,7 +72,10 @@ pub fn register_with(
                     if check() {
                         return None;
                     }
-                    crate::cancel::scope(Some(Arc::clone(&check)), || f(args))
+                    crate::cancel::scope(
+                        Some(crate::cancel::Control::new(Arc::clone(&check))),
+                        || f(args),
+                    )
                 })
             }
             None => f,
@@ -1748,7 +1751,9 @@ mod tests {
         let started = std::time::Instant::now();
         let stop: crate::cancel::Check = Arc::new(|| true);
         assert_eq!(
-            crate::cancel::scope(Some(stop), || call(&median, &args)),
+            crate::cancel::scope(Some(crate::cancel::Control::new(stop)), || call(
+                &median, &args
+            )),
             None
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(1));

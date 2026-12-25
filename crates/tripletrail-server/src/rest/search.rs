@@ -462,9 +462,10 @@ fn counts(
         }
     };
     if started {
+        // For every request: not stopped with this one.
+        let view = view.detached();
         let engine = view.engine(&entry.engine);
         let filling = Arc::clone(&counting);
-        let view = view.clone();
         let queries: Vec<(NamedNode, String)> = sets
             .iter()
             .filter(|s| !s.class.as_str().starts_with(SH))
