@@ -36,6 +36,8 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
   `timeout` seconds, `TimeoutError`. With a dataset option, the query is evaluated as written,
   without the spatial rewrite. `substitutions` keep it: a bound variable still has its
   GeoSPARQL relations (`geo:sfWithin`, …) and computed properties (`geo:hasMetricLength`, …).
+  Its values are terms, `Literal("NL:1234")` or `NamedNode("http://…")`: a plain `str` is a
+  `TypeError`, as it could mean either.
 - `prepare(q, *, base_iri=None, prefixes=None)`: a `PreparedQuery`, parsed once, that
   `query(prepared, substitutions={...})` runs with new values for the variables in its
   `variables` (the ones it selects), without writing them into the query's text.
@@ -91,6 +93,46 @@ and SPARQL `LOAD` (no HTTP client). Two differences remain with the TripleTrail 
   [docs/store.md](../docs/store.md) for why.
 - An empty named graph does not exist (`add_graph` does nothing), since a graph exists there
   while it has quads.
+
+### GeoParquet and GeoPandas
+
+GeoParquet is the quickest way between a query and GeoPandas, DuckDB or QGIS:
+
+```python
+import geopandas
+from tripletrail import Engine
+
+e = Engine()
+e.load(path="network.ttl")
+e.export_geoparquet("""
+    PREFIX ex: <https://example.org/rail#>
+    PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+    SELECT ?code ?geometry WHERE {
+      ?station a ex:Station ; ex:code ?code ; geo:hasGeometry/geo:asWKT ?geometry }""",
+    "stations.parquet")
+stations = geopandas.read_parquet("stations.parquet")
+
+stations.to_parquet("changed.parquet")
+e.load_geoparquet("changed.parquet", subject="https://example.org/rail/{code}",
+                  predicate_prefix="https://example.org/rail#")
+```
+
+- `export_geoparquet(query, output=None, *, row_group_size=65536, projjson=None, crs=None,
+  split_crs=False, epoch=None)` writes the results of a `SELECT` to a path or a binary file
+  object, or returns the bytes without `output`. A column of geometry literals becomes a geometry
+  column with its coordinate system. A column has one system: `crs` (`"EPSG:31370"`, `"CRS84"` or
+  an IRI) transforms every geometry to it, and `split_crs=True` writes a column per system.
+  `projjson` is the PROJJSON of a system other than CRS84 and EPSG:4326, and `epoch` the
+  coordinate epoch, as a decimal year.
+- `load_geoparquet(input, *, subject=None, predicate_prefix=None, class_=None, to_graph=None,
+  bbox=None)` loads a path, bytes or a binary file object. `subject` is the template of each row's
+  IRI: `{column}` is percent-encoded, `{+column}` is taken as it is, and without a template a row is
+  a blank node. Each value becomes a triple with the predicate `predicate_prefix` + column, and
+  the geometry goes under `geo:hasGeometry`. `class_` types the rows, `to_graph` names the graph,
+  and `bbox=(min_x, min_y, max_x, max_y)` keeps only the rows whose geometry meets it. Returns the
+  counts `rows`, `triples`, `skipped_rows` and `invalid_geometries`.
+
+See [docs/geoparquet.md](../docs/geoparquet.md) for how types and coordinate systems are kept.
 
 ### RML mappings
 
@@ -233,8 +275,11 @@ ds.parse("kg.ttl")
 ```
 
 `tripletrail.rdflib.to_tripletrail` and `from_tripletrail` convert terms between the two libraries.
+A string comes back as `Literal("oak")`, as from rdflib's own stores, also when it was written with
+the datatype `xsd:string`.
 
-The GIL is released during updates, loads and `explain`.
+The GIL is released during queries (also while their results are read), updates, loads and
+`explain`, so other Python threads go on meanwhile.
 
 ## Install
 

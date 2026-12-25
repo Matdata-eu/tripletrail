@@ -86,12 +86,18 @@
     return out;
   }
 
+  /** Why the server checked nothing, when the shapes can't be used (#1723): the message of the
+   *  one item it then gives as `violations`. Null when it did check. */
+  const notChecked = (list) => ((list || []).find((v) => v.constraint === "notChecked") || {}).message || null;
+  /** The key of that message in `flagsByKey`: no key of the REST API has a space. */
+  const NOT_CHECKED = "not checked";
+
   /** The messages of a dry run's `violations` by key (#1054), each once; a violation without
    *  a message says only that the record breaks the shapes. */
   function flagsByKey(answer) {
     const out = {};
     for (const v of (answer && answer.violations) || []) {
-      const list = (out[v.key || ""] ||= []);
+      const list = (out[v.constraint === "notChecked" ? NOT_CHECKED : v.key || ""] ||= []);
       const message = v.message || "Breaks the shapes";
       if (!list.includes(message)) list.push(message);
     }
@@ -118,6 +124,8 @@
   function formField(p) {
     const datatype = p.datatype ? p.datatype.replace(/^.*[#/]/, "") : null;
     return {
+      // Dates with and without a time in one key (#1839): a text box takes either.
+      editor: p.datatypes ? "TextFieldEditor" : null,
       key: p.key,
       label: p.title || p.key,
       description: p.description || null,
@@ -126,7 +134,8 @@
       single: !!p.single,
       required: !!p.required,
       lang: datatype === "langString",
-      datatype: p.kind === "boolean" ? "boolean" : p.kind === "date" ? (datatype === "dateTime" ? "dateTime" : "date") : datatype,
+      datatype: p.kind === "boolean" ? "boolean" : p.kind !== "date" ? datatype
+        : /^dateTime/.test(datatype || "") ? "dateTime" : datatype === "gYearMonth" ? datatype : "date",
       class: p.kind === "reference" || p.kind === "iri" ? p.target || "iri" : null,
     };
   }
@@ -181,6 +190,10 @@
       : Promise.resolve(null);
     let etag = null;
     let record = {};
+    // The values the dataset's entailment infers (#1774), by key: a dry run without a change says.
+    const derived = ctx.iri
+      ? call("PATCH", api + "/" + enc(ctx.iri) + "?dry=true", {}).then((r) => (r.status === 200 && r.json && r.json.inferred) || {}).catch(() => ({}))
+      : Promise.resolve({});
     if (ctx.iri) {
       const r = await call("GET", recordUrl(ctx.iri));
       if (r.status !== 200) { box.replaceChildren(el("p", { class: "error" }, r.text || "The record cannot be read: " + r.status)); return; }
@@ -198,6 +211,7 @@
       }
     }
     const view = await named;
+    const inferred = await derived;
     const names = new Map();
     for (const g of (view && view.groups) || []) {
       for (const row of g.rows || []) for (const v of row.values || []) if (v.type === "uri" && v.label) names.set(v.value, v.label);
@@ -266,6 +280,7 @@
       else show(flagged, true);
       status.textContent = unpicked.size ? "Pick the records marked below."
         : refused ? "Fix the fields marked below."
+        : r.status === 200 && notChecked(r.json && r.json.violations) ? "Can be saved, but could not be checked against the shapes."
         : r.status === 200 && Object.keys(flagged).length ? "Can be saved, but breaks the shapes as marked below."
         : r.status === 200 ? (Object.keys(body).length || geoChanged() ? "Ready to save." : "No changes.")
         : r.status === 422 ? "Fix the fields marked below."
@@ -369,8 +384,23 @@
       return el("span", { class: "records-edit-ref" }, input, options);
     }
 
+    /** The key's title of `k`, or the end of an IRI (`<…>`). */
+    const titleOf = (k) => { const p = ctx.cls.properties.find((x) => x.key === k); return p ? p.title || p.key : shortName(k.replace(/^<|>$/g, "")); };
+
+    /** The field of a key whose values are all inferred (#1774): read-only, with the keys they
+     *  follow from. */
+    function derivedField(f, d) {
+      return el("div", { class: "shapes-field records-field records-edit-field records-edit-derived", "data-key": f.key },
+        el("span", { class: "records-label" }, f.label),
+        el("span", {}, el("span", { class: "records-edit-values" }, d.values.map((v) => el("span", { class: "records-edit-value" }, f.class ? nameOf(v) : v))),
+          el("span", { class: "muted small" }, derivedFrom(d))));
+    }
+    const derivedFrom = (d) => (d.from.length ? "Derived from " + d.from.map(titleOf).join(" and ") + ": change it there." : "Derived from other values by the dataset's rules: it can't be changed here.");
+
     /** The field of key `f`: its label (required marked), its values, and its problems. */
     function field(f) {
+      const d = inferred[f.key];
+      if (d && d.only) return derivedField(f, d);
       const rows = el("div", { class: "records-edit-values" });
       const draw = () => {
         const list = values[f.key]; // replaced after "Keep mine"
@@ -387,7 +417,8 @@
       problems[f.key] = problem;
       return el("div", { class: "shapes-field records-field records-edit-field", "data-key": f.key },
         el("label", { class: "records-label", for: "records-edit-" + f.key + "-0" }, f.label, f.required ? el("span", { class: "records-required", title: "Required" }, " *") : null),
-        el("span", {}, rows, problem, f.description ? el("span", { class: "muted small" }, f.description) : null));
+        el("span", {}, rows, problem, f.description ? el("span", { class: "muted small" }, f.description) : null,
+          d ? el("span", { class: "muted small" }, d.values.map((v) => "“" + (f.class ? nameOf(v) : v) + "”").join(", ") + ": " + derivedFrom(d).replace(/^D/, "d")) : null));
     }
 
     /** The geometry's text and map (records-geometry.js), and what the server says of it. */
@@ -550,7 +581,7 @@
     if (!ctx.iri) later();
   }
 
-  const api = { open, violations, flagsByKey, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
+  const api = { open, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);

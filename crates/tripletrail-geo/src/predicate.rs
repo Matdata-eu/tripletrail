@@ -6,7 +6,7 @@
 //! of the literal text, or result literal.
 
 use crate::fast;
-use crate::functions::{GEOF, ST, aligned, distance_in_metres, metric_distance, same_space};
+use crate::functions::{GEOF, ST, aligned, distance_in_metres, metric_distance, one_space};
 use crate::literal::Geom;
 use geo::BoundingRect;
 use geo::line_measures::{Distance, Euclidean};
@@ -52,7 +52,7 @@ fn apart(a: &Geom, b: &Geom) -> bool {
 /// Whether the bounding boxes of two geometries meet; `None` for geometries in different
 /// spaces, and `false` when one is empty.
 pub(crate) fn envelopes_intersect(a: &Geom, b: &Geom) -> Option<bool> {
-    same_space(a, b).then_some(())?;
+    one_space(a, b).then_some(())?;
     Some(
         a.geometry.bounding_rect().is_some()
             && b.geometry.bounding_rect().is_some()
@@ -67,7 +67,7 @@ pub(crate) fn envelopes_intersect(a: &Geom, b: &Geom) -> Option<bool> {
 pub(crate) fn simple_features(local: &str, a: &Geom, b: &Geom) -> Option<bool> {
     let &(geof, _, rel) = SF.iter().find(|(g, s, _)| *g == local || *s == local)?;
     let b = &*if local.starts_with("ST_") {
-        same_space(a, b).then_some(crate::functions::Aligned::Same(b))?
+        one_space(a, b).then_some(crate::functions::Aligned::Same(b))?
     } else {
         aligned(a, b)?
     };
@@ -180,7 +180,7 @@ pub fn geom_predicate(iri: &str) -> Option<GeomPredicate> {
         }));
     }
     let planar =
-        |a: &Geom, b: &Geom| same_space(a, b).then(|| Euclidean.distance(&a.geometry, &b.geometry));
+        |a: &Geom, b: &Geom| one_space(a, b).then(|| Euclidean.distance(&a.geometry, &b.geometry));
     Some(match local {
         "ST_DistanceSphere" => Arc::new(|a, b, _| metric_distance(a, b)),
         "ST_Distance" => Arc::new(move |a, b, _| planar(a, b)),

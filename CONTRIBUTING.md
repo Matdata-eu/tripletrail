@@ -41,7 +41,16 @@ approach; to work on an open issue, say so in a comment on it.
     the guide's sample data, and a guide chapter whose tested examples (`<!-- test: … -->`)
     change.
 
-  After a merge, main runs everything (except for documentation alone).
+  After a merge, main and the release branches (`release/1.0.x`) run everything (except for
+  documentation alone). A run there is never cancelled by the next merge: it finishes, and then
+  the newest commit is tested (#1897). A push to a pull request does cancel its older run.
+
+  A pull request with the label `do-not-merge` isn't tested (#1897): its `test` check fails and
+  says so, and the other test jobs are skipped. Take the label off and the "Test when no longer
+  held" workflow starts the CI run of the last commit again (on a pull request from a fork, start
+  it by hand). That run tests the merge with the base branch as it was at the last push, so merge
+  the base in first when it has moved. To have CI test a held pull request, take the label off
+  until the run has started.
 
   The required `test` check is two jobs side by side (#586): `test-main` (format, clippy,
   `cargo test --all`, conformance, browser, client and Python tests) and `test-oxigraph` (the
@@ -172,7 +181,9 @@ file names. Use one pull request per crate family (decision record 0018).
 3. Add the release's entry at the top of `crates/tripletrail-server/ui/whats-new.json` (the web
    UI's "What's new"; a test checks that its newest entry is the crate version), and set the
    same version in `python/Cargo.toml` (then `cargo update --manifest-path python/Cargo.toml -w`)
-   and `clients/js/package.json`.
+   and `clients/js/package.json`. Set both `version` and `appVersion` to it in
+   `deploy/helm/tripletrail/Chart.yaml`: `appVersion` is the image that the chart installs
+   (#1631).
 4. Check with `.github/scripts/release-notes.sh --check 1.2.3`, merge, wait until main's CI
    run passes (the release pull request itself skips `test` when it only bumps versions), then
    tag `v1.2.3` on main and push the tag. The tag is `v` and the version exactly as `Cargo.toml` has it: a
@@ -196,7 +207,8 @@ file names. Use one pull request per crate family (decision record 0018).
    towards, `1.3.0-dev` (after `release/0.6.x`, which ships 0.6.0 and its patches, main says
    `1.0.0-dev`: 1.0 is released from main): in `[workspace.package]` of `Cargo.toml`, `python/Cargo.toml` and
    `clients/js/package.json`, then `cargo update -w` for `Cargo.lock`, `python/Cargo.lock` and
-   `fuzz/Cargo.lock`. A build from main then says it is newer than every release, and a test
+   `fuzz/Cargo.lock`. In `deploy/helm/tripletrail/Chart.yaml`, set `version` to it and put
+   `appVersion` back to `"main"`. A build from main then says it is newer than every release, and a test
    fails when it says an older one (#900). Patch releases (`1.2.1`) are cut from the
    `release/1.2.x` branch and leave main's version as it is. A fix for such a release lands on
    main first, then goes to `release/1.2.x` in a backport pull request. `release-notes.sh --check` asks a
@@ -240,7 +252,9 @@ the publisher on pypi.org and npmjs.com names `Matdata-eu/tripletrail`, the work
 project exists. npm does not, so the client's first version is published once by hand, by a
 member of the `matdata` npm organisation (`cd clients/js && cp ../../LICENSE ../../NOTICE . &&
 npm publish --access public`), and its trusted publisher is added after that. The Rust crates are not published to crates.io: they
-build on the patched Oxigraph crates in `vendor/`, which a published crate cannot use.
+build on the patched Oxigraph crates in `vendor/`, which a published crate cannot use. A Rust
+project takes them from Git, as [docs/library.md](docs/library.md#add-it-to-your-project) says;
+`.github/scripts/library-project.py` builds that page's project against the checkout, in CI too.
 
 ## Security issues
 

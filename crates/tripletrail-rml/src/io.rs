@@ -321,6 +321,18 @@ fn rdf_json(quads: &[Quad]) -> String {
     serde_json::Value::Object(subjects).to_string()
 }
 
+/// For `with_document_loader`: `tripletrail_store::no_remote_context`, with the same text, as
+/// this crate doesn't use the store.
+fn no_remote_context(
+    _url: &str,
+) -> Result<oxigraph::io::LoadedDocument, Box<dyn std::error::Error + Send + Sync>> {
+    Err(
+        "TripleTrail does not fetch remote JSON-LD contexts. Put the context in the file, or \
+         convert the file to Turtle or N-Triples first"
+            .into(),
+    )
+}
+
 /// The quads of a logical target's file, as [`write_target`] writes it: decompressed,
 /// decoded and parsed as `target` says.
 pub fn read_target(target: &LogicalTarget, bytes: Vec<u8>) -> Result<Vec<Quad>, RmlError> {
@@ -346,6 +358,7 @@ pub fn read_target(target: &LogicalTarget, bytes: Vec<u8>) -> Result<Vec<Quad>, 
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     oxigraph::io::RdfParser::from_format(format)
         .for_slice(bytes)
+        .with_document_loader(no_remote_context)
         .map(|q| q.map_err(|e| error(e.to_string())))
         .collect()
 }

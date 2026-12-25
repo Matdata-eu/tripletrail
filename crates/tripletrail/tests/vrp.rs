@@ -10,6 +10,7 @@ use tripletrail::oxigraph::sparql::QueryResults;
 const PREFIXES: &str = r#"
 PREFIX ex: <http://example.com/>
 PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 "#;
 
 // Orders stored as RDF: nodes n0..n4 lie on a line, one unit apart.
@@ -84,7 +85,7 @@ fn pick_deliver_over_a_cost_matrix() {
     // A second truck would add a route, and fewer trucks is better.
     let q = format!(
         r#"SELECT {SELECTED} WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function pgr:pgr_pickDeliver ; {COLUMNS} .
+        [] tt:function pgr:pgr_pickDeliver ; {COLUMNS} .
         {{ SELECT ?id ?demand ?p_node_id ?p_open ?p_close ?p_service
                   ?d_node_id ?d_open ?d_close WHERE {{
             ?id a ex:Order ; ex:demand ?demand ; ex:from ?p_node_id ; ex:to ?d_node_id ;
@@ -149,7 +150,7 @@ fn pick_deliver_euclidean_splits_by_time_windows() {
     // (?number 2) takes one and is back after 20.
     let q = format!(
         r#"SELECT {SELECTED} WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function pgr:pgr_pickDeliverEuclidean ; pgr:max_cycles 5 ; pgr:initial_sol 4 ;
+        [] tt:function pgr:pgr_pickDeliverEuclidean ; pgr:max_cycles 5 ; pgr:initial_sol 4 ;
            {COLUMNS} .
         {EUCLIDEAN_ORDERS}
         {{ SELECT ?id ?capacity ?number ?start_x ?start_y ?start_open ?start_close WHERE {{
@@ -216,7 +217,7 @@ fn vrp_one_depot() {
         let q = format!(
             r#"SELECT ?oid ?opos ?vid ?tarrival ?tdepart ?stop_type ?stop_id WHERE {{
             SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_vrpOneDepot ; pgr:depot_id 1 ;
+            [] tt:function pgr:pgr_vrpOneDepot ; pgr:depot_id 1 ;
                pgr:oid ?oid ; pgr:opos ?opos ; pgr:vid ?vid ; pgr:tarrival ?tarrival ;
                pgr:tdepart ?tdepart ; pgr:stop_type ?stop_type ; pgr:stop_id ?stop_id ;
                pgr:seq ?seq .
@@ -245,7 +246,7 @@ fn vrp_one_depot() {
     // pgr:depot_id must be one of the orders.
     let q = format!(
         r#"SELECT ?oid WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_vrpOneDepot ; pgr:depot_id 5 ; pgr:oid ?oid .
+            [] tt:function pgr:pgr_vrpOneDepot ; pgr:depot_id 5 ; pgr:oid ?oid .
             {orders} {vehicles} }} }}"#
     );
     assert!(query(&e, &q).unwrap_err().contains("depot_id"));

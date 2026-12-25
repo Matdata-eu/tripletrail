@@ -76,8 +76,30 @@ function takeVersion(v) {
   if (!v || v === tileVersion) return;
   const before = tileVersion;
   tileVersion = v;
-  const source = before && map && map.getSource("tripletrail");
-  if (source && source.tiles) source.setTiles(source.tiles.map(withVersion));
+  if (before) styled((m) => setTiles(m, m.getSource("tripletrail").tiles.map(withVersion)));
+}
+/** Runs `f` with the map once it has its style: at once, or as soon as it has. A colour or a
+ *  filter picked before that would find no layer to go to, and be lost. */
+function styled(f) {
+  const m = map;
+  if (!m) return;
+  if (m.getSource("tripletrail")) f(m);
+  else m.once("style.load", () => { if (m === map) f(m); });
+}
+/** Asks the tiles of map `m` at `urls`. MapLibre doesn't ask a tile again that was still on its
+ *  way from the old address, so with any of those they are set once more when all have come. */
+function setTiles(m, urls) {
+  const source = m.getSource("tripletrail");
+  const late = !m.isSourceLoaded("tripletrail");
+  source.setTiles(urls);
+  if (!late) return;
+  const again = () => {
+    const current = m === map && source.tiles === urls;
+    if (current && !m.isSourceLoaded("tripletrail")) return;
+    m.off("sourcedata", again);
+    if (current) source.setTiles(urls);
+  };
+  m.on("sourcedata", again);
 }
 /** Asks the dataset's tile version, every 30 s while the page is visible and when it shows again. */
 function followVersion(ds) {
@@ -356,16 +378,18 @@ async function render(shared, args) {
   // A view picked: its layers, filters and colours, on the map as it is.
   const apply = (next) => {
     Object.assign(state, next);
-    for (const c of collections) {
-      for (const [kind, property] of [["fill", "fill-color"], ["line", "line-color"], ["point", "circle-color"]]) {
-        const id = c.id + "-" + kind;
-        if (!map.getLayer(id)) continue;
-        map.setLayoutProperty(id, "visibility", state.hidden.has(c.id) ? "none" : "visible");
-        map.setPaintProperty(id, property, c.color);
-      }
-    }
     const q = filterQuery(state.chosen, state.colors, state.area);
-    map.getSource("tripletrail").setTiles([withQuery(withVersion(tiles), q)]);
+    styled((m) => {
+      for (const c of collections) {
+        for (const [kind, property] of [["fill", "fill-color"], ["line", "line-color"], ["point", "circle-color"]]) {
+          const id = c.id + "-" + kind;
+          if (!m.getLayer(id)) continue;
+          m.setLayoutProperty(id, "visibility", state.hidden.has(c.id) ? "none" : "visible");
+          m.setPaintProperty(id, property, c.color);
+        }
+      }
+      setTiles(m, [withQuery(withVersion(tiles), q)]);
+    });
     writeState(state);
     legend(layers, collections, name, tiles, state);
   };
@@ -846,8 +870,7 @@ function legend(target, collections, ds, tiles, state) {
   };
   const refilter = () => {
     const q = filterQuery(chosen, colors, state.area);
-    const source = map && map.getSource("tripletrail");
-    if (source) source.setTiles([withQuery(withVersion(tiles), q)]);
+    styled((m) => setTiles(m, [withQuery(withVersion(tiles), q)]));
     writeState(state);
     recount();
   };
@@ -866,19 +889,23 @@ function legend(target, collections, ds, tiles, state) {
       const pairs = values.flatMap((v, i) => [v.value, VALUE_COLOURS[i]]);
       color = !f ? c.color : pairs.length ? ["match", ["get", "value"], ...pairs, OTHER_COLOUR] : OTHER_COLOUR;
     }
-    for (const [kind, property] of [["fill", "fill-color"], ["line", "line-color"], ["point", "circle-color"]]) {
-      const id = c.id + "-" + kind;
-      if (map && map.getLayer(id)) map.setPaintProperty(id, property, color);
-    }
+    styled((m) => {
+      for (const [kind, property] of [["fill", "fill-color"], ["line", "line-color"], ["point", "circle-color"]]) {
+        const id = c.id + "-" + kind;
+        if (m.getLayer(id)) m.setPaintProperty(id, property, color);
+      }
+    });
     return values;
   };
   // The eye of each layer, to show it as it turns on or off.
   const eyes = new Map();
   const toggle = (c, on) => {
-    for (const kind of ["fill", "line", "point"]) {
-      const id = c.id + "-" + kind;
-      if (map && map.getLayer(id)) map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
-    }
+    styled((m) => {
+      for (const kind of ["fill", "line", "point"]) {
+        const id = c.id + "-" + kind;
+        if (m.getLayer(id)) m.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+      }
+    });
     if (on) hidden.delete(c.id); else hidden.add(c.id);
     const eye = eyes.get(c.id);
     if (eye) eyeState(eye, c, on);

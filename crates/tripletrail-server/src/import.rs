@@ -56,6 +56,42 @@ struct Upload {
     used: Mutex<Instant>,
 }
 
+/// The options a CSV file is read with: its first row names its columns, and the cells are
+/// separated by what that row has most of outside quotes, of comma, semicolon (what a
+/// spreadsheet writes where the comma is the decimal sign) and tab (#1733). `tab`: a `.tsv`
+/// file, whose separator is a tab unless its first row has none.
+fn csv_options(bytes: &[u8], tab: bool) -> String {
+    let (mut commas, mut semicolons, mut tabs) = (0, 0, 0);
+    let mut quoted = false;
+    for b in bytes {
+        match b {
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b'\n' | b'\r' => break,
+            b',' => commas += 1,
+            b';' => semicolons += 1,
+            b'\t' => tabs += 1,
+            _ => {}
+        }
+    }
+    let mut options = "csv.headers=true".to_owned();
+    let most = commas.max(semicolons).max(tabs);
+    // Percent-encoded where the IRI or its list of options needs it.
+    let delimiter = match (tab, most) {
+        (_, 0) => None,
+        (true, _) if tabs > 0 => None,
+        (true, _) if commas == most => Some("%2C"),
+        (false, _) if commas == most => None,
+        _ if semicolons == most => Some(";"),
+        _ => Some("%09"),
+    };
+    if let Some(d) = delimiter {
+        options.push_str(",csv.delimiter=");
+        options.push_str(d);
+    }
+    options
+}
+
 impl Upload {
     /// `upload:NAME` with its options, as the SERVICE IRI names it.
     fn service(&self) -> String {
@@ -236,7 +272,8 @@ pub(crate) fn route(
                     .iter()
                     .any(|e| name.to_ascii_lowercase().ends_with(e)) =>
                 {
-                    "csv.headers=true".to_owned()
+                    let tab = name.to_ascii_lowercase().ends_with(".tsv");
+                    csv_options(&bytes, tab)
                 }
                 // A schema is read as what it is written in, for the schema tools (#276).
                 None if name.to_ascii_lowercase().ends_with(".xsd") => {
@@ -757,6 +794,30 @@ fn schema(bytes: &[u8]) -> Option<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
+    /// #1733: the separator of a CSV file is what its header has most of, outside quotes.
+    #[test]
+    fn the_header_tells_the_separator() {
+        let of = |text: &str, tab| super::csv_options(text.as_bytes(), tab);
+        let plain = "csv.headers=true";
+        assert_eq!(
+            of("Code;Naam;Km\nS1;Ulberg;1,5\n", false),
+            "csv.headers=true,csv.delimiter=;"
+        );
+        assert_eq!(
+            of("code\tname\r\nS1\tUlberg", false),
+            "csv.headers=true,csv.delimiter=%09"
+        );
+        assert_eq!(of("code,name\nS1,a;b;c;d\n", false), plain);
+        assert_eq!(of("code,\"name; or; label\",km\n", false), plain);
+        assert_eq!(of("\"a\nb;c;d\",e\n", false), plain);
+        assert_eq!(of("code\n1;2\n", false), plain);
+        assert_eq!(of("code\tname, in full, as written\n", true), plain);
+        assert_eq!(
+            of("code,name\n", true),
+            "csv.headers=true,csv.delimiter=%2C"
+        );
+    }
+
     #[test]
     fn a_query_naming_the_file_reads_the_upload() {
         let q = "SERVICE <x-sparql-anything:location=a.csv,csv.headers=true> {} \

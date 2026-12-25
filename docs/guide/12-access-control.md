@@ -43,6 +43,9 @@ admin token when a change needs it.
 
 ## Level 2: API keys and groups
 
+In the web UI, the key button at the top right then takes your API key. Every page shows what
+that key may read: without one, the **Datasets** page lists the datasets that are open to anyone.
+
 An auth configuration file gives each person or program a key of its own. The file stores
 only a key's SHA-256 hash, which `tripletrail hash-key` prints:
 
@@ -349,7 +352,7 @@ points to as well, so an alias that a server admin points elsewhere gives the bu
 A dataset's own entry in `datasets` wins over a pattern, and a longer pattern over a shorter
 one, so `"net-archive": {"admins": ["archivists"]}` keeps that one dataset from the builder.
 The pattern's `policies` and `shapeEditors` apply to its datasets in the same way, and the
-Access page shows the pattern as a row of its own, with how many datasets it covers.
+Access page shows the pattern as a row of its own, with how many datasets it covers and its admins.
 
 ## Rows hidden from some callers
 
@@ -457,10 +460,11 @@ for key in writer-secret-2 reader-secret-1; do
   curl -s -H "Authorization: Bearer $key" -H 'Accept: text/csv' http://localhost:7878/ds/query \
     --data-urlencode 'query=PREFIX ex: <https://example.org/rail#>
 PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 SELECT ?seq ?station ?km {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:MEC ; pgr:end_vid ex:LV ;
+    [] tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:MEC ; pgr:end_vid ex:LV ;
        pgr:directed false ; pgr:seq ?seq ; pgr:node ?node ; pgr:agg_cost ?km .
     { SELECT ?id ?source ?target ?cost {
         ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost } }
@@ -656,7 +660,8 @@ curl -s -H 'Authorization: Bearer admin-secret-3' 'http://localhost:7878/$/acces
 
 The files are reloaded when they change, without a restart. The **Access** page of the web UI
 (`/$/ui/access`) edits the same files: a matrix of graphs and groups, API keys created and
-revoked, **View as** someone else to check what they see, and a history of every change that
+revoked, the users who sign in with a password and the admins of each dataset (both changed in
+the configuration file), **View as** someone else to check what they see, and a history of every change that
 can be restored. While you view as someone, the query page, the map, the graph explorer and the
 search box show their view, under a banner that names them; describe pages still show yours. On a
 server started without `--auth-config`, the page says that access control is off and links to

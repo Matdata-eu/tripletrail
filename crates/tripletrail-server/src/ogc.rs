@@ -6,6 +6,7 @@
 
 use crate::View;
 use crate::admin::Entry;
+use crate::api_security::Security;
 use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -376,6 +377,8 @@ pub(crate) struct Collection {
 pub(crate) struct Facet {
     pub(crate) key: String,
     pub(crate) title: String,
+    /// Its names by language ([`names_of`]), of which `title` is the first.
+    pub(crate) names: Vec<(Option<String>, String)>,
     /// The property's path, in SPARQL.
     pub(crate) path: String,
     /// `tts:Facet-Range` (numbers and dates) rather than `tts:Facet-Values`.
@@ -384,6 +387,9 @@ pub(crate) struct Facet {
     pub(crate) text: bool,
     /// `sh:datatype`: what a range's bounds are read as.
     pub(crate) datatype: Option<String>,
+    /// Whether the values are dates with and without a time (#1839), which SPARQL does not
+    /// compare with one another: a range then compares their texts.
+    pub(crate) mixed_dates: bool,
     /// `qudt:hasUnit`, as a symbol (`km/h`): the unit of a range's numbers.
     pub(crate) unit: Option<String>,
     /// `tts:colorClasses`: a range's classes when a map is coloured by it, low to high, each
@@ -690,10 +696,27 @@ impl Collection {
         !self.time.is_empty() || self.validity
     }
 
-    /// The SPARQL over `?f` that keeps the features whose time meets `datetime`, as the
-    /// items' `datetime` (#37): empty when the collection has neither `tts:time` nor
-    /// `tts:validity`.
-    pub(crate) fn time_filter(&self, datetime: &str) -> Result<String, HttpError> {
+    /// The SPARQL over `?f` of the items' `datetime` (#37): the features whose time meets it,
+    /// and those without a time (or with none that can be read), which Part 1 asks to keep
+    /// (requirement 26 C, #1932). Empty when the collection has no time.
+    fn time_or_none(&self, datetime: &str) -> Result<String, HttpError> {
+        let time = self.time_filter(datetime)?;
+        if time.is_empty() {
+            return Ok(time);
+        }
+        let class = self.class.as_str();
+        // Without the features that have a time (a period open at both ends meets every one)
+        // and don't meet `datetime`. Two sets rather than a test per feature: 0.2 s instead of
+        // 2.3 s on 200,000 features.
+        Ok(format!(
+            " MINUS {{ ?f a <{class}> . ?f <{TT_FN}validDuring> \"../..\"^^<{TT_FN}period> . \
+             MINUS {{ ?f a <{class}> .{time} }} }}"
+        ))
+    }
+
+    /// The SPARQL over `?f` that keeps the features whose time meets `datetime`: empty when
+    /// the collection has neither `tts:time` nor `tts:validity`.
+    fn time_filter(&self, datetime: &str) -> Result<String, HttpError> {
         time_filter(self.has_time(), datetime)
     }
 
@@ -729,6 +752,7 @@ pub(crate) fn route(
     view: &View,
     lang: &str,
     may_write: bool,
+    security: Security,
 ) -> Result<Reply, HttpError> {
     let as_html = match params.get("f") {
         Some(f) => f == "html",
@@ -739,7 +763,7 @@ pub(crate) fn route(
         None => fg_first && !html_first,
     };
     let mut reply = answer(
-        state, entry, rest, params, base, timeout, fg, view, lang, may_write,
+        state, entry, rest, params, base, timeout, fg, view, lang, may_write, security,
     )?;
     if as_html {
         reply = html::page(rest, params, base, reply, &state.options.branding)?;
@@ -764,6 +788,7 @@ fn answer(
     view: &View,
     lang: &str,
     may_write: bool,
+    security: Security,
 ) -> Result<Reply, HttpError> {
     let format = params.get("f");
     let json_only = |allowed: &[&str]| -> Result<(), HttpError> {
@@ -814,7 +839,7 @@ fn answer(
             }
             Ok(json(
                 OPENAPI,
-                &openapi(entry, base, &collections, &writable),
+                &openapi(entry, base, &collections, &writable, security),
             ))
         }
         ["collections"] => {
@@ -874,7 +899,7 @@ fn answer(
             only_params(&allowed)?;
             json_only(&["json", "geojson", "jsonfg"])?;
             let version = data_version(state, entry);
-            items(
+            let mut reply = items(
                 entry,
                 &collection,
                 &layers,
@@ -885,7 +910,13 @@ fn answer(
                 view,
                 version,
                 lang,
-            )
+            )?;
+            // Part 1 has `datetime` match every feature without a time, so the answer is right,
+            // but a client can't see that nothing was filtered (#1792).
+            if params.get("datetime").is_some() && !collection.has_time() {
+                reply.headers.push((IGNORED, "datetime".to_owned()));
+            }
+            Ok(reply)
         }
         // The id is the percent-encoded IRI; a client that leaves its slashes unencoded
         // (the OGC test suite) sends it over several segments.
@@ -979,14 +1010,63 @@ fn queryables(
     })
 }
 
+/// Whether values of `datatypes` are dates with and without a time side by side (#1839).
+pub(crate) fn mixed_dates(datatypes: &[NamedNode]) -> bool {
+    use tripletrail::oxigraph::model::vocab::xsd;
+    datatypes.len() > 1 && datatypes.iter().any(|d| *d == xsd::DATE)
+}
+
+/// The names of a property shape by language (`None`: without one), the one for a reader whose
+/// language is not known first: without a language, else English (#1736).
+pub(crate) fn names_of(
+    shapes: &Graph,
+    p: NamedOrBlankNodeRef<'_>,
+) -> Vec<(Option<String>, String)> {
+    let name = NamedNode::new_unchecked(format!("{SH}name"));
+    let mut out: Vec<(Option<String>, String)> = shapes
+        .objects_for_subject_predicate(p, &name)
+        .filter_map(|o| match o {
+            TermRef::Literal(l) if !l.value().trim().is_empty() => {
+                Some((l.language().map(str::to_owned), l.value().to_owned()))
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort_by_cached_key(|(l, text)| {
+        (
+            l.is_some(),
+            l.as_deref() != Some("en"),
+            l.clone(),
+            text.clone(),
+        )
+    });
+    out
+}
+
+/// Of `names`, the one that suits a reader of `lang` best, when there is a choice.
+pub(crate) fn name_for<'a>(names: &'a [(Option<String>, String)], lang: &str) -> Option<&'a str> {
+    if names.len() < 2 {
+        return None;
+    }
+    names
+        .iter()
+        .min_by_key(|(l, _)| crate::tiles::label_rank(l.as_deref(), lang))
+        .map(|(_, text)| text.as_str())
+}
+
 /// The JSON Schema of a property shape: its title and the type its `sh:datatype` or
 /// `sh:nodeKind` gives.
 pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &str) -> Value {
     let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
     let mut out = Map::new();
-    let title = match shapes.object_for_subject_predicate(p, &sh("name")) {
-        Some(TermRef::Literal(l)) => l.value().to_owned(),
-        _ => key.to_owned(),
+    let inverse = shapes
+        .object_for_subject_predicate(p, &sh("path"))
+        .and_then(|path| crate::rest::inverse_of(shapes, path));
+    let title = match (names_of(shapes, p).into_iter().next(), &inverse) {
+        (Some((_, name)), _) => name,
+        // The direction of an inverse path, as Explore shows it (#1735).
+        (None, Some(n)) => format!("← {}", local_name(n.as_str())),
+        (None, None) => key.to_owned(),
     };
     out.insert("title".into(), title.into());
     if let Some(TermRef::Literal(l)) = shapes.object_for_subject_predicate(p, &sh("description")) {
@@ -1009,11 +1089,17 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
             Some(TermRef::NamedNode(n)) if n.as_str() == format!("{SH}IRI") => {
                 ("string", Some("uri"))
             }
+            _ if inverse.is_some() => ("string", Some("uri")),
             _ => ("string", None),
         },
     };
     out.insert("type".into(), kind.into());
-    if let Some(format) = format {
+    if mixed_dates(&datatypes_of(shapes, p)) {
+        out.insert(
+            "anyOf".into(),
+            json!([{ "format": "date" }, { "format": "date-time" }]),
+        );
+    } else if let Some(format) = format {
         out.insert("format".into(), format.into());
     }
     // Its unit (#1262), as OGC API Features Part 5's `x-ogc-unit`: `rd:unit` as written, else
@@ -1039,6 +1125,13 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
     Value::Object(out)
 }
 
+/// The header of an items answer that names a parameter which had no effect (#1792).
+const IGNORED: &str = "TripleTrail-Ignored";
+
+/// What the description of a collection without a time ends with (#1792).
+const NO_TIME: &str = "No property is marked as the features' time (tts:time), so datetime \
+                       keeps all of them.";
+
 fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Value {
     let url = format!("{base}/collections/{}", collection.id);
     let mut out = json!({
@@ -1055,8 +1148,15 @@ fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Val
             link(&format!("{url}/queryables"), "http://www.opengis.net/def/rel/ogc/1.0/queryables", SCHEMA, "What the features can be filtered on"),
         ],
     });
-    if let Some(description) = &collection.description {
-        out["description"] = description.clone().into();
+    let own = collection.description.as_deref().map(str::trim_end);
+    let description = match own {
+        _ if collection.has_time() => collection.description.clone(),
+        Some(own) if own.ends_with(['.', '!', '?']) => Some(format!("{own} {NO_TIME}")),
+        Some(own) if !own.is_empty() => Some(format!("{own}. {NO_TIME}")),
+        _ => Some(NO_TIME.to_owned()),
+    };
+    if let Some(description) = description {
+        out["description"] = description.into();
     }
     if let Some(extent) = extent {
         let mut value = Map::new();
@@ -2055,6 +2155,36 @@ pub(crate) fn more_specific(
     Ok(out)
 }
 
+/// The node shapes that target classes, once per class they target, and whether the shape
+/// targets several (#1916): a shape of two classes is two collections, datasets and search
+/// classes, not one of them. Shapes of one class come first, so a class that has one is not
+/// taken over by a shape it shares; then in the shapes' IRI order.
+pub(crate) fn targets_of(shapes: &Graph) -> Vec<(NamedOrBlankNode, NamedNode, bool)> {
+    let target = NamedNode::new_unchecked(format!("{SH}targetClass"));
+    let mut classes: HashMap<NamedOrBlankNode, Vec<NamedNode>> = HashMap::new();
+    for t in shapes.triples_for_predicate(&target) {
+        if let TermRef::NamedNode(class) = t.object {
+            classes
+                .entry(t.subject.into_owned())
+                .or_default()
+                .push(class.into_owned());
+        }
+    }
+    let mut out: Vec<_> = classes
+        .into_iter()
+        .flat_map(|(node, classes)| {
+            let shared = classes.len() > 1;
+            classes
+                .into_iter()
+                .map(move |class| (node.clone(), class, shared))
+        })
+        .collect();
+    out.sort_by_cached_key(|(node, class, shared)| {
+        (*shared, node.to_string(), class.as_str().to_owned())
+    });
+    out
+}
+
 fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
     let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
     let tts = |local: &str| NamedNode::new_unchecked(format!("{TTS}{local}"));
@@ -2074,23 +2204,20 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
     let mut taken = std::collections::HashSet::new();
     // The classes whose validity the shapes declare (#302).
     let declared = tripletrail::validity::declarations(shapes);
-    let target = sh("targetClass");
-    let mut nodes: Vec<_> = shapes
-        .triples_for_predicate(&target)
-        .map(|t| t.subject.into_owned())
-        .collect();
-    nodes.sort_by_key(|n| n.to_string());
-    nodes.dedup();
-    for node in nodes {
-        let node = node.as_ref();
-        let Some(TermRef::NamedNode(class)) = shapes.object_for_subject_predicate(node, &target)
-        else {
+    let mut listed = HashSet::new();
+    for (node, class, shared) in &targets_of(shapes) {
+        let (node, shared) = (node.as_ref(), *shared);
+        // A class that has a collection from a shape of its own keeps that one.
+        if shared && listed.contains(class) {
             continue;
-        };
+        }
         let Some(geometry) = crate::geometry_ways::Ways::of(shapes, node) else {
             continue;
         };
-        let id = text(node, &tts("key")).unwrap_or_else(|| local_name(class.as_str()).to_owned());
+        // A shape's key and name can't be those of several classes: each has its own name.
+        let id = text(node, &tts("key"))
+            .filter(|_| !shared)
+            .unwrap_or_else(|| local_name(class.as_str()).to_owned());
         if !taken.insert(id.clone())
             || !id
                 .chars()
@@ -2098,6 +2225,7 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
         {
             continue;
         }
+        listed.insert(class.clone());
         let drawn = geometry.path().unwrap_or_default().to_owned();
         let first_step = drawn.split('/').next().unwrap_or_default().to_owned();
         let mut shapes_of: Vec<_> = shapes
@@ -2162,14 +2290,19 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
                     && let Some(kind) = facet
                 {
                     filters.push(key.clone());
+                    let names = names_of(shapes, p);
                     facets.push(Facet {
-                        title: text(p, &sh("name")).unwrap_or_else(|| key.clone()),
+                        title: names
+                            .first()
+                            .map_or_else(|| key.clone(), |(_, name)| name.clone()),
+                        names,
                         key: key.clone(),
                         path: path.clone(),
                         range: kind == TermRef::from(tts("Facet-Range").as_ref()),
                         text: kind == TermRef::from(tts("Facet-Text").as_ref()),
                         datatype: common_datatype(&datatypes_of(shapes, p))
                             .map(|d| d.as_str().to_owned()),
+                        mixed_dates: mixed_dates(&datatypes_of(shapes, p)),
                         unit: match shapes.object_for_subject_predicate(
                             p,
                             &NamedNode::new_unchecked("http://qudt.org/schema/qudt/hasUnit"),
@@ -2213,10 +2346,12 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
         }
         out.push(Collection {
             id_base: None,
-            title: crate::rest::node_title(shapes, node).unwrap_or_else(|| id.clone()),
+            title: crate::rest::node_title(shapes, node)
+                .filter(|_| !shared)
+                .unwrap_or_else(|| id.clone()),
             description: text(node, &sh("description")),
             id,
-            class: class.into_owned(),
+            class: class.clone(),
             geometry,
             properties,
             filters,
@@ -2229,9 +2364,11 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
             color: text(node, &tts("color")).filter(|c| {
                 c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit())
             }),
-            instances: text(node, &tts("instances")).and_then(|n| n.parse().ok()),
+            instances: text(node, &tts("instances"))
+                .filter(|_| !shared)
+                .and_then(|n| n.parse().ok()),
             time,
-            validity: declared.iter().any(|d| d.class.as_ref() == class),
+            validity: declared.iter().any(|d| d.class == *class),
             views: Vec::new(),
             label_strip: None,
             most_specific: matches!(
@@ -2900,7 +3037,7 @@ fn items(
         .map(|w| format!("FILTER(<{GEOF}sfIntersects>(?w, \"{w}\"^^<{WKT}>))"))
         .unwrap_or_default();
     let mut filter = String::new();
-    // Property filters: a value of the property, compared as text.
+    // Property filters: a value of the property, compared as text, or as a number (#1751).
     for (i, (name, value)) in params.0.iter().enumerate() {
         if !collection.filters.contains(name) {
             continue;
@@ -2908,7 +3045,7 @@ fn items(
         let Some((_, path)) = collection.properties.iter().find(|(k, _)| k == name) else {
             continue;
         };
-        let text = crate::json_string(value);
+        let same = crate::numbers::one_of(&format!("?q{i}"), &[value.as_str()]);
         // An IRI value is shown as its label (#356): that label finds it too (#368).
         let named: Vec<String> =
             labelled(entry, collection, path, value, lang, timeout, view, version)?
@@ -2920,12 +3057,10 @@ fn items(
         } else {
             format!(" || ?q{i} IN ({})", named.join(", "))
         };
-        filter.push_str(&format!(
-            " ?f {path} ?q{i} . FILTER(STR(?q{i}) = {text}{named})"
-        ));
+        filter.push_str(&format!(" ?f {path} ?q{i} . FILTER({same}{named})"));
     }
     if let Some(datetime) = params.get("datetime") {
-        filter.push_str(&collection.time_filter(datetime)?);
+        filter.push_str(&collection.time_or_none(datetime)?);
     }
     if let Some(area) = crate::area::area_filter(
         entry, view, collection, layers, None, params, false, timeout,
@@ -3947,7 +4082,13 @@ pub(crate) fn percent_decode(s: &str) -> Option<String> {
 /// A minimal OpenAPI 3.0 definition of the API, with a path per collection.
 /// The OpenAPI definition of the OGC API (#367, #659): the reads of every collection, and the
 /// Part 4 writes (#1429) of those in `writable`.
-fn openapi(entry: &Entry, base: &str, collections: &[Collection], writable: &[String]) -> Value {
+fn openapi(
+    entry: &Entry,
+    base: &str,
+    collections: &[Collection],
+    writable: &[String],
+    security: Security,
+) -> Value {
     let param = |name: &str, place: &str, schema: Value, description: &str| {
         let mut p = json!({ "name": name, "in": place, "required": place == "path", "schema": schema, "description": description });
         if place == "query" {
@@ -4063,10 +4204,10 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection], writable: &[St
                 "datetime",
                 "query",
                 json!({ "type": "string" }),
-                if c.time.is_empty() {
-                    "Ignored: the collection's shapes mark no time (tts:time)"
-                } else {
+                if c.has_time() {
                     "An RFC 3339 instant or interval (start/end, .. for an open end) the features' time must meet"
+                } else {
+                    "Keeps every feature: the collection's shapes mark no time (tts:time or tts:validity). The answer says so in the header TripleTrail-Ignored"
                 }
             ),
             param(
@@ -4154,7 +4295,7 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection], writable: &[St
             }
         }
     }
-    json!({
+    let mut definition = json!({
         "openapi": "3.0.3",
         "info": {
             "title": format!("{} (OGC API – Features)", entry.name),
@@ -4169,7 +4310,9 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection], writable: &[St
         "servers": [{ "url": base }],
         "tags": tags,
         "paths": paths,
-    })
+    });
+    security.describe(&mut definition, &problem);
+    definition
 }
 
 /// The Part 4 operations of a collection the caller may write (#1087, #1429): `POST` on its

@@ -40,6 +40,10 @@ test("a property of /search/classes as a form field", () => {
   assert.strictEqual(f.datatype, "date");
   assert.ok(f.required && f.single);
   assert.ok(edit.formField({ key: "n", kind: "text", datatype: "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString" }).lang);
+  // #1839: a key with dates and dates with a time gets a text box, which takes both.
+  const both = { key: "seen", kind: "date", datatype: "http://www.w3.org/2001/XMLSchema#dateTime", single: true };
+  assert.strictEqual(edit.formField(both).editor, null);
+  assert.strictEqual(edit.formField({ ...both, datatypes: ["http://www.w3.org/2001/XMLSchema#date", both.datatype] }).editor, "TextFieldEditor");
 });
 
 test("a saved record's violations as marks by key (#1054)", () => {
@@ -52,4 +56,12 @@ test("a saved record's violations as marks by key (#1054)", () => {
   assert.deepStrictEqual(flags, { maxSpeed: ["At most 250 km/h"], line: ["Breaks the shapes"], "": ["Closed shape"] });
   assert.deepStrictEqual(edit.flagsByKey({ dry: true, violations: [] }), {});
   assert.deepStrictEqual(edit.flagsByKey(null), {});
+});
+
+test("shapes that can't be used are told apart from violations (#1723)", () => {
+  const violations = [{ constraint: "notChecked", message: "Not checked against the shapes" }];
+  assert.strictEqual(edit.notChecked(violations), "Not checked against the shapes");
+  assert.strictEqual(edit.notChecked([{ key: "line", constraint: "sh:pattern", message: "No" }]), null);
+  assert.strictEqual(edit.notChecked(undefined), null);
+  assert.deepStrictEqual(edit.flagsByKey({ violations }), { [edit.NOT_CHECKED]: ["Not checked against the shapes"] });
 });

@@ -37,7 +37,10 @@ pub(crate) fn route(kind: &str, params: &Params) -> Result<Reply, HttpError> {
                 ))
             })?;
             let mut checked = Ok(());
-            for q in RdfParser::from_format(format).for_slice(text.as_bytes()) {
+            for q in RdfParser::from_format(format)
+                .for_slice(text.as_bytes())
+                .with_document_loader(tripletrail::store::no_remote_context)
+            {
                 if let Err(e) = q {
                     checked = Err(e.to_string());
                     break;

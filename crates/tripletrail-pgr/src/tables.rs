@@ -30,7 +30,7 @@ const TREE: &[&str] = &[
     "agg_cost",
 ];
 
-/// The columns of `pgr:networkInfo`.
+/// The columns of `tt:networkInfo`.
 pub(crate) const NETWORK_INFO: &[&str] = &[
     "network",
     "directed",
@@ -51,7 +51,7 @@ pub(crate) const NETWORK_INFO: &[&str] = &[
     "persisted",
 ];
 
-/// The `pgr:networkInfo` row of a network: sizes, what is cached on it, timings in seconds.
+/// The `tt:networkInfo` row of a network: sizes, what is cached on it, timings in seconds.
 pub(crate) fn network_info_table(request: &Request, network: &Network, cached: bool) -> Vec<Row> {
     let info = network.info();
     let n = |v: usize| int(v as i64);
@@ -176,10 +176,11 @@ pub(crate) fn column_index(columns: &[&str], name: &str) -> Result<usize, PgrErr
         .position(|c| c.split('|').any(|alias| alias == name))
         .ok_or_else(|| {
             PgrError::Request(format!(
-                "pgr:{name} is not a result column of this function (it has {})",
+                "{} is not a result column of this function (it has {})",
+                crate::request::written(name),
                 columns
                     .iter()
-                    .map(|c| format!("pgr:{}", c.split('|').next().unwrap_or(c)))
+                    .map(|c| crate::request::written(c.split('|').next().unwrap_or(c)))
                     .collect::<Vec<_>>()
                     .join(", ")
             ))

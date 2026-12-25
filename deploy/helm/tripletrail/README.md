@@ -14,8 +14,9 @@ helm test mg
 kubectl port-forward svc/mg-tripletrail 7878:7878   # web UI at http://localhost:7878/
 ```
 
-For another release, change both versions. Without `image.tag` the chart runs the image `main`,
-the next release as it stands, which is not for production. The image is public, so it needs no
+For another release, change both versions. From 1.0.0 on, the chart of a release runs that
+release's image, so it needs no `image.tag`. Without it, an older chart, or the one on the `main`
+branch, runs the image `main`: the next release as it stands, which is not for production. The image is public, so it needs no
 pull secret; `imagePullSecrets` is there for a private mirror.
 [Its signature](../../../docs/server.md#quick-start) can be checked before you install it.
 
@@ -28,8 +29,8 @@ pull secret; `imagePullSecrets` is there for a private mirror.
 - A PersistentVolumeClaim mounted at `/data` (`persistence.*`, or `persistence.existingClaim`).
   The datasets and the backups (`/data/backups`) live there.
 - A Service on port 7878. Optionally, an Ingress (`ingress.*`) and a Prometheus Operator
-  ServiceMonitor for `/$/metrics` (`metrics.serviceMonitor.*`); a Grafana dashboard for it is
-  in `deploy/grafana/tripletrail.json`.
+  ServiceMonitor for `/$/metrics` (`metrics.serviceMonitor.*`), which scrapes each pod once;
+  a Grafana dashboard for it is in `deploy/grafana/tripletrail.json`.
 - Probes:
   - startup on `/$/ping`, so a large dataset may take minutes to open;
   - readiness on `/$/ready`;
@@ -54,7 +55,7 @@ by `tripletrail load` on the volume and attaching it.
 
 ## Access
 
-The server listens on every interface of the pod, so it is secure by default (#401): the chart
+The server listens on every interface of the pod, so it is secure by default: the chart
 installs only with one of these, and otherwise fails with the three choices.
 
 - `adminToken` and `updateToken`, both: a value (the chart makes a Secret) or `existingSecret`
@@ -116,7 +117,7 @@ limits:
 ## Automatic failover
 
 With `failover.enabled`, the chart runs a cluster with [automatic
-failover](../../../docs/server.md#the-lease-in-kubernetes) (#780) instead of one server: three
+failover](../../../docs/server.md#the-lease-in-kubernetes) instead of one server: three
 members, each with a copy of every dataset in `datasets`. One member leads each dataset and
 takes its writes; the others follow it. When the leader goes away, the member with the newest
 data takes over within about ten seconds, and no write that was answered `200` is lost.

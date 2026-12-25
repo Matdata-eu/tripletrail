@@ -10,7 +10,7 @@ use super::{
 use crate::admin::Entry;
 use crate::{HttpError, Params, State, View};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
 use tripletrail::oxigraph::model::vocab::{rdf, rdfs, xsd};
@@ -977,8 +977,7 @@ fn profiled(a: &Active, p: &NamedOrBlankNode) -> Vec<&'static str> {
 /// Takes from `p` in `g` the profiled constraints (with their lists), except `keep`, the one a
 /// change sets: copied into an own file, they would be checked (#1186).
 fn drop_profiled(g: &mut Graph, p: NamedOrBlankNodeRef<'_>, keep: &NamedNode) {
-    for name in PROFILED {
-        let predicate = sh(name);
+    for predicate in shapes::profiled_predicates() {
         if predicate == *keep {
             continue;
         }
@@ -1023,6 +1022,19 @@ pub(crate) fn outline_and_shapes(
             .map(term_json)
             .collect()
     };
+    // The instances of each class, as its generated shape counts them.
+    let counted: HashMap<String, u64> = node_shapes(&a.generated)
+        .iter()
+        .filter_map(|n| {
+            let one = |p: NamedNode| a.generated.object_for_subject_predicate(n, &p);
+            match (one(sh("targetClass"))?, one(tts("instances"))?) {
+                (TermRef::NamedNode(c), TermRef::Literal(l)) => {
+                    Some((c.as_str().to_owned(), l.value().parse().ok()?))
+                }
+                _ => None,
+            }
+        })
+        .collect();
     let mut list: Vec<Value> = node_shapes(&all)
         .into_iter()
         .map(|n| {
@@ -1122,6 +1134,11 @@ pub(crate) fn outline_and_shapes(
                 all.object_for_subject_predicate(&n, &tts("instances"))
             {
                 v.insert("instances".into(), json!(l.value().parse::<u64>().ok()));
+            } else if let [class] = classes_of(&n).as_slice()
+                && let Some(count) = class.as_str().and_then(|c| counted.get(c))
+            {
+                // A shape that has no count of its own, as one in the data: its class's (#1742).
+                v.insert("instances".into(), json!(count));
             }
             v.insert("properties".into(), json!(properties));
             Value::Object(v)

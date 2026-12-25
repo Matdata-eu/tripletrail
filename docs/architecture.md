@@ -30,8 +30,8 @@ crates below.
 | D3 | Geometries parsed once at load into a compact binary with a metadata header; points inlined into the term id. | Partly. Geometry literals have their own term kind and are parsed **lazily**, on first use, then kept by term id as `Arc<Geom>` (#32). No own binary encoding, no inline points. | The parsed geometry reaches the functions directly, never re-parsed through the text-keyed cache (✅ #73 for the spatial tests, ✅ #70 for every function). Metric length/area kept with the index entries (✅ #70). Inline points and an own encoding ⬜. |
 | D4 | Packed static Hilbert R-tree per segment + `rstar` delta, plus H3 cell lists as a join prefilter. | A packed sort-tile-recursive R-tree in the lon/lat frame for every CRS that transforms (#669) and one per CRS without a transform, with an `rstar` tree beside it for later inserts and a repack once the changes grow (✅ #393), with a grid histogram for estimates, and a parallel sweep-line join. | Covers every geometry literal on any predicate (✅ #74); built in the background at start (✅ #69), persisted with the store checkpoint and loaded at open (✅ #105). Prepared polygons with a banded edge index replace the cell-list idea for exact tests (✅ #73). The packing is per tree, not per segment, and sort-tile-recursive, not Hilbert; H3 cell lists ⬜. |
 | D5 | Pre-planner on the algebra; spatial joins, KNN, routing as own physical operators bridged into `spareval`. | A rewrite on the `spargebra` algebra that turns spatial FILTERs into `VALUES` blocks of candidates (and `LATERAL` pins), chosen by a cost model; `EXISTS` sub-patterns planned from bound variables. Routing and set-returning functions are `SERVICE` handlers. | Exact candidate blocks drop the FILTER (✅ #73); `SERVICE` rows joined to their triples laterally (✅ #75); planning cancellable (✅ #75); more correlated shapes planned as `LATERAL` (✅ #57). Spatial joins and geometry aggregates over plain patterns run on term ids in the store, their result read by the evaluator from an id table through virtual triples (✅ #127); merge joins over sorted permutations (✅ #167, #168). |
-| D6 | Routing core is data-model agnostic: pgRouting edge sets from a SPARQL sub-select or a named network; profiles are data. | ✅ As planned, including CCH (`pgr:engine "ch"`), constraints on `?c_*` columns, SHACL compatibility filters and four profiles. | Component labelling cached, parallel and bucket-based cost matrices (✅ #72); networks and hierarchies persisted by the server (✅ #69). |
-| D7 | Linear referencing as a subsystem with stored measure tables per net element. | Changed: `rail:` LR functions are model-agnostic and work on the line and kilometre table the query passes (a string of anchors or an M line). No stored measure tables. | Range scans on asserted kilometre values (✅ #71). Stored measure tables ⬜ (not needed so far). |
+| D6 | Routing core is data-model agnostic: pgRouting edge sets from a SPARQL sub-select or a named network; profiles are data. | ✅ As planned, including CCH (`tt:engine "ch"`), constraints on `?c_*` columns, SHACL compatibility filters and four profiles. | Component labelling cached, parallel and bucket-based cost matrices (✅ #72); networks and hierarchies persisted by the server (✅ #69). |
+| D7 | Linear referencing as a subsystem with stored measure tables per net element. | Changed: `tt:` LR functions are model-agnostic and work on the line and kilometre table the query passes (a string of anchors or an M line). No stored measure tables. | Range scans on asserted kilometre values (✅ #71). Stored measure tables ⬜ (not needed so far). |
 | D8 | Networks and the spatial index are derived structures, invalidated or patched from the change log. | ✅ Writes with known changes keep networks that don't read changed predicates and patch the index; other writes drop them. | Bulk loads keep the index too (✅ #69). |
 | D9 | Store geometry in its source CRS plus a CRS84 copy for one global index. | Changed: geometries stay in their source CRS; one R-tree in the lon/lat frame holds every geographic geometry and the saved frame box of every projected one that transforms (DR 0011, #522, #669), and a CRS without a transform keeps its own tree. Geographic metric operations are geodesic or use a local projection. | Point × geometry distance on the ellipsoid, within 2 mm of Karney (✅ #73). |
 | D10 | *(new)* GEOS, PROJ and SFCGAL planned as FFI dependencies. | Decided otherwise: everything is pure Rust (`geo` plus own code), including overlay, buffer, validity, 3-D and SFCGAL-like functions. Transforms cover the CRSs listed in the matrix, without PROJ's database. | 7-parameter datum shifts for national CRSs via `proj4rs` (#740); grid-based transformations stay out. |
@@ -55,7 +55,7 @@ flowchart TB
     PLAN["plan.rs: correlated sub-patterns, LATERAL service lookups"]
     RW["tripletrail-spatial rewrite + cost model"]
     EVAL["spareval evaluator (Oxigraph)"]
-    FN["tripletrail-geo: geof:, st:, rail: functions and aggregates"]
+    FN["tripletrail-geo: geof:, st: and linear referencing functions, aggregates"]
     STS["st SERVICE: set-returning and window ST_*"]
     PGR["tripletrail-pgr: pgr SERVICE"]
     SH["tripletrail-shacl: validation, rules, compatibility"]
@@ -89,7 +89,7 @@ flowchart TB
 | Crate | Responsibility | Target-state changes |
 |---|---|---|
 | `tripletrail-store` | Term dictionary with 64-bit ids, eight compressed sorted quad indexes plus a write delta, geometries parsed lazily and kept by id, snapshots for the evaluator, checkpoint and WAL on disk. | Indexed delta or compaction so writes stay O(log n) (✅ #53); value-ordered numeric object index (✅ #71, patched by writes #212); spatial index stored in the checkpoint (✅ #105); checksummed checkpoint files (✅). |
-| `tripletrail-geo` | Every `geof:`, `st:` and `rail:` scalar function and aggregate; formats; CRS transforms; DE-9IM. | Fast relation paths, prepared polygons, mixed-dimension overlay, ellipsoidal distances (✅ #73); functions take the store's parsed geometry, cheaper geodesic length (✅ #70). |
+| `tripletrail-geo` | Every `geof:` and `st:` scalar function and aggregate, and linear referencing; formats; CRS transforms; DE-9IM. | Fast relation paths, prepared polygons, mixed-dimension overlay, ellipsoidal distances (✅ #73); functions take the store's parsed geometry, cheaper geodesic length (✅ #70). |
 | `tripletrail-spatial` | R-tree index, histogram, sweep-line join, query rewrite and cost model. | Any predicate, configurable (✅ #74); exact tests on parsed geometries in parallel, FILTER dropped when exact (✅ #73); cancellable (✅ #75); persisted (✅ #69). |
 | `tripletrail-routing` | Model-agnostic algorithms on CSR graphs: shortest paths, CH/CCH, KSP, TRSP, flows, MST, orderings, TSP, VRP, time-dependent, Pareto. | Cached component labels, parallel and bucket many-to-many (✅ #72). |
 | `tripletrail-pgr` | The `pgr` SERVICE: requests, edge sets from sub-selects or named networks, constraints, SHACL shapes, result tables. | Aggregated components output (✅ #72); networks reloaded at open (✅ #69). |
@@ -272,7 +272,7 @@ constant object, result columns triples with a variable object, inputs nested su
 plan's property-function sugar (`(?seq ?edge) pgr:pgr_dijkstra (…)`) was not built ⬜.
 
 ### 5.5 Batch precomputation ⬜
-`rail:materializeRelations` (write `geo:sf*` triples for a whole graph) was not built and has no
+`tt:materializeRelations` (write `geo:sf*` triples for a whole graph) was not built and has no
 issue; an `INSERT … WHERE { … FILTER(geof:sfX(…)) }` goes through the same sweep join.
 
 ---
@@ -282,23 +282,23 @@ issue; an `INSERT … WHERE { … FILTER(geof:sfX(…)) }` goes through the same
 ### 6.0–6.2 Edge sets, named networks, profiles ✅
 As in the plan: the core sees only pgRouting-shaped edge sets (`?id ?source ?target ?cost
 [?reverse_cost] [?x1 ?y1 ?x2 ?y2] [?geom] [?c_*]`), restriction sets and points sets, from a
-sub-select (cached by its algebra until the data changes) or a named network (`pgr:Network`
-with `pgr:edgeQuery`). The plan's `CREATE NETWORK` Update syntax was replaced by the RDF
+sub-select (cached by its algebra until the data changes) or a named network (`tt:Network`
+with `tt:edgeQuery`). The plan's `CREATE NETWORK` Update syntax was replaced by the RDF
 description ⬜. Profiles shipped: `era-micro`, `era-micro-reversing`, `era-sol`,
 `generic-triples`, `rinf-compatibility.ttl`; RTM, OSM railway and OpenTNF ⬜.
 
 ### 6.3 Graph build ✅
 Terms to dense `u32`, pgRouting cost rules, CSR (+ reverse), parallel UNION-branch build (#31).
-Restrictions become an edge-based search graph. Constraints (`pgr:constraint` over `?c_*`) and
-SHACL filters (`pgr:shapes`, `pgr:vehicle`) produce cached constrained variants (eight per
+Restrictions become an edge-based search graph. Constraints (`tt:constraint` over `?c_*`) and
+SHACL filters (`tt:shapes`, `tt:vehicle`) produce cached constrained variants (eight per
 network).
 
 ### 6.4 Preprocessing ✅
-CCH for `pgr:engine "ch"`: contracted once, customised per constraint set and re-customised on
+CCH for `tt:engine "ch"`: contracted once, customised per constraint set and re-customised on
 cost-only writes.
 
 ### 6.5 Hierarchical routing ✅
-`rail:routeHierarchical` / `rail:refine` on a coarse and a fine network plus a mapping.
+`tt:routeHierarchical` / `tt:refine` on a coarse and a fine network plus a mapping.
 
 ### 6.6 Algorithms
 
@@ -319,8 +319,8 @@ cost-only writes.
   with its networks (the benchmark still paid 5–12 s at the first route).
 
 ### 6.8 Results ✅
-pgRouting's columns verbatim, plus `geom`, `?c_*` columns, `rail:routeGeometry` and
-`rail:routeAsList`. Node and edge values are the original terms, so results join back to the
+pgRouting's columns verbatim, plus `geom`, `?c_*` columns, `tt:routeGeometry` and
+`tt:routeAsList`. Node and edge values are the original terms, so results join back to the
 data; in the target state that join is a lateral lookup per row (✅ #75): "route, then main
 signals within 50 m" takes 0.82 s on the large set, against 17 s before and 1.16 s on PostGIS.
 
@@ -330,8 +330,8 @@ signals within 50 m" takes 0.82 s on the large set, against 17 s before and 1.16
 
 - ✅ PostGIS LR functions on raw geometries (`ST_LineLocatePoint`, `ST_LineSubstring`,
   `ST_LocateAlong/Between`, `ST_InterpolatePoint`, `ST_AddMeasure`, …).
-- ✅ `rail:locate`, `rail:intrinsicAt`, `rail:kmAt`, `rail:intrinsicAtKm`,
-  `rail:geomBetweenKm`, `rail:offsetGeom`: model-agnostic, on a line (or ordered multi-line)
+- ✅ `tt:locate`, `tt:intrinsicAt`, `tt:kmAt`, `tt:intrinsicAtKm`,
+  `tt:geomBetweenKm`, `tt:offsetGeom`: model-agnostic, on a line (or ordered multi-line)
   and a kilometre table passed by the query (an anchor string or a line with M = km), with
   jumps and overlaps. Geodesic on CRS84/EPSG:4326, planar otherwise.
 - Changed from the plan (D7): no stored per-element measure tables; the profile's query
@@ -361,7 +361,7 @@ signals within 50 m" takes 0.82 s on the large set, against 17 s before and 1.16
   sees what it would see run one at a time (#891); a template triple that copies a triple
   the `WHERE` clause matches (also inside an `OPTIONAL`, when one of its variables is bound
   only there) is not counted as written.
-- ✅ Routing uses it: `pgr:shapes`, and `compat:` vehicle rules compiled to shapes.
+- ✅ Routing uses it: `tt:shapes`, and `compat:` vehicle rules compiled to shapes.
 - ✅ #58: a compile option that skips unsupported constraints with a warning.
 - ✅ #59: a report writer. One `sh:ValidationResult` per failure with focus node, path, value,
   source shape (the property shape), source constraint component, message (all languages) and
