@@ -2,7 +2,7 @@ use crate::network::{
     BuildStats, Constrained, Network, NetworkCache, edge_key, number, predicates_read,
 };
 use crate::request::{EdgeSource, PgrFunction, Request, written};
-use crate::tables::{self, Row, View};
+use crate::tables::{self, Row, Rows, View, go_on};
 use crate::{PGR, PGR_SERVICE, RAIL, TT, bound, geometry, local_name, shapes, time, topology};
 use geo::Coord;
 use oxigraph::model::{Literal, NamedNode, Term};
@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tripletrail_geo::Crs;
 use tripletrail_geo::sync::LockUnpoisoned;
+use tripletrail_routing::cancel;
 use tripletrail_routing::{
     Cch, CchSpace, CostMatrix, EdgeRow, Graph, Heuristic, InternedGraph, Path, Period, Restriction,
     Restrictions, SearchSpace, ShortestTree, TimeTable, astar, bd_dijkstra, bellman_ford,
@@ -37,6 +38,12 @@ pub enum PgrError {
     /// The query's cancellation token was cancelled (a timeout) while the function ran.
     #[error("pgr: the query was cancelled")]
     Cancelled,
+    /// What the function found takes more memory than the query may use.
+    #[error(
+        "pgr: the answer of the function needs more memory than its limit of {0} bytes (the query memory): \
+         ask for fewer vertices or paths, or for a part of the network"
+    )]
+    Memory(usize),
 }
 
 /// The cache key of an edge sub-select: its algebra, with its blank nodes renamed `[b0]`, `[b1]`,
@@ -608,6 +615,10 @@ impl PgrService {
         terms.sort_by_cached_key(Term::to_string);
         terms.dedup();
         let points = tables::sorted_points(terms);
+        let cells = points.len().saturating_mul(points.len());
+        if !cancel::fits(cells.saturating_mul(size_of::<f64>())) {
+            return Err(PgrError::Cancelled);
+        }
         let index: HashMap<&Term, u32> = points
             .iter()
             .enumerate()
@@ -1006,11 +1017,11 @@ impl PgrService {
 
         let mut w = Writer::new(&network, g, columns, &point_list);
         let search_start = Instant::now();
-        let mut rows: Vec<Row> = Vec::new();
+        let mut rows = Rows::default();
         let none = Extra::default();
 
         // One `start_vid, end_vid, agg_cost` row (the *Cost functions).
-        let push_cost = |rows: &mut Vec<Row>, s: &Term, t: &Term, cost: f64| {
+        let push_cost = |rows: &mut Rows, s: &Term, t: &Term, cost: f64| {
             let cell = |c: &Column| match c {
                 Column::StartVid => Some(s.clone()),
                 Column::EndVid => Some(t.clone()),
@@ -1026,6 +1037,7 @@ impl PgrService {
                 PgrFunction::Dijkstra => {
                     let targets: Vec<u32> = ends.iter().map(|e| e.0).collect();
                     for &(s, _) in &starts {
+                        go_on()?;
                         for p in shortest(graph, ch, a, c, s, &targets)
                             .into_iter()
                             .flatten()
@@ -1050,6 +1062,7 @@ impl PgrService {
                     };
                     let targets: Vec<u32> = ends.iter().map(|e| e.0).collect();
                     for &(s, _) in &starts {
+                        go_on()?;
                         for p in td_dijkstra(graph, a, table, s, &targets, start, request.wait)
                             .into_iter()
                             .flatten()
@@ -1079,6 +1092,7 @@ impl PgrService {
                         .ok_or_else(|| PgrError::Request("pgr:heuristic must be 0..6".into()))?;
                     // The bidirectional A* returns the same paths as A*.
                     for &(s, s_term) in &starts {
+                        go_on()?;
                         for &(t, t_term) in &ends {
                             if s == t {
                                 continue;
@@ -1103,7 +1117,9 @@ impl PgrService {
                 }
                 PgrFunction::Ksp => {
                     for &(s, _) in &starts {
+                        go_on()?;
                         for &(t, _) in &ends {
+                            go_on()?;
                             for (i, p) in ksp(graph, a, s, t, request.k, request.heap_paths)
                                 .iter()
                                 .enumerate()
@@ -1115,7 +1131,9 @@ impl PgrService {
                 }
                 PgrFunction::TurnRestrictedPath => {
                     for &(s, _) in &starts {
+                        go_on()?;
                         for &(t, _) in &ends {
+                            go_on()?;
                             let paths = turn_restricted_path(
                                 graph,
                                 a,
@@ -1136,6 +1154,7 @@ impl PgrService {
                 PgrFunction::Trsp => {
                     let targets: Vec<u32> = ends.iter().map(|e| e.0).collect();
                     for &(s, _) in &starts {
+                        go_on()?;
                         for p in trsp(graph, a, &restrictions, s, &targets)
                             .into_iter()
                             .flatten()
@@ -1152,6 +1171,7 @@ impl PgrService {
                     let vias: Vec<Option<u32>> = request.vias.iter().map(vid).collect();
                     let mut legs = Vec::new();
                     for pair in vias.windows(2) {
+                        go_on()?;
                         let leg = match (pair[0], pair[1]) {
                             (Some(s), Some(t)) if s != t => {
                                 shortest(graph, ch, a, c, s, &[t]).pop().flatten()
@@ -1270,14 +1290,18 @@ impl PgrService {
                     // thread has its own search space.
                     use rayon::prelude::*;
                     let targets: Vec<u32> = ends.iter().map(|e| e.0).collect();
+                    let pairs = starts.len().saturating_mul(ends.len());
+                    if !cancel::fits(pairs.saturating_mul(size_of::<Option<f64>>())) {
+                        return Err(PgrError::Cancelled);
+                    }
                     let costs: Vec<Vec<Option<f64>>> = if starts.len() > 1 {
-                        let check = tripletrail_routing::cancel::current();
+                        let control = cancel::current();
                         starts
                             .par_iter()
                             .map_init(
                                 || (SearchSpace::new(), CchSpace::new()),
                                 |(a, c), &(s, _)| {
-                                    tripletrail_routing::cancel::scope(check.clone(), || {
+                                    cancel::scope(control.clone(), || {
                                         shortest(graph, ch, a, c, s, &targets)
                                     })
                                         .into_iter()
@@ -1316,6 +1340,7 @@ impl PgrService {
                     let targets: Vec<u32> = ends.iter().map(|e| e.0).collect();
                     let mut found = Vec::new();
                     for &(s, s_term) in &starts {
+                        go_on()?;
                         for (p, (_, t_term)) in shortest(graph, ch, a, c, s, &targets)
                             .into_iter()
                             .zip(&ends)
@@ -1339,24 +1364,28 @@ impl PgrService {
                     }
                 }
                 PgrFunction::FloydWarshall | PgrFunction::Johnson => {
-                    // All pairs: one full search from every vertex.
-                    let n = graph.num_vertices() as u32;
-                    let mut pairs: Vec<(String, String, &Term, &Term, f64)> = Vec::new();
-                    for s in 0..n {
-                        if tripletrail_routing::cancel::stopped_now() {
-                            return Err(PgrError::Cancelled);
-                        }
-                        for r in driving_distance(graph, a, s, f64::INFINITY) {
+                    // All pairs: one full search from every vertex, in the order of the
+                    // vertices' text, as the rows are.
+                    let local;
+                    let rank: &[u32] = if std::ptr::eq(g, &network.graph) {
+                        network.text_ranks()
+                    } else {
+                        local = crate::network::text_ranks(&g.vertices);
+                        &local
+                    };
+                    let mut order: Vec<u32> = (0..graph.num_vertices() as u32).collect();
+                    order.sort_unstable_by_key(|&v| rank[v as usize]);
+                    for s in order {
+                        go_on()?;
+                        let mut reached = driving_distance(graph, a, s, f64::INFINITY);
+                        reached.sort_unstable_by_key(|r| rank[r.node as usize]);
+                        for r in reached {
                             if r.node != s {
-                                let (st, tt) =
+                                let (from, to) =
                                     (&g.vertices[s as usize], &g.vertices[r.node as usize]);
-                                pairs.push((st.to_string(), tt.to_string(), st, tt, r.agg_cost));
+                                push_cost(&mut rows, from, to, r.agg_cost);
                             }
                         }
-                    }
-                    pairs.sort_by(|x, y| x.0.cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
-                    for (_, _, st, tt, cost) in pairs {
-                        push_cost(&mut rows, st, tt, cost);
                     }
                 }
                 PgrFunction::Kruskal | PgrFunction::Prim => {
@@ -1411,6 +1440,7 @@ impl PgrService {
                         graph
                     };
                     for &(s, _) in &starts {
+                        go_on()?;
                         // No tree (a negative cycle, or any cycle for the DAG search) gives no
                         // paths, as in pgRouting.
                         let tree: Option<ShortestTree> = match request.function {
@@ -1425,6 +1455,7 @@ impl PgrService {
                         };
                         let Some(tree) = tree else { continue };
                         for &(t, _) in &ends {
+                            go_on()?;
                             if t != s
                                 && let Some(p) = tree.path(t)
                             {
@@ -1439,6 +1470,7 @@ impl PgrService {
                     let vias: Vec<Option<u32>> = request.vias.iter().map(vid).collect();
                     let mut legs: Vec<Path> = Vec::new();
                     for pair in vias.windows(2) {
+                        go_on()?;
                         let avoid = legs
                             .last()
                             .filter(|_| !request.u_turn_on_edge)
@@ -1475,6 +1507,7 @@ impl PgrService {
                             let mut paths = Vec::new();
                             for s in request.start_vids.iter().filter_map(|t| view.vertex(t)) {
                                 for t in request.end_vids.iter().filter_map(|t| view.vertex(t)) {
+                                    go_on()?;
                                     paths.extend(edge_disjoint_paths(&view.graph, s, t));
                                 }
                             }
@@ -1494,6 +1527,7 @@ impl PgrService {
                     let max = request.distance.unwrap_or(f64::INFINITY);
                     let mut seq = 0i64;
                     for &(s, _) in &starts {
+                        go_on()?;
                         for n in driving_distance(graph, a, s, max) {
                             seq += 1;
                             let cell = |c: &Column| -> Option<Term> {
@@ -1590,7 +1624,7 @@ impl PgrService {
             search,
             result_rows: rows.len(),
         };
-        Ok(rows)
+        Ok(rows.into_vec())
     }
 
     /// tt:routeAt's periods: `?edge ?t_from ?t_to [?t_cost] [?t_reverse_cost]` rows. An
@@ -1799,7 +1833,7 @@ impl PgrService {
             }
             dijkstra_between(graph, a, &sources, &targets, |_| true).map(|p| (p, false))
         });
-        let mut out = Vec::new();
+        let mut out = Rows::default();
         if let Some((path, inside)) = found
             && path.start_vid != path.end_vid
         {
@@ -1822,7 +1856,7 @@ impl PgrService {
         };
         stats.result_rows = out.len();
         *self.stats.lock_unpoisoned() = stats;
-        Ok(out)
+        Ok(out.into_vec())
     }
 }
 
@@ -1927,7 +1961,11 @@ impl<'a> Writer<'a> {
         Some(geometry::literal(&g, crs.as_ref().unwrap_or(&Crs::Crs84)))
     }
 
-    fn path(&mut self, rows: &mut Vec<Row>, p: &Path, path_id: i64, route_offset: f64, x: &Extra) {
+    fn path(&mut self, rows: &mut Rows, p: &Path, path_id: i64, route_offset: f64, x: &Extra) {
+        // No use in the geometry of rows that will be dropped.
+        if cancel::stopped() {
+            return;
+        }
         let g = self.g;
         let wants = |c: Column| {
             self.columns
@@ -2240,10 +2278,10 @@ impl ServiceHandler for PgrService {
                 }),
             _ => None,
         };
-        let (variables, solutions) = match limited {
-            Some(request) => self.answer_request(&request)?,
-            None => self.answer_bound(pattern)?,
-        };
+        let (variables, solutions) = self.within_limits(|| match limited {
+            Some(request) => self.answer_request(&request),
+            None => self.answer_bound(pattern),
+        })?;
         Ok(QuerySolutionIter::new(
             variables,
             solutions.into_iter().map(Ok::<_, QueryEvaluationError>),
@@ -2376,14 +2414,53 @@ impl PgrService {
         &self,
         request: &Request,
     ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
+        let ran = match &request.vehicle_values {
+            None => self.run(request),
+            Some(values) => {
+                let (variables, rows) = self.select(values)?;
+                let mut request = request.clone();
+                request.give(&variables, rows)?;
+                self.run(&request)
+            }
+        };
+        // A stopped algorithm returns what it had so far: never answer with that.
+        if cancel::stopped_now() {
+            return Err(PgrError::Cancelled);
+        }
+        ran
+    }
+
+    /// The most memory, in bytes, the results of one request may take: the lower of the
+    /// query's own limit and the process's, or the default of the id joins with neither.
+    fn memory_limit(&self) -> usize {
+        let query = self
+            .cancellation
+            .as_ref()
+            .map(CancellationToken::memory_limit)
+            .filter(|&bytes| bytes > 0);
+        match (query, tripletrail_store::memory_limit()) {
+            (Some(query), Some(process)) => query.min(process),
+            (Some(limit), None) | (None, Some(limit)) => limit,
+            (None, None) => tripletrail_store::join_memory(),
+        }
+    }
+
+    /// Runs `f`, whose algorithms stop once the query is cancelled or what they found takes
+    /// more than [`Self::memory_limit`], and says which it was.
+    fn within_limits<T>(&self, f: impl FnOnce() -> Result<T, PgrError>) -> Result<T, PgrError> {
         let token = self.cancellation.clone();
         let cancelled = move || token.as_ref().is_some_and(CancellationToken::is_cancelled);
         if cancelled() {
             return Err(PgrError::Cancelled);
         }
-        let check: tripletrail_routing::cancel::Check = Arc::new(cancelled.clone());
-        let ran = tripletrail_routing::cancel::scope(Some(check), || self.run(request));
-        // A stopped algorithm returns what it had so far: never answer with that.
+        let limit = self.memory_limit();
+        let budget = cancel::Budget::new(limit);
+        let control =
+            cancel::Control::new(Arc::new(cancelled.clone())).with_budget(Arc::clone(&budget));
+        let ran = cancel::scope(Some(control), f);
+        if budget.is_over() {
+            return Err(PgrError::Memory(limit));
+        }
         if cancelled() {
             return Err(PgrError::Cancelled);
         }

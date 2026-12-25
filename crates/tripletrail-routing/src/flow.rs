@@ -136,6 +136,9 @@ impl Residual {
             path.clear();
             let mut v = s;
             loop {
+                if crate::cancel::stopped() {
+                    return total;
+                }
                 if v == t {
                     let amount = path.iter().map(|&a| self.cap[a]).min().unwrap_or(0);
                     total += amount;
@@ -449,6 +452,9 @@ fn decompose(n: usize, arcs: &[(u32, u32)], flows: &mut [i64], s: u32, t: u32) -
     let mut on_path = vec![NONE; n];
     let mut paths = Vec::new();
     loop {
+        if crate::cancel::stopped() {
+            return paths;
+        }
         let mut path: Vec<usize> = Vec::new();
         let mut v = s;
         on_path[s as usize] = 0;
@@ -653,10 +659,15 @@ pub fn chinese_postman(graph: &Graph) -> Option<Path> {
     }
     let mut stack: Vec<(u32, usize)> = vec![(start, usize::MAX)];
     let mut circuit: Vec<usize> = Vec::new();
+    let mut tally = crate::cancel::Tally::default();
     while let Some(&(v, via)) = stack.last() {
         let list = &mut out[v as usize];
         match list.last().copied() {
             Some(a) => {
+                // The arc on the stack, in the circuit and in the path.
+                if !tally.add(size_of::<(u32, usize)>() + 8 + size_of::<PathStep>()) {
+                    return None;
+                }
                 copies[a] -= 1;
                 if copies[a] == 0 {
                     list.pop();

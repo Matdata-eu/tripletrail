@@ -188,6 +188,9 @@ pub fn pareto_paths(
     bags[source as usize].push(0);
     heap.push(Key(vec![0.0; k], 0));
     let mut settled_at_target: Vec<usize> = Vec::new();
+    // A label with its costs, in the lists and in the heap, and its place in a bag.
+    let label = size_of::<Label>() + size_of::<Key>() + 2 * k * 8 + 8;
+    let mut tally = crate::cancel::Tally::default();
     while let Some(Key(current, l)) = heap.pop() {
         if crate::cancel::stopped() {
             break;
@@ -252,6 +255,9 @@ pub fn pareto_paths(
                 }
                 labels[largest].alive = false;
                 bag.swap_remove(slot);
+            }
+            if !tally.add(label) {
+                return Vec::new();
             }
             let id = labels.len();
             labels.push(Label {
