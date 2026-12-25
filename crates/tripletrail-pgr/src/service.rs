@@ -2414,15 +2414,7 @@ impl PgrService {
         &self,
         request: &Request,
     ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
-        let ran = match &request.vehicle_values {
-            None => self.run(request),
-            Some(values) => {
-                let (variables, rows) = self.select(values)?;
-                let mut request = request.clone();
-                request.give(&variables, rows)?;
-                self.run(&request)
-            }
-        };
+        let ran = self.run(request);
         // A stopped algorithm returns what it had so far: never answer with that.
         if cancel::stopped_now() {
             return Err(PgrError::Cancelled);
