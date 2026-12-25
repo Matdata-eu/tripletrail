@@ -111,6 +111,23 @@ async function pixels(page, colours) {
   }, { png, colours });
 }
 
+/** Waits until the lines have the colours of the key. */
+async function drawn(page) {
+  let seen = [];
+  for (let i = 0; i < 50 && !(seen[0] > 50 && seen[1] > 50); i++) {
+    await page.waitForTimeout(200);
+    seen = await pixels(page, ["#4e79a7", "#f28e2b"]);
+  }
+  assert.ok(seen[0] > 50 && seen[1] > 50, `pixels of each colour: ${seen}`);
+}
+
+/** Opens the map at the lines, and colours them by speed. */
+async function colourBySpeed(page) {
+  await page.goto(base + "/$/ui/map/ds#8.5/50.4774/4.25");
+  await page.getByTitle("Filter Bridge by its values").click();
+  await page.locator('#map-layers .map-entry[data-id="Bridge"] .map-colour select').selectOption({ label: "speed" });
+}
+
 test("Map colours: a value in two datatypes is one colour, one row in the key and the filter", async (t) => {
   const page = await open(t);
   // At a place the link gives: the server may answer the first request for the layers without
@@ -127,14 +144,35 @@ test("Map colours: a value in two datatypes is one colour, one row in the key an
   assert.deepEqual((await rows.allInnerTexts()).map((r) => r.split(/\s+/).filter(Boolean)), [["160", "11"], ["80", "9"]]);
 
   // The lines take the colours of the key.
-  let seen = [];
-  for (let i = 0; i < 50 && !(seen[0] && seen[1]); i++) {
-    await page.waitForTimeout(200);
-    seen = await pixels(page, ["#4e79a7", "#f28e2b"]);
-  }
-  assert.ok(seen[0] > 50 && seen[1] > 50, `pixels of each colour: ${seen}`);
+  await drawn(page);
 
   // Its filter keeps the features with either.
   await rows.filter({ hasText: "160" }).locator("input").check();
   await page.locator('#map-layers .map-entry[data-id="Bridge"] .map-count', { hasText: /^11$/ }).waitFor();
+});
+
+test("Map colours: a colour picked before the map has its style is drawn", async (t) => {
+  const page = await open(t);
+  // The map takes its style in an animation frame: none for the first three seconds.
+  await page.addInitScript(() => {
+    const frame = window.requestAnimationFrame.bind(window);
+    const from = Date.now() + 3000;
+    window.requestAnimationFrame = (f) => (Date.now() < from ? setTimeout(() => frame(f), from - Date.now()) : frame(f));
+  });
+  await colourBySpeed(page);
+  await drawn(page);
+});
+
+test("Map colours: a colour picked while the first tiles are on their way is drawn", async (t) => {
+  const page = await open(t);
+  const asked = [];
+  await page.route(/\/tiles\/all\/\d+\/\d+\/\d+/, async (route) => {
+    const url = route.request().url();
+    asked.push(url);
+    if (!url.includes("color.")) await new Promise((r) => setTimeout(r, 2000));
+    await route.continue().catch(() => { /* given up */ });
+  });
+  await colourBySpeed(page);
+  await drawn(page);
+  assert.ok(!asked[0].includes("color."), `the first tiles were asked with the colour: ${asked[0]}`);
 });
