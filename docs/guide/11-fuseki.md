@@ -519,6 +519,9 @@ kg.nq: 146 triples
 network.nt: valid, 158 triples
 ```
 
+The commands also read gzipped files (`kg.nq.gz`, `network.ttl.gz`), so they read the backups of
+Fuseki and of `tripletrail serve` as they are.
+
 The server answers a CONSTRUCT, a DESCRIBE or a graph of the Graph Store in the format that
 `Accept` or `?format=` names, Turtle without one. JSON-LD for a web developer:
 

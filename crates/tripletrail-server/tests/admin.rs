@@ -672,6 +672,63 @@ fn store_backups_restore_verify_and_retention() {
         404
     );
 
+    // The digest of the file is the server's (#2063).
+    let digest = s.task(s.admin("POST", "/$/digest/kg").call().unwrap());
+    let file = dir.join("backups").join(&nquads);
+    let canon = std::process::Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+        .args(["canon", "--digest"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(canon.stdout).unwrap().trim(),
+        format!("sha256:{}", digest["sha256"].as_str().unwrap())
+    );
+
+    // A cut-off, a damaged and a wrong file: the answer names the file, and no dataset or
+    // folder is left behind (#2104).
+    let bytes = std::fs::read(&file).unwrap();
+    let mut damaged = bytes.clone();
+    let end = damaged.len() - 6;
+    damaged[end] ^= 0xff; // In the checksum.
+    for (name, data, why) in [
+        (
+            "cut.nq.gz",
+            &bytes[..bytes.len() / 2],
+            "the file ends in the middle of its compressed data",
+        ),
+        ("damaged.nq.gz", &damaged[..], "compressed data is damaged"),
+        ("wrong.nq", b"<http://e/s> <http://e/p> \"a", "line 1"),
+    ] {
+        std::fs::write(dir.join("backups").join(name), data).unwrap();
+        for kind in ["disk", "mem"] {
+            let r = s
+                .admin("POST", "/$/datasets")
+                .query("name", "broken")
+                .query("type", kind)
+                .query("from", name)
+                .call();
+            let Err(ureq::Error::Status(code, r)) = r else {
+                panic!("{name}: {r:?}")
+            };
+            let text = r.into_string().unwrap();
+            assert_eq!(code, 422, "{text}");
+            assert!(
+                text.starts_with(&format!("{name} is not a complete backup: "))
+                    && text.contains(why)
+                    && text.contains("Nothing was restored."),
+                "{text}"
+            );
+            assert_eq!(status(s.admin("GET", "/$/datasets/broken").call()), 404);
+        }
+        let left = std::fs::read_dir(&*dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains("broken"));
+        assert!(!left, "{name}");
+        std::fs::remove_file(dir.join("backups").join(name)).unwrap();
+    }
+
     // Two backups of kg are kept: the oldest goes when a third is written (the first two may
     // share a second).
     std::thread::sleep(Duration::from_millis(1100));

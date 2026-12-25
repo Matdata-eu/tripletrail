@@ -1,0 +1,1 @@
+- TriX with the root element `<trix>`, as Jena writes it, is read like `<TriX>` (#2082).
