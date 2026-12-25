@@ -494,7 +494,8 @@ alternative and repeated paths), and a `compat:constraint`: `sh:minInclusive`,
 `sh:minExclusive` (every edge value at least, or above, the vehicle's), `sh:maxInclusive`,
 `sh:maxExclusive` (at most, below), `sh:hasValue` (the edge has one of the vehicle's values)
 or `sh:in` (every edge value is one of the vehicle's). An edge without a value passes, unless
-`compat:whenMissing compat:Fail` (or `compat:Unknown`, [below](#when-the-data-does-not-say)); `compat:noneValue` names a vehicle value meaning "also runs
+`compat:whenMissing compat:Fail` (or `compat:Unknown`, [below](#when-the-data-does-not-say)) or
+[other data tells what it means](#when-other-data-tells-what-a-missing-value-means); `compat:noneValue` names a vehicle value meaning "also runs
 where the edge has none" (a bi-mode train on a line without a contact line), and
 `compat:factor` scales the vehicle's value for a numeric comparison (units). A rule the
 vehicle has no value for is not checked; a vehicle with no value for any rule (one that is
@@ -545,6 +546,37 @@ INSERT DATA { GRAPH ex:rinf { rinf:wheelSetGauge compat:whenMissing compat:Unkno
 
 What a failure means (a technical limit, an operating rule) is not for the engine to know: give
 the rules a property of your own, and join it on `tt:rule` from the rules graph.
+
+#### When other data tells what a missing value means
+
+Some data says that a property does not apply, in another way than leaving it out: a road with
+`ex:notApplicable osm:maxheight` has no height limit, and that is known. A rule with
+`compat:whenMissing compat:Fail` would leave it out all the same. `compat:implied` on the rule says
+what such a missing value means:
+
+```turtle
+ex:height a compat:Rule ; compat:vehiclePath ex:height ; compat:edgePath osm:maxheight ;
+    compat:constraint sh:minInclusive ; compat:whenMissing compat:Fail ;
+    compat:implied [ compat:when [ sh:path ex:notApplicable ; sh:hasValue osm:maxheight ] ] ,
+                   [ compat:when [ sh:path ex:roadClass ; sh:hasValue ex:Motorway ] ;
+                     compat:value 4.5 ] .
+```
+
+| Property of an implied value | Value |
+|---|---|
+| `compat:when` | a SHACL Core shape: the edges without a value that this is for |
+| `compat:value` | the value such an edge counts as having (one or more); without it, the edge passes the rule |
+
+It is only for an edge without a value: an edge's own value goes first. Where no `compat:when`
+applies, `compat:noneValue` and `compat:whenMissing` decide as before. Where several apply, the edge
+counts as having all their values, and one without a `compat:value` passes it. "A missing wire height
+only matters where there is a wire" is
+`compat:implied [ compat:when [ sh:path ex:contactLine ; sh:maxCount 0 ] ]`.
+
+The report says when an implied value fails: `the edge has none, which counts as 2.5`. A
+`compat:field` or `compat:selectBy` sub-rule can have implied values too, and there `compat:when` is
+a shape for the record. The rule that has the `compat:field`s can only have them without a
+`compat:value`.
 
 #### What a vehicle's value stands for
 

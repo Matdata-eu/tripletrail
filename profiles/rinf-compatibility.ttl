@@ -37,6 +37,7 @@
 # - atlas:impliedValue (era:notApplicable era:etcs counting as ETCS level N): a track that
 #   declares ETCS not applicable has no level, so the ETCS rule passes it (as level N would
 #   for a vehicle without ETCS). A vehicle that requires ETCS then also passes it.
+#   compat:implied can say it (see docs/routing.md); the profile does not yet.
 # - atlas:withoutValue / atlas:withoutMatches ("No ETCS installed" standing for N, level 0
 #   and NTC): a convenience of the profile editor. Give such a vehicle those levels as
 #   era:etcsEquipmentOnBoardLevel values.

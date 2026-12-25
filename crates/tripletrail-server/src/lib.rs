@@ -5,9 +5,10 @@
 //!
 //! Every dataset `{ds}` has:
 //!
-//! - `/{ds}/query` (`GET ?query=`, `POST` form or `application/sparql-query`),
+//! - `/{ds}/query` and `/{ds}/sparql` (`GET ?query=`, `POST` form or
+//!   `application/sparql-query`): queries only,
 //! - `/{ds}/update` (`POST` form or `application/sparql-update`),
-//! - `/{ds}/sparql` and `/{ds}`: queries and updates,
+//! - `/{ds}`: queries and updates,
 //! - `/{ds}/data` (`GET`/`HEAD`/`PUT`/`POST`/`DELETE`, `?graph=<iri>` or `?default`; without
 //!   either, the whole dataset), and `/{ds}/get` (read only),
 //! - `/{ds}/explain`: evaluates a query and returns its plan with row counts and timings,
@@ -2083,7 +2084,6 @@ fn takes_writer_lock(request: &Request) -> bool {
         });
     match service {
         "update" | "patch" | "data" | "api" | "data-shape" => true,
-        "sparql" => sparql_update,
         // A dataset's own address, which takes Graph Store writes too (#2087).
         _ if segments.len() == 1 && !routes::DATASET_SERVICES.contains(&service) => {
             sparql_update
@@ -2880,7 +2880,7 @@ fn send_reply(
             ));
             headers.extend(header(
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type, Accept, X-API-Key, If-Match, Content-Crs, \
+                "Authorization, Content-Type, Content-Encoding, Accept, X-API-Key, If-Match, Content-Crs, \
                  X-TripleTrail-Client",
             ));
         }
@@ -3618,6 +3618,10 @@ fn route(
                     ([_, tree, ..], Some(entry), _) if DATASET_TREES.contains(tree) => {
                         (entry, *tree)
                     }
+                    // `/{ds}/sparql` takes queries only, as on Fuseki: it is `/{ds}/query`.
+                    ([_, "sparql"], Some(entry), _) | (["sparql"], None, Some(entry)) => {
+                        (entry, "query")
+                    }
                     ([_, service], Some(entry), _) if SERVICES.contains(service) => {
                         (entry, *service)
                     }
@@ -4353,6 +4357,9 @@ pub(crate) fn protocol(
             Some("application/sparql-query") => {
                 query = Some(read_body(request, state.options.max_body)?)
             }
+            Some("application/sparql-update") if service == "query" => {
+                return Err(HttpError(415, queries_only(path)));
+            }
             Some("application/sparql-update") => {
                 update = Some(read_body(request, state.options.max_body)?)
             }
@@ -4555,6 +4562,7 @@ pub(crate) fn protocol(
             Ok(update_answer(request, context, counts))
         }
         (_, Some(_), Some(_)) => Err(HttpError::bad_request("Both a query and an update")),
+        ("query", None, Some(_)) => Err(HttpError::bad_request(queries_only(path))),
         ("query" | "sparql" | "update", None, None)
             if matches!(method, Method::Get | Method::Head) =>
         {
@@ -4570,7 +4578,7 @@ pub(crate) fn protocol(
                 params,
                 path,
                 &name,
-                read_only,
+                read_only || service == "query",
                 context.readable.as_ref(),
             )
         }
@@ -4583,6 +4591,14 @@ pub(crate) fn protocol(
             }
         ))),
     }
+}
+
+/// Why an update sent to `path`, an address that takes queries only, is refused.
+fn queries_only(path: &str) -> String {
+    let dataset = path.rsplit_once('/').map_or("", |(dataset, _)| dataset);
+    format!(
+        "{path} takes queries only: send updates to {dataset}/update, or to {dataset}, which takes both"
+    )
 }
 
 /// The `$name=<term>` parameters of a SPARQL Protocol request (#1522): values for the
@@ -5549,7 +5565,8 @@ pub(crate) fn read_body(request: &mut Request, limit: Option<usize>) -> Result<S
 }
 
 /// The request body, or 413 once it is longer than `limit` bytes (checked against
-/// `Content-Length` first, then while reading, for chunked bodies).
+/// `Content-Length` first, then while reading, for chunked bodies). A body sent with
+/// `Content-Encoding: gzip` is unpacked (#2080), and the limit holds for its unpacked size too.
 pub(crate) fn read_bytes(
     request: &mut Request,
     limit: Option<usize>,
@@ -5560,18 +5577,33 @@ pub(crate) fn read_bytes(
             format!("The request body is larger than the limit of {limit} bytes"),
         )
     };
+    let length = request.body_length();
+    let zipped = gzip_encoded(request)? && length != Some(0);
     if let Some(limit) = limit
-        && request.body_length().is_some_and(|n| n > limit)
+        && length.is_some_and(|n| n > limit)
     {
         return Err(too_large(limit));
     }
-    let mut body = Vec::with_capacity(request.body_length().unwrap_or(0).min(1 << 24));
+    let unreadable = |e: std::io::Error| HttpError::bad_request(format!("Unreadable body: {e}"));
+    if zipped {
+        return match gunzip(request.as_reader(), limit) {
+            Ok(Unzipped::Whole(body)) => Ok(body),
+            Ok(Unzipped::Over(limit)) => Err(HttpError(
+                413,
+                format!("The request body unpacks to more than the limit of {limit} bytes"),
+            )),
+            Err(e) => Err(HttpError::bad_request(format!(
+                "Unreadable body: it is sent with Content-Encoding: gzip, but {e}"
+            ))),
+        };
+    }
+    let mut body = Vec::with_capacity(length.unwrap_or(0).min(1 << 24));
     let reader = request.as_reader();
     let result = match limit {
         Some(limit) => reader.take(limit as u64 + 1).read_to_end(&mut body),
         None => reader.read_to_end(&mut body),
     };
-    result.map_err(|e| HttpError::bad_request(format!("Unreadable body: {e}")))?;
+    result.map_err(unreadable)?;
     if let Some(limit) = limit
         && body.len() > limit
     {
@@ -5579,6 +5611,76 @@ pub(crate) fn read_bytes(
     }
     Ok(body)
 }
+
+/// Whether the body is gzipped, by its `Content-Encoding`. Any other encoding is a 415: its
+/// bytes would only fail to parse, with an error that doesn't say why.
+fn gzip_encoded(request: &Request) -> Result<bool, HttpError> {
+    let mut gzip = false;
+    let headers = request.headers().iter();
+    for coding in headers
+        .filter(|h| h.field.equiv("Content-Encoding"))
+        .flat_map(|h| h.value.as_str().split(','))
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("identity"))
+    {
+        let known = coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip");
+        if !known || gzip {
+            return Err(HttpError(
+                415,
+                format!(
+                    "Content-Encoding: {coding} is not supported{}: send the body gzipped \
+                     (Content-Encoding: gzip) or as it is",
+                    if known { " twice" } else { "" }
+                ),
+            ));
+        }
+        gzip = true;
+    }
+    Ok(gzip)
+}
+
+/// What a gzipped body unpacks to, or the limit that it passes.
+enum Unzipped {
+    Whole(Vec<u8>),
+    Over(usize),
+}
+
+/// Unpacks `body` within `limit` bytes, for the packed bytes and the unpacked ones. Without a
+/// limit, a body may still not unpack to more than [`UNZIPPED_MAX`] bytes, or
+/// [`UNZIPPED_RATIO`] times its own size if that is more: a small one must not fill the memory.
+fn gunzip(body: impl Read, limit: Option<usize>) -> std::io::Result<Unzipped> {
+    /// Counts the bytes read.
+    struct Counted<R>(R, usize);
+    impl<R: Read> Read for Counted<R> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(buffer)?;
+            self.1 += n;
+            Ok(n)
+        }
+    }
+    let mut reader = flate2::read::MultiGzDecoder::new(Counted(body, 0));
+    let mut out = Vec::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let n = reader.read(&mut buffer)?;
+        let packed = reader.get_ref().1;
+        let most = limit.unwrap_or_else(|| UNZIPPED_MAX.max(packed.saturating_mul(UNZIPPED_RATIO)));
+        if out.len() + n > most || limit.is_some_and(|l| packed > l.saturating_add(1 << 16)) {
+            return Ok(Unzipped::Over(most));
+        }
+        if n == 0 {
+            return Ok(Unzipped::Whole(out));
+        }
+        out.extend_from_slice(&buffer[..n]);
+    }
+}
+
+/// The bytes that a gzipped body may unpack to when no limit is set (see [`gunzip`]).
+const UNZIPPED_MAX: usize = 1 << 30;
+
+/// How many times its size a gzipped body may unpack to past [`UNZIPPED_MAX`]: RDF text packs
+/// to between a tenth and a fiftieth.
+const UNZIPPED_RATIO: usize = 100;
 
 /// A view of the store without what the caller's row rules hide (#202), when they apply:
 /// compiled within the dataset's query timeout, as a query would be.
@@ -6908,7 +7010,6 @@ mod tests {
         let form = Some("application/x-www-form-urlencoded");
         for (method, path, kind) in [
             (Method::Post, "/ds/update", form),
-            (Method::Post, "/ds/sparql", update),
             (Method::Post, "/ds", update),
             (Method::Post, "/ds/patch", Some("application/rdf-patch")),
             (Method::Put, "/ds/data?default", Some("text/turtle")),
@@ -6922,6 +7023,7 @@ mod tests {
             (Method::Get, "/ds/data?default", None),
             (Method::Post, "/ds/query", form),
             (Method::Post, "/ds/sparql", form),
+            (Method::Post, "/ds/sparql", update),
             (Method::Post, "/ds/graphql", Some("application/json")),
             (Method::Post, "/ds/shacl", Some("text/turtle")),
             (Method::Post, "/ds/search/similar", form),

@@ -557,6 +557,61 @@ MillQuarry,unknown,"Nominal track gauge: the vehicle needs 1435, the edge has no
 A route still takes such a section. Add `tt:unknown "fail"` to the call for only the routes the
 data vouches for.
 
+Sometimes other data tells what the missing value is. The section to the Quarry belongs to a railway
+that is broad gauge everywhere, so nobody wrote the gauge on its track. `compat:implied` on the rule
+says so. `compat:when` is a SHACL shape for the tracks it is about, and `compat:value` the gauge they
+count as having:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/era/update --data-urlencode 'update=
+  PREFIX ex:     <https://example.org/rail#>
+  PREFIX sh:     <http://www.w3.org/ns/shacl#>
+  PREFIX compat: <http://w3id.org/tripletrail/compat#>
+  INSERT DATA {
+    ex:MillQuarry-1 ex:railway ex:QuarryRailway .
+    GRAPH ex:rinf {
+      <http://w3id.org/tripletrail/compat/rinf#wheelSetGauge> compat:implied [
+        compat:when [ sh:path ex:railway ; sh:hasValue ex:QuarryRailway ] ;
+        compat:value <http://data.europa.eu/949/concepts/nominal-track-gauges/1668> ] .
+    }
+  }'
+```
+
+The same report now knows that the train cannot run there, and why:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX era:  <http://data.europa.eu/949/>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?section ?result ?message WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:compatibilityReport ;
+       tt:vehicle ex:standardGauge ; tt:rules ex:rinf ; tt:focus "c_track" ;
+       pgr:edge ?edge ; tt:result ?result ; tt:message ?message .
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+ORDER BY ?section
+```
+
+<!-- test: output -->
+```text
+section,result,message
+HarbourMarket,fail,"Nominal track gauge: the vehicle needs 1435, the edge has 1668"
+MillQuarry,fail,"Nominal track gauge: the vehicle needs 1435, the edge has none, which counts as 1668"
+```
+
+Without a `compat:value`, such a track passes the rule: that is for data which says that a property
+[does not apply](../routing.md#when-other-data-tells-what-a-missing-value-means).
+
 A rule of your own can also say what a vehicle's value stands for. Here a track may be for quiet
 trains only, or only at night. A quiet train runs on any track. A loud one runs where nothing is
 asked of it, and perhaps where only the night is quiet, which depends on the hour:
