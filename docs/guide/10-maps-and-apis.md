@@ -2305,6 +2305,8 @@ curl -s -X POST http://localhost:7878/ds/api/v1/Station -H 'Content-Type: applic
 "code":"HAL","id":"https://example.org/rail#HAL","label":"Halle"
 ```
 
+Numbers keep the digits you write them with, also `0.0000001` and those with more than 15 digits.
+
 A value that cannot be written at all, such as a number for a key of text, is refused (422),
 with the reason per key, and nothing is written:
 

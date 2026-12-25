@@ -31,6 +31,7 @@ mod access_review;
 mod admin;
 mod api_security;
 pub mod auto_compact;
+mod json_number;
 mod kept;
 #[doc(hidden)]
 pub use admin::store_info_json;

@@ -5,7 +5,7 @@
 use super::Field;
 use super::write::{Given, given};
 use crate::HttpError;
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use std::collections::{HashMap, HashSet};
 use tripletrail::oxigraph::model::vocab::rdf;
 use tripletrail::oxigraph::model::{
@@ -53,7 +53,7 @@ impl Reading<'_> {
             match h {
                 Term::BlankNode(b) => blanks.push((k, b)),
                 h => {
-                    if let Some(read) = read_as(field, h) {
+                    for read in read_as(field, h) {
                         by_json.entry(read).or_default().push(k);
                     }
                 }
@@ -75,7 +75,7 @@ impl Reading<'_> {
             } else {
                 let json = match g.json {
                     Some(json) => Some(canonical(json)),
-                    None => read_as(field, &g.term),
+                    None => read_as(field, &g.term).pop(),
                 };
                 // The first that no other value is, else one that is taken: it is given twice.
                 let same = json.and_then(|j| by_json.get(&j));
@@ -211,26 +211,36 @@ impl Reading<'_> {
 }
 
 /// What a record gives for a value that is no blank node, to compare: its JSON, or its text and
-/// language.
-fn read_as(field: &Field, t: &Term) -> Option<String> {
-    match t {
-        Term::Literal(l) if field.lang() => Some(format!(
-            "{}@{}",
-            l.language().unwrap_or_default(),
-            l.value()
-        )),
+/// language. For a number that a double cannot hold also the nearest double, as which most
+/// clients read it and send it back.
+fn read_as(field: &Field, t: &Term) -> Vec<String> {
+    let v = match t {
+        Term::Literal(l) if field.lang() => {
+            return vec![format!(
+                "{}@{}",
+                l.language().unwrap_or_default(),
+                l.value()
+            )];
+        }
         _ if field.lang() => None,
-        t => crate::ogc::value(t).map(|v| canonical(&v)),
+        t => crate::ogc::value(t),
+    };
+    let mut out: Vec<String> = v.iter().map(canonical).collect();
+    if let Some(Value::Number(n)) = v
+        && let Some(double) = n.as_f64().and_then(Number::from_f64)
+    {
+        let double = canonical(&Value::Number(double));
+        if !out.contains(&double) {
+            out.push(double);
+        }
     }
+    out
 }
 
 /// A JSON value to compare: `400.0` and `400` are the same, as clients write one for the other.
 fn canonical(v: &Value) -> String {
     match v {
-        Value::Number(n) => match (n.as_i64(), n.as_f64()) {
-            (None, Some(f)) if f.fract() == 0.0 && f.abs() < 9e15 => (f as i64).to_string(),
-            _ => n.to_string(),
-        },
+        Value::Number(n) => crate::json_number::plain(n.as_str()).unwrap_or_else(|| n.to_string()),
         v => v.to_string(),
     }
 }
