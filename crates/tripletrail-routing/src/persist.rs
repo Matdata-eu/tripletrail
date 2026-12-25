@@ -6,6 +6,7 @@ use crate::cch::Cch;
 use crate::ch::ContractionHierarchy;
 use crate::graph::{EdgeRow, FxMap, Graph, InternedGraph};
 use std::hash::Hash;
+use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"OXGRAPH1";
 
@@ -92,11 +93,11 @@ impl<K: Hash + Eq + Clone> InternedGraph<K> {
         w.0.extend_from_slice(MAGIC);
         w.u8(u8::from(directed));
         w.u64(self.vertices.len() as u64);
-        for v in &self.vertices {
+        for v in self.vertices.iter() {
             w.str(&key(v));
         }
         w.u64(self.edges.len() as u64);
-        for e in &self.edges {
+        for e in self.edges.iter() {
             w.str(&key(e));
         }
         w.u64(self.rows.len() as u64);
@@ -206,9 +207,9 @@ impl<K: Hash + Eq + Clone> InternedGraph<K> {
         Some((
             Self {
                 graph,
-                vertex_ids,
-                vertices,
-                edges,
+                vertex_ids: Arc::new(vertex_ids),
+                vertices: Arc::new(vertices),
+                edges: Arc::new(edges),
                 rows,
             },
             directed,

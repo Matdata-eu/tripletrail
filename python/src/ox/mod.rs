@@ -14,5 +14,6 @@ pub mod dataset;
 pub mod errors;
 pub mod io;
 pub mod model;
+pub mod notes;
 pub mod sparql;
 pub mod thread_bound;

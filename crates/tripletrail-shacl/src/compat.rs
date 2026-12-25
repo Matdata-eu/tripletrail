@@ -37,6 +37,14 @@
 //! `compat:maybe` value is unknown. `compat:anyEdge true` passes every edge, one without a
 //! value too. With several vehicle values, what any of them accepts is accepted.
 //!
+//! **Implied values.** `compat:implied [ compat:when <shape> ; compat:value ex:LevelN ]` says
+//! what it means that an edge has no value, where other data tells (#979): an edge without a
+//! value that conforms to the SHACL Core shape `compat:when` counts as one with the
+//! `compat:value`, or passes the rule when there is none. Where no `compat:when` holds,
+//! `compat:noneValue` and `compat:whenMissing` say what a missing value means. Of several that
+//! hold, the edge has all the values, and one without a value passes. How a value compares is
+//! known when the rules are compiled, so only the `compat:when` shapes are checked per edge.
+//!
 //! **Ordered categories.** With `compat:rank` (one or more SHACL paths, read in the rules
 //! graph from a category to a number), a range constraint compares categories by their
 //! ranks: an edge value is accepted when, for every rank, it is at least (`sh:minInclusive`;
@@ -62,12 +70,11 @@
 //! property shape per checked rule (and an `sh:or` for `sh:hasValue` rules where a missing
 //! value passes).
 
-use crate::ShaclError;
-use crate::ValidationResult;
 use crate::graph::DataGraph;
 use crate::path::{Path, write_list};
 use crate::value::number;
 use crate::vocab::{rdf, sh};
+use crate::{ShaclError, Shapes, ValidationResult, Validator};
 use oxigraph::model::{BlankNode, Graph, Literal, NamedNode, NamedNodeRef, Term, Triple};
 use std::collections::{BTreeSet, HashMap};
 
@@ -100,6 +107,9 @@ terms! {
     ACCEPTS = "accepts",
     MAYBE = "maybe",
     ANY_EDGE = "anyEdge",
+    IMPLIED = "implied",
+    WHEN = "when",
+    VALUE = "value",
 }
 
 /// Rules compiled for one vehicle.
@@ -334,6 +344,7 @@ pub fn compile_with(
         sources: HashMap::new(),
         messages: HashMap::new(),
         values: Vec::new(),
+        edge: None,
     };
     let shape: Term = root.map_or_else(blank, Term::from);
     add(&mut c.g, &shape, rdf::TYPE, sh::NODE_SHAPE.into_owned());
@@ -438,6 +449,52 @@ impl Choice {
     }
 }
 
+/// What a missing edge value means where other data says so (`compat:implied`, #979).
+struct Implied {
+    /// The shape of an edge it is for.
+    when: Term,
+    /// The values such an edge counts as having; none: it passes the rule.
+    values: Vec<Term>,
+}
+
+impl Implied {
+    /// Those of `rule`.
+    fn of(rules: &dyn DataGraph, rule: &Term) -> Result<Vec<Self>, ShaclError> {
+        let mut nodes = Vec::new();
+        rules.objects(rule, IMPLIED, &mut nodes);
+        nodes.sort_by_cached_key(Term::to_string);
+        let of = |node: &Term| {
+            let (mut when, mut values) = (Vec::new(), Vec::new());
+            rules.objects(node, WHEN, &mut when);
+            rules.objects(node, VALUE, &mut values);
+            values.sort_by_cached_key(Term::to_string);
+            match when.pop() {
+                Some(shape) if when.is_empty() => Ok(Self {
+                    when: shape,
+                    values,
+                }),
+                _ => Err(bad(
+                    rule,
+                    "a compat:implied has one compat:when, the shape of the edges it is for",
+                )),
+            }
+        };
+        nodes.iter().map(of).collect()
+    }
+}
+
+/// What a rule says of an edge without a value, once its values are compared.
+struct Absent<'a> {
+    edge_path: &'a Path,
+    /// Whether such an edge passes where no `compat:implied` applies.
+    passes: bool,
+    implied: Vec<Implied>,
+    /// The vehicle's values.
+    values: &'a [Term],
+    /// What the rule's results say.
+    message: Message,
+}
+
 struct Compiler<'a> {
     rules: &'a dyn DataGraph,
     vehicles: &'a dyn DataGraph,
@@ -456,6 +513,8 @@ struct Compiler<'a> {
     messages: HashMap<Term, Message>,
     /// The vehicle values of every shape compiled so far, for a record to name its fields'.
     values: Vec<Term>,
+    /// Read in place of the rule's edge path, to compare a `compat:value`.
+    edge: Option<Path>,
 }
 
 /// A path as a message shows it: in SPARQL syntax, each IRI by its local name
@@ -552,7 +611,12 @@ impl Compiler<'_> {
                 .object(rule, p)
                 .ok_or_else(|| bad(rule, &format!("missing {p}")))
         };
-        let edge_path = Path::parse(rules, &required(EDGE_PATH)?)?;
+        let stated = Path::parse(rules, &required(EDGE_PATH)?)?;
+        // With a path in its place, the edge has a value: nothing is implied.
+        let (edge_path, implied) = match &self.edge {
+            Some(path) => (path.clone(), Vec::new()),
+            None => (stated, Implied::of(rules, rule)?),
+        };
         let kind = Kind::parse(&required(CONSTRAINT)?).ok_or_else(|| {
             bad(
                 rule,
@@ -577,7 +641,9 @@ impl Compiler<'_> {
         let mut fields = Vec::new();
         rules.objects(rule, FIELD, &mut fields);
         if !fields.is_empty() {
-            return self.record(rule, shape, depth, &edge_path, kind, missing, fields);
+            return self.record(
+                rule, shape, depth, &edge_path, kind, missing, implied, fields,
+            );
         }
 
         let vehicle_path = Path::parse(rules, &required(VEHICLE_PATH)?)?;
@@ -626,6 +692,15 @@ impl Compiler<'_> {
         let name = name(rules, rule, &vehicle_path, &edge_path);
         let needs = Message::needs(&name, kind, &values, &maybe, factor, !ranks.is_empty())
             .missing(missing);
+        // What an edge without a value gets is said once, by `absent` when something is implied.
+        let settled = missing_passes || !implied.is_empty();
+        let absent = |message: &Message| Absent {
+            edge_path: &edge_path,
+            passes: missing_passes,
+            implied,
+            values: &all_values,
+            message: message.clone(),
+        };
         if self.unknown == Unknown::Pass {
             values.extend(maybe);
         }
@@ -651,8 +726,9 @@ impl Compiler<'_> {
             add(g, &p, sh::MAX_COUNT, Literal::from(0));
             add(g, shape, sh::PROPERTY, p.clone());
             let message = Message::absent(&name, &all_values);
+            let absent = absent(&message);
             self.source(rule, &[p], &all_values, message);
-            return Ok(true);
+            return self.absent(rule, shape, kind, absent).map(|()| true);
         }
         if !ranks.is_empty() {
             let Some((accepted, rejected)) = ranked(rules, rule, &ranks, &values, kind, factor)?
@@ -670,11 +746,14 @@ impl Compiler<'_> {
             } else {
                 let list = write_list(g, accepted);
                 add(g, &p, sh::IN, list);
-                add(g, &p, sh::MIN_COUNT, Literal::from(1));
+                if !settled {
+                    add(g, &p, sh::MIN_COUNT, Literal::from(1));
+                }
             }
             add(g, shape, sh::PROPERTY, p.clone());
+            let absent = absent(&needs);
             self.source(rule, &[p], &all_values, needs);
-            return Ok(true);
+            return self.absent(rule, shape, kind, absent).map(|()| true);
         }
         match kind {
             Kind::MinInclusive | Kind::MinExclusive | Kind::MaxInclusive | Kind::MaxExclusive => {
@@ -701,7 +780,7 @@ impl Compiler<'_> {
                 };
                 let p = property(g);
                 add(g, &p, kind.component(), bound);
-                if !missing_passes {
+                if !settled {
                     add(g, &p, sh::MIN_COUNT, Literal::from(1));
                 }
                 add(g, shape, sh::PROPERTY, p.clone());
@@ -711,7 +790,7 @@ impl Compiler<'_> {
                 let p = property(g);
                 let list = write_list(g, values);
                 add(g, &p, sh::IN, list);
-                if !missing_passes {
+                if !settled {
                     add(g, &p, sh::MIN_COUNT, Literal::from(1));
                 }
                 add(g, shape, sh::PROPERTY, p.clone());
@@ -728,7 +807,7 @@ impl Compiler<'_> {
                     add(g, &has, sh::QUALIFIED_VALUE_SHAPE, q);
                     add(g, &has, sh::QUALIFIED_MIN_COUNT, Literal::from(1));
                 }
-                if missing_passes {
+                if settled {
                     let absent = property(g);
                     add(g, &absent, sh::MAX_COUNT, Literal::from(0));
                     let either = write_list(g, vec![absent.clone(), has.clone()]);
@@ -740,8 +819,185 @@ impl Compiler<'_> {
                 made.push(has);
             }
         }
+        let absent = absent(&needs);
         self.source(rule, &made, &all_values, needs);
-        Ok(true)
+        self.absent(rule, shape, kind, absent).map(|()| true)
+    }
+
+    /// Adds to the node shape `shape` what `rule` says of an edge without a value where
+    /// something is implied (#979): one `sh:or` per `compat:implied` that fails the vehicle,
+    /// which an edge it applies to does not pass, and, where a missing value fails, one that
+    /// only an edge with a `compat:implied` passes. Every other edge passes them all, so an
+    /// edge fails at most one of the two kinds, whose message says why.
+    fn absent(
+        &mut self,
+        rule: &Term,
+        shape: &Term,
+        kind: Kind,
+        absent: Absent<'_>,
+    ) -> Result<(), ShaclError> {
+        let Absent {
+            edge_path,
+            passes,
+            implied,
+            values,
+            message,
+        } = absent;
+        // Those that pass whatever else applies, those that pass, and those that fail.
+        let (mut settle, mut fit, mut fail) = (Vec::new(), Vec::new(), Vec::new());
+        for i in implied {
+            self.copy_shape(rule, &i.when)?;
+            if i.values.is_empty() {
+                settle.push(i.when);
+            } else if self.compares(rule, &i.values)? {
+                // With sh:hasValue one of the edge's values is enough.
+                if kind == Kind::HasValue {
+                    settle.push(i.when);
+                } else {
+                    fit.push(i.when);
+                }
+            } else {
+                fail.push(i);
+            }
+        }
+        let mut checks = Vec::new();
+        if !passes && !(settle.is_empty() && fit.is_empty() && fail.is_empty()) {
+            let applies = fit.iter().chain(fail.iter().map(|i| &i.when)).cloned();
+            checks.push((
+                applies.collect(),
+                message.clone().missing(self.lacking(rule)),
+            ));
+        }
+        for i in &fail {
+            let g = &mut self.g;
+            let other = blank();
+            add(g, &other, sh::NOT, i.when.clone());
+            checks.push((vec![other], message.clone().implied(&i.values)));
+        }
+        for (passing, message) in checks {
+            let g = &mut self.g;
+            let has = blank();
+            let path = edge_path.write(g);
+            add(g, &has, sh::PATH, path);
+            add(g, &has, sh::MIN_COUNT, Literal::from(1));
+            let mut any: Vec<Term> = vec![has.clone()];
+            any.extend(settle.iter().cloned());
+            any.extend::<Vec<Term>>(passing);
+            let any = write_list(g, any);
+            add(g, shape, sh::OR, any);
+            self.source(rule, &[has], values, message);
+        }
+        Ok(())
+    }
+
+    /// What the message of a rule says of an edge without a value that does not pass.
+    fn lacking(&self, rule: &Term) -> Missing {
+        match self.rules.object(rule, WHEN_MISSING) {
+            Some(t) if t.as_ref() == UNKNOWN.into() => Missing::Unknown,
+            _ => Missing::Fail,
+        }
+    }
+
+    /// Whether an edge with `values` passes `rule`: the rule, compiled as it is for the edges,
+    /// is checked on a node that has them.
+    fn compares(&self, rule: &Term, values: &[Term]) -> Result<bool, ShaclError> {
+        if self.rules.has_object(rule, FIELD) {
+            return Err(bad(
+                rule,
+                "a compat:implied of a rule with compat:field has no compat:value",
+            ));
+        }
+        let has = NamedNode::from(VALUE);
+        let mut c = Compiler {
+            rules: self.rules,
+            vehicles: self.vehicles,
+            vehicle: self.vehicle,
+            g: Graph::new(),
+            reads: BTreeSet::new(),
+            vehicle_reads: BTreeSet::new(),
+            vehicle_values: Vec::new(),
+            unknown: self.unknown,
+            open: false,
+            rule: None,
+            sources: HashMap::new(),
+            messages: HashMap::new(),
+            values: Vec::new(),
+            edge: Some(Path::Predicate(has.clone())),
+        };
+        let (shape, edge) = (blank(), blank());
+        add(&mut c.g, &shape, rdf::TYPE, sh::NODE_SHAPE.into_owned());
+        c.rule(rule, &shape, 0)?;
+        let mut data = Graph::new();
+        for v in values {
+            add(&mut data, &edge, has.as_ref(), v.clone());
+        }
+        let shapes = Shapes::compile_with(&c.g, std::slice::from_ref(&shape))?;
+        let Some(id) = shapes.shape(&shape) else {
+            unreachable!("compiled just now")
+        };
+        Ok(Validator::new(&shapes, &data).conforms_to(&edge, id))
+    }
+
+    /// Copies the shape `node` of the rules graph, with the shapes and lists it refers to, into
+    /// the compiled graph, which then says all that is checked. Its targets are left out: it is
+    /// for the edges.
+    fn copy_shape(&mut self, rule: &Term, node: &Term) -> Result<(), ShaclError> {
+        let mut todo = vec![(node.clone(), false)];
+        let mut seen = BTreeSet::new();
+        while let Some((at, list_of_shapes)) = todo.pop() {
+            if !seen.insert(at.to_string()) {
+                continue;
+            }
+            let mut out = Vec::new();
+            if !matches!(at, Term::Literal(_)) {
+                self.rules.outgoing(&at, &mut out);
+            }
+            if out.is_empty() && at == *node {
+                return Err(bad(
+                    rule,
+                    &format!("compat:when {node} is not a shape of the rules graph"),
+                ));
+            }
+            for (p, o) in out {
+                let p = p.as_ref();
+                if p == sh::SPARQL || p == sh::RULE {
+                    return Err(bad(
+                        rule,
+                        "compat:when is a SHACL Core shape, without SPARQL",
+                    ));
+                }
+                if [
+                    sh::TARGET,
+                    sh::TARGET_NODE,
+                    sh::TARGET_CLASS,
+                    sh::TARGET_SUBJECTS_OF,
+                    sh::TARGET_OBJECTS_OF,
+                    sh::TARGET_WHERE,
+                ]
+                .contains(&p)
+                {
+                    continue;
+                }
+                let shapes =
+                    [sh::AND, sh::OR, sh::XONE].contains(&p) || list_of_shapes && p == rdf::REST;
+                let is_shape = list_of_shapes && p == rdf::FIRST
+                    || [
+                        sh::NODE,
+                        sh::PROPERTY,
+                        sh::NOT,
+                        sh::QUALIFIED_VALUE_SHAPE,
+                        sh::SOME_VALUE,
+                        sh::MEMBER_SHAPE,
+                        sh::REIFIER_SHAPE,
+                    ]
+                    .contains(&p);
+                if matches!(o, Term::BlankNode(_)) || is_shape || shapes {
+                    todo.push((o.clone(), shapes));
+                }
+                add(&mut self.g, &at, p, o);
+            }
+        }
+        Ok(())
     }
 
     /// A rule with `compat:field` sub-rules, over the records `edge_path` reaches.
@@ -754,6 +1010,7 @@ impl Compiler<'_> {
         edge_path: &Path,
         kind: Kind,
         missing: Missing,
+        implied: Vec<Implied>,
         mut fields: Vec<Term>,
     ) -> Result<bool, ShaclError> {
         let fail_when_missing = missing == Missing::Fail
@@ -799,6 +1056,14 @@ impl Compiler<'_> {
         }
         self.unknown = unknown;
         let message = Message::record(label(self.rules, rule).as_deref(), kind, edge_path, &values);
+        let absent = Absent {
+            edge_path,
+            passes: !fail_when_missing,
+            implied,
+            values: &values,
+            message: message.clone(),
+        };
+        let settled = !fail_when_missing || !absent.implied.is_empty();
         let mut made = Vec::new();
         let g = &mut self.g;
         let p = blank();
@@ -817,7 +1082,7 @@ impl Compiler<'_> {
             // One record passes (and applies).
             add(g, &p, sh::QUALIFIED_VALUE_SHAPE, passes);
             add(g, &p, sh::QUALIFIED_MIN_COUNT, Literal::from(1));
-            if fail_when_missing {
+            if !settled {
                 add(g, shape, sh::PROPERTY, p);
             } else {
                 let absent = blank();
@@ -841,13 +1106,13 @@ impl Compiler<'_> {
                 passes
             };
             add(g, &p, sh::NODE, each);
-            if fail_when_missing {
+            if !settled {
                 add(g, &p, sh::MIN_COUNT, Literal::from(1));
             }
             add(g, shape, sh::PROPERTY, p);
         }
         self.source(rule, &made, &values, message);
-        Ok(true)
+        self.absent(rule, shape, kind, absent).map(|()| true)
     }
 }
 
@@ -893,6 +1158,8 @@ struct Message {
     with_edge: bool,
     /// What an edge without a value gets.
     missing: Missing,
+    /// What a missing value counts as here (`compat:implied`).
+    implied: Option<String>,
 }
 
 impl Message {
@@ -928,11 +1195,18 @@ impl Message {
             ),
             with_edge: true,
             missing: Missing::Pass,
+            implied: None,
         }
     }
 
     fn missing(mut self, missing: Missing) -> Self {
         self.missing = missing;
+        self
+    }
+
+    /// Of an edge without a value that counts as having `values`.
+    fn implied(mut self, values: &[Term]) -> Self {
+        self.implied = Some(short_values(values));
         self
     }
 
@@ -945,6 +1219,7 @@ impl Message {
             ),
             with_edge: true,
             missing: Missing::Pass,
+            implied: None,
         }
     }
 
@@ -967,11 +1242,15 @@ impl Message {
             text,
             with_edge: false,
             missing: Missing::Pass,
+            implied: None,
         }
     }
 
     /// The message without the edge's value, as the shape's `sh:message`.
     fn text(&self) -> String {
+        if let Some(v) = &self.implied {
+            return format!("{}; an edge without a value counts as {v} here", self.text);
+        }
         match self.missing {
             Missing::Pass => self.text.clone(),
             Missing::Fail => format!("{}; an edge without a value fails", self.text),
@@ -986,7 +1265,10 @@ impl Message {
         }
         match edge {
             Some(e) => format!("{}, the edge has {}", self.text, short_value(e)),
-            None => format!("{}, the edge has none", self.text),
+            None => match &self.implied {
+                Some(v) => format!("{}, the edge has none, which counts as {v}", self.text),
+                None => format!("{}, the edge has none", self.text),
+            },
         }
     }
 }

@@ -70,6 +70,36 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   in it, written as `[ ... ]` or made by a sequence path such as `ex:vendor/ex:country`, count by
   where they stand, not by name, so the same sub-select finds its graph again.
 
+### What a write costs
+
+A write whose predicates the edge sub-select does not read leaves the cached network as it is.
+After any other write, the next query brings the network up to date (#1732): it finds the edges
+that the changed triples lead to, evaluates the sub-select for those edges only, and puts their
+rows in the place of the old ones. The network is the same as one built from nothing. On a
+generated grid, in memory, on 4 cores, the first route after one road's speed changed takes:
+
+| Roads | Whole network built | One changed speed | 1,000 changed speeds | One road closed |
+|---|---|---|---|---|
+| 79,600 | 480 ms | 9 ms | 25 ms | 110 ms |
+| 1,001,112 | 6.6 s | 0.17 s | 0.18 s | 2.4 s |
+
+A road that is new, or gone, costs more than a changed one, because the vertices and edges are
+numbered again. With `tt:engine "ch"` the hierarchy is customized for the new costs too, which
+then takes most of the time.
+
+The whole network is built again when:
+
+- more than a tenth of its edges (and more than 100) are touched, or more than 10,000 triples
+  that the sub-select reads have changed since the network was last used;
+- the changes are not known: after a bulk load or a compaction, after thousands of other writes, with
+  `--store oxigraph`, or for a caller under row rules;
+- the edges can't be told from the changed triples. That is so when `?id` is computed
+  (`BIND(IRI(…) AS ?id)`) rather than read from a triple, and when the sub-select has a `+`, `*`
+  or `?` path, a negated path, a variable predicate, `GROUP BY`, `LIMIT`, `OFFSET`, a sub-select,
+  `SERVICE`, or `RAND`, `NOW`, `UUID`, `STRUUID` or `BNODE`;
+- a changed triple has no path of triple patterns to `?id`, such as a factor for all roads kept
+  on one node.
+
 ### Which graphs are read
 
 The sub-selects read the graphs that the calling query reads: those of its `FROM` and `FROM NAMED`,
@@ -366,7 +396,8 @@ instead of rebuilding. On the generated 230k-vertex network, the first contracte
 engine (`load`, `load_quads`, `update`) mark the saved networks stale, unless an update only
 restates what is there (deletes and inserts the same triples). Writes made directly on the store
 do not, so don't make any while using a network directory. Networks with `?c_*` columns are
-saved too; ones with capacities or geometries are not. A saved hierarchy is checked and
+saved too; ones with capacities or geometries are not, nor is a network brought up to date after a
+write, so a restart after that builds it again. A saved hierarchy is checked and
 customized only when a query first uses it, so a restarted engine answers Dijkstra without it.
 
 ### Network state
@@ -494,7 +525,8 @@ alternative and repeated paths), and a `compat:constraint`: `sh:minInclusive`,
 `sh:minExclusive` (every edge value at least, or above, the vehicle's), `sh:maxInclusive`,
 `sh:maxExclusive` (at most, below), `sh:hasValue` (the edge has one of the vehicle's values)
 or `sh:in` (every edge value is one of the vehicle's). An edge without a value passes, unless
-`compat:whenMissing compat:Fail` (or `compat:Unknown`, [below](#when-the-data-does-not-say)); `compat:noneValue` names a vehicle value meaning "also runs
+`compat:whenMissing compat:Fail` (or `compat:Unknown`, [below](#when-the-data-does-not-say)) or
+[other data tells what it means](#when-other-data-tells-what-a-missing-value-means); `compat:noneValue` names a vehicle value meaning "also runs
 where the edge has none" (a bi-mode train on a line without a contact line), and
 `compat:factor` scales the vehicle's value for a numeric comparison (units). A rule the
 vehicle has no value for is not checked; a vehicle with no value for any rule (one that is
@@ -545,6 +577,37 @@ INSERT DATA { GRAPH ex:rinf { rinf:wheelSetGauge compat:whenMissing compat:Unkno
 
 What a failure means (a technical limit, an operating rule) is not for the engine to know: give
 the rules a property of your own, and join it on `tt:rule` from the rules graph.
+
+#### When other data tells what a missing value means
+
+Some data says that a property does not apply, in another way than leaving it out: a road with
+`ex:notApplicable osm:maxheight` has no height limit, and that is known. A rule with
+`compat:whenMissing compat:Fail` would leave it out all the same. `compat:implied` on the rule says
+what such a missing value means:
+
+```turtle
+ex:height a compat:Rule ; compat:vehiclePath ex:height ; compat:edgePath osm:maxheight ;
+    compat:constraint sh:minInclusive ; compat:whenMissing compat:Fail ;
+    compat:implied [ compat:when [ sh:path ex:notApplicable ; sh:hasValue osm:maxheight ] ] ,
+                   [ compat:when [ sh:path ex:roadClass ; sh:hasValue ex:Motorway ] ;
+                     compat:value 4.5 ] .
+```
+
+| Property of an implied value | Value |
+|---|---|
+| `compat:when` | a SHACL Core shape: the edges without a value that this is for |
+| `compat:value` | the value such an edge counts as having (one or more); without it, the edge passes the rule |
+
+It is only for an edge without a value: an edge's own value goes first. Where no `compat:when`
+applies, `compat:noneValue` and `compat:whenMissing` decide as before. Where several apply, the edge
+counts as having all their values, and one without a `compat:value` passes it. "A missing wire height
+only matters where there is a wire" is
+`compat:implied [ compat:when [ sh:path ex:contactLine ; sh:maxCount 0 ] ]`.
+
+The report says when an implied value fails: `the edge has none, which counts as 2.5`. A
+`compat:field` or `compat:selectBy` sub-rule can have implied values too, and there `compat:when` is
+a shape for the record. The rule that has the `compat:field`s can only have them without a
+`compat:value`.
 
 #### What a vehicle's value stands for
 
@@ -725,7 +788,7 @@ graphs used last, and their memory counts in `--network-cache-mb`. `tt:constrain
 
 What a write does to a filtered graph depends on the predicates it touches, in whichever graph:
 
-- One that the edge sub-select reads drops the network, and its filtered graphs with it.
+- One that the edge sub-select reads drops the filtered graphs, when it changes any edge.
 - One that the shapes or rules read of the edges, any predicate used in the shapes or rules
   graph, and the SHACL and compat vocabularies drop the filtered graph.
 - A vehicle's own properties drop nothing, unless an edge path or the rules graph uses them

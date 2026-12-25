@@ -158,7 +158,7 @@ fn a_query_stops_when_its_client_goes_away() {
         ),
         (
             "update form",
-            format!("POST /kg/sparql HTTP/1.1\r\n{form}"),
+            format!("POST /kg HTTP/1.1\r\n{form}"),
             format!("update={}", encoded(&update)),
         ),
     ];

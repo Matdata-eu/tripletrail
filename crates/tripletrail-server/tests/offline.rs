@@ -101,6 +101,38 @@ fn query_runs_on_data_files() {
     );
 }
 
+/// #2032: the server's warning about two coordinate systems, once and only on standard error.
+#[test]
+fn query_warns_of_two_coordinate_systems() {
+    let dir = scratch("crs");
+    std::fs::write(
+        dir.join("g.ttl"),
+        r#"@prefix geo: <http://www.opengis.net/ont/geosparql#> . @prefix ex: <http://e/> .
+ex:a geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/28992> POINT(155000 463000)"^^geo:wktLiteral .
+ex:b geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/28992> POINT(155001 463000)"^^geo:wktLiteral ."#,
+    )
+    .unwrap();
+    let run = |point: &str| {
+        let query = format!(
+            r#"PREFIX geo: <http://www.opengis.net/ont/geosparql#> PREFIX st: <http://w3id.org/tripletrail/st#>
+SELECT (st:ST_Distance(?a, "{point}"^^geo:wktLiteral) AS ?d) {{ ?g geo:asWKT ?a }} ORDER BY ?g"#
+        );
+        let out = tripletrail(&dir, &["query", "--data", "g.ttl", "--query", &query]);
+        let said = String::from_utf8(out.stderr.clone()).unwrap();
+        (ok(out), said)
+    };
+    let (rows, said) = run("POINT(5.03 52.0378)");
+    assert_eq!(rows, "?d\n\n\n");
+    assert_eq!(said.matches("warning: ").count(), 1, "{said}");
+    assert!(
+        said.contains("Geometries in two coordinate systems, EPSG:28992 and CRS84"),
+        "{said}"
+    );
+    let (rows, said) = run("<http://www.opengis.net/def/crs/EPSG/0/28992> POINT(155000 463000)");
+    assert_eq!(rows.lines().count(), 3, "{rows}");
+    assert!(!said.contains("warning"), "{said}");
+}
+
 #[test]
 fn update_and_dump_a_dataset_on_disk() {
     let dir = scratch("update");
