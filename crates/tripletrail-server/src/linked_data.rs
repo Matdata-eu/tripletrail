@@ -284,6 +284,8 @@ pub(crate) struct Answer<'a> {
     pub(crate) ui: bool,
     /// Whether the tools app is served (#1334): the page's Map and Explore links open it.
     pub(crate) tools: bool,
+    /// The tools the dataset has (`--tools-config`): the page links to no other (#2155).
+    pub(crate) offered: Vec<&'static str>,
     /// The raster tiles under that map and their attribution (`--map-tiles`), if any.
     pub(crate) basemap: Option<(&'a str, &'a str)>,
     /// The server's name, favicon and footer links (#262), for the HTML page.
@@ -423,6 +425,7 @@ fn page(
                     .collect(),
                 live_map: answer.ui,
                 tools: answer.tools,
+                offered: &answer.offered,
                 basemap: answer.basemap,
                 dataset: Some(answer.dataset),
                 page: answer.links.page(),
@@ -494,7 +497,7 @@ fn document(triples: &[Triple], format: RdfFormat) -> Result<Vec<u8>, HttpError>
     }
     let mut writer = serializer.for_writer(Vec::new());
     for triple in triples {
-        writer.write_triple(triple)?;
+        writer.write_triple(triple).map_err(crate::io_to_http)?;
     }
     Ok(writer.finish()?)
 }

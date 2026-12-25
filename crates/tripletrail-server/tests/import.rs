@@ -781,6 +781,60 @@ fn a_semicolon_file_has_its_columns() {
     }
 }
 
+/// #2051: a CSV file that is not in UTF-8 is read as Windows-1252, which holds Latin-1, and the
+/// query it drafts says so.
+#[test]
+fn a_csv_file_in_windows_1252() {
+    let base = start();
+    let csv = b"id;name;l\xe4nge\n1;Li\xe8ge;1,5\n2;K\xf6ln \x80;2,5\n";
+    let (code, body) = post(&base, "/kg/import?name=win.csv", csv);
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        upload["options"],
+        "csv.headers=true,csv.delimiter=;,charset=windows-1252"
+    );
+    assert!(
+        upload["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("l\u{e4}nge"),
+        "{body}"
+    );
+    let query = upload["query"].as_str().unwrap();
+    let lines = lifted(&base, upload["id"].as_str().unwrap(), query, "urn:g").join("\n");
+    assert!(lines.contains("\"Li\u{e8}ge\""), "{lines}");
+    assert!(lines.contains("\"K\u{f6}ln \u{20ac}\""), "{lines}");
+
+    // Named by hand: another name of it, UTF-8, and one that is not read.
+    let read = |charset: &str| {
+        let options = format!("csv.headers=true,csv.delimiter=%253B,charset={charset}");
+        post(
+            &base,
+            &format!("/kg/import?name=win.csv&options={options}"),
+            csv,
+        )
+    };
+    let (code, body) = read("ISO-8859-1");
+    assert!(code == 201 && body.contains("Li\u{e8}ge"), "{body}");
+    let (code, body) = read("utf-8");
+    assert_eq!(code, 422, "{body}");
+    assert!(
+        body.contains("CSV line 1: the file is not in UTF-8"),
+        "{body}"
+    );
+    let (code, body) = read("utf-16");
+    assert_eq!(code, 422, "{body}");
+    assert!(body.contains("UTF-8, windows-1252 or ISO-8859-1"), "{body}");
+    // A file in UTF-8 has no such option.
+    let (_, body) = post(
+        &base,
+        "/kg/import?name=a.csv",
+        "name\nLi\u{e8}ge\n".as_bytes(),
+    );
+    assert!(!body.contains("charset="), "{body}");
+}
+
 /// A zip of the Shapefiles `tracks` and `platforms`.
 const SHAPEFILES: &[u8] = include_bytes!("../../../docs/guide/data/tracks.zip");
 

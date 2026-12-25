@@ -309,12 +309,29 @@ On another platform, or to try a change, `pip install ./python` builds and insta
 from a checkout of the repository (it needs Rust), and `pip install "./python[rdflib]"` with the
 extra.
 
+### Types
+
+The package has type hints, so an editor completes and checks calls, and a type checker such as
+mypy finds a misspelled method or option before the program runs. The classes of pyoxigraph are
+typed as pyoxigraph types them. `Engine.query` returns `QuerySolutions`, `QueryBoolean` or
+`QueryTriples`, whichever fits the query: say which one you expect before you use it.
+
+```python
+rows = e.query("SELECT ?s WHERE { ?s ?p ?o }")
+assert isinstance(rows, ox.QuerySolutions)
+```
+
+A value of a row (`row["s"]`) is typed `Any`, because only the query says what it is.
+
 ## Build
 
 ```sh
-pip install maturin pytest   # and pyoxigraph, rdflib, pyarrow for the tests that use them
+pip install maturin pytest   # and pyoxigraph, rdflib, pyarrow, mypy for the tests that use them
 cd python
 maturin develop --release                      # with on-disk stores (builds RocksDB)
 maturin develop --release --no-default-features  # in memory only, faster to build
 pytest tests
 ```
+
+A change to a class or a signature in `src/` also goes into `tripletrail/_tripletrail.pyi`:
+`tests/test_typing.py` compares the two with mypy's stubtest.

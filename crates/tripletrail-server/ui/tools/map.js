@@ -87,10 +87,19 @@ function takeVersion(v) {
   if (!v) return;
   const before = tileVersion;
   tileVersion = v;
-  if (v !== before || (behind && !catching)) {
-    if (before) catchUp().catch(() => { /* asked again with the next check */ });
-  }
+  if (before && (v !== before || (behind && !catching))) catchUp().catch(() => { /* asked again with the next check */ });
   if (refresher && !behind) refresher.seen(v);
+}
+/** Everything the map shows, asked again (#2070): the tiles (the list of the features in view
+ *  follows them), the counts, the overview and the open feature's card. `asked` by the
+ *  button: the open filters too, which an interval leaves alone under the reader's hands.
+ *  Answers whether the tiles are of the data as it is. */
+async function reload(versionBefore, asked) {
+  // A new version is moving the tiles already, on its way in (takeVersion).
+  const tiles = catching && tileVersion !== versionBefore ? catching : catchUp();
+  if (overview) overview.update();
+  const [current] = await Promise.all([tiles, recountLayers && recountLayers(asked), card && card.load()]);
+  return current;
 }
 /** How long to wait between looks at whether the tiles are of the last write yet, in ms. */
 const CATCH_UP = [250, 500, 1000, 2000, 4000, 8000, 15000];
@@ -127,17 +136,6 @@ function catchUp(now = true) {
 }
 /** Asks for the tiles on the map again, at the current tile version. */
 const askTiles = () => styled((m) => setTiles(m, m.getSource("tripletrail").tiles.map(withVersion)));
-/** Everything the map shows, asked again (#2070): the tiles (the list of the features in view
- *  follows them), the counts, the overview and the open feature's card. `asked` by the button: the open filters
- *  too, which an interval leaves alone under the reader's hands. Answers whether the tiles are
- *  of the data as it is. */
-async function reload(versionBefore, asked) {
-  // A new version is moving the tiles already, on its way in (takeVersion).
-  const tiles = catching && tileVersion !== versionBefore ? catching : catchUp();
-  if (overview) overview.update();
-  const [current] = await Promise.all([tiles, recountLayers && recountLayers(asked), card && card.load()]);
-  return current;
-}
 /** Runs `f` with the map once it has its style: at once, or as soon as it has. A colour or a
  *  filter picked before that would find no layer to go to, and be lost. */
 function styled(f) {

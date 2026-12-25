@@ -2685,6 +2685,8 @@ pub(crate) struct PageLinks<'a> {
     /// Whether the links to the dataset's map and Explore open the tools app at `/~/`
     /// (#1334), rather than the admin UI's pages.
     pub(crate) tools: bool,
+    /// The tools the dataset has (`--tools-config`): no link to another (#2155).
+    pub(crate) offered: &'a [&'static str],
     /// The raster tiles under it and their attribution (`--map-tiles`); none: no base map.
     pub(crate) basemap: Option<(&'a str, &'a str)>,
     /// The dataset, for the links to its map and Explore page (with the web UI).

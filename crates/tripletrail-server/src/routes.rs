@@ -61,6 +61,7 @@ const ADMIN: &[&str] = &[
     "/$/datasets/{}/snapshot",
     "/$/datasets/{}/entailment",
     "/$/datasets/{}/generated-shapes",
+    "/$/datasets/{}/on-violation",
     "/$/datasets/{}/upgrade",
     "/$/backup/{}",
     "/$/compact/{}",

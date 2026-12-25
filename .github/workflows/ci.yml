@@ -309,8 +309,9 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-      # pyoxigraph only for the tests that compare with it.
-      - run: pip install maturin pytest rdflib pyarrow pyoxigraph
+      # pyoxigraph only for the tests that compare with it; mypy (MIT) only for the test that
+      # compares the type stub with the module.
+      - run: pip install maturin pytest rdflib pyarrow pyoxigraph mypy==2.5.0
       # The optional schema tools (#276, EUPL-1.2): installed here only, run by the CLI in a
       # subprocess, never linked in or shipped.
       - name: Schema to RDF with the Python tools

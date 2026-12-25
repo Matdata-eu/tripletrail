@@ -2248,7 +2248,7 @@ pub(crate) fn before(
 }
 
 /// Whether the default view still has an index of a data version [`before`] `now` that the
-/// warm-up has not made for `now` yet: a tile may then be drawn from it (#2070).
+/// warm-up has not made for `now` yet: a tile may then be drawn from it (#2184).
 pub(crate) fn behind(entry: &Entry, now: DataVersion) -> bool {
     let kept = entry.map.facets.lock();
     kept.keys().any(|k| {

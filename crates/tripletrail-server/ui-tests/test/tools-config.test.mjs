@@ -127,3 +127,14 @@ test("the configuration's title, footer, tools and base maps (#45)", async (t) =
   const items = await page.locator(".map-basemap").allInnerTexts();
   assert.ok(items.some((x) => x.includes("Example tiles")), items.join(" | "));
 });
+
+test("the describe page itself links to no tool the dataset lacks (#2155)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/ds/describe?iri=" + encodeURIComponent(EX + "BXS"));
+  await page.locator("[data-open-in]", { hasText: "Open in map" }).waitFor();
+  assert.deepEqual(await page.locator("[data-open-in]").allInnerTexts(), ["Open in map"]);
+  // The page's own parts work as before: its map, its tabs and Copy.
+  await page.locator(".maplibregl-canvas").first().waitFor();
+  assert.ok(await page.getByRole("tab").count() > 1);
+  assert.ok(await page.getByRole("button", { name: "Copy IRI" }).isVisible());
+});

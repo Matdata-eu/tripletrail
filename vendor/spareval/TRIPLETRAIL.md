@@ -142,12 +142,12 @@ version the rest of the workspace uses).
    and `GRAPH ?g { :a :p+ :b }` gives each graph once, however many first steps lead there.
 22. **`LANG` gives the form of RFC 5646** (`src/expression.rs`, `Function::Lang`, with
    `oxttl::language`, #2073): `"en-GB"` for a literal the data has as `en-gb`, as Jena does.
-22. **Integers of up to 128 bits** (#2072, `src/dataset.rs`, `ExpressionTerm::BigIntegerLiteral`,
+23. **Integers of up to 128 bits** (#2072, `src/dataset.rs`, `ExpressionTerm::BigIntegerLiteral`,
    made by `ExpressionTerm::integer`; `src/expression.rs`, `integer_operation`,
    `cmp_big_integers`, `NumericBinaryOperands::BigInteger`; `src/eval.rs`, `Exact`): an integer
    outside 64 bits had no value, and a sum or product that left 64 bits was an error. Integers
    beyond 128 bits are `isNumeric` (`is_big_integer`) and nothing more.
-23. **Tagged strings, `NaN` and `SUBSTR` as Jena** (#2074): a string with a language tag has the
+24. **Tagged strings, `NaN` and `SUBSTR` as Jena** (#2074): a string with a language tag has the
    boolean value of a plain one (`effective_boolean_value`, and
    `boolean_value_of_term` for a dataset that has none for it, as Oxigraph's store; the W3C's proposed test `not-not`
    expects an error there, and is a known failure), `<`, `>`, `<=` and `>=` of numbers

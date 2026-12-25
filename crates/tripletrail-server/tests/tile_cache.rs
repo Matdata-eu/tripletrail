@@ -282,7 +282,7 @@ fn the_tile_urls_name_the_data_they_show() {
 }
 
 /// After a write a tile may be drawn from the data before it, until the map's indexes are
-/// brought up to date. The version's answer says so (#2070), so that a page knows when to ask
+/// brought up to date. The version's answer says so (#2184), so that a page knows when to ask
 /// its tiles once more: those asked once `tilesBehind` is false are of the data as it is.
 #[test]
 fn the_version_says_whether_tiles_are_behind_the_last_write() {

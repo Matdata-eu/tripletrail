@@ -6,7 +6,7 @@ use oxiri::{Iri, IriParseError};
 use oxrdf::BaseDirection;
 use oxrdf::vocab::rdf;
 use oxrdf::{BlankNode, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
-use quick_xml::escape::{EscapeError, resolve_xml_entity, unescape_with};
+use quick_xml::escape::{EscapeError, partial_escape, resolve_xml_entity, unescape_with};
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::*;
 use quick_xml::name::{
@@ -14,7 +14,7 @@ use quick_xml::name::{
 };
 use quick_xml::{Error, NsReader, Writer, XmlVersion};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufReader, Read};
 use std::str;
 #[cfg(feature = "async-tokio")]
@@ -219,6 +219,7 @@ impl RdfXmlParser {
             }],
             custom_entities: EntityRegistry::default(),
             in_literal_depth: 0,
+            literal_namespaces: LiteralNamespaces::default(),
             known_rdf_id: HashSet::new(),
             is_end: false,
             lenient: self.lenient,
@@ -815,11 +816,53 @@ enum RdfXmlState {
     },
 }
 
+/// tripletrail: the namespaces declared so far on the open elements of an XML literal, for
+/// [exclusive canonicalization](https://www.w3.org/TR/xml-exc-c14n/): each element declares only
+/// what its own name and attributes use and no open element has declared already.
+#[derive(Default)]
+struct LiteralNamespaces {
+    /// The namespaces declared for a prefix, the innermost last. The default one has prefix `""`.
+    by_prefix: HashMap<String, Vec<String>>,
+    /// The prefixes each open element declares.
+    open: Vec<Vec<String>>,
+}
+
+impl LiteralNamespaces {
+    /// Opens an element that uses these prefixes, and returns what it has to declare.
+    fn open(&mut self, used: BTreeMap<String, String>) -> Vec<(String, String)> {
+        let declared = used
+            .into_iter()
+            .filter(|(prefix, namespace)| {
+                let current = self.by_prefix.get(prefix).and_then(|n| n.last());
+                current.map_or("", String::as_str) != namespace
+            })
+            .collect::<Vec<_>>();
+        for (prefix, namespace) in &declared {
+            self.by_prefix
+                .entry(prefix.clone())
+                .or_default()
+                .push(namespace.clone());
+        }
+        self.open
+            .push(declared.iter().map(|(prefix, _)| prefix.clone()).collect());
+        declared
+    }
+
+    fn close(&mut self) {
+        for prefix in self.open.pop().unwrap_or_default() {
+            if let Some(namespaces) = self.by_prefix.get_mut(&prefix) {
+                namespaces.pop();
+            }
+        }
+    }
+}
+
 struct InternalRdfXmlParser<R> {
     reader: NsReader<R>,
     state: Vec<RdfXmlState>,
     custom_entities: EntityRegistry,
     in_literal_depth: usize,
+    literal_namespaces: LiteralNamespaces,
     known_rdf_id: HashSet<String>,
     is_end: bool,
     lenient: bool,
@@ -968,24 +1011,64 @@ impl<R> InternalRdfXmlParser<R> {
         if let Some(RdfXmlState::ParseTypeLiteralPropertyElt { writer, .. }) = self.state.last_mut()
         {
             let mut clean_event = BytesStart::new(event.name().into_inner().to_owned());
-            for attr in event.attributes() {
-                clean_event.push_attribute(attr.map_err(Error::InvalidAttr)?);
+            // tripletrail: exclusive canonical form, so that the literal does not depend on the
+            // prefixes the document around it declares (#2081).
+            let resolver = self.reader.resolver();
+            let mut used = BTreeMap::new();
+            match resolver.resolve_element(event.name()).0 {
+                ResolveResult::Bound(namespace) => {
+                    let prefix = event.name().prefix().map_or("", |p| p.into_inner());
+                    used.insert(prefix.to_owned(), namespace.into_inner().to_owned());
+                }
+                // Unprefixed and in no namespace: undoes a default one declared further out.
+                ResolveResult::Unbound => {
+                    used.insert(String::new(), String::new());
+                }
+                ResolveResult::Unknown(_) => (),
             }
+            let mut attributes = Vec::new();
+            for attr in event.attributes() {
+                let attr = attr.map_err(Error::InvalidAttr)?;
+                if attr.key.as_namespace_binding().is_some() {
+                    continue;
+                }
+                let (namespace, local_name) = resolver.resolve_attribute(attr.key);
+                let namespace = if let ResolveResult::Bound(namespace) = namespace {
+                    if let Some(prefix) = attr.key.prefix() {
+                        used.insert(
+                            prefix.into_inner().to_owned(),
+                            namespace.into_inner().to_owned(),
+                        );
+                    }
+                    namespace.into_inner()
+                } else {
+                    ""
+                };
+                attributes.push((namespace, local_name.into_inner(), attr));
+            }
+            used.remove("xml"); // Always declared
+            attributes.sort_by_key(|(namespace, local_name, _)| (*namespace, *local_name));
             if self.in_literal_depth == 0 {
-                for (prefix, namespace) in self.reader.resolver().bindings() {
+                for (_, namespace) in resolver.bindings() {
                     let namespace = namespace.into_inner();
                     if let Err(error) = Iri::parse(namespace) {
                         return Err(RdfXmlSyntaxError::invalid_iri(namespace.into(), error).into());
                     }
-                    let name = match prefix {
-                        PrefixDeclaration::Default => Cow::Borrowed("xmlns"),
-                        PrefixDeclaration::Named(name) => Cow::Owned(format!("xmlns:{name}")),
-                    };
-                    clean_event.push_attribute(Attribute {
-                        key: QName(&name),
-                        value: Cow::Borrowed(namespace),
-                    });
                 }
+            }
+            for (prefix, namespace) in self.literal_namespaces.open(used) {
+                let name = if prefix.is_empty() {
+                    Cow::Borrowed("xmlns")
+                } else {
+                    Cow::Owned(format!("xmlns:{prefix}"))
+                };
+                clean_event.push_attribute(Attribute {
+                    key: QName(&name),
+                    value: Cow::Owned(namespace),
+                });
+            }
+            for (_, _, attr) in attributes {
+                clean_event.push_attribute(attr);
             }
             writer.write_event(Event::Start(clean_event))?;
             self.in_literal_depth += 1;
@@ -1508,6 +1591,7 @@ impl<R> InternalRdfXmlParser<R> {
             };
             writer.write_event(Event::End(BytesEnd::new(event.name().into_inner())))?;
             self.in_literal_depth -= 1;
+            self.literal_namespaces.close();
             return Ok(());
         }
 
@@ -1535,7 +1619,8 @@ impl<R> InternalRdfXmlParser<R> {
                 }
             }
             Some(RdfXmlState::ParseTypeLiteralPropertyElt { writer, .. }) => {
-                writer.write_event(Event::Text(BytesText::new(&text)))?;
+                // tripletrail: quotes stay as they are in text, as in canonical XML.
+                writer.write_event(Event::Text(BytesText::from_escaped(partial_escape(&text))))?;
                 Ok(())
             }
             _ => {

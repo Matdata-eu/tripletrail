@@ -2033,7 +2033,7 @@ fn with_tile_version(reply: &mut Reply, state: &State, entry: &Entry) {
 /// `GET /{ds}/tiles/version` (#869): the [tile version](tile_version) and the data version,
 /// never kept, with the token as its tag; it reads the data version only, never the
 /// collections, so it stays quick while they are made again after a write. `tilesBehind` says
-/// that tiles may still be drawn from the data before the last write (#2070), and the warm-up
+/// that tiles may still be drawn from the data before the last write (#2184), and the warm-up
 /// that ends it is started: a page that shows them asks again until it is false. A limited
 /// view's tiles never are.
 fn version_reply(

@@ -597,6 +597,10 @@ curl -s http://localhost:7878/ds/query -H 'Accept: application/ld+json' \
 [{"@id":"https://example.org/rail#ANT","https://example.org/rail#code":[{"@value":"ANT"}]}]
 ```
 
+RDF/XML (`.rdf`) writes each predicate as an element, so it can't hold a predicate such as
+`https://example.org/12`: the command or the server then says which one it is, instead of writing
+a file that no tool reads.
+
 A large file goes over the network faster gzipped. Send it with `Content-Encoding: gzip`, as to
 Fuseki, and the server unpacks it:
 

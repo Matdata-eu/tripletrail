@@ -464,7 +464,7 @@ is refused with an error.
 
 General options: `location`, `content`, `media-type`, `triplifier` (matched on `csv`,
 `json`, `xml`, `yaml`, `spreadsheet` or `xls`, `text`, `html`, `markdown` or `md`, `shapefile` or `shp`, `kml`, `gpx`, `zip`, `tar` or `archive`), `root`, `namespace`, `blank-nodes`,
-`null-string`, `trim-strings`, `charset` (UTF-8 only, except for [Shapefiles](#shapefiles); a byte order mark is skipped),
+`null-string`, `trim-strings`, `charset` (UTF-8, and for CSV and text files also `windows-1252`, which holds `ISO-8859-1`; for [Shapefiles](#shapefiles) any encoding; a byte order mark is skipped),
 `slice`. Others are ignored.
 
 `slice=true`, for CSV: the pattern runs on the root with `slice.rows` rows at a time (10,000
