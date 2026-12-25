@@ -58,6 +58,100 @@ export function toValues(result) {
   );
 }
 
+const RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+
+const namedNode = (value) => ({ termType: "NamedNode", value });
+
+/**
+ * An IRI, as a value for `bindings`: `iri("https://example.org/BXC")`. The full IRI, without
+ * angle brackets; a prefixed name (`ex:BXC`) is not expanded.
+ */
+export function iri(value) {
+  // What an IRI may not hold: a `>` in it would end it early.
+  if (typeof value !== "string" || !/^[a-z][a-z0-9+.-]*:[^\x00-\x20<>"{}|^`\\]*$/i.test(value)) {
+    throw new TypeError(`not an absolute IRI: ${value}`);
+  }
+  return namedNode(value);
+}
+
+/**
+ * A literal, as a value for `bindings`: text as it is, whatever characters it holds, and a
+ * number, `bigint` or boolean with its datatype (`xsd:integer` for a whole number, else
+ * `xsd:double`). For another datatype give its IRI (`literal("2026-12-24", iri(XSD_DATE))`), and
+ * for text in a language its tag (`literal("Gare", "fr")`), as RDF/JS does.
+ */
+export function literal(value, languageOrDatatype) {
+  let text;
+  let datatype;
+  if (typeof value === "string") {
+    text = value;
+    datatype = "string";
+  } else if (typeof value === "boolean" || typeof value === "bigint") {
+    text = String(value);
+    datatype = typeof value === "boolean" ? "boolean" : "integer";
+  } else if (typeof value === "number") {
+    text = Number.isFinite(value) ? String(value) : String(value).replace("Infinity", "INF");
+    datatype = Number.isSafeInteger(value) ? "integer" : "double";
+  } else {
+    throw new TypeError(`not text, a number or a boolean: ${value}`);
+  }
+  const made = { termType: "Literal", value: text, language: "", datatype: namedNode(XSD + datatype) };
+  if (languageOrDatatype === undefined) return made;
+  if (typeof languageOrDatatype === "string") {
+    if (!/^[a-z]{1,8}(-[a-z0-9]{1,8})*$/i.test(languageOrDatatype)) {
+      throw new TypeError(`not a language tag: ${languageOrDatatype} (give a datatype as iri(…))`);
+    }
+    return { ...made, language: languageOrDatatype, datatype: namedNode(RDF + "langString") };
+  }
+  return { ...made, datatype: iri(languageOrDatatype?.value) };
+}
+
+/** A value of `bindings` in N-Triples syntax: an RDF/JS term, or a term of a `select` row. */
+function toNTriples(name, term) {
+  const kind = term?.termType ?? term?.type;
+  if (kind === "NamedNode" || kind === "uri") return `<${iri(term.value).value}>`;
+  if (kind === "Literal" || kind === "literal") {
+    const text = String(term.value).replace(
+      /[\\"\n\r]/g,
+      (c) => ({ "\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r" })[c],
+    );
+    const language = term.language || term["xml:lang"];
+    if (language) return `"${text}"@${literal("", language).language}`;
+    const datatype = term.datatype?.value ?? term.datatype;
+    return datatype ? `"${text}"^^<${iri(datatype).value}>` : `"${text}"`;
+  }
+  throw new TypeError(`bindings.${name}: give iri("…"), literal(…) or an RDF/JS named node or literal`);
+}
+
+/**
+ * Refuses an option that a call does not have: a misspelt one would otherwise change the
+ * answer without a word (#1722).
+ */
+function known(call, options, names) {
+  const other = Object.keys(options).find((k) => !names.includes(k));
+  if (other !== undefined) {
+    throw new TypeError(`${call} has no option ${other}; it takes ${names.join(", ")}`);
+  }
+}
+
+/** The content type and body of a query or an update, a form when it has `bindings`. */
+function operation(kind, text, bindings) {
+  const values = Object.entries(bindings ?? {});
+  if (values.length === 0) return { type: `application/sparql-${kind}`, body: text };
+  const form = new URLSearchParams({ [kind]: text });
+  for (const [name, term] of values) {
+    if (/^[$?]/.test(name)) throw new TypeError(`bindings.${name}: name the variable without ${name[0]}`);
+    form.append(`$${name}`, toNTriples(name, term));
+  }
+  return { type: "application/x-www-form-urlencoded", body: form.toString() };
+}
+
+const CLIENT_OPTIONS = ["dataset", "token", "apiKey", "headers", "fetch"];
+const QUERY_OPTIONS = [
+  "bindings", "defaultGraphs", "namedGraphs", "timeout", "maxRows", "partial", "accept", "signal",
+];
+const UPDATE_OPTIONS = ["bindings", "usingGraphs", "usingNamedGraphs", "timeout", "signal"];
+
 function join(base, path) {
   return base.replace(/\/+$/, "") + "/" + path.replace(/^\/+/, "");
 }
@@ -82,6 +176,7 @@ export class TripleTrail {
    * @param {typeof fetch} [options.fetch] the `fetch` to use (the global one by default)
    */
   constructor(url, options = {}) {
+    known("TripleTrail", options, CLIENT_OPTIONS);
     this.url = url;
     this.datasetName = options.dataset ?? "ds";
     this.options = options;
@@ -118,11 +213,14 @@ export class TripleTrail {
   }
 
   /**
-   * A SPARQL query, answered as the raw response in the `accept` format.
+   * A SPARQL query, answered as the raw response in the `accept` format. `bindings` gives values
+   * to its variables without writing them into the text: `{ code: literal(userInput) }` for `?code`.
    * @param {string} query
    * @param {QueryOptions} [options]
    */
   async query(query, options = {}) {
+    known("A query", options, QUERY_OPTIONS);
+    const { type, body } = operation("query", query, options.bindings);
     return this.request("POST", `${encodeURIComponent(this.datasetName)}/query`, {
       params: {
         "default-graph-uri": options.defaultGraphs,
@@ -132,10 +230,10 @@ export class TripleTrail {
         partial: options.partial ? "true" : undefined,
       },
       headers: {
-        "Content-Type": "application/sparql-query",
+        "Content-Type": type,
         Accept: options.accept ?? "application/sparql-results+json",
       },
-      body: query,
+      body,
       signal: options.signal,
     });
   }
@@ -187,20 +285,23 @@ export class TripleTrail {
   /**
    * A SPARQL update. Resolves to what it changed, net, over the whole request:
    * `{added, removed}`, the quads added and removed. `null` when the server does not tell: the
-   * caller may not read the whole dataset, or the dataset is on Oxigraph's store.
+   * caller may not read the whole dataset, or the dataset is on Oxigraph's store. `bindings` gives
+   * values to its variables, as for a query.
    * @param {string} update
    * @param {UpdateOptions} [options]
    * @returns {Promise<{added: number, removed: number} | null>}
    */
   async update(update, options = {}) {
+    known("An update", options, UPDATE_OPTIONS);
+    const { type, body } = operation("update", update, options.bindings);
     const response = await this.request("POST", `${encodeURIComponent(this.datasetName)}/update`, {
       params: {
         "using-graph-uri": options.usingGraphs,
         "using-named-graph-uri": options.usingNamedGraphs,
         timeout: options.timeout,
       },
-      headers: { "Content-Type": "application/sparql-update", Accept: "application/json" },
-      body: update,
+      headers: { "Content-Type": type, Accept: "application/json" },
+      body,
       signal: options.signal,
     });
     if (!(response.headers.get("Content-Type") ?? "").startsWith("application/json")) return null;
@@ -232,7 +333,9 @@ export class GraphStore {
   }
 
   /** A graph (`null` for the default graph) as RDF text, N-Triples unless `accept` says. */
-  async get(graph, { accept = "application/n-triples", signal } = {}) {
+  async get(graph, options = {}) {
+    known("graphs.get", options, ["accept", "signal"]);
+    const { accept = "application/n-triples", signal } = options;
     const response = await this.client.request("GET", this.path(), {
       params: graphParams(graph),
       headers: { Accept: accept },
@@ -242,7 +345,9 @@ export class GraphStore {
   }
 
   /** Replaces a graph with `data` (RDF text in `contentType`, Turtle by default). */
-  async put(graph, data, { contentType = "text/turtle", signal } = {}) {
+  async put(graph, data, options = {}) {
+    known("graphs.put", options, ["contentType", "signal"]);
+    const { contentType = "text/turtle", signal } = options;
     await this.client.request("PUT", this.path(), {
       params: graphParams(graph),
       headers: { "Content-Type": contentType },
@@ -252,7 +357,9 @@ export class GraphStore {
   }
 
   /** Adds `data` to a graph. */
-  async post(graph, data, { contentType = "text/turtle", signal } = {}) {
+  async post(graph, data, options = {}) {
+    known("graphs.post", options, ["contentType", "signal"]);
+    const { contentType = "text/turtle", signal } = options;
     await this.client.request("POST", this.path(), {
       params: graphParams(graph),
       headers: { "Content-Type": contentType },
@@ -262,7 +369,9 @@ export class GraphStore {
   }
 
   /** Removes a graph (empties the default graph). */
-  async delete(graph, { signal } = {}) {
+  async delete(graph, options = {}) {
+    known("graphs.delete", options, ["signal"]);
+    const { signal } = options;
     await this.client.request("DELETE", this.path(), { params: graphParams(graph), signal });
   }
 }
@@ -339,7 +448,9 @@ export class Admin {
   }
 
   /** Detaches a dataset; `deleteFiles: true` also removes its directory. */
-  async deleteDataset(name, { deleteFiles = false, force = false } = {}) {
+  async deleteDataset(name, options = {}) {
+    known("deleteDataset", options, ["deleteFiles", "force"]);
+    const { deleteFiles = false, force = false } = options;
     await this.json("DELETE", `datasets/${encodeURIComponent(name)}`, {
       "delete-files": deleteFiles ? "true" : undefined,
       force: force ? "true" : undefined,
