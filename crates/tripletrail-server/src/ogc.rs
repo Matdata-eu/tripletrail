@@ -1013,9 +1013,16 @@ pub(crate) fn mixed_dates(datatypes: &[NamedNode]) -> bool {
 pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &str) -> Value {
     let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
     let mut out = Map::new();
+    let inverse = shapes
+        .object_for_subject_predicate(p, &sh("path"))
+        .and_then(|path| crate::rest::inverse_of(shapes, path));
     let title = match shapes.object_for_subject_predicate(p, &sh("name")) {
         Some(TermRef::Literal(l)) => l.value().to_owned(),
-        _ => key.to_owned(),
+        // The direction of an inverse path, as Explore shows it (#1735).
+        _ => match inverse {
+            Some(n) => format!("← {}", local_name(n.as_str())),
+            None => key.to_owned(),
+        },
     };
     out.insert("title".into(), title.into());
     if let Some(TermRef::Literal(l)) = shapes.object_for_subject_predicate(p, &sh("description")) {
@@ -1038,6 +1045,7 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
             Some(TermRef::NamedNode(n)) if n.as_str() == format!("{SH}IRI") => {
                 ("string", Some("uri"))
             }
+            _ if inverse.is_some() => ("string", Some("uri")),
             _ => ("string", None),
         },
     };
