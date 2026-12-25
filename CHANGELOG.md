@@ -58,6 +58,11 @@ version by name. No change to the store format is planned between this candidate
 
 ### Changed
 
+- **Change in behaviour:** on Linux, a query stops when its client closes the connection, on every
+  service (SPARQL, explain, RDF4J, REST, GraphQL, search, MCP), as map and OGC API requests already
+  did. An update stops too unless it has started to commit: it writes everything or nothing. A
+  client that closes only its sending side while it waits counts as one that left: keep the
+  connection open both ways until the answer is in.
 - `geof:buffer` and `st:ST_Buffer` give a `POLYGON` when the buffer has one part, as PostGIS does,
   instead of a `MULTIPOLYGON` with one part (#1797).
 - The REST API, GraphQL and Search give a property without `tts:key` one key, the same at every
