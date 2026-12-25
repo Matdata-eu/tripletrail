@@ -5561,9 +5561,12 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   filter, nor a facet's bare `{key}=value`: a tile asked with it has the bytes of one asked
   without; it is part of the tag. A client that builds its own tile URLs takes the token from
   the style or the endpoint below, and adds its filters after it with `&`.
-  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …}` (`dataVersion` as
-  in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a page that checks
-  it gets `304` until the data changes. It reads the data version only, not the collections, so
+  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …, "tilesBehind": …}`
+  (`dataVersion` as in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a
+  page that checks it gets `304` until the data changes. `tilesBehind` is `true` while a tile may
+  still be drawn from the data before the last write, until the map's indexes are brought up to
+  date (under a second after a small write): a page that asked its tiles meanwhile asks them once
+  more when it is `false` (the `ETag` ends in `-behind` until then). It reads the data version only, not the collections, so
   it stays quick while they are made again after a write. The style's, facets' (`/tiles/facets`
   and `/tiles/facets/{collection}`) and search's answers carry the token in the header
   `TripleTrail-Tile-Version` too (exposed to other origins by CORS). Both are `null` or left out
@@ -5587,7 +5590,7 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   tightening access, or run with `--tile-max-age 0` where that window matters.
 - The web UI's Map page asks `/{ds}/tiles/version` every 30 seconds while it is visible and
   when it shows again, takes the `TripleTrail-Tile-Version` of its style, facets and search
-  answers, and on a new version moves its tiles to it (#869).
+  answers, and on a new version moves its tiles to it (#869), once more when `tilesBehind` ends.
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.

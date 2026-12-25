@@ -1243,7 +1243,7 @@ pub(crate) fn route(
         return Ok(reply);
     }
     if rest == ["version"] {
-        return Ok(version_reply(state, entry, request));
+        return Ok(version_reply(state, entry, request, view));
     }
     if rest == ["search"] {
         let (collections, _) = shown()?;
@@ -2032,13 +2032,26 @@ fn with_tile_version(reply: &mut Reply, state: &State, entry: &Entry) {
 
 /// `GET /{ds}/tiles/version` (#869): the [tile version](tile_version) and the data version,
 /// never kept, with the token as its tag; it reads the data version only, never the
-/// collections, so it stays quick while they are made again after a write.
-fn version_reply(state: &State, entry: &Entry, request: &tiny_http::Request) -> Reply {
+/// collections, so it stays quick while they are made again after a write. `tilesBehind` says
+/// that tiles may still be drawn from the data before the last write (#2184), and the warm-up
+/// that ends it is started: a page that shows them asks again until it is false. A limited
+/// view's tiles never are.
+fn version_reply(
+    state: &Arc<State>,
+    entry: &Arc<Entry>,
+    request: &tiny_http::Request,
+    view: &View,
+) -> Reply {
     let token = tile_version(state, entry);
+    let behind = view.fingerprint().is_none()
+        && data_version(state, entry).is_some_and(|now| crate::facet_index::behind(entry, now));
+    if behind {
+        warm_in_background(state, entry);
+    }
     let shown = shown_data_version(state, entry);
     let mut headers = vec![("Cache-Control", "no-cache".to_owned())];
     if let Some(token) = &token {
-        let tag = format!("\"{token}\"");
+        let tag = format!("\"{token}{}\"", if behind { "-behind" } else { "" });
         headers.push((TILE_VERSION_HEADER, token.clone()));
         headers.push(("ETag", tag.clone()));
         if crate::request_header(request, "If-None-Match").is_some_and(|v| matches_tag(v, &tag)) {
@@ -2047,7 +2060,8 @@ fn version_reply(state: &State, entry: &Entry, request: &tiny_http::Request) -> 
             return reply;
         }
     }
-    let body = serde_json::json!({ "tileVersion": token, "dataVersion": shown });
+    let body =
+        serde_json::json!({ "tileVersion": token, "dataVersion": shown, "tilesBehind": behind });
     let mut reply = Reply::bytes(200, "application/json", body.to_string().into_bytes());
     reply.headers = headers;
     reply
