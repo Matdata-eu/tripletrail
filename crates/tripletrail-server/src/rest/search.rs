@@ -972,9 +972,7 @@ fn pattern<'a>(
     skip: Option<usize>,
     near: Option<(&Entry, &View)>,
 ) -> Result<Pattern<'a>, HttpError> {
-    let set = sets
-        .iter()
-        .find(|s| s.slug == m.class || s.class.as_str() == m.class)
+    let set = super::lookup_class(sets, &m.class)
         .ok_or_else(|| HttpError(404, format!("No class {} to search", m.class)))?;
     // Records are resources with an IRI (#1382): a blank node has no address to open, page or
     // link to, so it is neither listed nor counted.

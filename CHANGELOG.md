@@ -53,6 +53,12 @@ version by name. No change to the store format is planned between this candidate
   - A shape with `tts:` settings that targets several classes lists each class, where it listed one.
     Where such a shape replaces the generated ones, a class is named by its own local name in URLs,
     not by the shape's `tts:key` (#1916).
+  - A class with a shape of the dataset's own without `tts:key` is named by its local name as written
+    in the REST API, the batch and CSV imports and Search: `/api/v1/WorkOrder`, not
+    `/api/v1/work-order` (#2008). The old name still answers in 1.x, unless another class has it, but
+    lists and the OpenAPI definition give the new one. `tts:key "work-order"` on the shape keeps it.
+  - A property with years or months beside each other or beside full dates is a date in the REST and
+    GraphQL APIs, OpenAPI and Search, where it was text (#2056).
   - A class of GeoSPARQL geometries that all belong to other resources is no OGC API collection
     and no class to search (#1815).
 
@@ -166,6 +172,27 @@ version by name. No change to the store format is planned between this candidate
 
 ### Fixed
 
+- A class keeps its address in the REST API and its name in `/search/classes` when the dataset gets a
+  shape of its own for it. `/api/v1/WorkOrder` became `/api/v1/work-order`, and the old address
+  answered 404 (#2008).
+- An own SHACL shape that gives a property an `sh:order` no longer takes it out of the map's filters,
+  **Colour by** and the items of OGC API Features. Property shapes of the same path are read as one: what
+  the own shape says goes first, and the facet, the type and the unit come from the generated shape
+  unless the own one gives them (#2013).
+- The Map page and the collections of OGC API Features show a dataset's classes at the first look after
+  the first load into an empty dataset. The list made while it was empty was given once more (#2023).
+- **Validate before and after** on the Shapes page no longer reports values as missing that are in a named
+  graph. The generated shapes it validates with are made from the graphs it validates, the default
+  graph unless others are ticked; they were made from every graph (#2027).
+- A property with years, months and full dates (`xsd:gYear`, `xsd:gYearMonth`, `xsd:date`) holds dates of
+  several precisions, not text. An edit in Records or through the REST API stores the kind that its text
+  is: `1250` a year, `1250-03` a month. It stored a plain string before. Any other text is refused with a 422 that names the
+  forms. Search finds such dates with **before**, **after** and **on** (#2056).
+- With `--rdfs` or `--owl-rl`, the properties of the data keep the keys and the titles they have without
+  entailment. An inferred super-property with the same local name, such as `dct:creator` beside
+  `ex:creator`, could take `creator` and leave `creator_2` to the property it follows from. No two
+  properties of a class have the same title any more: the inferred one is `creator (dct, derived)`
+  (#2057).
 - `/$/ready` no longer answers 503, and the Server page no longer says "building", while a write
   or a query uses a spatial index that is already built. A load balancer or Kubernetes could take
   a server that gets many geometry writes out of service for it (#1999).
