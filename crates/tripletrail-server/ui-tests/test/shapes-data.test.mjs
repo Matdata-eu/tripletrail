@@ -104,6 +104,12 @@ test("the shapes in the data are listed with their graph, read in place (#1482)"
   assert.match(await page.locator("#shapes-data-home").textContent(), /in the data, graph urn:model: change it there by writing the data/);
 });
 
+const SECTION = "https://example.org/rail#SectionShape";
+async function sparql(base, update) {
+  const r = await fetch(base + "/ds/update", { method: "POST", headers: { "Content-Type": "application/sparql-update" }, body: update });
+  assert.ok(r.ok, await r.text());
+}
+
 test("the header says where the shapes come from, a shape in the data has its count, and results name shapes without an IRI (#1741, #1742)", async (t) => {
   const base = await serve();
   await sparql(base, `PREFIX ex: <https://example.org/rail#>
