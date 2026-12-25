@@ -588,7 +588,9 @@ CRS84 and EPSG:4326 and to the planar length otherwise.
 - `tt:intrinsicAtKm(?line, ?km [, ?kmTable])`: the position of a kilometre.
 - `tt:geomBetweenKm(?line, ?km1, ?km2 [, ?kmTable])`: the part of the line between two
   kilometres, in the direction of the line; one `LINESTRING` across touching elements, a
-  `MULTILINESTRING` when elements do not touch.
+  `MULTILINESTRING` when elements do not touch. A range that goes past an end of the line, or
+  that begins or ends inside a jump, gives the part that is on the line, and no value when no
+  part is.
 - `tt:offsetGeom(?line, ?from, ?to, ?offset)`: the part between two positions, moved `?offset`
   to its left (right when negative), in metres on geographic coordinates (through a local
   projection) and CRS units otherwise. With `?from = ?to`, the point beside that position.

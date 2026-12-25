@@ -140,6 +140,15 @@ version by name. No change to the store format is planned between this candidate
   such as on a full disk, and reads go on; `tripletrail_audit_log_failures_total` and
   `tripletrail_audit_log_writable` on `/$/metrics` and `auditLog` in `GET /$/server` say how
   the log is doing (enterprise #255).
+- `DESCRIBE` gives the triples of the resource in the named graphs too, as Fuseki does, and not only
+  those in the default graph. `FROM` and `FROM NAMED` limit it to their graphs.
+- As on Fuseki, `DROP GRAPH` of a graph that does not exist and `CREATE GRAPH` of one with triples
+  succeed without `SILENT`, so `DROP GRAPH <g> ; INSERT DATA …` works on its first run. They
+  answered 400.
+- Queries answer the formats that Fuseki clients ask for: a text table for `output=text` and
+  `Accept: text/plain` (which gave TSV), N-Quads and TriG for a `CONSTRUCT`, and the default format,
+  not 406, for an `Accept` that names no format the server writes. An `ASK` as CSV has
+  Fuseki's `_askResult` header line.
 
 ### Deprecated
 
@@ -592,6 +601,39 @@ version by name. No change to the store format is planned between this candidate
   nor of the OGC API and Search for a caller whose row rules hide some of the features (#2065).
 - `LOAD` answers 400 and says what to use instead; it was a 500. The documentation no longer lists it among
   the updates that work (#2067). See [Moving from Fuseki](docs/guide/11-fuseki.md#small-differences).
+- SHACL validation runs a rule or constraint that routes from a node its pattern finds
+  (`$this ex:at ?at` and then `pgr:start_vid ?at`), as `infer` does, instead of ending in an error
+  (#2016).
+- `tt:geomBetweenKm` gives the part of a kilometre range that is on the line when the range goes
+  past the line's end or begins or ends inside a jump, instead of no value (#2030).
+- Data that RDF/XML can't write, such as a predicate that does not end in an XML name, is an
+  error that names the predicate instead of a file no parser reads: the server answers 406, and
+  `convert`, `query`, `update` and `dump` exit with status 1 and leave no output file (#2052).
+- A query that selects a variable which is not in its `GROUP BY` is refused with a message that names
+  the variable, its place and the rule, not with "unexpected end of the text" (#2059).
+- `load`, `serve --load`, `query`, `update`, `validate`, `convert`, `canon` and `diff` read
+  gzipped RDF files such as `kg.nq.gz`, the backups the server writes among them. A file that is
+  cut off is an error, and nothing of it is loaded (#2063).
+- An integer beyond 64 bits is a number in expressions, up to 128 bits: `isNumeric`, arithmetic,
+  comparison, `SUM` and `ORDER BY` treated it as an error, and so they did a result past 64 bits
+  (#2072).
+- Three results are now as Fuseki's: a string with a language tag is true in `FILTER` and `IF` when
+  it is not empty, a comparison with `NaN` is false instead of an error, and `SUBSTR` rounds
+  numbers that are not whole (#2074).
+- Turtle, TriG, N-Triples and N-Quads files that start with a UTF-8 byte order mark, as many files
+  saved on Windows do, are read. They were refused with a syntax error on line 1.
+- An XML literal read from RDF/XML (`rdf:parseType="Literal"`) declares only the namespaces it
+  uses, as in exclusive canonical XML, and not every prefix of the document: `<b>x</b>`
+  is read as `<b>x</b>` (#2081).
+- TriX with the root element `<trix>`, as Jena writes it, is read like `<TriX>` (#2082).
+- `tripletrail config import-fuseki` writes `union-default-graph: true` for a dataset with a reasoner.
+  Without it, queries on the moved dataset did not read the inferred triples.
+- RDF/XML writes every blank node label as a valid XML name (`rdf:nodeID="x03c2"` for a label
+  that starts with a digit), a different one for each label, so other tools read the file (#2086).
+- The address of a dataset (`/{ds}`) takes Graph Store requests as `/{ds}/data` does, in every RDF
+  format it reads, so Jena's `RDFConnectionFuseki` works with that one address.
+- Restoring a backup file that is cut off or damaged answers 422 with the file's name, what is
+  wrong with it and that nothing was restored, instead of a 500 (#2104).
 
 ## 0.7.0 - 2026-12-23
 
