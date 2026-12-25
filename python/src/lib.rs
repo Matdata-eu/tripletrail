@@ -475,6 +475,7 @@ impl PyEngine {
             options.substitutions = substitutions_from_py(substitutions)?;
         }
         let (engine, deadline) = deadline(&self.inner, timeout);
+        let mut notes = ox::notes::Notes::default();
         let results = if let Ok(prepared) = query.cast::<PyPreparedQuery>() {
             if base_iri.is_some() || prefixes.is_some() {
                 return Err(PyValueError::new_err(
@@ -482,17 +483,22 @@ impl PyEngine {
                 ));
             }
             let prepared = &prepared.get().inner;
-            query_detached(py, || engine.query_prepared(prepared, options))
+            query_detached(py, || {
+                notes.during(|| engine.query_prepared(prepared, options))
+            })
         } else {
             let query: String = query.extract()?;
             let query = prologue(base_iri, prefixes)? + &query;
-            query_detached(py, || engine.query_with_options(&query, options))
+            query_detached(py, || {
+                notes.during(|| engine.query_with_options(&query, options))
+            })
         }?;
+        notes.tell(py)?;
         let keep_alive: ox::sparql::KeepAlive = deadline
             .0
             .is_some()
             .then(|| Arc::new(deadline) as Arc<dyn std::any::Any + Send + Sync>);
-        Ok(ox::sparql::query_results_to_python(py, results, keep_alive)?.unbind())
+        Ok(ox::sparql::query_results_to_python(py, results, keep_alive, notes)?.unbind())
     }
 
     /// Parses a SPARQL query once, to run it many times with `query(prepared,

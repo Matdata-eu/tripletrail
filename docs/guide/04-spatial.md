@@ -613,7 +613,9 @@ Brussels-North,1651
 
 The `st:` functions refuse two systems in one call, as PostGIS does, and `tripletrail serve
 --strict-crs` makes the `geof:` ones refuse them too. A query that mixes systems then drops the
-rows that mix them, so transform one side first (`geof:transform`, `st:ST_Transform`).
+rows that mix them, so transform one side first (`geof:transform`, `st:ST_Transform`). The
+Query page shows a warning above such an answer, `tripletrail query` writes it to standard error,
+and Python gives it as a `UserWarning`.
 
 ### A feature without a default geometry
 

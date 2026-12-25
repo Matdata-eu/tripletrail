@@ -112,6 +112,34 @@ function showWarnings(tab) {
   });
 }
 
+// `/{ds}/sparql` takes queries only, as Fuseki's does: an update in a tab on one of this
+// server's endpoints goes to `/update` beside it. An endpoint typed in a tab is left as it is.
+const updating = new WeakSet(); // the editors that do so
+function sendUpdatesToUpdate(tab) {
+  const editor = tab?.getYasqe?.();
+  if (!editor || updating.has(editor)) return;
+  updating.add(editor);
+  const own = editor.config.requestConfig;
+  editor.config.requestConfig = (asker) => {
+    const config = typeof own === "function" ? own(asker) : own;
+    if (asker.getQueryMode() !== "update") return config;
+    const endpoint = tab.getEndpoint();
+    const names = [...datasets.map((d) => d.name), ...(workspaceOpen ? [workspaceOpen] : [])];
+    return names.some((n) => endpointOf(n) === endpoint)
+      ? { ...config, endpoint: endpoint.replace(/\/sparql$/, "/update") } : config;
+  };
+}
+/** MatGUI has one address for the queries it saves in a dataset, to read and write them: the
+ *  dataset's own, `/{ds}`, which takes both, where its settings name this server's `/sparql`. */
+function saveQueriesInDataset() {
+  const config = yasgui.persistentConfig;
+  const kept = config.getWorkspaces;
+  const own = (endpoint) => datasets.some((d) => endpointOf(d.name) === endpoint);
+  config.getWorkspaces = function () {
+    return kept.call(this).map((w) => (own(w.endpoint) ? { ...w, endpoint: w.endpoint.replace(/\/sparql$/, "") } : w));
+  };
+}
+
 // A Workbench workspace is queried as "workspace:<id>" (from the Workbench's Open in MatGUI).
 const WS = "workspace:";
 const serviceOf = (name, service) => name.startsWith(WS)
@@ -161,9 +189,10 @@ async function render(shared, name) {
       quickStartOnFirstVisit: false,
       endpointCatalogueOptions: { getData: () => datasets.map((d) => ({ endpoint: endpointOf(d.name) })) },
     });
+    saveQueriesInDataset();
     ui.applyTheme();
-    yasgui.on("queryBefore", (_, tab) => showWarnings(tab));
-    yasgui.on("tabSelect", () => setTimeout(syncSelectFromTab));
+    yasgui.on("queryBefore", (_, tab) => { sendUpdatesToUpdate(tab); showWarnings(tab); });
+    yasgui.on("tabSelect", () => setTimeout(() => { sendUpdatesToUpdate(yasgui.getTab()); syncSelectFromTab(); }));
     // A shared link's query is in a tab now: the link loses it, so a reload adds no other.
     if (new URLSearchParams(location.search).has("query")) history.replaceState(null, "", location.pathname + location.hash);
   }
@@ -176,6 +205,7 @@ async function render(shared, name) {
     if (t) t.setQuery(pending);
   }
   const tab = yasgui.getTab();
+  sendUpdatesToUpdate(tab); // also for what "copy as curl" gives
   if (tab && tab.getEndpoint() !== endpointOf(name)) tab.setEndpoint(endpointOf(name));
   showExamples(name);
 }

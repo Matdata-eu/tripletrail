@@ -179,7 +179,10 @@ test("Query: an update shows one line saying it succeeded, and a failed one its 
     // Deletes a triple the store does not hold: it succeeds and changes nothing.
     const page = await openQuery(t, "DELETE DATA { <urn:tt:none> <urn:tt:p> <urn:tt:o> }");
     await page.setViewportSize({ width, height: 900 });
+    // The tab's endpoint is /ds/sparql, which takes queries only: the update goes to /ds/update.
+    const sent = page.waitForRequest((r) => r.method() === "POST" && /\/ds\/(sparql|update)$/.test(r.url()));
     await page.click(".yasgui-runButton");
+    assert.match((await sent).url(), /\/ds\/update$/, `${width}`);
     const status = page.locator('.yasr [role="status"]');
     await status.waitFor();
     assert.equal((await status.innerText()).trim(), "Update succeeded.", `${width}`);
@@ -195,6 +198,33 @@ test("Query: an update shows one line saying it succeeded, and a failed one its 
     await page.locator(".yasr").getByText("400").first().waitFor();
     assert.equal(await page.locator('.yasr [role="status"]').count(), 0, `${width}`);
   }
+});
+
+test("Query: a query is saved in a dataset, whose /sparql takes queries only", async (t) => {
+  const page = await openQuery(t, STATIONS);
+  // What MatGUI's settings keep for "a workspace in a SPARQL endpoint".
+  await page.evaluate(async () => {
+    const { matgui } = await import("/$/ui/tools/query.js");
+    const yasgui = matgui();
+    yasgui.persistentConfig.addOrUpdateWorkspace({
+      id: "team", type: "sparql", label: "Team",
+      endpoint: yasgui.getTab().getEndpoint(), workspaceIri: "https://example.org/ws",
+    });
+    yasgui.getTab().saveManagedQueryOrSaveAsManagedQuery();
+  });
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("All stations");
+  const sent = page.waitForResponse((r) => (r.request().postData() ?? "").startsWith("update="));
+  await page.getByRole("button", { name: "Save", exact: true }).last().click();
+  const response = await sent;
+  assert.match(response.url(), /\/ds$/); // the address that takes both
+  assert.equal(response.status(), 200);
+  const saved = await fetch(base + "/ds/sparql", {
+    method: "POST",
+    headers: { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json" },
+    body: `ASK { ?q a <https://matdata.eu/ns/yasgui#ManagedQuery> ;
+             <http://www.w3.org/2000/01/rdf-schema#label> "All stations" }`,
+  });
+  assert.equal((await saved.json()).boolean, true);
 });
 
 test("Query: the guide's route draws as one line on the Geo tab of the results", async (t) => {

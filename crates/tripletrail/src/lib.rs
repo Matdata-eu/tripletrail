@@ -4885,7 +4885,7 @@ impl Engine {
             self.spatial.writes.fetch_add(1, Ordering::SeqCst);
             non_geometry.retain(|p, _| !predicates.contains(p.as_str()));
         }
-        self.networks.invalidate_for(predicates);
+        self.networks.invalidate_for(predicates, generation);
         let Some(geometries) = geometries else {
             return;
         };

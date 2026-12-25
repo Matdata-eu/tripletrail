@@ -772,6 +772,207 @@ fn bad_options() {
     }
 }
 
+/// Whether `edges` pass `rules` for `ex:v`, with what is unknown passing and failing.
+fn both_ways(rules: &str, vehicle: &str, data: &str, edges: &[&str]) -> [Vec<bool>; 2] {
+    let (rules, vehicles, data) = (graph(rules), graph(vehicle), graph(data));
+    [compat::Unknown::Pass, compat::Unknown::Fail].map(|unknown| {
+        let c = compat::compile_with(&rules, &vehicles, &ex("v"), None, unknown).unwrap();
+        let s = Shapes::compile_with(&c.graph, std::slice::from_ref(&c.shape)).unwrap();
+        let id = s.shape(&c.shape).unwrap();
+        let v = Validator::new(&s, &data);
+        edges.iter().map(|e| v.conforms_to(&ex(e), id)).collect()
+    })
+}
+
+/// An edge without a value that `compat:implied` applies to is as one with the implied values
+/// (#979), whatever the rule: compared with edges that have them.
+#[test]
+fn an_implied_value_counts_as_the_edges_own() {
+    let ranks = "ex:low ex:t 3 . ex:high ex:t 5 .";
+    let options = "compat:option [ compat:choice 5 ; compat:accepts 4 ; compat:maybe 3 ]";
+    let values = [
+        "3", "5", "3, 5", "4", "ex:low", "ex:high", "ex:other", "ex:None",
+    ];
+    let mut data = String::new();
+    for (i, v) in values.iter().enumerate() {
+        data += &format!("ex:has{i} ex:has {v} . ex:says{i} ex:says ex:No{i} . ");
+    }
+    data += "ex:silent ex:other 1 .";
+    let edges = |of: &str| {
+        (0..values.len())
+            .map(|i| format!("{of}{i}"))
+            .collect::<Vec<_>>()
+    };
+    let mut seen = std::collections::HashSet::new();
+    for constraint in [
+        "sh:minInclusive",
+        "sh:minExclusive",
+        "sh:maxInclusive",
+        "sh:hasValue",
+        "sh:in",
+        "sh:minInclusive ; compat:rank ex:t",
+        "sh:minInclusive ; compat:factor 0.8",
+        &format!("sh:in ; {options}"),
+        &format!("sh:hasValue ; {options}"),
+        "sh:hasValue ; compat:noneValue ex:None",
+        "sh:in ; compat:noneValue ex:None",
+    ] {
+        for vehicle in ["5", "3, 5", "5, ex:None", "ex:None"] {
+            if vehicle.contains("None") && !constraint.contains("None") {
+                continue;
+            }
+            for missing in ["Pass", "Fail", "Unknown"] {
+                let rule = format!(
+                    "{ranks} ex:r a compat:Rule ; compat:vehiclePath ex:need ;
+                        compat:edgePath ex:has ; compat:whenMissing compat:{missing} ;
+                        compat:constraint {constraint} ."
+                );
+                let mut implied = rule.clone();
+                for (i, v) in values.iter().enumerate() {
+                    implied += &format!(
+                        " ex:r compat:implied [ compat:value {v} ;
+                            compat:when [ sh:path ex:says ; sh:hasValue ex:No{i} ] ] ."
+                    );
+                }
+                let vehicle = format!("ex:v ex:need {vehicle} .");
+                let ask = |rules: &str, edges: &[String]| {
+                    let edges: Vec<&str> = edges.iter().map(String::as_str).collect();
+                    both_ways(rules, &vehicle, &data, &edges)
+                };
+                let at = format!("{constraint}, {missing}: {vehicle}");
+                let own = ask(&rule, &edges("has"));
+                assert_eq!(own, ask(&implied, &edges("says")), "{at}");
+                // An edge with a value, and one that says nothing, are as without it.
+                assert_eq!(own, ask(&implied, &edges("has")), "{at}");
+                let silent = ["silent".to_owned()];
+                assert_eq!(ask(&rule, &silent), ask(&implied, &silent), "{at}");
+                seen.extend(own.into_iter().flatten());
+            }
+        }
+    }
+    assert_eq!(seen.len(), 2);
+}
+
+/// What applies together, and shapes other than a value (#979).
+#[test]
+fn what_a_missing_value_implies() {
+    let rule = |constraint: &str, missing: &str| {
+        format!(
+            "ex:r a compat:Rule ; compat:vehiclePath ex:need ; compat:edgePath ex:has ;
+                compat:constraint {constraint} ; compat:whenMissing compat:{missing} ;
+                compat:implied [ compat:when [ sh:path ex:notApplicable ; sh:hasValue ex:has ] ] ,
+                    [ compat:when ex:NoWire ; compat:value 9 ] ,
+                    [ compat:when [ sh:property [ sh:path ex:kind ; sh:in ( ex:Old ) ;
+                        sh:minCount 1 ] ] ; compat:value 1 ] .
+             ex:NoWire sh:targetClass ex:Edge ; sh:and ( ex:Wireless ) .
+             ex:Wireless sh:path ex:wire ; sh:maxCount 0 ."
+        )
+    };
+    let data = "ex:na ex:notApplicable ex:has ; ex:wire 1 . ex:naOld ex:kind ex:Old ; ex:wire 1 ;
+            ex:notApplicable ex:has .
+        ex:naOther ex:notApplicable ex:length ; ex:wire 1 . ex:wireless ex:kind ex:New .
+        ex:old ex:kind ex:Old ; ex:wire 1 . ex:oldWireless ex:kind ex:Old .
+        ex:own ex:has 1 ; ex:notApplicable ex:has .";
+    let at = [
+        "na",
+        "naOld",
+        "naOther",
+        "wireless",
+        "old",
+        "oldWireless",
+        "own",
+    ];
+    let is = |constraint: &str, missing: &str| {
+        both_ways(&rule(constraint, missing), "ex:v ex:need 9 .", data, &at)
+    };
+    let (y, n) = (true, false);
+    // Every value has to pass, so 9 and 1 together do not; an edge's own value goes first.
+    let every = |other| vec![y, y, other, y, n, n, n];
+    assert_eq!(is("sh:minInclusive", "Fail"), [every(n), every(n)]);
+    assert_eq!(is("sh:minInclusive", "Pass"), [every(y), every(y)]);
+    assert_eq!(is("sh:minInclusive", "Unknown"), [every(y), every(n)]);
+    // One value is enough.
+    let one = |other| vec![y, y, other, y, n, y, n];
+    assert_eq!(is("sh:hasValue", "Fail"), [one(n), one(n)]);
+    assert_eq!(is("sh:hasValue", "Pass"), [one(y), one(y)]);
+
+    // The compiled shapes hold the whole shape, without its target.
+    let c = compat::compile(
+        &graph(&rule("sh:in", "Fail")),
+        &graph("ex:v ex:need 9 ."),
+        &ex("v"),
+        None,
+    )
+    .unwrap();
+    let has = |s: &str, p| {
+        c.graph
+            .iter()
+            .any(|t| t.subject.to_string() == ex(s).to_string() && t.predicate == p)
+    };
+    assert!(has("NoWire", crate::vocab::sh::AND) && has("Wireless", crate::vocab::sh::MAX_COUNT));
+    assert!(!has("NoWire", crate::vocab::sh::TARGET_CLASS));
+}
+
+/// Records, and their fields, on an edge or a record that says a value does not apply (#979).
+#[test]
+fn implied_in_records() {
+    let rules = |constraint: &str| {
+        format!(
+            "ex:r a compat:Rule ; compat:edgePath ex:record ; compat:constraint {constraint} ;
+                compat:whenMissing compat:Fail ;
+                compat:implied [ compat:when [ sh:path ex:na ; sh:hasValue ex:record ] ] ;
+                compat:field [ compat:vehiclePath ex:load ; compat:edgePath ex:max ;
+                    compat:constraint sh:minInclusive ; compat:whenMissing compat:Fail ;
+                    compat:implied [ compat:when [ sh:path ex:kind ; sh:hasValue ex:Strong ] ;
+                        compat:value 30 ] , [ compat:when [ sh:path ex:kind ; sh:hasValue ex:Weak ] ;
+                        compat:value 10 ] ] ."
+        )
+    };
+    let data = "ex:good ex:record [ ex:max 22 ] . ex:bad ex:record [ ex:max 18 ] .
+        ex:strong ex:record [ ex:kind ex:Strong ] . ex:weak ex:record [ ex:kind ex:Weak ] .
+        ex:open ex:record [ ex:kind ex:Other ] . ex:exempt ex:na ex:record .";
+    let at = ["good", "bad", "strong", "weak", "open", "exempt", "none"];
+    for constraint in ["sh:in", "sh:hasValue"] {
+        let says = vec![true, false, true, false, false, true, false];
+        assert_eq!(
+            both_ways(&rules(constraint), "ex:v ex:load 20 .", data, &at),
+            [says.clone(), says],
+            "{constraint}"
+        );
+    }
+}
+
+#[test]
+fn bad_implied() {
+    let vehicle = graph("ex:v ex:need 5 .");
+    for (more, implied, says) in [
+        ("", "compat:value 5", "one compat:when"),
+        ("", "compat:when ex:A, ex:B", "one compat:when"),
+        ("", "compat:when ex:Nothing", "not a shape"),
+        ("", "compat:when 5", "not a shape"),
+        (
+            "",
+            "compat:when [ sh:sparql [ sh:select \"\" ] ]",
+            "SHACL Core",
+        ),
+        (
+            "compat:field [ compat:vehiclePath ex:need ; compat:edgePath ex:max ;
+                compat:constraint sh:in ] ;",
+            "compat:when [ sh:nodeKind sh:IRI ] ; compat:value 5",
+            "compat:field",
+        ),
+    ] {
+        let rules = graph(&format!(
+            "ex:r compat:vehiclePath ex:need ; compat:edgePath ex:has ; {more}
+                compat:constraint sh:in ; compat:implied [ {implied} ] ."
+        ));
+        let error = compat::compile(&rules, &vehicle, &ex("v"), None)
+            .expect_err(implied)
+            .to_string();
+        assert!(error.contains(says), "{implied}: {error}");
+    }
+}
+
 /// Records (#941): a missing field or a missing selection leaves the edge unknown, unless
 /// another record settles it.
 #[test]
