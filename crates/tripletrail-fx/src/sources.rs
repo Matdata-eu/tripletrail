@@ -4,6 +4,7 @@
 
 pub use crate::spreadsheet::sheet_cells;
 use crate::{FxConfig, FxError, Options};
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -138,6 +139,44 @@ pub(crate) fn only_utf8(options: &Options) -> Result<(), FxError> {
         )));
     }
     Ok(())
+}
+
+/// The text of a CSV or text file, as UTF-8, from the encoding that `charset` names: UTF-8, or
+/// Windows-1252, which spreadsheets on Windows write and which holds all of Latin-1 (#2051).
+/// `None` is UTF-8.
+pub fn decoded<'a>(
+    what: &str,
+    bytes: &'a [u8],
+    charset: Option<&str>,
+) -> Result<Cow<'a, [u8]>, FxError> {
+    let encoding = match charset.map(str::trim) {
+        None => encoding_rs::UTF_8,
+        Some(name) => encoding_rs::Encoding::for_label(name.as_bytes())
+            .filter(|e| *e == encoding_rs::UTF_8 || *e == encoding_rs::WINDOWS_1252)
+            .ok_or_else(|| {
+                FxError::Unsupported(format!(
+                    "charset {name} (UTF-8, windows-1252 or ISO-8859-1)"
+                ))
+            })?,
+    };
+    if encoding == encoding_rs::WINDOWS_1252 {
+        return Ok(match encoding.decode_without_bom_handling(bytes).0 {
+            Cow::Borrowed(text) => Cow::Borrowed(text.as_bytes()),
+            Cow::Owned(text) => Cow::Owned(text.into_bytes()),
+        });
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(_) => Ok(Cow::Borrowed(bytes)),
+        Err(e) => {
+            let before = &bytes[..e.valid_up_to()];
+            let line = before.iter().filter(|b| **b == b'\n').count() + 1;
+            Err(FxError::Parse(format!(
+                "{what} line {line}: the file is not in UTF-8. Save it as UTF-8 (\"CSV UTF-8\" in \
+                 Excel), or name its encoding with the charset option, such as \
+                 charset=windows-1252"
+            )))
+        }
+    }
 }
 
 /// Reads the source the options name: `content`, else `location`.

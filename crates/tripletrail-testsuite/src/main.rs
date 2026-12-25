@@ -618,8 +618,8 @@ fn markdown(
         out,
         "The Protocol and Graph Store Protocol suites replay their HTTP requests against \
          `tripletrail serve` (with `--server target/debug/tripletrail`), on one in-memory dataset \
-         emptied before each test; `/sparql/` maps to the dataset's `/ds/sparql` and `/gsp` \
-         to `/ds/data`. The Service Description suite reads the description at `/ds/sparql`. \
+         emptied before each test; `/sparql/` maps to the dataset itself, `/ds`, which takes \
+         queries and updates, and `/gsp` to `/ds/data`. The Service Description suite reads the description at `/ds/sparql`. \
          In the Federated Query suite, a `tripletrail serve` of its own stands in for each test's \
          endpoints, a dataset per endpoint holding its `qt:data`; the endpoint IRIs in the \
          test's files become that server's URLs, and the query runs in the store with SERVICE \

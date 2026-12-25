@@ -250,6 +250,13 @@ impl Component {
     }
 }
 
+/// Why a shape is slow to judge ([`Shapes::slow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Slow {
+    Sparql,
+    Rules,
+}
+
 /// Compiled shapes.
 #[derive(Debug, Default)]
 pub struct Shapes {
@@ -350,6 +357,28 @@ impl Shapes {
     /// or targets).
     pub fn uses_sparql(&self) -> bool {
         !self.checks.is_empty() || !self.target_queries.is_empty()
+    }
+
+    /// The shapes whose checks can cost far more than reading the nodes a write changes, each
+    /// with why: a SPARQL query (a constraint, a constraint component or a target), judged on
+    /// all its targets, or rules, which run on all the data.
+    pub fn slow(&self) -> Vec<(&NamedNode, Slow)> {
+        let mut out: Vec<(&NamedNode, Slow)> = Vec::new();
+        let sparql = self.checks.iter().map(|c| c.shape).chain(
+            (0..self.shapes.len() as u32).map(ShapeId).filter(|&s| {
+                let is_query = |t: &Target| matches!(t, Target::Sparql(_));
+                self.get(s).targets.iter().any(is_query)
+            }),
+        );
+        for shape in sparql {
+            out.push((self.get(shape).iri(), Slow::Sparql));
+        }
+        for rule in &self.rules {
+            out.push((self.get(rule.shape).iri(), Slow::Rules));
+        }
+        out.sort_by(|a, b| (a.0.as_str(), a.1).cmp(&(b.0.as_str(), b.1)));
+        out.dedup();
+        out
     }
 
     /// The predicates validation reads in the data graph (always `sh:shape`), or `None` when

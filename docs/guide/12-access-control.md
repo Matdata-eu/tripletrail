@@ -95,10 +95,11 @@ policies, everyone identified may read, the groups `tripletrail:writer` and `tri
 write, and `tripletrail:admin` may administer. Keys can also expire: one with
 `"expires": "2027-06-30"` works through 30 June, until midnight UTC, and one with
 `"expires": "2027-06-30T17:00:00+02:00"` until that moment. They can be limited to some datasets
-too (`"datasets": ["rail"]`).
+too (`"datasets": ["rail"]`). A key of `tripletrail:admin` with such a limit administers those
+datasets only: the Access page and the settings of the whole server need an admin without one.
 
 The **Access** page of the web UI lists the keys, makes new ones and revokes them. It keeps the last
-key or user of `tripletrail:admin`, so that somebody can always manage access. When no admin key is
+key or user of `tripletrail:admin` without a limit to datasets, so that somebody can always manage access. When no admin key is
 left all the same, for example because the last one was lost, get back in on the server: add a key
 of the group `tripletrail:admin` to the file (its hash comes from `tripletrail hash-key`). The
 server reads the file again within a second.

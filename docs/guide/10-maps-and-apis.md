@@ -1169,7 +1169,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
 - **Import CSV…** in the grid's **⋯** menu creates or changes records of the class from a CSV file (`,` or
   `;` between cells, up to 1,000 rows), in three steps. Nothing is written before the last.
   - **File**: drop the file or choose it. The dialog says what it read (rows, columns, the
-    separator, the size) and shows the first rows. **Download an empty CSV for …** gives a file
+    separator, the size, and the encoding when it is not UTF-8 but Windows-1252, as Excel on Windows
+    writes) and shows the first rows. **Download an empty CSV for …** gives a file
     with an `id` column and a column per key, to fill in.
   - **Columns**: each column of the file with its first values, the key it goes to, that key's
     type (with its unit, and whether it is required) and how it was matched. A link column says

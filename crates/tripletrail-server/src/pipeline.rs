@@ -1138,6 +1138,14 @@ impl Run<'_> {
         if step.clear
             && let Some(g) = &step.graph
         {
+            // What the step writes after may be refused (#1660), and the graph stay empty.
+            if self.engine.checks_writes() {
+                return Err(format!(
+                    "clear: the dataset refuses writes that break its shapes, so {g} can't be \
+                     emptied before the step has something to put in it: write to a new dataset \
+                     and swap the alias, or set onViolation=flag while the pipeline runs"
+                ));
+            }
             self.engine
                 .update(&format!("DROP SILENT GRAPH {g}"))
                 .map_err(|e| format!("clearing {g}: {e}"))?;

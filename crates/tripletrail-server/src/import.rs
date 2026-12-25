@@ -92,6 +92,11 @@ fn csv_options(bytes: &[u8], tab: bool) -> String {
     options
 }
 
+/// The `charset` that the options name, if any.
+fn charset(options: &str) -> Option<&str> {
+    options.split(',').find_map(|o| o.strip_prefix("charset="))
+}
+
 /// What separates the cells of a CSV file read with `options`, whose first row names its
 /// columns; `None` for another file.
 fn csv_delimiter(name: &str, options: &str) -> Option<u8> {
@@ -324,7 +329,12 @@ pub(crate) fn route(
                     .any(|e| name.to_ascii_lowercase().ends_with(e)) =>
                 {
                     let tab = name.to_ascii_lowercase().ends_with(".tsv");
-                    csv_options(&bytes, tab)
+                    let mut options = csv_options(&bytes, tab);
+                    // Not UTF-8: what a spreadsheet on Windows writes (#2051).
+                    if std::str::from_utf8(&bytes).is_err() {
+                        options.push_str(",charset=windows-1252");
+                    }
+                    options
                 }
                 // A schema is read as what it is written in, for the schema tools (#276).
                 None if name.to_ascii_lowercase().ends_with(".xsd") => {
@@ -348,9 +358,16 @@ pub(crate) fn route(
             };
             // A CSV file's coordinates, as geometries where nothing says otherwise (#1761).
             let delimiter = csv_delimiter(name, &options);
-            let coordinates = delimiter.and_then(|d| crate::import_coordinates::find(&bytes, d));
+            let charset = charset(&options).map(str::to_owned);
+            // Bytes that are not in that encoding are an error below, when the file is read.
+            let text = delimiter.and_then(|d| {
+                let text = tripletrail::fx::sources::decoded("CSV", &bytes, charset.as_deref());
+                Some((text.ok()?, d))
+            });
+            let text = text.as_ref();
+            let coordinates = text.and_then(|(text, d)| crate::import_coordinates::find(text, *d));
             let commas =
-                delimiter.and_then(|d| crate::import_coordinates::decimal_commas(&bytes, d));
+                text.and_then(|(text, d)| crate::import_coordinates::decimal_commas(text, *d));
             let guess = params.get("options").is_none() || params.get("geometry") == Some("guess");
             if let Some(c) = &coordinates
                 && guess
@@ -519,13 +536,17 @@ pub(crate) fn route(
                 for (graph, text) in &graphs {
                     let g = tripletrail::oxigraph::model::NamedNode::new(graph.as_str())
                         .map_err(|e| HttpError(500, e.to_string()))?;
-                    // Replaced, so that making them again gives what the schema says now.
-                    engine.update(&format!("DROP SILENT GRAPH {g}"))?;
-                    engine.load_into(
-                        g,
+                    // Replaced, so that making them again gives what the schema says now: in
+                    // one transaction, so that a refused one (#1660) leaves what was there.
+                    let quads = tripletrail::oxigraph::io::RdfParser::from_format(
                         tripletrail::oxigraph::io::RdfFormat::Turtle,
-                        text.as_bytes(),
-                    )?;
+                    )
+                    .rename_blank_nodes()
+                    .with_default_graph(g.clone())
+                    .for_slice(text.as_bytes())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| HttpError(500, e.to_string()))?;
+                    engine.write_quads(tripletrail::Replace::Graph(g.as_ref().into()), quads)?;
                 }
             }
             let body = serde_json::json!({

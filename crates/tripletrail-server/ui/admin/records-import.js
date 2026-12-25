@@ -27,6 +27,13 @@
     return (line.match(/;/g) || []).length > (line.match(/,/g) || []).length ? ";" : ",";
   }
 
+  /** The text of a file's bytes, and its encoding: UTF-8, or, when it is not, Windows-1252, which
+   *  spreadsheets on Windows write and which holds all of Latin-1 (#2051). */
+  function decode(bytes) {
+    try { return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), encoding: "UTF-8" }; } catch { /* not UTF-8 */ }
+    return { text: new TextDecoder("windows-1252").decode(bytes), encoding: "Windows-1252" };
+  }
+
   /** A CSV text as the server reads it: the separator, the header (cells trimmed) and the rows,
    *  each with the line it starts on, its cells (padded to the header) and its text as written.
    *  Rows whose cells are all empty are left out, as the server leaves them out. */
@@ -230,7 +237,7 @@
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
   const lines = (rows) => (rows.length === 1 ? "line " : "lines ") + rows.map((r) => r.line).join(", ");
 
-  const pure = { parse, separatorOf, headerOf, match, guess, columnsBody, linkBy, csvOf, template, kindText, plain, readable, changes, plural, geometryGuess, geometryColumns, geometryBody, placeText };
+  const pure = { decode, parse, separatorOf, headerOf, match, guess, columnsBody, linkBy, csvOf, template, kindText, plain, readable, changes, plural, geometryGuess, geometryColumns, geometryBody, placeText };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = pure;
     return;
@@ -297,8 +304,8 @@
 
     async function take(f) {
       if (!f) return;
-      const text = await f.text();
-      s.file = { name: f.name, size: f.size };
+      const { text, encoding } = decode(await f.arrayBuffer());
+      s.file = { name: f.name, size: f.size, encoding };
       s.parsed = parse(text);
       // Columns the person matched are kept when the same header comes back.
       const old = s.oldHeader;
@@ -332,7 +339,7 @@
         el("span", { class: "ri-file-icon", "aria-hidden": "true" }, "▤"),
         el("div", { class: "ri-drop-text" }, s.file
           ? [el("b", {}, s.file.name), el("span", { class: "muted small", id: "records-import-read" },
-            [plural(p.rows.length, "row"), plural(p.header.length, "column"), "separated by " + SEPARATORS[p.sep], ui.fmtBytes(s.file.size)].join(" · "))]
+            [plural(p.rows.length, "row"), plural(p.header.length, "column"), "separated by " + SEPARATORS[p.sep], ...(s.file.encoding === "UTF-8" ? [] : ["text in " + s.file.encoding]), ui.fmtBytes(s.file.size)].join(" · "))]
           : [el("b", {}, "Drop a CSV file here"), el("span", { class: "muted small" }, "or choose one.")]),
         choose, input);
       zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("over"); });
