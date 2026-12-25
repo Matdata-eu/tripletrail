@@ -3504,7 +3504,7 @@ fn route(
                 .map(|id| tiles::preview_files(&entry, id))
                 .transpose()?;
             // With `profile=`, the shapes of those profiles (#1367), kept in the links too.
-            let _profile = shapes::ProfileScope::of(state, &entry, &params)?;
+            let _profile = shapes::ProfileScope::of(state, &entry, &params, &View::of(context))?;
             // After a write, the page answers from the profile kept from before it (#1539).
             let _kept = shapes::KeptProfile::scope();
             let profiles = shapes::asked_profiles(tripletrail::shapes::Reader::Describe);
@@ -3834,7 +3834,7 @@ fn route(
             // With `preview=`, the shapes of a preview in place of the dataset's own.
             let _preview = rest::PreviewScope::of(&entry, &params)?;
             // With `profile=`, the shapes of those profiles (#1367).
-            let _profile = shapes::ProfileScope::of(state, &entry, &params)?;
+            let _profile = shapes::ProfileScope::of(state, &entry, &params, &View::of(context))?;
             let timeout = context
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
@@ -4543,7 +4543,7 @@ fn dereference(
     let describe_path = format!("/{}/describe", entry.name);
     // With `profile=`, the shapes of those profiles (#1367), kept in the links: through the
     // describe page, as a resource's own address takes no parameters on to the next one.
-    let _profile = shapes::ProfileScope::of(state, &entry, params)?;
+    let _profile = shapes::ProfileScope::of(state, &entry, params, &view)?;
     // After a write, the page answers from the profile kept from before it (#1539).
     let _kept = shapes::KeptProfile::scope();
     let profiles = shapes::asked_profiles(tripletrail::shapes::Reader::Describe);

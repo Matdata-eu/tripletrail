@@ -1008,7 +1008,8 @@ the describe pages (`/{ds}/describe` and the Linked Data pages) and the map's `/
 with the shapes of the profiles asked for, and the links they make (to describe pages, from
 search results and from a describe page to other resources) keep `profile=`, as they keep
 `preview=`. A profile the shapes neither declare (`a tts:Profile`) nor name (`tts:inProfile`)
-is `400 Unknown profile <iri>` (with `preview=`, a profile the preview's files declare is known
+is `400 Unknown profile <iri>` (the shapes in the data count as far as the caller may read
+their graphs (#1922); with `preview=`, a profile the preview's files declare is known
 too), and so is a profile that is not an IRI. A profile chooses
 shapes only: it never hides data that SPARQL gives the same caller, and never shows what the
 caller may not read. What the server keeps from the shapes (a search's classes and their
