@@ -188,6 +188,9 @@ version by name. No change to the store format is planned between this candidate
   answer has a `TripleTrail-Warning` header that names the two systems, the server's log has the
   same line, and the Query page shows it above the results. Until now the rows were left out
   without a word ([#1763](https://github.com/Matdata-eu/tripletrail/issues/1763)).
+- A GeoSPARQL join of two classes keeps to `--query-memory` (#1688). A sub-select on one side
+  joins by number like the other side, rather than with the text of every pair, and is faster. A
+  join with more pairs than fit stops with 503 at the first ones too many.
 - A query's timeout also stops the filter, `BIND`, `DISTINCT` or `GROUP BY` that follows a large join.
   They ran on to their end first, seconds after the timeout (#1959).
 - A property shape on an inverse path without `sh:name` is shown with its direction, `← from`, on
