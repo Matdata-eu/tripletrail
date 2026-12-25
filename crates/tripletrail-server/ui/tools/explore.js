@@ -1363,8 +1363,11 @@ function pickBox(dataset, pick) {
     }
   }
   input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(find, 150); });
-  input.addEventListener("focus", () => { if (items.length) show(); });
-  input.addEventListener("blur", () => setTimeout(close, 150));
+  // A press on a class chip takes the focus out of the box and gives it back: the list that the
+  // click then shows stays (#1955).
+  let leaving = null;
+  input.addEventListener("focus", () => { clearTimeout(leaving); if (items.length) show(); });
+  input.addEventListener("blur", () => { clearTimeout(leaving); leaving = setTimeout(close, 150); });
   input.addEventListener("keydown", (e) => {
     if ((e.key === "ArrowDown" || e.key === "ArrowUp") && items.length) {
       e.preventDefault();
