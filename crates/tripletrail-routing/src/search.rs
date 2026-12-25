@@ -1,3 +1,4 @@
+use crate::cancel::Tally;
 use crate::graph::{Csr, Graph};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -97,6 +98,16 @@ impl SearchSpace {
         }
         self.dist[si] = 0.0;
         self.heap.push(Item { key, node: s });
+    }
+
+    /// The paths from `start` to `targets` ([`SearchSpace::path_to`]), as far as they fit in
+    /// the scope's budget: the rest are `None`, and the answer is discarded.
+    pub(crate) fn paths_to(&self, start: u32, targets: &[u32]) -> Vec<Option<Path>> {
+        let mut tally = Tally::default();
+        targets
+            .iter()
+            .map(|&t| self.path_to(start, t).filter(|p| tally.path(p)))
+            .collect()
     }
 
     /// Path to `t`, a reached vertex, from the root it was reached from (for searches started
@@ -218,7 +229,7 @@ pub fn dijkstra(
             space.relax(v, nd, nd, u, e, w);
         }
     }
-    targets.iter().map(|&t| space.path_to(source, t)).collect()
+    space.paths_to(source, targets)
 }
 
 /// The paths to the `count` targets nearest to `source`, and to those as far as the last of
@@ -258,12 +269,14 @@ pub fn dijkstra_nearest(
             space.relax(v, nd, nd, u, e, w);
         }
     }
+    let mut tally = Tally::default();
     targets
         .iter()
         .map(|&t| {
             space.settled[t as usize]
                 .then(|| space.path_to(source, t))
                 .flatten()
+                .filter(|p| tally.path(p))
         })
         .collect()
 }

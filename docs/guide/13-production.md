@@ -353,9 +353,10 @@ tripletrail serve --keep-alive-timeout=-1
 - `--query-memory 2G` bounds the memory of one query. `queryMemory` in the limits file sets
   a lower limit for one dataset, and a request may ask for less with `query-memory`. A map
   tile, facet count or OGC API page holds that limit for all of its queries together (1 GiB
-  without either). A query whose joins, sorts and groups together would hold more fails
-  with 503 instead of taking the server's memory, and so does a spatial join of two large
-  sides that would not fit even read in parts:
+  without either), and so may the paths and rows of a routing function take. A query whose
+  joins, sorts and groups together would hold more fails with 503 instead of taking the
+  server's memory, and so does a spatial join of two large sides that would not fit even read
+  in parts:
 
 <!-- test: run -->
 ```sh
