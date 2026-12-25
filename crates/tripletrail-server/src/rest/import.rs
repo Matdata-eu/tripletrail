@@ -105,7 +105,12 @@ pub(crate) fn import(
     };
     let all = sets(state, entry, view)?;
     let set = find(&all, slug)?;
-    let (headers, rows, lines) = read_csv(text)?;
+    let Csv {
+        delimiter,
+        headers,
+        rows,
+        lines,
+    } = read_csv(text)?;
     if rows.is_empty() {
         return Err(HttpError::bad_request(
             "The CSV has no rows under its header",
@@ -148,6 +153,7 @@ pub(crate) fn import(
     };
     let targets = mapping(set, &headers, &columns, &geometry_columns)?;
     let matched = matching(&all, set, &headers, &columns, &targets)?;
+    let warnings = decimal_commas(set, delimiter, &headers, &rows, &targets);
     // Each matched column's values, looked up once: value → the records that have it.
     let mut found: Vec<HashMap<String, Vec<String>>> = vec![HashMap::new(); headers.len()];
     for (c, m) in matched.iter().enumerate() {
@@ -359,6 +365,9 @@ pub(crate) fn import(
             }
         }
     }
+    if !warnings.is_empty() {
+        report["warnings"] = warnings.into();
+    }
     let mut reply = Reply::bytes(status, "application/json", report.to_string().into_bytes());
     reply.headers.append(&mut headers_out);
     Ok(reply)
@@ -366,6 +375,50 @@ pub(crate) fn import(
 
 const SHAPE: &str =
     "The body must be {\"dataset\": \"…\", \"csv\": \"…\", \"columns\": {\"header\": \"key\", …}}";
+
+/// What to say of the columns whose numbers have a decimal comma (#2014): refused where their
+/// key takes numbers, else kept as text.
+fn decimal_commas(
+    set: &ApiSet,
+    delimiter: u8,
+    headers: &[String],
+    rows: &[Vec<String>],
+    targets: &[Option<Target>],
+) -> Vec<String> {
+    let (mut refused, mut text) = (Vec::new(), Vec::new());
+    let mut example = None;
+    for (c, (header, target)) in headers.iter().zip(targets).enumerate() {
+        let Some(field) = set_field(set, target).filter(|f| !f.iri) else {
+            continue;
+        };
+        let cells = rows.iter().map(|r| r[c].as_str());
+        let Some(cell) = crate::decimal_comma::example(delimiter, cells) else {
+            continue;
+        };
+        example.get_or_insert(cell);
+        let kind = field.schema.get("type").and_then(Value::as_str);
+        if matches!(kind, Some("number" | "integer")) {
+            refused.push(header.as_str());
+        } else {
+            text.push(header.as_str());
+        }
+    }
+    let Some(example) = example else {
+        return Vec::new();
+    };
+    [(refused, "are refused"), (text, "stay text")]
+        .into_iter()
+        .filter(|(names, _)| !names.is_empty())
+        .map(|(names, what)| {
+            format!(
+                "Numbers with a decimal comma in {}: they {what}. Write them with a point in the \
+                 file ({} for {example}).",
+                crate::decimal_comma::listed(&names),
+                example.replace(',', "."),
+            )
+        })
+        .collect()
+}
 
 /// The field of a column's key.
 fn set_field<'a>(set: &'a ApiSet, target: &Option<Target>) -> Option<&'a Field> {
@@ -562,8 +615,16 @@ fn merge_unmatched(
     batch["written"] = false.into();
 }
 
-/// A CSV's header, rows and the lines where its rows start.
-type Csv = (Vec<String>, Vec<Vec<String>>, Vec<u64>);
+/// A CSV file.
+#[derive(Debug)]
+struct Csv {
+    /// What separates its cells.
+    delimiter: u8,
+    headers: Vec<String>,
+    rows: Vec<Vec<String>>,
+    /// The lines where its rows start.
+    lines: Vec<u64>,
+}
 
 /// The CSV's header, its rows (each as long as the header) and the line in the file where each
 /// row starts. Empty lines and cells over several lines make that line differ from the row's
@@ -621,7 +682,12 @@ fn read_csv(text: &str) -> Result<Csv, HttpError> {
         rows.push(row);
         lines.push(line);
     }
-    Ok((headers, rows, lines))
+    Ok(Csv {
+        delimiter,
+        headers,
+        rows,
+        lines,
+    })
 }
 
 /// The line where a record's cells start: the reader's position is where it began reading,
@@ -903,7 +969,12 @@ mod tests {
 
     #[test]
     fn a_semicolon_csv_with_a_bom_and_quotes_is_read() {
-        let (h, rows, lines) = read_csv("\u{feff}id;Name\n;\"Halle; Zuid\"\n\n;Gent\n").unwrap();
+        let Csv {
+            headers: h,
+            rows,
+            lines,
+            ..
+        } = read_csv("\u{feff}id;Name\n;\"Halle; Zuid\"\n\n;Gent\n").unwrap();
         assert_eq!(h, ["id", "Name"]);
         assert_eq!(rows, [vec!["", "Halle; Zuid"], vec!["", "Gent"]]);
         assert_eq!(lines, [2, 4]);
@@ -911,7 +982,7 @@ mod tests {
 
     #[test]
     fn short_rows_are_padded_and_long_ones_refused() {
-        let (_, rows, _) = read_csv("a,b,c\n1\n").unwrap();
+        let Csv { rows, .. } = read_csv("a,b,c\n1\n").unwrap();
         assert_eq!(rows, [vec!["1", "", ""]]);
         let e = read_csv("a,b\n1,2,3\n").unwrap_err();
         assert!(e.1.contains("Line 2"), "{}", e.1);
@@ -924,7 +995,7 @@ mod tests {
         let text = "a,b\n\n1,\"two\nlines\"\n,\n\n3,4\n5,6,7\n";
         let e = read_csv(text).unwrap_err();
         assert!(e.1.contains("Line 8 "), "{}", e.1);
-        let (_, rows, lines) = read_csv(&text.replace(",7", "")).unwrap();
+        let Csv { rows, lines, .. } = read_csv(&text.replace(",7", "")).unwrap();
         assert_eq!(rows.len(), 3);
         assert_eq!(lines, [3, 7, 8]);
     }

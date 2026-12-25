@@ -347,8 +347,10 @@ pub(crate) fn route(
                 None => String::new(),
             };
             // A CSV file's coordinates, as geometries where nothing says otherwise (#1761).
-            let coordinates = csv_delimiter(name, &options)
-                .and_then(|d| crate::import_coordinates::find(&bytes, d));
+            let delimiter = csv_delimiter(name, &options);
+            let coordinates = delimiter.and_then(|d| crate::import_coordinates::find(&bytes, d));
+            let commas =
+                delimiter.and_then(|d| crate::import_coordinates::decimal_commas(&bytes, d));
             let guess = params.get("options").is_none() || params.get("geometry") == Some("guess");
             if let Some(c) = &coordinates
                 && guess
@@ -422,6 +424,8 @@ pub(crate) fn route(
                 &graph,
             );
             let id = random_id()?;
+            let mut said: Vec<String> = commas.into_iter().collect();
+            said.extend(d.warnings);
             let body = serde_json::json!({
                 "id": id,
                 "name": upload.name,
@@ -436,7 +440,7 @@ pub(crate) fn route(
                 "namespace": namespace,
                 "whole": sample.whole,
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
-                "warnings": warnings(&reading, &upload, d.warnings),
+                "warnings": warnings(&reading, &upload, said),
                 "coordinates": coordinates.map(|c| c.json()),
                 "schema": schema(&upload.bytes),
                 // The file is itself a schema the schema tools read (#276).
