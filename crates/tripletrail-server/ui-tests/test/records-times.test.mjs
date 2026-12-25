@@ -143,6 +143,58 @@ test("a new record's time starts in the browser's zone, which can be changed (#1
   }
 });
 
+test("+ New pressed right after a save keeps its form (#1980)", async (t) => {
+  const base = await serve();
+  const page = await visit(t, base, "/$/ui/records/ds?class=Truck");
+  const iri = page.locator("#records-edit-iri");
+  const row = (n) => page.locator(`#records-table a[title="${EX + n}"]`);
+  /** Holds back the first request that `is` names, until `release()`; `asked` once it is made. */
+  const hold = async (is) => {
+    let release, made;
+    const go = new Promise((r) => { release = r; });
+    const asked = new Promise((r) => { made = r; });
+    await page.route(is, async (route) => { made(); await go; await route.continue(); }, { times: 1 });
+    return { release, asked };
+  };
+  const create = async (n) => {
+    await page.click("#records-new");
+    await iri.fill(EX + n);
+    await page.locator("#records-edit-due-0").fill("2026-12-01T10:30");
+    await page.locator("#records-edit-due-0").dispatchEvent("change");
+    await page.click("#records-save");
+  };
+  /** The form of the next record is open with what was typed in it, and stays so. */
+  const kept = async (text) => {
+    await page.waitForTimeout(500);
+    assert.equal(await iri.count(), 1, "the form is still there");
+    assert.equal(await iri.inputValue(), text);
+    assert.equal(await page.locator("#records-record-title").count(), 0, "no record is drawn over it");
+  };
+
+  // While the record just saved is read.
+  const read = await hold((u) => u.pathname.endsWith("/describe"));
+  await create("first");
+  await read.asked;
+  await page.click("#records-new");
+  await iri.fill(EX + "second");
+  let answer = page.waitForResponse((r) => r.url().includes("/describe"));
+  read.release();
+  await (await answer).finished();
+  await kept(EX + "second");
+
+  // While the save itself is on its way: its record is added to the grid.
+  const write = await hold((u) => u.pathname.includes("/api/v1/Truck") && !u.searchParams.has("dry"));
+  await page.click("#records-save");
+  await write.asked;
+  await page.click("#records-new");
+  await iri.fill(EX + "third");
+  answer = page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/api/v1/Truck") && !r.url().includes("dry="));
+  write.release();
+  assert.ok((await answer).ok(), "the record is saved");
+  await row("second").waitFor();
+  await kept(EX + "third");
+});
+
 test("a grid cell saves whole minutes with its zone, and one left as it was is no change (#1716)", async (t) => {
   const base = await serve();
   const page = await visit(t, base, "/$/ui/records/ds?class=Truck");
