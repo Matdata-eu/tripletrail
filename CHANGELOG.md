@@ -22,6 +22,11 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
   a start that fails ends the process with the reason instead of leaving the dataset "still being
   opened". A bulk load that cannot be saved is undone, and a checkpoint that cannot be written
   leaves no files behind (tripletrail-enterprise#260).
+- REST and OGC API: a record or feature read and sent back with `PUT` stays as it was. Its values
+  that no read shows, such as a geometry or an address on a blank node without a shape, were
+  deleted without a word. A `PUT` that would still delete such data, by changing an object with more
+  below it than the record gives, is refused with a 422 that names the key. Values sent back as
+  they were read also keep their form (`1.50`) and their graph (#2002).
 
 ## 0.7.2 - 2026-12-25
 

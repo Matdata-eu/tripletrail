@@ -22,6 +22,7 @@ pub(crate) mod graphql;
 mod import;
 mod import_geometry;
 pub(crate) mod search;
+mod shown;
 mod write;
 pub(crate) use batch::{batch, batch_with};
 pub(crate) use import::import;
@@ -2257,7 +2258,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
                 }
                 ("get", true, true) => "One record, with its ETag.",
                 ("put", ..) => {
-                    "Replaces the record's writable keys, validated against the dataset's own shapes first. A key the body leaves out loses its values."
+                    "Replaces the record's writable keys, validated against the dataset's own shapes first. A key the body leaves out loses its values. What a read of the record does not give stays, or the write is refused (422)."
                 }
                 ("patch", ..) => {
                     "Changes the keys in the body (JSON Merge Patch), validated against the dataset's own shapes first."

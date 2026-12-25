@@ -8,7 +8,8 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 use tripletrail::Engine;
 
-const PREFIXES: &str = "PREFIX ex: <http://example.org/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#>";
+const PREFIXES: &str =
+    "PREFIX ex: <http://example.org/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#>";
 
 /// A grid of `n` by `n` vertices, with an edge to the right and down from each.
 fn grid(n: usize) -> Engine {
