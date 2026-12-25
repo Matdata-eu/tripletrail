@@ -2065,6 +2065,10 @@ fn detach_now(
             .remove(name)
             .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?
     };
+    // Before the files go: a restart meanwhile still finds them, and serves the dataset.
+    if delete_files && entry.location.is_some() {
+        crate::kept::note_removed(state, name);
+    }
     let kept = crate::kept::save_or_500(state);
     // Running requests hold the entry; wait for them.
     let started = Instant::now();
@@ -2924,7 +2928,10 @@ fn verify_backup(state: &State, file: &str) -> Result<Reply, HttpError> {
                 Box::new(input)
             };
             let mut n = 0u64;
-            for quad in RdfParser::from_format(format).for_reader(input) {
+            for quad in RdfParser::from_format(format)
+                .for_reader(input)
+                .with_document_loader(tripletrail::store::no_remote_context)
+            {
                 quad?;
                 n += 1;
             }

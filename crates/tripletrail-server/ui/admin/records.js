@@ -268,6 +268,7 @@ window.TripleTrailRecords = (function () {
   /** What a value for `op` on a key of `kind` looks like, for a value that does not fit (#1503). */
   function expects(kind, op) {
     if (kind === "number") return op === "between" ? "two numbers, such as 20..60" : "a number, such as 120";
+    if (kind === "year") return op === "between" ? "two years, such as 1900..1950" : "a year, such as 1900";
     if (kind === "date") return "a date, such as " + new Date().toISOString().slice(0, 10);
     if (kind === "reference" || kind === "iri") return "a label or an IRI";
     return "some text";
@@ -281,6 +282,7 @@ window.TripleTrailRecords = (function () {
       { op: "eq", says: "=", hint: "120" }, { op: "ne", says: "≠", hint: "120" }, { op: "gt", says: ">", hint: "120" },
       { op: "ge", says: "≥", hint: "120" }, { op: "lt", says: "<", hint: "120" }, { op: "le", says: "≤", hint: "120" },
       { op: "between", says: "between", hint: "20..60" }, ...PRESENCE];
+    if (kind === "year") return opsOf("number").map((o) => (o.hint ? { ...o, hint: o.op === "between" ? "1900..1950" : "1900" } : o));
     if (kind === "boolean") return [{ op: "true", says: "is yes" }, { op: "false", says: "is no" }, ...PRESENCE];
     if (kind === "date") return [{ op: "on", says: "on", hint: "YYYY-MM-DD" }, { op: "before", says: "before", hint: "YYYY-MM-DD" },
       { op: "after", says: "after", hint: "YYYY-MM-DD" }, ...PRESENCE];
@@ -306,7 +308,7 @@ window.TripleTrailRecords = (function () {
     if (!o.hint) return { key, op };
     const v = String(value == null ? "" : value).trim();
     if (!v) return null;
-    if (p.kind === "number" && !(op === "between" ? /^-?\d+(\.\d+)?\s*\.\.\s*-?\d+(\.\d+)?$/ : /^-?\d+(\.\d+)?$/).test(v)) return null;
+    if ((p.kind === "number" || p.kind === "year") && !(op === "between" ? /^-?\d+(\.\d+)?\s*\.\.\s*-?\d+(\.\d+)?$/ : /^-?\d+(\.\d+)?$/).test(v)) return null;
     if (p.kind === "date" && !/^\d{4}(-\d{2}(-\d{2}([T ][\d:.]+(Z|[+-]\d{2}:?\d{2})?)?)?)?$/.test(v)) return null;
     return { key, op, value: op === "between" ? v.replace(/\s+/g, "") : v };
   }
@@ -516,12 +518,13 @@ window.TripleTrailRecords = (function () {
         // so both are given as text nodes.
         ...keys.map((p) => ({ title: p.key, titleFormatter: () => document.createTextNode(p.title || p.key),
           field: p.key, headerSort: p.single,
-          hozAlign: p.kind === "number" ? "right" : "left",
+          hozAlign: p.kind === "number" || p.kind === "year" ? "right" : "left",
           formatter: (cell) => readable(p, cell.getValue()),
           ...(cells ? cells.column(p) : {}) })),
       ],
     });
     table.on("tableBuilt", () => {
+      window.TripleTrailKit.gridRoles(holder);
       holder.querySelector(".tabulator-page-size")?.setAttribute("aria-label", "Records per page");
     });
     // Ctrl+click (⌘ on a Mac) on an IRI describes it in place, in the record panel, and

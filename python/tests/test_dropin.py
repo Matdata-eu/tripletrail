@@ -132,6 +132,29 @@ def test_rdflib_store():
     assert len(store) == 0
 
 
+def test_rdflib_store_gives_strings_as_rdflib_does():
+    # #1783: a string had the datatype xsd:string, which rdflib does not treat as equal.
+    rdflib = pytest.importorskip("rdflib")
+    from rdflib import XSD, Literal
+
+    s, p, q = (rdflib.URIRef(EX + n) for n in ("s", "p", "q"))
+    for g in (rdflib.Graph(store="TripleTrail"), rdflib.Graph()):
+        g.add((s, p, Literal("oak")))
+        others = {Literal("chêne", lang="fr"), Literal(3), Literal("x", datatype=rdflib.URIRef(EX + "dt"))}
+        for o in others:
+            g.add((s, q, o))
+        [row] = g.query(f"SELECT ?n (STR(?n) AS ?t) WHERE {{ ?s <{EX}p> ?n }}")
+        made = g.query(f"CONSTRUCT {{ ?s <{EX}q> ?n }} WHERE {{ ?s <{EX}p> ?n }}").graph
+        for v in (g.value(s, p), row[0], row[1], made.value(s, q)):
+            assert v == Literal("oak") and v in {Literal("oak")} and v.datatype is None, repr(v)
+        assert set(g.objects(s, q)) == others
+    # Written with its datatype, it is the same term: found by, and given as, Literal("oak").
+    g = rdflib.Graph(store="TripleTrail")
+    g.parse(data=f'<{EX}s> <{EX}p> "oak"^^<{XSD.string}> .', format="nt")
+    assert list(g.triples((None, None, Literal("oak")))) == [(s, p, Literal("oak"))]
+    assert (s, p, Literal("oak", datatype=XSD.string)) in g
+
+
 def test_literals_keep_their_lexical_form():
     # Documented difference (issue #55): the tripletrail store keeps lexical forms, Oxigraph's
     # store canonicalises; comparisons are by value in both.

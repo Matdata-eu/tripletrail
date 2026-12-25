@@ -65,6 +65,28 @@ tripletrail load --location db --dataset stations missing.ttl
 Error: missing.ttl does not exist
 ```
 
+The same goes for a JSON-LD file whose `@context` is a web address, as in most published JSON-LD.
+TripleTrail makes no requests for a file it reads, so it does not fetch such a context:
+
+<!-- test: file remote.jsonld -->
+```json
+{"@context": "https://schema.org/", "@id": "https://example.org/rail#S01", "name": "Brussels"}
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail load --location db --dataset stations remote.jsonld
+```
+
+<!-- test: output contains -->
+```text
+Failed to load remote context https://schema.org/: TripleTrail does not fetch remote JSON-LD contexts.
+```
+
+Put the context itself in the file, in place of its address (`"@context": {"name":
+"https://schema.org/name"}`), or convert the file to Turtle or N-Triples with a tool that fetches
+contexts.
+
 `tripletrail serve` says the same of an address it cannot listen on, such as a port another
 program has: `Error: cannot listen on 127.0.0.1:7878: address already in use`.
 
@@ -81,13 +103,14 @@ RDFS entailment). The triples are those read so far, duplicates included; they a
 each block of the file is taken in, so the count trails the bytes read a little. When the size
 of the input is not known (a pipe), the line gives only the gigabytes read.
 
-When the load ends, it writes where the time went: one line for each step, with the process's
-peak memory so far, and below each step its parts, with the time a thread was busy with each.
-Load the same file into a second dataset to see them:
+After a load of 10 seconds or more, or of any file with `--verbose`, it writes where the time
+went: one line for each step, with the process's peak memory so far, and below each step its
+parts, with the time a thread was busy with each. Load the same file into a second dataset to
+see them:
 
 <!-- test: run -->
 ```sh
-tripletrail load --location db --dataset steps network.ttl
+tripletrail load --verbose --location db --dataset steps network.ttl
 ```
 
 <!-- test: output contains -->
@@ -122,9 +145,8 @@ load step   write/dict.idx: 2.5 s busy, peak RSS 5.4 GB
 load step   write/dict.bin: 9.1 s busy, peak RSS 5.4 GB
 ```
 
-`tripletrail load` writes these lines for every file. The other commands that load files on the
-way to their own work, such as `serve --load` and `validate --data`, write them only for a file
-that took 10 seconds or more, so a small file loads with just its `loaded` line.
+The other commands that load files on the way to their own work, such as `serve --load` and
+`validate --data`, write these lines too for a file that took 10 seconds or more.
 
 The parts of a step run side by side (parsing on every core while one thread adds the terms
 to the dictionary, the files of the checkpoint each on its own thread), so their times add up

@@ -229,6 +229,34 @@ struct DatasetAccess {
     shape_editors: Vec<String>,
 }
 
+/// Who may read all of a dataset, from the widest to the narrowest. A replica has its own
+/// configuration, and says so when it lets more people read than its leader does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Readers {
+    /// Everyone, without credentials.
+    Anyone,
+    /// Everyone with credentials.
+    SignedIn,
+    /// Those the policies name.
+    Policies,
+}
+
+impl Readers {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Anyone => "anyone",
+            Self::SignedIn => "signed-in",
+            Self::Policies => "policies",
+        }
+    }
+
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        [Self::Anyone, Self::SignedIn, Self::Policies]
+            .into_iter()
+            .find(|r| r.name() == name)
+    }
+}
+
 /// What a caller may do with one dataset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Access {
@@ -1445,6 +1473,30 @@ impl Auth {
         access.append &= !access.write;
         access.partial_append &= !access.write && !access.append;
         access
+    }
+
+    /// Who may read the dataset, for the replicas that follow it (see [`Readers`]).
+    pub(crate) fn readers(&self, names: &[&str]) -> Readers {
+        let anonymous = Caller {
+            agent: None,
+            groups: Vec::new(),
+            method: Method::Anonymous,
+            datasets: None,
+        };
+        let (allowed, policies_on) = {
+            let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
+            (loaded.config.anonymous, loaded.config.policies_on)
+        };
+        if allowed
+            && self.access(&anonymous, names).read
+            && self.row_rules(&anonymous, names).is_none()
+        {
+            Readers::Anyone
+        } else if policies_on {
+            Readers::Policies
+        } else {
+            Readers::SignedIn
+        }
     }
 
     /// The graphs of the dataset that `caller` may read when its access is

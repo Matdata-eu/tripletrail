@@ -185,6 +185,16 @@ pub(crate) fn same_space(a: &Geom, b: &Geom) -> bool {
     a.crs == b.crs || (a.crs.is_geographic() && b.crs.is_geographic())
 }
 
+/// [`same_space`], for a function that gives no value otherwise: the query running on this
+/// thread is told (#1763).
+pub(crate) fn one_space(a: &Geom, b: &Geom) -> bool {
+    let same = same_space(a, b);
+    if !same {
+        crate::mixed::refused(&a.crs, &b.crs);
+    }
+    same
+}
+
 thread_local! {
     /// Whether GeoSPARQL functions refuse geometries in different CRSs on this thread, as
     /// before #525 ([`with_strict_crs`]).
@@ -222,6 +232,7 @@ pub(crate) fn aligned<'b>(a: &Geom, b: &'b Geom) -> Option<Aligned<'b>> {
         return Some(Aligned::Same(b));
     }
     if strict_crs() {
+        crate::mixed::refused(&a.crs, &b.crs);
         return None;
     }
     if b.crs.is_geographic() && !a.crs.is_geographic() && b.surface.is_none() {
@@ -433,7 +444,7 @@ fn point_metric_distance(p: Point<f64>, g: &Geometry<f64>) -> Option<f64> {
 }
 
 pub(crate) fn metric_distance(a: &Geom, b: &Geom) -> Option<f64> {
-    if !same_space(a, b) {
+    if !one_space(a, b) {
         return None;
     }
     if !a.crs.is_geographic() {
@@ -993,7 +1004,7 @@ pub fn function_table() -> FunctionTable {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             double(Euclidean.distance(&a.geometry, &b.geometry))
         }),
     );
@@ -1003,7 +1014,7 @@ pub fn function_table() -> FunctionTable {
         func(|args| {
             let [a, b, d] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             boolean(Euclidean.distance(&a.geometry, &b.geometry) <= num(d)?)
         }),
     );
@@ -1375,7 +1386,7 @@ pub fn function_table() -> FunctionTable {
                 let b = if geosparql {
                     aligned(&a, &b)?
                 } else {
-                    same_space(&a, &b).then_some(Aligned::Same(&b))?
+                    one_space(&a, &b).then_some(Aligned::Same(&b))?
                 };
                 let r = crate::setops::set_operation(op, &a, &b)?;
                 Some(literal_like(&r, &a.crs, &args[0]))
