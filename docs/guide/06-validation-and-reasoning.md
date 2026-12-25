@@ -48,6 +48,29 @@ sh:conforms false .
 does not conform in
 ```
 
+Data in several files goes after one `--data`, and so do shapes after `--shapes`; the files are
+read as one set. A new line can name a station that only the network's file has:
+
+<!-- test: file new-line.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+
+ex:S99 a ex:Section ; ex:from ex:MEC ; ex:to ex:BXS ; ex:electrified true ; ex:maxSpeed 320 .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data network.ttl new-line.ttl --shapes shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:focusNode <https://example.org/rail#S07> ;
+sh:focusNode <https://example.org/rail#S99> ;
+sh:resultPath <https://example.org/rail#maxSpeed> ;
+sh:conforms false .
+```
+
 `tripletrail validate` exits with status 1 when the data does not conform (a warning counts), so
 a script or CI job can stop on it. `--report report.ttl` writes the report to a file.
 

@@ -1,5 +1,5 @@
 use crate::service::PgrError;
-use crate::{PGR, RAIL, TT};
+use crate::{PGR, TT, local_name};
 use oxigraph::model::{Literal, NamedNode, Term};
 use oxigraph::sparql::Variable;
 use spargebra::algebra::GraphPattern;
@@ -78,19 +78,19 @@ pub enum PgrFunction {
     ChinesePostmanCost,
     Version,
     FullVersion,
-    /// `rail:isochrone`: the hull of what a driving distance reaches.
+    /// `tt:isochrone`: the hull of what a driving distance reaches.
     Isochrone,
-    /// `rail:routeAt`: time-dependent shortest paths.
+    /// `tt:routeAt`: time-dependent shortest paths.
     RouteAt,
-    /// `rail:routeHierarchical`: a coarse route refined on a fine network.
+    /// `tt:routeHierarchical`: a coarse route refined on a fine network.
     RouteHierarchical,
-    /// `rail:refine`: a given coarse route refined on a fine network.
+    /// `tt:refine`: a given coarse route refined on a fine network.
     Refine,
-    /// `rail:checkTopology`.
+    /// `tt:checkTopology`.
     CheckTopology,
-    /// `rail:analyzeGraph` (pgr_analyzeGraph).
+    /// `pgr:analyzeGraph` (pgr_analyzeGraph).
     AnalyzeGraph,
-    /// `rail:buildTopology` (pgr_createTopology).
+    /// `tt:buildTopology` (pgr_createTopology).
     BuildTopology,
     NodeNetwork,
     SeparateCrossing,
@@ -102,18 +102,18 @@ pub enum PgrFunction {
     PickDeliverEuclidean,
     /// pgr_vrpOneDepot: deliveries from one depot.
     VrpOneDepot,
-    /// `rail:compatibilityShapes`: the SHACL shapes compatibility rules compile to for a
+    /// `tt:compatibilityShapes`: the SHACL shapes compatibility rules compile to for a
     /// vehicle, as triples.
     CompatibilityShapes,
-    /// `pgr:networkInfo`: the state of a (named) network in the cache.
+    /// `tt:networkInfo`: the state of a (named) network in the cache.
     NetworkInfo,
-    /// `rail:paretoRoutes`: the Pareto-optimal paths under several cost columns.
+    /// `tt:paretoRoutes`: the Pareto-optimal paths under several cost columns.
     ParetoRoutes,
     /// [`ALTERNATIVE_ROUTES`]: up to K routes that differ from each other (#946).
     AlternativeRoutes,
-    /// `rail:shaclRules`: the triples the SHACL-AF rules of a shapes graph infer.
+    /// `tt:shaclRules`: the triples the SHACL-AF rules of a shapes graph infer.
     ShaclRules,
-    /// `rail:compatibilityReport`: which edge fails which rule of the filter, and why (#952).
+    /// `tt:compatibilityReport`: which edge fails which rule of the filter, and why (#952).
     CompatibilityReport,
 }
 
@@ -311,10 +311,12 @@ impl PgrFunction {
     /// The function an IRI names, and whether it is a `withPoints` form (which runs the same
     /// search on the network with the points of `points_sql` added).
     fn from_iri(iri: &str) -> Option<(Self, bool)> {
-        if let Some(local) = iri.strip_prefix(TT) {
-            return (local == ALTERNATIVE_ROUTES).then_some((Self::AlternativeRoutes, false));
+        let local = local_name(iri)?;
+        if local == ALTERNATIVE_ROUTES {
+            return iri
+                .starts_with(TT)
+                .then_some((Self::AlternativeRoutes, false));
         }
-        let local = iri.strip_prefix(PGR).or_else(|| iri.strip_prefix(RAIL))?;
         let local = local.strip_prefix("pgr_").unwrap_or(local);
         let with_points = match local {
             "withPoints" => Some(Self::Dijkstra),
@@ -405,7 +407,7 @@ impl PgrFunction {
             "chinesePostmanCost" => Self::ChinesePostmanCost,
             "version" => Self::Version,
             "full_version" => Self::FullVersion,
-            // Beyond pgRouting (usually written in the rail: namespace).
+            // Our own, written in the tt: namespace (`rail:` and `pgr:` are aliases, #1934).
             "route" => Self::Dijkstra,
             "reachable" => Self::DrivingDistance,
             "isochrone" => Self::Isochrone,
@@ -433,7 +435,7 @@ impl PgrFunction {
 }
 
 /// Whether a SERVICE pattern of the pgr service takes the query's `LIMIT` (#952): a
-/// `rail:compatibilityReport`, whose rows are found edge by edge and may stop early.
+/// `tt:compatibilityReport`, whose rows are found edge by edge and may stop early.
 pub fn takes_limit(pattern: &GraphPattern) -> bool {
     Request::parse(pattern).is_ok_and(|r| r.function == PgrFunction::CompatibilityReport)
 }
@@ -452,7 +454,7 @@ pub enum EdgeSource {
 pub struct Request {
     pub function: PgrFunction,
     /// At most this many rows are asked for: the query's `LIMIT` (and `OFFSET`) passed into
-    /// the SERVICE, for `rail:compatibilityReport` (#952).
+    /// the SERVICE, for `tt:compatibilityReport` (#952).
     pub limit: Option<usize>,
     /// The edge set; `None` only for functions that read none (pgr_TSP, pgr_version, ...).
     pub edges: Option<EdgeSource>,
@@ -502,7 +504,7 @@ pub struct Request {
     pub heap_paths: bool,
     /// `stop_on_first` of pgr_turnRestrictedPath.
     pub stop_on_first: bool,
-    /// `pgr:engine "ch"` (or `"cch"`): answer shortest-path searches from a customizable
+    /// `tt:engine "ch"` (or `"cch"`): answer shortest-path searches from a customizable
     /// contraction hierarchy.
     pub contracted: bool,
     /// `cap` of pgr_dijkstraNear: how many of the nearest paths to return.
@@ -516,51 +518,51 @@ pub struct Request {
     /// `start_id` and `end_id` of pgr_TSP.
     pub start_id: Option<Term>,
     pub end_id: Option<Term>,
-    /// `pgr:constraint`: a boolean expression over the edge set's `?c_*` columns; edges it
+    /// `tt:constraint`: a boolean expression over the edge set's `?c_*` columns; edges it
     /// rejects are left out of the search.
     pub constraint: Option<String>,
-    /// `pgr:shapes`: a named graph of SHACL shapes; edges whose focus node does not conform
+    /// `tt:shapes`: a named graph of SHACL shapes; edges whose focus node does not conform
     /// are left out of the search.
     pub shapes: Option<NamedNode>,
-    /// `pgr:shape`: shapes every focus node is checked against, whatever their targets (in
-    /// `pgr:shapes`); for `rail:compatibilityShapes`, the IRI of the shape it makes.
+    /// `tt:shape`: shapes every focus node is checked against, whatever their targets (in
+    /// `tt:shapes`); for `tt:compatibilityShapes`, the IRI of the shape it makes.
     pub shape_nodes: Vec<NamedNode>,
-    /// `pgr:focus`: the `?c_*` column holding each edge's focus node (default: `?id`).
+    /// `tt:focus`: the `?c_*` column holding each edge's focus node (default: `?id`).
     pub focus: Option<String>,
-    /// `pgr:vehicle` and `pgr:rules`: a vehicle and a named graph of compatibility rules,
-    /// compiled into shapes like those of `pgr:shapes`.
+    /// `tt:vehicle` and `tt:rules`: a vehicle and a named graph of compatibility rules,
+    /// compiled into shapes like those of `tt:shapes`.
     pub vehicle: Option<Term>,
     pub rules: Option<NamedNode>,
-    /// `pgr:data_graph`: the graph shapes validate against (default: the default graph).
+    /// `tt:data_graph`: the graph shapes validate against (default: the default graph).
     pub data_graph: Option<NamedNode>,
-    /// `pgr:departure` of rail:routeAt (a number or an `xsd:dateTime`).
+    /// `tt:departure` of tt:routeAt (a number or an `xsd:dateTime`).
     pub departure: Option<Term>,
-    /// `pgr:wait` of rail:routeAt: whether a train may wait at a vertex for an edge to open.
+    /// `tt:wait` of tt:routeAt: whether a train may wait at a vertex for an edge to open.
     pub wait: bool,
     /// `pgr:tolerance` of the topology functions.
     pub tolerance: Option<f64>,
-    /// `pgr:concavity` of rail:isochrone.
+    /// `tt:concavity` of tt:isochrone.
     pub concavity: f64,
     /// `pgr:point` geometries of pgr_findCloseEdges.
     pub point_geoms: Vec<Term>,
     /// pgr_findCloseEdges' points as a sub-select: `?pid ?geom` rows.
     pub point_rows: Option<GraphPattern>,
-    /// rail:routeAt's periods: `?edge ?t_from ?t_to [?t_cost] [?t_reverse_cost]` rows.
+    /// tt:routeAt's periods: `?edge ?t_from ?t_to [?t_cost] [?t_reverse_cost]` rows.
     pub periods: Option<GraphPattern>,
-    /// The fine network of rail:routeHierarchical: `pgr:fine_network <iri>`, or a sub-select
+    /// The fine network of tt:routeHierarchical: `tt:fine_network <iri>`, or a sub-select
     /// projecting `?fine_id ?fine_source ?fine_target ?fine_cost ...`.
     pub fine: Option<EdgeSource>,
     /// `?coarse_edge ?fine_edge` rows: which fine edges make up each coarse edge.
     pub mapping: Option<GraphPattern>,
-    /// rail:refine's coarse route: `?coarse_edge` rows.
+    /// tt:refine's coarse route: `?coarse_edge` rows.
     pub coarse_route: Option<GraphPattern>,
-    /// Start and end vertices in the fine network of rail:routeHierarchical (by default
+    /// Start and end vertices in the fine network of tt:routeHierarchical (by default
     /// `start_vids` and `end_vids`); several are alternatives.
     pub fine_start_vids: Vec<Term>,
     pub fine_end_vids: Vec<Term>,
-    /// `pgr:criteria` of rail:paretoRoutes: the cost columns (`cost` or `c_*`), in order.
+    /// `tt:criteria` of tt:paretoRoutes: the cost columns (`cost` or `c_*`), in order.
     pub criteria: Vec<String>,
-    /// `pgr:max_paths` of rail:paretoRoutes: at most this many paths, and labels per vertex.
+    /// `tt:max_paths` of tt:paretoRoutes: at most this many paths, and labels per vertex.
     pub max_paths: usize,
     /// Result column name (pgRouting's) -> SPARQL variable.
     pub outputs: Vec<(String, Variable)>,
@@ -683,7 +685,7 @@ impl Request {
                     "constraint" => {
                         let Term::Literal(l) = v else {
                             return Err(PgrError::Request(
-                                "pgr:constraint is a string holding an expression".into(),
+                                "tt:constraint is a string holding an expression".into(),
                             ));
                         };
                         constraint = Some(l.value().to_owned());
@@ -708,14 +710,14 @@ impl Request {
                     "rules" => rules = Some(n),
                     "data_graph" => data_graph = Some(n),
                     "fine_network" => fine_network = Some(n),
-                    _ => return Err(unknown_or(&name, "unexpected IRI for")),
+                    _ => return Err(unknown_or(&predicate, &name, "unexpected IRI for")),
                 },
                 TermPattern::Literal(l) => {
                     let value = l.value();
                     let number = || {
-                        value
-                            .parse::<f64>()
-                            .map_err(|_| PgrError::Request(format!("pgr:{name} must be numeric")))
+                        value.parse::<f64>().map_err(|_| {
+                            PgrError::Request(format!("{} must be numeric", written(&name)))
+                        })
                     };
                     let flag = || boolean(value).ok_or_else(|| not_boolean(&name, value));
                     match name.as_str() {
@@ -753,15 +755,15 @@ impl Request {
                                 "dijkstra" => false,
                                 _ => {
                                     return Err(PgrError::Request(
-                                        "pgr:engine is \"dijkstra\" or \"ch\"".into(),
+                                        "tt:engine is \"dijkstra\" or \"ch\"".into(),
                                     ));
                                 }
                             }
                         }
-                        _ => return Err(unknown_or(&name, "unexpected literal for")),
+                        _ => return Err(unknown_or(&predicate, &name, "unexpected literal for")),
                     }
                 }
-                _ => return Err(unknown_or(&name, "unsupported object for")),
+                _ => return Err(unknown_or(&predicate, &name, "unsupported object for")),
             }
         }
 
@@ -829,7 +831,7 @@ impl Request {
                 )));
             }
         }
-        let function = function.ok_or_else(|| PgrError::Request("missing pgr:function".into()))?;
+        let function = function.ok_or_else(|| PgrError::Request("missing tt:function".into()))?;
         // A vertex parameter given only as a variable that nothing binds (#785).
         let missing = |name: &str, alt: &[&str]| -> PgrError {
             match outputs
@@ -837,20 +839,21 @@ impl Request {
                 .find(|(n, _)| n == name || alt.contains(&n.as_str()))
             {
                 Some((_, v)) => PgrError::Request(format!(
-                    "pgr:{name} ?{v} has no values: bind ?{v} to IRIs or literals in the pattern before \
+                    "{} ?{v} has no values: bind ?{v} to IRIs or literals in the pattern before \
                      the SERVICE (up to {} distinct rows of the variables the SERVICE shares \
                      with it), or inside the SERVICE with VALUES or with a sub-select that \
                      projects ?{v}",
+                    written(name),
                     crate::bound::MAX_VALUES,
                     v = v.as_str()
                 )),
-                None => PgrError::Request(format!("missing pgr:{name}")),
+                None => PgrError::Request(format!("missing {}", written(name))),
             }
         };
         let edges = match (edges, network) {
             (Some(_), Some(_)) => {
                 return Err(PgrError::Request(
-                    "give either pgr:network or an edge sub-select".into(),
+                    "give either tt:network or an edge sub-select".into(),
                 ));
             }
             (Some(e), None) => Some(EdgeSource::Query(e)),
@@ -858,7 +861,7 @@ impl Request {
             (None, None) if function.without_edges() => None,
             (None, None) => {
                 return Err(PgrError::Request(
-                    "missing edge sub-select or pgr:network".into(),
+                    "missing edge sub-select or tt:network".into(),
                 ));
             }
         };
@@ -941,14 +944,14 @@ impl Request {
             }
         } else if function == PgrFunction::CompatibilityReport {
             // Route mode (#953): a route from pgr:start_vid to pgr:end_vid, or through the
-            // pgr:via vertices, as rail:route and pgr_dijkstraVia find it.
+            // pgr:via vertices, as tt:route and pgr_dijkstraVia find it.
             let ends = !start_vids.is_empty() || !end_vids.is_empty();
             if (start_vids.is_empty() != end_vids.is_empty())
                 || (ends && !vias.is_empty())
                 || vias.len() == 1
             {
                 return Err(PgrError::Request(
-                    "rail:compatibilityReport checks a route with pgr:start_vid and pgr:end_vid, or with two or more pgr:via, or every edge with neither"
+                    "tt:compatibilityReport checks a route with pgr:start_vid and pgr:end_vid, or with two or more pgr:via, or every edge with neither"
                         .into(),
                 ));
             }
@@ -1044,16 +1047,16 @@ impl Request {
         ) && distance.is_none()
         {
             return Err(PgrError::Request(
-                "rail:isochrone and rail:reachable need pgr:distance".into(),
+                "tt:isochrone and tt:reachable need pgr:distance".into(),
             ));
         }
         if periods.is_some() && function != PgrFunction::RouteAt {
             return Err(PgrError::Request(
-                "a periods sub-select is only for rail:routeAt".into(),
+                "a periods sub-select is only for tt:routeAt".into(),
             ));
         }
         if function == PgrFunction::RouteAt && departure.is_none() {
-            return Err(PgrError::Request("rail:routeAt needs pgr:departure".into()));
+            return Err(PgrError::Request("tt:routeAt needs tt:departure".into()));
         }
         let hierarchical = matches!(
             function,
@@ -1061,18 +1064,18 @@ impl Request {
         );
         if mapping.is_some() != hierarchical {
             return Err(PgrError::Request(
-                "rail:routeHierarchical and rail:refine need a ?coarse_edge ?fine_edge mapping sub-select (and only they take one)".into(),
+                "tt:routeHierarchical and tt:refine need a ?coarse_edge ?fine_edge mapping sub-select (and only they take one)".into(),
             ));
         }
         if (coarse_route.is_some()) != (function == PgrFunction::Refine) {
             return Err(PgrError::Request(
-                "rail:refine needs a ?coarse_edge route sub-select (and only it takes one)".into(),
+                "tt:refine needs a ?coarse_edge route sub-select (and only it takes one)".into(),
             ));
         }
         let fine = match (fine_edges, fine_network) {
             (Some(_), Some(_)) => {
                 return Err(PgrError::Request(
-                    "give either pgr:fine_network or a fine edge sub-select".into(),
+                    "give either tt:fine_network or a fine edge sub-select".into(),
                 ));
             }
             (Some(e), None) => Some(EdgeSource::Query(e)),
@@ -1081,14 +1084,14 @@ impl Request {
         };
         if fine.is_some() != (function == PgrFunction::RouteHierarchical) {
             return Err(PgrError::Request(
-                "rail:routeHierarchical needs pgr:fine_network or a ?fine_id ?fine_source ?fine_target ?fine_cost sub-select (and only it takes one)".into(),
+                "tt:routeHierarchical needs tt:fine_network or a ?fine_id ?fine_source ?fine_target ?fine_cost sub-select (and only it takes one)".into(),
             ));
         }
         if function == PgrFunction::RouteHierarchical
             && (start_vids.len() != 1 || end_vids.len() != 1)
         {
             return Err(PgrError::Request(
-                "rail:routeHierarchical takes one pgr:start_vid and one pgr:end_vid".into(),
+                "tt:routeHierarchical takes one pgr:start_vid and one pgr:end_vid".into(),
             ));
         }
         if function == PgrFunction::FindCloseEdges {
@@ -1113,13 +1116,13 @@ impl Request {
             && (function.is_graph_analysis() || function.is_flow() || function.without_edges())
         {
             return Err(PgrError::Request(
-                "pgr:constraint applies to the path and distance functions".into(),
+                "tt:constraint applies to the path and distance functions".into(),
             ));
         }
         if function == PgrFunction::ParetoRoutes {
             if criteria.is_empty() {
                 return Err(PgrError::Request(
-                    "rail:paretoRoutes needs pgr:criteria (cost columns: cost or ?c_*)".into(),
+                    "tt:paretoRoutes needs tt:criteria (cost columns: cost or ?c_*)".into(),
                 ));
             }
             if let Some(c) = criteria
@@ -1127,20 +1130,20 @@ impl Request {
                 .find(|c| *c != "cost" && !c.starts_with("c_"))
             {
                 return Err(PgrError::Request(format!(
-                    "pgr:criteria names cost or ?c_* columns, not {c}"
+                    "tt:criteria names cost or ?c_* columns, not {c}"
                 )));
             }
             if max_paths < 1.0 {
-                return Err(PgrError::Request("pgr:max_paths must be at least 1".into()));
+                return Err(PgrError::Request("tt:max_paths must be at least 1".into()));
             }
             if contracted {
                 return Err(PgrError::Request(
-                    "rail:paretoRoutes does not run on a contraction hierarchy".into(),
+                    "tt:paretoRoutes does not run on a contraction hierarchy".into(),
                 ));
             }
         } else if !criteria.is_empty() {
             return Err(PgrError::Request(
-                "pgr:criteria is only for rail:paretoRoutes".into(),
+                "tt:criteria is only for tt:paretoRoutes".into(),
             ));
         }
         if function == PgrFunction::AlternativeRoutes {
@@ -1172,14 +1175,14 @@ impl Request {
         if function == PgrFunction::CompatibilityShapes {
             if vehicle.is_none() || rules.is_none() || shape_nodes.len() > 1 {
                 return Err(PgrError::Request(
-                    "rail:compatibilityShapes takes pgr:vehicle, pgr:rules and at most one pgr:shape"
+                    "tt:compatibilityShapes takes tt:vehicle, tt:rules and at most one tt:shape"
                         .into(),
                 ));
             }
         } else if function == PgrFunction::ShaclRules {
             if shapes.is_none() || vehicle.is_some() || !shape_nodes.is_empty() {
                 return Err(PgrError::Request(
-                    "rail:shaclRules takes pgr:shapes (and optionally pgr:data_graph)".into(),
+                    "tt:shaclRules takes tt:shapes (and optionally tt:data_graph)".into(),
                 ));
             }
         } else {
@@ -1189,7 +1192,7 @@ impl Request {
                 && vehicle.is_none()
             {
                 return Err(PgrError::Request(
-                    "rail:compatibilityReport checks pgr:vehicle with pgr:rules, pgr:shapes or pgr:constraint"
+                    "tt:compatibilityReport checks tt:vehicle with tt:rules, tt:shapes or tt:constraint"
                         .into(),
                 ));
             }
@@ -1198,22 +1201,22 @@ impl Request {
                 && (function.is_graph_analysis() || function.is_flow() || function.without_edges())
             {
                 return Err(PgrError::Request(
-                    "pgr:shapes and pgr:vehicle apply to the path and distance functions".into(),
+                    "tt:shapes and tt:vehicle apply to the path and distance functions".into(),
                 ));
             }
             if vehicle.is_some() != rules.is_some() {
                 return Err(PgrError::Request(
-                    "pgr:vehicle and pgr:rules go together".into(),
+                    "tt:vehicle and tt:rules go together".into(),
                 ));
             }
             if !shape_nodes.is_empty() && shapes.is_none() {
                 return Err(PgrError::Request(
-                    "pgr:shape names shapes in the pgr:shapes graph".into(),
+                    "tt:shape names shapes in the tt:shapes graph".into(),
                 ));
             }
             if (focus.is_some() || data_graph.is_some()) && shapes.is_none() && vehicle.is_none() {
                 return Err(PgrError::Request(
-                    "pgr:focus and pgr:data_graph go with pgr:shapes or pgr:vehicle".into(),
+                    "tt:focus and tt:data_graph go with tt:shapes or tt:vehicle".into(),
                 ));
             }
         }
@@ -1333,49 +1336,27 @@ fn given_once(
         "it takes one"
     };
     Err(PgrError::Request(format!(
-        "{}{name} is given two different values, {first} and {value}: {advice}",
-        prefix_of(name)
+        "{} is given two different values, {first} and {value}: {advice}",
+        written(name)
     )))
 }
 
-/// The parameters that are TripleTrail's own and written in `tt:` only.
+/// The parameters that came after our own names moved to `tt:` (#1934), so that they have no
+/// older spelling: they are read in `tt:` only.
 const TT_PARAMETERS: [&str; 3] = ["group_by", "max_shared", "max_stretch"];
 
-/// The prefix the parameter `name` is written with.
-fn prefix_of(name: &str) -> &'static str {
-    if TT_PARAMETERS.contains(&name) {
-        "tt:"
-    } else {
-        "pgr:"
-    }
-}
-
 /// The local name of the parameter or result `predicate`. One of [`TT_PARAMETERS`] is known in
-/// `tt:` only, and any other in `pgr:` (or `rail:`) only.
+/// `tt:` only, any other in the three namespaces.
 fn parameter_name(predicate: &str) -> Result<&str, PgrError> {
-    let (prefix, name) = if let Some(name) = predicate.strip_prefix(TT) {
-        ("tt:", name)
-    } else if let Some(name) = predicate.strip_prefix(PGR) {
-        ("pgr:", name)
-    } else if let Some(name) = predicate.strip_prefix(RAIL) {
-        ("rail:", name)
-    } else {
+    let name = local_name(predicate)
+        .ok_or_else(|| PgrError::Request(format!("unknown predicate <{predicate}>")))?;
+    if TT_PARAMETERS.contains(&name) && !predicate.starts_with(TT) {
         return Err(PgrError::Request(format!(
-            "unknown predicate <{predicate}>"
+            "unknown parameter {}{name}; did you mean tt:{name}?",
+            prefix(predicate)
         )));
-    };
-    if (prefix == "tt:") == TT_PARAMETERS.contains(&name) {
-        return Ok(name);
     }
-    Err(PgrError::Request(
-        match tripletrail_store::names::nearest(name, PARAMETERS) {
-            Some(near) => format!(
-                "unknown parameter {prefix}{name}; did you mean {}{near}?",
-                prefix_of(near)
-            ),
-            None => format!("unknown parameter {prefix}{name}"),
-        },
-    ))
+    Ok(name)
 }
 
 /// Whether two values of a parameter say the same: `2` and `2.0`, `true` and `"1"`.
@@ -1401,7 +1382,10 @@ fn boolean(value: &str) -> Option<bool> {
 /// The error of a boolean parameter with another value (#1718), which would otherwise be taken
 /// as false: `pgr:directed "yes"` would send a route against a one-way street.
 fn not_boolean(name: &str, value: &str) -> PgrError {
-    PgrError::Request(format!("pgr:{name} must be true or false, not \"{value}\""))
+    PgrError::Request(format!(
+        "{} must be true or false, not \"{value}\"",
+        written(name)
+    ))
 }
 
 fn collect(
@@ -1450,7 +1434,7 @@ fn projected(pattern: &GraphPattern) -> Vec<Variable> {
     }
 }
 
-/// The names of the parameters a routing call takes (`pgr:name value`), any function's.
+/// The names of the parameters a routing call takes (`pgr:name value`, `tt:name value`), any function's.
 pub(crate) const PARAMETERS: [&str; 55] = [
     "K",
     "U_turn_on_edge",
@@ -1513,6 +1497,7 @@ pub(crate) const PARAMETERS: [&str; 55] = [
 /// `pgr:pgr_dijkstra`), for the "did you mean" of a misspelt function (#1440). The
 /// `withPoints` forms are in [`PgrFunction::from_iri`]; a test checks every name here runs.
 const PGROUTING_FUNCTIONS: &[&str] = &[
+    "analyzeGraph",
     "aStar",
     "aStarCost",
     "aStarCostMatrix",
@@ -1604,9 +1589,8 @@ const PGROUTING_FUNCTIONS: &[&str] = &[
     "withPointsVia",
 ];
 
-/// TripleTrail's own functions, beyond pgRouting (written `rail:route`).
-const OWN_FUNCTIONS: &[&str] = &[
-    "analyzeGraph",
+/// TripleTrail's own functions, beyond pgRouting (written `tt:route`).
+pub const OWN_FUNCTIONS: &[&str] = &[
     "buildTopology",
     "checkTopology",
     "compatibilityReport",
@@ -1632,28 +1616,112 @@ const PGROUTING_MISSING: &[&str] = &[
     "cuthillMckeeOrdering",
 ];
 
-/// The error for a `pgr:function` TripleTrail does not run (#1440): a pgRouting function it
+/// The parameters and result columns that are TripleTrail's own, written `tt:name`; the others
+/// are pgRouting's (or another spelling of one of its names) and are written `pgr:name`
+/// (#1934). Both are read in either namespace.
+pub const OWN_NAMES: &[&str] = &[
+    "arcs",
+    "build_time",
+    "cached",
+    "coarse_edge",
+    "columns",
+    "component_size",
+    "components",
+    "concavity",
+    "conforms",
+    "constraint",
+    "corridor",
+    "criteria",
+    "criterion",
+    "customize_time",
+    "customized",
+    "data_graph",
+    "dead_ends",
+    "departure",
+    "edge_query_time",
+    "edges",
+    "engine",
+    "filters",
+    "fine_end_vid",
+    "fine_network",
+    "fine_start_vid",
+    "focus",
+    "focus_node",
+    "function",
+    "gaps",
+    "has_cost",
+    "hierarchy",
+    "hierarchy_time",
+    "intersections",
+    "isolated",
+    "max_paths",
+    "message",
+    "network",
+    "object",
+    "path",
+    "persisted",
+    "predicate",
+    "problem",
+    "ring_geometries",
+    "routeAsList",
+    "routeGeometry",
+    "route_as_list",
+    "route_geom",
+    "route_geometry",
+    "route_list",
+    "rows",
+    "rule",
+    "rules",
+    "self_loops",
+    "shape",
+    "shapes",
+    "size",
+    "subject",
+    "time",
+    "total_cost",
+    "value",
+    "vehicle",
+    "vehicle_value",
+    "vertices",
+    "wait",
+    "x1",
+    "x2",
+    "y1",
+    "y2",
+];
+
+/// How a parameter or result column is written: `tt:vehicle`, `pgr:start_vid`. The columns
+/// of `tt:paretoRoutes` named after an edge set's `?c_*` columns are ours too.
+pub(crate) fn written(name: &str) -> String {
+    let base = name
+        .strip_prefix("agg_")
+        .or_else(|| name.strip_prefix("total_"))
+        .unwrap_or(name);
+    if OWN_NAMES.contains(&name) || TT_PARAMETERS.contains(&name) || base.starts_with("c_") {
+        format!("tt:{name}")
+    } else {
+        format!("pgr:{name}")
+    }
+}
+
+/// The prefix of the namespace an IRI was written in.
+fn prefix(iri: &str) -> &'static str {
+    if iri.starts_with(PGR) {
+        "pgr:"
+    } else if iri.starts_with(TT) {
+        "tt:"
+    } else {
+        "rail:"
+    }
+}
+
+/// The error for a `tt:function` TripleTrail does not run (#1440): a pgRouting function it
 /// lacks is named as one, any other name as unknown, with the nearest function when one is near.
 fn unknown_function(iri: &str) -> String {
-    let own = |local| tripletrail_store::names::nearest(local, [ALTERNATIVE_ROUTES]);
-    let (prefix, local) = match (iri.strip_prefix(PGR), iri.strip_prefix(RAIL)) {
-        (Some(local), _) => ("pgr:", local),
-        (_, Some(local)) => ("rail:", local),
-        _ => {
-            return match iri.strip_prefix(TT).map(|local| (local, own(local))) {
-                Some((local, Some(near))) => {
-                    format!("unknown function tt:{local}; did you mean tt:{near}?")
-                }
-                Some((local, None)) => format!("unknown function tt:{local}"),
-                None => {
-                    format!("unknown function <{iri}>; routing functions are in pgr:, rail: or tt:")
-                }
-            };
-        }
+    let Some(local) = local_name(iri) else {
+        return format!("unknown function <{iri}>; routing functions are in pgr: or tt:");
     };
-    if let Some(near) = own(local) {
-        return format!("unknown function {prefix}{local}; did you mean tt:{near}?");
-    }
+    let prefix = prefix(iri);
     let (pgr_, bare) = match local.strip_prefix("pgr_") {
         Some(bare) => ("pgr_", bare),
         None => ("", local),
@@ -1663,34 +1731,43 @@ fn unknown_function(iri: &str) -> String {
             "{prefix}{local} is a pgRouting function TripleTrail does not have; see the routing reference for the ones it runs"
         );
     }
-    let names = PGROUTING_FUNCTIONS.iter().chain(OWN_FUNCTIONS).copied();
+    let names = PGROUTING_FUNCTIONS
+        .iter()
+        .chain(OWN_FUNCTIONS)
+        .copied()
+        .chain([ALTERNATIVE_ROUTES]);
     match tripletrail_store::names::nearest(bare, names) {
+        Some(near) if near == ALTERNATIVE_ROUTES || OWN_FUNCTIONS.contains(&near) => {
+            format!("unknown function {prefix}{local}; did you mean tt:{near}?")
+        }
         Some(near) => {
-            format!("unknown function {prefix}{local}; did you mean {prefix}{pgr_}{near}?")
+            format!("unknown function {prefix}{local}; did you mean pgr:{pgr_}{near}?")
         }
         None => format!("unknown function {prefix}{local}"),
     }
 }
 
-/// The error for `pgr:name` with a value it does not take (#467): a name no routing call takes
+/// The error for the parameter `name` with a value it does not take (#467): a name no routing call takes
 /// is named as unknown, with the nearest parameter when one is near; a known one gets
 /// `otherwise` ("unexpected IRI for", …).
-fn unknown_or(name: &str, otherwise: &str) -> PgrError {
+fn unknown_or(iri: &str, name: &str, otherwise: &str) -> PgrError {
     if PARAMETERS.contains(&name) {
-        return PgrError::Request(format!("{otherwise} {}{name}", prefix_of(name)));
+        return PgrError::Request(format!("{otherwise} {}", written(name)));
     }
+    let prefix = prefix(iri);
     PgrError::Request(match tripletrail_store::names::nearest(name, PARAMETERS) {
         Some(near) => format!(
-            "unknown parameter pgr:{name}; did you mean {}{near}?",
-            prefix_of(near)
+            "unknown parameter {prefix}{name}; did you mean {}?",
+            written(near)
         ),
-        None => format!("unknown parameter pgr:{name}"),
+        None => format!("unknown parameter {prefix}{name}"),
     })
 }
 
 #[cfg(test)]
 mod function_names {
     use super::*;
+    use crate::RAIL;
 
     #[test]
     fn every_listed_function_runs_and_no_missing_one_does() {
@@ -1702,7 +1779,7 @@ mod function_names {
         }
         for name in OWN_FUNCTIONS {
             assert!(
-                PgrFunction::from_iri(&format!("{RAIL}{name}")).is_some(),
+                PgrFunction::from_iri(&format!("{TT}{name}")).is_some(),
                 "{name}"
             );
         }
@@ -1725,7 +1802,7 @@ mod function_names {
         );
         assert_eq!(
             unknown_function(&format!("{RAIL}rout")),
-            "unknown function rail:rout; did you mean rail:route?"
+            "unknown function rail:rout; did you mean tt:route?"
         );
         for (ns, name, prefix) in [
             (TT, "alternativeRoute", "tt:"),
@@ -1744,6 +1821,58 @@ mod function_names {
             unknown_function(&format!("{PGR}pgr_cuthillMckeeOrdering")).starts_with(
                 "pgr:pgr_cuthillMckeeOrdering is a pgRouting function TripleTrail does not have"
             )
+        );
+    }
+
+    /// #1934: a function of ours or of pgRouting's is read in all three namespaces.
+    #[test]
+    fn every_function_is_read_in_each_namespace() {
+        for name in PGROUTING_FUNCTIONS.iter().chain(OWN_FUNCTIONS) {
+            let own = PgrFunction::from_iri(&format!("{TT}{name}"));
+            assert!(own.is_some(), "{name}");
+            for ns in [PGR, RAIL] {
+                assert_eq!(PgrFunction::from_iri(&format!("{ns}{name}")), own, "{name}");
+            }
+        }
+    }
+
+    /// #1934: messages write each name in the namespace it belongs to.
+    #[test]
+    fn names_are_written_in_their_own_namespace() {
+        assert_eq!(written("vehicle"), "tt:vehicle");
+        assert_eq!(written("agg_c_time"), "tt:agg_c_time");
+        assert_eq!(written("start_vid"), "pgr:start_vid");
+        assert_eq!(written("agg_cost"), "pgr:agg_cost");
+        let ours: Vec<_> = PARAMETERS
+            .into_iter()
+            .filter(|p| written(p).starts_with("tt:"))
+            .collect();
+        assert_eq!(
+            ours,
+            [
+                "concavity",
+                "constraint",
+                "criteria",
+                "criterion",
+                "data_graph",
+                "departure",
+                "engine",
+                "fine_end_vid",
+                "fine_network",
+                "fine_start_vid",
+                "focus",
+                "function",
+                "group_by",
+                "max_paths",
+                "max_shared",
+                "max_stretch",
+                "network",
+                "rules",
+                "shape",
+                "shapes",
+                "vehicle",
+                "wait",
+            ]
         );
     }
 }
