@@ -374,7 +374,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   TripleTrail's store keeps no such caches and is skipped.
 - `--cors <origin>` (repeatable) allows cross-origin requests from those origins, `--cors`
   alone from every origin. Pages may send `Authorization`, `Content-Type`, `Accept` and `X-API-Key`, and
-  read `X-Result-Incomplete`, `X-Cache`, `X-Truncated`, `Server`, `TripleTrail-Violations` and `TripleTrail-Tile-Version` from answers. Every answer
+  read `X-Result-Incomplete`, `X-Cache`, `X-Truncated`, `Server`, `TripleTrail-Violations`,
+  `TripleTrail-Warning` and `TripleTrail-Tile-Version` from answers. Every answer
   carries `Server: TripleTrail/<version>`, which names the engine so that query tools can
   recognise it: MatGUI's Explain view (from 6.15.0) and YASGUI's explain plugin (from 1.1.0)
   then ask `/{ds}/explain` for the plan.
@@ -465,12 +466,12 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (#232): the store's step (`reading`, `sorting`, `writing`, `entailing`), the triples read so
   far, and how much of the file has been read. `Store::load_progress()` gives the same step
   and count to code that loads through the store.
-- When a file is loaded, `tripletrail load` writes a `load step` line for each step of the
+- With `--verbose`, or for a file that took 10 s or more, `tripletrail load` writes a `load step` line for each step of the
   load (`read`, `sort`, `write`, `entail`) with its wall time and the process's peak memory so
   far, each followed by the time its parts kept a thread busy (`read/parse`,
   `read/add terms`, `sort/posg`, `write/dict-0.bin`...) (#730). The other commands that load
-  files (`serve --load`, `validate --data`, ...) write them only for a file that took 10 s or
-  more (#898).
+  files (`serve --load`, `validate --data`, ...) write them for a file that took 10 s or
+  more (#898). Its last line says how many quads the dataset has.
   `Store::load_steps()` gives them to code that loads through the store. See
   [store.md](store.md#where-a-bulk-load-spends-its-time-730).
 - `tripletrail load` (and every command that loads files: `serve --load`, `query --data`,
@@ -946,6 +947,10 @@ percent-encoded, so a customised set can override it by IRI) with:
   `era:InfrastructureElement` over operational points, tracks and sections). The sample of the
   first instances tells first; when it says yes, the profile reads every instance's types to
   confirm, as the instances outside the sample may have no other type.
+  A GeoSPARQL or Simple Features class is hidden from OGC API Features and Search too when each of
+  its instances is another resource's geometry (the object of `geo:hasGeometry`,
+  `geo:hasDefaultGeometry`, `geo:defaultGeometry`, `geo:hasCentroid` or `geo:hasBoundingBox`, #1815); features typed `geo:Geometry` themselves, with a WKT of their own, keep their
+  collection.
   The vocabularies' own classes are not records (#1499): SHACL's classes (`sh:NodeShape`,
   `sh:PropertyShape`, SHACL-AF's rules and functions: shapes held in the data) get no
   generated shape, and the classes of OWL, RDF and RDFS (`owl:Class`, `owl:ObjectProperty`,
@@ -1051,9 +1056,10 @@ An entity of no declared class is valid in the period of each `time:hasTime` of 
 `dcat:startDate` or `schema:startDate` to its `dcat:endDate` or `schema:endDate`, and from its
 `schema:validFrom` to its `schema:validThrough`; one of a declared class only by its
 declaration. An entity with none of these is never valid at a time. With `?x a C` in the same
-group, and `C` declared, only `C`'s declaration is read. The OGC API's `datetime` keeps the
-features `tt:validDuring` keeps, so a collection with `tts:validity` or `tts:time` gives the
-same features for `datetime=2026-11-26` as `tt:validAt "2026-11-26"^^xsd:date` does. The
+group, and `C` declared, only `C`'s declaration is read. For a collection with `tts:validity` or `tts:time`, the map's
+`datetime=2026-11-26` keeps the features that `tt:validAt "2026-11-26"^^xsd:date` does. The OGC
+API's items keep those and the features without a time, as [its standard
+asks](#ogc-api--features). The
 declarations are read again when the pack, the own set or the [shapes in the
 data](#shapes-in-the-data) change; outside the server,
 `Engine::set_validity` takes them (`tripletrail::validity::declarations` reads a shapes graph).
@@ -4352,7 +4358,8 @@ token prompt and no "view as". Single sign-on for the tools app is in the enterp
 
 **Accessibility (#46).** The tools app is checked against WCAG 2.1 AA in both themes by the
 browser tests (`ui-tests/a11y.mjs`: names, labels, ids, contrast, visible focus, language; and
-axe-core's WCAG 2.0 and 2.1 A and AA rules).
+axe-core's WCAG 2.0 and 2.1 A and AA rules). The admin UI's Server and Records pages and
+the OGC API's items as HTML pass the same rules of axe-core (#1820).
 The Map page's side panel has **Features in view**: the features drawn in view (up to 50,
 by label, with their layer), asked again when the map settles at another view, each opening
 the detail panel. The Explore graph is an SVG `role="group"` of node buttons (each named by
@@ -4441,7 +4448,9 @@ dataset answers 405.
   schema tools (`--schema-tools`).
 - `POST /{ds}/import?name=NAME[&options=…][&namespace=IRI]`: the file as the body. `NAME`
   (ASCII letters, digits, `.`, `-`, `_`; other names are refused) chooses the format as a file name does; `options` are
-  Facade-X options (`csv.headers=true` by default for `.csv` and `.tsv`,
+  Facade-X options (by default `csv.headers=true` for `.csv` and `.tsv`, with the separator the
+  first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
+  a tab, or `%2C` for commas in a `.tsv`, #1733;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
   Answers 201 with `id`, `name`, `bytes`, `options`, `location` (`upload:NAME`), `tree` (the
@@ -4481,15 +4490,18 @@ column, key or attribute a property, and records in records links under the key 
 name that holds them. All are named in `namespace` (`https://data.example.org/src/{file}/`
 when none is given; one that ends in neither `/` nor `#` gets a `/`), the odd name
 percent-encoded. Values the file gives only as text (CSV cells, XML attributes) are typed by
-what they all look like: `xsd:integer` (not with a leading zero), `xsd:decimal`,
-`xsd:double`, `xsd:boolean`, `xsd:date` or `xsd:dateTime`; JSON keeps its own types. A
+what all those of the column look like: `xsd:integer` (not with a leading zero), `xsd:decimal`,
+`xsd:double`, `xsd:boolean`, `xsd:date` or `xsd:dateTime`; JSON keeps its own types. When no type
+fits the whole column, it gets the one that fits the first records, if that takes more than half
+of the file's values, and a value it does not take keeps its text. `kept` in each of the
+`kinds` counts those, as `{"column", "datatype", "values"}`, and so does a comment in the query. A
 record's IRI is `{namespace}{kind}/{key}` from its key column (`fx:entity`): one on every
 record sampled, with a value of its own each, and named as an id is (`id`, `code`, `key`,
 `…id`, `…code`), unless `keys` says otherwise; without one, a row's number, the namespace's
 `{file}` for the document, or the record's blank node. Every record gets
 `prov:wasDerivedFrom <{namespace}{NAME}>`. `kinds` lists them, each with `name`, `class`,
 `records` (`rows`, `elements`, `objects` or `document`), `sampled`, `columns` (those that can
-name a record) and `key`. `schema` is the schema the file names, for generating an ontology and
+name a record), `key` and `kept`. `schema` is the schema the file names, for generating an ontology and
 shapes from it: `{"kind": "xsd", "location"}` for `xsi:schemaLocation` or
 `xsi:noNamespaceSchemaLocation`, `{"kind": "json-schema", "location"}` for `"$schema"`,
 `{"kind": "openapi"}` for an OpenAPI or Swagger document, else `null`.
@@ -4637,7 +4649,8 @@ the dataset's DASH shapes when it has them (#140).
 
 - **Layout.** A header with the resource's classes, title and IRI, and its actions: Copy IRI,
   Share (copies the page's URL with the open tab, `&tab=<key>`), Open in map
-  (`/$/ui/map/{ds}?feature=<iri>#zoom/lat/lon`, for longitude/latitude geometries), Explore
+  (`/$/ui/map/{ds}?feature=<iri>#zoom/lat/lon`, for geometries that can be put in
+  longitude/latitude), Explore
   (`/$/ui/explore/{ds}?iri=<iri>`) and Export (the documents below, saved as `{local name}.{format}`; in the tools app,
   signed in, fetched with the key, #1360). Then tabs, each a
   `<section class="tab-panel" data-tab="…">`: `overview` (the map and the groups without
@@ -4858,7 +4871,7 @@ data.
 `GET /{ds}/search/labels?q=…` finds resources by their labels, for a search box: those of the
 classes the `search` reader's shapes offer (`/$/datasets/{ds}/shapes?reader=search`; every
 class with instances when the dataset has no shapes of its own) with a label holding every word
-of `q`, the last as a prefix so it works while typing, case and Latin accents aside, from the
+of `q`, the last as a prefix so it works while typing, case and accents aside, from the
 [full-text index](full-text-search.md). Labels with the fewest other words come first, then by
 score.
 
@@ -5297,7 +5310,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   marked with `tts:time`: `tts:Time-Instant` (it holds then), or
   `tts:Time-Start` and `tts:Time-End` (a missing start or end leaves that side open, so work
   without an end still holds). An instant meets the filter when it is in the interval, a
-  start and end when the two overlap; a feature without any time is left out. Values and
+  start and end when the two overlap. A feature without a time (or without one that can be
+  read) is kept too, as Part 1 asks (requirement 26 C). `tt:validAt`, `tt:validDuring` and the
+  map's tiles and facets leave it out: they ask what is valid then, and nothing says that such a
+  feature is. So a map can count fewer features than `numberMatched` does. Values and
   bounds without a timezone are read at the dataset's `--time-offset` (UTC by default; RFC
   3339 asks for one in `datetime`), and a date with a timezone covers its day in that timezone.
   JSON-FG's `time` and the temporal extent read the `tts:time` marks. Generated shapes mark no
@@ -5763,7 +5779,7 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   the facets: a collection the caller cannot see is `404`.
 - `/{ds}/tiles/search?q=…` finds the map's features by name, with the
   [full-text index](full-text-search.md): those with a label holding every word of `q` (the
-  last as a prefix, so it works while typing; case and Latin accents aside), labels with the
+  last as a prefix, so it works while typing; case and accents aside), labels with the
   fewest other words first, then by score, at most 5 of a class and 20 in all. Each result has
   `iri`, `label` (the label that matched, without what `tts:labelStrip` matches), `collection`
   and `bbox` (CRS84, around its geometries). The map's warm-up builds the index (or else
@@ -5817,7 +5833,7 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   `graph=IRI`, repeated for up to 100 graphs, the features with triples in one of those named
   graphs (under a union default graph, or a caller's graphs; the filter is a `UNION` of `GRAPH <iri>` patterns, which the id executor answers, #437); `q=words`, the features with a
   literal in the [full-text index](full-text-search.md) that holds every word (up to 8, the
-  last as a prefix; case and Latin accents aside), as `/{ds}/tiles/search` matches them. The
+  last as a prefix; case and accents aside), as `/{ds}/tiles/search` matches them. The
   values of the collection's `tts:Facet-Text` facets are its text too (#820): the full-text
   index covers the last property of each text facet's path in the dataset's own shape set or
   shape pack (not in the shapes generated from the data), besides `--text-properties` (set again, and the index made again on the next search, when the
@@ -5970,7 +5986,7 @@ curl http://localhost:7878/kg/api/openapi.json
   `application/ld+json`, `application/json`, `application/geo+json` or `text/csv`, JSON-LD
   otherwise.
 - **Filters and paging.** `?{key}=value` keeps records with that value, compared as text (an
-  IRI for references), a number by its value (`400` finds `400.0`, #1751); `q` keeps those whose label contains the text, regardless of case and of the accents of Latin letters (`koln` finds `Köln`); `bbox`
+  IRI for references), a number by its value (`400` finds `400.0`, #1751); `q` keeps those whose label contains the text, regardless of case and accents (`koln` finds `Köln`), [folded](full-text-search.md#what-is-indexed) as the full-text search does; `bbox`
   (CRS84, `minlon,minlat,maxlon,maxlat`) those whose geometry (the shape's first
   `tts:geometry`) meets the box. `limit` (100 by default, at most 10,000) and `offset` page,
   and a page has `next` and `prev` URLs. An unknown parameter is a 400.

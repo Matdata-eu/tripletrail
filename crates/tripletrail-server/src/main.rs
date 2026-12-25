@@ -76,10 +76,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serves datasets over HTTP: SPARQL, the Graph Store Protocol, the APIs and the web UI.
+    ///
     /// Serves datasets over the SPARQL 1.1 Protocol and the Graph Store Protocol, with an
     /// admin API under /$/ and a web UI at /$/ui/. An option that names an environment
     /// variable in brackets can also be set with it.
     Serve(Box<ServeArgs>),
+    /// Checks that a server is ready, for container health checks.
+    ///
     /// Exits 0 when the server at `--url` answers 200 on /$/ready, 1 otherwise: a health check
     /// for images without curl (the Docker image's HEALTHCHECK).
     Health {
@@ -95,6 +99,8 @@ enum Command {
         #[arg(long, env = "TRIPLETRAIL_TLS_CERT", hide = true)]
         tls_cert: Option<PathBuf>,
     },
+    /// Writes the tools app as static files, to serve from another web server.
+    ///
     /// Writes the tools app (search, map, Explore, describe, query, API, GraphQL) as static
     /// files into a folder, for any web server: an intranet server, nginx, Cloudflare Pages. The
     /// files ask the server that `config.json` names (`endpoint`) for the data; that server
@@ -110,6 +116,8 @@ enum Command {
         #[arg(long, default_value = "/")]
         base_path: String,
     },
+    /// Prints the hash of an API key, for the --auth-config file.
+    ///
     /// Prints the SHA-256 hash of an API key, for the `sha256` of an `auth.apiKeys` entry in
     /// the --auth-config file. Reads the key from standard input when not given, so it stays
     /// out of the shell history.
@@ -117,6 +125,8 @@ enum Command {
         /// The key (e.g. from `openssl rand -hex 24`).
         key: Option<String>,
     },
+    /// Prints the hash of a user's password, for the --auth-config file.
+    ///
     /// Prints a hash of a password, for the `password` of an `auth.users` entry in the
     /// --auth-config file (users who sign in with HTTP Basic, as on Fuseki). Reads the
     /// password from standard input when not given, so it stays out of the shell history.
@@ -124,12 +134,16 @@ enum Command {
         /// The password.
         password: Option<String>,
     },
+    /// Turns the users of a Fuseki shiro.ini into users of an --auth-config file.
+    ///
     /// Prints the `[users]` of a Fuseki `shiro.ini` as the `auth.users` of an --auth-config
     /// file: the users' roles become groups, and passwords written in the clear are hashed.
     ImportShiro {
         /// The shiro.ini file.
         file: PathBuf,
     },
+    /// Turns a Jena rule file into SHACL rules.
+    ///
     /// Prints the rules of a Jena rule file (GenericRuleReasoner) as SHACL-AF SPARQL rules in
     /// Turtle, for `tripletrail infer --shapes` or a dataset's shapes. Rules without a SPARQL form
     /// are left out and listed on standard error.
@@ -151,7 +165,7 @@ enum Command {
         /// Named graph for the triples (default graph if omitted).
         #[arg(long)]
         graph: Option<String>,
-        /// Load only this named graph of a .rete file, with its name (#505). It keeps its
+        /// Load only this named graph of a .rete file, with its name. It keeps its
         /// name, so --graph does not go with it.
         #[arg(long, value_name = "IRI", conflicts_with = "graph")]
         from_graph: Option<String>,
@@ -168,7 +182,7 @@ enum Command {
         /// it exactly, which saves about the size of their text on disk; results show the
         /// same text, but queries that output many WKT texts are slower (each is written
         /// back: about 2 µs per geometry); spatial work is unaffected. The default for a new
-        /// dataset (#152); this turns it on for an existing one. Kept with the dataset
+        /// dataset; this turns it on for an existing one. Kept with the dataset
         /// (TripleTrail storage only).
         #[arg(long, conflicts_with = "keep_wkt_text")]
         render_wkt: bool,
@@ -177,10 +191,16 @@ enum Command {
         /// already in binary form stay so until a checkpoint rewrites them).
         #[arg(long)]
         keep_wkt_text: bool,
+        /// Write where the time went, step by step, for every file. Without it, only for a file
+        /// that took 10 s or more.
+        #[arg(long)]
+        verbose: bool,
         /// Files (format from the extension: .ttl, .nt, .nq, .trig, .rdf..., .parquet for
         /// GeoParquet, and .rete).
         files: Vec<PathBuf>,
     },
+    /// Writes the triples that RDFS or OWL 2 RL entails from a dataset or files.
+    ///
     /// RDFS or OWL 2 RL entailment: the triples the rules derive (by default RDFS: rdfs2, 3,
     /// 5, 7, 9 and 11, as Jena's default RDFS reasoner; `--regime owl-rl` adds OWL 2 RL),
     /// written to a named graph of an on-disk dataset, which they replace, or from files to a
@@ -210,6 +230,8 @@ enum Command {
         #[arg(long, value_enum, default_value_t = EntailRegime::Rdfs)]
         regime: EntailRegime,
     },
+    /// Runs SHACL rules on data and writes the triples they infer.
+    ///
     /// Runs the SHACL-AF rules (sh:SPARQLRule, sh:TripleRule) of shapes on data until they
     /// infer nothing new, and writes the inferred triples to a file, or to a named graph of
     /// an on-disk dataset with `--into`.
@@ -269,6 +291,8 @@ enum Command {
         #[arg(long)]
         provenance: Option<PathBuf>,
     },
+    /// Turns CSV, JSON, XML and other files into RDF, with SPARQL CONSTRUCT, R2RML or RML.
+    ///
     /// Runs SPARQL CONSTRUCT queries that read CSV, JSON and other files through
     /// `SERVICE <x-sparql-anything:…>` (the Facade-X model, as SPARQL Anything), in
     /// parallel, and R2RML / RML mapping documents over the same files, and writes what
@@ -334,6 +358,8 @@ enum Command {
         #[arg(long = "connection", value_name = "NAME=URL")]
         connections: Vec<String>,
     },
+    /// Turns the tables of a PostgreSQL database into RDF, without a mapping.
+    ///
     /// The W3C direct mapping of a PostgreSQL database: a graph of its tables without a
     /// mapping document. Each row becomes a resource named by its primary key (a blank node
     /// without one) and typed by its table, each column with a value a property, each foreign
@@ -362,11 +388,13 @@ enum Command {
         output: Option<PathBuf>,
     },
     /// Turns a source's schema into RDF: an OWL ontology, SHACL shapes and SKOS concept
-    /// schemes (#278).
+    /// schemes.
     Schema {
         #[command(subcommand)]
         command: SchemaCommand,
     },
+    /// Writes the results of a SPARQL SELECT as a GeoParquet file.
+    ///
     /// Writes the results of a SPARQL SELECT as a GeoParquet file: geometry literal columns
     /// become WKB geometry columns, with their CRS and a bbox covering column.
     #[cfg(feature = "geoparquet")]
@@ -406,6 +434,8 @@ enum Command {
         /// The GeoParquet file to write.
         output: PathBuf,
     },
+    /// Runs the tests of a workspace: queries, updates, rules and shapes with their expected output.
+    ///
     /// Runs the tests of a workspace (the folders of its `tests/`) or one test folder: an
     /// input, a query, update, rules or shapes, and the expected output (see docs/server.md,
     /// "Tests"). Prints pass or fail with a diff; exits with status 1 when a test fails.
@@ -424,40 +454,46 @@ enum Command {
         #[arg(long)]
         record: bool,
     },
+    /// Runs a pipeline (lift, load, update, infer, validate, export, …), or writes it as code.
+    ///
     /// Pipelines: an ETL as ordered steps (lift, load, update, infer, reason, validate, export,
     /// publish, python) in a `pipeline.yaml` (see docs/server.md, "Pipelines").
     Pipeline {
         #[command(subcommand)]
         command: PipelineCommand,
     },
-    /// Configuration files for `tripletrail serve --config` (#826).
+    /// Configuration files for `tripletrail serve --config`.
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// TripleTrail Enterprise licences (#734).
+    /// TripleTrail Enterprise licences.
     #[cfg(feature = "enterprise")]
     License {
         #[command(subcommand)]
         command: LicenseCommand,
     },
-    /// The audit log of `serve --audit-log` (TripleTrail Enterprise, #207).
+    /// The audit log of `serve --audit-log` (TripleTrail Enterprise).
     #[cfg(feature = "enterprise")]
     Audit {
         #[command(subcommand)]
         command: AuditCommand,
     },
-    /// Shape sets and packs (#148).
+    /// Shape sets and packs.
     Shapes {
         #[command(subcommand)]
         command: ShapesCommand,
     },
-    /// The files of a dataset on disk (#516): which versions they are in, and bringing them to
+    /// Shows, upgrades and compacts the files of a dataset on disk.
+    ///
+    /// The files of a dataset on disk: which versions they are in, and bringing them to
     /// those of this build without a dump and reload.
     Store {
         #[command(subcommand)]
         command: StoreCommand,
     },
+    /// Validates data against SHACL shapes and writes the validation report.
+    ///
     /// Validates data against SHACL shapes and writes the W3C validation report. Data and
     /// shapes come from files (loaded in memory), or from the graphs of an on-disk dataset.
     /// Exits with status 1 when the data does not conform.
@@ -507,6 +543,8 @@ enum Command {
         #[arg(long)]
         stats: bool,
     },
+    /// Writes a dataset in canonical form (RDFC-1.0), with its hash.
+    ///
     /// RDF Dataset Canonicalization (RDFC-1.0): writes the inputs' quads with their blank
     /// nodes relabelled `_:c14n0`, `_:c14n1`, … in canonical N-Quads, sorted, so that two
     /// isomorphic datasets give the same bytes, and prints their SHA-256 to standard error.
@@ -525,6 +563,8 @@ enum Command {
         #[arg(long)]
         digest: bool,
     },
+    /// Shows what changed between two datasets.
+    ///
     /// What changed between two datasets (two releases): the quads only in the second
     /// (added) and only in the first (removed), with blank nodes matched through their
     /// RDFC-1.0 canonical labels. Prints a JSON summary per graph, per predicate and per class
@@ -548,6 +588,8 @@ enum Command {
         #[arg(long)]
         removed: Option<PathBuf>,
     },
+    /// Runs a SPARQL query on a dataset on disk or on files, without a server.
+    ///
     /// Runs a SPARQL query on a dataset on disk or on data files, without a server (as Jena's
     /// `arq` and `tdb2.tdbquery`). Rows are written as TSV and graphs as Turtle, unless
     /// `--format` or the extension of `--output` says otherwise.
@@ -565,6 +607,8 @@ enum Command {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Runs a SPARQL update on a dataset on disk or on files, without a server.
+    ///
     /// Runs a SPARQL update without a server (as Jena's `tdb2.tdbupdate`): on a dataset on
     /// disk, which keeps the changes, or on data files, whose dataset after the update is
     /// written out (N-Quads unless `--format` or the extension of `--output` says otherwise).
@@ -581,6 +625,8 @@ enum Command {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Writes the quads of a dataset on disk to a file.
+    ///
     /// Writes the quads of a dataset on disk (as Jena's `tdb2.tdbdump`), as N-Quads unless
     /// `--format` or the extension of `--output` says otherwise.
     Dump {
@@ -603,7 +649,9 @@ enum Command {
         #[arg(long)]
         output: Option<PathBuf>,
     },
-    /// What a dataset on disk takes (#152): its files by kind (`dict.bin`, `geoms.bin`, the
+    /// Shows what takes the space of a dataset on disk.
+    ///
+    /// What a dataset on disk takes: its files by kind (`dict.bin`, `geoms.bin`, the
     /// index segments, …) and, read from every key, the dictionary's bytes by kind of term
     /// (IRIs, strings, WKT text or binary, other literals), with what their datatypes and
     /// IRI namespaces take. Reads the dataset without changing it; a dataset a server has
@@ -618,6 +666,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Converts, checks or counts RDF files.
+    ///
     /// Reads RDF files as a stream and writes them in another format, checks them, or counts
     /// their triples (as Jena's `riot`). Without `--to` or `--output`, writes N-Quads to
     /// standard output.
@@ -666,7 +716,7 @@ struct SourceArgs {
     #[arg(long)]
     union_default_graph: bool,
     /// Properties whose literals full-text search (`tt:search`, `text:query`) indexes too, as
-    /// `serve --text-properties` does for a dataset (#188): one IRI each, or a comma-separated
+    /// `serve --text-properties` does for a dataset: one IRI each, or a comma-separated
     /// list.
     #[arg(long = "text-properties", value_delimiter = ',', value_name = "IRI")]
     text_properties: Vec<String>,
@@ -728,6 +778,8 @@ enum ExportKind {
 #[cfg(feature = "enterprise")]
 #[derive(Subcommand)]
 enum LicenseCommand {
+    /// Checks a licence and shows what it unlocks and until when.
+    ///
     /// Checks a licence and prints who it is for, what it unlocks and until when. Exits 0
     /// when it unlocks the enterprise features (valid, expiring or in its grace period), 1
     /// otherwise. Reads FILE, or `-` for standard input, or else TRIPLETRAIL_LICENSE or
@@ -742,6 +794,8 @@ enum LicenseCommand {
 
 #[derive(Subcommand)]
 enum SchemaCommand {
+    /// A PostgreSQL schema as an ontology and SHACL shapes.
+    ///
     /// A PostgreSQL schema's tables and views as an OWL ontology and SHACL shapes, named as
     /// `tripletrail direct-mapping --base-iri NAMESPACE` names their data: a class per table,
     /// a property per column and foreign key, with the comments as `rdfs:comment`; a node
@@ -773,6 +827,8 @@ enum SchemaCommand {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
+    /// An XML Schema as an ontology, SHACL shapes and SKOS concept schemes.
+    ///
     /// An XML Schema (XSD 1.0 or 1.1) as an OWL ontology, SHACL shapes and SKOS concept
     /// schemes for its enumerations, made by the optional Python tool `xsd2rdf`
     /// (`pip install xsd2rdf`). Schemas it includes or imports from URLs are not downloaded
@@ -790,6 +846,8 @@ enum SchemaCommand {
         #[command(flatten)]
         tool: SchemaToolArgs,
     },
+    /// The schemas of an OpenAPI document, the same way.
+    ///
     /// The schemas of an OpenAPI document (YAML or JSON), the same way, with `openapi2rdf`
     /// (`pip install openapi2rdf`).
     Openapi {
@@ -801,6 +859,8 @@ enum SchemaCommand {
         #[command(flatten)]
         tool: SchemaToolArgs,
     },
+    /// Makes the CONSTRUCT query that lifts an XML file of a schema.
+    ///
     /// The Facade-X `CONSTRUCT` that lifts an XML file of a schema, made from what
     /// `schema xsd --out DIR` wrote there: each element with a node shape becomes an entity of
     /// its class, each attribute, simple element and text a value of its property, cast to the
@@ -854,6 +914,8 @@ enum UpgradeMode {
 
 #[derive(Subcommand)]
 enum StoreCommand {
+    /// Shows the format of a dataset's files, and whether they need an upgrade.
+    ///
     /// The store's format, the version (tag) of every file of its current checkpoint against
     /// those this build writes, and "up to date" or the steps `store upgrade` would run, with
     /// the bytes each writes. Reads the start of each file and changes nothing; a dataset a
@@ -868,6 +930,8 @@ enum StoreCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Rewrites a dataset on disk in the formats of this build.
+    ///
     /// Rewrites a dataset on disk in the formats of this build, offline: its checkpoint with
     /// every file new when one is of an older version, then a step per store format. Each
     /// step goes from checkpoint to checkpoint: a crash leaves the dataset as it was before the
@@ -882,12 +946,14 @@ enum StoreCommand {
         /// Prints the steps and changes nothing.
         #[arg(long)]
         dry_run: bool,
-        /// Removes the restore point the last upgrade kept (#517), freeing the disk only it
+        /// Removes the restore point the last upgrade kept, freeing the disk only it
         /// holds; `store rollback` is not possible after it. Upgrades nothing.
         #[arg(long, conflicts_with = "dry_run")]
         finish: bool,
     },
-    /// Rewrites a dataset on disk with only the terms its quads still use (#759), offline,
+    /// Gives back the disk space that deleted data left behind.
+    ///
+    /// Rewrites a dataset on disk with only the terms its quads still use, offline,
     /// giving back the space of the terms deletes left behind. The next checkpoint holds the
     /// live terms and every index sorted again; the answers are the same. A crash leaves the
     /// dataset as it was. Needs room for one more checkpoint of the live data and, besides
@@ -905,7 +971,9 @@ enum StoreCommand {
         #[arg(long, env = "TRIPLETRAIL_MEMORY_LIMIT", value_parser = parse_size)]
         memory_limit: Option<usize>,
     },
-    /// Makes the restore point of the last upgrade current again (#517): the checkpoint and log
+    /// Takes a dataset back to before its last upgrade.
+    ///
+    /// Makes the restore point of the last upgrade current again: the checkpoint and log
     /// of before the upgrade, so that the release that wrote them opens the dataset. Says what
     /// it drops: the transactions and checkpoints written since the upgrade. Refuses, changing
     /// nothing, when that is anything, unless --force. A dataset a server has open is refused.
@@ -923,7 +991,9 @@ enum StoreCommand {
 
 #[derive(Subcommand)]
 enum ShapesCommand {
-    /// Checks a pack release before it is installed or upgraded to (#148), keeping nothing:
+    /// Checks a release of a shape pack before it is installed.
+    ///
+    /// Checks a pack release before it is installed or upgraded to, keeping nothing:
     /// its errors and those of the own set, the shapes it adds, drops and changes against the
     /// installed release, the own set's overrides that go on changing a pack shape and those
     /// that would stand alone, and with data, the release's shapes for classes the data has no
@@ -958,9 +1028,11 @@ enum ShapesCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Writes the shapes of RINF Atlas as a shape set.
+    ///
     /// Writes the shapes of RINF Atlas (a folder of SHACL node shapes with `atlas:`
     /// annotations) as a shape set in the `tts:` vocabulary, one file per node shape and per
-    /// map view (the folder's `views/`), to start a shape pack from (#148). What TripleTrail has no reader for is left out and listed on
+    /// map view (the folder's `views/`), to start a shape pack from. What TripleTrail has no reader for is left out and listed on
     /// standard error.
     ImportAtlas {
         /// The folder of RINF Atlas shapes: its `.ttl` files (not those of its subfolders).
@@ -981,11 +1053,15 @@ enum ShapesCommand {
 #[cfg(feature = "enterprise")]
 #[derive(Subcommand)]
 enum AuditCommand {
+    /// Checks that no line of an audit log was changed or removed.
+    ///
     /// Checks the hash chain of an audit log: exits 0 and prints the number of lines and the
     /// last hash when no line was removed, changed or moved, and 1 with each problem otherwise.
     /// Keep the last hash somewhere else (a ticket, another system) to also show lines
     /// removed from the end.
     Verify { file: PathBuf },
+    /// Reports who did what, from an audit log.
+    ///
     /// Who did what, from an audit log: by agent and dataset, the changes done, refused and
     /// failed, the reads (with --audit-reads), the quads added and removed in each graph, how
     /// they signed in and from where. The chain is checked too: when it is not whole, the
@@ -1013,6 +1089,8 @@ enum AuditCommand {
 
 #[derive(Subcommand)]
 enum ConfigCommand {
+    /// Translates a Fuseki configuration file into one for `serve --config`.
+    ///
     /// Translates a Fuseki configuration file (`config.ttl`, the assembler file
     /// `fuseki-server --config` reads) into a configuration file for `tripletrail serve --config`:
     /// its services become datasets, with their union default graph, RDFS or OWL reasoning
@@ -1028,6 +1106,8 @@ enum ConfigCommand {
 
 #[derive(Subcommand)]
 enum PipelineCommand {
+    /// Runs the steps of a pipeline.yaml, in order.
+    ///
     /// Runs the steps of a `pipeline.yaml` on a dataset, in order, and writes a JSON report
     /// (steps, times, peak memory, counts, gate results). Stops at the first step that fails
     /// or whose validation gate finds results; exits with status 1 then.
@@ -1065,6 +1145,8 @@ enum PipelineCommand {
         #[command(flatten)]
         urls: UrlArgs,
     },
+    /// Writes a pipeline.yaml as an Airflow DAG or a Python script.
+    ///
     /// Writes a `pipeline.yaml` as code to run elsewhere: an Airflow DAG whose tasks run its
     /// steps with `tripletrail pipeline run`, or a Python script that runs them in process with
     /// `tripletrail.Engine`.
@@ -1123,7 +1205,7 @@ struct ServeDataArgs {
     /// --dataset or --attach, one dataset named ds.
     #[arg(long = "dataset", env = "TRIPLETRAIL_DATASETS", value_delimiter = ',')]
     datasets: Vec<String>,
-    /// A shape pack to install on a dataset as it opens (#148): `DIR`, for the first
+    /// A shape pack to install on a dataset as it opens: `DIR`, for the first
     /// `--dataset`, or `NAME=DIR`. The folder holds the pack's `.ttl` files and, optionally,
     /// `pack.json` with its `name`, `version` and `source` (else the folder's name, version
     /// `local`).
@@ -1140,7 +1222,7 @@ struct ServeDataArgs {
     #[arg(long, env = "TRIPLETRAIL_READ_ONLY")]
     read_only: bool,
     /// What to do with a read-write dataset on disk that this TripleTrail would upgrade (`store
-    /// info` lists the steps, #517): `auto` upgrades it as it opens, before it is served,
+    /// info` lists the steps): `auto` upgrades it as it opens, before it is served,
     /// keeping a restore point for `tripletrail store rollback`; `refuse` stops with a message
     /// naming `tripletrail store upgrade` and changes nothing; `manual` serves it as it is
     /// (older files are read, and replaced as checkpoints rewrite them), for an upgrade with
@@ -1202,7 +1284,7 @@ struct ServeDataArgs {
     )]
     owl_rl: Vec<String>,
     /// Properties whose literals full-text search (`tt:search`, `text:query`) indexes in a
-    /// dataset, besides rdfs:label and the others it always indexes (#188): `NAME=IRI`, once
+    /// dataset, besides rdfs:label and the others it always indexes: `NAME=IRI`, once
     /// per property, `*=IRI` for every dataset, also those created at run time. As the fields of
     /// a jena-text entity map. A comma separates entries, so an IRI holding one is written
     /// with `%2C`.
@@ -1281,7 +1363,7 @@ struct ServeQueryArgs {
     )]
     allowed_hosts: Vec<String>,
     /// Serve on an address other machines reach although anyone may change data or manage
-    /// datasets there (#401): without `--auth-config`, `--update-token` and `--admin-token`,
+    /// datasets there: without `--auth-config`, `--update-token` and `--admin-token`,
     /// such a server refuses to start. Prints a warning saying what is open.
     #[arg(long, env = "TRIPLETRAIL_OPEN")]
     open: bool,
@@ -1419,9 +1501,9 @@ struct ServeQueryArgs {
     #[cfg(feature = "replication")]
     #[arg(long, env = "TRIPLETRAIL_FOLLOW_WAIT", default_value_t = 10.0)]
     follow_wait: f64,
-    /// Automatic failover (#779): where the members of a cluster keep the lease of each
+    /// Automatic failover: where the members of a cluster keep the lease of each
     /// --follow dataset: etcd's client URL (http://etcd:2379; comma-separated for several), or
-    /// `kubernetes` for a Lease in the pod's namespace (#780; kubernetes+http://HOST:PORT/NS
+    /// `kubernetes` for a Lease in the pod's namespace (kubernetes+http://HOST:PORT/NS
     /// through kubectl proxy). Every member runs with the same --follow URLs (the members; its
     /// own is skipped) and its own --node-url;
     /// when the leader goes away, the most advanced member that reaches enough others takes
@@ -1482,7 +1564,7 @@ struct ServeUiArgs {
     /// into the binary.
     #[arg(long, env = "TRIPLETRAIL_MATGUI_URL")]
     matgui_url: Option<String>,
-    /// Other sites that may show the tools app and the describe pages in a frame (#47), as
+    /// Other sites that may show the tools app and the describe pages in a frame, as
     /// origins (https://intranet.example.org); repeat or separate with commas. Their pages
     /// embed a view with `?embed=1`, which hides the header. Default: this server only.
     #[arg(
@@ -1514,7 +1596,7 @@ struct ServeUiArgs {
         value_name = "TITLE|URL|ATTRIBUTION[|MAXZOOM]"
     )]
     map_basemaps: Vec<String>,
-    /// The name of this server on its pages (#262): the tab title and top bar of the web UI
+    /// The name of this server on its pages: the tab title and top bar of the web UI
     /// and the tools app, the DCAT catalog's title (unless --catalog gives one)
     /// and map exports. Plain text, at most 80 characters. Default: TripleTrail.
     #[arg(long, env = "TRIPLETRAIL_SITE_NAME")]
@@ -1642,7 +1724,7 @@ struct ServeOpsArgs {
     tile_max_age: u64,
     /// Compact the dictionary of a read-write dataset on disk by itself, at an idle moment
     /// (or beside the writes, after a day without one), once the terms no quad uses any more pass --auto-compact-share and
-    /// --auto-compact-bytes (#760). On by default; `--auto-compact false` leaves it to
+    /// --auto-compact-bytes. On by default; `--auto-compact false` leaves it to
     /// `POST /$/compact/{ds}`. Takes true/false, 1/0, yes/no or on/off.
     #[arg(
         long,
@@ -1896,7 +1978,7 @@ struct ServeAccessArgs {
     #[cfg(feature = "enterprise")]
     #[arg(long, env = "TRIPLETRAIL_LICENSE_FILE", value_name = "FILE")]
     license_file: Option<PathBuf>,
-    /// The audit log (TripleTrail Enterprise, #207): a JSON line for each change and admin call
+    /// The audit log (TripleTrail Enterprise): a JSON line for each change and admin call
     /// (who, when, what, the outcome), appended to FILE and chained by SHA-256 hashes so that
     /// a removed or changed line shows; `tripletrail audit verify FILE` checks it.
     #[cfg(feature = "enterprise")]
@@ -2178,10 +2260,9 @@ fn load_file(engine: &Engine, path: &Path, graph: Option<&str>) -> Result<()> {
 /// When a load writes its `load step` lines (#730).
 #[derive(Clone, Copy, PartialEq)]
 enum LoadSteps {
-    /// Always: `tripletrail load`, whose job the load is.
+    /// Always: `tripletrail load --verbose`.
     Always,
-    /// Only for a load of [`SLOW_LOAD`] or more (#898): a file `serve --load` and the other
-    /// commands load on the way to their own work, where a small file's lines are noise.
+    /// Only for a load of [`SLOW_LOAD`] or more (#898, #1819): a small file's lines are noise.
     IfSlow,
 }
 
@@ -4441,6 +4522,7 @@ fn run() -> Result<()> {
             memory_limit,
             render_wkt,
             keep_wkt_text,
+            verbose,
             files,
         } => {
             // A directory of the location that `serve` could reach (#1333), and never outside it.
@@ -4476,9 +4558,14 @@ fn run() -> Result<()> {
                     graph.as_deref(),
                     from_graph.as_deref(),
                     &parquet,
-                    LoadSteps::Always,
+                    if verbose {
+                        LoadSteps::Always
+                    } else {
+                        LoadSteps::IfSlow
+                    },
                 )?;
             }
+            eprintln!("{dataset} has {} quads", engine.store().len()?);
             Ok(())
         }
         Command::Entail {
@@ -5768,6 +5855,43 @@ mod tests {
         parse_size, read_basemaps, serve_threads,
     };
     use clap::Parser;
+
+    /// #1819: `--help` lists each command on one line of a terminal, and no help text cites an
+    /// issue, which says nothing to a user.
+    #[test]
+    fn help_is_short_and_cites_no_issues() {
+        fn cites(text: &str) -> bool {
+            // Not `PKCS#8`.
+            text.match_indices('#').any(|(i, _)| {
+                text[i + 1..].starts_with(|c: char| c.is_ascii_digit())
+                    && !text[..i].ends_with(|c: char| c.is_ascii_alphanumeric())
+            })
+        }
+        fn check(command: &clap::Command, wrong: &mut Vec<String>) {
+            let name = command.get_name();
+            let text = |t: Option<&clap::builder::StyledStr>| t.map(|t| t.to_string());
+            for sub in command.get_subcommands() {
+                let about = text(sub.get_about()).unwrap_or_default();
+                if about.is_empty() || about.contains('\n') || about.chars().count() > 100 {
+                    wrong.push(format!("{name} {}: {about}", sub.get_name()));
+                }
+                check(sub, wrong);
+            }
+            let own = [text(command.get_about()), text(command.get_long_about())];
+            let of_args = command
+                .get_arguments()
+                .flat_map(|a| [text(a.get_help()), text(a.get_long_help())]);
+            let cited = own
+                .into_iter()
+                .chain(of_args)
+                .flatten()
+                .filter(|t| cites(t));
+            wrong.extend(cited.map(|t| format!("{name}: {t}")));
+        }
+        let mut wrong = Vec::new();
+        check(&<Cli as clap::CommandFactory>::command(), &mut wrong);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    }
 
     /// #1575: `serve` starts at least 8 workers, so that one long request doesn't hold up the
     /// others on a small machine. Only `serve`: `--jobs` stays the number of cores.

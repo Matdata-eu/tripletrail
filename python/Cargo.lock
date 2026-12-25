@@ -2806,6 +2806,7 @@ dependencies = [
  "tripletrail-shacl",
  "tripletrail-spatial",
  "tripletrail-store",
+ "unicode-normalization",
 ]
 
 [[package]]
