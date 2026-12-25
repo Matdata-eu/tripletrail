@@ -239,6 +239,9 @@ test("superclasses that arrive late take no drag and no typed form away (#2177)"
   assert.equal(await page.locator("#shapes-dgm-parents").isVisible(), false);
   await arrive();
   assert.equal(await page.locator("#shapes-dgm-parents").textContent(), "Is a Station");
+  await page.click("#shapes-dgm-mermaid");
+  assert.match(await page.locator("#shapes-dgm-mermaid-text").textContent(), /Station <\|-- Section/);
+  await page.locator("#shapes-dgm-out summary").click({ position: { x: 5, y: 5 } });
 
   // While a box is dragged: it stays where it is dropped, and the drawing follows after.
   await show();
