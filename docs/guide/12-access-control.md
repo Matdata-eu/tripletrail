@@ -88,7 +88,9 @@ A caller sends its key as `Authorization: Bearer <key>` (or `X-API-Key: <key>`).
 `"anonymous": true` lets callers without a key in too, as nobody in particular. Without
 policies, everyone identified may read, the groups `tripletrail:writer` and `tripletrail:admin` may
 write, and `tripletrail:admin` may administer. Keys can also expire (`"expires": "2027-06-30"`)
-and be limited to some datasets (`"datasets": ["rail"]`).
+and be limited to some datasets (`"datasets": ["rail"]`). A key of `tripletrail:admin` with such
+a limit administers those datasets only: the Access page and the settings of the whole server need
+an admin without one.
 
 People can also sign in with a user name and password, as on Fuseki, sent with HTTP Basic
 (`curl -u`, a browser's sign-in prompt, SPARQLWrapper's `setCredentials`). The `users` entry

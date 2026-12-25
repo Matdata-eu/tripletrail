@@ -745,6 +745,14 @@ fn scope<'a>(
     let monitor = caller.in_group(crate::auth::MONITOR);
     let policies = state.auth.as_ref().is_some_and(|a| a.policies_on());
     let get = matches!(method, Method::Get | Method::Head);
+    // An admin limited to some datasets is as their `admins`, and may read their logs for a
+    // replica; the rest of the server is not theirs.
+    let own = caller.in_group(crate::auth::ADMIN)
+        && match rest {
+            ["datasets", name, _, ..] => dataset_admin(name),
+            ["replication", name, ..] | ["stats" | "limits", name] => get && dataset_admin(name),
+            _ => false,
+        };
     // The dataset list shows what the caller may read; these show a dataset's admins their own.
     let listing = get && matches!(rest, ["backups-list" | "tasks"] | ["tasks", _]);
     let allowed = match (method, rest) {
@@ -767,7 +775,7 @@ fn scope<'a>(
                     .is_some_and(dataset_admin)
         }
         (Method::Post, ["datasets"]) => new_dataset(),
-        _ if limited => {
+        _ if limited && !own => {
             listing
                 || (get && matches!(rest, ["datasets"] | ["datasets", _]))
                 || matches!(rest, ["ping" | "ready"] | ["role", _])

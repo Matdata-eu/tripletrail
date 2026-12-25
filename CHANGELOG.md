@@ -18,6 +18,10 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
   did. An update stops too unless it has started to commit: it writes everything or nothing. A
   client that closes only its sending side while it waits counts as one that left: keep the
   connection open both ways until the answer is in.
+- **Change in behaviour:** a key or user in `tripletrail:admin` that is limited to some `datasets`
+  administers those datasets only, as their `admins` do. The Access page and everything else
+  server-wide need an admin without that limit (enterprise#269). See
+  [chapter 12](docs/guide/12-access-control.md#level-2-api-keys-and-groups) of the guide.
 
 ### Fixed
 
