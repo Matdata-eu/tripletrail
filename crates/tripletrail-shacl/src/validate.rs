@@ -12,7 +12,7 @@ use crate::shapes::{
 use crate::sparql::{Bindings, Evaluator, QueryData, Runner, plain_evaluator, var};
 use crate::value::{compare, has_datatype, lang_matches, string_of};
 use crate::vocab::{rdf, rdfs, sh};
-use oxigraph::model::{BaseDirection, NamedNode, NamedOrBlankNode, Term, Triple};
+use oxigraph::model::{BaseDirection, Graph, NamedNode, NamedOrBlankNode, Term, Triple};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -88,6 +88,9 @@ pub struct Validator<'a> {
     focused: RefCell<FxHashMap<u32, usize>>,
     /// For `sh:uniqueValuesFor`: the target nodes of a shape in the whole data graph.
     all_targets: RefCell<FxHashMap<u32, Rc<FxHashSet<Term>>>>,
+    /// Few nodes are judged ([`Validator::judge_few`]): `sh:uniqueValuesFor` looks up the
+    /// nodes that share a value rather than counting the values of every target.
+    few: Cell<bool>,
     error: RefCell<Option<ShaclError>>,
     /// Per shape, its path and constants as ids, when the data graph is read by ids (#711).
     id_plans: RefCell<Vec<Option<Rc<ids::IdPlan>>>>,
@@ -119,6 +122,7 @@ impl<'a> Validator<'a> {
             unique_keys: RefCell::default(),
             all_targets: RefCell::default(),
             times: RefCell::default(),
+            few: Cell::new(false),
             focused: RefCell::default(),
             error: RefCell::default(),
             id_plans: RefCell::default(),
@@ -233,6 +237,51 @@ impl<'a> Validator<'a> {
             Target::Sparql(i) => self.sparql_targets(*i).contains(focus),
             Target::Where(w) => self.check_any(focus, *w),
         })
+    }
+
+    /// The data graph.
+    pub(crate) fn data(&self) -> &'a dyn DataGraph {
+        self.data
+    }
+
+    /// Whether only a few nodes of a large graph are judged from now on: what is read for all
+    /// of them is then not worth making.
+    pub(crate) fn judge_few(&self, few: bool) {
+        self.few.set(few);
+    }
+
+    /// Whether [`Validator::focus_nodes`] gives `node` for `shape`: as
+    /// [`Validator::is_target`], but a node is only a target of an `sh:targetWhere` that
+    /// names no nodes when the data graph has it.
+    pub(crate) fn is_focus_node(&self, node: &Term, shape: ShapeId) -> bool {
+        if !self.is_target(node, shape) {
+            return false;
+        }
+        let s = self.shapes.get(shape);
+        if !s.targets.iter().any(|t| matches!(t, Target::Where(_))) {
+            return true;
+        }
+        let in_graph = || {
+            let mut out = Vec::new();
+            self.data.outgoing(node, &mut out);
+            if !out.is_empty() {
+                return true;
+            }
+            let mut out = Vec::new();
+            self.data.triples(None, None, Some(node), &mut out);
+            !out.is_empty()
+        };
+        in_graph()
+            || s.targets.iter().any(|t| match t {
+                // A shape whose constraints bound its nodes gives them from the graph, or
+                // names them itself (`sh:in`, `sh:hasValue`).
+                Target::Where(w) => {
+                    self.check_any(node, *w)
+                        && self.narrow_where(*w, &Graph::new(), &mut Vec::new(), 0)
+                }
+                Target::Node(n) => n == node,
+                _ => false,
+            })
     }
 
     /// The focus nodes of a SPARQL-based target (cached).
@@ -1278,9 +1327,44 @@ impl<'a> Validator<'a> {
         let Some(key) = self.unique_key(properties, v) else {
             return true;
         };
+        if self.few.get() {
+            return !self.shares_key(shape, properties, v, &key);
+        }
         let counts = self.unique_counts(shape, properties);
         let mine = usize::from(self.target_nodes(shape).contains(v));
         counts.get(&key).copied().unwrap_or(0) <= mine
+    }
+
+    /// Whether another target node of `shape` than `v` has the values `key` of `v`: looked up
+    /// from the value the fewest nodes have.
+    fn shares_key(
+        &self,
+        shape: ShapeId,
+        properties: &[NamedNode],
+        v: &Term,
+        key: &UniqueKey,
+    ) -> bool {
+        /// So few nodes that no other value is looked up to find fewer.
+        const FEW: usize = 64;
+        let mut fewest: Option<Vec<Term>> = None;
+        for (p, values) in properties.iter().zip(key) {
+            let Some(value) = values.first() else {
+                continue;
+            };
+            let mut nodes = Vec::new();
+            self.data.subjects(p.as_ref(), value, &mut nodes);
+            if fewest.as_ref().is_none_or(|f| nodes.len() < f.len()) {
+                fewest = Some(nodes);
+            }
+            if fewest.as_ref().is_some_and(|f| f.len() <= FEW) {
+                break;
+            }
+        }
+        fewest.unwrap_or_default().iter().any(|n| {
+            n != v
+                && self.unique_key(properties, n).as_ref() == Some(key)
+                && self.is_focus_node(n, shape)
+        })
     }
 
     /// The sorted values of each of `properties` of `node`; `None` when it has none at all.

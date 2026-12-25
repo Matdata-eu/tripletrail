@@ -4,7 +4,8 @@
 use crate::graph::Edited;
 use crate::tests::{ex, graph, outline};
 use crate::tests_ids::stored;
-use crate::{Foci, ShapeId, Shapes, Triple3, Validator};
+use crate::vocab::sh;
+use crate::{Foci, ShaclError, ShapeId, Shapes, Triple3, Validator};
 use oxigraph::model::{Graph, Literal, Term};
 use std::collections::BTreeSet;
 
@@ -487,6 +488,7 @@ fn every_node_whose_results_differ_is_found() {
     let cases = setting("TRIPLETRAIL_AFFECTED_CASES", 300);
     let first = setting("TRIPLETRAIL_AFFECTED_SEED", 1);
     let (mut judged, mut differ, mut all, mut shapes_seen) = (0, 0, 0, 0);
+    let mut violations = 0;
     for seed in first..first + cases {
         let mut r = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let text = r.shapes();
@@ -558,9 +560,163 @@ fn every_node_whose_results_differ_is_found() {
             }
         }
         assert!(old.take_error().is_none() && new.take_error().is_none());
+
+        // The violations the change adds are those of a whole validation after it that one
+        // before it does not have (#1659).
+        let keys = |v: &Validator<'_>| {
+            let mut keys = BTreeSet::new();
+            for &s in v.targeted() {
+                for focus in v.focus_nodes(s) {
+                    v.report_focus(&focus, s, &mut |r| {
+                        if r.severity == &sh::VIOLATION.into_owned().into() {
+                            keys.insert((focus.to_string(), r.key()));
+                        }
+                    });
+                }
+            }
+            keys
+        };
+        let expected: BTreeSet<u128> = keys(&new)
+            .difference(&keys(&old))
+            .map(|(_, k)| *k)
+            .collect();
+        let changed: Vec<Triple3> = triples(&removed)
+            .into_iter()
+            .chain(triples(&added))
+            .collect();
+        // With new caches: those above hold the counts of every target.
+        let (old, new) = (
+            Validator::new(&shapes, &before),
+            Validator::new(&shapes, &after),
+        );
+        let got = shapes
+            .added_violations(&old, &new, &changed, usize::MAX, &|| false)
+            .unwrap();
+        let got_keys: BTreeSet<u128> = got.results.iter().map(|r| r.key()).collect();
+        assert_eq!(got.count, got_keys.len(), "seed {seed}: each once");
+        assert_eq!(
+            got_keys, expected,
+            "seed {seed}: {:?}\n{text}\n{data}\n- {removed}\n+ {added}",
+            got.results
+        );
+        violations += expected.len();
     }
+    assert!(cases < 100 || violations > cases as usize / 5);
     println!(
         "{differ} results differ, {judged} judged; {all} of {shapes_seen} shapes: all targets"
     );
     assert!(cases < 100 || (differ > cases as usize / 5 && all * 2 < shapes_seen));
+}
+
+/// The violations a change adds, as `focus node: component`, sorted.
+fn added(shapes: &str, data: &str, removed: &str, added: &str) -> Vec<String> {
+    let shapes = Shapes::compile(&graph(shapes)).unwrap();
+    let (data, removed, added) = (graph(data), graph(removed), graph(added));
+    let changed: Vec<Triple3> = triples(&removed)
+        .into_iter()
+        .chain(triples(&added))
+        .collect();
+    let mut new = data.clone();
+    removed.iter().for_each(|t| {
+        new.remove(t);
+    });
+    new.extend(&added);
+    let ((_, before), (_, after)) = (stored(&data), stored(&new));
+    let (before, after) = (
+        Validator::new(&shapes, &before),
+        Validator::new(&shapes, &after),
+    );
+    let found = shapes
+        .added_violations(&before, &after, &changed, usize::MAX, &|| false)
+        .unwrap();
+    let local = |t: &Term| {
+        let t = t.to_string();
+        t.trim_end_matches('>')
+            .rsplit(['/', '#'])
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let mut out: Vec<String> = found
+        .results
+        .iter()
+        .map(|r| {
+            let c = local(&r.source_constraint_component);
+            format!(
+                "{}: {}",
+                local(&r.focus_node),
+                c.trim_end_matches("ConstraintComponent")
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn only_violations_the_change_adds_are_given() {
+    let s = "ex:S a sh:NodeShape ; sh:targetClass ex:T ;
+        sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+        sh:property [ sh:path ex:age ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+        sh:property [ sh:path ex:note ; sh:maxCount 0 ; sh:severity sh:Warning ] .";
+    let none: [&str; 0] = [];
+    // A resource with two errors is repaired one at a time.
+    let data = r#"ex:a a ex:T ; ex:age "x" ."#;
+    assert_eq!(added(s, data, "", r#"ex:a ex:name "A" ."#), none);
+    assert_eq!(
+        added(s, data, r#"ex:a ex:age "x" ."#, "ex:a ex:age 3 ."),
+        none
+    );
+    // Another wrong value is new; so is a second value.
+    assert_eq!(
+        added(s, data, "", r#"ex:a ex:age "y" ."#),
+        ["a: Datatype", "a: MaxCount"]
+    );
+    // A third value where there were too many is not: a count has no value.
+    let two = "ex:a a ex:T ; ex:name 1 ; ex:age 1 , 2 .";
+    assert_eq!(added(s, two, "", "ex:a ex:age 3 ."), none);
+    // A warning is not a violation.
+    assert_eq!(added(s, two, "", "ex:a ex:note 3 ."), none);
+    // A new target, and one that stops being a target.
+    assert_eq!(added(s, "", "", "ex:b a ex:T ."), ["b: MinCount"]);
+    assert_eq!(added(s, "ex:b a ex:T .", "ex:b a ex:T .", ""), none);
+    // What another shape already said of the node.
+    let both = "ex:S a sh:NodeShape ; sh:targetClass ex:T ; sh:property ex:P .
+        ex:R a sh:NodeShape ; sh:targetClass ex:U ; sh:property ex:P .
+        ex:P sh:path ex:name ; sh:minCount 1 .";
+    assert_eq!(added(both, "ex:b a ex:T .", "", "ex:b a ex:U ."), none);
+    assert_eq!(added(both, "", "", "ex:b a ex:T , ex:U ."), ["b: MinCount"]);
+}
+
+#[test]
+fn unique_values_are_compared_with_the_nodes_that_share_one() {
+    let s = "ex:S a sh:NodeShape ; sh:targetClass ex:T ; sh:uniqueValuesFor ( ex:p ex:q ) .";
+    let none: [&str; 0] = [];
+    let data = "ex:a a ex:T ; ex:p 1 ; ex:q 1 . ex:b a ex:T ; ex:p 1 ; ex:q 2 .
+        ex:c ex:p 1 ; ex:q 3 .";
+    assert_eq!(added(s, data, "", "ex:d a ex:T ; ex:p 1 ; ex:q 3 ."), none);
+    // Both that share the values fail.
+    assert_eq!(
+        added(s, data, "", "ex:d a ex:T ; ex:p 1 ; ex:q 2 .").len(),
+        2
+    );
+    assert_eq!(
+        added(s, data, "ex:b ex:q 2 .", "ex:b ex:q 1 ."),
+        ["a: UniqueValuesFor", "b: UniqueValuesFor"]
+    );
+}
+
+#[test]
+fn a_comparison_stops_when_cancelled() {
+    let shapes = "ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:p ; sh:class ex:T .";
+    let shapes = Shapes::compile(&graph(shapes)).unwrap();
+    let (before, after) = (Graph::new(), graph("ex:a ex:p 1 ."));
+    let found = shapes.added_violations(
+        &Validator::new(&shapes, &before),
+        &Validator::new(&shapes, &after),
+        &triples(&after),
+        10,
+        &|| true,
+    );
+    assert!(matches!(found, Err(ShaclError::Cancelled)));
 }
