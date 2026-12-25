@@ -9,7 +9,8 @@
   else root.TripleTrailShapesDiagram = make();
 })(typeof self !== "undefined" ? self : this, function () {
   const tail = (iri) => String(iri || "").split(/[/#:]/).pop();
-  const title = (s) => s.label || s.name || (s.classes && s.classes[0] ? tail(s.classes[0]) : tail(s.iri));
+  /** A shape's label or name, else its IRI's last part; a generated shape's IRI is its class's (#2089). */
+  const title = (s) => s.label || s.name || (s.classes && s.classes[0] && (!s.iri || s.iri.startsWith("urn:tripletrail:shape:")) ? tail(s.classes[0]) : tail(s.iri));
 
   /** `min..max`, or one number when they are the same; `*` for no maximum. */
   function multiplicity(c) {

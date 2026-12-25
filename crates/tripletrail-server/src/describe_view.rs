@@ -1672,7 +1672,7 @@ pub(crate) fn build(
     if outgoing.is_empty() && incoming_quads.is_empty() {
         return Ok(None);
     }
-    let types: Vec<NamedNode> = index
+    let mut types: Vec<NamedNode> = index
         .get(&rdf::TYPE.into_owned())
         .map(|&i| &outgoing[i].1)
         .into_iter()
@@ -1682,6 +1682,8 @@ pub(crate) fn build(
             _ => None,
         })
         .collect();
+    // Of several most specific ones the first by IRI, as the Explore page takes it (#2037).
+    types.sort_unstable();
     let classes = with_superclasses(&ctx, &types);
     let nodes = node_shapes(&ctx, &classes);
     // The label paths of the shapes, then the usual label properties.
@@ -2532,7 +2534,12 @@ pub(crate) fn build(
         geometries,
         context,
         label: ctx.label(iri),
-        classes: types.iter().map(|t| ctx.link(t)).collect(),
+        // Its own classes, the most specific first.
+        classes: classes
+            .iter()
+            .filter(|c| types.contains(c))
+            .map(|t| ctx.link(t))
+            .collect(),
         iri: iri.clone(),
         badges,
         groups,
