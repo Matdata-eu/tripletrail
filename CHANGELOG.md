@@ -294,6 +294,10 @@ version by name. No change to the store format is planned between this candidate
 - A syntax error in a large N-Triples or N-Quads file is reported with its line in the file, not
   its line in the part of the file that was parsed on its own (#1579). `tripletrail load` and
   `serve --load` also name the file: `Error: bad.nt: Parser error at line 150001 …`.
+- While long queries keep every worker (`--threads`) busy, health checks (`/$/ping`, `/$/ready`,
+  `/$/role/{name}`), replicas reading their leader's log, and writes no longer wait behind them.
+- A request whose client offers another protocol next to HTTP/1.1 is answered in HTTP/1.1, and
+  its connection stays open for the next one.
 - While a server opens its datasets after a start, a request for one that isn't open yet, or for
   an alias of it, answers `503` with `Retry-After` instead of `404`, so a client can tell "not
   yet" from "no such dataset". The paths without a dataset name (`/query`, `/update`) no longer
