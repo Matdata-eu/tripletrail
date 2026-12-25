@@ -2173,7 +2173,7 @@ needs nothing more: its `values` already count the features of each colour.
 
 A range facet with `tts:colorClasses` has these counts without `color` too, under the other
 facets' filters as its `min` and `max` are, so a legend can show them before the map is
-coloured (#590). Its `withValue` is how many features have a number, the sum of the classes'
+coloured. Its `withValue` is how many features have a number, the sum of the classes'
 counts; `count` also counts the features whose only value is no number. For a range facet
 without colour classes, `bins=N` (2 to 50) asks for `N` classes of even width from `min` to
 `max`, each with its `count`. The sections' lengths in four bins:

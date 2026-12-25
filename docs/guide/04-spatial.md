@@ -703,6 +703,26 @@ A file whose geometry column has no system (GeoParquet's `crs: null`) is loaded 
 geometries tagged `<http://www.opengis.net/def/crs/OGC/0/unknown>`, not as longitude and
 latitude, and `load` warns. See [GeoParquet](../geoparquet.md) for the options.
 
+From Python, `Engine.export_geoparquet` and `Engine.load_geoparquet` do the same, for GeoPandas
+for example:
+
+```python
+import geopandas
+from tripletrail import Engine
+
+e = Engine()
+e.load(path="network.ttl")
+e.export_geoparquet("""
+    PREFIX ex: <https://example.org/rail#>
+    PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+    SELECT ?code ?geometry WHERE {
+      ?station a ex:Station ; ex:code ?code ; geo:hasGeometry/geo:asWKT ?geometry }""",
+    "stations.parquet")
+stations = geopandas.read_parquet("stations.parquet")
+```
+
+The [Python package's README](../../python/README.md#geoparquet-and-geopandas) lists their options.
+
 ## What you learnt
 
 - Geometries are WKT literals reached with `geo:hasGeometry/geo:asWKT`.
