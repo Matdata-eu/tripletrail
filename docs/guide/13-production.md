@@ -219,6 +219,14 @@ The setting stays with the dataset. Only `tripletrail load` makes binary form th
 on-disk datasets the server creates keep the WKT text, as do other storages. See [the
 store](../store.md).
 
+When the disk is full, a write is refused with `507` and a text that says so. Nothing of it is
+kept, also not after a restart, so a client can send it again. Reads still work, and the server
+starts and stops as usual. Free space on the disk, or make it larger, and the next write is
+taken without a restart. Only when the text asks for a restart, because the disk failed while a
+write was brought to it, the server takes no more writes until then. Watch the free space of the
+volume of `--location` as well as the server's own figures: a checkpoint needs room for a second
+copy of what changed.
+
 ## Read replicas
 
 For more query capacity, or a copy in another place, a replica follows a leader's dataset and
