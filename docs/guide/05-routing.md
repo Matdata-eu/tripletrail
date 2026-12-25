@@ -505,6 +505,46 @@ section,message
 HarbourMarket,"Nominal track gauge: the vehicle needs 1435, the edge has 1668"
 ```
 
+When a train has no route at all, `tt:routeBlockers` says what is in the way. It takes the same
+input as `tt:route` and gives the fewest edges that would have to be allowed for a route to exist,
+each with the rule that leaves it out. The broad gauge train from before got to Market, but not to
+Mill:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:    <https://example.org/rail#>
+PREFIX era:   <http://data.europa.eu/949/>
+PREFIX gauge: <http://data.europa.eu/949/concepts/nominal-track-gauges/>
+PREFIX pgr:   <http://w3id.org/tripletrail/pgr#>
+PREFIX tt:    <http://w3id.org/tripletrail/fn#>
+SELECT ?reason ?section ?from ?message WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:routeBlockers ;
+       pgr:start_vid ex:Harbour ; pgr:end_vid ex:Mill ; pgr:directed false ;
+       tt:rules ex:rinf ; tt:focus "c_track" ;
+       tt:reason ?reason ; pgr:edge ?edge ; pgr:source ?source ; tt:message ?message .
+    VALUES (?v_property ?v_value) { (era:wheelSetGauge gauge:1668) }
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+  BIND(STRAFTER(STR(?source), "#") AS ?from)
+}
+```
+
+<!-- test: output -->
+```text
+reason,section,from,message
+blocked,MarketMill,Market,"Nominal track gauge: the vehicle needs 1668, the edge has 1435"
+```
+
+So Market is where the train has to stop. No rows mean that there is a route, and another
+`tt:reason` means that no rule is to blame: the network itself
+[does not connect the two](../routing.md#why-there-is-no-route-ttrouteblockers).
+
 Data has gaps too. Say the line goes on from Mill to a Quarry, and nobody has recorded the gauge
 of its track. A track without a value passes, unless the rule says otherwise: with
 `compat:whenMissing compat:Fail` it fails, and with `compat:Unknown` the report says that it
@@ -1220,6 +1260,7 @@ named once in the data and used by its IRI (`tt:network`); see
 - The cost decides what "best" means: length, time, or anything you can compute.
 - `pgr_dijkstraCostMatrix` with one set of `pgr:start_vid`s gives the cost between every pair.
 - `tt:alternativeRoutes` returns several routes that differ from each other.
+- `tt:routeBlockers` says which edges and rules are in the way when there is no route.
 - `tt:constraint` on `?c_…` columns keeps a route to the edges a train may use.
 - `pgr:start_vid ?s` with `?s` bound by the pattern before routes from every vertex it finds,
   in one search.

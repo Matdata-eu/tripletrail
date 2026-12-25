@@ -2,6 +2,7 @@ use crate::network::{
     BuildStats, Constrained, Grades, Network, NetworkCache, edge_key, number, predicates_read,
 };
 use crate::request::{EdgeSource, PgrFunction, Request, written};
+use crate::shapes::Blocked;
 use crate::tables::{self, Row, Rows, View, go_on};
 use crate::{PGR, PGR_SERVICE, RAIL, TT, bound, geometry, local_name, shapes, time, topology};
 use geo::Coord;
@@ -24,7 +25,7 @@ use tripletrail_routing::{
     Period, Restriction, Restrictions, SearchSpace, ShortestTree, TimeTable, alternative_routes,
     astar, bd_dijkstra, bellman_ford, binary_bfs, cch_dijkstra, chinese_postman, circuits,
     connected_components, cut_vertices_and_edges, dag_shortest_paths, dijkstra, dijkstra_between,
-    dijkstra_nearest, driving_distance, edge_disjoint_paths, edward_moore, ksp,
+    dijkstra_nearest, driving_distance, edge_disjoint_paths, edward_moore, fewest_left_out, ksp,
     minimum_spanning_forest, strong_components, td_dijkstra, trsp, trsp_avoiding,
     turn_restricted_path,
 };
@@ -816,6 +817,14 @@ impl PgrService {
                     (cache_hit, network.stats, start.elapsed());
                 table
             }
+            PgrFunction::RouteBlockers => {
+                let (network, cache_hit) = self.network(request)?;
+                let start = Instant::now();
+                let table = self.route_blockers(request, &network)?;
+                (stats.cache_hit, stats.build, stats.search) =
+                    (cache_hit, network.stats, start.elapsed());
+                table
+            }
             PgrFunction::NetworkInfo => {
                 let (network, cache_hit) = self.network(request)?;
                 (stats.cache_hit, stats.build) = (cache_hit, network.stats);
@@ -966,6 +975,66 @@ impl PgrService {
             steps.push((*id, agg_cost));
         }
         Ok(steps)
+    }
+
+    /// `tt:routeBlockers` (#945): for each start and end that `tt:route` finds no route
+    /// between, the left-out edges of the route that crosses the fewest of them.
+    fn route_blockers(
+        &self,
+        request: &Request,
+        network: &Network,
+    ) -> Result<Vec<tables::Row>, PgrError> {
+        let filtered = self.filtered(network, request)?.map(|(c, _)| c);
+        let left_out: &[bool] = filtered.as_ref().map_or(&[], |c| &c.disabled);
+        let penalties = filtered
+            .as_ref()
+            .and_then(|c| c.grades.as_ref()?.penalties.as_deref());
+        let augmented;
+        let g = match &request.points {
+            Some(pattern) => {
+                let points = self.points(network, pattern)?;
+                augmented = network.graph.with_points(&points, request.directed);
+                &augmented
+            }
+            None => &network.graph,
+        };
+        let ends: Vec<(Option<u32>, &Term)> = request
+            .end_vids
+            .iter()
+            .map(|t| (g.vertex_id(t), t))
+            .collect();
+        let targets: Vec<u32> = ends.iter().filter_map(|e| e.0).collect();
+        let mut pairs = Vec::new();
+        for start in &request.start_vids {
+            go_on()?;
+            let from = g.vertex_id(start);
+            let mut found = from
+                .map(|s| fewest_left_out(&g.graph, left_out, penalties, s, &targets))
+                .unwrap_or_default()
+                .into_iter();
+            for (end, term) in &ends {
+                let blocked = if from.is_none() {
+                    Blocked::Reason("start_not_in_network")
+                } else if end.is_none() {
+                    Blocked::Reason("end_not_in_network")
+                } else {
+                    match found.next().flatten() {
+                        Some(crossed) if crossed.is_empty() => continue,
+                        Some(crossed) => Blocked::Edges(crossed, &g.vertices),
+                        None => Blocked::Reason("disconnected"),
+                    }
+                };
+                pairs.push((start, *term, blocked));
+            }
+        }
+        shapes::blockers_table(
+            &self.store,
+            self.union,
+            &*self.evaluator,
+            network,
+            request,
+            &pairs,
+        )
     }
 
     fn run_paths(&self, request: &Request, columns: &[Column]) -> Result<Vec<Row>, PgrError> {

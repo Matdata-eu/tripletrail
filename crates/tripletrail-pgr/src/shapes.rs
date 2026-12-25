@@ -15,6 +15,7 @@ use oxigraph::model::{Graph, GraphNameRef, Literal, NamedNode, NamedOrBlankNode,
 use oxigraph::sparql::SparqlEvaluator;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use tripletrail_routing::Crossed;
 use tripletrail_shacl::compat::Unknown;
 use tripletrail_shacl::{
     DataGraph, Edited, Inference, Inferred, Path, ShapeId, Shapes, StoreGraph, Union,
@@ -834,7 +835,28 @@ pub(crate) const REPORT_COLUMNS: &[&str] = &[
     "result",
 ];
 
+/// The columns of `tt:routeBlockers`: those of the report, then its own.
+pub(crate) const BLOCKER_COLUMNS: &[&str] = &[
+    "edge",
+    "focus_node",
+    "rule",
+    "path",
+    "value",
+    "vehicle_value",
+    "message",
+    "seq",
+    "agg_cost",
+    "conforms",
+    "result",
+    "source",
+    "target",
+    "start_vid",
+    "end_vid",
+    "reason",
+];
+
 /// Where [`REPORT_COLUMNS`] has `seq`, `agg_cost` and `conforms`.
+const RULE: usize = 2;
 const SEQ: usize = 7;
 const AGG_COST: usize = 8;
 const CONFORMS: usize = 9;
@@ -854,6 +876,9 @@ fn overall(rows: &[Row]) -> &'static str {
         "fail"
     }
 }
+
+/// The one focus node of an edge, when it has one, and its failing and unknown rows.
+type EdgeRows<'a> = (Option<&'a Term>, Vec<Row>);
 
 /// The rule inputs of a report, ready to check edges with.
 struct Reporter<'a> {
@@ -975,6 +1000,55 @@ impl<'a> Reporter<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The rows of each of `edges`, as [`Self::edge_rows`] gives them.
+    ///
+    /// An edge has the focus nodes of all its rows (one per track, say), each once: like the
+    /// filter, which leaves an edge out when any of its rows fails (#2022).
+    fn rows_of(&self, edges: &[u32]) -> Result<Vec<EdgeRows<'a>>, PgrError> {
+        let foci_of = self.foci_of(edges.iter().copied());
+        // The focus nodes, each once, checked together.
+        let mut index: HashMap<u32, usize> = HashMap::new();
+        let mut batch: Vec<&Term> = Vec::new();
+        for f in edges.iter().flat_map(|edge| &foci_of[edge]) {
+            index.entry(*f).or_insert_with(|| {
+                batch.push(self.foci[*f as usize]);
+                batch.len() - 1
+            });
+        }
+        let mut found = Vec::new();
+        for part in batch.chunks(BATCH) {
+            found.extend(self.results(part)?);
+        }
+        Ok(edges
+            .iter()
+            .map(|edge| {
+                let checked = &foci_of[edge];
+                let results: Vec<Row> = checked
+                    .iter()
+                    .flat_map(|f| found[index[f]].iter().cloned())
+                    .collect();
+                // The edge is about one node only when one was checked.
+                let focus = match checked[..] {
+                    [f] => Some(self.foci[f as usize]),
+                    _ => None,
+                };
+                (focus, self.edge_rows(*edge, focus, &results))
+            })
+            .collect())
+    }
+
+    /// Whether a failing or unknown row leaves its edge out: not when its rule only adds a
+    /// penalty, or passes what is unknown.
+    fn leaves_out(&self, row: &Row) -> bool {
+        let mut chosen = self.request.chosen.iter().flatten();
+        let chosen = chosen.find(|c| row[RULE].as_ref() == Some(&c.rule));
+        if chosen.is_some_and(|c| c.fail.is_some()) {
+            return false;
+        }
+        row[RESULT] != result("unknown")
+            || (self.request.unknown == Unknown::Fail && chosen.is_none_or(|c| c.unknown.is_none()))
     }
 
     /// The row of an edge that `tt:constraint` rejects.
@@ -1146,39 +1220,13 @@ pub(crate) fn report_route_table(
     steps: &[(u32, Option<Term>)],
 ) -> Result<Vec<Row>, PgrError> {
     let reporter = Reporter::new(store, union, evaluator, network, request)?;
-    // An edge has the focus nodes of all its rows (one per track, say), each once: like the
-    // filter, which leaves an edge out when any of its rows fails (#2022).
-    let foci_of = reporter.foci_of(steps.iter().map(|s| s.0));
-    // The route's focus nodes, each once, checked together.
-    let mut index: HashMap<u32, usize> = HashMap::new();
-    let mut batch: Vec<&Term> = Vec::new();
-    for f in steps.iter().flat_map(|(edge, _)| &foci_of[edge]) {
-        index.entry(*f).or_insert_with(|| {
-            batch.push(reporter.foci[*f as usize]);
-            batch.len() - 1
-        });
-    }
-    let mut found = Vec::new();
-    for part in batch.chunks(BATCH) {
-        found.extend(reporter.results(part)?);
-    }
+    let edges: Vec<u32> = steps.iter().map(|s| s.0).collect();
+    let found = reporter.rows_of(&edges)?;
     let mut out = Vec::new();
-    for (seq, (edge, agg_cost)) in steps.iter().enumerate() {
+    for (seq, ((edge, agg_cost), (focus, rows))) in steps.iter().zip(found).enumerate() {
         let seq: Term = Literal::from((seq + 1) as i64).into();
-        let edge = *edge;
-        let checked = &foci_of[&edge];
-        let results: Vec<Row> = checked
-            .iter()
-            .flat_map(|f| found[index[f]].iter().cloned())
-            .collect();
-        // The step is about one node only when one was checked.
-        let focus = match checked[..] {
-            [f] => Some(reporter.foci[f as usize]),
-            _ => None,
-        };
-        let rows = reporter.edge_rows(edge, focus, &results);
         let mut step = vec![None; REPORT_COLUMNS.len()];
-        step[0] = Some(network.graph.edges[edge as usize].clone());
+        step[0] = Some(network.graph.edges[*edge as usize].clone());
         step[1] = focus.cloned();
         let all = overall(&rows);
         step[CONFORMS] = reporter.keeps(all);
@@ -1191,6 +1239,87 @@ pub(crate) fn report_route_table(
         }
     }
     out.truncate(request.limit.unwrap_or(usize::MAX));
+    Ok(out)
+}
+
+/// Why there is no route from one vertex to another, for `tt:routeBlockers` (#945).
+pub(crate) enum Blocked<'a> {
+    /// `tt:reason` of a pair that no left-out edge explains.
+    Reason(&'static str),
+    /// The left-out edges to allow, with the vertices of the graph they were found in.
+    Edges(Vec<Crossed>, &'a [Term]),
+}
+
+/// `tt:routeBlockers`: for each start and end without a route, one row per result that leaves
+/// out an edge of the route that crosses the fewest left-out edges, or one row with the reason.
+pub(crate) fn blockers_table(
+    store: &Dataset,
+    union: bool,
+    evaluator: &Evaluator,
+    network: &Network,
+    request: &Request,
+    pairs: &[(&Term, &Term, Blocked<'_>)],
+) -> Result<Vec<Row>, PgrError> {
+    let mut edges: Vec<u32> = pairs
+        .iter()
+        .flat_map(|(_, _, blocked)| match blocked {
+            Blocked::Edges(crossed, _) => crossed.as_slice(),
+            Blocked::Reason(_) => &[],
+        })
+        .map(|c| c.edge)
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut why: HashMap<u32, Vec<Row>> = HashMap::new();
+    if !edges.is_empty() {
+        let reporter = Reporter::new(store, union, evaluator, network, request)?;
+        for (edge, (focus, mut rows)) in edges.iter().zip(reporter.rows_of(&edges)?) {
+            rows.retain(|row| reporter.leaves_out(row));
+            if rows.is_empty() {
+                // Written since the filter was made: the edge itself is still the answer.
+                let mut row = vec![None; REPORT_COLUMNS.len()];
+                row[0] = Some(network.graph.edges[*edge as usize].clone());
+                row[1] = focus.cloned();
+                row[RESULT] = result("fail");
+                rows.push(row);
+            }
+            for row in &mut rows {
+                row[CONFORMS] = Some(Literal::from(false).into());
+            }
+            why.insert(*edge, rows);
+        }
+    }
+    let mut out = Vec::new();
+    for (start, end, blocked) in pairs {
+        let own = |source: Option<Term>, target: Option<Term>, reason: &str| {
+            [
+                source,
+                target,
+                Some((*start).clone()),
+                Some((*end).clone()),
+                result(reason),
+            ]
+        };
+        match blocked {
+            Blocked::Reason(reason) => {
+                let mut row = vec![None; REPORT_COLUMNS.len()];
+                row.extend(own(None, None, reason));
+                out.push(row);
+            }
+            Blocked::Edges(crossed, vertices) => {
+                for c in crossed {
+                    let vertex = |v: u32| Some(vertices[v as usize].clone());
+                    for row in &why[&c.edge] {
+                        let mut row = row.clone();
+                        row[SEQ] = Some(Literal::from(i64::from(c.seq)).into());
+                        row[AGG_COST] = Some(Literal::from(c.agg_cost).into());
+                        row.extend(own(vertex(c.from), vertex(c.to), "blocked"));
+                        out.push(row);
+                    }
+                }
+            }
+        }
+    }
     Ok(out)
 }
 
