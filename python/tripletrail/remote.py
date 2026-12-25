@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 from typing import TYPE_CHECKING, Any, Callable, Iterable, List, Mapping, cast, overload
 from typing import Literal as _Exactly
 
@@ -166,7 +167,7 @@ class _Http:
                 if answered is not None:
                     answered(response.headers)
                 try:
-                    return response.read(), response.headers.get("Content-Type", "")
+                    body = response.read()
                 except (http.client.HTTPException, ConnectionError) as e:
                     # The answer had begun, so the server could only break it off (#2040).
                     if asked is not None and time.monotonic() - started >= float(asked):
@@ -176,6 +177,11 @@ class _Http:
                     raise RemoteError(
                         response.status, "the server broke off the answer before its end", url
                     ) from e
+                warning = response.headers.get("TripleTrail-Warning")
+                if warning:
+                    # As `Engine.query` gives it, in the line that called `query`.
+                    warnings.warn(warning, stacklevel=3)
+                return body, response.headers.get("Content-Type", "")
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace").strip()
             try:

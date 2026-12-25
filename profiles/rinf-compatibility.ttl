@@ -34,36 +34,40 @@
 #   combine the vehicles of a train (see above).
 # - Braking distance (atlas:brakingDistance): computed from the line speed and the
 #   deceleration, not compared.
-# - atlas:impliedValue (era:notApplicable era:etcs counting as ETCS level N): a track that
-#   declares ETCS not applicable has no level, so the ETCS rule passes it (as level N would
-#   for a vehicle without ETCS). A vehicle that requires ETCS then also passes it.
-#   compat:implied can say it (see docs/routing.md); the profile does not yet.
-# - atlas:withoutValue / atlas:withoutMatches ("No ETCS installed" standing for N, level 0
-#   and NTC): a convenience of the profile editor. Give such a vehicle those levels as
-#   era:etcsEquipmentOnBoardLevel values.
-# - atlas:option (safe consist length, magnetic, eddy current and regenerative brakes) with
-#   atlas:matches / atlas:maybe / atlas:anyTrack: the vehicle picks an option that stands for a
-#   set of track values, with "allowed under conditions" giving unknown. Not a comparison of
-#   the vehicle's own values.
-# - atlas:requires (train integrity, current limitation, red tail lights, quiet route): "a
-#   vehicle without it may not run where the track requires it" is asymmetric (a vehicle with
-#   it runs anywhere), which none of the comparisons say.
 # - atlas:linkedClass (the fire safety category of the tunnels a track runs through): needs
 #   a path from the track to its tunnels the ERA data does not give directly.
-# - atlas:noneFrom (pantograph head, wire heights and current are "missing" only where the
-#   energy supply is too): the energy supply rule already fails a track without a contact
-#   line for an electric-only vehicle, so these rules let a track without a value pass.
-#   A bi-mode vehicle that has the "not electrified" none value is compared with the
-#   contact line where there is one: unlike the atlas, it does not pass an electrified track
-#   with another voltage.
-# - The section fallback (a track without a value takes its section of line's value): give
-#   a rule an alternative path, e.g. [ sh:alternativePath ( era:x ( era:isPartOf era:x ) ) ].
 # - The tri-state result (compatible / unknown / not compatible): unknown counts as yes here
 #   (compat:whenMissing compat:Pass), or as no with compat:Fail. To have a rule say unknown,
 #   give it compat:whenMissing compat:Unknown (see docs/routing.md).
 # - The atlas' mass per metre characteristic: ERA has no vehicle type property for it. A
 #   vehicle's line category carries it (the load capability rule).
 # - Maximum speed (atlas:input): not compared on its own; the load capability rule reads it.
+#
+# Atlas features that compat: has a term for (see docs/routing.md) and this profile leaves out.
+# Most need a value of the vehicle that ERA has no property for, or change which tracks pass:
+# add them in your own copy.
+# - atlas:impliedValue (era:notApplicable era:etcs counting as ETCS level N): compat:implied. As
+#   it is, a track that declares ETCS not applicable has no level and passes the ETCS rule, also
+#   for a vehicle that requires ETCS. To change that, give rinf:etcsLevel
+#       compat:implied [ compat:when [ sh:path era:notApplicable ; sh:hasValue era:etcs ] ;
+#           compat:value <http://data.europa.eu/949/concepts/etcs-levels/10> ]
+# - atlas:noneFrom (pantograph head, wire heights and current are "missing" only where the
+#   energy supply is too): compat:implied, with a compat:when on era:contactLineSystem. These
+#   rules let a track without a value pass, and the energy supply rule already fails a track
+#   without a contact line for an electric-only vehicle. A bi-mode vehicle that has the "not
+#   electrified" none value is compared with the contact line where there is one: unlike the
+#   atlas, it does not pass an electrified track with another voltage.
+# - The section fallback (a track without a value takes its section of line's value):
+#   compat:fallbackPath, e.g. ( era:isPartOf era:x ).
+# - atlas:option (safe consist length, magnetic, eddy current and regenerative brakes) with
+#   atlas:matches / atlas:maybe / atlas:anyTrack: compat:option with compat:accepts,
+#   compat:maybe and compat:anyEdge.
+# - atlas:requires (train integrity, current limitation, red tail lights, quiet route: "a
+#   vehicle without it may not run where the track requires it"): compat:option, with
+#   compat:anyEdge true for a vehicle that has it.
+# - atlas:withoutValue / atlas:withoutMatches ("No ETCS installed" standing for N, level 0
+#   and NTC): compat:option too, or give such a vehicle those levels as
+#   era:etcsEquipmentOnBoardLevel values.
 #
 # Load capability (atlas:termValue, atlas:recordFilter): a track lists EN 15528 line
 # categories, each with the speed it holds at (era:trackLoadCapability, an era:LoadCapability

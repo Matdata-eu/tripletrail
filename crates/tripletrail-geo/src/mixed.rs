@@ -7,7 +7,7 @@ use crate::Crs;
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
-/// What a query's user should know of its coordinate systems. Read without a lock once it is
+/// What a query's user should know of its coordinate systems, and of the query's text (#1997). Read without a lock once it is
 /// known, as a join of two systems refuses every pair (#1928).
 #[derive(Debug, Default)]
 pub struct MixedCrs {
@@ -15,6 +15,8 @@ pub struct MixedCrs {
     refused: OnceLock<(Crs, Crs)>,
     /// The system in degrees in which `pgr_findCloseEdges` measured.
     degrees: OnceLock<Crs>,
+    /// What the text of the query already shows.
+    query: OnceLock<String>,
 }
 
 impl MixedCrs {
@@ -28,8 +30,19 @@ impl MixedCrs {
         self.degrees.get_or_init(|| crs.clone());
     }
 
+    /// Notes what the query's text shows, on one line of ASCII.
+    pub fn note_query(&self, text: String) {
+        self.query.get_or_init(|| text);
+    }
+
     /// Whether there is anything to tell.
     pub fn any(&self) -> bool {
+        self.query.get().is_some() || self.from_rows()
+    }
+
+    /// Whether anything was noted while rows were evaluated: a kept answer would lose that,
+    /// while each run finds what the query's text shows again.
+    pub fn from_rows(&self) -> bool {
         self.refused.get().is_some() || self.degrees.get().is_some()
     }
 
@@ -51,10 +64,11 @@ impl MixedCrs {
             name(a),
             name(b)
         ));
-        match (refused, degrees) {
-            (Some(a), Some(b)) => Some(format!("{a} {b}")),
-            (a, b) => a.or(b),
-        }
+        let notes: Vec<String> = [self.query.get().cloned(), refused, degrees]
+            .into_iter()
+            .flatten()
+            .collect();
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 }
 

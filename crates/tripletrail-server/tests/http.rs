@@ -409,6 +409,72 @@ fn graph_store_and_construct_speak_rdf_json_and_trix() {
     }
 }
 
+/// #2052: data that RDF/XML can't write answers 406 with the predicate, and a body that is
+/// already on its way is cut off, not ended as if it were whole.
+#[test]
+fn rdf_xml_answers_say_what_they_cannot_write() {
+    let base = start(&["kg"], None);
+    let put = |graph: &str, data: &str| {
+        ureq::put(&format!("{base}/kg/data?graph={graph}"))
+            .set("Content-Type", "application/n-triples")
+            .send_string(data)
+            .unwrap();
+    };
+    let bad = "<http://e/last> <http://e/12> \"x\" .\n";
+    put("http://e/small", bad);
+    let refused = |r: Result<ureq::Response, ureq::Error>| match r {
+        Err(ureq::Error::Status(status, r)) => (status, body(r)),
+        other => panic!("{other:?}"),
+    };
+    let in_small = "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH <http://e/small> { ?s ?p ?o } }";
+    for (status, message) in [
+        refused(
+            ureq::get(&format!("{base}/kg/data?graph=http://e/small"))
+                .set("Accept", "application/rdf+xml")
+                .call(),
+        ),
+        refused(
+            ureq::get(&format!("{base}/kg/query"))
+                .query("query", in_small)
+                .set("Accept", "application/rdf+xml")
+                .call(),
+        ),
+    ] {
+        assert_eq!(status, 406, "{message}");
+        assert!(
+            message.contains("RDF/XML cannot write the predicate <http://e/12>")
+                && message.contains("another format"),
+            "{message}"
+        );
+    }
+    let mut large = String::new();
+    for i in 0..20_000 {
+        large.push_str(&format!("<http://e/{i}> <http://e/p> \"{i}\" .\n"));
+    }
+    put("http://e/large", &large);
+    #[allow(clippy::result_large_err)]
+    let get = || {
+        ureq::get(&format!("{base}/kg/data?graph=http://e/large"))
+            .set("Accept", "application/rdf+xml")
+            .call()
+    };
+    let whole = |r: ureq::Response| {
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut r.into_reader(), &mut out).map(|_| out)
+    };
+    assert!(whole(get().unwrap()).unwrap().ends_with(b"</rdf:RDF>"));
+    // A new subject is read last. Oxigraph's store reads in the order of its hashes, where it
+    // may be among the first, before anything is sent.
+    put(
+        "http://e/large",
+        &(large + &bad.replace("last", "very-last")),
+    );
+    match get() {
+        Ok(r) => assert!(whole(r).is_err()),
+        refusal => assert_eq!(refused(refusal).0, 406),
+    }
+}
+
 /// Jena's RDF Thrift and RDF Protobuf (#831): the Graph Store reads and writes them, and
 /// SELECT answers in Thrift and Protobuf results.
 #[test]
@@ -795,6 +861,120 @@ fn bodies_over_the_limits_are_413() {
     assert_eq!(status(ureq::get(&format!("{base}/$/ping")).call()), 200);
 }
 
+/// #2080: a body sent with `Content-Encoding: gzip` is unpacked, as on Fuseki, within the
+/// limits; another encoding is refused by name.
+#[test]
+fn gzipped_request_bodies_are_unpacked() {
+    let gz = |text: &str| {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, text.as_bytes()).unwrap();
+        gz.finish().unwrap()
+    };
+    let base = start_with(Options {
+        max_body: Some(256),
+        max_upload: Some(512),
+        ..Options::default()
+    });
+    let send = |method: &str, path: &str, media: &str, coding: &str, body: &[u8]| {
+        let r = ureq::request(method, &format!("{base}{path}"))
+            .set("Content-Type", media)
+            .set("Content-Encoding", coding)
+            .send_bytes(body);
+        let (Ok(r) | Err(ureq::Error::Status(_, r))) = r else {
+            panic!("no answer");
+        };
+        (r.status(), r.into_string().unwrap())
+    };
+    let count = || {
+        let r = ureq::post(&format!("{base}/ds/query"))
+            .set("Content-Type", "application/sparql-query")
+            .set("Accept", "text/csv")
+            .send_string(
+                "SELECT (COUNT(*) AS ?n) { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } }",
+            );
+        r.unwrap()
+            .into_string()
+            .unwrap()
+            .lines()
+            .nth(1)
+            .unwrap()
+            .to_owned()
+    };
+    let nt = "<urn:z:s> <urn:z:p> \"gz\" .\n";
+    let update = "application/sparql-update";
+    let r = send(
+        "PUT",
+        "/ds/data?graph=http://example.org/gz",
+        "text/turtle",
+        "gzip",
+        &gz(nt),
+    );
+    assert_eq!(r.0, 201);
+    // Two gzip files one after the other are one body, and the name's case doesn't matter.
+    let mut two = gz("INSERT DATA { <urn:z:a> ");
+    two.extend(gz("<urn:z:p> 1 }"));
+    assert_eq!(send("POST", "/ds/update", update, "GZip", &two).0, 200);
+    let form = gz("update=INSERT+DATA+%7B+%3Curn%3Az%3Ab%3E+%3Curn%3Az%3Ap%3E+1+%7D");
+    let r = send(
+        "POST",
+        "/ds/update",
+        "application/x-www-form-urlencoded",
+        "x-gzip",
+        &form,
+    );
+    assert_eq!(r.0, 200);
+    let plain = "INSERT DATA { <urn:z:c> <urn:z:p> 1 }";
+    let r = send("POST", "/ds/update", update, "identity", plain.as_bytes());
+    assert_eq!(r.0, 200);
+    let nt_media = "application/n-triples";
+    let r = send(
+        "POST",
+        "/repositories/ds/statements",
+        nt_media,
+        "gzip",
+        &gz("<urn:z:d> <urn:z:p> \"1\" .\n"),
+    );
+    assert_eq!(r.0, 204);
+    assert_eq!(count(), "5");
+
+    // The limits hold for what a body unpacks to.
+    let long = format!("{plain} # {}", "x".repeat(400));
+    assert!(gz(&long).len() < 256);
+    assert_eq!(
+        send("POST", "/ds/update", update, "gzip", &gz(&long)).0,
+        413
+    );
+    let long = nt.repeat(30);
+    assert!(gz(&long).len() < 512);
+    let r = send(
+        "POST",
+        "/ds/data?default",
+        "text/turtle",
+        "gzip",
+        &gz(&long),
+    );
+    assert_eq!(r.0, 413);
+
+    // What isn't gzip, or is cut off, is a 400; another encoding a 415 that names the header.
+    let r = send("POST", "/ds/update", update, "gzip", plain.as_bytes());
+    assert_eq!(r.0, 400);
+    let whole = gz(plain);
+    let r = send(
+        "POST",
+        "/ds/update",
+        update,
+        "gzip",
+        &whole[..whole.len() - 9],
+    );
+    assert_eq!(r.0, 400);
+    for coding in ["br", "deflate", "gzip, gzip", "gzip, zstd"] {
+        let (code, text) = send("POST", "/ds/update", update, coding, &whole);
+        assert_eq!(code, 415, "{coding}");
+        assert!(text.contains("Content-Encoding: "), "{text}");
+    }
+    assert_eq!(count(), "5");
+}
+
 #[test]
 fn uploads_with_an_error_change_nothing() {
     let base = start_with(Options::default());
@@ -956,6 +1136,66 @@ fn timeouts_stop_routing_functions() {
     assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
+/// `/{ds}/sparql` takes queries only, as on Fuseki, in every form of the protocol; `/{ds}/update`
+/// and `/{ds}` take updates.
+#[test]
+#[allow(clippy::result_large_err)]
+fn sparql_takes_queries_only() {
+    let base = start(&["kg"], None);
+    let insert = |n: u32| format!("INSERT DATA {{ <urn:s> <urn:p> {n} }}");
+    let as_body = |path: &str, text: &str| {
+        ureq::post(&format!("{base}{path}"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(text)
+    };
+    let as_form = |path: &str, text: &str| {
+        ureq::post(&format!("{base}{path}")).send_form(&[("update", text)])
+    };
+    let count = || {
+        let q = "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }";
+        let r = ureq::post(&format!("{base}/kg/sparql"))
+            .set("Accept", "text/csv")
+            .send_form(&[("query", q)]);
+        body(r.unwrap()).trim().replace("n\r\n", "")
+    };
+    // `/sparql` and `/query` without a dataset are those of the only one.
+    for (path, update) in [
+        ("/kg/sparql", "/kg/update"),
+        ("/kg/query", "/kg/update"),
+        ("/sparql", "/update"),
+        ("/query", "/update"),
+    ] {
+        for (expected, answer) in [
+            (415, as_body(path, &insert(1))),
+            (400, as_form(path, &insert(1))),
+            (
+                400,
+                ureq::get(&format!("{base}{path}?update=CLEAR%20ALL")).call(),
+            ),
+        ] {
+            let Err(ureq::Error::Status(status, r)) = answer else {
+                panic!("{path}: {answer:?}");
+            };
+            let message = body(r);
+            assert_eq!(status, expected, "{path}: {message}");
+            assert!(
+                message.contains(&format!("send updates to {update}")),
+                "{message}"
+            );
+        }
+        assert_eq!(count(), "0", "{path}");
+    }
+    let mut n = 0;
+    for path in ["/kg/update", "/kg", "/update"] {
+        for send in [&as_body as &dyn Fn(&str, &str) -> _, &as_form] {
+            n += 1;
+            let r: Result<ureq::Response, ureq::Error> = send(path, &insert(n));
+            assert_eq!(r.unwrap().status(), 200, "{path}");
+            assert_eq!(count(), n.to_string(), "{path}");
+        }
+    }
+}
+
 #[test]
 fn writes_need_the_update_token_and_cors_answers_listed_origins() {
     let server = Server::bind(
@@ -989,7 +1229,7 @@ fn writes_need_the_update_token_and_cors_answers_listed_origins() {
     assert_eq!(post(Some("Bearer a-secret")), 200);
     // A form POST, which a web page can send without a preflight, is a write as well.
     assert_eq!(
-        status(ureq::post(&format!("{base}/ds/sparql")).send_form(&[("update", "DROP ALL")])),
+        status(ureq::post(&format!("{base}/ds")).send_form(&[("update", "DROP ALL")])),
         401
     );
     let put = |auth: Option<&str>| {
@@ -1138,7 +1378,13 @@ fn endpoints_describe_themselves() {
             "{path}: {text}"
         );
         assert!(has(&graph, &sd("supportedLanguage"), &sd("SPARQL11Query")));
-        assert!(has(&graph, &sd("supportedLanguage"), &sd("SPARQL11Update")));
+        // `/sparql` and `/query` take queries only.
+        let updates = matches!(path, "/kg" | "/kg/update");
+        assert_eq!(
+            has(&graph, &sd("supportedLanguage"), &sd("SPARQL11Update")),
+            updates,
+            "{path}"
+        );
         assert!(has(&graph, &sd("name"), "http://example.com/g"), "{path}");
 
         for f in tripletrail::extension_functions() {

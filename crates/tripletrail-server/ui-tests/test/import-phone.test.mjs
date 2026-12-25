@@ -97,6 +97,25 @@ test("a CSV file's separator is shown and can be changed", async (t) => {
   await page.locator("#imp-out h2", { hasText: "Added to urn:import:semi" }).waitFor();
 });
 
+test("a CSV file that is not UTF-8 is read as Windows-1252, and the encoding can be changed", async (t) => {
+  const page = await open(t, 1440);
+  await page.goto(base + "/$/ui/import/ds");
+  await page.setInputFiles("#imp-file", { name: "win.csv", mimeType: "text/csv", buffer: Buffer.from("id,name\n1,Li\u00e8ge\n", "latin1") });
+  const encoding = page.locator("#imp-encoding");
+  await encoding.waitFor();
+  assert.equal(await encoding.inputValue(), "windows-1252");
+  assert.match(await page.textContent("#imp-tree"), /"Li\u00e8ge"/);
+  assert.match(await page.inputValue("#imp-query"), /charset=windows-1252/);
+  // It cannot be read as UTF-8: the page says so, and keeps what it had.
+  await encoding.selectOption("utf-8");
+  await page.getByText("the file is not in UTF-8").first().waitFor();
+  assert.equal(await encoding.inputValue(), "windows-1252");
+  await page.setInputFiles("#imp-file", { name: "utf.csv", mimeType: "text/csv", buffer: Buffer.from("id,name\n1,K\u00f6ln\n") });
+  await page.locator("#imp-work h2", { hasText: "utf.csv" }).waitFor();
+  assert.equal(await encoding.inputValue(), "utf-8");
+  assert.match(await page.textContent("#imp-tree"), /"K\u00f6ln"/);
+});
+
 for (const width of [320, 390, 1440]) {
   test(`the Import page fits ${width} px with a file dropped`, async (t) => {
     const page = await open(t, width);

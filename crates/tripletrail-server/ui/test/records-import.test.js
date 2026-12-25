@@ -11,6 +11,11 @@ test("a CSV's header is read as the server reads it", () => {
   assert.deepStrictEqual(r.headerOf(""), [""]);
 });
 
+test("a file that is not UTF-8 is read as Windows-1252", () => {
+  assert.deepStrictEqual(r.decode(Buffer.from("Li\u00e8ge \u20ac")), { text: "Li\u00e8ge \u20ac", encoding: "UTF-8" });
+  assert.deepStrictEqual(r.decode(Buffer.from([0x4c, 0x69, 0xe8, 0x67, 0x65, 0x20, 0x80])), { text: "Li\u00e8ge \u20ac", encoding: "Windows-1252" });
+});
+
 test("rows keep the line they start on and their text, and empty rows are left out as the server leaves them", () => {
   const p = r.parse('id;label;note\r\n;Halle;\r\n\r\n;;\r\n;"Two\nlines";x\n;Mons\n');
   assert.strictEqual(p.sep, ";");

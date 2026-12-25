@@ -934,7 +934,17 @@ fn result_rows(
     let at = with_path(r).unwrap_or(r);
     let path = at.result_path.as_deref();
     let values: Vec<Option<Term>> = match (&at.value, path) {
-        (Some(v), _) if !(at.result_path.is_none() && *v == r.focus_node) => vec![Some(v.clone())],
+        (Some(v), _) if !(at.result_path.is_none() && *v == r.focus_node) => {
+            // A compiled rule on a `compat:fallbackPath` has a detail for each value.
+            let mut values = vec![Some(v.clone())];
+            let same = |d: &&ValidationResult<'_>| d.source_shape == at.source_shape;
+            for d in r.details.iter().filter(same) {
+                if d.value.is_some() && !values.contains(&d.value) {
+                    values.push(d.value.clone());
+                }
+            }
+            values
+        }
         (_, Some(p)) => {
             let v: Vec<Option<Term>> = p.values(g, &r.focus_node).into_iter().map(Some).collect();
             if v.is_empty() { vec![None] } else { v }

@@ -244,9 +244,9 @@ fn shapefile_text_is_decoded_with_its_own_encoding() {
     write_points(&dir, "odd", 0, fields, latin);
     assert!(names(&dir, "odd.shp", "").unwrap_err().contains("KLINGON"));
 
-    // Other formats read UTF-8 only.
-    std::fs::write(dir.join("a.csv"), "name\nGent\n").unwrap();
-    let error = names(&dir, "a.csv", "; fxe:charset \"latin1\"").unwrap_err();
+    // Other formats but CSV and text read UTF-8 only.
+    std::fs::write(dir.join("a.json"), r#"{"name": "Gent"}"#).unwrap();
+    let error = names(&dir, "a.json", "; fxe:charset \"latin1\"").unwrap_err();
     assert!(error.contains("only UTF-8"), "{error}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

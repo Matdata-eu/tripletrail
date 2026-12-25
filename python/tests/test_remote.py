@@ -157,6 +157,17 @@ def test_dataset(server):
         ds.query("SELECT nonsense")
 
 
+def test_two_coordinate_systems_give_a_warning(server):
+    """#2032: the server's `TripleTrail-Warning`, at the line that asked."""
+    ds = tripletrail.connect(server, dataset="ds")
+    query = """PREFIX geo: <http://www.opengis.net/ont/geosparql#> PREFIX st: <http://w3id.org/tripletrail/st#>
+        SELECT (st:ST_Distance("POINT(1 1)"^^geo:wktLiteral, ?b) AS ?d) {
+          VALUES ?b { "<http://www.opengis.net/def/crs/EPSG/0/28992> POINT(1 1)"^^geo:wktLiteral } }"""
+    with pytest.warns(UserWarning, match="Geometries in two coordinate systems, CRS84 and EPSG:28992") as said:
+        assert [row["d"] for row in ds.query(query)] == [None]
+    assert len(said) == 1 and said[0].filename == __file__
+
+
 def test_validation_messages(server):
     """A shape's `sh:message` is on its results (#1725), as the validator in process has it."""
     ds = tripletrail.connect(server, dataset="ds")

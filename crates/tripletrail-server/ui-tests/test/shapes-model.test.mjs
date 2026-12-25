@@ -185,6 +185,93 @@ test("modelling in the Diagram: add, link, rename, edit, delete, undo, review an
   assert.match(after, /\+integer platforms/);
 });
 
+test("superclasses that arrive late take no drag and no typed form away (#2177)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await open(base, "/", 1440);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  let release;
+  await page.route("**/shapes/diagram", async (route) => {
+    await new Promise((r) => { release = r; });
+    const body = await (await route.fetch()).json();
+    // Section as a kind of Station, so that the drawing shows that the answer came.
+    const [section, station] = ["Section", "Station"].map((c) => body.shapes.find((s) => s.classes.includes(EX + c)));
+    section.parents = [station.iri];
+    await route.fulfill({ json: body });
+  });
+  const boxes = page.locator(".sdg-box");
+  const arrow = page.locator('.shapes-dgm-wrap [marker-end="url(#sdg-up)"]');
+  const show = async () => {
+    release = null;
+    await page.goto(base + "/$/ui/shapes/ds?mode=diagram");
+    await boxes.first().waitFor();
+    assert.equal(await arrow.count(), 0);
+  };
+  const arrive = async () => { release(); await arrow.first().waitFor({ state: "attached" }); };
+  const centre = async (locator) => { const b = await locator.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+
+  // During a drag from the palette: the part arrives.
+  await show();
+  const wrap = await page.locator(".shapes-dgm-wrap").boundingBox();
+  await page.mouse.move(...(await centre(page.locator("#shapes-dgm-add-shape"))));
+  await page.mouse.down();
+  await page.mouse.move(wrap.x + 80, wrap.y + 80, { steps: 4 });
+  await arrive();
+  await page.mouse.move(wrap.x + 60, wrap.y + 60, { steps: 2 });
+  await page.mouse.up();
+  await page.getByRole("form", { name: "Add a node shape" }).waitFor();
+
+  // While a form is typed in: its values and the cursor stay.
+  await show();
+  await page.click("#shapes-dgm-add-shape");
+  const cls = page.getByRole("form", { name: "Add a node shape" }).getByLabel("Class it describes");
+  await cls.fill(EX + "Sig");
+  await arrive();
+  await page.keyboard.type("nal");
+  assert.equal(await cls.inputValue(), EX + "Signal");
+
+  // With a box picked: the panel names the superclass.
+  await show();
+  const section = page.getByRole("button", { name: /^Section, generated/ });
+  await section.click();
+  assert.equal(await page.locator("#shapes-dgm-parents").isVisible(), false);
+  await arrive();
+  assert.equal(await page.locator("#shapes-dgm-parents").textContent(), "Is a Station");
+  await page.click("#shapes-dgm-mermaid");
+  assert.match(await page.locator("#shapes-dgm-mermaid-text").textContent(), /Station <\|-- Section/);
+  await page.locator("#shapes-dgm-out summary").click({ position: { x: 5, y: 5 } });
+
+  // While a box is dragged: it stays where it is dropped, and the drawing follows after.
+  await show();
+  // From the other box: the drawing as a whole moves with its leftmost box.
+  const station = page.getByRole("button", { name: /^Station, generated/ });
+  const apart = async () => { const [a, b] = [await centre(section), await centre(station)]; return [a[0] - b[0], a[1] - b[1]]; };
+  const before = await apart();
+  const [x, y] = await centre(section);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 30, y + 40, { steps: 3 });
+  const answered = page.waitForResponse("**/shapes/diagram");
+  release();
+  await (await answered).finished();
+  await page.mouse.move(x + 60, y + 90, { steps: 3 });
+  // How often the page is drawn from the drop on.
+  await page.evaluate(() => {
+    window.drawn = 0;
+    new MutationObserver((l) => { window.drawn += l.flatMap((m) => [...m.addedNodes]).filter((n) => n.querySelector?.(".sdg-box")).length; })
+      .observe(document.body, { childList: true, subtree: true });
+  });
+  await page.mouse.up();
+  await arrow.first().waitFor({ state: "attached" });
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => window.drawn), 1, "drawn once after the drop");
+  const now = await apart();
+  const moved = [now[0] - before[0], now[1] - before[1]];
+  assert.ok(Math.abs(moved[0] - 60) < 3 && Math.abs(moved[1] - 90) < 3, `moved by ${moved}`);
+});
+
 test("positions are kept per user, and nothing can be added on the saved version (#1229)", async (t) => {
   const base = await serve();
   const { context, page, errors } = await open(base, "/$/ui/shapes/ds?mode=diagram", 1440);

@@ -1412,6 +1412,7 @@ fn serve(
                         None,
                         None,
                         None,
+                        &crate::on_violation::Refusal::of(request, context),
                     );
                 }
                 let path = format!("/$/workspaces/{}/pipeline/{step}/{service}", ws.id);
