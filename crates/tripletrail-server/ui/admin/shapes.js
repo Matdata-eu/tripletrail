@@ -1624,7 +1624,13 @@ window.TripleTrailShapes = (function () {
     const wrap = state.mode === "diagram" && page().querySelector(".shapes-dgm-wrap");
     if (!wrap) return;
     // A box or a link being dragged is let go of first.
-    if (wrap.querySelector(".sdg-box:active")) { window.addEventListener("pointerup", showParents, { once: true }); return; }
+    if (wrap.querySelector(".sdg-box:active")) {
+      const end = new AbortController();
+      // After the click that ends it, which the box still has to get.
+      const later = () => { end.abort(); setTimeout(showParents); };
+      for (const e of ["pointerup", "pointercancel"]) window.addEventListener(e, later, { signal: end.signal });
+      return;
+    }
     // A box focused meanwhile keeps the focus (#1383).
     const had = wrap.contains(document.activeElement) ? document.activeElement.id : null;
     redrawDiagram();
@@ -1698,7 +1704,7 @@ window.TripleTrailShapes = (function () {
       el("span", { class: "small muted" }, "Export"),
       el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-svg", onclick: () => exportSvg() }, "SVG"),
       el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-png", onclick: () => exportPng() }, "PNG"),
-      el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-mermaid", onclick: () => { state.dmermaid = true; showMermaid(m); } }, "Mermaid"));
+      el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-mermaid", onclick: () => { state.dmermaid = true; showMermaid(diagramModel()); } }, "Mermaid"));
     const picked = m.shapes.find((s) => s.iri === state.dpick);
     const wrap = el("div", { class: "shapes-dgm-wrap" }, diagramSvg(m, pos, b, zoom));
     if (canModel()) dropOn(wrap);
