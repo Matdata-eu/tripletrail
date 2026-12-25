@@ -5,7 +5,7 @@
   "type": "module",
   "devDependencies": {
     "@types/node": "22.20.8",
-    "typescript": "5.9.3"
+    "typescript": "7.1.2"
   },
   "scripts": {
     "test": "tsc -p tsconfig.json --lib ES2022 && tsc -p tsconfig.json --lib ES2022,DOM,DOM.Iterable,DOM.AsyncIterable"
