@@ -399,6 +399,62 @@ impl KmTable {
         }
         None
     }
+
+    /// The positions from kilometre `a` to `b`, those of them that are on the line: where one
+    /// is off the line or inside a jump, up to where the range leaves the line (#2030). `None`
+    /// when the range has no kilometre of the line.
+    fn range(&self, a: f64, b: f64) -> Option<(f64, f64)> {
+        const EPS: f64 = 1e-9;
+        let sorted = |a: f64, b: f64| if a <= b { (a, b) } else { (b, a) };
+        let given = (self.intrinsic_at(a), self.intrinsic_at(b));
+        if let (Some(f1), Some(f2)) = given {
+            return Some(sorted(f1, f2));
+        }
+        // The stretches of the line within the range, in order, one when they touch.
+        let (low, high) = sorted(a, b);
+        let mut points = self.anchors.clone();
+        if points[0].0 > 0.0 {
+            points.insert(0, (0.0, self.km_at(0.0)));
+        }
+        if points[points.len() - 1].0 < 1.0 {
+            points.push((1.0, self.km_at(1.0)));
+        }
+        let mut stretches: Vec<(f64, f64)> = Vec::new();
+        for w in points.windows(2) {
+            let ((fa, ka), (fb, kb)) = (w[0], w[1]);
+            if fb <= fa || ka.max(kb) < low || ka.min(kb) > high {
+                continue;
+            }
+            let at = |km: f64| fa + (km - ka) / (kb - ka) * (fb - fa);
+            let (from, to) = if ka == kb {
+                (fa, fb)
+            } else {
+                sorted(at(ka.clamp(low, high)), at(kb.clamp(low, high)))
+            };
+            let (from, to) = (from.max(0.0), to.min(1.0));
+            if from > to {
+                continue;
+            }
+            match stretches.last_mut() {
+                Some(last) if from <= last.1 + EPS => last.1 = to,
+                _ => stretches.push((from, to)),
+            }
+        }
+        match given.0.or(given.1) {
+            // From the end that is on the line, as far as the range goes from there.
+            Some(f) => stretches
+                .into_iter()
+                .find(|(from, to)| (from - EPS..=to + EPS).contains(&f))
+                .map(|(from, to)| {
+                    if f - from > to - f {
+                        (from, f)
+                    } else {
+                        (f, to)
+                    }
+                }),
+            None => stretches.first().copied(),
+        }
+    }
 }
 
 // --- Results -------------------------------------------------------------------------------
@@ -849,9 +905,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             };
             let (g, m) = line_arg(l)?;
             let table = KmTable::parse(table, &m)?;
-            let f1 = table.intrinsic_at(num(k1)?)?;
-            let f2 = table.intrinsic_at(num(k2)?)?;
-            let (f1, f2) = if f1 <= f2 { (f1, f2) } else { (f2, f1) };
+            let (f1, f2) = table.range(num(k1)?, num(k2)?)?;
             let pieces = m.substring(f1 * m.total, f2 * m.total);
             out(lines_result(pieces)?, &g.crs)
         }),
@@ -924,6 +978,49 @@ mod tests {
         let t = table("0:5,1:4", &l);
         assert!((t.intrinsic_at(4.25).unwrap() - 0.75).abs() < 1e-9);
         assert!(KmTable::parse(&Literal::new_simple_literal("1:4 0:5").into(), &l).is_none());
+    }
+
+    #[test]
+    fn a_kilometre_range_is_cut_to_the_line() {
+        let l = line("<http://www.opengis.net/def/crs/EPSG/0/25832> LINESTRING(0 0,1000 0)");
+        let check = |anchors: &str, a: f64, b: f64, expected: Option<(f64, f64)>| {
+            let t = table(anchors, &l);
+            for (a, b) in [(a, b), (b, a)] {
+                match (t.range(a, b), expected) {
+                    (Some(found), Some(e)) => assert!(
+                        (found.0 - e.0).abs() < 1e-9 && (found.1 - e.1).abs() < 1e-9,
+                        "{anchors} {a} {b}: {found:?}, not {e:?}"
+                    ),
+                    (found, e) => assert_eq!(found, e, "{anchors} {a} {b}"),
+                }
+            }
+        };
+        for (anchors, mirrored) in [("0:10 1:20", false), ("0:20 1:10", true)] {
+            let m = |r: Option<(f64, f64)>| {
+                r.map(|(a, b)| if mirrored { (1.0 - b, 1.0 - a) } else { (a, b) })
+            };
+            check(anchors, 12.0, 15.0, m(Some((0.2, 0.5))));
+            check(anchors, 15.0, 99.0, m(Some((0.5, 1.0))));
+            check(anchors, 0.0, 15.0, m(Some((0.0, 0.5))));
+            check(anchors, 0.0, 99.0, Some((0.0, 1.0)));
+            check(anchors, 21.0, 99.0, None);
+            check(anchors, 0.0, 9.0, None);
+        }
+        // Kilometres beyond the first and last anchor are extrapolated up to the line's ends.
+        check("0.2:12 0.8:18", 0.0, 13.0, Some((0.0, 0.3)));
+        check("0.2:12 0.8:18", 17.0, 99.0, Some((0.7, 1.0)));
+        // A jump from km 15 to km 18: a range that ends or begins in it stops there, one
+        // across it takes both sides, and one inside it has nothing.
+        let jump = "0:10 0.5:15 0.5:18 1:23";
+        check(jump, 12.0, 16.0, Some((0.2, 0.5)));
+        check(jump, 16.0, 20.0, Some((0.5, 0.7)));
+        check(jump, 12.0, 20.0, Some((0.2, 0.7)));
+        check(jump, 12.0, 99.0, Some((0.2, 1.0)));
+        check(jump, 16.0, 17.0, None);
+        // Kilometres that occur twice: the first stretch, as for a single kilometre.
+        let twice = "0:0 0.5:10 0.5:0 1:10";
+        check(twice, 5.0, 99.0, Some((0.25, 0.5)));
+        check(twice, -5.0, 99.0, Some((0.0, 1.0)));
     }
 
     #[test]

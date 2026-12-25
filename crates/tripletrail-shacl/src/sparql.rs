@@ -23,6 +23,9 @@ use spargebra::term::{GroundTerm, NamedNodePattern, TermPattern};
 use std::convert::Infallible;
 use std::sync::Arc;
 
+/// Answers a `SELECT` for [`Evaluator::bind_services`].
+pub type RunSelect<'a> = dyn FnMut(Query) -> Result<Vec<QuerySolution>, String> + 'a;
+
 /// Makes the SPARQL evaluators SHACL-SPARQL queries run on. Any `Fn() -> SparqlEvaluator`
 /// is one; the tripletrail engine passes one with its geo functions registered.
 pub trait Evaluator: Sync {
@@ -32,6 +35,13 @@ pub trait Evaluator: Sync {
     /// engine plans it as its own queries. As it is by default.
     fn prepare(&self, query: Query) -> Query {
         query
+    }
+
+    /// Gives the services of a query the values that the pattern around them binds
+    /// (`pgr:start_vid ?at` after `$this ex:at ?at`), before the query runs on the data graph.
+    /// `run` answers a `SELECT` on that data graph. As the query is by default.
+    fn bind_services(&self, _query: &mut Query, _run: &mut RunSelect<'_>) -> Result<(), String> {
+        Ok(())
     }
 
     /// Runs a rule's `CONSTRUCT` (its focus nodes injected) on the evaluator's own store, in
@@ -969,13 +979,28 @@ impl Runner<'_> {
 
     fn results(&self, q: &ShapeQuery, bindings: Bindings) -> Result<QueryResults<'_>, ShaclError> {
         let bindings = self.bind(q, bindings);
-        let query = self.query(q, &bindings)?;
+        self.on_data(self.query(q, &bindings)?)
+    }
+
+    /// Runs a query (its bindings injected) on the data graph.
+    fn on_data(&self, mut query: Query) -> Result<QueryResults<'_>, ShaclError> {
+        let run = |query| {
+            self.evaluator
+                .evaluator()
+                .for_query(self.evaluator.prepare(query))
+                .on_queryable_dataset(self.data)
+                .execute()
+                .map_err(|e| e.to_string())
+        };
         self.evaluator
-            .evaluator()
-            .for_query(self.evaluator.prepare(query))
-            .on_queryable_dataset(self.data)
-            .execute()
-            .map_err(|e| ShaclError::Query(e.to_string()))
+            .bind_services(&mut query, &mut |select| match run(select)? {
+                QueryResults::Solutions(s) => {
+                    s.collect::<Result<_, _>>().map_err(|e| e.to_string())
+                }
+                _ => Err("expected solutions".to_owned()),
+            })
+            .and_then(|()| run(query))
+            .map_err(ShaclError::Query)
     }
 
     /// The query with `bindings` (already bound) injected.
@@ -1155,14 +1180,7 @@ impl Runner<'_> {
         {
             Some(solutions) => solutions.map_err(ShaclError::Query)?,
             None => {
-                let results = self
-                    .evaluator
-                    .evaluator()
-                    .for_query(self.evaluator.prepare(select))
-                    .on_queryable_dataset(self.data)
-                    .execute()
-                    .map_err(|e| ShaclError::Query(e.to_string()))?;
-                let QueryResults::Solutions(solutions) = results else {
+                let QueryResults::Solutions(solutions) = self.on_data(select)? else {
                     return Err(ShaclError::Shape("expected solutions".into()));
                 };
                 solutions

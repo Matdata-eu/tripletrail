@@ -476,6 +476,28 @@ Five kilometres of the table are 5,188 m on the map. The section's line is 66.5 
 table spreads 64 kilometres over it. Kilometre posts are rarely exactly a kilometre apart, which
 is why the table, not the length, decides.
 
+A restriction often covers several sections. `tt:geomBetweenKm` then gives each section its own
+part, and no value where the range does not touch the section. This one, from kilometre 90 to
+120, begins on a section that ends at kilometre 94:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX st:   <http://w3id.org/tripletrail/st#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?part WHERE {
+  ex:S07 geo:hasGeometry/geo:asWKT ?wkt .
+  BIND(st:ST_AsText(st:ST_ReducePrecision(tt:geomBetweenKm(?wkt, 90, 120, "0:30.0 1:94.0"), 0.0001)) AS ?part)
+}
+```
+
+<!-- test: output -->
+```text
+part
+"LINESTRING(5.5135 50.6406,5.5667 50.6245)"
+```
+
 A table can have more anchors, and a jump where the kilometres restart. `tt:offsetGeom` moves a
 piece of line to one side, for a track beside its line. All of them, with jumps and overlaps,
 are in [linear referencing](../spatial.md#linear-referencing).
