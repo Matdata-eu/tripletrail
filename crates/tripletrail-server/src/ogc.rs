@@ -23,6 +23,7 @@ use tripletrail::shapes::{Reader, common_datatype, datatypes_of};
 
 mod cql2;
 mod html;
+mod joined;
 pub(crate) mod write;
 pub(crate) use write::{Edit, allow, write};
 
@@ -2186,6 +2187,7 @@ pub(crate) fn targets_of(shapes: &Graph) -> Vec<(NamedOrBlankNode, NamedNode, bo
 }
 
 fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
+    let shapes = &*joined::joined(shapes);
     let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
     let tts = |local: &str| NamedNode::new_unchecked(format!("{TTS}{local}"));
     let text = |s: NamedOrBlankNodeRef<'_>, p: &NamedNode| -> Option<String> {
