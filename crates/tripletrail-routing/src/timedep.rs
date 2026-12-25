@@ -153,7 +153,7 @@ pub fn td_dijkstra(
             }
         }
     }
-    targets.iter().map(|&t| space.path_to(source, t)).collect()
+    space.paths_to(source, targets)
 }
 
 #[cfg(test)]

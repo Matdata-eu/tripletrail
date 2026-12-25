@@ -69,13 +69,20 @@ pub fn tsp(matrix: &CostMatrix, start: u32, end: Option<u32>) -> Option<Vec<u32>
         visited[e as usize] = true;
     }
     let mut at = start;
-    while let Some(next) = (0..n as u32)
+    while let Some(next) = (!crate::cancel::stopped_now())
+        .then_some(0..n as u32)
+        .into_iter()
+        .flatten()
         .filter(|&v| !visited[v as usize])
         .min_by(|&a, &b| matrix.get(at, a).total_cmp(&matrix.get(at, b)))
     {
         visited[next as usize] = true;
         tour.push(next);
         at = next;
+    }
+    // Cut short: not a tour.
+    if tour.len() + usize::from(end.is_some()) < n {
+        return None;
     }
     if let Some(e) = end {
         tour.push(e);
@@ -98,6 +105,9 @@ pub fn tsp(matrix: &CostMatrix, start: u32, end: Option<u32>) -> Option<Vec<u32>
         rounds += 1;
         // 2-opt: reverse tour[i..=j].
         for i in 1..last {
+            if crate::cancel::stopped_now() {
+                break;
+            }
             for j in i + 1..=last {
                 let (a, b, c, e) = (tour[i - 1], tour[i], tour[j], tour[j + 1]);
                 let delta = d(a, c) + d(b, e) - d(a, b) - d(c, e);
@@ -111,6 +121,9 @@ pub fn tsp(matrix: &CostMatrix, start: u32, end: Option<u32>) -> Option<Vec<u32>
         for len in 1..=3usize {
             let mut i = 1;
             while i + len - 1 <= last {
+                if crate::cancel::stopped_now() {
+                    break;
+                }
                 let j = i + len - 1;
                 let (p, f, l, q) = (tour[i - 1], tour[i], tour[j], tour[j + 1]);
                 let removed = d(p, f) + d(l, q) - d(p, q);
