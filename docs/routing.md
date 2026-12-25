@@ -232,6 +232,15 @@ term, numbers by value. The colourings and orderings are greedy or heuristic as 
 `pgr_edgeColoring` may use more colours than Boost's Misra-Gries (at most twice the largest
 degree, less one).
 
+The answer of some functions grows much faster than the network: every pair of vertices
+(`pgr_transitiveClosure`, `pgr_floydWarshall`, `pgr_johnson`), every circuit
+(`pgr_hawickCircuits`) or as many paths as `pgr:K` asks for (`pgr_KSP`). What a function of this
+service finds counts against the
+[query memory](server.md#operations): `--query-memory` or the dataset's `queryMemory`, else
+1 GiB. Past it the query fails with "needs more memory than its limit" (503 over HTTP): ask for
+fewer vertices or paths, or give the edges of a part of the network. All functions stop at the
+query's timeout.
+
 ### More shortest paths
 
 `pgr_bellmanFord` and `pgr_edwardMoore` (queue-based Bellman-Ford) accept

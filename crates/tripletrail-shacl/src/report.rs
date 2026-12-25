@@ -73,6 +73,19 @@ impl std::fmt::Write for Fnv128 {
 }
 
 impl ValidationResult<'_> {
+    /// The text of the message whose language has the lowest `rank` (`None`: no language), and
+    /// of two alike always the same one: the messages are in no particular order.
+    pub fn message_by(&self, rank: impl Fn(Option<&str>) -> u8) -> Option<&str> {
+        self.messages
+            .iter()
+            .filter_map(|m| match m {
+                Term::Literal(l) => Some((rank(l.language()), l.language(), l.value())),
+                _ => None,
+            })
+            .min()
+            .map(|(_, _, text)| text)
+    }
+
     /// The finding key: one result told apart from every other by its focus node, path, value,
     /// source shape (by its [stable IRI](crate::Shape::iri)), constraint component and
     /// severity, as a 128-bit FNV-1a hash of them written out (terms in N-Triples, the path in

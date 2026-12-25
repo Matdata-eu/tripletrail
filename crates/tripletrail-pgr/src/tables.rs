@@ -6,6 +6,7 @@ use crate::network::Network;
 use crate::request::{PgrFunction, Request};
 use crate::service::PgrError;
 use oxigraph::model::{Literal, NamedNode, Term};
+use tripletrail_routing::cancel;
 use tripletrail_routing::{
     ContractionMethod, CostMatrix, EdgeRow, FlowArc, Graph, InternedGraph, MaxFlowAlgorithm, Path,
     PathStep, SearchSpace, TreeStep, bandwidth, biconnected_components, bipartite, breadth_first,
@@ -18,6 +19,52 @@ use tripletrail_routing::{
 
 /// One result row, in the order of the function's columns.
 pub(crate) type Row = Vec<Option<Term>>;
+
+/// Result rows, counted against the memory budget of the request
+/// ([`tripletrail_routing::cancel::Budget`]) as they are added.
+#[derive(Default)]
+pub(crate) struct Rows(Vec<Row>);
+
+impl Rows {
+    /// Adds a row. Once the work should stop, the row is dropped: the answer will be too.
+    pub(crate) fn push(&mut self, row: Row) {
+        if cancel::hold(row_bytes(&row)) {
+            self.0.push(row);
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<Row> {
+        self.0
+    }
+}
+
+/// About the bytes a row takes: its slots, and the text of its terms.
+fn row_bytes(row: &Row) -> usize {
+    fn text(t: &Term) -> usize {
+        match t {
+            Term::NamedNode(n) => n.as_str().len(),
+            Term::BlankNode(b) => b.as_str().len(),
+            Term::Literal(l) => l.value().len(),
+            // Its three terms, boxed.
+            Term::Triple(t) => size_of_val(&**t) + text(&t.object),
+        }
+    }
+    // Every allocation has a header of 16 bytes.
+    let texts: usize = row.iter().flatten().map(|t| text(t) + 16).sum();
+    size_of::<Row>() + 16 + size_of_val(row.as_slice()) + texts
+}
+
+/// Ends the request once its work should stop: for loops over searches.
+pub(crate) fn go_on() -> Result<(), PgrError> {
+    if cancel::stopped() {
+        return Err(PgrError::Cancelled);
+    }
+    Ok(())
+}
 
 const TREE: &[&str] = &[
     "seq",
@@ -348,10 +395,11 @@ pub(crate) fn graph_table(request: &Request, network: &Network) -> Result<Vec<Ro
         .iter()
         .filter_map(|t| view.vertex(t))
         .collect();
-    let mut rows: Vec<Row> = Vec::new();
+    let mut rows = Rows::default();
     match request.function {
         F::BreadthFirstSearch | F::DepthFirstSearch => {
             for &r in &roots {
+                go_on()?;
                 let steps = if request.function == F::BreadthFirstSearch {
                     breadth_first(&view.graph, r, request.max_depth)
                 } else {
@@ -377,6 +425,7 @@ pub(crate) fn graph_table(request: &Request, network: &Network) -> Result<Vec<Ro
             let tree = Graph::build(view.graph.num_vertices(), &forest, false);
             let mut space = SearchSpace::new();
             for &r in &roots {
+                go_on()?;
                 let steps: Vec<TreeStep> = match request.function {
                     F::KruskalBfs | F::PrimBfs => breadth_first(&tree, r, request.max_depth),
                     F::KruskalDfs | F::PrimDfs => depth_first(&tree, r, request.max_depth),
@@ -692,7 +741,8 @@ pub(crate) fn graph_table(request: &Request, network: &Network) -> Result<Vec<Ro
             }
         }
         F::TransitiveClosure => {
-            for (v, reached) in transitive_closure(&view.graph).iter().enumerate() {
+            for (v, reached) in transitive_closure(&view.graph).into_iter().enumerate() {
+                go_on()?;
                 rows.push(vec![
                     int(rows.len() as i64 + 1),
                     view.v(v as u32),
@@ -708,7 +758,7 @@ pub(crate) fn graph_table(request: &Request, network: &Network) -> Result<Vec<Ro
         F::IsPlanar => rows.push(vec![Some(Literal::from(is_planar(&view.graph)).into())]),
         F::LengauerTarjanDominatorTree => {
             let Some(&root) = roots.first() else {
-                return Ok(rows);
+                return Ok(Vec::new());
             };
             for (v, d) in dominator_tree(&view.graph, root).into_iter().enumerate() {
                 rows.push(vec![
@@ -751,7 +801,7 @@ pub(crate) fn graph_table(request: &Request, network: &Network) -> Result<Vec<Ro
         }
         f => unreachable!("{f:?} is not a table function over a network"),
     }
-    Ok(rows)
+    Ok(rows.into_vec())
 }
 
 /// How the flow functions count capacities: in whole units of the last decimal that one of

@@ -1,5 +1,6 @@
 //! K shortest loopless paths (pgr_KSP), Yen's algorithm.
 
+use crate::cancel::Tally;
 use crate::graph::{FxSet, Graph};
 use crate::search::{Item, Path, PathStep, SearchSpace};
 use std::cmp::Ordering;
@@ -27,6 +28,7 @@ pub fn ksp(
     let Some(first) = restricted(graph, space, &h, s, t, &banned_node, &banned_arc) else {
         return Vec::new();
     };
+    let mut tally = Tally::default();
     let mut found = vec![first];
     let mut seen: FxSet<Vec<(u32, u32)>> = FxSet::default();
     seen.insert(signature(&found[0]));
@@ -36,6 +38,9 @@ pub fn ksp(
             break;
         };
         for i in 0..prev.steps.len() - 1 {
+            if crate::cancel::stopped_now() {
+                return found;
+            }
             let spur = prev.steps[i].node;
             let root = &prev.steps[..=i];
             for p in &found {
@@ -54,7 +59,13 @@ pub fn ksp(
                 restricted(graph, space, &h, spur, t, &banned_node, &banned_arc)
             {
                 let path = join(s, t, root, &spur_path);
-                if seen.insert(signature(&path)) {
+                let signature = signature(&path);
+                let bytes = size_of_val(signature.as_slice());
+                if seen.insert(signature) {
+                    // Found, or a candidate: held either way.
+                    if !(tally.path(&path) && tally.add(bytes)) {
+                        return found;
+                    }
                     candidates.push(Candidate(path));
                 }
             }
