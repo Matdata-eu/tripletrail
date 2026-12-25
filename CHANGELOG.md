@@ -581,6 +581,17 @@ version by name. No change to the store format is planned between this candidate
   warns (enterprise #255).
 - A replica no longer takes a log of its leader for finished at the length it had when a checkpoint
   failed. In rare cases it could miss the writes made after that (tripletrail-enterprise#260).
+- Turtle and N3 answers name their charset (`text/turtle; charset=utf-8`), as Fuseki's do. Clients that take
+  `text/*` for Latin-1 without one, such as `.text` of Python's requests, read accented letters
+  wrong (#2055).
+- Labels and shape names come in the first language of `Accept-Language` that there is one in, by
+  the `q` values: with `nl-BE, nl;q=0.9, fr;q=0.8`, a resource without a Dutch label shows its
+  French one. Only the first language counted, and then English (#2058). See
+  [the REST API](docs/guide/10-maps-and-apis.md).
+- The geometry nodes of features (`geo:Geometry`) are no empty class of the REST and GraphQL APIs either,
+  nor of the OGC API and Search for a caller whose row rules hide some of the features (#2065).
+- `LOAD` answers 400 and says what to use instead; it was a 500. The documentation no longer lists it among
+  the updates that work (#2067). See [Moving from Fuseki](docs/guide/11-fuseki.md#small-differences).
 
 ## 0.7.0 - 2026-12-23
 

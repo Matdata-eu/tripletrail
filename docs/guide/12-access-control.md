@@ -272,7 +272,7 @@ graph store PUT 403
 graph store POST 201
 ```
 
-`INSERT … WHERE`, `CREATE`, `ADD` and `LOAD` add, so they are allowed. `DELETE`, `CLEAR`,
+`INSERT … WHERE`, `CREATE` and `ADD` add, so they are allowed. `DELETE`, `CLEAR`,
 `DROP`, `COPY` and `MOVE` are refused, and so are a Graph Store `PUT` or `DELETE`, and a REST
 `PATCH`, `PUT` or `DELETE` of a record ([chapter 10](10-maps-and-apis.md)): such a key creates
 records. The policy can mix the grants, for example `sg:writeGraph` on a working graph and

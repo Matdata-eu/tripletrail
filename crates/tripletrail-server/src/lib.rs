@@ -2746,6 +2746,13 @@ fn send_reply(
         .any(|(name, _)| *name == "X-Result-Incomplete");
     let close = !finish_expected_body(&mut request);
     if let Some(t) = &reply.content_type {
+        // Turtle and N3 are UTF-8, and HTTP clients that know the old default of `text/*` take
+        // them for Latin-1 unless told (#2055). As Fuseki does.
+        let t = match t.as_str() {
+            "text/turtle" => "text/turtle; charset=utf-8",
+            "text/n3" => "text/n3; charset=utf-8",
+            t => t,
+        };
         headers.extend(header("Content-Type", t));
     }
     for (name, value) in &reply.headers {
@@ -3112,13 +3119,35 @@ fn charset(content_type: &str) -> Option<&str> {
     })
 }
 
-/// The first language of the request's `Accept-Language`, if it names one.
-pub(crate) fn first_language(request: &Request) -> Option<String> {
-    request_header(request, "Accept-Language").and_then(|v| {
-        v.split(',')
-            .map(|t| t.split(';').next().unwrap_or_default().trim().to_owned())
-            .find(|t| !t.is_empty() && t != "*")
-    })
+/// The languages of the request's `Accept-Language`, the most wanted first and separated by
+/// commas (`nl-BE,nl,fr`), as [`tiles::label_rank`] reads them, if it names any (#2058).
+pub(crate) fn languages(request: &Request) -> Option<String> {
+    languages_of(request_header(request, "Accept-Language")?)
+}
+
+/// The languages one reader is served in at most: a header can hold any number.
+const MAX_LANGUAGES: usize = 8;
+
+fn languages_of(header: &str) -> Option<String> {
+    let mut wanted: Vec<(f32, &str)> = header
+        .split(',')
+        .filter_map(|part| {
+            let (tag, parameters) = part.split_once(';').unwrap_or((part, ""));
+            let tag = tag.trim();
+            let q = parameters
+                .split(';')
+                .find_map(|p| p.trim().strip_prefix(['q', 'Q'])?.trim().strip_prefix('='))
+                .and_then(|q| q.trim().parse().ok())
+                .unwrap_or(1.0);
+            // `q=0`: not this one. `*`, any language, is what is left anyway.
+            (tiles::is_language_tag(tag) && q > 0.0).then_some((q, tag))
+        })
+        .collect();
+    // Stable: of two wanted as much, the first.
+    wanted.sort_by(|a, b| b.0.total_cmp(&a.0));
+    wanted.truncate(MAX_LANGUAGES);
+    let tags: Vec<&str> = wanted.into_iter().map(|(_, tag)| tag).collect();
+    (!tags.is_empty()).then(|| tags.join(","))
 }
 
 pub(crate) fn request_header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
@@ -3672,7 +3701,7 @@ fn route(
             let timeout = context
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
-            let view = View::of(context).reading(first_language(request));
+            let view = View::of(context).reading(languages(request));
             // Many records in one transaction (#1152), or the rows of a CSV file (#1155).
             if segments[2..] == ["batch"] || segments[2..] == ["import"] {
                 let csv = segments[2] == "import";
@@ -3884,7 +3913,7 @@ fn route(
                     })
                 }
             };
-            let view = View::of(context).reading(first_language(request));
+            let view = View::of(context).reading(languages(request));
             return rest::graphql::answer(state, entry, graphql, &base, timeout, &view, writes);
         }
         "search" => {
@@ -3930,12 +3959,12 @@ fn route(
             let timeout = context
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
-            // The language of the names of the keys (#1736) and of the labels (#1775), as for
+            // The languages of the names of the keys (#1736) and of the labels (#1775), as for
             // the map's facets.
             let lang = params
                 .get("lang")
                 .map(str::to_owned)
-                .or_else(|| first_language(request))
+                .or_else(|| languages(request))
                 .unwrap_or_else(|| "en".to_owned());
             let view = View::of(context).reading(Some(lang.clone()));
             match what {
@@ -4034,11 +4063,11 @@ fn route(
             };
             if service == "tiles" {
                 let base = format!("{}/{}/tiles", public_origin(state, request), segments[0]);
-                // The language of the map's labels (#260): `lang`, else the browser's first.
+                // The languages of the map's labels (#260): `lang`, else the browser's.
                 let lang = params
                     .get("lang")
                     .map(str::to_owned)
-                    .or_else(|| first_language(request))
+                    .or_else(|| languages(request))
                     .unwrap_or_else(|| "en".to_owned());
                 return ended(tiles::route(
                     state,
@@ -4060,7 +4089,7 @@ fn route(
             let lang = params
                 .get("lang")
                 .map(str::to_owned)
-                .or_else(|| first_language(request))
+                .or_else(|| languages(request))
                 .unwrap_or_else(|| "en".to_owned());
             // A browser (`text/html` before any JSON type in `Accept`) gets the HTML pages.
             context.vary_accept = true;
@@ -5007,8 +5036,9 @@ pub(crate) struct View {
     /// Where the request's time goes, for the slow query log (#885): its queries and steps
     /// are added here. Not part of [`View::fingerprint`].
     pub(crate) steps: Option<slow_log::Steps>,
-    /// The language of the request's reader (`Accept-Language`, or the search's `lang`), for
-    /// the labels of resources that have them in several (#1775); English when it says none.
+    /// The languages of the request's reader (`Accept-Language`, or the search's `lang`), the
+    /// most wanted first, separated by commas, for the labels of resources that have them in
+    /// several (#1775, #2058); English when it says none.
     /// Not part of [`View::fingerprint`]: what is kept for a view holds no such label.
     pub(crate) lang: Option<String>,
 }
@@ -5019,7 +5049,7 @@ impl View {
         Self { lang, ..self }
     }
 
-    /// The language to pick labels in.
+    /// The languages to pick labels in ([`tiles::label_rank`]).
     pub(crate) fn language(&self) -> &str {
         self.lang.as_deref().unwrap_or("en")
     }

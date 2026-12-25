@@ -4224,6 +4224,21 @@ impl Engine {
         mut update: spargebra::Update,
         options: &UpdateOptions,
     ) -> Result<Option<UpdateCounts>, Error> {
+        // The request's fault, before anything is written (#2067). With SILENT it goes on, as
+        // SPARQL has it.
+        if update.operations.iter().any(|o| {
+            matches!(
+                o,
+                spargebra::GraphUpdateOperation::Load { silent: false, .. }
+            )
+        }) {
+            return Err(Error::Request(
+                "LOAD is not supported: nothing is fetched from an address. Fetch the file and \
+                 send it to the Graph Store (POST /{dataset}/data?graph=IRI), or use the Import \
+                 page or tripletrail load"
+                    .into(),
+            ));
+        }
         if let Some((default, named)) = &options.using {
             for operation in &mut update.operations {
                 if let spargebra::GraphUpdateOperation::DeleteInsert { using, .. } = operation {
