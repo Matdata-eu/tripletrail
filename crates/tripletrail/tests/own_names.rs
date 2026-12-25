@@ -145,9 +145,10 @@ fn calls() -> Vec<Call> {
             vec![TRACKS],
         ),
         (
-            "tt:function tt:compatibilityReport ; tt:vehicle ex:truck ; tt:rules ex:rules ;",
+            "tt:function tt:compatibilityReport ; tt:vehicle ex:truck ; tt:rules ex:rules ;
+             tt:unknown \"fail\" ;",
             "pgr:edge ?edge ; tt:focus_node ?f ; tt:rule ?r ; tt:path ?p ; tt:value ?v ;
-             tt:vehicle_value ?vv ; tt:message ?m ; tt:conforms ?ok",
+             tt:vehicle_value ?vv ; tt:message ?m ; tt:result ?res ; tt:conforms ?ok",
             vec![TRACKS],
         ),
         (

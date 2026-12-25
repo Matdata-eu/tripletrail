@@ -2552,8 +2552,8 @@ mod suggestions {
     /// or [`super::COLUMNS`], so that a misspelt one is offered it (#467).
     #[test]
     fn suggestions_cover_every_name() {
-        // Values of tt:engine, not parameters.
-        let values = ["ch", "cch", "dijkstra"];
+        // Values of tt:engine and tt:unknown, not parameters.
+        let values = ["ch", "cch", "dijkstra", "pass", "fail"];
         let parameters = arms(
             include_str!("request.rs"),
             "for (predicate, object) in triples",

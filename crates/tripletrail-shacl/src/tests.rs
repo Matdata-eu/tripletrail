@@ -622,6 +622,99 @@ fn compatibility_rules() {
     assert!(c.reads.contains("http://example.com/clearance"));
 }
 
+/// What the one rule of `rules` says of each of `edges`, for `ex:v` in `vehicle` (#941).
+fn three_states(rules: &str, vehicle: &str, data: &str, edges: &[&str]) -> Vec<&'static str> {
+    let (rules, vehicles, data) = (graph(rules), graph(vehicle), graph(data));
+    let conforms = |unknown| {
+        let c = compat::compile_with(&rules, &vehicles, &ex("v"), None, unknown).unwrap();
+        assert!(c.open);
+        let s = Shapes::compile_with(&c.graph, std::slice::from_ref(&c.shape)).unwrap();
+        let id = s.shape(&c.shape).unwrap();
+        let v = Validator::new(&s, &data);
+        let of = |e: &&str| v.conforms_to(&ex(e), id);
+        edges.iter().map(of).collect::<Vec<_>>()
+    };
+    let lenient = conforms(compat::Unknown::Pass);
+    let strict = conforms(compat::Unknown::Fail);
+    let state = |(l, s)| match (l, s) {
+        (true, true) => "pass",
+        (true, false) => "unknown",
+        (false, false) => "fail",
+        (false, true) => panic!("passes only where unknown fails"),
+    };
+    lenient.into_iter().zip(strict).map(state).collect()
+}
+
+#[test]
+fn a_rule_can_leave_a_missing_value_unknown() {
+    let rule = |more: &str| {
+        format!(
+            "ex:r a compat:Rule ; compat:vehiclePath ex:need ; compat:edgePath ex:has ;
+                compat:whenMissing compat:Unknown ; {more} ."
+        )
+    };
+    let edges = "ex:good ex:has 5 . ex:bad ex:has 3 . ex:mixed ex:has 3, 5 .";
+    let at = ["good", "bad", "mixed", "none"];
+    let is = |constraint: &str| {
+        let rule = rule(&format!("compat:constraint {constraint}"));
+        three_states(&rule, "ex:v ex:need 5 .", edges, &at)
+    };
+    assert_eq!(is("sh:minInclusive"), ["pass", "fail", "fail", "unknown"]);
+    assert_eq!(is("sh:hasValue"), ["pass", "fail", "pass", "unknown"]);
+    assert_eq!(is("sh:in"), ["pass", "fail", "fail", "unknown"]);
+
+    // Ranked: a category without a rank tells as little as none.
+    let ranked = format!(
+        "{} ex:low ex:t 3 . ex:high ex:t 5 .",
+        rule("compat:constraint sh:minInclusive ; compat:rank ex:t")
+    );
+    let data = "ex:good ex:has ex:high . ex:bad ex:has ex:low . ex:odd ex:has ex:other .
+                ex:both ex:has ex:low, ex:other .";
+    assert_eq!(
+        three_states(
+            &ranked,
+            "ex:v ex:need 5 .",
+            data,
+            &["good", "bad", "odd", "both", "none"]
+        ),
+        ["pass", "fail", "unknown", "fail", "unknown"]
+    );
+}
+
+/// Records (#941): a missing field or a missing selection leaves the edge unknown, unless
+/// another record settles it.
+#[test]
+fn unknown_values_in_records() {
+    let rules = |constraint: &str| {
+        format!(
+            "ex:r a compat:Rule ; compat:edgePath ex:record ; compat:constraint {constraint} ;
+                compat:field [ compat:vehiclePath ex:load ; compat:edgePath ex:max ;
+                    compat:constraint sh:minInclusive ; compat:whenMissing compat:Unknown ] ;
+                compat:selectBy [ compat:vehiclePath ex:speed ; compat:edgePath ex:at ;
+                    compat:constraint sh:minInclusive ; compat:whenMissing compat:Unknown ] ."
+        )
+    };
+    let vehicle = "ex:v ex:load 20 ; ex:speed 100 .";
+    let data = "ex:good ex:record [ ex:max 22 ; ex:at 120 ] .
+        ex:bad ex:record [ ex:max 18 ; ex:at 120 ] .
+        ex:slow ex:record [ ex:max 18 ; ex:at 80 ] .
+        ex:noMax ex:record [ ex:at 120 ] .
+        ex:noSpeed ex:record [ ex:max 18 ] .
+        ex:fine ex:record [ ex:max 22 ] .";
+    let at = ["good", "bad", "slow", "noMax", "noSpeed", "fine"];
+    // Every record that applies passes. A record too weak whose speed is not known may apply;
+    // one strong enough passes whether it applies or not.
+    assert_eq!(
+        three_states(&rules("sh:in"), vehicle, data, &at),
+        ["pass", "fail", "pass", "unknown", "unknown", "pass"]
+    );
+    // One record passes and applies.
+    assert_eq!(
+        three_states(&rules("sh:hasValue"), vehicle, data, &at),
+        ["pass", "fail", "fail", "unknown", "fail", "unknown"]
+    );
+}
+
 /// The report on `roads` for `vehicle`: per failing result, the focus, the rule, the path,
 /// the edge's value, the vehicle's values and the message with the edge's first value, as
 /// `tt:compatibilityReport` gives it (#951, #1055).

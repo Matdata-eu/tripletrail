@@ -57,8 +57,9 @@
 #   with another voltage.
 # - The section fallback (a track without a value takes its section of line's value): give
 #   a rule an alternative path, e.g. [ sh:alternativePath ( era:x ( era:isPartOf era:x ) ) ].
-# - The tri-state result (compatible / unknown / not compatible): routing needs a yes or no;
-#   unknown counts as yes (compat:whenMissing compat:Pass), or as no with compat:Fail.
+# - The tri-state result (compatible / unknown / not compatible): unknown counts as yes here
+#   (compat:whenMissing compat:Pass), or as no with compat:Fail. To have a rule say unknown,
+#   give it compat:whenMissing compat:Unknown (see docs/routing.md).
 # - The atlas' mass per metre characteristic: ERA has no vehicle type property for it. A
 #   vehicle's line category carries it (the load capability rule).
 # - Maximum speed (atlas:input): not compared on its own; the load capability rule reads it.

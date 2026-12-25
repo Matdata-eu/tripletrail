@@ -13,7 +13,8 @@ use crate::service::PgrError;
 use crate::tables::Row;
 use oxigraph::model::{Graph, GraphNameRef, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use oxigraph::sparql::SparqlEvaluator;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use tripletrail_shacl::compat::Unknown;
 use tripletrail_shacl::{
     DataGraph, Edited, Inference, Inferred, Path, ShapeId, Shapes, StoreGraph, Union,
     ValidationResult, Validator, compat,
@@ -44,6 +45,24 @@ struct Check {
 }
 
 impl Check {
+    /// The check of a vehicle's compiled rules.
+    fn of_rules(compiled: &compat::Compiled) -> Result<Self, PgrError> {
+        let shapes = Shapes::compile_with(&compiled.graph, std::slice::from_ref(&compiled.shape))
+            .map_err(shacl)?;
+        let Some(shape) = shapes.shape(&compiled.shape) else {
+            return Err(PgrError::Request(format!(
+                "the shape {} did not compile",
+                compiled.shape
+            )));
+        };
+        Ok(Self {
+            shapes,
+            named: vec![shape],
+            rules: true,
+            graph: None,
+        })
+    }
+
     fn validator<'a>(&'a self, data: &'a dyn DataGraph, ev: &'a Ev<'a>) -> Validator<'a> {
         let v = Validator::new(&self.shapes, data).with_evaluator(ev);
         match &self.graph {
@@ -125,6 +144,7 @@ pub(crate) fn filter_key(
                 rules,
                 &data,
                 &Inferred::new(),
+                request.unknown,
             )?)
         }
         None => None,
@@ -133,7 +153,7 @@ pub(crate) fn filter_key(
     let vehicle = request.vehicle.as_ref().filter(|v| v.is_named_node());
     let named = request.shapes.as_ref().map(|_| (vehicle, &request.given));
     let key = format!(
-        "{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
+        "{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
         request.constraint,
         request.shapes.as_ref().map(NamedNode::as_str),
         request
@@ -146,6 +166,11 @@ pub(crate) fn filter_key(
         request.rules.as_ref().map(NamedNode::as_str),
         request.data_graph.as_ref().map(NamedNode::as_str),
         compiled.as_ref().map(|c| &c.vehicle_values),
+        // Rules that always tell give the same filter either way.
+        compiled
+            .as_ref()
+            .filter(|c| c.open)
+            .map(|_| request.unknown),
     );
     let reusable = compiled.filter(|_| request.shapes.is_none());
     Ok(Some((key, reusable)))
@@ -160,6 +185,7 @@ fn compile_rules(
     rules: &NamedNode,
     data: &StoreGraph,
     inferred: &Inferred,
+    unknown: Unknown,
 ) -> Result<compat::Compiled, PgrError> {
     let Some(vehicle) = &request.vehicle else {
         unreachable!("checked by Request::parse")
@@ -170,7 +196,7 @@ fn compile_rules(
         .then(|| request.shape_nodes.first().cloned())
         .flatten();
     if request.given.is_empty() {
-        return compat::compile(&rules_graph, &stored, vehicle, root).map_err(shacl);
+        return compat::compile_with(&rules_graph, &stored, vehicle, root, unknown).map_err(shacl);
     }
     let subject: NamedOrBlankNode = match vehicle {
         Term::NamedNode(n) => n.clone().into(),
@@ -186,7 +212,7 @@ fn compile_rules(
         given.insert(&Triple::new(subject.clone(), p.clone(), value.clone()));
     }
     let vehicles = Edited::new(&stored, replaced, given);
-    compat::compile(&rules_graph, &vehicles, vehicle, root).map_err(shacl)
+    compat::compile_with(&rules_graph, &vehicles, vehicle, root, unknown).map_err(shacl)
 }
 
 /// The triples the SHACL-AF rules of `shapes` (read from graph `name`) infer from `data`.
@@ -231,7 +257,15 @@ pub(crate) fn rejects(
         reads,
         any,
         compiled: _,
-    } = checks(store, union, evaluator, request, &data, rules)?;
+    } = checks(
+        store,
+        union,
+        evaluator,
+        request,
+        &data,
+        rules,
+        request.unknown,
+    )?;
     let (row_focus, foci) = foci(network, request)?;
     let ok = validate(&checks, &data, &inferred, evaluator, &foci)?;
     for (r, focus) in network.graph.rows.iter().zip(row_focus) {
@@ -278,6 +312,7 @@ fn checks(
     request: &Request,
     data: &StoreGraph,
     compiled: Option<compat::Compiled>,
+    unknown: Unknown,
 ) -> Result<Checks, PgrError> {
     let mut checks = Vec::new();
     let mut compiled_rules = None;
@@ -318,7 +353,7 @@ fn checks(
     if let (Some(vehicle), Some(rules)) = (&request.vehicle, &request.rules) {
         let c = match compiled {
             Some(c) => c,
-            None => compile_rules(store, request, rules, data, &inferred)?,
+            None => compile_rules(store, request, rules, data, &inferred, unknown)?,
         };
         let compiled = compiled_rules.insert(c);
         if compiled.checked + compiled.skipped == 0 {
@@ -346,27 +381,14 @@ fn checks(
                  the vehicle's graph as tt:data_graph, or load it into the default graph"
             )));
         }
-        let shapes = Shapes::compile_with(&compiled.graph, std::slice::from_ref(&compiled.shape))
-            .map_err(shacl)?;
-        add_reads(&shapes, &mut reads);
+        let check = Check::of_rules(compiled)?;
+        add_reads(&check.shapes, &mut reads);
         reads.extend(std::mem::take(&mut compiled.reads));
         if request.shapes.is_some() {
             // The key has the values as stored, not as the shapes' rules infer them.
             reads.extend(std::mem::take(&mut compiled.vehicle_reads));
         }
-        let Some(shape) = shapes.shape(&compiled.shape) else {
-            return Err(PgrError::Request(format!(
-                "the shape {} did not compile",
-                compiled.shape
-            )));
-        };
-        let named = vec![shape];
-        checks.push(Check {
-            shapes,
-            named,
-            rules: true,
-            graph: None,
-        });
+        checks.push(check);
     }
 
     Ok(Checks {
@@ -476,7 +498,14 @@ pub(crate) fn compatibility_table(
         unreachable!("checked by Request::parse")
     };
     let data = data_graph(store, union, request);
-    let compiled = compile_rules(store, request, rules, &data, &Inferred::new())?;
+    let compiled = compile_rules(
+        store,
+        request,
+        rules,
+        &data,
+        &Inferred::new(),
+        request.unknown,
+    )?;
     Ok(triple_rows(compiled.graph.iter()))
 }
 
@@ -518,7 +547,8 @@ fn triple_rows<'a>(triples: impl Iterator<Item = oxigraph::model::TripleRef<'a>>
 }
 
 /// The columns of `tt:compatibilityReport`. `seq` and `agg_cost` are those of route mode's
-/// steps (#953), unbound in edge mode; `conforms` is whether the row's edge passes.
+/// steps (#953), unbound in edge mode; `conforms` is whether the filter keeps the row's edge,
+/// `result` what the row's rule, or the step, says: `pass`, `unknown` or `fail` (#941).
 pub(crate) const REPORT_COLUMNS: &[&str] = &[
     "edge",
     "focus_node",
@@ -530,12 +560,29 @@ pub(crate) const REPORT_COLUMNS: &[&str] = &[
     "seq",
     "agg_cost",
     "conforms",
+    "result",
 ];
 
 /// Where [`REPORT_COLUMNS`] has `seq`, `agg_cost` and `conforms`.
 const SEQ: usize = 7;
 const AGG_COST: usize = 8;
 const CONFORMS: usize = 9;
+const RESULT: usize = 10;
+
+fn result(name: &str) -> Option<Term> {
+    Some(Literal::from(name).into())
+}
+
+/// What the rows of an edge's failing and unknown rules say of the edge.
+fn overall(rows: &[Row]) -> &'static str {
+    if rows.is_empty() {
+        "pass"
+    } else if rows.iter().all(|r| r[RESULT] == result("unknown")) {
+        "unknown"
+    } else {
+        "fail"
+    }
+}
 
 /// The rule inputs of a report, ready to check edges with.
 struct Reporter<'a> {
@@ -543,7 +590,11 @@ struct Reporter<'a> {
     request: &'a Request,
     evaluator: &'a Evaluator,
     data: StoreGraph,
+    /// With what is unknown passing.
     checks: Checks,
+    /// The vehicle's rules with what is unknown failing, when some can be: a rule that fails
+    /// only here is unknown.
+    strict: Option<(Check, compat::Compiled)>,
     /// The edges `tt:constraint` rejects.
     rejected: Option<Vec<bool>>,
     /// The focus node of each row of the network, as an index in `foci`.
@@ -561,7 +612,7 @@ impl<'a> Reporter<'a> {
     ) -> Result<Self, PgrError> {
         let data = data_graph(store, union, request);
         let checks = if request.shapes.is_some() || request.vehicle.is_some() {
-            checks(store, union, evaluator, request, &data, None)?
+            checks(store, union, evaluator, request, &data, None, Unknown::Pass)?
         } else {
             Checks {
                 checks: Vec::new(),
@@ -570,6 +621,14 @@ impl<'a> Reporter<'a> {
                 any: false,
                 compiled: None,
             }
+        };
+        let strict = match (&checks.compiled, &request.rules) {
+            (Some(c), Some(rules)) if c.open => {
+                let inferred = &checks.inferred;
+                let c = compile_rules(store, request, rules, &data, inferred, Unknown::Fail)?;
+                Some((Check::of_rules(&c)?, c))
+            }
+            _ => None,
         };
         let rejected = match &request.constraint {
             Some(c) => Some(network.constraint_rejects(c)?),
@@ -582,6 +641,7 @@ impl<'a> Reporter<'a> {
             evaluator,
             data,
             checks,
+            strict,
             rejected,
             row_focus,
             foci,
@@ -598,15 +658,42 @@ impl<'a> Reporter<'a> {
             .constraint
             .as_ref()
             .map(|c| Literal::from(format!("tt:constraint {c} is false")).into());
-        row[CONFORMS] = Some(Literal::from(false).into());
+        row[RESULT] = result("fail");
         row
+    }
+
+    /// The rows of an edge whose focus node has the results `found`, each with whether the
+    /// filter keeps the edge.
+    fn edge_rows(&self, edge: u32, focus: Option<&Term>, found: &[Row]) -> Vec<Row> {
+        let mut rows = Vec::with_capacity(found.len());
+        if self.rejects(edge) {
+            rows.push(self.constraint_row(edge, focus));
+        }
+        rows.extend(found.iter().cloned());
+        let conforms = self.keeps(overall(&rows));
+        for row in &mut rows {
+            row[0] = Some(self.network.graph.edges[edge as usize].clone());
+            row[CONFORMS].clone_from(&conforms);
+        }
+        rows
+    }
+
+    /// Whether the filter keeps an edge with this result.
+    fn keeps(&self, result: &str) -> Option<Term> {
+        let kept = match result {
+            "fail" => false,
+            "unknown" => self.request.unknown == Unknown::Pass,
+            _ => true,
+        };
+        Some(Literal::from(kept).into())
     }
 
     fn rejects(&self, edge: u32) -> bool {
         self.rejected.as_ref().is_some_and(|r| r[edge as usize])
     }
 
-    /// The failing results of each focus node of `batch`, as rows without the edge.
+    /// The failing and the unknown results of each focus node of `batch`, as rows without the
+    /// edge.
     fn results(&self, batch: &[&Term]) -> Result<Vec<Vec<Row>>, PgrError> {
         let mut found: Vec<Vec<Row>> = vec![Vec::new(); batch.len()];
         let Checks {
@@ -633,7 +720,21 @@ impl<'a> Reporter<'a> {
                 let rules = compiled.as_ref().filter(|_| c.rules);
                 for (k, focus) in batch.iter().enumerate() {
                     c.report(v, focus, &mut |r| {
-                        result_rows(&r, rules, g, &mut found[k]);
+                        result_rows(&r, rules, g, "fail", &mut found[k]);
+                    });
+                }
+            }
+            if let Some((check, compiled)) = &self.strict {
+                let v = check.validator(g, &ev);
+                check.prefetch(&v, batch);
+                for (k, focus) in batch.iter().enumerate() {
+                    let failed: HashSet<Term> =
+                        found[k].iter().filter_map(|r| r[2].clone()).collect();
+                    check.report(&v, focus, &mut |r| {
+                        let rule = compiled.source_of(&r).map(|s| &s.rule);
+                        if !rule.is_some_and(|rule| failed.contains(rule)) {
+                            result_rows(&r, Some(compiled), g, "unknown", &mut found[k]);
+                        }
                     });
                 }
             }
@@ -647,10 +748,10 @@ impl<'a> Reporter<'a> {
 }
 
 /// `tt:compatibilityReport`, edge mode (#952): for every edge of the network that the
-/// request's filter would leave out, one row per failing result ([`REPORT_COLUMNS`]): the
-/// edge, its focus node, the rule (the `compat:Rule`, or the shape of `tt:shapes`), the
-/// path, the edge's value (one row each; unbound when it has none), the vehicle's value
-/// (one row each) and the message. An edge `tt:constraint` rejects has a row with the
+/// request's filter would leave out, or that a rule cannot tell about, one row per such
+/// result ([`REPORT_COLUMNS`]): the edge, its focus node, the rule (the `compat:Rule`, or the
+/// shape of `tt:shapes`), the path, the edge's value (one row each; unbound when it has none),
+/// the vehicle's value (one row each) and the message. An edge `tt:constraint` rejects has a row with the
 /// constraint as message. In the order of the edges, at most `limit` rows: validation stops
 /// once that many are found.
 pub(crate) fn report_table(
@@ -681,14 +782,7 @@ pub(crate) fn report_table(
         let found = reporter.results(batch)?;
         for (k, rows) in found.into_iter().enumerate() {
             for &edge in &edges_of[start + k] {
-                if reporter.rejects(edge) {
-                    out.push(reporter.constraint_row(edge, Some(foci[start + k])));
-                }
-                for row in &rows {
-                    let mut row = row.clone();
-                    row[0] = Some(network.graph.edges[edge as usize].clone());
-                    out.push(row);
-                }
+                out.extend(reporter.edge_rows(edge, Some(foci[start + k]), &rows));
             }
             if out.len() >= limit {
                 out.truncate(limit);
@@ -700,7 +794,7 @@ pub(crate) fn report_table(
         unfocused
             .iter()
             .filter(|&&e| reporter.rejects(e))
-            .map(|&e| reporter.constraint_row(e, None)),
+            .flat_map(|&e| reporter.edge_rows(e, None, &[])),
     );
     out.truncate(limit);
     Ok(out)
@@ -743,24 +837,21 @@ pub(crate) fn report_route_table(
     for (seq, (edge, agg_cost)) in steps.iter().enumerate() {
         let seq: Term = Literal::from((seq + 1) as i64).into();
         let edge = *edge;
-        let mut failing = Vec::new();
         let focus = focus_of.get(&edge).copied().flatten();
-        if reporter.rejects(edge) {
-            failing.push(reporter.constraint_row(edge, focus.map(|f| reporter.foci[f as usize])));
-        }
-        if let Some(k) = focus.and_then(|f| index.get(&f)) {
-            for row in &found[*k] {
-                let mut row = row.clone();
-                row[0] = Some(network.graph.edges[edge as usize].clone());
-                failing.push(row);
-            }
-        }
+        let results = focus.and_then(|f| index.get(&f));
+        let rows = reporter.edge_rows(
+            edge,
+            focus.map(|f| reporter.foci[f as usize]),
+            results.map_or(&[], |k| &found[*k]),
+        );
         let mut step = vec![None; REPORT_COLUMNS.len()];
         step[0] = Some(network.graph.edges[edge as usize].clone());
         step[1] = focus.map(|f| reporter.foci[f as usize].clone());
-        step[CONFORMS] = Some(Literal::from(failing.is_empty()).into());
+        let all = overall(&rows);
+        step[CONFORMS] = reporter.keeps(all);
+        step[RESULT] = result(all);
         out.push(step);
-        out.extend(failing);
+        out.extend(rows);
         for row in out.iter_mut().rev().take_while(|r| r[SEQ].is_none()) {
             row[SEQ] = Some(seq.clone());
             row[AGG_COST] = agg_cost.clone();
@@ -770,7 +861,7 @@ pub(crate) fn report_route_table(
     Ok(out)
 }
 
-/// The rows of one failing result (without the edge): one per value of the edge and of the
+/// The rows of one failing or unknown result (without the edge): one per value of the edge and of the
 /// vehicle. The path and value are the result's, or else those of its first detail with a
 /// path (a compiled rule whose missing value passes is an `sh:or` of the node shape); a
 /// result without a value (`sh:hasValue`, `sh:minCount`) shows the edge's values.
@@ -778,6 +869,7 @@ fn result_rows(
     r: &ValidationResult<'_>,
     rules: Option<&compat::Compiled>,
     g: &dyn DataGraph,
+    says: &str,
     out: &mut Vec<Row>,
 ) {
     fn with_path<'r, 'a>(r: &'r ValidationResult<'a>) -> Option<&'r ValidationResult<'a>> {
@@ -822,7 +914,8 @@ fn result_rows(
                 message.clone(),
                 None,
                 None,
-                Some(Literal::from(false).into()),
+                None, // Of the edge: see `Reporter::edge_rows`.
+                result(says),
             ]);
         }
     }

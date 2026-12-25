@@ -467,7 +467,7 @@ alternative and repeated paths), and a `compat:constraint`: `sh:minInclusive`,
 `sh:minExclusive` (every edge value at least, or above, the vehicle's), `sh:maxInclusive`,
 `sh:maxExclusive` (at most, below), `sh:hasValue` (the edge has one of the vehicle's values)
 or `sh:in` (every edge value is one of the vehicle's). An edge without a value passes, unless
-`compat:whenMissing compat:Fail`; `compat:noneValue` names a vehicle value meaning "also runs
+`compat:whenMissing compat:Fail` (or `compat:Unknown`, [below](#when-the-data-does-not-say)); `compat:noneValue` names a vehicle value meaning "also runs
 where the edge has none" (a bi-mode train on a line without a contact line), and
 `compat:factor` scales the vehicle's value for a numeric comparison (units). A rule the
 vehicle has no value for is not checked; a vehicle with no value for any rule (one that is
@@ -496,6 +496,28 @@ A rule with `compat:field` sub-rules compares the vehicle with records the edge 
 sh:hasValue` one record passes every field, with `sh:in` every record does; `compat:selectBy`
 sub-rules pick the records that apply (a speed at least the vehicle's) and are checked only
 together with a field. Each sub-rule's edge path starts at the record.
+
+#### When the data does not say
+
+With `compat:whenMissing compat:Unknown`, an edge without a value is neither compatible nor
+incompatible: the rule leaves it open. So does an edge value without a rank, and a record whose
+missing field or selection could change the answer. Two things follow:
+
+- The filter keeps such an edge, or with `tt:unknown "fail"` leaves it out (`"pass"` is the
+  default). An edge that another rule rejects is left out either way. So one rules graph gives
+  the routes that may be possible and the routes known to be.
+- [`tt:compatibilityReport`](#why-an-edge-is-left-out-ttcompatibilityreport) has a row for it,
+  with `unknown` as `tt:result`.
+
+The RINF profile takes a track without a gauge as passing. To tell the two apart, say so of the
+rule, in the graph the profile is loaded in:
+
+```sparql
+INSERT DATA { GRAPH ex:rinf { rinf:wheelSetGauge compat:whenMissing compat:Unknown } }
+```
+
+What a failure means (a technical limit, an operating rule) is not for the engine to know: give
+the rules a property of your own, and join it on `tt:rule` from the rules graph.
 
 #### A vehicle given in the query
 
@@ -533,7 +555,7 @@ English, or without a language tag, when it has several), or else its paths (`he
 maxheight`), then `the vehicle needs at least 4` (`more than`, `at most`, `less than` for the
 other range constraints, the value itself or `one of ...` for `sh:hasValue`, `only values
 among ...` for `sh:in`, `by rank` after a ranked rule's), with `; an edge without a value
-fails` under `compat:whenMissing compat:Fail`. A `compat:field` rule says `Load capability: no
+fails` under `compat:whenMissing compat:Fail` (`is unknown` under `compat:Unknown`). A `compat:field` rule says `Load capability: no
 trackLoadCapability record passes for the vehicle's 90`. A rule's own `sh:message` is used as
 it is instead. Paths and values show their local names, numbers in their shortest form (`4`,
 whether the store keeps `4.0` or `4`). In the
@@ -548,7 +570,7 @@ once for all of them. The routing filter itself stays the conform-only check.
 The filter says whether an edge conforms, not why. `tt:compatibilityReport` takes the
 filter's inputs (`tt:vehicle` with `tt:rules`, or `tt:shapes` and `tt:shape`, with
 `tt:focus`, `tt:data_graph` and `tt:constraint`) and the same edge sub-select, checks every
-edge it gives, and returns one row per failing result, in the order of the edges (the
+edge it gives, and returns one row per failing or unknown result, in the order of the edges (the
 `tt:constraint` rows of edges without a focus node come last):
 
 | Column | Value |
@@ -562,7 +584,8 @@ edge it gives, and returns one row per failing result, in the order of the edges
 | `tt:message` | the shape's `sh:message` (see above) with the row's edge value: `Nominal track gauge: the vehicle needs 1435, the edge has 1668`, or `..., the edge has none`; a rule's own `sh:message` as it is; or `tt:constraint <expression> is false` |
 | `pgr:seq` | route mode: the step, from 1 |
 | `pgr:agg_cost` | route mode: the cost of the route up to the step's edge |
-| `tt:conforms` | whether the row's edge passes: `false` on every edge mode row and on a route's failing rows |
+| `tt:conforms` | whether the filter keeps the row's edge: `false` when one of its rows is a failure, or with `tt:unknown "fail"` an unknown |
+| `tt:result` | what the row's rule says: `fail`, or `unknown` (above). On the row of a route's step, what all rules say of its edge: `fail` when one fails, else `unknown` when one is unknown, else `pass` |
 
 ```sparql
 SELECT ?edge ?rule ?value ?vehicle_value ?message WHERE {
