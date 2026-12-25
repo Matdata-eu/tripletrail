@@ -11,6 +11,12 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
 [`changelog.d/`](changelog.d/README.md): while `Cargo.toml` names a released version,
 `.github/scripts/release-notes.sh --check` refuses entries left there.
 
+### Fixed
+
+- What a routing function finds counts against the query memory (`--query-memory`, `queryMemory`,
+  else 1 GiB), and every function stops at the query's timeout (enterprise#253, enterprise#254). Past
+  the limit the query answers 503. See [Routing](docs/routing.md#graph-analysis).
+
 ## 0.7.2 - 2026-12-25
 
 One fix: GeoSPARQL functions of two geometries in different coordinate systems now do a bounded amount of work. Updating is recommended for servers that others can query. The store format is unchanged: 0.7.2 opens 0.7.1 datasets as they are.

@@ -3408,7 +3408,8 @@ version.
   holds only about twice the rows the `LIMIT` and `OFFSET` read (#874). These parts of the
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
-  once it is done with them. A join on ids has the limit to itself. Without the option,
+  once it is done with them. A join on ids has the limit to itself, and so has a function of
+  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Without the option,
   id joins take up to 1 GB and the evaluator has no limit, as
   before. On a shared server with many concurrent queries, a lower value caps what each
   query takes before its timeout. Raise it for ETL queries with
