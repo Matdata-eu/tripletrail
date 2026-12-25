@@ -30,6 +30,7 @@
 //! With an admin token, every request that changes something here (`POST`, `PUT`, `DELETE`)
 //! needs `Authorization: Bearer <token>`.
 
+use crate::rdf_formats::{Gunzip, extension_of, unpacked};
 use crate::{HttpError, Params, Reply, State, json_reply};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -1904,21 +1905,31 @@ fn restore(state: &State, engine: &Engine, file: &str) -> Result<(), HttpError> 
     let input =
         std::fs::File::open(&path).map_err(|e| HttpError(404, format!("No backup {file}: {e}")))?;
     let input = std::io::BufReader::with_capacity(1 << 20, input);
-    let (stem, gz) = match file.strip_suffix(".gz") {
-        Some(stem) => (stem, true),
-        None => (file, false),
+    let (extension, gz) = extension_of(Path::new(file));
+    let format = RdfFormat::from_extension(extension).unwrap_or(RdfFormat::NQuads);
+    // A cut-off or damaged file is not a fault of the server (#2104); a full disk still is.
+    let broken = |why: &str| {
+        HttpError(
+            422,
+            format!(
+                "{file} is not a complete backup: {why}. Nothing was restored. Check the file with POST /$/backups/{file}/verify"
+            ),
+        )
     };
-    let format = Path::new(stem)
-        .extension()
-        .and_then(|e| e.to_str())
-        .and_then(RdfFormat::from_extension)
-        .unwrap_or(RdfFormat::NQuads);
     if gz {
-        engine.load(format, flate2::read::MultiGzDecoder::new(input))?;
+        let input = Gunzip::new(input);
+        let damage = input.damage();
+        engine
+            .load(format, input)
+            .map_err(|e| damage.get().map_or_else(|| e.into(), broken))
     } else {
-        engine.load(format, input)?;
+        engine.load(format, input).map_err(HttpError::from)
     }
-    Ok(())
+    .map_err(|e| match e {
+        // What the parser refuses.
+        HttpError(400, why) => broken(&why),
+        e => e,
+    })
 }
 
 fn set_alias(state: &State, alias: &str, target: &str, replace: bool) -> Result<Reply, HttpError> {
@@ -2957,20 +2968,9 @@ fn verify_backup(state: &State, file: &str) -> Result<Reply, HttpError> {
                 return Ok(backup.store().len()? as u64);
             }
             let input = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(&path)?);
-            let (stem, gz) = match file.strip_suffix(".gz") {
-                Some(stem) => (stem, true),
-                None => (file.as_str(), false),
-            };
-            let format = Path::new(stem)
-                .extension()
-                .and_then(|e| e.to_str())
-                .and_then(RdfFormat::from_extension)
-                .unwrap_or(RdfFormat::NQuads);
-            let input: Box<dyn std::io::Read> = if gz {
-                Box::new(flate2::read::MultiGzDecoder::new(input))
-            } else {
-                Box::new(input)
-            };
+            let (extension, gz) = extension_of(Path::new(&file));
+            let format = RdfFormat::from_extension(extension).unwrap_or(RdfFormat::NQuads);
+            let input = unpacked(input, gz);
             let mut n = 0u64;
             for quad in RdfParser::from_format(format)
                 .for_reader(input)

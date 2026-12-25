@@ -12,7 +12,7 @@ use tripletrail::oxigraph::model::{BlankNode, NamedOrBlankNode, Term, Triple};
 use tripletrail::oxigraph::model::{GraphName, NamedNode, Quad};
 use tripletrail::oxigraph::sparql::QueryResults;
 use tripletrail::oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSerializer};
-use tripletrail_server::rdf_formats::{Format, QuadWriter, read_file};
+use tripletrail_server::rdf_formats::{Format, QuadWriter, extension_of, read_file};
 
 /// Where the data comes from: a dataset on disk, or files loaded in memory.
 pub(crate) struct Source<'a> {
@@ -152,7 +152,13 @@ fn rdf_format(name: &str) -> Result<Format> {
         .ok_or_else(|| format!("unknown RDF format {name:?}").into())
 }
 
-/// The format of a file from its extension.
+/// The format of a file to read from its extension, before `.gz` if it is compressed.
+fn input_format_of(path: &Path) -> Result<Format> {
+    Format::from_extension(extension_of(path).0)
+        .ok_or_else(|| format!("unknown RDF format for {}", path.display()).into())
+}
+
+/// The format of a file to write from its extension.
 fn format_of(path: &Path) -> Result<Format> {
     let ext = path
         .extension()
@@ -383,7 +389,7 @@ pub(crate) fn convert(c: &Convert) -> Result<()> {
     for (index, input) in c.inputs.iter().enumerate() {
         let input_format = match c.syntax {
             Some(s) => rdf_format(s)?,
-            None => format_of(input)?,
+            None => input_format_of(input)?,
         };
         let parser = |f| {
             let parser = RdfParser::from_format(f);
@@ -458,9 +464,13 @@ fn plural(n: usize, word: &str) -> String {
 /// document, as Jena reads them).
 fn load_scoped(engine: &Engine, path: &Path, i: usize) -> Result<()> {
     let mut error = None;
-    let quads = read_file(format_of(path)?, |f| Ok(RdfParser::from_format(f)), path)?
-        .map_while(|q| q.map_err(|e| error = Some(e)).ok())
-        .map(|q| scoped(q, i));
+    let quads = read_file(
+        input_format_of(path)?,
+        |f| Ok(RdfParser::from_format(f)),
+        path,
+    )?
+    .map_while(|q| q.map_err(|e| error = Some(e)).ok())
+    .map(|q| scoped(q, i));
     engine.load_quads(quads)?;
     match error {
         Some(e) => Err(format!("{}: {e}", path.display()).into()),

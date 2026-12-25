@@ -565,6 +565,9 @@ RDF/XML (`.rdf`) writes each predicate as an element, so it can't hold a predica
 `https://example.org/12`: the command or the server then says which one it is, instead of writing
 a file that no tool reads.
 
+The commands also read gzipped files (`kg.nq.gz`, `network.ttl.gz`), so they read the backups of
+Fuseki and of `tripletrail serve` as they are.
+
 Jena's RDF/JSON (`.rj`, `application/rdf+json`), TriX (`.trix`, `application/trix`), RDF
 Thrift (`.trdf`) and RDF Protobuf (`.prdf`) are read and written too, by these commands, by
 `tripletrail load` and by the server's Graph Store and CONSTRUCT answers; SELECT answers come as

@@ -54,6 +54,11 @@ curl -s -X POST -H 'Authorization: Bearer adm1n' 'http://localhost:7878/$/backup
 - `kind=store` writes a copy of the store instead, which restores without parsing: faster for
   large datasets.
 - `GET /$/backups-list` lists the backups, and `POST /$/backups/{file}/verify` checks one.
+- A file that is cut off or damaged is not restored: the answer is a `422` that says so, and no
+  dataset is left behind.
+- `tripletrail canon --digest`, `load`, `query` and the other commands read a `.nq.gz` backup as it
+  is, so you can check a copy on another machine: its digest is the one that
+  `POST /$/digest/rail_v1` gave when the backup was made.
 - `--backup-keep 7` keeps the newest seven backups of each dataset.
 - `POST /$/datasets?name=rail_restored&type=disk&from={file}` restores one as a new dataset,
   and with `--wal-archive` a store backup restores to any moment after it (`until=`).
