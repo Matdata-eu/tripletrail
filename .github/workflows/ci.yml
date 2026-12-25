@@ -262,6 +262,12 @@ jobs:
       - name: JavaScript client
         working-directory: clients/js
         run: node --test
+      # Its types, with and without the DOM library. TypeScript is installed here only.
+      - name: JavaScript client's types
+        working-directory: clients/js/types
+        run: |
+          npm install --no-package-lock --no-audit --no-fund
+          npm test
       # The geometry of the Map page's tools: lengths, areas, bearings, WKT (#33).
       - name: Map tools
         run: node --test "crates/tripletrail-server/ui/test/*.test.js"

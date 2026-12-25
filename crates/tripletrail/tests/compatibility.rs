@@ -330,6 +330,100 @@ fn compatibility_report_route_mode() {
     assert!(err.contains("pgr:start_vid and pgr:end_vid"), "{err}");
 }
 
+/// An edge with a row per track (#2022): the route's report checks every track, as `tt:route`
+/// does, whatever the order of the rows.
+#[test]
+fn a_route_report_checks_every_track_of_an_edge() {
+    const RULES: &str = r#"
+        @prefix ex: <http://example.com/> .
+        @prefix compat: <http://w3id.org/tripletrail/compat#> .
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        ex:axleRule a compat:Rule ; compat:vehiclePath ex:axle ; compat:edgePath ex:axle ;
+          compat:constraint sh:minInclusive ."#;
+    const EDGES: &str = "{ SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id ex:from ?source ; ex:to ?target ; ex:km ?cost ; ex:track ?c_track } }";
+    let ask = |e: &Engine, function: &str, ends: &str, outputs: &str| {
+        let q = format!(
+            r#"SELECT ?e ?ok ?track ?v WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+               [] tt:function tt:{function} ; {ends} tt:vehicle ex:loco ; tt:rules ex:rules ;
+                  tt:focus "c_track" ; {outputs} . {EDGES} }} }}"#
+        );
+        rows(e, &q).unwrap_or_else(|err| panic!("{err}\n{q}"))
+    };
+    let text = |v: &Option<String>| v.clone().unwrap_or("-".to_owned());
+    let engine = |data: &str| {
+        let e = Engine::new().unwrap();
+        let data = format!("@prefix ex: <http://example.com/> . ex:loco ex:axle 22 . {data}");
+        e.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+        e.load_into(graph_iri("rules"), RdfFormat::Turtle, RULES.as_bytes())
+            .unwrap();
+        e
+    };
+    let ends = "pgr:start_vid ex:n0 ; pgr:end_vid ex:n1 ;";
+    // The weak track first and last in the data, and by name.
+    for axles in [[25, 18], [18, 25]] {
+        let e = engine(&format!(
+            "ex:s ex:from ex:n0 ; ex:to ex:n1 ; ex:km 5 ; ex:track ex:t1, ex:t2 .
+             ex:t1 ex:axle {} . ex:t2 ex:axle {} .",
+            axles[0], axles[1]
+        ));
+        let weak = if axles[0] == 18 { "t1" } else { "t2" };
+        let outputs = "pgr:edge ?e ; tt:conforms ?ok ; tt:focus_node ?track ; tt:value ?v";
+        let found: Vec<Vec<String>> = ask(&e, "compatibilityReport", ends, outputs)
+            .iter()
+            .map(|r| r.iter().map(text).collect())
+            .collect();
+        assert_eq!(
+            found,
+            [["s", "false", "-", "-"], ["s", "false", weak, "18"]],
+            "{axles:?}"
+        );
+        assert!(ask(&e, "route", ends, "pgr:edge ?e").is_empty());
+    }
+    // One section at a time: the report has a failing step exactly when `tt:route` finds no way,
+    // and without ends exactly the rows of that section say so. 0 is a track without a value.
+    let options = [0, 18, 25];
+    let mut lists: Vec<Vec<i32>> = vec![Vec::new()];
+    for _ in 0..3 {
+        let longer = lists.iter().flat_map(|l| {
+            options.map(|o| {
+                let mut l = l.clone();
+                l.push(o);
+                l
+            })
+        });
+        lists = lists.iter().cloned().chain(longer).collect();
+        lists.sort();
+        lists.dedup();
+    }
+    for list in lists.iter().filter(|l| !l.is_empty()) {
+        let mut data = String::new();
+        for (i, axle) in list.iter().enumerate() {
+            data += &format!(
+                "ex:s ex:from ex:n0 ; ex:to ex:n1 ; ex:km 5 ; ex:track ex:t{i} . ex:t{i} a ex:Track . "
+            );
+            if *axle > 0 {
+                data += &format!("ex:t{i} ex:axle {axle} . ");
+            }
+        }
+        let e = engine(&data);
+        let open = !ask(&e, "route", ends, "pgr:edge ?e").is_empty();
+        for ends in [ends, ""] {
+            let steps = ask(
+                &e,
+                "compatibilityReport",
+                ends,
+                "pgr:edge ?e ; tt:conforms ?ok",
+            );
+            assert!(
+                steps.iter().all(|r| text(&r[1]) == open.to_string()),
+                "{list:?}, {ends}: {steps:?}, route {open}"
+            );
+            assert!(!steps.is_empty() || (ends.is_empty() && open), "{list:?}");
+        }
+    }
+}
+
 /// Roads and vehicles in a named graph (#949): the filter, reading the default graph, would
 /// find no vehicle values and route unfiltered; it fails instead, and works with
 /// `tt:data_graph` or with the union of all graphs as the default graph.
