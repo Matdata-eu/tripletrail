@@ -86,8 +86,10 @@ impl Caller {
         self.in_group(WRITER) || self.in_group(ADMIN)
     }
 
+    /// Whether the caller administers the server: an admin whose key or user is limited to
+    /// some datasets administers only those ([`Auth::access`]).
     pub fn is_admin(&self) -> bool {
-        self.in_group(ADMIN)
+        self.in_group(ADMIN) && self.datasets.is_none()
     }
 
     /// Whether the caller may use the dataset (by its name, or an alias's): one its key or
@@ -976,16 +978,20 @@ impl Auth {
         confirmed: bool,
     ) -> Option<String> {
         let now = SystemTime::now();
-        let admin = |groups: &[String], expires: Option<SystemTime>| {
-            groups.iter().any(|g| g == ADMIN) && expires.is_none_or(|e| e > now)
-        };
+        // An admin limited to some datasets does not manage access.
+        let admin =
+            |groups: &[String], datasets: &Option<Vec<String>>, expires: Option<SystemTime>| {
+                groups.iter().any(|g| g == ADMIN)
+                    && datasets.is_none()
+                    && expires.is_none_or(|e| e > now)
+            };
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
         let config = &loaded.config;
         let (this, others): (Vec<_>, Vec<_>) = config
             .keys
             .iter()
             .chain(&self.builtin)
-            .filter(|k| admin(&k.groups, k.expires))
+            .filter(|k| admin(&k.groups, &k.datasets, k.expires))
             .partition(|k| to_hex(&k.sha256[..4]) == id);
         // An admin who signed in without a key (by a proxy or an identity provider) can do so
         // again.
@@ -993,11 +999,14 @@ impl Auth {
         if !this.is_empty()
             && others.is_empty()
             && !signs_in
-            && !config.users.iter().any(|u| admin(&u.groups, u.expires))
+            && !config
+                .users
+                .iter()
+                .any(|u| admin(&u.groups, &u.datasets, u.expires))
         {
             return Some(format!(
                 "The key {id} is the last way in for an administrator ({ADMIN}): nobody could \
-                 manage access any more. Create another admin key first"
+                 manage access any more. Create another admin key, not limited to datasets, first"
             ));
         }
         (own == Some(id) && !confirmed).then(|| {
@@ -1463,7 +1472,8 @@ impl Auth {
         if !caller.may_use(names) {
             return Access::default();
         }
-        if caller.is_admin() {
+        // Also one limited to datasets: this is one of them.
+        if caller.in_group(ADMIN) {
             return Access {
                 read: true,
                 write: true,
@@ -1826,7 +1836,7 @@ pub(crate) fn view_as(
     if !caller.is_admin() {
         return Err(refuse(
             &caller,
-            "Viewing as someone else needs the group tripletrail:admin",
+            "Viewing as someone else needs the group tripletrail:admin, not limited to datasets",
         ));
     }
     let groups: Vec<String> = header(VIEW_AS_GROUPS)

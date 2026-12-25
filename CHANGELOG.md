@@ -69,9 +69,17 @@ version by name. No change to the store format is planned between this candidate
 - `expires` of a key or user in the access configuration must be a date that exists: `2027-02-30` was read
   as 2 March, and now stops the server from starting, with the entry named. A key with a date alone
   works one day longer than before, through the end of that day in UTC (#2066).
+- A key or user in `tripletrail:admin` that has `datasets` administers those datasets only. If you
+  use such a key for the Access page or anything else server-wide, give that work a key without
+  `datasets`.
 
 ### Changed
 
+- **An admin limited to some `datasets` administers those datasets only**, as their `admins` do. The
+  Access page and everything else server-wide need an admin without that limit, and the last such
+  admin key cannot be revoked. See
+  [chapter 12](docs/guide/12-access-control.md#level-2-api-keys-and-groups) of the guide
+  (enterprise#269).
 - **`/{dataset}/sparql` takes queries only, as on Fuseki.** Updates go to `/{dataset}/update` or
   `/{dataset}`; one sent to `/sparql` is refused with `400` or `415` and a message that names the
   address to use. The web UI's Query page does so by itself, also for the queries it saves in a
