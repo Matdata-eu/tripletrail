@@ -16,18 +16,18 @@ errors such as ``unresolved import `sparopt::estimate` ``. In `Cargo.toml`:
 <!-- library-project: Cargo.toml -->
 ```toml
 [dependencies]
-tripletrail = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+tripletrail = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.0.0-rc.1" }
 
 [patch.crates-io]
-spargebra = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-sparopt = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-spareval = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-oxrdfxml = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-oxttl = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-sparesults = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+spargebra = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.0.0-rc.1" }
+sparopt = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.0.0-rc.1" }
+spareval = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.0.0-rc.1" }
+oxrdfxml = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.0.0-rc.1" }
+oxttl = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.0.0-rc.1" }
+sparesults = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.0.0-rc.1" }
 # From 1.0.0-rc.1 on. Leave these two out with a 0.7 release, which does not have them.
-oxjsonld = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-i_overlay = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+oxjsonld = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.0.0-rc.1" }
+i_overlay = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.0.0-rc.1" }
 ```
 
 - Give all lines the same tag. To move to another release, change them all. `oxjsonld` and
