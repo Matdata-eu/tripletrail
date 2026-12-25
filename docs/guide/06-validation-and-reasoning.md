@@ -48,9 +48,6 @@ sh:conforms false .
 does not conform in
 ```
 
-`tripletrail validate` exits with status 1 when the data does not conform (a warning counts), so
-a script or CI job can stop on it. `--report report.ttl` writes the report to a file.
-
 Data in several files goes after one `--data`, and so do shapes after `--shapes`; the files are
 read as one set. A new line can name a station that only the network's file has:
 
@@ -73,6 +70,9 @@ sh:focusNode <https://example.org/rail#S99> ;
 sh:resultPath <https://example.org/rail#maxSpeed> ;
 sh:conforms false .
 ```
+
+`tripletrail validate` exits with status 1 when the data does not conform (a warning counts), so
+a script or CI job can stop on it. `--report report.ttl` writes the report to a file.
 
 `--stats` adds, for each shape, how many nodes it checked, how many distinct focus nodes it
 had and how many of those have a result, so `ttsh:failingFocusNodes` divided by
