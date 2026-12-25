@@ -547,6 +547,23 @@ INSERT DATA { GRAPH ex:rinf { rinf:wheelSetGauge compat:whenMissing compat:Unkno
 What a failure means (a technical limit, an operating rule) is not for the engine to know: give
 the rules a property of your own, and join it on `tt:rule` from the rules graph.
 
+#### A value from somewhere else
+
+A road may have no height limit of its own while its district has one, as a track may leave a value
+to its section of line. `compat:fallbackPath` is the path to read where `compat:edgePath` gives
+nothing:
+
+```turtle
+ex:height a compat:Rule ; compat:vehiclePath ex:height ; compat:constraint sh:minInclusive ;
+    compat:edgePath osm:maxheight ;
+    compat:fallbackPath ( ex:district osm:maxheight ) .
+```
+
+An `sh:alternativePath` over the two is not the same: it compares both values, so the district's
+limit would leave out a road that has a higher one of its own. The report gives the path that the
+value was read on. A rule has one fallback path; in a `compat:field` or `compat:selectBy` sub-rule
+it starts at the record, as its edge path does.
+
 #### When other data tells what a missing value means
 
 Some data says that a property does not apply, in another way than leaving it out: a road with
@@ -567,7 +584,8 @@ ex:height a compat:Rule ; compat:vehiclePath ex:height ; compat:edgePath osm:max
 | `compat:when` | a SHACL Core shape: the edges without a value that this is for |
 | `compat:value` | the value such an edge counts as having (one or more); without it, the edge passes the rule |
 
-It is only for an edge without a value: an edge's own value goes first. Where no `compat:when`
+It is only for an edge without a value: an edge's own value goes first, then one on the
+[fallback path](#a-value-from-somewhere-else). Where no `compat:when`
 applies, `compat:noneValue` and `compat:whenMissing` decide as before. Where several apply, the edge
 counts as having all their values, and one without a `compat:value` passes it. "A missing wire height
 only matters where there is a wire" is

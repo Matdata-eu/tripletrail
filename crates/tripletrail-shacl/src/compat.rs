@@ -37,9 +37,13 @@
 //! `compat:maybe` value is unknown. `compat:anyEdge true` passes every edge, one without a
 //! value too. With several vehicle values, what any of them accepts is accepted.
 //!
+//! **Fallback.** `compat:fallbackPath` is the path to read where `compat:edgePath` gives nothing
+//! (#943): a track's section of line, a road's class. An edge with a value of its own is not
+//! compared with the other one, as it would be with an alternative path.
+//!
 //! **Implied values.** `compat:implied [ compat:when <shape> ; compat:value ex:LevelN ]` says
 //! what it means that an edge has no value, where other data tells (#979): an edge without a
-//! value that conforms to the SHACL Core shape `compat:when` counts as one with the
+//! value (nor one on the fallback path) that conforms to the SHACL Core shape `compat:when` counts as one with the
 //! `compat:value`, or passes the rule when there is none. Where no `compat:when` holds,
 //! `compat:noneValue` and `compat:whenMissing` say what a missing value means. Of several that
 //! hold, the edge has all the values, and one without a value passes. How a value compares is
@@ -107,6 +111,7 @@ terms! {
     ACCEPTS = "accepts",
     MAYBE = "maybe",
     ANY_EDGE = "anyEdge",
+    FALLBACK_PATH = "fallbackPath",
     IMPLIED = "implied",
     WHEN = "when",
     VALUE = "value",
@@ -304,8 +309,9 @@ impl Unknown {
 }
 
 /// What a rule says of an edge without a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Missing {
+    #[default]
     Pass,
     Fail,
     Unknown,
@@ -486,6 +492,8 @@ impl Implied {
 /// What a rule says of an edge without a value, once its values are compared.
 struct Absent<'a> {
     edge_path: &'a Path,
+    /// The path read when that gives nothing.
+    fallback: Option<Path>,
     /// Whether such an edge passes where no `compat:implied` applies.
     passes: bool,
     implied: Vec<Implied>,
@@ -513,7 +521,8 @@ struct Compiler<'a> {
     messages: HashMap<Term, Message>,
     /// The vehicle values of every shape compiled so far, for a record to name its fields'.
     values: Vec<Term>,
-    /// Read in place of the rule's edge path, to compare a `compat:value`.
+    /// Read in place of the next rule's edge path, whose values alone are then compared: that of
+    /// a `compat:value`, or the rule's `compat:fallbackPath`.
     edge: Option<Path>,
 }
 
@@ -612,10 +621,19 @@ impl Compiler<'_> {
                 .ok_or_else(|| bad(rule, &format!("missing {p}")))
         };
         let stated = Path::parse(rules, &required(EDGE_PATH)?)?;
-        // With a path in its place, the edge has a value: nothing is implied.
-        let (edge_path, implied) = match &self.edge {
-            Some(path) => (path.clone(), Vec::new()),
-            None => (stated, Implied::of(rules, rule)?),
+        let mut fallbacks = Vec::new();
+        rules.objects(rule, FALLBACK_PATH, &mut fallbacks);
+        let fallback = match fallbacks.as_slice() {
+            [] => None,
+            [path] => Some(Path::parse(rules, path)?),
+            _ => return Err(bad(rule, "a rule has one compat:fallbackPath")),
+        };
+        // With a path in its place, only the values there are compared.
+        let instead = self.edge.take();
+        let values_only = instead.is_some();
+        let (edge_path, fallback, implied) = match instead {
+            Some(path) => (path, None, Vec::new()),
+            None => (stated, fallback, Implied::of(rules, rule)?),
         };
         let kind = Kind::parse(&required(CONSTRAINT)?).ok_or_else(|| {
             bad(
@@ -641,8 +659,23 @@ impl Compiler<'_> {
         let mut fields = Vec::new();
         rules.objects(rule, FIELD, &mut fields);
         if !fields.is_empty() {
+            let absent = Absent {
+                edge_path: &edge_path,
+                fallback,
+                passes: !fail_when_missing,
+                implied,
+                values: &[],
+                message: Message::default(),
+            };
             return self.record(
-                rule, shape, depth, &edge_path, kind, missing, implied, fields,
+                rule,
+                shape,
+                depth,
+                kind,
+                missing,
+                values_only,
+                absent,
+                fields,
             );
         }
 
@@ -673,7 +706,9 @@ impl Compiler<'_> {
 
         let mut values = vehicle_path.values(self.vehicles, self.vehicle);
         values.sort_by_cached_key(Term::to_string);
-        self.vehicle_values.push((rule.clone(), values.clone()));
+        if !values_only {
+            self.vehicle_values.push((rule.clone(), values.clone()));
+        }
         if values.is_empty() {
             return Ok(false);
         }
@@ -690,13 +725,16 @@ impl Compiler<'_> {
         let missing = if none { Missing::Pass } else { missing };
         self.open |= missing == Missing::Unknown || !maybe.is_empty();
         let name = name(rules, rule, &vehicle_path, &edge_path);
+        // What an edge without a value gets is said once: by `absent`, when there is a fallback
+        // or something is implied.
+        let elsewhere = values_only || fallback.is_some() || !implied.is_empty();
+        let settled = missing_passes || elsewhere;
         let needs = Message::needs(&name, kind, &values, &maybe, factor, !ranks.is_empty())
-            .missing(missing);
-        // What an edge without a value gets is said once, by `absent` when something is implied.
-        let settled = missing_passes || !implied.is_empty();
+            .missing(if elsewhere { Missing::Pass } else { missing });
         let absent = |message: &Message| Absent {
             edge_path: &edge_path,
-            passes: missing_passes,
+            fallback,
+            passes: missing_passes || values_only,
             implied,
             values: &all_values,
             message: message.clone(),
@@ -728,7 +766,7 @@ impl Compiler<'_> {
             let message = Message::absent(&name, &all_values);
             let absent = absent(&message);
             self.source(rule, &[p], &all_values, message);
-            return self.absent(rule, shape, kind, absent).map(|()| true);
+            return self.absent(rule, shape, depth, kind, absent).map(|()| true);
         }
         if !ranks.is_empty() {
             let Some((accepted, rejected)) = ranked(rules, rule, &ranks, &values, kind, factor)?
@@ -753,7 +791,7 @@ impl Compiler<'_> {
             add(g, shape, sh::PROPERTY, p.clone());
             let absent = absent(&needs);
             self.source(rule, &[p], &all_values, needs);
-            return self.absent(rule, shape, kind, absent).map(|()| true);
+            return self.absent(rule, shape, depth, kind, absent).map(|()| true);
         }
         match kind {
             Kind::MinInclusive | Kind::MinExclusive | Kind::MaxInclusive | Kind::MaxExclusive => {
@@ -821,11 +859,12 @@ impl Compiler<'_> {
         }
         let absent = absent(&needs);
         self.source(rule, &made, &all_values, needs);
-        self.absent(rule, shape, kind, absent).map(|()| true)
+        self.absent(rule, shape, depth, kind, absent).map(|()| true)
     }
 
-    /// Adds to the node shape `shape` what `rule` says of an edge without a value where
-    /// something is implied (#979): one `sh:or` per `compat:implied` that fails the vehicle,
+    /// Adds to the node shape `shape` what `rule` says of an edge without a value, where it has a
+    /// fallback or something is implied. The fallback (#943) is an `sh:or` of the rule on that
+    /// path and an edge with its own value. Then (#979) one `sh:or` per `compat:implied` that fails the vehicle,
     /// which an edge it applies to does not pass, and, where a missing value fails, one that
     /// only an edge with a `compat:implied` passes. Every other edge passes them all, so an
     /// edge fails at most one of the two kinds, whose message says why.
@@ -833,16 +872,35 @@ impl Compiler<'_> {
         &mut self,
         rule: &Term,
         shape: &Term,
+        depth: usize,
         kind: Kind,
         absent: Absent<'_>,
     ) -> Result<(), ShaclError> {
         let Absent {
             edge_path,
+            fallback,
             passes,
             implied,
             values,
             message,
         } = absent;
+        let has = |g: &mut Graph, path: &Path| {
+            let p = blank();
+            let path = path.write(g);
+            add(g, &p, sh::PATH, path);
+            add(g, &p, sh::MIN_COUNT, Literal::from(1));
+            p
+        };
+        if let Some(path) = &fallback {
+            let there = blank();
+            self.edge = Some(path.clone());
+            self.rule(rule, &there, depth)?;
+            let g = &mut self.g;
+            // First, for a result to be about its value.
+            let either = vec![there, has(g, edge_path)];
+            let either = write_list(g, either);
+            add(g, shape, sh::OR, either);
+        }
         // Those that pass whatever else applies, those that pass, and those that fail.
         let (mut settle, mut fit, mut fail) = (Vec::new(), Vec::new(), Vec::new());
         for i in implied {
@@ -861,7 +919,8 @@ impl Compiler<'_> {
             }
         }
         let mut checks = Vec::new();
-        if !passes && !(settle.is_empty() && fit.is_empty() && fail.is_empty()) {
+        let some = fallback.is_some() || !(settle.is_empty() && fit.is_empty() && fail.is_empty());
+        if !passes && some {
             let applies = fit.iter().chain(fail.iter().map(|i| &i.when)).cloned();
             checks.push((
                 applies.collect(),
@@ -876,16 +935,14 @@ impl Compiler<'_> {
         }
         for (passing, message) in checks {
             let g = &mut self.g;
-            let has = blank();
-            let path = edge_path.write(g);
-            add(g, &has, sh::PATH, path);
-            add(g, &has, sh::MIN_COUNT, Literal::from(1));
-            let mut any: Vec<Term> = vec![has.clone()];
+            let own = has(g, edge_path);
+            let mut any: Vec<Term> = vec![own.clone()];
+            any.extend(fallback.iter().map(|path| has(g, path)));
             any.extend(settle.iter().cloned());
             any.extend::<Vec<Term>>(passing);
             let any = write_list(g, any);
             add(g, shape, sh::OR, any);
-            self.source(rule, &[has], values, message);
+            self.source(rule, &[own], values, message);
         }
         Ok(())
     }
@@ -1007,14 +1064,12 @@ impl Compiler<'_> {
         rule: &Term,
         shape: &Term,
         depth: usize,
-        edge_path: &Path,
         kind: Kind,
         missing: Missing,
-        implied: Vec<Implied>,
+        values_only: bool,
+        absent: Absent<'_>,
         mut fields: Vec<Term>,
     ) -> Result<bool, ShaclError> {
-        let fail_when_missing = missing == Missing::Fail
-            || missing == Missing::Unknown && self.unknown == Unknown::Fail;
         if !matches!(kind, Kind::HasValue | Kind::In) {
             return Err(bad(
                 rule,
@@ -1055,15 +1110,21 @@ impl Compiler<'_> {
             selected |= self.rule(s, &applies, depth + 1)?;
         }
         self.unknown = unknown;
-        let message = Message::record(label(self.rules, rule).as_deref(), kind, edge_path, &values);
+        let message = Message::record(
+            label(self.rules, rule).as_deref(),
+            kind,
+            absent.edge_path,
+            &values,
+        );
+        let settled =
+            absent.passes || values_only || absent.fallback.is_some() || !absent.implied.is_empty();
+        let edge_path = absent.edge_path;
         let absent = Absent {
-            edge_path,
-            passes: !fail_when_missing,
-            implied,
+            passes: absent.passes || values_only,
             values: &values,
             message: message.clone(),
+            ..absent
         };
-        let settled = !fail_when_missing || !absent.implied.is_empty();
         let mut made = Vec::new();
         let g = &mut self.g;
         let p = blank();
@@ -1112,7 +1173,7 @@ impl Compiler<'_> {
             add(g, shape, sh::PROPERTY, p);
         }
         self.source(rule, &made, &values, message);
-        self.absent(rule, shape, kind, absent).map(|()| true)
+        self.absent(rule, shape, depth, kind, absent).map(|()| true)
     }
 }
 
@@ -1150,7 +1211,7 @@ fn label(rules: &dyn DataGraph, rule: &Term) -> Option<String> {
 
 /// What an `sh:message` of a compiled rule says: `Nominal track gauge: the vehicle needs
 /// 1435`, and with the edge's value `, the edge has 1668` (#1055).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Message {
     /// Up to the edge's value.
     text: String,
