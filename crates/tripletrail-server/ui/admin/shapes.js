@@ -1627,7 +1627,12 @@ window.TripleTrailShapes = (function () {
     if (wrap.querySelector(".sdg-box:active")) {
       const end = new AbortController();
       // After the click that ends it, which the box still has to get.
-      const later = () => { end.abort(); setTimeout(showParents); };
+      const drawn = wrap.firstChild;
+      const later = () => {
+        end.abort();
+        // A drop draws the page itself, with the superclasses.
+        setTimeout(() => { if (drawn.isConnected) showParents(); });
+      };
       for (const e of ["pointerup", "pointercancel"]) window.addEventListener(e, later, { signal: end.signal });
       return;
     }
