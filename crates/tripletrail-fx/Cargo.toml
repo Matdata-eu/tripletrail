@@ -19,6 +19,7 @@ tar.workspace = true
 flate2.workspace = true
 crabz2.workspace = true
 regex.workspace = true
+encoding_rs.workspace = true
 shapefile.workspace = true
 pulldown-cmark.workspace = true
 yaml-rust2.workspace = true

@@ -67,14 +67,23 @@ after(async () => {
 /** A page that reaches only the test's server; the requests to it, with their headers. */
 async function open(t) {
   const context = await browser.newContext({ viewport: { width: 1400, height: 950 } });
-  await context.route("**/*", (route) =>
-    route.request().url().startsWith(base) ? route.continue() : route.abort());
+  // A test may end while the page still loads: a route's answer then fails, and nobody waits
+  // for it (#1905). Before the end, a failure of a route fails the test.
+  let over = false;
+  const guarded = (answer) => async (route) => {
+    try { await answer(route); } catch (e) { if (!over) throw e; }
+  };
+  await context.route("**/*", guarded((route) =>
+    route.request().url().startsWith(base) ? route.continue() : route.abort()));
   const page = await context.newPage();
+  const add = page.route.bind(page);
+  page.route = (url, answer) => add(url, guarded(answer));
   const errors = [];
   const requests = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("request", (r) => { if (r.url().startsWith(base)) requests.push(r); });
   t.after(async () => {
+    over = true;
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
   });
@@ -303,13 +312,46 @@ test("without anonymous reading, Sign out of a single sign-on session shows a si
   await page.locator("#tools-sign-in", { hasText: "Sign out" }).waitFor();
 });
 
+test("a request still under way when the session ends doesn't sign in again (#1905)", async (t) => {
+  for (const atProvider of [false, true]) {
+    const { page, asked } = await withSession(t, { anonymous: false, atProvider });
+    const visits = await playProvider(page);
+    let ended;
+    const signedOut = new Promise((r) => { ended = r; });
+    let refused;
+    const answered = new Promise((r) => { refused = r; });
+    // The page's list of classes is answered after the sign-out, before the page has heard of it.
+    await page.route(base + "/ds/search/classes**", async (route) => {
+      await signedOut;
+      await route.fulfill({ status: 401, body: "Sign in" });
+      refused();
+    });
+    await page.route(base + "/$/sso/logout**", async (route) => {
+      ended();
+      await answered;
+      await new Promise((r) => setTimeout(r, 300));
+      await route.fallback();
+    });
+    await page.goto(base + "/~/ds/search");
+    await page.locator("#tools-sign-in", { hasText: "Sign out" }).click();
+    await page.getByRole("heading", { name: "You are signed out" }).waitFor();
+    assert.equal(asked.length, 1, asked.join(", "));
+    assert.equal(visits.length, atProvider ? 1 : 0);
+  }
+});
+
 test("Sign out goes by the provider when the server says so, and comes back (enterprise#202)", async (t) => {
   for (const anonymous of [false, true]) {
     const { page, asked } = await withSession(t, { anonymous, atProvider: true });
     const visits = await playProvider(page);
     await page.goto(base + "/~/ds/search");
-    await page.locator("#tools-sign-in", { hasText: "Sign out" }).click();
     const back = anonymous ? "/~/ds/search" : "/~/?signed-out&return=%2F~%2Fds%2Fsearch";
+    // Back from the provider, not still on the page signed out from: with anonymous reading that
+    // one has the same address (#1905).
+    await page.locator("#tools-sign-in", { hasText: "Sign out" }).waitFor();
+    const returned = page.waitForEvent("framenavigated", (f) => f === page.mainFrame() && f.url() === base + back);
+    await page.locator("#tools-sign-in", { hasText: "Sign out" }).click();
+    await returned;
     await page.locator("#tools-sign-in", { hasText: "Sign in" }).waitFor();
     assert.equal(page.url(), base + back);
     // The button says "Sign in" from the page's start; the heading comes with the server's answer.

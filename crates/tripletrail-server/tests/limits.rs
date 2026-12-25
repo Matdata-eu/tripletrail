@@ -332,6 +332,51 @@ fn caller_limits() {
     }
 }
 
+/// The web UIs' own files take none of a caller's requests (#1805): one page is some fifty of
+/// them. The data they show does.
+#[test]
+fn files_of_the_web_ui_are_not_counted() {
+    let dir = tripletrail_testdir::tempdir("ui-files");
+    let limits = dir.join("limits.json");
+    std::fs::write(
+        &limits,
+        r#"{"callers": {"anonymous": {"requestsPerMinute": 1, "burst": 1}}}"#,
+    )
+    .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), Engine::new().unwrap())],
+        Options {
+            tools: true,
+            limits: Some(limits),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let get = |path: &str| status(ureq::get(&format!("{base}/{path}")).call());
+    let files = [
+        "$/ui/",
+        "$/ui/app.js",
+        "$/ui/config.json",
+        "~/kg/map",
+        "~/config.json",
+    ];
+    for path in files {
+        assert_eq!(get(path), 200, "{path}");
+    }
+    // The one request of the minute is still there, for data.
+    assert_eq!(get("kg/ogc"), 200);
+    for path in ["kg/ogc", "kg/search/classes", "kg/tiles/style.json"] {
+        assert_eq!(get(path), 429, "{path}");
+    }
+    assert_eq!(get("$/datasets"), 429);
+    for path in files {
+        assert_eq!(get(path), 200, "{path}");
+    }
+}
+
 #[test]
 fn anonymous_callers_behind_a_proxy() {
     let dir = tripletrail_testdir::tempdir("proxied");

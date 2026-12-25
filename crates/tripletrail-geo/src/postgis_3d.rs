@@ -413,7 +413,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             func(move |args| {
                 let [a, b] = args else { return None };
                 let (a, b) = (geom(a)?, geom(b)?);
-                crate::functions::same_space(&a, &b).then_some(())?;
+                crate::functions::one_space(&a, &b).then_some(())?;
                 boolean3d(&a, &b, op)
             }),
         );

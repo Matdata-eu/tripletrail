@@ -1641,6 +1641,15 @@ impl Engine {
         })
     }
 
+    /// The Facade-X graph that `SERVICE <iri>` reads, without a query.
+    pub fn fx_graph(&self, iri: &str) -> Result<tripletrail_fx::FxGraph, Error> {
+        let fx = self
+            .fx
+            .as_ref()
+            .ok_or_else(|| Error::Request("This engine reads no Facade-X sources".to_owned()))?;
+        fx.graph(iri).map_err(|e| Error::Request(e.to_string()))
+    }
+
     /// The same engine, reading `GRAPH <iri>` as `SERVICE <service>` for each `(iri, service)`
     /// of `graphs` (named virtual graphs, #216): a query names a Facade-X source as a graph,
     /// without writing the SERVICE. Not for callers with access to only some graphs, who may
@@ -2111,6 +2120,22 @@ impl Engine {
 
     pub fn query(&self, query: &str) -> Result<QueryResults<'static>, Error> {
         self.query_with_options(query, QueryOptions::default())
+    }
+
+    /// [`Engine::query_with_options`] for a query already parsed, without the result cache: the
+    /// constraints of a validation, whose focus nodes are in the query (#1706).
+    pub(crate) fn query_algebra(
+        &self,
+        query: spargebra::Query,
+        options: QueryOptions,
+    ) -> Result<QueryResults<'static>, Error> {
+        let hints = Hints {
+            result_cache_off: true,
+            ..Hints::default()
+        };
+        let reading = self.reading();
+        self.scope(hints, || self.query_parsed(query, options))
+            .map(|(r, _)| Self::holding(self.in_crs_setting(r), reading))
     }
 
     /// Evaluates a query with [`QueryOptions`]: another dataset than the store's default

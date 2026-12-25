@@ -250,7 +250,7 @@ Files that do not load are refused with what is wrong, as `422`.
 
 ### Rules, queries, tests and explanations
 
-The same tab drafts the rest of a workspace from a description (#409): "a rule that marks
+The same tab drafts the rest of a workspace from a description: "a rule that marks
 sections faster than 200 km/h", "a query for the stations of line 25", "an update that renames
 this property", "a test for this query". Rules go to `rules/`, queries to `queries/`, updates
 to `updates/` and tests to a folder of `tests/`; it never writes `data/` or the pipeline, and

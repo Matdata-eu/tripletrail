@@ -21,6 +21,34 @@ struct Ev<'a> {
     /// Built-in checks run on the store itself ([`tripletrail_shacl::Evaluator::select_check`],
     /// #1032): the data graph is its default graph, with nothing inferred or looked up.
     checks: bool,
+    /// SPARQL-based constraints run on the store itself
+    /// ([`tripletrail_shacl::Evaluator::select_constraint`], #1706).
+    constraints: Option<OnStore>,
+}
+
+/// The data graph of a validation as a graph of the store.
+struct OnStore {
+    /// `None` for the default graph.
+    graph: Option<NamedNode>,
+    /// The [`tripletrail_store::Store::generation`] the validation reads: its snapshot.
+    generation: u64,
+}
+
+impl OnStore {
+    /// For the data graph `name`, read as `data`, with nothing inferred or looked up. `None`
+    /// when `engine`'s queries cannot read it alone.
+    fn new(engine: &Engine, name: GraphNameRef<'_>, data: &StoreGraph) -> Option<Self> {
+        let graph = match name {
+            GraphNameRef::DefaultGraph if engine.union_default_graph() => return None,
+            GraphNameRef::DefaultGraph => None,
+            GraphNameRef::NamedNode(n) => Some(n.into_owned()),
+            GraphNameRef::BlankNode(_) => return None,
+        };
+        Some(Self {
+            graph,
+            generation: data.generation()?,
+        })
+    }
 }
 
 impl<'a> Ev<'a> {
@@ -29,6 +57,7 @@ impl<'a> Ev<'a> {
             engine,
             in_store: None,
             checks: false,
+            constraints: None,
         }
     }
 }
@@ -91,6 +120,42 @@ impl tripletrail_shacl::Evaluator for Ev<'_> {
                     _ => Err("expected a SELECT query".into()),
                 }),
         )
+    }
+
+    fn select_constraint(
+        &self,
+        query: &spargebra::Query,
+    ) -> Option<Result<Vec<oxigraph::sparql::QuerySolution>, String>> {
+        let on = self.constraints.as_ref()?;
+        let crate::Dataset::TripleTrail(store) = self.engine.store() else {
+            return None;
+        };
+        // A validation reads one snapshot of the store, and a query the newest: they are the
+        // same as long as nothing is written, up to the end of the query.
+        let same = || store.generation() == on.generation;
+        if !same() {
+            return None;
+        }
+        let options = crate::QueryOptions {
+            readable: on.graph.as_ref().map(|g| crate::ReadableGraphs {
+                default_graph: false,
+                named: vec![g.clone()],
+            }),
+            ..Default::default()
+        };
+        let solutions = self
+            .engine
+            .query_algebra(query.clone(), options)
+            .ok()
+            .and_then(|r| match r {
+                oxigraph::sparql::QueryResults::Solutions(s) => s.collect::<Result<_, _>>().ok(),
+                _ => None,
+            });
+        if self.engine.is_cancelled() {
+            return Some(Err("the validation was cancelled".into()));
+        }
+        // What the engine refuses, the validator's own evaluator answers or explains.
+        solutions.filter(|_| same()).map(Ok)
     }
 
     fn ordered_period(
@@ -326,6 +391,9 @@ impl Engine {
             && !store.union_default_graph()
             && lookups.is_empty()
             && inferred.is_empty();
+        if lookups.is_empty() && inferred.is_empty() {
+            ev.constraints = OnStore::new(self, data_name, &data);
+        }
         let with_inferred = Union(vec![g, &inferred]);
         let g: &dyn DataGraph = if inferred.is_empty() {
             g
@@ -462,6 +530,9 @@ impl Engine {
             ev.checks = data_name.is_default_graph()
                 && inferred.is_empty()
                 && !engine.union_default_graph();
+            if inferred.is_empty() {
+                ev.constraints = OnStore::new(engine, data_name, &data);
+            }
             let with_inferred = Union(vec![g, &inferred]);
             let g: &dyn DataGraph = if inferred.is_empty() {
                 g
