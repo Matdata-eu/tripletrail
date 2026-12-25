@@ -383,8 +383,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   `unionDefaultGraph=true` when creating a dataset over the admin API) makes the default graph
   of queries and updates the union of all graphs, as Fuseki's `tdb2:unionDefaultGraph`: rules
   without `USING` read every source graph. Inserts without `GRAPH` still go to the real default
-  graph, and `FROM` / `USING` keep their own dataset. The `st:`, `window`, `path` and `pgr`
-  services read the union too, including the `tt:edgeQuery` of a named network stored in a
+  graph, and `FROM` / `USING` keep their own dataset, also for the `st:`, `window`, `path` and
+  `pgr` services. Without them these services read the union too, including the `tt:edgeQuery` of a named network stored in a
   named graph (#861). `COPY`, `MOVE` and `ADD DEFAULT TO <g>`
   take the stored default graph, not the union, as Fuseki does. As in Jena,
   `<urn:x-arq:DefaultGraph>` names the stored default graph, with or without the union (#706): in
@@ -2397,6 +2397,8 @@ tripletrail serve --location /data --node-url http://b:7878 \
   share one environment): one is elected, and the others, whose copies are new and empty, follow
   it as an old leader does. A leader takes no writes (`503`, and `/$/role` answers `503
   lease-expired`) until it holds the lease, and its log and base answer `503` meanwhile.
+  Each member keeps its command from then on: one that has rejoined as a follower, or was
+  elected later, starts from its own copy, and the log says that `--dataset` is passed over.
 - **The lease.** The leader keeps a key in etcd, bound to an etcd lease of 6 s that it renews
   every 2 s, and takes writes only before its deadline (see the fencing above). The epoch is
   kept in etcd too, and never goes back. When the leader stops, it gives the lease up at once.

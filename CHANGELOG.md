@@ -169,6 +169,9 @@ version by name. No change to the store format is planned between this candidate
 - A spatial filter on a geometry that a `BIND` computes, such as
   `BIND(geof:buffer(?river, 500, uom:metre) AS ?area) FILTER(geof:sfWithin(?point, ?area))`, computes
   each buffer once and searches the spatial index with it, instead of testing every pair (#1796).
+- A routing network that is built while data is written stays cached when the writes do not touch
+  what its edge query reads, such as vehicle positions. It was thrown away, so that under
+  constant writes every route built the network again (#2060).
 
 ### Fixed
 
@@ -504,6 +507,17 @@ version by name. No change to the store format is planned between this candidate
   one-way street (#1718).
 - A load into Oxigraph's store (`--store oxigraph`), and `read_target` of the RML crate, name a
   JSON-LD file's remote context and what to do about it, as the other loads do (#1896).
+- The `pgr`, `path`, `st` and `window` services read the graphs that the query names with `FROM`,
+  `default-graph-uri`, `USING` or `WITH` (in Python `default_graph`). Before, they
+  read the store's default graph, so that a route `FROM` the planned network was computed on
+  another one (#2033).
+- An alternative property path (`ex:p|ex:q`) gives a row for each of its sides that joins two
+  resources, as SPARQL 1.1 and its `UNION` form do. A pair that both sides joined came back once,
+  so `COUNT(*)` was too low and `SUM` left values out. The same goes for `!(ex:p|^ex:q)`. Use
+  `DISTINCT` where each pair should count once (#2071).
+- A member of a failover cluster starts again with its own command after it was elected leader.
+  With `--dataset NAME` (`TRIPLETRAIL_DATASETS`) in it, as the Helm chart gives every pod, it
+  stopped at once: "ds is a read replica promoted to a leader" (#2015).
 
 ## 0.7.0 - 2026-12-23
 

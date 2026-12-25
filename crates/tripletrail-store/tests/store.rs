@@ -4631,7 +4631,7 @@ fn copies_go_by_id_with_a_prepare() {
         store
             .update_prepared(
                 &parsed,
-                evaluator,
+                |_| evaluator(),
                 false,
                 Some(&|pattern, _, _| {
                     asked.set(asked.get() + 1);
