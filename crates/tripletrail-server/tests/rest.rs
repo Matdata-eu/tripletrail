@@ -3456,3 +3456,40 @@ fn a_violation_is_told_in_the_readers_language() {
         }
     }
 }
+
+/// Numbers with a decimal comma (#2014): the import's answer names the columns, and says whether
+/// they are refused or stay text.
+#[test]
+fn a_csv_import_warns_about_decimal_commas() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             ex:r1 a ex:Bridge ; ex:km 1.5 ; ex:height 4.0, 4.5 ; ex:note \"a\" ; ex:code \"B1\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let base = start(engine);
+    let import = format!("{base}/kg/api/import?dry=true");
+    let csv = "code;km;height;note\nB2;23,689;4,0;0,5\nB3;7;;1\n";
+    let (status, _, report) = write("POST", &import, &json!({ "dataset": "Bridge", "csv": csv }));
+    assert_eq!(status, 422, "{report}");
+    assert_eq!(report["rejected"], 1, "{report}");
+    assert_eq!(
+        report["warnings"],
+        json!([
+            "Numbers with a decimal comma in km and height: they are refused. Write them with a \
+             point in the file (23.689 for 23,689).",
+            "Numbers with a decimal comma in note: they stay text. Write them with a point in the \
+             file (23.689 for 23,689)."
+        ]),
+        "{report}"
+    );
+    let csv = csv.replace(',', ".");
+    let (_, _, report) = write("POST", &import, &json!({ "dataset": "Bridge", "csv": csv }));
+    assert_eq!(
+        (&report["rejected"], report.get("warnings")),
+        (&json!(0), None)
+    );
+}

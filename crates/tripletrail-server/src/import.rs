@@ -92,6 +92,26 @@ fn csv_options(bytes: &[u8], tab: bool) -> String {
     options
 }
 
+/// What separates the cells of a CSV file read with `options`, whose first row names its
+/// columns; `None` for another file.
+fn csv_delimiter(name: &str, options: &str) -> Option<u8> {
+    let lower = name.to_ascii_lowercase();
+    let tab = lower.ends_with(".tsv");
+    if !(tab || lower.ends_with(".csv")) || !options.split(',').any(|o| o == "csv.headers=true") {
+        return None;
+    }
+    let given = options
+        .split(',')
+        .find_map(|o| o.strip_prefix("csv.delimiter="));
+    match given {
+        None => Some(if tab { b'\t' } else { b',' }),
+        Some(d) => match crate::ogc::percent_decode(d)?.as_bytes() {
+            [one] => Some(*one),
+            _ => None,
+        },
+    }
+}
+
 impl Upload {
     /// `upload:NAME` with its options, as the SERVICE IRI names it.
     fn service(&self) -> String {
@@ -287,6 +307,8 @@ pub(crate) fn route(
                 }
                 None => String::new(),
             };
+            let commas = csv_delimiter(name, &options)
+                .and_then(|d| crate::decimal_comma::in_file(&bytes, d));
             if options.contains(['<', '>', ' ', '{', '}']) {
                 return Err(HttpError::bad_request(
                     "options: name=value pairs, joined with commas",
@@ -351,6 +373,8 @@ pub(crate) fn route(
                 &graph,
             );
             let id = random_id()?;
+            let mut warnings = reading.take_fx_warnings();
+            warnings.extend(commas);
             let body = serde_json::json!({
                 "id": id,
                 "name": upload.name,
@@ -366,7 +390,7 @@ pub(crate) fn route(
                 "whole": sample.whole,
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
                 // Such as a coordinate system that is not known (#1757).
-                "warnings": reading.take_fx_warnings(),
+                "warnings": warnings,
                 "schema": schema(&upload.bytes),
                 // The file is itself a schema the schema tools read (#276).
                 "schemaTool": schema_tool(&upload.name, &upload.bytes).map(|t| t.name()),

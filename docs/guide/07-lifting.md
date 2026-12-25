@@ -320,6 +320,9 @@ then says so. Nothing is interpreted or dropped: mapping it to your own classes 
 The cells of a CSV file may be separated by commas, semicolons or tabs: the page finds out from the
 first row, shows it beside the file's name (**Cells separated by**), and drafts the query again when
 you choose another.
+Numbers with a decimal comma stay text, which cannot be compared or added up. For a file with `;` or
+tabs between the cells the page names their columns. Write them with a point in the file, or convert
+them in the query: `xsd:decimal(REPLACE(STR(?km), ",", "."))`.
 Edit the query, **Preview** the triples it makes, and **Add to the graph** puts them in the
 named graph you give.
 

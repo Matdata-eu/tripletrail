@@ -473,6 +473,41 @@ version by name. No change to the store format is planned between this candidate
   one-way street (#1718).
 - A load into Oxigraph's store (`--store oxigraph`), and `read_target` of the RML crate, name a
   JSON-LD file's remote context and what to do about it, as the other loads do (#1896).
+- REST API: clients generated from the OpenAPI definition can write. The bodies of `POST`, `PUT` and
+  `PATCH` have schemas of their own, without a required `id` or `type` (#2004), and `bbox` is described as
+  one parameter with commas. A list with `bbox` given once per number is read too (#2003).
+- GraphQL: a value that its field's type cannot hold, such as `NaN` or an integer beyond 64 bits,
+  gives an error with its path and the value, and no longer `null` without a word. `Int` keeps to
+  GraphQL's 32 bits; `xsd:long`, `xsd:unsignedLong` and `xsd:unsignedInt` read as the new scalar
+  `Long` (#2005).
+- The message of a record's violation, in the REST API, a batch, an import and GraphQL, is in the
+  language of `Accept-Language` when its shape has messages in several, else in English. It was
+  one of them at random (#2007).
+- JavaScript client: `graphs.put` and `graphs.post` take a stream in Node, such as
+  `fs.createReadStream(path)`, so that a large file loads without being read into memory. It threw
+  a `TypeError` (#2009).
+- JavaScript client: the type `Term` tells IRIs and blank nodes, literals (with `its:dir`) and triple
+  terms apart, `toValue` gives a triple term as N-Triples text instead of an object, and the types
+  no longer need the DOM library (#2010).
+- The Import page and the CSV import of Records (also `POST /{ds}/api/import`, as `warnings`) name
+  the columns whose numbers have a decimal comma, such as `23,689`, and say that they stay text or
+  are refused. The Import page said nothing (#2014).
+- `pgr:K`, `pgr:cap`, `pgr:max_depth` and the other routing parameters that count something refuse
+  a number with decimals, and `pgr:distance` a negative number or NaN, with an error that names
+  the parameter. They were cut to a whole number or answered nothing (#2017).
+- `tt:compatibilityReport` with a start and an end checks every row of an edge, such as every track of
+  a section, not only the first. It said that a section conforms when its first track did, while
+  `tt:route` left the section out (#2022).
+- `pgr_findCloseEdges` on longitude and latitude answers with a `TripleTrail-Warning`: it measures
+  in degrees, so the edge it gives may not be the closest on the ground. The warning and
+  `docs/routing.md` say how to measure in metres.
+- The flow functions (`pgr_maxFlow` and the others) use an edge both ways with
+  `pgr:directed false`, with its `?capacity` where it gives none for the way back. They followed
+  each edge only as it was drawn, and could answer 0 (#2024).
+- The flow functions add up capacities with decimals exactly. They cut the decimals off, so that
+  two edges of 6.3 carried 12 instead of 12.6 (#2025).
+- `pgr_edgeDisjointPaths` with `pgr:directed false` no longer gives two paths over the same edge
+  when the edges have a reverse cost (#2034).
 
 ## 0.7.0 - 2026-12-23
 
