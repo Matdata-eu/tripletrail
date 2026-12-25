@@ -2399,7 +2399,6 @@ impl PgrService {
     fn on_data_graph(&self, mut request: Request) -> Result<Request, PgrError> {
         let checks = request.shapes.is_some()
             || request.vehicle.is_some()
-            || request.vehicle_values.is_some()
             || matches!(
                 request.function,
                 PgrFunction::CompatibilityShapes | PgrFunction::ShaclRules
