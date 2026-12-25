@@ -5518,6 +5518,97 @@ fn the_store_refuses_rdf4j_writes_past_the_grants_at_commit() {
     assert!(ask("ASK { GRAPH <urn:log> { <urn:n> ?p ?o } }"));
 }
 
+/// #1747: a new geometry takes the coordinate system of the class's geometries that the caller
+/// may read: one in a graph they may not does not count, nor show itself that way.
+#[test]
+fn a_new_geometry_follows_the_geometries_of_the_readable_graphs() {
+    let dir = tripletrail_testdir::tempdir("auth-class-crs");
+    std::fs::write(
+        dir.join("assets.ttl"),
+        format!(
+            "{SG} ex:Editors a sg:Policy ; sg:group \"editors\" ;
+               sg:readGraph <urn:wip> ; sg:writeGraph <urn:wip> .
+             ex:Team a sg:Policy ; sg:group \"team\" ; sg:readAllGraphs true ;
+               sg:writeGraph <urn:wip> ."
+        ),
+    )
+    .unwrap();
+    let key = |k: &str, group: &str| {
+        format!(
+            r#"{{"sha256": "{}", "agent": "https://example.org/people/{k}", "groups": ["{group}"]}}"#,
+            hash(k)
+        )
+    };
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{}, {}]}}, "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            key("editor", "editors"),
+            key("team", "team"),
+        ),
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    engine.set_union_default_graph(true);
+    engine
+        .load(
+            RdfFormat::TriG,
+            &br#"@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+               <urn:other> { <urn:a> a <http://example.com/Site> ; geo:hasGeometry <urn:ag> .
+                 <urn:ag> geo:asWKT "POINT(4.4 50.9)"^^geo:wktLiteral }
+               <urn:wip> { <http://example.com/team> a <http://example.com/Site> . <http://example.com/editor> a <http://example.com/Site> .
+                 <urn:b> a <http://example.com/Site> ; geo:hasGeometry <urn:bg> .
+                 <urn:bg> geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149000 170000)"^^geo:wktLiteral }"#[..],
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("assets".to_owned(), engine.clone())],
+        Options {
+            threads: 2,
+            auth_config: Some(dir.join("guard.json")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    for (key, lambert) in [("team", false), ("editor", true)] {
+        // Their record is in the graph both may write.
+        let r = ureq::request(
+            "PATCH",
+            &format!("{base}/assets/ogc/collections/Site/items/http%3A%2F%2Fexample.com%2F{key}"),
+        )
+        .set("X-API-Key", key);
+        let feature = r#"{"type": "Feature", "properties": {},
+            "geometry": {"type": "Point", "coordinates": [4.35, 50.85]}}"#;
+        let answer = r
+            .set("Content-Type", "application/geo+json")
+            .send_string(feature);
+        assert_eq!(
+            answer.map(|r| r.status()).map_err(|e| e.to_string()),
+            Ok(200)
+        );
+        let ask = format!(
+            "ASK {{ <http://example.com/{key}> <http://www.opengis.net/ont/geosparql#hasGeometry>/\
+             <http://www.opengis.net/ont/geosparql#asWKT> ?w FILTER(CONTAINS(STR(?w), \"31370\") = {lambert}) }}"
+        );
+        assert!(
+            matches!(
+                engine.query(&ask).unwrap(),
+                tripletrail::oxigraph::sparql::QueryResults::Boolean(true)
+            ),
+            "{key}"
+        );
+        // Taken out again, or the next caller reads it too.
+        engine
+            .update(&format!(
+                "DELETE WHERE {{ GRAPH ?g {{ <http://example.com/{key}> ?p ?o }} }}"
+            ))
+            .unwrap();
+    }
+}
+
 /// #1734: the OpenAPI definitions say which operations take credentials, and list the `401`.
 #[test]
 fn openapi_says_what_needs_credentials() {

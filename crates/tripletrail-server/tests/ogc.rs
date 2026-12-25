@@ -6095,3 +6095,250 @@ fn part_4_takes_the_ids_as_qgis_puts_them_in_the_url() {
         200
     );
 }
+
+/// #1747: a new geometry is written in the coordinate system the class's geometries are in, so
+/// that a layer kept in Lambert 72 does not get features in WGS 84; in WGS 84 when they are in
+/// several. Read from the geometries here, and from the spatial index in the next test.
+#[test]
+fn a_new_geometry_takes_the_coordinate_system_of_its_class() {
+    const EPSG: &str = "http://www.opengis.net/def/crs/EPSG/0";
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:elsewhere geo:hasGeometry [ geo:asWKT \"POINT(4.4 50.9)\"^^geo:wktLiteral ] .\n",
+    );
+    for (class, geometry) in [
+        ("Platform", format!("<{EPSG}/31370> POINT(149000 170000)")),
+        ("Platform", format!("<{EPSG}/31370> POINT(150000 171000)")),
+        ("Stop", "POINT(4.35 50.85)".to_owned()),
+        ("Sign", format!("<{EPSG}/4326> POINT(50.85 4.35)")),
+        (
+            "Plan",
+            "<http://example.com/local-grid> POINT(1 2)".to_owned(),
+        ),
+    ] {
+        ttl.push_str(&format!(
+            "[] a ex:{class} ; geo:hasGeometry [ geo:asWKT \"{geometry}\"^^geo:wktLiteral ] .\n"
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine.clone());
+    let collections = format!("{base}/kg/ogc/collections");
+    let mut n = 0;
+    // Adds a feature and gives the WKT written for it, or the refusal.
+    let mut add = |class: &str, at: [f64; 2]| -> Result<String, (u16, String)> {
+        n += 1;
+        let feature = json!({ "type": "Feature", "id": format!("http://example.com/new{n}"),
+            "geometry": { "type": "Point", "coordinates": at }, "properties": {} });
+        let items = format!("{collections}/{class}/items");
+        let (status, place, body) = send("POST", &items, &[], Some(&feature), &["Location"]);
+        if status != 201 {
+            return Err((status, body));
+        }
+        let location = place[0].clone().expect("a Location");
+        let id = location.rsplit('/').next().unwrap();
+        let iri = id.replace("%3A", ":").replace("%2F", "/");
+        Ok(wkt_of(&engine, &iri))
+    };
+    let update = |text: &str| {
+        engine
+            .update(&format!(
+                "PREFIX ex: <http://example.com/> \
+                 PREFIX geo: <http://www.opengis.net/ont/geosparql#> {text}"
+            ))
+            .unwrap();
+    };
+    let lambert = |wkt: &str| wkt.starts_with(&format!("<{EPSG}/31370> POINT(14"));
+    let brussels = [4.35, 50.85];
+
+    for _ in 0..2 {
+        let wkt = add("Platform", brussels).unwrap();
+        assert!(lambert(&wkt), "{wkt}");
+    }
+    assert_eq!(add("Stop", brussels).unwrap(), "POINT(4.35 50.85)");
+    // The axis order of EPSG:4326 is latitude, longitude.
+    assert_eq!(
+        add("Sign", brussels).unwrap(),
+        format!("<{EPSG}/4326> POINT(50.85 4.35)")
+    );
+
+    // Refused, with the system's name and why: a point outside what it can hold, and a system
+    // that cannot be converted to.
+    let (status, why) = add("Platform", [4.35, -90.0]).unwrap_err();
+    assert_eq!(status, 422, "{why}");
+    assert!(
+        why.contains("EPSG:31370 (BD72 / Belgian Lambert 72)") && why.contains("lies outside"),
+        "{why}"
+    );
+    let (status, why) = add("Plan", brussels).unwrap_err();
+    assert_eq!(status, 422, "{why}");
+    assert!(
+        why.contains("<http://example.com/local-grid>") && why.contains("cannot convert"),
+        "{why}"
+    );
+
+    // A feature that comes to the class in another system, whichever of its triples is the one
+    // written, makes it several: WGS 84. Without it, it is one again.
+    for (link, unlink) in [
+        (
+            "INSERT DATA { ex:x a ex:Platform ; geo:hasGeometry ex:xg . ex:xg geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral }",
+            "DELETE DATA { ex:x a ex:Platform }",
+        ),
+        (
+            "INSERT DATA { ex:x a ex:Platform }",
+            "DELETE DATA { ex:x geo:hasGeometry ex:xg }",
+        ),
+        (
+            "INSERT DATA { ex:x geo:hasGeometry ex:xg }",
+            "DELETE DATA { ex:xg geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral }",
+        ),
+        (
+            "INSERT DATA { ex:xg geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral }",
+            "DELETE WHERE { ex:x ?p ?o }",
+        ),
+    ] {
+        update(link);
+        assert_eq!(
+            add("Platform", brussels).unwrap(),
+            "POINT(4.35 50.85)",
+            "{link}"
+        );
+        // Those just added in WGS 84 go too.
+        update(&format!(
+            "DELETE {{ ?f a ex:Platform }} WHERE {{ ?f a ex:Platform ; geo:hasGeometry/geo:asWKT ?w \
+             FILTER(STR(?w) = \"POINT(4.35 50.85)\") }} ; {unlink}"
+        ));
+        let wkt = add("Platform", brussels).unwrap();
+        assert!(lambert(&wkt), "{unlink}: {wkt}");
+    }
+}
+
+/// #1747: `storageCrs` names the system the data is in when it is one that `crs` offers (Part 2
+/// allows no other), and is left out else.
+#[test]
+fn storage_crs_is_what_the_geometries_are_in() {
+    const EPSG: &str = "http://www.opengis.net/def/crs/EPSG/0";
+    for (geometries, stored) in [
+        (
+            vec!["POINT(4 50)".to_owned()],
+            Some("http://www.opengis.net/def/crs/OGC/1.3/CRS84".to_owned()),
+        ),
+        (
+            vec![format!("<{EPSG}/3857> POINT(500000 6500000)")],
+            Some(format!("{EPSG}/3857")),
+        ),
+        (vec![format!("<{EPSG}/31370> POINT(149000 170000)")], None),
+        (
+            vec![
+                "POINT(4 50)".to_owned(),
+                format!("<{EPSG}/4326> POINT(50 4)"),
+            ],
+            None,
+        ),
+    ] {
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+        );
+        for g in &geometries {
+            ttl.push_str(&format!(
+                "[] a ex:Site ; geo:hasGeometry [ geo:asWKT \"{g}\"^^geo:wktLiteral ] .\n"
+            ));
+        }
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        // With the index built, a class in one system is told from one geometry.
+        engine.spatial_index().unwrap();
+        let base = start(engine.clone());
+        let url = format!("{base}/kg/ogc/collections/Site");
+        let site = with_extent(&url);
+        assert_eq!(site["storageCrs"].as_str(), stored.as_deref(), "{site}");
+        let new = json!({ "type": "Feature", "id": "http://example.com/new",
+            "geometry": { "type": "Point", "coordinates": [4.35, 50.85] }, "properties": {} });
+        let (status, _, body) = send("POST", &format!("{url}/items"), &[], Some(&new), &[]);
+        assert_eq!(status, 201, "{body}");
+        let wkt = wkt_of(&engine, "http://example.com/new");
+        let system = |wkt: &str| wkt.split_once('>').map(|(iri, _)| iri.to_owned());
+        let expected = match geometries.as_slice() {
+            [one] => system(one),
+            _ => None,
+        };
+        assert_eq!(system(&wkt), expected, "{wkt}");
+    }
+}
+
+/// #1747: a class that lost all its geometries gets WGS 84 again, whether or not the system it
+/// was in was looked up before.
+#[test]
+fn an_emptied_class_does_not_keep_its_coordinate_system() {
+    const LAMBERT: &str = "<http://www.opengis.net/def/crs/EPSG/0/31370>";
+    for indexed in [false, true] {
+        let ttl = format!(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             ex:a a ex:Site ; geo:hasGeometry [ geo:asWKT \"{LAMBERT} POINT(149000 170000)\"^^geo:wktLiteral ] .\n\
+             ex:b a ex:Site ; geo:hasGeometry [ geo:asWKT \"{LAMBERT} POINT(150000 171000)\"^^geo:wktLiteral ] .\n"
+        );
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        if indexed {
+            engine.spatial_index().unwrap();
+        }
+        let dir = tripletrail_testdir::tempdir("ogc-emptied-class");
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine.clone())],
+            Options {
+                threads: 4,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        // Shapes of its own, so that the class stays a collection without features.
+        ureq::post(&format!("{base}/$/datasets/kg/shapes/customise"))
+            .set("Authorization", "Bearer t")
+            .call()
+            .unwrap();
+        let items = format!("{base}/kg/ogc/collections/Site/items");
+        let add = |name: &str| -> String {
+            let iri = format!("http://example.com/{name}");
+            let new = json!({ "type": "Feature", "id": iri,
+                "geometry": { "type": "Point", "coordinates": [4.35, 50.85] }, "properties": {} });
+            let (status, _, body) = send("POST", &items, &[], Some(&new), &[]);
+            assert_eq!(status, 201, "{body}");
+            wkt_of(&engine, &iri)
+        };
+        assert!(add("new1").starts_with(LAMBERT));
+        for name in ["a", "b", "new1"] {
+            let one = format!("{items}/http%3A%2F%2Fexample.com%2F{name}");
+            assert_eq!(send("DELETE", &one, &[], None, &[]).0, 204, "{name}");
+        }
+        assert_eq!(add("new2"), "POINT(4.35 50.85)", "indexed: {indexed}");
+    }
+}
+
+/// The WKT of a resource's geometry.
+fn wkt_of(engine: &Engine, iri: &str) -> String {
+    let query = format!(
+        "PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+         SELECT (STR(?w) AS ?t) WHERE {{ <{iri}> geo:hasGeometry/geo:asWKT ?w }}"
+    );
+    let tripletrail::oxigraph::sparql::QueryResults::Solutions(rows) =
+        engine.query(&query).unwrap()
+    else {
+        panic!("no solutions")
+    };
+    let texts: Vec<String> = rows
+        .map(|r| match r.unwrap().get("t") {
+            Some(tripletrail::oxigraph::model::Term::Literal(l)) => l.value().to_owned(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(texts.len(), 1, "{iri}: {texts:?}");
+    texts[0].clone()
+}

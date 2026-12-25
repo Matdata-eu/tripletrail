@@ -1124,7 +1124,7 @@ impl SpatialIndex {
 
     /// The CRSs the index has geometries in (CRS84 for every geographic one), with their
     /// number of entries.
-    pub(crate) fn spaces(&self) -> Vec<(Crs, usize)> {
+    pub fn spaces(&self) -> Vec<(Crs, usize)> {
         let mut out: Vec<(Crs, usize)> = vec![(Crs::Crs84, self.counts[0])];
         for (t, iri) in self.crss.iter().enumerate() {
             let n = self.counts.get(t + 1).copied().unwrap_or(0);

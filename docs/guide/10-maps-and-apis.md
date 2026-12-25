@@ -1709,7 +1709,8 @@ curl -s -X PATCH -H 'Content-Type: application/geo+json' \
 - The geometry is written through the shape's first geometry way when it is one property or
   two (`geo:hasGeometry/geo:asWKT`): into the feature's geometry node, or a new one for a new
   feature, and in the CRS of the literal it replaces, so data kept in a projected CRS stays in
-  it. A geometry sent back unchanged (to the centimetre) is not written again. `Content-Crs`
+  it. A feature without a geometry gets the CRS that all the geometries of its class are in, or
+  CRS84 when they are in several; one that CRS cannot hold is refused with 422. A geometry sent back unchanged (to the centimetre) is not written again. `Content-Crs`
   says the CRS of the coordinates you send: CRS84 (the default), EPSG:4326 or EPSG:3857.
 - Each feature has an `ETag`; a write with `If-Match` and an older tag is refused with 412, so
   two editors do not silently overwrite each other.
@@ -2461,7 +2462,8 @@ The geometry comes from columns too, named in `geometry`: `{"lat": "Lat", "lon":
 WGS 84 degrees, `{"x": "X", "y": "Y", "crs": "EPSG:31370"}` for coordinates in another system,
 or `{"wkt": "Geometry"}` (with an optional `crs`). The dry run gives each row's geometry in
 WGS 84; a point outside the system's area rejects its row. A station given in Belgian Lambert 72
-is kept as the class keeps its geometry, here in WGS 84:
+is kept in the coordinate system the class's geometries are in, here WGS 84 (also used when they
+are in several):
 
 <!-- test: run -->
 ```sh

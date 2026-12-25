@@ -325,6 +325,11 @@ fn known(code: &str) -> Option<Known> {
     })
 }
 
+/// The name a message gives `crs`.
+pub(super) fn crs_name(crs: &Crs) -> String {
+    known(crs.iri()).map_or_else(|| format!("<{}>", crs.iri()), |k| k.name)
+}
+
 /// Every coordinate of `g` (WGS 84) is a longitude and latitude.
 fn on_the_globe(g: &Geom) -> bool {
     use geo::CoordsIter;
