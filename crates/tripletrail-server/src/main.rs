@@ -1650,7 +1650,8 @@ struct ServeUiArgs {
     #[arg(long, env = "TRIPLETRAIL_DOCS_URL", value_name = "URL")]
     docs_url: Option<String>,
     /// Serve the user guide from this folder at /$/docs/, for a server without internet access:
-    /// the pages of the documentation site. The web UI's documentation links then open it.
+    /// the folder unpacked from tripletrail-docs-VERSION.tar.gz of the release. The web UI's
+    /// documentation links then open it.
     #[arg(long, env = "TRIPLETRAIL_DOCS_DIR", value_name = "DIR")]
     docs_dir: Option<PathBuf>,
     /// The e-mail address of whoever runs this server: shown in the About dialog, and the
