@@ -115,8 +115,15 @@
     if (extra) $("#confirm-extra span").textContent = extra;
     d.returnValue = "";
     d.showModal();
-    return new Promise((resolve) => d.addEventListener("close", () =>
-      resolve(d.returnValue === "ok" ? { ok: true, checked: $("#confirm-check").checked } : { ok: false }), { once: true }));
+    return new Promise((resolve) => {
+      const closed = () => {
+        // The "close" of the question before this one can still arrive: it answers nothing (#1963).
+        if (d.open) return;
+        d.removeEventListener("close", closed);
+        resolve(d.returnValue === "ok" ? { ok: true, checked: $("#confirm-check").checked } : { ok: false });
+      };
+      d.addEventListener("close", closed);
+    });
   }
 
   // ---------- admin token ----------

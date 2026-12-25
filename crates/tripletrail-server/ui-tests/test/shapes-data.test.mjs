@@ -175,6 +175,28 @@ test("a change of a shape in the data is saved to its graph (#1512)", async (t) 
   assert.equal(await model(base), now);
 });
 
+test("a question asked right after another was cancelled takes its own answer (#1963)", async (t) => {
+  const base = await serveShapes();
+  const { context, page, errors } = await open(base, properties(SECTION), 1280);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.getByRole("textbox", { name: "name of the node shape" }).fill("Line section");
+  await page.keyboard.press("Tab");
+  await page.locator("#shapes-save").click();
+  const dialog = page.locator("#confirm-dialog");
+  await dialog.waitFor();
+  // Cancelled and asked again in one go: the "close" of the first comes when the second is open.
+  await page.evaluate(() => {
+    document.querySelector("#confirm-dialog").close();
+    document.querySelector("#shapes-save").click();
+  });
+  await dialog.getByRole("button", { name: "OK" }).click();
+  await page.getByText(/Saved in the data/).waitFor();
+  assert.match(await model(base), /"Line section"/);
+});
+
 test("a shape that changed meanwhile is not overwritten, and the edit is kept (#1512)", async (t) => {
   const base = await serveShapes();
   const { context, page, errors } = await open(base, properties(SECTION), 1280);
