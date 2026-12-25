@@ -141,6 +141,8 @@ impl Members {
     fn start(&mut self, i: usize) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tripletrail"));
         command
+            // Replication is the TripleTrail store's: CI also runs the suites with Oxigraph's.
+            .env_remove("TRIPLETRAIL_STORE")
             .arg("serve")
             .args(["--bind", &format!("127.0.0.1:{}", self.ports[i])])
             .arg("--location")
