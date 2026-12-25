@@ -105,11 +105,11 @@ fn classes(base: &str, profile: Option<&str>) -> Vec<String> {
 fn search_reads_the_shapes_of_the_profile_and_keeps_each_apart() {
     let dir = tripletrail_testdir::tempdir("shapes-profile-search");
     let base = start(&dir);
-    let both = vec!["operator".to_owned(), "station".to_owned()];
+    let both = vec!["Operator".to_owned(), "Station".to_owned()];
     // Asked in turns: what one answer kept is never another's.
     assert_eq!(classes(&base, Some("Ops")), vec!["Operator"]);
     assert_eq!(classes(&base, None), both);
-    assert_eq!(classes(&base, Some("Public")), vec!["station"]);
+    assert_eq!(classes(&base, Some("Public")), vec!["Station"]);
     assert_eq!(classes(&base, Some("Ops")), vec!["Operator"]);
     // Two profiles, repeated or with a comma: the shapes of either.
     let two = format!(
@@ -120,11 +120,11 @@ fn search_reads_the_shapes_of_the_profile_and_keeps_each_apart() {
     let (code, body) = get(&format!("{base}/kg/search/classes?profile={two}"));
     assert_eq!(code, 200, "{body}");
     assert!(
-        body.contains("\"operator\"") && body.contains("\"station\""),
+        body.contains("\"Operator\"") && body.contains("\"Station\""),
         "{body}"
     );
     // The results link to describe pages with the same profile.
-    let model = enc(r#"{"class":"station"}"#);
+    let model = enc(r#"{"class":"Station"}"#);
     let (code, body) = get(&format!(
         "{base}/kg/search/results?m={model}&profile={}",
         enc(&format!("{EX}Public"))
@@ -146,11 +146,11 @@ fn the_counts_are_kept_per_profile() {
         counted(&base, Some("Ops")),
         vec![("Operator".to_owned(), 1)]
     );
-    let all = vec![("Operator".to_owned(), 1), ("station".to_owned(), 2)];
+    let all = vec![("Operator".to_owned(), 1), ("Station".to_owned(), 2)];
     assert_eq!(counted(&base, None), all);
     assert_eq!(
         counted(&base, Some("Public")),
-        vec![("station".to_owned(), 2)]
+        vec![("Station".to_owned(), 2)]
     );
 }
 
@@ -408,7 +408,7 @@ fn a_profile_never_shows_more_or_less_than_the_caller_may_read() {
         serde_json::from_str::<Value>(&body).unwrap_or_else(|_| panic!("{path}: {body}"))
     };
     let found = |profile: &str| {
-        let m = enc(r#"{"class":"station"}"#);
+        let m = enc(r#"{"class":"Station"}"#);
         let answer = as_contractor(&format!("/kg/search/results?m={m}{profile}"));
         let mut ids: Vec<String> = answer["rows"]
             .as_array()
