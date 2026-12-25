@@ -40,6 +40,10 @@ test("a property of /search/classes as a form field", () => {
   assert.strictEqual(f.datatype, "date");
   assert.ok(f.required && f.single);
   assert.ok(edit.formField({ key: "n", kind: "text", datatype: "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString" }).lang);
+  // #1839: a key with dates and dates with a time gets a text box, which takes both.
+  const both = { key: "seen", kind: "date", datatype: "http://www.w3.org/2001/XMLSchema#dateTime", single: true };
+  assert.strictEqual(edit.formField(both).editor, null);
+  assert.strictEqual(edit.formField({ ...both, datatypes: ["http://www.w3.org/2001/XMLSchema#date", both.datatype] }).editor, "TextFieldEditor");
 });
 
 test("a saved record's violations as marks by key (#1054)", () => {

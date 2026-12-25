@@ -31,10 +31,10 @@ fn engine() -> Engine {
 /// sub-select's pattern.
 fn route(e: &Engine, edges: &str, columns: &str, directed: bool) -> Result<Vec<String>, String> {
     let q = format!(
-        "PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+        "PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX tt: <http://w3id.org/tripletrail/fn#>
         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
         SELECT ?seq ?node ?cost WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-          [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:c ;
+          [] tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:c ;
              pgr:directed {directed} ; pgr:seq ?seq ; pgr:node ?node ; pgr:agg_cost ?cost .
           {{ SELECT {columns} WHERE {{ {edges} }} }} }} }} ORDER BY ?seq"
     );

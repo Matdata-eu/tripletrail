@@ -50,7 +50,7 @@
   function stats(target, items) {
     target.replaceChildren(...items.map(([label, value, extra, hint]) =>
       el("div", {}, el("dt", {}, label), el("dd", {}, el("strong", {}, value), extra ? el("span", { class: "muted small" }, extra) : null),
-        hint ? el("p", { class: "stat-hint muted small" }, hint) : null)));
+        hint ? el("dd", { class: "stat-hint muted small" }, hint) : null)));
   }
   function kv(target, items) {
     target.replaceChildren(...items.filter(([, v]) => v != null && v !== "").flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
@@ -106,8 +106,13 @@
       if (e.target === d || e.target.closest("[data-close]")) d.close();
     });
   }
+  // The question asked last, until it is answered: answers it with what the dialog closed with.
+  let answer = null;
   function confirmDialog(title, text, extra) {
     const d = $("#confirm-dialog");
+    // The browser sends "close" a moment after the dialog closed. A question asked before that
+    // answers the one before it first, which then can't take its answer (#1963).
+    if (answer) answer();
     $("#confirm-title").textContent = title;
     $("#confirm-text").textContent = text;
     $("#confirm-extra").hidden = !extra;
@@ -115,8 +120,16 @@
     if (extra) $("#confirm-extra span").textContent = extra;
     d.returnValue = "";
     d.showModal();
-    return new Promise((resolve) => d.addEventListener("close", () =>
-      resolve(d.returnValue === "ok" ? { ok: true, checked: $("#confirm-check").checked } : { ok: false }), { once: true }));
+    return new Promise((resolve) => {
+      const closed = () => { if (!d.open) own(); };
+      const own = () => {
+        d.removeEventListener("close", closed);
+        answer = null;
+        resolve(d.returnValue === "ok" ? { ok: true, checked: $("#confirm-check").checked } : { ok: false });
+      };
+      answer = own;
+      d.addEventListener("close", closed);
+    });
   }
 
   // ---------- admin token ----------
@@ -135,7 +148,7 @@
     const signedIn = sso && sso.signedIn;
     const b = $("#token-btn");
     b.classList.toggle("on", has || !!signedIn);
-    b.title = signedIn ? "Signed in as " + signedIn.agent : serverInfo && !serverInfo.adminToken ? "No admin token is configured on this server" : has ? (KEYS ? "API key saved" : "Admin token saved") : KEYS ? "API key" : "Admin token";
+    b.title = signedIn ? "Signed in as " + signedIn.agent : serverInfo && serverInfo.changes === "open" ? "No admin token is configured on this server" : has ? (KEYS ? "API key saved" : "Admin token saved") : KEYS ? "API key" : "Admin token";
     b.setAttribute("aria-label", b.title);
   }
   $("#token-btn").addEventListener("click", () => openToken());
@@ -986,7 +999,8 @@
         ["Memory limit", info.memoryLimit ? fmtBytes(info.memoryLimit) : "none (--memory-limit)"],
         ["Worker threads", info.threads ? fmtNum(info.threads) : null],
         ["Slow query log", info.slowQueryMs != null ? "queries over " + fmtNum(info.slowQueryMs) + " ms" : "off"],
-        ["Admin token", info.adminToken ? "required for changes" : "not configured: anyone who reaches the server can change datasets"],
+        ["Changing datasets", { "auth-config": "needs the group tripletrail:admin, or being an admin of the dataset (--auth-config)",
+          "admin-token": "needs the admin token (--admin-token)" }[info.changes] || "open: anyone who reaches the server can change datasets (no --admin-token)"],
         ["Dataset location", info.location], ["Backups", info.backupDir], ["MatGUI", new URL(MATGUI, location.href).href],
       ]);
       $("#server-updated").textContent = "Updated " + new Date().toLocaleTimeString();

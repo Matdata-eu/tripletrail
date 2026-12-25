@@ -26,6 +26,7 @@ PREFIX geo: <http://www.opengis.net/ont/geosparql#>
 PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
 PREFIX st: <http://w3id.org/tripletrail/st#>
 PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 "#;
 
 const EDGES: &str = r#"
@@ -76,7 +77,7 @@ fn dijkstra_over_runtime_edge_query() {
             r#"
         SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {{
           SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+            [] tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
                pgr:seq ?seq ; pgr:node ?node ; pgr:edge ?edge ; pgr:cost ?cost ; pgr:agg_cost ?agg_cost .
             {EDGES}
           }}
@@ -97,7 +98,7 @@ fn dijkstra_over_runtime_edge_query() {
         &e,
         &format!(
             r#"SELECT * WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:agg_cost ?c . {EDGES} }} }}"#
+        [] tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:agg_cost ?c . {EDGES} }} }}"#
         ),
     );
     assert!(e.last_routing_stats().cache_hit);
@@ -117,7 +118,7 @@ fn edge_sets_with_blank_nodes_are_cached() {
         let e = engine();
         let q = format!(
             r#"SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+            [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
                pgr:agg_cost ?agg .
             {{ SELECT ?id ?source ?target ?cost WHERE {{ {edges} }} }} }} }}"#
         );
@@ -136,7 +137,7 @@ fn directed_and_reverse_cost() {
             &e,
             &format!(
                 r#"SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:{from} ; pgr:end_vid ex:{to} ;
+            [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:{from} ; pgr:end_vid ex:{to} ;
                pgr:directed {directed} ; pgr:agg_cost ?agg . {EDGES} }} }}"#
             ),
         )
@@ -158,7 +159,7 @@ fn results_join_back_to_the_graph() {
             r#"
         SELECT (SUM(st:ST_Length(?wkt)) AS ?len) WHERE {{
           SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_bdDijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:edge ?edge .
+            [] tt:function pgr:pgr_bdDijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:edge ?edge .
             {EDGES}
           }}
           ?edge geo:hasGeometry/geo:asWKT ?wkt .
@@ -172,12 +173,12 @@ fn results_join_back_to_the_graph() {
 fn named_network_is_cached_and_invalidated() {
     let e = engine();
     e.update(&format!(r#"{PREFIXES}
-        INSERT DATA {{ ex:net a pgr:Network ; pgr:edgeQuery """
+        INSERT DATA {{ ex:net a tt:Network ; tt:edgeQuery """
           PREFIX ex: <http://example.com/>
           SELECT ?id ?source ?target ?cost WHERE {{ ?id a ex:Edge ; ex:from ?source ; ex:to ?target ; ex:len ?cost }}""" }}"#))
         .unwrap();
     let q = r#"SELECT ?agg WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-        [] pgr:function pgr:pgr_dijkstraCost ; pgr:network ex:net ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:agg_cost ?agg } }"#;
+        [] tt:function pgr:pgr_dijkstraCost ; tt:network ex:net ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:agg_cost ?agg } }"#;
     assert_eq!(rows(&e, q), vec![vec![s("3")]]);
     assert!(!e.last_routing_stats().cache_hit);
     assert_eq!(rows(&e, q), vec![vec![s("3")]]);
@@ -207,7 +208,7 @@ fn driving_distance() {
         &format!(
             r#"
         SELECT ?node ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_drivingDistance ; pgr:start_vid ex:a ; pgr:distance 2 ;
+            [] tt:function pgr:pgr_drivingDistance ; pgr:start_vid ex:a ; pgr:distance 2 ;
                pgr:node ?node ; pgr:agg_cost ?agg . {EDGES} }} }} ORDER BY ?agg"#
         ),
     );
@@ -228,7 +229,7 @@ fn astar_with_coordinates_from_geometry() {
         &e,
         r#"
         SELECT ?agg WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-            [] pgr:function pgr:pgr_aStar ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:heuristic 4 ; pgr:agg_cost ?agg .
+            [] tt:function pgr:pgr_aStar ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:heuristic 4 ; pgr:agg_cost ?agg .
             { SELECT ?id ?source ?target ?cost ?x1 ?y1 ?x2 ?y2 WHERE {
                 ?id a ex:Edge ; ex:from ?source ; ex:to ?target ; ex:len ?cost ; geo:hasGeometry/geo:asWKT ?w .
                 BIND(st:ST_X(st:ST_StartPoint(?w)) AS ?x1) BIND(st:ST_Y(st:ST_StartPoint(?w)) AS ?y1)
@@ -259,7 +260,7 @@ fn bad_requests_are_errors() {
     let e = engine();
     let q = format!(
         r#"{PREFIXES} SELECT * WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:agg_cost ?c . {EDGES} }} }}"#
+        [] tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:agg_cost ?c . {EDGES} }} }}"#
     );
     let err = match e.query(&q) {
         Ok(QueryResults::Solutions(mut s)) => s.next().unwrap().err().map(|e| e.to_string()),
@@ -278,7 +279,7 @@ fn ksp_lists_alternatives_cheapest_first() {
             r#"
         SELECT ?path_id ?path_seq ?node ?agg_cost WHERE {{
           SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_KSP ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:K 3 ;
+            [] tt:function pgr:pgr_KSP ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:K 3 ;
                pgr:path_id ?path_id ; pgr:path_seq ?path_seq ; pgr:node ?node ; pgr:agg_cost ?agg_cost .
             {EDGES}
           }}
@@ -319,7 +320,7 @@ fn trsp_avoids_restricted_sequences() {
                 r#"
             SELECT ?edge ?agg_cost WHERE {{
               SERVICE <http://w3id.org/tripletrail/pgr> {{
-                [] pgr:function pgr:pgr_trsp ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+                [] tt:function pgr:pgr_trsp ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
                    pgr:edge ?edge ; pgr:agg_cost ?agg_cost .
                 {EDGES}
                 {restrictions}
@@ -364,7 +365,7 @@ fn dijkstra_via_chains_legs() {
             r#"
         SELECT ?path_id ?node ?agg_cost ?route_agg_cost WHERE {{
           SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_dijkstraVia ; pgr:via ex:a ; pgr:via ex:c ; pgr:via ex:d ;
+            [] tt:function pgr:pgr_dijkstraVia ; pgr:via ex:a ; pgr:via ex:c ; pgr:via ex:d ;
                pgr:path_id ?path_id ; pgr:node ?node ; pgr:agg_cost ?agg_cost ;
                pgr:route_agg_cost ?route_agg_cost .
             {EDGES}
@@ -394,7 +395,7 @@ fn dijkstra_via_chains_legs() {
                 r#"
             SELECT ?path_id ?node WHERE {{
               SERVICE <http://w3id.org/tripletrail/pgr> {{
-                [] pgr:function pgr:pgr_dijkstraVia ; pgr:via ex:a ; pgr:via ex:b ; pgr:via ex:d ; pgr:via ex:a ;
+                [] tt:function pgr:pgr_dijkstraVia ; pgr:via ex:a ; pgr:via ex:b ; pgr:via ex:d ; pgr:via ex:a ;
                    pgr:strict {strict} ; pgr:path_id ?path_id ; pgr:node ?node .
                 {EDGES}
               }}
@@ -425,7 +426,7 @@ fn components_cut_vertices_and_bridges() {
                 r#"
             SELECT ?component ?node ?edge WHERE {{
               SERVICE <http://w3id.org/tripletrail/pgr> {{
-                [] pgr:function pgr:pgr_{function} ; {out} .
+                [] tt:function pgr:pgr_{function} ; {out} .
                 {edges}
               }}
             }}"#
@@ -453,13 +454,13 @@ fn components_cut_vertices_and_bridges() {
     .map(|(c, n)| (c.to_string(), n.to_string()))
     .collect();
     assert_eq!(pairs, expect);
-    // pgr:size without pgr:node: one row per component.
+    // tt:size without pgr:node: one row per component.
     let sizes = rows(
         &e,
         &format!(
             r#"SELECT ?component ?size WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-                [] pgr:function pgr:pgr_connectedComponents ; pgr:component ?component ;
-                   pgr:size ?size . {edges} }} }}"#
+                [] tt:function pgr:pgr_connectedComponents ; pgr:component ?component ;
+                   tt:size ?size . {edges} }} }}"#
         ),
     );
     let expect = vec![
@@ -471,7 +472,7 @@ fn components_cut_vertices_and_bridges() {
     let grouped = format!(
         r#"SELECT ?component (COUNT(?node) AS ?size) WHERE {{
              SERVICE <http://w3id.org/tripletrail/pgr> {{
-               [] pgr:function pgr:pgr_connectedComponents ; pgr:component ?component ;
+               [] tt:function pgr:pgr_connectedComponents ; pgr:component ?component ;
                   pgr:node ?node . {edges} }} }} GROUP BY ?component ORDER BY ?component"#
     );
     assert_eq!(rows(&e, &grouped), expect);
@@ -497,7 +498,7 @@ fn components_cut_vertices_and_bridges() {
             r#"
         SELECT ?component ?node WHERE {{
           SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_strongComponents ; pgr:component ?component ; pgr:node ?node .
+            [] tt:function pgr:pgr_strongComponents ; pgr:component ?component ; pgr:node ?node .
             {EDGES}
           }}
         }}"#
@@ -521,7 +522,7 @@ fn pgr(e: &Engine, function: &str, args: &str, select: &str) -> Vec<Vec<String>>
             r#"
         SELECT {select} WHERE {{
           SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_{function} ; {args} .
+            [] tt:function pgr:pgr_{function} ; {args} .
             {EDGES}
           }}
         }}"#
@@ -620,7 +621,7 @@ fn with_points_splits_edges() {
         pgr(
             &e,
             function,
-            &format!("{args} . {POINTS} [] pgr:function pgr:pgr_{function}"),
+            &format!("{args} . {POINTS} [] tt:function pgr:pgr_{function}"),
             select,
         )
     };
@@ -669,7 +670,7 @@ fn cost_matrices_take_one_vertex_set() {
                 &e,
                 function,
                 &format!(
-                    "pgr:start_vid {vids} {ends}; {out} . {extra} [] pgr:function pgr:pgr_{function}"
+                    "pgr:start_vid {vids} {ends}; {out} . {extra} [] tt:function pgr:pgr_{function}"
                 ),
                 "?s ?t ?agg",
             );
@@ -687,7 +688,7 @@ fn cost_matrices_take_one_vertex_set() {
         &e,
         &format!(
             r#"SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-                [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:agg_cost ?agg .
+                [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:agg_cost ?agg .
                 {EDGES} }} }}"#
         ),
     );
@@ -708,7 +709,7 @@ fn contraction_hierarchy_engine_gives_the_same_routes() {
         let ch = pgr(
             &e,
             function,
-            &format!("{args} ; pgr:engine \"ch\""),
+            &format!("{args} ; tt:engine \"ch\""),
             "?node ?agg",
         );
         assert!(!plain.is_empty());
@@ -722,8 +723,8 @@ fn networks_are_kept_on_disk_until_the_data_changes() {
     let store = tripletrail::oxigraph::store::Store::new().unwrap();
     let query = format!(
         r#"{PREFIXES} SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
-               pgr:engine "ch" ; pgr:agg_cost ?agg .
+            [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+               tt:engine "ch" ; pgr:agg_cost ?agg .
             {EDGES} }} }}"#
     );
     let cost = |e: &Engine| -> Vec<Option<String>> {
@@ -764,7 +765,7 @@ fn writes_with_no_network_on_disk_leave_the_directory_alone() {
     let store = tripletrail::store::Store::new();
     let query = format!(
         r#"SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+            [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
                pgr:agg_cost ?agg . {EDGES} }} }}"#
     );
     let generation = || std::fs::read_to_string(dir.join("generation")).ok();
@@ -804,8 +805,8 @@ fn networks_with_constraint_columns_are_kept_on_disk() {
             e,
             &format!(
                 r#"SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-                [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
-                   pgr:constraint "{constraint}" ; pgr:agg_cost ?agg .
+                [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+                   tt:constraint "{constraint}" ; pgr:agg_cost ?agg .
                 {{ SELECT ?id ?source ?target ?cost ?c_len WHERE {{
                     ?id a ex:Edge ; ex:from ?source ; ex:to ?target ; ex:len ?cost .
                     BIND(?cost AS ?c_len) }} }} }} }}"#
@@ -835,7 +836,7 @@ fn the_network_cache_reports_its_size() {
     assert_eq!(e.networks().bytes(), 0);
     let q = format!(
         r#"SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+        [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
            pgr:agg_cost ?agg . {EDGES} }} }}"#
     );
     assert_eq!(rows(&e, &q), vec![vec![s("3")]]);
@@ -888,7 +889,7 @@ fn writes_keep_networks_that_do_not_read_their_predicates() {
     e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
     let q = format!(
         r#"SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+        [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
            pgr:agg_cost ?agg . {EDGES} }} }}"#
     );
     assert_eq!(rows(&e, &q), vec![vec![s("3")]]);
@@ -928,8 +929,8 @@ fn saved_networks_survive_unrelated_writes() {
     let store = tripletrail::store::Store::new();
     let q = format!(
         r#"SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
-           pgr:engine "ch" ; pgr:agg_cost ?agg . {EDGES} }} }}"#
+        [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+           tt:engine "ch" ; pgr:agg_cost ?agg . {EDGES} }} }}"#
     );
     {
         let e = Engine::with_network_dir(store.clone(), &dir).unwrap();
@@ -951,8 +952,8 @@ fn cost_changes_customize_the_hierarchy_again() {
     e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
     let q = format!(
         r#"SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
-           pgr:engine "ch" ; pgr:agg_cost ?agg . {EDGES} }} }}"#
+        [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+           tt:engine "ch" ; pgr:agg_cost ?agg . {EDGES} }} }}"#
     );
     assert_eq!(rows(&e, &q), vec![vec![s("3")]]);
     assert!(e.last_routing_stats().build.customize.is_none());
@@ -976,7 +977,7 @@ fn call(e: &Engine, function: &str, args: &str, edges: &str, select: &str) -> Ve
             r#"
         SELECT {select} WHERE {{
           SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_{function} ; {args} .
+            [] tt:function pgr:pgr_{function} ; {args} .
             {edges}
           }}
         }}"#
@@ -1044,7 +1045,7 @@ fn shortest_paths_without_dijkstra() {
     );
     let q = format!(
         r#"SELECT * WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function pgr:pgr_binaryBreadthFirstSearch ; {ends} . {EDGES} }} }}"#
+        [] tt:function pgr:pgr_binaryBreadthFirstSearch ; {ends} . {EDGES} }} }}"#
     );
     assert!(error(&e, &q).contains("needs arc costs of 0 and one other value"));
 }
@@ -1219,7 +1220,7 @@ fn flows() {
     // Flow functions need capacities.
     let q = format!(
         r#"SELECT * WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function pgr:pgr_maxFlow ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:flow ?f . {EDGES} }} }}"#
+        [] tt:function pgr:pgr_maxFlow ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:flow ?f . {EDGES} }} }}"#
     );
     assert!(error(&e, &q).contains("?capacity"));
     // Two ways from a to d share no edge.
@@ -1268,7 +1269,7 @@ fn travelling_salesperson() {
     // Over the network's own cost matrix: pgr_TSP's sub-select calls the pgr SERVICE.
     let matrix = format!(
         r#"{{ SELECT ?start_vid ?end_vid ?agg_cost WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_dijkstraCostMatrix ; pgr:directed false ;
+            [] tt:function pgr:pgr_dijkstraCostMatrix ; pgr:directed false ;
                pgr:start_vid ex:a, ex:b, ex:c, ex:d ; pgr:end_vid ex:a, ex:b, ex:c, ex:d ;
                pgr:start_vid ?start_vid ; pgr:end_vid ?end_vid ; pgr:agg_cost ?agg_cost .
             {EDGES} }} }} }}"#
@@ -1386,7 +1387,7 @@ fn graph_analysis_functions() {
             &e,
             &format!(
                 r#"SELECT * WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-                [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid 1 ; pgr:end_vid 4 ; pgr:node ?n . {pendant} }} }}"#
+                [] tt:function pgr:pgr_dijkstra ; pgr:start_vid 1 ; pgr:end_vid 4 ; pgr:node ?n . {pendant} }} }}"#
             )
         )
         .contains("?cost")
@@ -1533,7 +1534,7 @@ fn graph_analysis_functions() {
         rows(
             &e,
             r#"SELECT ?v ?b WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-                [] pgr:function pgr:pgr_full_version ; pgr:version ?v ; pgr:build_type ?b } }"#
+                [] tt:function pgr:pgr_full_version ; pgr:version ?v ; pgr:build_type ?b } }"#
         )
         .len(),
         1
@@ -1542,7 +1543,7 @@ fn graph_analysis_functions() {
         rows(
             &e,
             r#"SELECT ?v WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-                [] pgr:function pgr:pgr_version ; pgr:version ?v } }"#
+                [] tt:function pgr:pgr_version ; pgr:version ?v } }"#
         )[0][0]
             .as_deref(),
         Some(env!("CARGO_PKG_VERSION"))
@@ -1559,7 +1560,7 @@ fn turn_restricted_path_skips_paths_through_restrictions() {
                 r#"
             SELECT ?path_id ?edge ?agg_cost WHERE {{
               SERVICE <http://w3id.org/tripletrail/pgr> {{
-                [] pgr:function pgr:pgr_turnRestrictedPath ; pgr:start_vid ex:a ;
+                [] tt:function pgr:pgr_turnRestrictedPath ; pgr:start_vid ex:a ;
                    pgr:end_vid ex:d ; {options}
                    pgr:path_id ?path_id ; pgr:edge ?edge ; pgr:agg_cost ?agg_cost .
                 {EDGES}
@@ -1721,7 +1722,7 @@ fn the_network_cache_stays_within_its_budget() {
         let q = format!(
             r#"SELECT ?n WHERE {{
               SERVICE <http://w3id.org/tripletrail/pgr> {{
-                [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+                [] tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
                    pgr:node ?n .
                 {{ SELECT ?id ?source ?target ?cost WHERE {{
                     ?id a ex:Edge ; ex:from ?source ; ex:to ?target ; ex:len ?cost .
@@ -1748,7 +1749,7 @@ fn route_rows_without_an_edge_do_not_join_with_every_triple() {
         r#"
         SELECT ?node ?edge ?len WHERE {{
           SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+            [] tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
                pgr:node ?node ; pgr:edge ?edge .
             {EDGES}
           }}

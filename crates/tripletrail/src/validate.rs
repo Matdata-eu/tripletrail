@@ -5,7 +5,7 @@ use crate::{Engine, Error};
 use oxigraph::model::{GraphNameRef, NamedNode, Triple};
 use oxigraph::sparql::SparqlEvaluator;
 use tripletrail_shacl::{
-    DataGraph, FailingFocusNodes, Inference, Inferred, ReportWriter, ShapeCount, Shapes,
+    Checked, DataGraph, FailingFocusNodes, Inference, Inferred, ReportWriter, ShapeCount, Shapes,
     StoreGraph, Union, ValidationResult, Validator,
 };
 
@@ -309,6 +309,19 @@ impl Engine {
         counts: bool,
         emit: &mut dyn FnMut(ValidationResult<'_>),
     ) -> Result<Vec<ShapeCount>, Error> {
+        self.validate_checked(shapes, data, lookups, counts, emit)
+            .map(|(counts, _)| counts)
+    }
+
+    /// As [`Engine::validate_counted_with`], and what the run checked.
+    fn validate_checked(
+        &self,
+        shapes: &NamedNode,
+        data: GraphNameRef<'_>,
+        lookups: &[NamedNode],
+        counts: bool,
+        emit: &mut dyn FnMut(ValidationResult<'_>),
+    ) -> Result<(Vec<ShapeCount>, Checked), Error> {
         // The shapes read the store through its graphs, not through queries: the union default
         // graph is all graphs only in a copy.
         if data.is_default_graph() && self.union_default_graph() {
@@ -319,9 +332,13 @@ impl Engine {
                         .into(),
                 ));
             }
-            return self
-                .scratch_copy(shapes, data)?
-                .validate_counted(shapes, data, counts, emit);
+            return self.scratch_copy(shapes, data)?.validate_checked(
+                shapes,
+                data,
+                &[],
+                counts,
+                emit,
+            );
         }
         let shapes_graph = StoreGraph::new(self.store(), shapes.as_ref().into());
         let engine = self.with_shape_functions(shapes)?;
@@ -351,7 +368,7 @@ impl Engine {
         counts: bool,
         focus: Option<&oxigraph::model::Term>,
         emit: &mut dyn FnMut(ValidationResult<'_>),
-    ) -> Result<Vec<ShapeCount>, Error> {
+    ) -> Result<(Vec<ShapeCount>, Checked), Error> {
         let compiled = Shapes::compile(shapes_graph).map_err(ShaclError::from)?;
         // The snapshot is read directly, not through `StoreGraph::read`, so the store's
         // dictionary lock is taken at each lookup rather than for the whole run: writes with
@@ -436,7 +453,7 @@ impl Engine {
         };
         match v.take_error() {
             Some(e) => Err(ShaclError::from(e).into()),
-            None => Ok(counts),
+            None => Ok((counts, v.checked())),
         }
     }
 
@@ -987,21 +1004,37 @@ impl Engine {
         statistics: bool,
         sink: &mut dyn FnMut(Triple),
     ) -> Result<bool, Error> {
+        self.validate_report_checked(shapes, data, lookups, statistics, sink)
+            .map(|(conforms, _)| conforms)
+    }
+
+    /// As [`Engine::validate_report_with`], and what the run checked (#1726): data conforms to
+    /// a graph without shapes, and to shapes whose targets select nothing, so a caller that
+    /// shows only the answer should say so.
+    pub fn validate_report_checked(
+        &self,
+        shapes: &NamedNode,
+        data: GraphNameRef<'_>,
+        lookups: &[NamedNode],
+        statistics: bool,
+        sink: &mut dyn FnMut(Triple),
+    ) -> Result<(bool, Checked), Error> {
         let mut writer = if statistics {
             ReportWriter::new().with_cells()
         } else {
             ReportWriter::new()
         };
-        let counts = self.validate_counted_with(shapes, data, lookups, statistics, &mut |r| {
-            writer.result(&r, sink)
-        })?;
+        let (counts, checked) =
+            self.validate_checked(shapes, data, lookups, statistics, &mut |r| {
+                writer.result(&r, sink)
+            })?;
         if statistics {
             writer.statistics(&counts, sink);
             if let Some(summary) = writer.take_summary() {
                 writer.summary(&summary, sink);
             }
         }
-        Ok(writer.finish(sink))
+        Ok((writer.finish(sink), checked))
     }
 }
 

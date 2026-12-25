@@ -2,7 +2,7 @@
 
 use oxigraph::io::RdfFormat;
 use oxigraph::model::{NamedNode, NamedNodeRef};
-use tripletrail::{Engine, ProfileOptions};
+use tripletrail::{Engine, ProfileOptions, ReadableGraphs};
 
 const EX: &str = "http://example.org/";
 
@@ -320,4 +320,71 @@ fn a_property_shared_with_a_larger_class_is_looked_up_per_instance() {
     assert_eq!(name("Big"), Some(1));
     assert_eq!(name("One"), Some(1));
     assert_eq!(name("Two"), None);
+}
+
+/// #1815: a class of geometries is told from a class of features that are geometries: each of
+/// its instances is another resource's, or not all are.
+#[test]
+fn geometries_of_other_resources_are_told_from_features() {
+    for engine in [Engine::new_oxigraph().unwrap(), Engine::new_tripletrail()] {
+        let ttl = "@prefix ex: <http://example.org/> .
+            @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+            @prefix sf: <http://www.opengis.net/ont/sf#> .
+            ex:a1 a ex:Address ; geo:hasGeometry [ a geo:Geometry ; geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral ] .
+            ex:a2 a ex:Address ; geo:defaultGeometry ex:g2 .
+            ex:g2 a geo:Geometry ; geo:asWKT \"POINT(4 51)\"^^geo:wktLiteral .
+            ex:p1 a sf:Point ; geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral .
+            ex:a1 geo:hasGeometry ex:l1 .
+            ex:l1 a sf:LineString ; geo:asWKT \"LINESTRING(4 50, 4 51)\"^^geo:wktLiteral .
+            ex:l2 a sf:LineString ; geo:asWKT \"LINESTRING(4 50, 4 51)\"^^geo:wktLiteral .
+            ex:route ex:via ex:l2 .";
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let profile = engine.dataset_profile(ProfileOptions::default()).unwrap();
+        let mut nodes: Vec<(&str, bool)> = profile
+            .classes
+            .iter()
+            .map(|c| {
+                let name = c.class.as_str().rsplit(['#', '/']).next().unwrap();
+                (name, c.geometry_nodes)
+            })
+            .collect();
+        nodes.sort_unstable();
+        assert_eq!(
+            nodes,
+            [
+                ("Address", false),
+                ("Geometry", true),
+                ("LineString", false),
+                ("Point", false)
+            ]
+        );
+    }
+}
+
+/// #1815: a link in a graph that the reader may not read holds no geometry for them.
+#[test]
+fn geometry_nodes_are_told_in_the_graphs_read() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .update(
+            "PREFIX ex: <http://example.org/> PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+             INSERT DATA {
+               GRAPH ex:shapes { ex:g1 a geo:Geometry . ex:g2 a geo:Geometry . ex:b geo:hasGeometry ex:g2 }
+               GRAPH ex:links { ex:a geo:hasGeometry ex:g1 } }",
+        )
+        .unwrap();
+    let nodes = |graphs: &[&str]| {
+        let readable = ReadableGraphs {
+            default_graph: false,
+            named: graphs
+                .iter()
+                .map(|g| NamedNode::new_unchecked(format!("{EX}{g}")))
+                .collect(),
+        };
+        let options = ProfileOptions::default();
+        let profile = engine.dataset_profile_of(options, Some(&readable), None);
+        profile.unwrap().classes[0].geometry_nodes
+    };
+    assert!(nodes(&["shapes", "links"]));
+    assert!(!nodes(&["shapes"]));
 }

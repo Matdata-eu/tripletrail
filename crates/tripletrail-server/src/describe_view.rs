@@ -1787,6 +1787,9 @@ pub(crate) fn build(
     }
 
     let mut keys = HashSet::new();
+    // The rows of property shapes that only check the data, with no layout of their own
+    // (#1737), by key: the generated group their values belong in.
+    let mut unlaid: HashMap<String, &str> = HashMap::new();
     // The rows widgets draw from (`rd:figures`, `rd:table`, `rd:markers`, `rd:posts`): read
     // even when hidden, and kept for the widget, by key.
     let sh_property = sh("property");
@@ -2205,11 +2208,21 @@ pub(crate) fn build(
             };
             let label = ctx
                 .shape_text(p, &sh("name"))
-                .or_else(|| simple.is_some().then(|| ctx.label(&property)).flatten())
                 .unwrap_or_else(|| match &simple {
-                    Some(_) => local_name(property.as_str()).to_owned(),
+                    Some(_) => {
+                        let name = ctx
+                            .label(&property)
+                            .unwrap_or_else(|| local_name(property.as_str()).to_owned());
+                        // The direction, as Explore shows it (#1735).
+                        if inverse { format!("← {name}") } else { name }
+                    }
                     None => path.sparql(true),
                 });
+            let own_group = if terms.iter().all(|t| matches!(t, Term::Literal(_))) {
+                "Group-Attributes"
+            } else {
+                "Group-Links"
+            };
             let row = Row {
                 path: simple.is_none().then(|| path.sparql(false)),
                 viewer: viewer(named.as_deref(), &values),
@@ -2246,7 +2259,7 @@ pub(crate) fn build(
             }
             if figure_keys.contains(key.as_str()) {
                 figures.insert(
-                    key,
+                    key.clone(),
                     Row {
                         shown: true,
                         ..row.clone()
@@ -2259,6 +2272,9 @@ pub(crate) fn build(
                 group => {
                     if key_info {
                         badges.push(row.clone());
+                    }
+                    if group.is_none() && !tripletrail::shapes::has_layout(shapes, p) {
+                        unlaid.insert(key, own_group);
                     }
                     let g = group_of(&mut groups, &ctx, group, f64::MAX);
                     groups[g].rows.push(row);
@@ -2358,6 +2374,23 @@ pub(crate) fn build(
                     || !r.refs.is_empty()
                     || r.params.iter().any(|(_, v)| !v.is_empty()))
         });
+    }
+    // Where no other row of the own shapes has a layout either, those rows join the generated
+    // groups, which stay as they are (#1737).
+    let is_unlaid = |r: &Row| r.key.as_ref().is_some_and(|k| unlaid.contains_key(k));
+    let generated_only = groups.iter().all(|g| match &g.iri {
+        Some(i) => matches!(
+            i.as_str().strip_prefix(TTS),
+            Some("Group-Attributes" | "Group-Links" | "Group-DataStatus")
+        ),
+        None => g.rows.iter().all(is_unlaid),
+    });
+    if generated_only && let Some(i) = groups.iter().position(|g| g.iri.is_none()) {
+        for row in std::mem::take(&mut groups[i].rows) {
+            let group = unlaid[row.key.as_deref().unwrap_or_default()];
+            let g = group_of(&mut groups, &ctx, Some(tts(group)), f64::MAX);
+            groups[g].rows.push(row);
+        }
     }
     groups.retain(|g| !g.rows.is_empty());
     for g in &mut groups {
@@ -4271,7 +4304,7 @@ fn html_connections(
     let (cx, cy) = (w / 2.0, h / 2.0);
     let _ = write!(
         out,
-        "<figure class=\"connections\"><svg class=\"sketch\" viewBox=\"0 0 {w} {h}\" role=\"img\" aria-label=\"{} connected {}\">",
+        "<figure class=\"connections\"><svg class=\"sketch\" viewBox=\"0 0 {w} {h}\" role=\"group\" aria-label=\"{} connected {}\">",
         spokes.len(),
         if spokes.len() == 1 {
             "section"
@@ -4625,7 +4658,7 @@ fn html_topology(out: &mut String, links: &PageLinks<'_>, r: &Row, own: &NamedNo
     }
     let _ = write!(
         out,
-        "<figure class=\"topology\"><svg class=\"sketch topo\" viewBox=\"0 0 {w} {h}\" role=\"img\" \
+        "<figure class=\"topology\"><svg class=\"sketch topo\" viewBox=\"0 0 {w} {h}\" role=\"group\" \
          aria-label=\"Topology around the element: {} elements, {} net relations\">\
          <defs><marker id=\"mg-arrow\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" \
          orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" fill=\"context-stroke\"/></marker></defs>",
@@ -5721,7 +5754,7 @@ svg.map .context circle{fill:var(--muted)}svg.map .context .line{stroke:var(--mu
 svg.map .context .area{fill:var(--muted);fill-opacity:.12;stroke:var(--muted)}";
 
 /// The map of the geometries: an SVG drawing of them (no base map, so the page needs no tiles
-/// from elsewhere), and for geographic coordinates a link to OpenStreetMap at their centre.
+/// from elsewhere), and a link to OpenStreetMap at their centre.
 /// Coordinates of the interactive map's GeoJSON at most, in all.
 const MAX_LIVE_POINTS: usize = 20_000;
 
@@ -5930,15 +5963,40 @@ fn map(out: &mut String, own: &[Geometry], context: &[Geometry], links: &PageLin
              <script type=\"module\" src=\"{scripts}describe-map.js\"></script>"
         );
     }
-    if geographic {
+    if let Some((centre, zoom)) = on_the_map(geometries.iter().map(|(g, _)| *g)) {
         let _ = write!(
             out,
             "<div class=\"more\"><a href=\"https://www.openstreetmap.org/?mlat={lat:.6}&amp;mlon={lon:.6}#map={zoom}/{lat:.6}/{lon:.6}\">Open in OpenStreetMap</a></div>",
             lat = centre.y,
             lon = centre.x,
-            zoom = osm_zoom(b.width().max(b.height()))
         );
     }
+}
+
+/// The centre in longitude/latitude, and the zoom, of a map that shows the geometries: those
+/// whose CRS can be converted, and that are on the globe.
+fn on_the_map<'a>(
+    geometries: impl IntoIterator<Item = &'a Geometry>,
+) -> Option<(geo::Coord<f64>, u32)> {
+    use geo::BoundingRect;
+    let bounds = geometries
+        .into_iter()
+        .filter_map(|g| crate::lon_lat::lon_lat(&g.geom)?.bounding_rect())
+        .filter(|r| {
+            [r.min(), r.max()]
+                .iter()
+                .all(|c| c.x.abs() <= 360.0 && c.y.abs() <= 90.0)
+        })
+        .reduce(|a, b| {
+            geo::Rect::new(
+                geo::coord! { x: a.min().x.min(b.min().x), y: a.min().y.min(b.min().y) },
+                geo::coord! { x: a.max().x.max(b.max().x), y: a.max().y.max(b.max().y) },
+            )
+        })?;
+    Some((
+        bounds.center(),
+        osm_zoom(bounds.width().max(bounds.height())),
+    ))
 }
 
 /// The OpenStreetMap zoom that shows `span` degrees: a tile is 360 / 2^zoom degrees wide, and
