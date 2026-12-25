@@ -1553,6 +1553,33 @@ fn past_the_grant(e: &tripletrail::store::DatasetError) -> bool {
     )
 }
 
+/// A fault of the server that says its disk is full is a 507, as a write over the dataset's own
+/// quota is, and says what to do.
+fn disk_full(status: u16, message: String) -> (u16, String) {
+    // As Linux and macOS, and Windows, say it, and Rust for an error without a system's code.
+    let full = [
+        "No space left on device",
+        "Disk quota exceeded",
+        "not enough space on the disk",
+        "no storage space",
+    ];
+    if status != 500 || !full.iter().any(|f| message.contains(f)) {
+        return (status, message);
+    }
+    // See `persist::Durable` in the store.
+    let then = if message.contains("an earlier write to the write-ahead log failed") {
+        "free space on it, then restart the server"
+    } else {
+        "free space on it, then write again"
+    };
+    (
+        507,
+        format!(
+            "The server's disk is full, so nothing was written: {then}; reads still work ({message})"
+        ),
+    )
+}
+
 impl From<tripletrail::Error> for HttpError {
     fn from(e: tripletrail::Error) -> Self {
         let message = e.to_string();
@@ -2308,6 +2335,7 @@ fn handle(state: &Arc<State>, mut request: Request) {
         routed => routed,
     };
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
+        let (status, message) = disk_full(status, message);
         context.trip = metrics::Trip::of_error(status, &message);
         // The map's queries were all busy (#1544), or a dataset is still being opened
         // (#1580): a turn comes soon.
