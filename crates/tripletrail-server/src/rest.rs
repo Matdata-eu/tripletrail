@@ -492,19 +492,19 @@ fn features(
         .iter()
         .filter_map(|r| Some(format!("<{}>", r.get("id")?.as_str()?)))
         .collect();
-    let mut found: HashMap<String, Vec<String>> = HashMap::new();
+    let mut found: HashMap<String, Vec<Term>> = HashMap::new();
     if !ids.is_empty() {
         let query = format!(
-            "SELECT DISTINCT ?f (<{GEOF}asGeoJSON>(?w) AS ?g) WHERE {{ VALUES ?f {{ {} }} {} }}",
+            "SELECT DISTINCT ?f ?w WHERE {{ VALUES ?f {{ {} }} {} }}",
             ids.join(" "),
             ways.only("?f", &ids).pattern("?f", "?w")
         );
         for row in run(entry, &query, timeout, view)? {
-            if let (Some(Term::NamedNode(f)), Some(Term::Literal(g))) = (&row[0], &row[1]) {
+            if let (Some(Term::NamedNode(f)), Some(w @ Term::Literal(_))) = (&row[0], &row[1]) {
                 found
                     .entry(f.as_str().to_owned())
                     .or_default()
-                    .push(g.value().to_owned());
+                    .push(w.clone());
             }
         }
     }
@@ -516,12 +516,28 @@ fn features(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let mut texts = found.remove(&id).unwrap_or_default();
-            texts.sort();
-            let mut parts: Vec<Value> = texts
+            let geoms: Vec<_> = found
+                .remove(&id)
+                .unwrap_or_default()
                 .iter()
-                .filter_map(|t| serde_json::from_str(t).ok())
+                .filter_map(tripletrail::geo::parse_wkt_literal)
                 .collect();
+            let mut parts: Vec<Value> = if let [one] = &geoms[..] {
+                tripletrail::geo::as_geojson_value(one, None)
+                    .into_iter()
+                    .collect()
+            } else {
+                let mut texts: Vec<_> = geoms
+                    .iter()
+                    .filter_map(|g| tripletrail::geo::as_geojson(g))
+                    .collect();
+                texts.sort();
+                texts.dedup();
+                texts
+                    .iter()
+                    .filter_map(|t| serde_json::from_str(t).ok())
+                    .collect()
+            };
             let geometry = match parts.len() {
                 0 => Value::Null,
                 1 => parts.swap_remove(0),

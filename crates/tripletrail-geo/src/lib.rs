@@ -58,7 +58,7 @@ pub use functions::{
     Func, FunctionTable, GEOF, ST, function, function_table, line_metres, register, register_with,
     register_with_source, strict_crs, with_strict_crs,
 };
-pub use geosparql11::{aggregate_functions, as_geojson};
+pub use geosparql11::{aggregate_functions, as_geojson, as_geojson_value};
 pub use hash::{FastBuildHasher, SampledHasher};
 pub use jena::{JENA_EARTH_RADIUS, metres_in_unit};
 pub use literal::{
