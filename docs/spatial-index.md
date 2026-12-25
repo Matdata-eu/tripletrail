@@ -74,11 +74,12 @@ still computes its own.
 A join on a geometry that a `BIND` computes with a `geof:` or `st:` function, such as
 `BIND(geof:buffer(?rw, 500, uom:metre) AS ?buf) FILTER(geof:sfWithin(?w, ?buf))`, evaluates the
 side with the `BIND` once, and each computed geometry then searches the index as a constant one
-does (#1796). It does not matter where in the group the `BIND` stands, as long as what it reads
+does (#1796). The call written in the FILTER itself,
+`FILTER(geof:sfWithin(?w, geof:buffer(?rw, 500, uom:metre)))`, is planned the same way (#1914). It does not matter where in the group the `BIND` stands, as long as what it reads
 is not connected to the other geometry. The evaluator still tests every pair when that side has
-more than 10,000 rows by the estimate, when the `BIND` gives no value for one of them, when it
-stands in a sub-select or under an `OPTIONAL`, when the call is written in the FILTER itself,
-and for the tests that hold between empty geometries (`sfEquals`).
+more than 10,000 rows by the estimate, when the call gives no value for one of them, when the `BIND`
+stands in a sub-select or under an `OPTIONAL`, when both geometries of the test are calls written
+in the FILTER, and for the tests that hold between empty geometries (`sfEquals`).
 
 It then replaces `FILTER(e) { P }` with `FILTER(e') { VALUES ?w { candidates } P }`. Every
 candidate has passed the test itself, on the geometry parsed once for the index, so the test is
