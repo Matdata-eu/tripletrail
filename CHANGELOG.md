@@ -11,6 +11,12 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
 [`changelog.d/`](changelog.d/README.md): while `Cargo.toml` names a released version,
 `.github/scripts/release-notes.sh --check` refuses entries left there.
 
+### Fixed
+
+- A GeoSPARQL function of two geometries in different coordinate systems does a bounded amount of work
+  for every geometry. `st:ST_Segmentize` gives no value when it would add more than 10 million points
+  (#1966).
+
 ## 0.7.1 - 2026-12-24
 
 Four fixes: distances that came back empty in some joins, faster filtered feature lists on the map, a rare crash during an online compaction, and a replica that said too early that it was caught up. The store format is unchanged: 0.7.1 opens 0.7.0 datasets as they are.
