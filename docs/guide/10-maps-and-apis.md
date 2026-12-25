@@ -2092,6 +2092,10 @@ curl -s http://localhost:7878/ds/api/openapi.yaml | grep '^openapi'
 openapi: 3.1.0
 ```
 
+Each class has three schemas there: `Station` for a record as it is read, `StationInput` for the
+body of a `POST` or `PUT`, and `StationPatch` for that of a `PATCH`. So a generated client can
+send only the keys that it wants to write.
+
 The API writes too. `POST` adds a record, with its IRI as `id`; `PATCH` changes the keys it
 names, `PUT` replaces them all and `DELETE` removes the record:
 
