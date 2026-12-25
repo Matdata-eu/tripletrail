@@ -46,6 +46,7 @@ mod xlsx_extras;
 mod xml;
 mod yaml;
 
+pub use archive::shapefiles;
 pub use correlate::correlate;
 pub use database::{
     Condition, DatabaseCall, Databases, OneOf, Op, Query as DatabaseQuery, Rows, Select,
@@ -636,25 +637,33 @@ impl FxService {
             Format::Kml => features::kml(bytes, options, &mut sink)?,
             Format::Gpx => features::gpx(bytes, options, &mut sink)?,
             Format::Shapefile => match &source.location {
-                // The reader opens the .shx and .dbf next to the .shp itself.
+                Some((name, _)) if options.get("from-archive").is_some() => {
+                    let files = dbf::Files::Memory {
+                        name,
+                        shp: bytes,
+                        beside: &source.beside,
+                    };
+                    features::shapefile(&files, options, &mut sink)?
+                }
+                // The reader opens the files next to the .shp itself.
                 Some((location, path))
-                    if options.get("from-archive").is_none()
-                        && !source.remote
-                        && !location.starts_with(sources::UPLOAD) =>
+                    if !source.remote && !location.starts_with(sources::UPLOAD) =>
                 {
-                    // The files next to it are read under the same rules: a link there to a
-                    // file outside the allowed directories is denied.
+                    // They are read under the same rules: a link there to a file outside the
+                    // allowed directories is denied.
                     for ext in dbf::SIBLINGS {
                         let sibling = path.with_extension(ext);
                         if sibling.symlink_metadata().is_ok() {
                             sources::resolve(&self.config, &sibling.to_string_lossy())?;
                         }
                     }
-                    features::shapefile(path, options, &mut sink)?
+                    features::shapefile(&dbf::Files::Disk(path), options, &mut sink)?
                 }
                 _ => {
                     return Err(FxError::Unsupported(
-                        "a Shapefile from content, a URL or an archive (give its .shp file)".into(),
+                        "a .shp file from a URL or content, without the .shx and .dbf files that \
+                         belong to it (put them in one zip, and read that with from-archive)"
+                            .into(),
                     ));
                 }
             },

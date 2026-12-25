@@ -100,7 +100,8 @@ window.TripleTrailImport = (function () {
     return maxBytes[ds];
   }
 
-  async function read(f) {
+  /** Sends `f` to the server and shows its draft; `entry` names the file to read in an archive. */
+  async function read(f, entry) {
     forget();
     const work = $("imp-work");
     fill(work, el("p", { class: "muted loading" }, "Reading " + f.name + "…"));
@@ -125,12 +126,13 @@ window.TripleTrailImport = (function () {
       sample = true;
     }
     try {
-      upload = JSON.parse(await send("POST", base() + "?name=" + encodeURIComponent(name), body));
+      upload = JSON.parse(await send("POST", base() + "?name=" + encodeURIComponent(name) + (entry ? "&file=" + encodeURIComponent(entry) : ""), body));
     } catch (e) {
       fill(work, el("p", { class: "error" }, e.message), next());
       return;
     }
-    Object.assign(upload, { file: f, sample, body });
+    // `entry`: what is read in an archive.
+    Object.assign(upload, { entry: upload.file, file: f, sample, body });
     show();
   }
 
@@ -158,10 +160,10 @@ window.TripleTrailImport = (function () {
     status("Reading…");
     try {
       const u = JSON.parse(await send("POST", base() + "?name=" + encodeURIComponent(was.name) + "&options=" + encodeURIComponent(options)
-        + "&namespace=" + encodeURIComponent($("imp-ns").value.trim()), was.body));
+        + "&namespace=" + encodeURIComponent($("imp-ns").value.trim()) + (was.entry ? "&file=" + encodeURIComponent(was.entry) : ""), was.body));
       if (upload !== was) { send("DELETE", base() + "/" + u.id).catch(() => { /* gone already */ }); return; }
       forget();
-      upload = Object.assign(u, { file: was.file, sample: was.sample, body: was.body });
+      upload = Object.assign(u, { entry: u.file, file: was.file, sample: was.sample, body: was.body });
       show();
       $("imp-separator").focus();
     } catch (e) {
@@ -244,9 +246,22 @@ window.TripleTrailImport = (function () {
       out);
   }
 
+  /** The name of what is read, without its extension: the file's, or that of the one in the zip. */
+  const stem = () => (upload.entry || upload.name).split("/").pop().replace(/\.[^.]*$/, "").replace(/[^A-Za-z0-9._-]/g, "_");
+
+  /** What is read of a zipped shapefile, with a choice when the zip holds more than one. */
+  function shapefile(u) {
+    if (!u.entry) return null;
+    if (u.shapefiles.length < 2) return el("p", { class: "muted small", id: "imp-shp" }, "Reads the shapefile " + u.entry + ".");
+    return el("p", { class: "small", id: "imp-shp" },
+      el("label", {}, `Shapefile, of the ${u.shapefiles.length} in the file `,
+        el("select", { onchange: (e) => read(u.file, e.target.value) },
+          u.shapefiles.map((s) => el("option", { value: s, selected: s === u.entry }, s)))));
+  }
+
   function show() {
     const u = upload;
-    const graph = "urn:import:" + u.name.replace(/\.[^.]*$/, "");
+    const graph = "urn:import:" + stem();
     const schemaNames = { xsd: "an XML Schema", "json-schema": "a JSON Schema", openapi: "an OpenAPI document" };
     fill($("imp-work"),
       el("div", { class: "card imp-card" },
@@ -256,6 +271,7 @@ window.TripleTrailImport = (function () {
           el("span", { class: "grow" }),
           el("button", { class: "btn small", type: "button", onclick: () => { forget(); fill($("imp-work")); } }, "Forget the file")),
         u.sample ? el("p", { class: "error", id: "imp-sample" }, `${u.file.name} is ${ui.fmtBytes(u.file.size)}, more than the import keeps in memory: the query is drafted from its first ${ui.fmtBytes(u.bytes)}. Save it as a lift query or download it, and lift the whole file with tripletrail lift or a pipeline.`) : null,
+        shapefile(u),
         u.schema ? el("p", { class: "muted small", id: "imp-schema" }, `The file names ${schemaNames[u.schema.kind] || "a schema"}` + (u.schema.location ? ": " + u.schema.location : "") + ". Generating an ontology and shapes from it is a step of its own (schema to RDF).") : null,
         el("details", { open: true }, el("summary", {}, "The file as triples" + (u.truncated ? " (the first ones)" : "")),
           el("pre", { class: "imp-tree", id: "imp-tree" }, u.tree))),
@@ -444,14 +460,14 @@ window.TripleTrailImport = (function () {
     let list = [];
     try { list = JSON.parse(await wsSend("GET", WS) || "{}").workspaces || []; }
     catch (e) { fail(e); return; }
-    const stem = upload.name.replace(/\.[^.]*$/, "");
+    const name = stem();
     const pick = el("select", { id: "imp-ws", "aria-label": "Workspace" },
       el("option", { value: "" }, "A new workspace: lift " + upload.name),
       list.map((w) => el("option", { value: w.id }, w.name || w.id)));
     fill(out, el("h2", {}, "Save as lift query"),
-      el("p", { class: "muted small" }, `Writes lift/${stem}.rq, reading lift/${upload.name}` + (upload.sample ? "" : ", the file beside it") + `, and a lift step into graph ${$("imp-graph").value.trim()} in the workspace's pipeline.yaml.`),
+      el("p", { class: "muted small" }, `Writes lift/${name}.rq, reading lift/${upload.name}` + (upload.sample ? "" : ", the file beside it") + `, and a lift step into graph ${$("imp-graph").value.trim()} in the workspace's pipeline.yaml.`),
       el("div", { class: "sb-actions" }, el("label", {}, "Workspace ", pick),
-        el("button", { class: "btn primary", type: "button", id: "imp-ws-save", onclick: () => saveInto(pick.value, stem) }, "Save")),
+        el("button", { class: "btn primary", type: "button", id: "imp-ws-save", onclick: () => saveInto(pick.value, name) }, "Save")),
       el("p", { class: "small", id: "imp-ws-msg", role: "status" }));
     out.hidden = false;
   }
@@ -487,7 +503,7 @@ window.TripleTrailImport = (function () {
   /** The query as a lift query: it reads the file by its name instead of the upload. */
   function download() {
     const text = liftQuery(upload.name);
-    const a = el("a", { href: URL.createObjectURL(new Blob([text], { type: "application/sparql-query" })), download: upload.name.replace(/\.[^.]*$/, "") + ".rq" });
+    const a = el("a", { href: URL.createObjectURL(new Blob([text], { type: "application/sparql-query" })), download: stem() + ".rq" });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }

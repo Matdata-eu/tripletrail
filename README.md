@@ -139,10 +139,11 @@ SQL query, so they work on any data model:
 
 ```sparql
 PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 PREFIX ex:  <http://example.com/>
 SELECT ?seq ?node ?edge ?agg_cost WHERE {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_dijkstra ;
+    [] tt:function pgr:pgr_dijkstra ;
        pgr:start_vid ex:a ; pgr:end_vid ex:d ;
        pgr:seq ?seq ; pgr:node ?node ; pgr:edge ?edge ; pgr:agg_cost ?agg_cost .
     { SELECT ?id ?source ?target ?cost WHERE {

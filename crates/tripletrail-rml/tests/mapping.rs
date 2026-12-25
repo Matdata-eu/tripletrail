@@ -868,6 +868,37 @@ fn logical_targets_get_their_quads() {
     );
 }
 
+/// #1896: the message names the context and the way out, as a load's does.
+#[test]
+fn a_target_with_a_remote_json_ld_context_is_refused_clearly() {
+    let mapping = Mapping::parse_turtle(
+        &format!(
+            r#"{PREFIXES}
+            @prefix formats: <http://www.w3.org/ns/formats/> .
+            <#S> rmln:logicalSource [ rmln:source [ a rmln:RelativePathSource ; rmln:path "stations.csv" ] ;
+                                      rmln:referenceFormulation rmln:CSV ] ;
+              rmln:subjectMap [ rmln:template "http://ex.org/station/{{id}}" ;
+                rmln:logicalTarget [ a rmln:LogicalTarget ;
+                  rmln:target [ a rmln:FilePath ; rmln:path "out.jsonld" ] ;
+                  rmln:serialization formats:JSON-LD ] ] ;
+              rmln:predicateObjectMap [ rmln:predicate ex:name ; rmln:objectMap [ rmln:reference "name" ] ] ."#
+        ),
+        Some("http://ex.org/base/"),
+    )
+    .unwrap();
+    let remote = r#"{"@context": "https://context.invalid/c", "@id": "urn:x", "name": "x"}"#;
+    let error = tripletrail_rml::read_target(&mapping.targets[0], remote.into())
+        .unwrap_err()
+        .to_string();
+    for part in [
+        "https://context.invalid/c",
+        "TripleTrail does not fetch remote JSON-LD contexts",
+        "Put the context in the file, or convert the file to Turtle or N-Triples first",
+    ] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
+}
+
 #[test]
 fn gather_maps_make_lists_and_containers() {
     let out = lines(

@@ -1,3 +1,4 @@
+use crate::crs::is_web_mercator;
 use crate::geosparql11::literal_like;
 use crate::literal::{Crs, Geom, parse_wkt_literal, wkt_literal};
 use geo::algorithm::dimensions::Dimensions;
@@ -389,6 +390,41 @@ fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
     Some(moved)
 }
 
+/// A Web Mercator geometry in longitude and latitude, for the measures in metres (#1795): its
+/// edges are straight in the projection, so the long ones are densified first, to about a
+/// kilometre.
+pub(crate) fn on_the_ground(g: &Geom) -> Option<Geom> {
+    const STEP: f64 = DENSIFY_DEGREES * 111_320.0;
+    if g.surface.is_some() {
+        return crate::crs::transform_geom(g, &Crs::Crs84);
+    }
+    let r = g.geometry.bounding_rect()?;
+    let step = STEP.max(2.0 * (r.width() + r.height()) / DENSIFY_POINTS);
+    let dense = crate::postgis::densify(&g.geometry, step);
+    Some(Geom::new(
+        crate::crs::transform(&dense, &g.crs, &Crs::Crs84)?,
+        Crs::Crs84,
+    ))
+}
+
+/// The distance in metres of `geof:distance`: measured in the CRS of `a`, as GeoSPARQL 1.1
+/// has it, and on the ground when that is Web Mercator (#1795).
+pub(crate) fn distance_in_metres(a: &Geom, b: &Geom) -> Option<f64> {
+    if !is_web_mercator(&a.crs) || same_space(a, b) {
+        return metric_distance(a, &*aligned(a, b)?);
+    }
+    if strict_crs() {
+        return None;
+    }
+    // `b` straight into longitude and latitude, not by way of Web Mercator.
+    let a = on_the_ground(a)?;
+    if b.crs.is_geographic() {
+        metric_distance(&a, b)
+    } else {
+        metric_distance(&a, &crate::crs::transform_geom(b, &Crs::Crs84)?)
+    }
+}
+
 /// The geometry and the unit of a measure that takes one (GeoSPARQL 1.1's `geof:length`,
 /// `geof:area`, `geof:perimeter`, `geof:size`): `(geometry)` or `(geometry, unit)` (#786).
 fn measured(args: &[Term]) -> Option<(&Term, Option<&Term>)> {
@@ -498,16 +534,22 @@ fn point_metric_distance(p: Point<f64>, g: &Geometry<f64>) -> Option<f64> {
     }
 }
 
+/// The distance in the plane of the projected CRS both are in, from the CRS's own unit to
+/// metres; `None` when the unit is not known (#529).
+pub(crate) fn planar_distance(a: &Geom, b: &Geom) -> Option<f64> {
+    Some(Euclidean.distance(&a.geometry, &b.geometry) * crate::crs::metres_per_unit(&a.crs)?)
+}
+
+/// The distance in metres between two geometries in one coordinate space.
 pub(crate) fn metric_distance(a: &Geom, b: &Geom) -> Option<f64> {
     if !one_space(a, b) {
         return None;
     }
+    if is_web_mercator(&a.crs) {
+        return metric_distance(&on_the_ground(a)?, &on_the_ground(b)?);
+    }
     if !a.crs.is_geographic() {
-        // Planar, in the CRS's own unit: converted to metres, or none when the unit is not
-        // known (#529).
-        return Some(
-            Euclidean.distance(&a.geometry, &b.geometry) * crate::crs::metres_per_unit(&a.crs)?,
-        );
+        return planar_distance(a, b);
     }
     match (&a.geometry, &b.geometry) {
         (Geometry::Point(p), g) | (g, Geometry::Point(p)) => point_metric_distance(*p, g),
@@ -909,6 +951,10 @@ fn metric_length(g: &Geom) -> f64 {
     }
     if g.crs.is_geographic() {
         geodesic(&g.geometry)
+    } else if is_web_mercator(&g.crs)
+        && let Some(ground) = on_the_ground(g)
+    {
+        geodesic(&ground.geometry)
     } else {
         planar(&g.geometry)
     }
@@ -1034,11 +1080,11 @@ pub fn function_table() -> FunctionTable {
                 _ => return None,
             };
             let (a, b) = (geom(a)?, geom(b)?);
-            let b = aligned(&a, &b)?;
             match unit_iri(unit)? {
-                "metre" => double(metric_distance(&a, &b)?),
-                "kilometre" => double(metric_distance(&a, &b)? / 1000.0),
+                "metre" => double(distance_in_metres(&a, &b)?),
+                "kilometre" => double(distance_in_metres(&a, &b)? / 1000.0),
                 "degree" if a.crs.is_geographic() => {
+                    let b = aligned(&a, &b)?;
                     double(Euclidean.distance(&a.geometry, &b.geometry))
                 }
                 _ => None,
@@ -1395,6 +1441,14 @@ pub fn function_table() -> FunctionTable {
             }
             let parts = match (unit_iri(unit)?, g.crs.is_geographic()) {
                 ("metre", true) => metre_buffer(&g.geometry, r)?,
+                ("metre", false) if is_web_mercator(&g.crs) => {
+                    let ground = on_the_ground(&g)?;
+                    let grown = Geometry::MultiPolygon(metre_buffer(&ground.geometry, r)?);
+                    match crate::crs::transform(&grown, &Crs::Crs84, &g.crs)? {
+                        Geometry::MultiPolygon(parts) => parts,
+                        _ => return None,
+                    }
+                }
                 ("metre", false) => {
                     buffer_parts(&g.geometry, r / crate::crs::metres_per_unit(&g.crs)?)
                 }
@@ -1507,7 +1561,7 @@ pub fn function_table() -> FunctionTable {
                 return None;
             };
             match &l.geometry {
-                // Measured as one line, as the `rail:` functions measure it (#787).
+                // Measured as one line, as `tt:locate` measures it (#787).
                 Geometry::MultiLineString(_) => double(crate::rail::multi_line_locate(&l, p.0)?),
                 g => double(as_linestring(g)?.line_locate_point(&p)?),
             }
@@ -2052,6 +2106,62 @@ mod tests {
                 None
             );
         }
+    }
+
+    /// Web Mercator's unit is a metre at the equator only: the measures in metres are taken
+    /// on the ground, whichever geometry comes first (#1795).
+    #[test]
+    fn web_mercator_measures_are_metres_on_the_ground() {
+        let merc = "<http://www.opengis.net/def/crs/EPSG/0/3857> ";
+        let metre: Term = NamedNode::new_unchecked(format!("{UOM}metre")).into();
+        let g = |name: &str, args: &[Term]| f(call(&format!("{GEOF}{name}"), args));
+        let (m, c) = (
+            wkt(&format!("{merc}POINT(523258.3 6602940.6)")),
+            wkt("POINT(4.7005 50.8814)"),
+        );
+        // The reference is pyproj's Geod(ellps="WGS84").inv.
+        for (a, b) in [(&m, &c), (&c, &m)] {
+            let d = g("distance", &[a.clone(), b.clone(), metre.clone()]);
+            assert!((d - 1638.5).abs() < 0.1, "{d}");
+        }
+        // The same in Web Mercator on both sides, and with one in Lambert 72.
+        let to = |g: &Term, code: u32| {
+            let crs =
+                NamedNode::new_unchecked(format!("http://www.opengis.net/def/crs/EPSG/0/{code}"));
+            call(&format!("{GEOF}transform"), &[g.clone(), crs.into()]).expect("transform")
+        };
+        for other in [to(&c, 3857), to(&c, 31370)] {
+            let d = g("distance", &[m.clone(), other, metre.clone()]);
+            assert!((d - 1638.5).abs() < 0.1, "{d}");
+        }
+        // Lengths, areas and perimeters are those of the geometry in CRS84.
+        let line = wkt("LINESTRING(4.70 50.88, 4.705 50.885, 4.71 50.88)");
+        let area = wkt("POLYGON((4.70 50.88, 4.71 50.88, 4.71 50.89, 4.70 50.89, 4.70 50.88))");
+        for (name, shape) in [
+            ("metricLength", &line),
+            ("length", &line),
+            ("metricArea", &area),
+            ("metricPerimeter", &area),
+            ("metricSize", &area),
+        ] {
+            let (there, here) = (
+                g(name, &[to(shape, 3857)]),
+                g(name, std::slice::from_ref(shape)),
+            );
+            assert!((there - here).abs() < here * 1e-6, "{name}: {there} {here}");
+        }
+        // A buffer of 100 m reaches 100 m: 158 units there.
+        let buffered = call(
+            &format!("{GEOF}buffer"),
+            &[m.clone(), Literal::from(100.0).into(), metre],
+        );
+        let b = parse_wkt_literal(&buffered.expect("buffer")).expect("wkt");
+        assert!(is_web_mercator(&b.crs));
+        let r = b.geometry.bounding_rect().expect("box");
+        assert!((r.width() / 2.0 - 158.3).abs() < 0.5, "{}", r.width());
+        // ST_Distance and ST_Length stay in the plane, as in PostGIS.
+        let planar = f(call(&format!("{ST}ST_Distance"), &[m, to(&c, 3857)]));
+        assert!((planar - 2599.1).abs() < 0.1, "{planar}");
     }
 
     #[test]

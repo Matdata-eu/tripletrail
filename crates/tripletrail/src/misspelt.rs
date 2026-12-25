@@ -42,6 +42,8 @@ fn known() -> &'static BTreeSet<String> {
             crate::vector::VECTOR,
             crate::temporal::PERIOD,
             crate::owltime::PARTS,
+            // A stored network's query, read as data by the pgr SERVICE.
+            "http://w3id.org/tripletrail/fn#edgeQuery",
         ];
         names
             .chain(fixed.into_iter().map(str::to_owned))
@@ -82,19 +84,27 @@ fn nearest(ns: &str, local: &str) -> Option<String> {
 
 /// The warning for a call of `iri`, a function outside [`NAMESPACES`] that none of `known`
 /// is (#897): it is evaluated as an error, as in Jena. Names the one of `known` in the same
-/// namespace that is nearest, as [`nearest`] does.
+/// namespace that is nearest, as [`nearest`] does. For a name in `rail:`, whose functions are in
+/// `tt:` and `pgr:` now (#1934), the nearest one there.
 pub(crate) fn unknown_function<'a>(iri: &str, known: impl Iterator<Item = &'a str>) -> String {
     let split_at = iri.rfind(['#', '/']).map_or(0, |i| i + 1);
     let (ns, local) = iri.split_at(split_at);
+    let spaces: &[&str] = if ns == tripletrail_geo::RAIL {
+        &[crate::ttfn::MG, tripletrail_pgr::PGR]
+    } else if ns.is_empty() {
+        &[]
+    } else {
+        &[ns]
+    };
     let near = known
-        .filter_map(|n| n.strip_prefix(ns).filter(|_| !ns.is_empty()))
-        .map(|candidate| (distance(local, candidate), candidate))
-        .filter(|(d, _)| *d <= 2)
+        .filter_map(|n| Some((n, spaces.iter().find_map(|ns| n.strip_prefix(ns))?)))
+        .map(|(n, candidate)| (distance(local, candidate), candidate, n))
+        .filter(|(d, ..)| *d <= 2)
         .min()
-        .map(|(_, c)| c);
+        .map(|(_, _, n)| n);
     match near {
         Some(n) => format!(
-            "unknown function <{iri}> evaluated as an error (its value unbound); did you mean <{ns}{n}>?"
+            "unknown function <{iri}> evaluated as an error (its value unbound); did you mean <{n}>?"
         ),
         None => format!("unknown function <{iri}> evaluated as an error (its value unbound)"),
     }
@@ -309,6 +319,15 @@ mod tests {
                 "unknown function <{geof}sfIntersect> evaluated as an error (its value \
                  unbound); did you mean <{geof}sfIntersects>?"
             )
+        );
+        // Our own names moved from rail: to tt: (#1934).
+        let own = [
+            "http://w3id.org/tripletrail/rail#locate",
+            "http://w3id.org/tripletrail/fn#locate",
+        ];
+        assert!(
+            unknown_function("http://w3id.org/tripletrail/rail#locat", own.into_iter())
+                .ends_with("did you mean <http://w3id.org/tripletrail/fn#locate>?")
         );
         // Another namespace's name is not offered, however near.
         assert_eq!(

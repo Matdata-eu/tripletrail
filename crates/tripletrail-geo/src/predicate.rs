@@ -6,7 +6,7 @@
 //! of the literal text, or result literal.
 
 use crate::fast;
-use crate::functions::{GEOF, ST, aligned, metric_distance, one_space};
+use crate::functions::{GEOF, ST, aligned, distance_in_metres, metric_distance, one_space};
 use crate::literal::Geom;
 use geo::BoundingRect;
 use geo::line_measures::{Distance, Euclidean};
@@ -154,11 +154,11 @@ pub fn geom_predicate(iri: &str) -> Option<GeomPredicate> {
                     Some(Term::NamedNode(n)) => n.as_str().strip_prefix(UOM)?,
                     _ => return None,
                 };
-                let b = &*aligned(a, b)?;
                 match unit {
-                    "metre" => metric_distance(a, b),
-                    "kilometre" => Some(metric_distance(a, b)? / 1000.0),
+                    "metre" => distance_in_metres(a, b),
+                    "kilometre" => Some(distance_in_metres(a, b)? / 1000.0),
                     "degree" if a.crs.is_geographic() => {
+                        let b = &*aligned(a, b)?;
                         Some(Euclidean.distance(&a.geometry, &b.geometry))
                     }
                     _ => None,

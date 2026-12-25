@@ -1207,6 +1207,75 @@ fn tests_across_crss_match_full_scan_and_an_explicit_transform() {
     }
 }
 
+/// A distance in metres is one on the ground in Web Mercator, where a metre is 1.6 units in
+/// Belgium and 2.9 in the north of Norway (#1795): the index looks that much further.
+#[test]
+fn web_mercator_distances_match_full_scan() {
+    let merc = "http://www.opengis.net/def/crs/EPSG/0/3857";
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    // Two grids of points 200 units apart, in Web Mercator and, shifted, in CRS84.
+    for (place, x0, y0, lon, lat) in [
+        ("be", 484_000, 6_594_000, 4.3478, 50.832),
+        ("no", 2_100_000, 11_028_000, 18.8646, 69.92),
+    ] {
+        for i in 0..10 {
+            for j in 0..10 {
+                ttl += &format!(
+                    "ex:{place}m{i}_{j} a ex:M ; geo:hasGeometry [ geo:asWKT \"<{merc}> POINT({} {})\"^^geo:wktLiteral ] .\n\
+                     ex:{place}c{i}_{j} a ex:C ; geo:hasGeometry [ geo:asWKT \"POINT({:.6} {:.6})\"^^geo:wktLiteral ] .\n",
+                    x0 + i * 400,
+                    y0 + j * 400,
+                    lon + f64::from(i) * 0.0034,
+                    lat + f64::from(j) * 0.0018,
+                );
+            }
+        }
+    }
+    let e = Engine::new().unwrap();
+    e.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    for centre in [
+        format!("<{merc}> POINT(486000 6596000)"),
+        format!("<{merc}> POINT(2102000 11030000)"),
+        "POINT(4.3657 50.8432)".to_owned(),
+        "POINT(18.8826 69.9267)".to_owned(),
+    ] {
+        let c = format!("\"{centre}\"^^geo:wktLiteral");
+        for filter in [
+            format!("geof:distance(?w, {c}, uom:metre) < 800"),
+            format!("geof:distance({c}, ?w, uom:kilometre) < 0.8"),
+        ] {
+            let q = format!("SELECT ?w WHERE {{ ?g geo:asWKT ?w FILTER({filter}) }}");
+            assert!(check(&e, &q, true) > 12, "{q}");
+        }
+        let q = format!(
+            "SELECT ?w WHERE {{ ?g geo:asWKT ?w FILTER(st:ST_DWithinSphere(?w, {c}, 800)) }}"
+        );
+        assert!(check(&e, &q, true) > 5, "{q}");
+        let q = format!(
+            "SELECT ?w WHERE {{ ?g geo:asWKT ?w }} ORDER BY (geof:distance(?w, {c}, uom:metre)) LIMIT 7"
+        );
+        assert_eq!(check(&e, &q, true), 7);
+    }
+    // Joins, by the sweep line and by probing the index, in either order.
+    for (a, b) in [("M", "C"), ("C", "M"), ("M", "M")] {
+        let q = format!(
+            "SELECT ?f ?g WHERE {{ ?f a ex:{a} ; geo:hasGeometry/geo:asWKT ?x . ?g a ex:{b} ; geo:hasGeometry/geo:asWKT ?y FILTER(geof:distance(?x, ?y, uom:metre) < 260) }}"
+        );
+        e.set_spatial_rewrite(false);
+        let scan = sorted(&e, &q);
+        e.set_spatial_rewrite(true);
+        assert!(scan.len() > 80, "{q}: {}", scan.len());
+        for sweep in [true, false] {
+            e.set_sweep_join(sweep);
+            assert_eq!(scan, sorted(&e, &q), "{q}");
+            assert!(e.last_spatial_stats().joins > 0, "{q}");
+        }
+        e.set_sweep_join(true);
+    }
+}
+
 /// Whole graphs moved, copied and dropped leave the index as one built after the write: a
 /// literal stays while some graph has it, and what only changes graph isn't touched (#1595).
 #[test]

@@ -299,6 +299,14 @@ not known (one `geof:transform` cannot convert either, or a unit PROJ does not l
 value rather than a number in the wrong unit. `st:ST_Distance` and `st:ST_DWithin` stay in the CRS's
 unit, as in PostGIS.
 
+Web Mercator (EPSG:3857) is the exception: its unit is a metre at the equator only, 1.6 to a metre
+on the ground in Brussels and 2.9 in Tromsø. What is asked in metres, square metres or kilometres
+of a geometry in it is measured on the ground, as for CRS84: `geof:distance` (whichever geometry
+comes first), `geof:metricLength`, `metricPerimeter`, `metricArea` and `metricSize`, their forms
+with a unit, `geof:buffer`, `st:ST_DistanceSphere` and `st:ST_DWithinSphere` (#1795).
+`st:ST_Distance`, `ST_DWithin`, `ST_Length`, `ST_Area` and `ST_Buffer` stay in its plane, as in
+PostGIS, and so does Jena's `spatialf:distance`, as in Jena.
+
 GeoSPARQL 1.1's measures with a unit, `geof:length(?g, uom:metre)`, `geof:perimeter`,
 `geof:area` and `geof:size`, give what `geof:metricLength`, `metricPerimeter`, `metricArea` and
 `metricSize` give, on a projected CRS as on CRS84 (#786; before, the form with a unit was
@@ -310,7 +318,7 @@ metres and square metres. Another unit gives no value, as for `geof:distance` (w
 Mixing CRSs: a `geof:` function of two geometries in different CRSs (a relation, `geof:distance`,
 `geof:intersection` and the other set operations) transforms the second into the first's CRS
 and computes there, as GeoSPARQL 1.1 asks: `geof:distance(?lambert72, ?crs84, uom:metre)` is
-measured in Lambert 72, and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
+measured in Lambert 72 (on the ground if the first is in Web Mercator), and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
 (#525). A pair that cannot be transformed (a CRS the list below does not have) is still an error,
 which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does. In a FILTER that leaves the row
 out, so the server says so: an answer for which an `st:` function got two coordinate systems has
@@ -464,7 +472,7 @@ PostGIS functions that return rows (`ST_Dump`, `ST_DumpPoints`, `ST_DumpSegments
 set (`ST_ClusterDBSCAN`, `ST_ClusterKMeans`, `ST_ClusterIntersectingWin`,
 `ST_ClusterWithinWin`, `ST_CoverageInvalidEdges`, `ST_CoverageSimplify`, `ST_CoverageClean`), the
 set forms of `ST_ClusterIntersecting` and `ST_ClusterWithin`, the feature encoders
-`ST_AsFlatGeobuf` and `ST_AsGeobuf`, and `ST_AsMVT` and `rail:conflate` (below) run in
+`ST_AsFlatGeobuf` and `ST_AsGeobuf`, and `ST_AsMVT` and `tt:conflate` (below) run in
 `SERVICE <http://w3id.org/tripletrail/st>`, the same way as the routing functions:
 
 ```sparql
@@ -556,20 +564,21 @@ A tile with several layers is the concatenation of one-layer tiles:
 
 ## Linear referencing
 
-`rail:` (`http://w3id.org/tripletrail/rail#`) functions work on lines and numbers given by the query,
-whatever the data model. A line is a `LINESTRING`, or a `MULTILINESTRING` whose parts are elements
+These `tt:` functions (`http://w3id.org/tripletrail/fn#`) work on lines and numbers given by the
+query, whatever the data model. (**Deprecated:** their names in `rail:`,
+`http://w3id.org/tripletrail/rail#`, give the same answers in every 1.x release and go in 2.0.) A line is a `LINESTRING`, or a `MULTILINESTRING` whose parts are elements
 in order and direction, measured as one line (a gap between parts adds no length). Positions are
 intrinsic coordinates from 0 at the start to 1 at the end, in proportion to the geodesic length on
 CRS84 and EPSG:4326 and to the planar length otherwise.
 
-- `rail:locate(?line, ?intrinsic)`: the point at a position.
-- `rail:intrinsicAt(?line, ?point)`: the position of the point of the line nearest to a point.
-- `rail:kmAt(?line, ?intrinsic [, ?kmTable])`: the kilometre at a position.
-- `rail:intrinsicAtKm(?line, ?km [, ?kmTable])`: the position of a kilometre.
-- `rail:geomBetweenKm(?line, ?km1, ?km2 [, ?kmTable])`: the part of the line between two
+- `tt:locate(?line, ?intrinsic)`: the point at a position.
+- `tt:intrinsicAt(?line, ?point)`: the position of the point of the line nearest to a point.
+- `tt:kmAt(?line, ?intrinsic [, ?kmTable])`: the kilometre at a position.
+- `tt:intrinsicAtKm(?line, ?km [, ?kmTable])`: the position of a kilometre.
+- `tt:geomBetweenKm(?line, ?km1, ?km2 [, ?kmTable])`: the part of the line between two
   kilometres, in the direction of the line; one `LINESTRING` across touching elements, a
   `MULTILINESTRING` when elements do not touch.
-- `rail:offsetGeom(?line, ?from, ?to, ?offset)`: the part between two positions, moved `?offset`
+- `tt:offsetGeom(?line, ?from, ?to, ?offset)`: the part between two positions, moved `?offset`
   to its left (right when negative), in metres on geographic coordinates (through a local
   projection) and CRS units otherwise. With `?from = ?to`, the point beside that position.
 
@@ -586,12 +595,12 @@ The guide shows them on the sample network, with PostGIS's `ST_LineLocatePoint`,
 `ST_LineInterpolatePoint` and `ST_LineSubstring` beside them:
 [kilometres along a line](guide/04-spatial.md#kilometres-along-a-line).
 
-`rail:alphaShape(?geom, ?alpha)` is pgRouting's `pgr_alphaShape`: the union of the Delaunay
+`pgr:alphaShape(?geom, ?alpha)` is pgRouting's `pgr_alphaShape`: the union of the Delaunay
 triangles of the vertices of `?geom` whose circumradius is at most `sqrt(?alpha)` (planar, in CRS
 units), as a polygon or multipolygon. `?alpha` must be positive; pgRouting's search for an
 optimal alpha is not done.
 
-`rail:conflate` runs in the `st` SERVICE with two sub-selects, the source lines and then the
+`tt:conflate` runs in the `st` SERVICE with two sub-selects, the source lines and then the
 target lines, each projecting `?id` and `?geom`. It returns a row per source and target line that
 come within `st:tolerance` of each other (metres on geographic coordinates): `st:source`,
 `st:target` (the ids), `st:distance` (discrete Fréchet distance, or Hausdorff with
@@ -603,7 +612,7 @@ fraction.
 
 ```sparql
 SERVICE <http://w3id.org/tripletrail/st> {
-  [] st:function rail:conflate ; st:tolerance 15 ;
+  [] st:function tt:conflate ; st:tolerance 15 ;
      st:source ?osm ; st:target ?track ; st:distance ?d ; st:overlap ?o .
   { SELECT ?id ?geom WHERE { ?id a ex:OsmWay ; geo:hasGeometry/geo:asWKT ?geom } }
   { SELECT ?id ?geom WHERE { ?id a ex:Track ; geo:hasGeometry/geo:asWKT ?geom } }
