@@ -402,6 +402,11 @@ pub(crate) fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether the dataset has a shape set of its own or a pack.
+pub(crate) fn has_shapes(state: &State, entry: &Entry) -> bool {
+    folder(state, entry).is_ok_and(|f| current(&f).is_some() || pack_dir(&f).is_some())
+}
+
 /// The dataset's shapes folder, if it can have one.
 pub(crate) fn folder_of(state: &State, entry: &Entry) -> Option<PathBuf> {
     folder(state, entry).ok()
