@@ -19,11 +19,15 @@ fn engine(n: usize) -> Engine {
 /// Runs `query` on `engine`, cancelled after 200 ms, and returns how long it took and whether
 /// it ended with an error.
 fn cancelled_after_200ms(engine: &Engine, query: &str) -> (Duration, bool) {
+    cancelled_after(engine, query, 200)
+}
+
+fn cancelled_after(engine: &Engine, query: &str, ms: u64) -> (Duration, bool) {
     let token = CancellationToken::new();
     let engine = engine.with_cancellation_token(token.clone());
     let start = Instant::now();
     let canceller = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(ms));
         token.cancel();
     });
     let failed = match engine.query(query) {
@@ -48,6 +52,29 @@ fn cross_joins_stop_when_cancelled() {
         assert!(failed, "{query}");
         eprintln!("{took:?} {query}");
         assert!(took < Duration::from_secs(2), "{query}: {took:?}");
+    }
+}
+
+#[test]
+fn what_follows_a_cross_join_stops_too() {
+    // 6.25 million pairs, few enough for the id joins to make them all: the filter, the
+    // computed column, the distinct rows and the groups after that look at the token (#1959).
+    let engine = engine(2500);
+    for query in [
+        "SELECT (COUNT(*) AS ?n) { ?a ?b ?c . ?d ?e ?f FILTER(STR(?a) < STR(?d)) }",
+        "SELECT (COUNT(?x) AS ?n) { ?a ?b ?c . ?d ?e ?f BIND(CONCAT(STR(?a), STR(?d)) AS ?x) }",
+        "SELECT (COUNT(*) AS ?n) { SELECT DISTINCT ?a ?d { ?a ?b ?c . ?d ?e ?f } }",
+        "SELECT (MAX(?k) AS ?n) { SELECT ?a ?f (SUM(?c + ?f) AS ?k) { ?a ?b ?c . ?d ?e ?f } GROUP BY ?a ?f }",
+    ] {
+        // Twice, as the token may be cancelled in the join or after it.
+        for after in [300, 1200] {
+            let (took, failed) = cancelled_after(&engine, query, after);
+            eprintln!("{after} ms: {took:?} {failed} {query}");
+            assert!(
+                !failed || took < Duration::from_millis(after + 1500),
+                "{after} ms: {took:?} {query}"
+            );
+        }
     }
 }
 

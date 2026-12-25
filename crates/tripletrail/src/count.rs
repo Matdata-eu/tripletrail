@@ -1124,7 +1124,13 @@ impl Pass<'_> {
                 }
                 // No more groups than pay (below): stops as soon as there are more.
                 let cap = (table.len() as u64 / per_group) as usize;
-                crate::idtree::group_counts(&table, &used, &rows, cap.min(MAX_EAGER_GROUPS))?
+                crate::idtree::group_counts(
+                    &table,
+                    &used,
+                    &rows,
+                    cap.min(MAX_EAGER_GROUPS),
+                    self.cancelled,
+                )?
             }
         };
         // Grouping pays when the expressions then run once per group instead of once per
@@ -1665,10 +1671,13 @@ impl Pass<'_> {
                     time_offset: self.time_offset,
                 }
                 .eval(inner)?;
-                let groups = crate::idtree::group_rows(&t, keys, MAX_GROUPS)?;
+                let groups = crate::idtree::group_rows(&t, keys, MAX_GROUPS, self.cancelled)?;
                 let mut group_keys = Vec::with_capacity(groups.len() * width);
                 let mut counts = Vec::with_capacity(groups.len() * n);
                 for g in 0..groups.len() {
+                    if g % 4096 == 0 && (self.cancelled)() {
+                        return None;
+                    }
                     group_keys.extend_from_slice(groups.key(g));
                     let rows = groups.rows(g);
                     counts.extend(wanted.iter().zip(&aggs).map(|(&(v, d), a)| match a {
@@ -1766,7 +1775,10 @@ impl Pass<'_> {
                                     crate::idvalue::Ahead::Rows(&rows[range.clone()]),
                                 )?;
                                 let mut sum = crate::idvalue::Sum::default();
-                                for &r in &rows[range] {
+                                for (n, &r) in rows[range].iter().enumerate() {
+                                    if n % 4096 == 0 && (self.cancelled)() {
+                                        return None;
+                                    }
                                     sum.add(kernel(t.row(r as usize))?.ok()?)?;
                                 }
                                 Some(sum)

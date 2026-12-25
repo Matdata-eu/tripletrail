@@ -4,36 +4,34 @@
 //! can say so.
 
 use crate::Crs;
-use crate::sync::LockUnpoisoned;
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 
-/// What was refused while a query ran: the first two coordinate systems.
+/// What was refused while a query ran: the first two coordinate systems. Read without a lock
+/// once they are known, as a join of two systems refuses every pair (#1928).
 #[derive(Debug, Default)]
-pub struct MixedCrs(Mutex<Option<(Crs, Crs)>>);
+pub struct MixedCrs(OnceLock<(Crs, Crs)>);
 
 impl MixedCrs {
     /// Notes geometries in `a` and `b` that were not compared.
     pub fn note(&self, a: &Crs, b: &Crs) {
-        self.0
-            .lock_unpoisoned()
-            .get_or_insert_with(|| (a.clone(), b.clone()));
+        self.0.get_or_init(|| (a.clone(), b.clone()));
     }
 
     /// Whether anything was refused.
     pub fn any(&self) -> bool {
-        self.0.lock_unpoisoned().is_some()
+        self.0.get().is_some()
     }
 
     /// What to tell the user, on one line of ASCII; `None` when nothing was refused.
     pub fn warning(&self) -> Option<String> {
-        let (a, b) = self.0.lock_unpoisoned().clone()?;
+        let (a, b) = self.0.get()?;
         Some(format!(
             "Geometries in two coordinate systems, {} and {}, were not compared: an st: function \
              (and a geof: one under --strict-crs) gives no value for them, so a FILTER leaves them out. Transform one with \
              st:ST_Transform, or use the geof: function, which transforms the second one.",
-            name(&a),
-            name(&b)
+            name(a),
+            name(b)
         ))
     }
 }
