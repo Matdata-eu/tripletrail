@@ -322,6 +322,14 @@ fn records_from_the_shapes() {
         "{operators}"
     );
     assert_eq!(get(&format!("{api}/v1/Nothing")).0, 404);
+    // A box as four parameters reads as one with commas (#2003), and a part of one is none.
+    let boxed = |query: &str| get(&format!("{api}/v1/Station?f=json&{query}"));
+    let whole = boxed("bbox=-10,-10,60,60");
+    assert_eq!(whole.0, 200);
+    assert!(!whole.2["records"].as_array().unwrap().is_empty());
+    let apart = boxed("bbox=-10&bbox=-10&bbox=60&bbox=60");
+    assert_eq!(apart.2["records"], whole.2["records"]);
+    assert_eq!(boxed("bbox=-10&bbox=-10").0, 400);
     assert_eq!(get(&format!("{api}/v1/Station?colour=red")).0, 400);
     assert_eq!(get(&format!("{api}/v1/Operator?bbox=0,0,1,1")).0, 400);
     assert_eq!(
@@ -348,6 +356,17 @@ fn records_from_the_shapes() {
     for name in ["limit", "offset", "q", "bbox", "country", "hasOperator"] {
         assert!(names.contains(&name), "{name}: {names:?}");
     }
+    // A box is one parameter with commas, not a parameter per number (#2003).
+    let bbox = list["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "bbox")
+        .unwrap();
+    assert_eq!(
+        (&bbox["style"], &bbox["explode"]),
+        (&"form".into(), &false.into())
+    );
     // The definition's parameters are those the endpoint takes, as its own 400 lists them
     // (#1305): q and timeout too.
     // An error comes back as its text.
@@ -3159,4 +3178,318 @@ fn a_plain_shape_changes_no_key() {
         "{base}/kg/describe?iri=http%3A%2F%2Fexample.com%2Fn2&format=view"
     ));
     assert!(page.to_string().contains("\"← from\""), "{page}");
+}
+
+/// Whether `value` is as `schema` says, with the keywords that the definition uses. An object's
+/// key that the schema doesn't list is an error, as a typed client has it.
+fn fits(definition: &Value, schema: &Value, value: &Value) -> Result<(), String> {
+    if let Some(r) = schema["$ref"].as_str() {
+        let target = definition.pointer(r.strip_prefix('#').unwrap());
+        return fits(definition, target.unwrap_or_else(|| panic!("{r}")), value);
+    }
+    for any in ["anyOf", "oneOf"] {
+        if let Some(forms) = schema[any].as_array() {
+            let tried: Vec<_> = forms.iter().map(|f| fits(definition, f, value)).collect();
+            if tried.iter().all(Result::is_err) {
+                return Err(format!("{value}: {tried:?}"));
+            }
+        }
+    }
+    let ok = match schema["type"].as_str() {
+        Some("object") => value.is_object(),
+        Some("array") => value.is_array(),
+        Some("string") => value.is_string(),
+        Some("integer") => value.is_i64(),
+        Some("number") => value.is_number(),
+        Some("boolean") => value.is_boolean(),
+        Some("null") => value.is_null(),
+        _ => true,
+    };
+    if !ok
+        || schema["enum"]
+            .as_array()
+            .is_some_and(|e| !e.contains(value))
+    {
+        return Err(format!("{value} is not {schema}"));
+    }
+    for key in schema["required"].as_array().into_iter().flatten() {
+        if value.get(key.as_str().unwrap()).is_none() {
+            return Err(format!("{value} has no {key}"));
+        }
+    }
+    if let (Some(map), "object") = (value.as_object(), schema["type"].as_str().unwrap_or("")) {
+        for (key, v) in map {
+            match (&schema["properties"][key], &schema["additionalProperties"]) {
+                (Value::Null, Value::Bool(true)) => {}
+                (Value::Null, more) if more.is_object() => fits(definition, more, v)?,
+                (Value::Null, _) => return Err(format!("no key {key} in {schema}")),
+                (known, _) => fits(definition, known, v)?,
+            }
+        }
+    }
+    if let (Some(items), true) = (value.as_array(), schema["items"].is_object()) {
+        for item in items {
+            fits(definition, &schema["items"], item)?;
+        }
+    }
+    Ok(())
+}
+
+/// #2004: the bodies that the user guide sends are as the OpenAPI definition says.
+#[test]
+fn the_bodies_of_the_guide_are_as_the_definition_says() {
+    let guide = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/guide/");
+    let engine = Engine::new_tripletrail();
+    let network = std::fs::read(format!("{guide}data/network.ttl")).unwrap();
+    engine.load(RdfFormat::Turtle, &network[..]).unwrap();
+    let definition = get(&format!("{}/kg/api/openapi.json", start(engine))).2;
+    let text = std::fs::read_to_string(format!("{guide}10-maps-and-apis.md")).unwrap();
+    let mut checked = 0;
+    for command in text.split("curl ").skip(1) {
+        let Some((url, body)) = command.split_once("-d '{") else {
+            continue;
+        };
+        if url.contains("```") {
+            continue;
+        }
+        let Some((path, at)) = ["/v1/Station", "/batch"].into_iter().find_map(|p| {
+            url.contains(&format!("/ds/api{p}")).then(|| {
+                let at = if url.contains("/Station/") {
+                    "/{id}"
+                } else {
+                    ""
+                };
+                (p, at)
+            })
+        }) else {
+            continue;
+        };
+        let body: Value =
+            serde_json::from_str(&format!("{{{}", body.split('\'').next().unwrap())).unwrap();
+        let method = if url.contains("PATCH") {
+            "patch"
+        } else {
+            "post"
+        };
+        let operation = &definition["paths"][format!("{path}{at}")][method];
+        let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
+        assert!(schema.is_object(), "{method} {path}{at}");
+        let fit = fits(&definition, schema, &body);
+        // The guide's example of a value that is refused.
+        assert_eq!(fit.is_ok(), body["code"] != 5, "{body}: {fit:?}");
+        for operation in body["operations"].as_array().into_iter().flatten() {
+            if let Some(record) = operation.get("record") {
+                let kind = if operation["method"] == "PATCH" {
+                    "Patch"
+                } else {
+                    "Input"
+                };
+                let schema = &definition["components"]["schemas"]
+                    [format!("{}{kind}", operation["dataset"].as_str().unwrap())];
+                assert_eq!(fits(&definition, schema, record), Ok(()));
+            }
+        }
+        checked += 1;
+    }
+    assert!(checked >= 6, "{checked}");
+}
+
+/// #2004: what a write takes and the definition says, for a dataset with a reference, language
+/// text, an embedded object, a list and a class whose name is that of another's body.
+#[test]
+fn the_definition_has_schemas_of_what_a_write_takes() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.com/> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+               ex:b1 a ex:Building ; rdfs:label "Hall" . ex:x a ex:AssetInput ; ex:n 1 .
+               ex:a1 a ex:Asset ; ex:cost 5 ; ex:inBuilding ex:b1 ; ex:name "Pump"@en, "Pomp"@nl ;
+                 ex:tag "a", "b" ; ex:maker [ a ex:Maker ; ex:city "Gent" ] .
+               ex:a2 a ex:Asset ; ex:cost 6 ; ex:inBuilding ex:b1 ; ex:name "Fan"@en ;
+                 ex:tag "a" ; ex:maker [ a ex:Maker ; ex:city "Aalst" ] ."#
+                .as_bytes(),
+        )
+        .unwrap();
+    let base = start(engine);
+    let definition = get(&format!("{base}/kg/api/openapi.json")).2;
+    let schemas = &definition["components"]["schemas"];
+    let body = |path: &str, method: &str| {
+        &definition["paths"][path][method]["requestBody"]["content"]["application/json"]["schema"]
+    };
+    let post = body("/v1/Asset", "post");
+    let put = body("/v1/Asset/{id}", "put");
+    let patch = body("/v1/Asset/{id}", "patch");
+    // Asset's body keeps clear of the class that is called AssetInput.
+    assert_eq!(post["$ref"], "#/components/schemas/AssetInput_");
+    assert_eq!(schemas["AssetInput"]["title"], "AssetInput", "{schemas:#}");
+    for (record, takes) in [
+        (json!({ "cost": 7 }), true),
+        (json!({ "inBuilding": "http://example.com/b1" }), true),
+        (
+            json!({ "inBuilding": { "id": "http://example.com/b1" } }),
+            true,
+        ),
+        (
+            json!({ "name": { "en": "Fan", "nl": ["Fan", "Waaier"] } }),
+            true,
+        ),
+        (json!({ "tag": "one" }), true),
+        (json!({ "tag": ["one", "two"] }), true),
+        (json!({ "maker": { "city": "Gent" } }), true),
+        (
+            json!({ "type": "http://example.com/Asset", "cost": 8 }),
+            true,
+        ),
+        (json!({ "cost": "much" }), false),
+        (json!({ "inBuilding": 5 }), false),
+        (json!({ "colour": "red" }), false),
+    ] {
+        let (status, answer) = send(
+            "POST",
+            &format!("{base}/kg/api/v1/Asset?dry=true"),
+            Some(&record),
+        );
+        assert_eq!(status == 200, takes, "{record}: {answer}");
+        for schema in [post, put, patch] {
+            let fit = fits(&definition, schema, &record);
+            assert_eq!(fit.is_ok(), takes, "{record}: {fit:?}");
+        }
+    }
+    // null takes a key's values away.
+    assert_eq!(fits(&definition, patch, &json!({ "cost": null })), Ok(()));
+    // What is read can be sent back.
+    let record = get(&format!(
+        "{base}/kg/api/v1/Asset/http%3A%2F%2Fexample.com%2Fa1?f=json"
+    ))
+    .2;
+    assert_eq!(fits(&definition, put, &record), Ok(()));
+    let url = format!("{base}/kg/api/v1/Asset/http%3A%2F%2Fexample.com%2Fa1?dry=true");
+    assert_eq!(send("PUT", &url, Some(&record)).0, 200, "{record}");
+    // A bare object is one of any keys, not one without.
+    let operations = &body("/batch", "post")["properties"]["operations"]["items"];
+    assert_eq!(
+        operations["properties"]["record"]["additionalProperties"],
+        true
+    );
+}
+
+/// Of a shape's messages in several languages, a violation gives the reader's one, each time:
+/// in REST, a batch, an import and GraphQL (#2007).
+#[test]
+fn a_violation_is_told_in_the_readers_language() {
+    let dir = tripletrail_testdir::tempdir("rest-message-language");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> . ex:w1 a ex:WorkOrder ; ex:status \"open\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+        @prefix ex: <http://example.com/> .\n\
+        @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+        ex:WO a sh:NodeShape ; sh:targetClass ex:WorkOrder ; tts:key \"WorkOrder\" ;\n\
+          sh:property [ sh:path ex:status ; sh:in ( \"open\" \"done\" ) ; sh:maxCount 1 ;\n\
+            sh:message \"Open or done\"@en, \"Open of klaar\"@nl, \"Offen\"@de, \"?\" ] .\n";
+    ureq::put(&format!("{base}/$/datasets/kg/shapes/files/WorkOrder.ttl"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .send_string(shape)
+        .unwrap();
+    let record = json!({ "status": "nope" });
+    let requests = [
+        ("api/v1/WorkOrder?dry=true", record.clone()),
+        (
+            "api/batch?dry=true",
+            json!({ "operations": [{ "method": "POST", "dataset": "WorkOrder", "record": record }] }),
+        ),
+        (
+            "api/import?dry=true",
+            json!({ "dataset": "WorkOrder", "csv": "status\nnope\n" }),
+        ),
+        (
+            "graphql",
+            json!({ "query": "mutation($r: JSON!) { updateWorkOrder(id: \"http://example.com/w1\", record: $r) { id } }",
+                    "variables": { "r": record } }),
+        ),
+    ];
+    let messages = ["Open or done", "Open of klaar", "Offen", "\"?\""];
+    for (accept, expected) in [
+        (None, 0),
+        (Some("en"), 0),
+        (Some("fr"), 0),
+        (Some("nl-BE,en;q=0.5"), 1),
+        (Some("de"), 2),
+    ] {
+        for (path, body) in &requests {
+            // The messages came in another order each time.
+            for _ in 0..8 {
+                let mut request = ureq::post(&format!("{base}/kg/{path}"))
+                    .set("Content-Type", "application/json");
+                if let Some(accept) = accept {
+                    request = request.set("Accept-Language", accept);
+                }
+                let answer = request.send_string(&body.to_string()).unwrap();
+                let answer = answer.into_string().unwrap();
+                for (i, message) in messages.iter().enumerate() {
+                    assert_eq!(
+                        answer.contains(message),
+                        i == expected,
+                        "{path} in {accept:?}: {answer}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Numbers with a decimal comma (#2014): the import's answer names the columns, and says whether
+/// they are refused or stay text.
+#[test]
+fn a_csv_import_warns_about_decimal_commas() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             ex:r1 a ex:Bridge ; ex:km 1.5 ; ex:height 4.0, 4.5 ; ex:note \"a\" ; ex:code \"B1\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let base = start(engine);
+    let import = format!("{base}/kg/api/import?dry=true");
+    let csv = "code;km;height;note\nB2;23,689;4,0;0,5\nB3;7;;1\n";
+    let (status, _, report) = write("POST", &import, &json!({ "dataset": "Bridge", "csv": csv }));
+    assert_eq!(status, 422, "{report}");
+    assert_eq!(report["rejected"], 1, "{report}");
+    assert_eq!(
+        report["warnings"],
+        json!([
+            "Numbers with a decimal comma in km and height: they are refused. Write them with a \
+             point in the file (23.689 for 23,689).",
+            "Numbers with a decimal comma in note: they stay text. Write them with a point in the \
+             file (23.689 for 23,689)."
+        ]),
+        "{report}"
+    );
+    let csv = csv.replace(',', ".");
+    let (_, _, report) = write("POST", &import, &json!({ "dataset": "Bridge", "csv": csv }));
+    assert_eq!(
+        (&report["rejected"], report.get("warnings")),
+        (&json!(0), None)
+    );
 }

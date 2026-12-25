@@ -46,6 +46,7 @@ pub mod config;
 #[cfg(feature = "postgres")]
 pub mod database_sources;
 mod dcat;
+mod decimal_comma;
 mod describe_view;
 pub mod examples;
 mod facet_index;

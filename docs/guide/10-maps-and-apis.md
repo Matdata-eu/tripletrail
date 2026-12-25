@@ -996,7 +996,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     as they will be written: links by their labels, yes/no, numbers with their unit, and a changed
     value as old → new, and the geometry as the point's latitude and longitude. A cell that cannot
     be written is outlined, with the reason under the row ("maxSpeed: “fast” is not a whole
-    number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). A row that breaks a
+    number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). Columns of numbers with a decimal comma (`23,689`)
+    are named above the rows: only the geometry reads them, so write the others with a point. A row that breaks a
     shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **Needs
     a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
     that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves
@@ -2092,6 +2093,10 @@ curl -s http://localhost:7878/ds/api/openapi.yaml | grep '^openapi'
 openapi: 3.1.0
 ```
 
+Each class has three schemas there: `Station` for a record as it is read, `StationInput` for the
+body of a `POST` or `PUT`, and `StationPatch` for that of a `PATCH`. So a generated client can
+send only the keys that it wants to write.
+
 The API writes too. `POST` adds a record, with its IRI as `id`; `PATCH` changes the keys it
 names, `PUT` replaces them all and `DELETE` removes the record:
 
@@ -2163,8 +2168,8 @@ refused. In the same way a key that holds dates with and without a time takes bo
 
 The generated shapes describe the data as it is, so they only decide how values are read. Once
 the dataset has shapes of its own, every write is checked against the record's shape:
-`sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s. A record
-that breaks its shape is written all the same, and flagged: the answer has a
+`sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s (in the language of the request's
+`Accept-Language`, where a shape has them in several). A record that breaks its shape is written all the same, and flagged: the answer has a
 `TripleTrail-Violations` header with how many violations it has, and a dry run (below) lists
 them. If the shapes themselves have a mistake and can't be used, that list holds one item with
 the constraint `notChecked` and the reason. GraphQL mutations return the record with the
@@ -2348,6 +2353,11 @@ curl -s http://localhost:7878/ds/graphql -H 'Content-Type: application/json' \
 ```
 
 The next page sends `{"after": "1"}` as its variables.
+
+GraphQL's `Int` holds 32 bits, and its `Float` no `NaN`. A value that does not fit its field, such
+as an `xsd:integer` of 3,000,000,000, is `null` in the answer, and an entry in `errors` gives its
+path and, under `extensions.value`, the value itself. Data typed `xsd:long` has a type of its own,
+`Long`, for whole numbers of up to 64 bits.
 
 TripleTrail reads only the keys the query asks for, so a list of a hundred records with only
 their labels comes back quickly even when their class has a hundred keys. A reference is an
