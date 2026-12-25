@@ -438,8 +438,9 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   and the id executor read it (#363).
 - **SPARQL Update.** `Store::update` runs a whole request as one transaction, with `WHERE`
   patterns evaluated by the caller's evaluator on the data as the earlier operations left it.
-  Graphs exist as long as they hold quads: `CREATE GRAPH` records nothing, and `CLEAR`/`DROP` of
-  an empty graph fails unless `SILENT`. `LOAD` is not run (nothing is fetched from an address): the
+  Graphs exist as long as they hold quads: `CREATE GRAPH` records nothing. As on Fuseki,
+  `CREATE` of a graph with data and `DROP` of one without succeed, and `CLEAR` of one without
+  fails unless `SILENT`. `LOAD` is not run (nothing is fetched from an address): the
   engine refuses it, and with `SILENT` it does nothing.
 - **On disk.** `Store::open(dir)` keeps the data in a directory as a numbered checkpoint
   (dictionary plus the eight segments) and a write-ahead log in N-Quads.

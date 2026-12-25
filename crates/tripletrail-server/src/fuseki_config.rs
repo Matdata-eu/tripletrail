@@ -342,8 +342,17 @@ pub fn import(text: &str) -> Result<Imported, String> {
                 n = d.name
             );
         }
-        if d.union {
+        // The inferred triples are kept in a graph of their own, which only the union reads
+        // without its name.
+        let reasoner = d.rdfs || d.owl;
+        if d.union || reasoner {
             let _ = writeln!(y, "    union-default-graph: true");
+        }
+        if reasoner && !d.union {
+            out.unmapped.push(format!(
+                "{}: a default graph without the named graphs; its union-default-graph: true shows the inferred triples in the default graph, and the triples of named graphs with them",
+                d.name
+            ));
         }
         if d.rdfs {
             let _ = writeln!(y, "    rdfs: true");
@@ -501,7 +510,15 @@ mod tests {
         assert!(y.contains("  - name: kg\n"), "{y}");
         assert!(y.contains("    union-default-graph: true\n"), "{y}");
         assert!(y.contains("tdb2.tdbdump --loc /fuseki/databases/kg"), "{y}");
-        assert!(y.contains("  - name: reasoned\n    rdfs: true\n"), "{y}");
+        // With the union, or its queries would not read the inferred triples.
+        assert!(
+            y.contains("  - name: reasoned\n    union-default-graph: true\n    rdfs: true\n"),
+            "{y}"
+        );
+        assert!(
+            y.contains("#   - reasoned: a default graph without the named graphs"),
+            "{y}"
+        );
         let un = got.unmapped.join("\n");
         assert!(un.contains("\"sparql-ro\""), "{un}");
         // The field on skos:note is indexed with text-properties; rdfs:label always is.

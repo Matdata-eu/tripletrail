@@ -215,6 +215,7 @@ curl -s -H "TripleTrail-Min-Version: $version" -H 'Accept: text/csv' \
 
 <!-- test: output -->
 ```text
+_askResult
 true
 ```
 

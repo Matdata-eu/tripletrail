@@ -137,6 +137,9 @@ version the rest of the workspace uses).
    sequence and in `!(p|^q)`. It was deduplicated. With both ends bound, `closed_count_in_graph`
    counts the solutions. `*`, `+`, `?` and `{n,m}` over an alternative still give a pair once,
    and `GRAPH ?g { :a :p+ :b }` gives each graph once, however many first steps lead there.
+21. **`DESCRIBE` reads the named graphs too** (#2075, `src/eval.rs`, `quads_to_describe`): the
+   triples of the resource in every graph of the query's dataset, each once, as Jena does. It
+   read the default graph only. `FROM` and `FROM NAMED` still decide which graphs those are.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`
