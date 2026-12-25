@@ -5,7 +5,7 @@
 //! - `GET /{ds}/import`: `{maxBytes}`, the largest file it takes.
 //! - `POST /{ds}/import?name=FILE[&file=ENTRY][&options=…][&namespace=IRI]` with the file as the body: keeps
 //!   it for an hour and answers `{id, name, bytes, options, location, tree, triples, truncated,
-//!   namespace, whole, kinds, schema, query}`: the first records of its Facade-X graph and a
+//!   namespace, whole, kinds, warnings, schema, query}`: the first records of its Facade-X graph and a
 //!   CONSTRUCT that lifts it in its own vocabulary under `namespace` (#275, see `import_draft`).
 //! - `POST /{ds}/import/{id}/draft` with `{namespace, keys: {KIND: COLUMN or null}}`: the draft
 //!   again, `{namespace, whole, kinds, query}`, with other IRIs or key columns.
@@ -365,6 +365,8 @@ pub(crate) fn route(
                 "namespace": namespace,
                 "whole": sample.whole,
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
+                // Such as a coordinate system that is not known (#1757).
+                "warnings": reading.take_fx_warnings(),
                 "schema": schema(&upload.bytes),
                 // The file is itself a schema the schema tools read (#276).
                 "schemaTool": schema_tool(&upload.name, &upload.bytes).map(|t| t.name()),

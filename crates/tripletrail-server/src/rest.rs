@@ -376,7 +376,7 @@ pub(crate) fn route(
             let mut record = records
                 .pop()
                 .ok_or_else(|| crate::internal("a record not read back"))?;
-            let tag = record_tag(&record);
+            let tag = record_tag(&sets, set, &record);
             if linked && let Value::Object(map) = &mut record {
                 let mut out = Map::new();
                 out.insert("@context".into(), context(&sets, set));
@@ -388,6 +388,8 @@ pub(crate) fn route(
             reply
                 .headers
                 .push(("ETag", if linked { tag } else { plain_tag(&tag) }));
+            // Its references' labels are in the reader's language.
+            reply.headers.push(("Vary", "Accept-Language".to_owned()));
             Ok(reply)
         }
         _ => Err(HttpError(404, "Not found".to_owned())),
@@ -395,17 +397,63 @@ pub(crate) fn route(
 }
 
 /// A record's `ETag`: from its keys' values, so it changes when any of them does, and a
-/// write with `If-Match` is refused once the record changed since it was read.
-fn record_tag(record: &Value) -> String {
+/// write with `If-Match` is refused once the record changed since it was read. The labels of
+/// its references are the reader's (#1775), so a record that shows any has a second part made
+/// from all it shows, which [`tag_matches`] leaves aside: another reader's tag of the same
+/// record will do.
+fn record_tag(sets: &[ApiSet], set: &ApiSet, record: &Value) -> String {
     use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(record.to_string().as_bytes());
-    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    format!("\"{hex}\"")
+    let hex = |v: &Value| -> String {
+        let digest = Sha256::digest(v.to_string().as_bytes());
+        digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+    };
+    let mut bare = record.clone();
+    if drop_labels(sets, &set.fields, &mut bare) {
+        format!("\"{}.{}\"", hex(&bare), hex(record))
+    } else {
+        format!("\"{}\"", hex(record))
+    }
+}
+
+/// Takes the labels of the references out of `object`, whose keys are `fields`; whether it had
+/// any. A key `label` of an embedded object is a value, and stays.
+fn drop_labels(sets: &[ApiSet], fields: &[Field], object: &mut Value) -> bool {
+    let mut any = false;
+    for f in fields {
+        let refers = f.iri && reference(sets, f).is_some();
+        let values = match object.get_mut(&f.key) {
+            Some(Value::Array(values)) => values.iter_mut().collect(),
+            Some(v) => vec![v],
+            None => continue,
+        };
+        for v in values {
+            // With a target dataset, an IRI is a reference; what is embedded has no `id`.
+            if refers && v.get("id").is_some() {
+                any |= v
+                    .as_object_mut()
+                    .is_some_and(|m| m.remove("label").is_some());
+            } else if let Some(keys) = &f.embed {
+                any |= drop_labels(sets, keys, v);
+            }
+        }
+    }
+    any
 }
 
 /// The `ETag` of a record as plain JSON (`f=json`), from its JSON-LD one.
 fn plain_tag(tag: &str) -> String {
     format!("{}-json\"", tag.trim_end_matches('"'))
+}
+
+/// Whether `wanted`, one tag of an `If-Match`, is of the record as `tag` ([`record_tag`]) says
+/// it is now, in any format and with any reader's labels.
+fn tag_matches(wanted: &str, tag: &str) -> bool {
+    fn values(tag: &str) -> Option<&str> {
+        let tag = tag.strip_prefix('"')?.strip_suffix('"')?;
+        let tag = tag.strip_suffix("-json").unwrap_or(tag);
+        Some(tag.split_once('.').map_or(tag, |(values, _)| values))
+    }
+    values(wanted).is_some_and(|w| values(tag) == Some(w))
 }
 
 /// What an answer is written as (`f`).
@@ -873,34 +921,28 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
             _ => None,
         }
     };
-    let target = sh("targetClass");
-    let mut nodes: Vec<_> = shapes
-        .triples_for_predicate(&target)
-        .map(|t| t.subject.into_owned())
-        .collect();
-    nodes.sort_by_key(|n| n.to_string());
-    nodes.dedup();
-    // The node shape of each target class: the first in IRI order.
+    let targets = crate::ogc::targets_of(shapes);
+    // The node shape of each target class: the first of them.
     let mut by_class: HashMap<NamedNode, NamedOrBlankNode> = HashMap::new();
-    for node in &nodes {
-        if let Some(TermRef::NamedNode(class)) =
-            shapes.object_for_subject_predicate(node.as_ref(), &target)
-        {
-            by_class
-                .entry(class.into_owned())
-                .or_insert_with(|| node.clone());
-        }
+    for (node, class, _) in &targets {
+        by_class
+            .entry(class.clone())
+            .or_insert_with(|| node.clone());
     }
     let mut memo = Embeds::new();
     let mut out: Vec<ApiSet> = Vec::new();
     let mut taken = HashSet::new();
-    for node in nodes {
-        let node = node.as_ref();
-        let Some(TermRef::NamedNode(class)) = shapes.object_for_subject_predicate(node, &target)
-        else {
+    let mut listed = HashSet::new();
+    for (node, class, shared) in &targets {
+        let (node, shared) = (node.as_ref(), *shared);
+        // A class that has a shape of its own is listed by that one.
+        if shared && listed.contains(class) {
             continue;
-        };
-        let slug = text(node, &tts("key")).unwrap_or_else(|| kebab(local_name(class.as_str())));
+        }
+        // A shape's key and name can't be those of several classes: each has its own name.
+        let slug = text(node, &tts("key"))
+            .filter(|_| !shared)
+            .unwrap_or_else(|| kebab(local_name(class.as_str())));
         if slug.is_empty()
             || !slug
                 .chars()
@@ -909,6 +951,7 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
         {
             continue;
         }
+        listed.insert(class.clone());
         let geometry = crate::geometry_ways::Ways::of(shapes, node);
         let label = shapes
             .object_for_subject_predicate(node, &tts("labelPath"))
@@ -916,13 +959,17 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
         let fields = fields_of(shapes, &by_class, &mut memo, node, 0);
         out.push(ApiSet {
             node: node.into_owned().into(),
-            title: node_title(shapes, node).unwrap_or_else(|| slug.clone()),
+            title: node_title(shapes, node)
+                .filter(|_| !shared)
+                .unwrap_or_else(|| slug.clone()),
             description: text(node, &sh("description")),
             slug,
-            class: class.into_owned(),
+            class: class.clone(),
             label,
             geometry,
-            instances: text(node, &tts("instances")).and_then(|n| n.trim().parse().ok()),
+            instances: text(node, &tts("instances"))
+                .filter(|_| !shared)
+                .and_then(|n| n.trim().parse().ok()),
             iri_template: text(node, &tts("iriTemplate")),
             fields,
             most_specific: matches!(
@@ -1861,29 +1908,51 @@ fn labels(
     }
     let mut out: HashMap<NamedNode, String> = HashMap::new();
     for (path, iris) in wanted {
-        let mut iris: Vec<_> = iris.into_iter().map(|n| n.to_string()).collect();
-        iris.sort();
-        for chunk in iris.chunks(1000) {
-            let query = format!(
-                "SELECT ?r ?l WHERE {{ VALUES ?r {{ {} }} ?r {path} ?l }}",
-                chunk.join(" ")
-            );
-            for row in run(entry, &query, timeout, view)? {
-                if let (Some(Term::NamedNode(r)), Some(Term::Literal(l))) = (&row[0], &row[1]) {
-                    // The first label in text order, whatever order rows come in.
-                    let l = l.value();
-                    match out.get_mut(r) {
-                        Some(kept) if kept.as_str() <= l => {}
-                        Some(kept) => *kept = l.to_owned(),
-                        None => {
-                            out.insert(r.clone(), l.to_owned());
-                        }
-                    }
+        for (iri, label) in labels_at(entry, &path, iris, timeout, view)? {
+            // Of two datasets' label paths, the first in text order.
+            match out.get(&iri) {
+                Some(kept) if *kept <= label => {}
+                _ => {
+                    out.insert(iri, label);
                 }
             }
         }
     }
     Ok(out)
+}
+
+/// The label of each of `iris` that has one at `path`: the one that suits the view's reader
+/// best ([`crate::tiles::label_rank`], as on the map), and of several as good the first in
+/// text order, whatever order rows come in (#1775).
+fn labels_at(
+    entry: &Entry,
+    path: &str,
+    iris: impl IntoIterator<Item = NamedNode>,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<HashMap<NamedNode, String>, HttpError> {
+    let mut iris: Vec<_> = iris.into_iter().map(|n| n.to_string()).collect();
+    iris.sort();
+    iris.dedup();
+    let mut best: HashMap<NamedNode, (u8, String)> = HashMap::new();
+    for chunk in iris.chunks(1000) {
+        let query = format!(
+            "SELECT ?r ?l WHERE {{ VALUES ?r {{ {} }} ?r {path} ?l }}",
+            chunk.join(" ")
+        );
+        for row in run(entry, &query, timeout, view)? {
+            if let (Some(Term::NamedNode(r)), Some(Term::Literal(l))) = (&row[0], &row[1]) {
+                let rank = crate::tiles::label_rank(l.language(), view.language());
+                match best.get(r) {
+                    Some((n, kept)) if (*n, kept.as_str()) <= (rank, l.value()) => {}
+                    _ => {
+                        best.insert(r.clone(), (rank, l.value().to_owned()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(best.into_iter().map(|(r, (_, l))| (r, l)).collect())
 }
 
 /// A field's JSON value from its terms (sorted, not empty). `nested`: the values of the

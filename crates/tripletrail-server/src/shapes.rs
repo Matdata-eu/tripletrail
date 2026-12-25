@@ -213,8 +213,9 @@ impl ProfileScope {
         state: &State,
         entry: &Entry,
         params: &Params,
+        view: &View,
     ) -> Result<Option<Self>, HttpError> {
-        let asked = asked(state, entry, params)?;
+        let asked = asked(state, entry, params, view)?;
         if asked.is_empty() {
             return Ok(None);
         }
@@ -236,11 +237,13 @@ impl ProfileScope {
 /// The profiles `params` ask for (`profile=`, IRIs, repeated or comma-separated), sorted and
 /// once each. A profile that the dataset's shapes neither declare (`a tts:Profile`) nor put a
 /// shape in is a 400, so that a typo does not quietly show only the shapes in no profile;
-/// with `preview=`, those the preview's files declare are known too.
+/// with `preview=`, those the preview's files declare are known too. The shapes in the data
+/// count as far as `view` may read them.
 pub(crate) fn asked(
     state: &State,
     entry: &Entry,
     params: &Params,
+    view: &View,
 ) -> Result<Vec<NamedNode>, HttpError> {
     let mut asked = profiles(params)?;
     if asked.is_empty() {
@@ -258,6 +261,14 @@ pub(crate) fn asked(
     if let Some(id) = params.get("preview") {
         let files = crate::tiles::preview_files(entry, id)?;
         known.extend(known_profiles(&own_set(0, &files, None)?));
+    }
+    // So may the shapes in the data (#1922): those the caller may read, so that the answer
+    // tells nothing of a graph they may not.
+    if asked.iter().any(|p| !known.contains(p)) {
+        let data = entry
+            .engine
+            .data_shapes_of(view.graphs.as_ref(), view.rows.as_ref())?;
+        known.extend(data.profiles.iter().cloned());
     }
     if let Some(unknown) = asked.iter().find(|p| !known.contains(p)) {
         return Err(HttpError::bad_request(format!(

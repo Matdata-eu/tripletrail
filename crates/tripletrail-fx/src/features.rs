@@ -3,7 +3,8 @@
 //! per feature (`rdf:_1`, `rdf:_2`, ...; `<root>#feature<n>` with `blank-nodes=false`). A
 //! feature's attributes are keys; it has `geo:hasGeometry` to a geometry container
 //! (`<feature>/geometry`) with `geo:asWKT`. `geo.crs` names the CRS of a Shapefile's
-//! coordinates (KML and GPX are always longitude/latitude, the WKT default).
+//! coordinates, else its `.prj` does (KML and GPX are always longitude/latitude, the WKT
+//! default).
 //!
 //! - Shapefile: one feature per record. Attributes are typed by their dBase field type:
 //!   character `xsd:string`, numeric `xsd:integer` without decimals and `xsd:double` with
@@ -20,31 +21,33 @@
 
 use crate::FxError;
 use crate::dbf::{Files, Table, Value};
-use crate::geo;
+use crate::geo::{self, FileCrs};
 use crate::options::Options;
 use crate::tree::{Sink, xsd_double};
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{BlankNode, Literal, NamedNode, NamedOrBlankNode, Term};
 use quick_xml::events::Event;
 use std::fmt::Write;
+use std::io::Read;
+use tripletrail_geo::crs_of_prj;
 
 /// Adds the features to the root, one at a time.
 struct Features<'s, 'a> {
     sink: &'s mut Sink<'a>,
     root: NamedOrBlankNode,
     n: usize,
-    crs: String,
+    crs: FileCrs,
 }
 
 impl<'s, 'a> Features<'s, 'a> {
-    fn new(sink: &'s mut Sink<'a>, options: &Options) -> Result<Self, FxError> {
+    fn new(sink: &'s mut Sink<'a>, crs: FileCrs) -> Self {
         let root = sink.root();
-        Ok(Self {
+        Self {
             sink,
             root,
             n: 0,
-            crs: geo::crs_prefix(options)?,
-        })
+            crs,
+        }
     }
 
     /// A new feature, in the root's next slot.
@@ -101,8 +104,13 @@ impl<'s, 'a> Features<'s, 'a> {
             self.sink.emit(feature, &has, g.clone().into());
         }
         if let Some(as_wkt) = as_wkt {
+            if self.crs.checks()
+                && let Some(p) = geometry.first()
+            {
+                self.crs.see(p.x, p.y, &mut self.sink.warnings);
+            }
             let literal = Literal::new_typed_literal(
-                format!("{}{wkt}", self.crs),
+                format!("{}{wkt}", self.crs.prefix),
                 NamedNode::new_unchecked(geo::WKT_LITERAL),
             );
             self.sink.emit(&g, &as_wkt, literal.into());
@@ -185,6 +193,17 @@ enum Geometry {
 const RING_POINTS: usize = 4;
 
 impl Geometry {
+    /// One of its positions.
+    fn first(&self) -> Option<Position> {
+        match self {
+            Geometry::Point(p) => Some(*p),
+            Geometry::Line(ps) | Geometry::MultiPoint(ps) => ps.first().copied(),
+            Geometry::Polygon(rs) | Geometry::MultiLine(rs) => rs.iter().flatten().next().copied(),
+            Geometry::MultiPolygon(ps) => ps.iter().flatten().flatten().next().copied(),
+            Geometry::Collection(gs) => gs.iter().find_map(Geometry::first),
+        }
+    }
+
     /// Whether every coordinate is a finite number.
     fn finite(&self) -> bool {
         self.all(&|p| p.x.is_finite() && p.y.is_finite())
@@ -330,6 +349,9 @@ impl Geometry {
 
 // --- Shapefile ---------------------------------------------------------------------------
 
+/// The most that is read of a `.prj` file, which has one line of text.
+const MAX_PRJ: u64 = 64 << 10;
+
 pub(crate) fn shapefile(
     files: &Files<'_>,
     options: &Options,
@@ -343,7 +365,20 @@ pub(crate) fn shapefile(
     }
     .map_err(error)?;
     let mut table = Table::open(files, options.get("charset"))?;
-    let mut f = Features::new(sink, options)?;
+    // Not looked for when the query reads no coordinates.
+    let used = sink.predicate(geo::AS_WKT.to_owned()).is_some();
+    let named = || match files.sibling("prj")? {
+        Some((name, file)) if used => {
+            let mut text = Vec::new();
+            file.take(MAX_PRJ)
+                .read_to_end(&mut text)
+                .map_err(|source| FxError::Read { path: name, source })?;
+            Ok(Some(crs_of_prj(&String::from_utf8_lossy(&text))))
+        }
+        _ => Ok(None),
+    };
+    let crs = FileCrs::new(options, "the .prj file", named, &mut sink.warnings)?;
+    let mut f = Features::new(sink, crs);
     for shape in shapes.iter_shapes() {
         let shape = shape.map_err(error)?;
         let Some(record) = table.next()? else {
@@ -636,7 +671,7 @@ pub(crate) fn kml(bytes: &[u8], options: &Options, sink: &mut Sink<'_>) -> Resul
     let document = parse(bytes, "KML")?;
     let mut placemarks = Vec::new();
     document.descendants("Placemark", &mut placemarks);
-    let mut f = Features::new(sink, options)?;
+    let mut f = Features::new(sink, FileCrs::given(options)?);
     for p in placemarks {
         let feature = f.feature();
         for key in ["name", "description"] {
@@ -687,7 +722,7 @@ pub(crate) fn gpx(bytes: &[u8], options: &Options, sink: &mut Sink<'_>) -> Resul
     let Some(gpx) = document.child("gpx") else {
         return Err(FxError::Parse("GPX: no gpx element".into()));
     };
-    let mut f = Features::new(sink, options)?;
+    let mut f = Features::new(sink, FileCrs::given(options)?);
     for e in &gpx.children {
         let geometry = match e.name.as_str() {
             "wpt" => Geometry::Point(gpx_point(e)?),

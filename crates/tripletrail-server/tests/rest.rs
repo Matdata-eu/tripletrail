@@ -1688,6 +1688,142 @@ fn a_page_past_the_value_cap_is_refused_early() {
     );
 }
 
+/// #1775: the label of a linked resource, and a row's own, are in the reader's language, on the
+/// Search page, in its values and in the REST API; and a record's tag is good for a write by a
+/// reader of another language.
+#[test]
+fn labels_are_in_the_readers_language() {
+    let engine = Engine::new_tripletrail();
+    let ttl = "@prefix ex: <http://example.org/> .
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+         @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+         ex:canvas a skos:Concept ; skos:prefLabel \"Leinwand\"@de, \"canvas\"@en, \"doek\"@nl, \"toile\"@fr .
+         ex:paper a skos:Concept ; skos:prefLabel \"Papier\"@de, \"paper\"@en, \"papier\"@nl .
+         ex:vellum a skos:Concept ; skos:prefLabel \"Pergament\"@de .
+         ex:p1 a ex:Painting ; rdfs:label \"Zonsondergang\"@nl, \"Abend\"@de, \"Sunset\"@en ; ex:material ex:canvas .
+         ex:p2 a ex:Painting ; rdfs:label \"Avond\"@nl, \"Zebra\"@en ; ex:material ex:paper, ex:canvas .
+         ex:p3 a ex:Painting ; rdfs:label \"Blatt\"@de ; ex:material ex:vellum .\n";
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 8,
+            admin_token: Some(TOKEN.to_owned()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let read = |path: &str, lang: &str| -> (Value, String) {
+        let r = ureq::get(&format!("{base}/kg/{path}"))
+            .set("Accept-Language", lang)
+            .call()
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+        let tag = r.header("ETag").unwrap_or_default().to_owned();
+        (
+            serde_json::from_str(&r.into_string().unwrap()).unwrap(),
+            tag,
+        )
+    };
+    let model = "m=%7B%22class%22%3A%22Painting%22%2C%22show%22%3A%5B%22material%22%5D%7D";
+    // Rows in the order of the labels shown; each with its materials, in theirs.
+    for (lang, rows, values) in [
+        (
+            "en-GB,nl;q=0.5",
+            [
+                ("Blatt", vec!["Pergament"]),
+                ("Sunset", vec!["canvas"]),
+                ("Zebra", vec!["canvas", "paper"]),
+            ],
+            ["canvas", "paper", "Pergament"],
+        ),
+        (
+            "nl",
+            [
+                ("Avond", vec!["doek", "papier"]),
+                ("Blatt", vec!["Pergament"]),
+                ("Zonsondergang", vec!["doek"]),
+            ],
+            ["doek", "papier", "Pergament"],
+        ),
+        // Without one in French, English.
+        (
+            "fr",
+            [
+                ("Blatt", vec!["Pergament"]),
+                ("Sunset", vec!["toile"]),
+                ("Zebra", vec!["paper", "toile"]),
+            ],
+            ["toile", "paper", "Pergament"],
+        ),
+    ] {
+        let (found, _) = read(&format!("search/results?{model}"), lang);
+        let shown: Vec<(&str, Vec<&str>)> = found["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["label"].as_str().unwrap(),
+                    r["values"]["material"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|m| m["label"].as_str().unwrap())
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(shown, rows, "{lang}: {found}");
+        let (found, _) = read(&format!("search/values?{model}&key=material"), lang);
+        let shown: Vec<&str> = found["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(shown, values, "{lang}: {found}");
+        let (record, _) = read("api/v1/Painting/http%3A%2F%2Fexample.org%2Fp1", lang);
+        assert_eq!(
+            record["material"][0]["label"], values[0],
+            "{lang}: {record}"
+        );
+    }
+    // `lang` over the header; a value found by a label of another language shows the reader's.
+    let (found, _) = read(
+        &format!("search/values?{model}&key=material&q=leinw&lang=nl"),
+        "en",
+    );
+    assert_eq!(found["values"][0]["label"], "doek", "{found}");
+    // GraphQL reads the same records.
+    let (found, _) = read(
+        "graphql?query=%7Bpainting(id%3A%22http%3A%2F%2Fexample.org%2Fp1%22)%7Bmaterial%7Blabel%7D%7D%7D",
+        "nl",
+    );
+    assert!(found.to_string().contains("doek"), "{found}");
+
+    // The tag a Dutch reader got, sent by a program without a language.
+    let one = "api/v1/Painting/http%3A%2F%2Fexample.org%2Fp1";
+    let (_, dutch) = read(one, "nl");
+    let (_, french) = read(one, "fr");
+    assert_ne!(dutch, french);
+    let patch = |tag: &str| {
+        ureq::request("PATCH", &format!("{base}/kg/{one}"))
+            .set("Authorization", &format!("Bearer {TOKEN}"))
+            .set("Content-Type", "application/json")
+            .set("If-Match", tag)
+            .send_string("{\"material\": [\"http://example.org/paper\"]}")
+            .map_or_else(
+                |e| e.into_response().map_or(0, |r| r.status()),
+                |r| r.status(),
+            )
+    };
+    assert_eq!(patch(&dutch), 200);
+    assert_eq!(patch(&french), 412, "the record changed");
+}
+
 /// A batch (#1152): many records written in one transaction, all or nothing, with an answer
 /// per operation; on the tripletrail store and on Oxigraph (one SPARQL update).
 #[test]
@@ -2969,4 +3105,113 @@ fn geometry_nodes_are_no_layer_of_their_own() {
     );
     assert_eq!(collections, ["Geometry"]);
     assert_eq!(classes, ["Geometry"]);
+}
+
+/// #1916: a shape written for the readers that targets two classes is two classes in Search, the
+/// REST API and on the map, each with its own records and properties: one that only puts them in
+/// a profile refines the shape of each, and one that replaces them lists each.
+#[test]
+fn a_reader_shape_of_several_classes_lists_each() {
+    for (kind, terms, names) in [
+        (
+            "profile",
+            "tts:inProfile ex:Curators",
+            ["Letter", "Painting"],
+        ),
+        (
+            "refines",
+            "tts:refines true ; tts:key \"object\" ; sh:name \"Object\" ; tts:minZoom 9",
+            ["Letter", "Painting"],
+        ),
+        (
+            "replaces",
+            "tts:key \"object\" ; sh:name \"Object\" ; tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ]",
+            ["letter", "painting"],
+        ),
+    ] {
+        let engine = Engine::new_tripletrail();
+        let mut ttl = format!(
+            "@prefix ex: <http://example.com/> .
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+             @prefix sh: <http://www.w3.org/ns/shacl#> .
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .
+             ex:ObjectShape a sh:NodeShape ; sh:targetClass ex:Painting, ex:Letter ; {terms} ;
+               sh:property [ sh:path ex:year ; sh:maxCount 1 ] .\n"
+        );
+        for i in 0..30 {
+            let (class, own) = match i % 3 {
+                0 => ("Letter", "pages"),
+                _ => ("Painting", "width"),
+            };
+            ttl.push_str(&format!(
+                "ex:o{i} a ex:{class} ; ex:year {} ; ex:{own} {i} ;
+                   geo:hasGeometry [ geo:asWKT \"POINT(4.{i:02} 50)\"^^geo:wktLiteral ] .\n",
+                1900 + i
+            ));
+        }
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options {
+                threads: 8,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+
+        let (_, _, all) = get(&format!("{base}/kg/search/classes"));
+        let mut found: Vec<(String, String, String, u64)> = all["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["id"].as_str().unwrap().to_owned(),
+                    c["class"].as_str().unwrap().to_owned(),
+                    c["title"].as_str().unwrap().to_owned(),
+                    c["count"].as_u64().unwrap_or_default(),
+                )
+            })
+            .collect();
+        found.sort();
+        let class = |local: &str| format!("http://example.com/{local}");
+        assert_eq!(
+            found
+                .iter()
+                .map(|(id, c, title, n)| (id.as_str(), c.clone(), title.as_str(), *n))
+                .collect::<Vec<_>>(),
+            [
+                (names[0], class("Letter"), names[0], 10),
+                (names[1], class("Painting"), names[1], 20)
+            ],
+            "{kind}: {all}"
+        );
+        for (name, n, own, other) in [
+            (names[0], 10, "pages", "width"),
+            (names[1], 20, "width", "pages"),
+        ] {
+            let (status, _, page) = get(&format!("{base}/kg/api/v1/{name}?limit=100"));
+            assert_eq!(status, 200, "{kind}: {page}");
+            let items = page["@graph"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{page}"));
+            assert_eq!(items.len(), n, "{kind} {name}: {page}");
+            assert!(items[0]["year"].is_number(), "{kind} {name}: {page}");
+            if kind != "replaces" {
+                assert!(!items[0][own].is_null(), "{kind} {name}: {page}");
+                assert!(items[0].get(other).is_none(), "{kind} {name}: {page}");
+            }
+        }
+        let (_, _, map) = get(&format!("{base}/kg/ogc/collections"));
+        let ids: Vec<&str> = map["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["Letter", "Painting"], "{kind}: {map}");
+    }
 }

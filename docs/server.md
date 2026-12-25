@@ -734,6 +734,11 @@ An old target that another alias still points at is refused with a `409` naming 
 nothing changes, as `DELETE` refuses an aliased dataset.
 The old version can no longer be swapped back to, so keep a backup if you may want to roll back.
 
+A released version leaves `GET /$/datasets` at once, before it is idle: its running requests still
+read its directory, and the server may still write a last checkpoint of a writable one. So don't
+remove or move the directory yourself when the name leaves the list. Use `delete-files=true`, or
+`DELETE /$/datasets/{name}`, which answers once the server is done with the directory.
+
 Clients always query `/network/sparql`. The alias is created with
 `POST /$/datasets?name=network&alias-of=network_20261106`, or `--alias network=network_20261106` at start.
 
@@ -1003,7 +1008,8 @@ the describe pages (`/{ds}/describe` and the Linked Data pages) and the map's `/
 with the shapes of the profiles asked for, and the links they make (to describe pages, from
 search results and from a describe page to other resources) keep `profile=`, as they keep
 `preview=`. A profile the shapes neither declare (`a tts:Profile`) nor name (`tts:inProfile`)
-is `400 Unknown profile <iri>` (with `preview=`, a profile the preview's files declare is known
+is `400 Unknown profile <iri>` (the shapes in the data count as far as the caller may read
+their graphs (#1922); with `preview=`, a profile the preview's files declare is known
 too), and so is a profile that is not an IRI. A profile chooses
 shapes only: it never hides data that SPARQL gives the same caller, and never shows what the
 caller may not read. What the server keeps from the shapes (a search's classes and their
@@ -1206,7 +1212,11 @@ write against it (#658); validation applies it through its own target. The `sh:n
 `sh:description` it gives a property are those of the property in each of its classes, in place
 of the generated ones (#1736); a name that a class's own shape gives stays. So are the settings
 (`tts:`, a unit) that a change on the Shapes page or a refining shape of the same IRI adds to a
-plain shape, for every class it targets: it stays no class of its own (#1778). A replacing shape without `tts:instances`
+plain shape, for every class it targets: it stays no class of its own (#1778). A shape written
+for the readers that targets several classes counts for each of them (#1916): one that refines
+changes the shape of each class, which keeps its own key, name and properties, and one that
+replaces them is a class per target, under the class's local name rather than the shape's
+`tts:key` and name, unless a class has a shape of its own. A replacing shape without `tts:instances`
 takes the generated shape's count. A shape with the same IRI and `tts:refines true` changes the
 shape below instead of replacing it: what it says about the node shape replaces the lower
 values of those predicates, each of its property shapes replaces the lower one with the same
@@ -2096,9 +2106,10 @@ on what earlier runs left in the dataset. It prints each step as it goes on stan
 writes a JSON report to `--report FILE` (standard output by default): per step its `status`
 (`ok`, `failed`, `stopped` by its gate, or `skipped` after one of those), `seconds`,
 `peakMemory` (bytes, Linux), `quadsBefore` and `quadsAfter`, its `files` with their times
-(and triples, for lift), `triples` inferred or exported, for validate the `results` by
-severity and a `warning` when the graph it validates (`data:`) does not exist (an earlier step
-may have had nothing to put there, so the pipeline goes on), and for infer its `rules`: each rule run in order with its `pass`, `seconds`,
+(and triples, for lift), `triples` inferred or exported, for validate the `results` by severity,
+its `warnings` if there are any (a list of sentences: a lifted file whose coordinate system is not
+known, or a graph to validate (`data:`) that does not exist, as an earlier step may have had nothing
+to put there; the pipeline goes on), and for infer its `rules`: each rule run in order with its `pass`, `seconds`,
 `focusNodes`, `constructed` and `new` triples, to find the slow ones. It stops at the first step that fails or whose gate stops it, and then exits with
 status 1. `peakMemory` is the process's, so it is the step's only when nothing else runs in
 it. An export or a validation report is written as `NAME.partial` and renamed when
@@ -4468,7 +4479,8 @@ dataset answers 405.
   Answers 201 with `id`, `name`, `bytes`, `options`, `file` (the file read in an archive, else
   `null`), `shapefiles` (the `.shp` files in it), `location` (`upload:NAME`), `tree` (the
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
-  `kinds`, `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
+  `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
+  coordinate system that is [not known](facade-x.md#coordinate-systems)), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
   The lift is drafted from the first records of the file: at most 1,000 rows of a table, items
   of an array or elements of one name, fewer when they are large (`sampled` in each of the
@@ -5192,7 +5204,8 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
 - **Collections** are the node shapes the `ogc-features` reader reads
   (`/$/datasets/{ds}/shapes?reader=ogc-features`): each one with an `sh:targetClass` and an
   `tts:geometry` way. Its id is the shape's `tts:key`, its title the shape's name (see
-  `/{ds}/search/classes`). Generated shapes
+  `/{ds}/search/classes`). A shape that targets several classes gives one per class, under the
+  class's local name (#1916). Generated shapes
   give one per class with a geometry; a dataset's own shapes choose the classes, their ids and
   properties, and hide one with `tts:hiddenFrom tts:Reader-OgcFeatures`.
 - **Features** are the class's instances. With `tts:mostSpecificOnly true` on the
@@ -5966,7 +5979,8 @@ curl 'http://localhost:7878/kg/api/v1/OperationalPoint/http%3A%2F%2Fexample.com%
 curl http://localhost:7878/kg/api/openapi.json
 ```
 
-- **Datasets.** `/{ds}/api/v1` lists one dataset per node shape with an `sh:targetClass`: its
+- **Datasets.** `/{ds}/api/v1` lists one dataset per node shape with an `sh:targetClass` (one per class
+  when it targets several, each under its class's name, #1916): its
   `id` (the shape's `tts:key`, else the class's local name in kebab case), title, class, URL
   and `count`, the number of records its list gives: counted as for `/search/classes` (#1738), in
   the graphs a query reads. Generated shapes give every class and property an
@@ -5988,7 +6002,8 @@ curl http://localhost:7878/kg/api/openapi.json
   (#1735, #1753, #1755). With `sh:maxCount 1` a key
   has one value, otherwise a list. Numbers and booleans are JSON's own; an IRI whose
   `sh:class` is another dataset's class is a reference `{id, type, label}` (the label from that
-  dataset's `tts:labelPath`); `rdf:langString` values are a language map (`{"en": …, "fr": …}`).
+  dataset's `tts:labelPath`; of labels in several languages, the one in the first language of
+  `Accept-Language`, else in English, then one without a language, then any, #1775); `rdf:langString` values are a language map (`{"en": …, "fr": …}`).
   A key whose values have a node shape (its `sh:node`, else the node shape of its
   `sh:class`) embeds them: a blank node, or an IRI that is no dataset's record, is an object
   with its `type`, the IRI as `id`, and a key per property shape of that node shape
@@ -6112,7 +6127,9 @@ curl http://localhost:7878/kg/api/openapi.json
     unknown code, a column the file lacks, a column in `columns` too, or a dataset whose geometry
     is missing or not written through one or two properties is a 400.
 
-  A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. `PUT`, `PATCH` and
+  A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. The tag
+  tells the reader's labels of its references apart, but `If-Match` leaves them aside, so a tag read in one
+  language is good for a write in another (#1775). `PUT`, `PATCH` and
   `DELETE` with `If-Match` (that tag, or `*` for any existing record) are refused with 412
   when the record has changed since: a client that reads, edits and writes back keeps others'
   changes.

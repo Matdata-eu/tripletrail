@@ -279,7 +279,7 @@ pub(crate) fn flagged_write(
     )?
     .pop()
     .ok_or_else(|| crate::internal("a record not read back after the write"))?;
-    let tag = super::record_tag(&record);
+    let tag = super::record_tag(&sets, set, &record);
     if let Value::Object(map) = &mut record {
         let mut out = Map::new();
         out.insert("@context".into(), super::context(&sets, set));
@@ -529,14 +529,14 @@ pub(crate) fn plan(
                 view,
             )?
             .pop()
-            .map(|r| super::record_tag(&r))
+            .map(|r| super::record_tag(sets, set, &r))
         } else {
             None
         };
         let matches = wanted.split(',').map(str::trim).any(|w| match &current {
             Some(tag) => {
                 let w = w.strip_prefix("W/").unwrap_or(w);
-                w == "*" || w == tag || w == super::plain_tag(tag)
+                w == "*" || super::tag_matches(w, tag)
             }
             None => false,
         });

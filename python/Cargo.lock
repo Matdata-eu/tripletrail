@@ -2830,6 +2830,7 @@ dependencies = [
  "spargebra",
  "tar",
  "thiserror 2.0.21",
+ "tripletrail-geo",
  "yaml-rust2",
  "zip",
 ]

@@ -2174,6 +2174,36 @@ pub(crate) fn more_specific(
     Ok(out)
 }
 
+/// The node shapes that target classes, once per class they target, and whether the shape
+/// targets several (#1916): a shape of two classes is two collections, datasets and search
+/// classes, not one of them. Shapes of one class come first, so a class that has one is not
+/// taken over by a shape it shares; then in the shapes' IRI order.
+pub(crate) fn targets_of(shapes: &Graph) -> Vec<(NamedOrBlankNode, NamedNode, bool)> {
+    let target = NamedNode::new_unchecked(format!("{SH}targetClass"));
+    let mut classes: HashMap<NamedOrBlankNode, Vec<NamedNode>> = HashMap::new();
+    for t in shapes.triples_for_predicate(&target) {
+        if let TermRef::NamedNode(class) = t.object {
+            classes
+                .entry(t.subject.into_owned())
+                .or_default()
+                .push(class.into_owned());
+        }
+    }
+    let mut out: Vec<_> = classes
+        .into_iter()
+        .flat_map(|(node, classes)| {
+            let shared = classes.len() > 1;
+            classes
+                .into_iter()
+                .map(move |class| (node.clone(), class, shared))
+        })
+        .collect();
+    out.sort_by_cached_key(|(node, class, shared)| {
+        (*shared, node.to_string(), class.as_str().to_owned())
+    });
+    out
+}
+
 fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
     let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
     let tts = |local: &str| NamedNode::new_unchecked(format!("{TTS}{local}"));
@@ -2193,23 +2223,20 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
     let mut taken = std::collections::HashSet::new();
     // The classes whose validity the shapes declare (#302).
     let declared = tripletrail::validity::declarations(shapes);
-    let target = sh("targetClass");
-    let mut nodes: Vec<_> = shapes
-        .triples_for_predicate(&target)
-        .map(|t| t.subject.into_owned())
-        .collect();
-    nodes.sort_by_key(|n| n.to_string());
-    nodes.dedup();
-    for node in nodes {
-        let node = node.as_ref();
-        let Some(TermRef::NamedNode(class)) = shapes.object_for_subject_predicate(node, &target)
-        else {
+    let mut listed = HashSet::new();
+    for (node, class, shared) in &targets_of(shapes) {
+        let (node, shared) = (node.as_ref(), *shared);
+        // A class that has a collection from a shape of its own keeps that one.
+        if shared && listed.contains(class) {
             continue;
-        };
+        }
         let Some(geometry) = crate::geometry_ways::Ways::of(shapes, node) else {
             continue;
         };
-        let id = text(node, &tts("key")).unwrap_or_else(|| local_name(class.as_str()).to_owned());
+        // A shape's key and name can't be those of several classes: each has its own name.
+        let id = text(node, &tts("key"))
+            .filter(|_| !shared)
+            .unwrap_or_else(|| local_name(class.as_str()).to_owned());
         if !taken.insert(id.clone())
             || !id
                 .chars()
@@ -2217,6 +2244,7 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
         {
             continue;
         }
+        listed.insert(class.clone());
         let drawn = geometry.path().unwrap_or_default().to_owned();
         let first_step = drawn.split('/').next().unwrap_or_default().to_owned();
         let mut shapes_of: Vec<_> = shapes
@@ -2337,10 +2365,12 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
         }
         out.push(Collection {
             id_base: None,
-            title: crate::rest::node_title(shapes, node).unwrap_or_else(|| id.clone()),
+            title: crate::rest::node_title(shapes, node)
+                .filter(|_| !shared)
+                .unwrap_or_else(|| id.clone()),
             description: text(node, &sh("description")),
             id,
-            class: class.into_owned(),
+            class: class.clone(),
             geometry,
             properties,
             filters,
@@ -2353,9 +2383,11 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
             color: text(node, &tts("color")).filter(|c| {
                 c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit())
             }),
-            instances: text(node, &tts("instances")).and_then(|n| n.parse().ok()),
+            instances: text(node, &tts("instances"))
+                .filter(|_| !shared)
+                .and_then(|n| n.parse().ok()),
             time,
-            validity: declared.iter().any(|d| d.class.as_ref() == class),
+            validity: declared.iter().any(|d| d.class == *class),
             views: Vec::new(),
             label_strip: None,
             most_specific: matches!(

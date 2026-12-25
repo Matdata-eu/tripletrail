@@ -10,7 +10,7 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// The files next to a `.shp` that are read with it.
-pub(crate) const SIBLINGS: [&str; 6] = ["shx", "SHX", "dbf", "DBF", "cpg", "CPG"];
+pub(crate) const SIBLINGS: [&str; 8] = ["shx", "SHX", "dbf", "DBF", "cpg", "CPG", "prj", "PRJ"];
 
 pub(crate) trait Input: Read + Seek {}
 impl<T: Read + Seek> Input for T {}

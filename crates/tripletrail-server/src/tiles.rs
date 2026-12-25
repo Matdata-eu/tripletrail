@@ -1153,7 +1153,7 @@ pub(crate) fn route(
     // dataset's own, and like a preview's, nothing made from them is kept.
     let profiles = match previewed {
         Some(_) => Vec::new(),
-        None => crate::shapes::asked(state, entry, params)?,
+        None => crate::shapes::asked(state, entry, params, view)?,
     };
     // When each of the profile's collections reads the same as the dataset's own, those serve
     // it, with their indexes and kept tiles (#1406); else the profile's are read on their own.
