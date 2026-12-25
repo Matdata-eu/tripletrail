@@ -3661,7 +3661,8 @@ version.
     that only remove data (`DELETE DATA`, `DELETE WHERE`, `DELETE` without `INSERT`, `CLEAR`,
     `DROP`) still work, so the dataset can be brought back under. A write is checked before
     it starts: the one that crosses a quota completes. The terms of removed data stay in the
-    dictionary, so deleting data frees less memory than it held.
+    dictionary, so deleting data frees less memory than it held. A full disk under the server
+    is a `507` too: nothing of the write is kept.
 
   A limit isolates worker threads, not cores: to keep other datasets fast during a flood,
   the `maxConcurrent` of the heavy datasets together should stay below the server's cores.

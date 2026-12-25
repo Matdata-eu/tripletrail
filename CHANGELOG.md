@@ -287,6 +287,12 @@ version by name. No change to the store format is planned between this candidate
   key it follows from, and the REST API (single writes, batches and CSV import) refuses to
   change or remove it with a 422 that names that key. New values are never written into the
   inferred graph, and `?dry=true` lists the `inferred` values (#1774).
+- On a full disk a write is refused with `507` and a text that says so, and nothing of it is there
+  after a restart. A write that failed half way could be completed by the next one, or come back
+  when the server started again. The server no longer reports an internal error, stops cleanly, and
+  a start that fails ends the process with the reason instead of leaving the dataset "still being
+  opened". A bulk load that cannot be saved is undone, and a checkpoint that cannot be written
+  leaves no files behind (tripletrail-enterprise#260).
 - A `LIMIT` or `OFFSET` in a SPARQL-based SHACL constraint, a SPARQL validator or a SHACL-AF rule
   counts the rows of each focus node. It counted those of up to 4,096 focus nodes together, so
   validation missed violations, rules inferred too little, and an `ASK` validator with a limit
