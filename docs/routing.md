@@ -757,7 +757,9 @@ These read the rows of an edge sub-select as they are, not a network:
   `pgr:tolerance` and `pgr:cap` (default 1), and returns per point the closest edges:
   `pgr:edge_id`, `pgr:fraction`, `pgr:side` (`l`, `r` or `b`), `pgr:distance`, `pgr:geom` (the
   closest point) and `pgr:edge` (a line from the point to it), with `pgr:pid` (or `pgr:point`).
-  Its rows fit a `withPoints` points sub-select.
+  Its rows fit a `withPoints` points sub-select. The points must be in the coordinate system of
+  the edges, whose unit is that of the tolerance: a point in another one is an error that names
+  both (#1924). Transform it with `st:ST_Transform`. A geometry without a system is in CRS84.
 
 Lengths and fractions are measured in the geometries' coordinates (planar).
 
