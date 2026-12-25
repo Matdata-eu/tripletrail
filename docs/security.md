@@ -55,8 +55,8 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
   - Every request needs an identity, except `/$/ping`, `/$/ready` and `/$/role/{name}`, and
     the web UI's own pages and files.
   - With `"anonymous": false`, a caller without credentials can still learn:
-    - from `/$/ready`, whether the server is ready, and how many datasets it has, copies and
-      found damaged, but not their names;
+    - from `/$/ready`, whether the server is ready, and how many datasets it has, and how
+      many of them are being copied or are damaged, but not their names;
     - from `/$/role/{name}`, whether a dataset with a name that they guess exists, and whether
       this server takes its writes: load balancers ask it without a key. Where names are
       sensitive, let only the load balancer reach `/$/role/`;
