@@ -1246,7 +1246,8 @@ New**, for a class you may write) turns the grid into a sheet:
   double-click does the same. **Enter** keeps the value, **Esc** puts the old one back. A cell
   is edited with the form's editor for its key: a number box, a checkbox, a date picker, a
   reference found by its name (type a few letters, or the IRI), and a list of values one per
-  line (**Shift+Enter** for the next line; a list of references shows their IRIs).
+  line (**Shift+Enter** for the next line; a list of references shows their IRIs). Where your
+  shapes list the values of the key with `sh:in`, you choose from that list.
 - A changed cell is marked with ✎ and a dashed outline, and its tooltip says what it was. The
   bar above the grid counts the changes ("3 changes in 3 records"), with **Save…** and
   **Discard**. The changes stay while you page, sort or filter.
@@ -3885,7 +3886,12 @@ forms: no speed class
 
 The forms draw each field with the editor its shape names (`dash:editor`, such as
 `dash:TextAreaEditor` or `dash:EnumSelectEditor`), or the one that fits its values: a check
-box for a boolean, a list for `sh:in`, a date picker for a date. The web UI's pages share one
+box for a boolean, a list for `sh:in`, a date picker for a date. A list shows resources by
+their names. It has the values that your own shapes allow, not those the generated shapes found
+in the data. A record whose value is not in the list keeps it, marked *(not in the list)*, until
+you choose another. **none** empties the property, and **Another value…** gives a box for a value
+outside the list, which is saved and flagged like any other that breaks the shapes. The REST
+API's OpenAPI definition has the same values as `enum`. The web UI's pages share one
 renderer for this, the ES module `/$/ui/core/forms.js` (before v0.6.0, `/$/ui/forms.js`); see
 [the reference](../server.md#shapes).
 

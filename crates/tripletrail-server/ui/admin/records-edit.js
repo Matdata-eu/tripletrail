@@ -125,7 +125,9 @@
     const datatype = p.datatype ? p.datatype.replace(/^.*[#/]/, "") : null;
     return {
       // Dates with and without a time in one key (#1839): a text box takes either.
-      editor: p.datatypes ? "TextFieldEditor" : null,
+      editor: p.datatypes && !p.in ? "TextFieldEditor" : null,
+      // The values the dataset's own shapes allow (#2019), with their labels.
+      in: p.in || null,
       key: p.key,
       label: p.title || p.key,
       description: p.description || null,
@@ -137,6 +139,20 @@
       datatype: p.kind === "boolean" ? "boolean" : p.kind === "date" ? (/^dateTime/.test(datatype || "") ? "dateTime" : datatype === "gYearMonth" ? datatype : "date") : datatype,
       class: p.kind === "reference" || p.kind === "iri" ? p.target || "iri" : null,
     };
+  }
+
+  /** `f` without its list of values: the field for a value that is not in it. */
+  const unlisted = (f) => ({ ...f, in: null, multiple: false });
+
+  /** The list of the values that the shapes allow for field `f` (#2019), for one value: `ctx`
+   *  is a context of forms.js, with `nameOf(iri)`. A resource is given as `{id, label}`. */
+  function listed(Forms, f, ctx) {
+    const iris = f.kind === "reference" || f.kind === "iri";
+    const now = ctx.value && typeof ctx.value === "object" ? ctx.value.id : ctx.value;
+    const label = (iri) => ((f.in.find((o) => o.value === iri) || {}).label);
+    return Forms.editor({ ...f, multiple: false }, { ...ctx, value: now, name: f.label, editable: true,
+      shown: iris && now ? (ctx.value && ctx.value.label) || ctx.nameOf(now) : null,
+      set: (v) => ctx.set(iris && v && label(v) ? { id: v, label: label(v) } : v) });
   }
 
   // ---------- the form ----------
@@ -316,9 +332,14 @@
             oninput: (e) => { row.lang = e.target.value; later(); } }),
           el("input", { type: "text", id, "aria-label": f.label, value: row.text, oninput: (e) => { row.text = e.target.value; later(); } }));
       }
-      if (f.kind === "reference" || f.kind === "iri") return picker(f, list[i], set, id);
-      const value = list[i];
-      return Forms.editor({ ...f, multiple: false }, { el, id, value: value, name: f.label, editable: true, set });
+      if (f.in && f.kind !== "boolean") return listed(Forms, f, { el, id, value: list[i], set, nameOf, other: () => free(f, i, set, id) });
+      return free(f, i, set, id);
+    }
+    /** The control for any value of the field: a record picker, or the editor of its datatype. */
+    function free(f, i, set, id) {
+      const value = values[f.key][i];
+      if (f.kind === "reference" || f.kind === "iri") return picker(f, value, set, id);
+      return Forms.editor(unlisted(f), { el, id, value: value, name: f.label, editable: true, set });
     }
 
     /** A reference: the label shown, a box that finds records of the target class by label. */
@@ -582,7 +603,7 @@
     if (!ctx.iri) later();
   }
 
-  const api = { open, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
+  const api = { open, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField, listed, unlisted, shortName };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);

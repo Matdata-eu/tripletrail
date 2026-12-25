@@ -130,6 +130,14 @@ pub(crate) fn labels(
     ))
 }
 
+/// The longest `sh:in` that `/search/classes` gives: a longer one is no list to choose from.
+const OFFERED: usize = 1000;
+
+/// Whether a form offers the values the shapes allow for the key (#2019).
+fn offers(f: &Field) -> bool {
+    !f.allowed.is_empty() && f.allowed.len() <= OFFERED && !f.lang()
+}
+
 /// `GET /{ds}/search/classes`: per class its id, title, IRI, number of instances (when known),
 /// label path and whether it has a geometry, and per property its key, title, SPARQL path,
 /// kind (`text`, `number`, `boolean`, `date`, `reference` to another class by id, `iri`,
@@ -181,6 +189,23 @@ pub(crate) fn classes(
         crate::ogc::served(state, entry, view).unwrap_or_default()
     } else {
         Vec::new()
+    };
+    // The names of the IRIs that shapes allow, for a form's list (#2019).
+    let listed: Vec<String> = sets
+        .iter()
+        .flat_map(|s| s.fields.iter().filter(|f| offers(f)))
+        .flat_map(|f| &f.allowed)
+        .filter(|t| t.is_named_node())
+        .map(|t| super::term_text(t).to_owned())
+        .collect();
+    let names = if listed.is_empty() {
+        HashMap::new()
+    } else {
+        let timeout = crate::limits::Limits::of(state, &entry.name).timeout(None);
+        let version = crate::ogc::data_version(state, entry);
+        // Without them the list has the ends of the IRIs.
+        crate::tiles::labels_of(entry, listed, lang, None, timeout, view, version)
+            .unwrap_or_default()
     };
     let out: Vec<_> = sets
         .iter()
@@ -257,6 +282,25 @@ pub(crate) fn classes(
                     }
                     if let Some(u) = f.schema.get("x-ogc-unit") {
                         p["unit"] = u.clone();
+                    }
+                    if offers(f) {
+                        p["in"] = f
+                            .allowed
+                            .iter()
+                            .filter_map(|t| {
+                                let value = crate::ogc::value(t)?;
+                                let text = super::term_text(t);
+                                let label = names.get(text).map_or_else(
+                                    || match t {
+                                        Term::NamedNode(_) => crate::ogc::local_name(text),
+                                        _ => text,
+                                    },
+                                    String::as_str,
+                                );
+                                Some(json!({ "value": value, "label": label }))
+                            })
+                            .collect::<Vec<_>>()
+                            .into();
                     }
                     p
                 })

@@ -5,12 +5,14 @@
 //
 // A field is a plain object, as `GET …/shapes/form` answers them: `label`, `description`,
 // `editor` (`BooleanSelectEditor`…), `viewer`, `datatype` (`integer`…), `in` (`{value, label}`),
-// `multiple`, `pattern`, `min`, `max`, `class`.
+// `multiple`, `pattern`, `min`, `max`, `class`. A value of `in` may be a number.
 //
 // A context: `el` (the page's element maker), `id` (for the control), `value` (now), `set(v)`
 // (called with a new value), `editable`, `name` (a check box's aria-label), `view` (show the
 // viewer when not editable), and optionally
-// `custom(field, ctx)`, which may answer a control of its own before the registry is asked.
+// `custom(field, ctx)`, which may answer a control of its own before the registry is asked, and
+// `other()`, which answers the control for a value that `in` does not list: the list then ends
+// in "Another value…", which puts that control in its place.
 
 const editors = new Map();
 const viewers = new Map();
@@ -69,6 +71,8 @@ function field(f, ctx, extra) {
 const common = (f, ctx) => ({ id: ctx.id, disabled: ctx.editable === false });
 
 // ---------- editors ----------
+/** The value of a list's last choice, "Another value…". */
+const OTHER = ":other:";
 registerEditor("BooleanSelectEditor", (f, ctx) =>
   ctx.el("input", { ...common(f, ctx), type: "checkbox", "aria-label": ctx.name || null, checked: ctx.value === true, onchange: (e) => ctx.set(e.target.checked) }));
 
@@ -88,9 +92,25 @@ registerEditor("EnumSelectEditor", (f, ctx) => {
           ctx.set(list);
         } }), " ", o.label)));
   }
-  return ctx.el("select", { ...common(f, ctx), onchange: (e) => ctx.set(e.target.value) },
-    ctx.el("option", { value: "", selected: !ctx.value }, "none"),
-    f.in.map((o) => ctx.el("option", { value: o.value, selected: o.value === ctx.value, title: o.value }, o.label)));
+  const now = ctx.value == null ? "" : ctx.value;
+  const known = now === "" || f.in.some((o) => o.value === now);
+  const select = ctx.el("select", { ...common(f, ctx), "aria-label": ctx.name || null, onchange: (e) => {
+    const picked = e.target.value;
+    if (ctx.other && picked === OTHER) {
+      const control = ctx.other();
+      select.replaceWith(control);
+      (control.matches("input, select, textarea") ? control : control.querySelector("input, select, textarea")).focus();
+      return;
+    }
+    const option = f.in.find((o) => String(o.value) === picked);
+    ctx.set(option ? option.value : picked === String(now) ? now : picked);
+  } },
+    ctx.el("option", { value: "", selected: now === "" }, "none"),
+    // A value the list does not have stays until another is picked.
+    known ? null : ctx.el("option", { value: now, selected: true, title: now }, (ctx.shown || String(now)) + " (not in the list)"),
+    f.in.map((o) => ctx.el("option", { value: o.value, selected: o.value === now, title: o.value }, o.label)),
+    ctx.other ? ctx.el("option", { value: OTHER }, "Another value…") : null);
+  return select;
 });
 
 const textArea = (f, ctx) => ctx.el("textarea", { ...common(f, ctx), rows: 2, cols: 40, onchange: (e) => ctx.set(e.target.value) },

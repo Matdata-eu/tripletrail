@@ -1412,6 +1412,129 @@ fn a_plain_constraint_shape_adds_to_its_class() {
     assert_eq!(flagged.as_deref(), Some("1"), "{written}");
 }
 
+/// The values that a shape of someone's own lists (`sh:in`) are given to the forms, with
+/// their names, and are the `enum` of the API definition; those the generated shapes found in
+/// the data are not (#2019).
+#[test]
+fn the_values_a_shape_allows_are_listed() {
+    let dir = tripletrail_testdir::tempdir("rest-allowed-values");
+    let engine = Engine::new_tripletrail();
+    let mut ttl = "@prefix ex: <http://example.com/> .\n\
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+        ex:Steel rdfs:label \"Steel\"@en, \"Acier\"@fr .\n"
+        .to_owned();
+    for i in 0..12 {
+        ttl.push_str(&format!(
+            "ex:S{i} a ex:Section ; rdfs:label \"S{i}\" ; ex:status \"{}\" ; ex:side \"{}\" ;\n\
+               ex:speed {} ; ex:material ex:Steel ; ex:mode \"a\" .\n",
+            ["open", "closed", "odd"][i % 3],
+            ["left", "right"][i % 2],
+            [80, 120][i % 2],
+        ));
+    }
+    // A shape that comes with the data, in the default graph.
+    ttl.push_str(
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         ex:ModeShape a sh:NodeShape ; sh:targetClass ex:Section ;\n\
+           sh:property [ sh:path ex:mode ; sh:in ( \"a\" \"b\" ) ] .\n",
+    );
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 8,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+        @prefix ex: <http://example.com/> .\n\
+        ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ;\n\
+          sh:property [ sh:path ex:status ; sh:in ( \"open\" \"closed\" \"planned\" ) ] ,\n\
+            [ sh:path ex:status ; sh:in ( \"planned\" \"closed\" ) ] ,\n\
+            [ sh:path ex:speed ; sh:in ( 80 120 160 ) ] ,\n\
+            [ sh:path ex:material ; sh:in ( ex:Steel ex:Wood ) ] .\n";
+    let saved = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/rules.ttl"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .send_string(shape);
+    assert!(saved.is_ok(), "{saved:?}");
+
+    let listed = |lang: &str, key: &str| -> Value {
+        let (_, _, all) = get(&format!("{base}/kg/search/classes?lang={lang}"));
+        let class = all["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "Section")
+            .unwrap_or_else(|| panic!("{all}"));
+        class["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["key"] == key)
+            .unwrap_or_else(|| panic!("{key}: {class}"))["in"]
+            .clone()
+    };
+    // Two lists of one property: what both have.
+    assert_eq!(
+        listed("en", "status"),
+        json!([{ "value": "closed", "label": "closed" }, { "value": "planned", "label": "planned" }])
+    );
+    // Numbers stay numbers.
+    assert_eq!(
+        listed("en", "speed"),
+        json!([{ "value": 80, "label": "80" }, { "value": 120, "label": "120" }, { "value": 160, "label": "160" }])
+    );
+    // Resources by their names in the reader's language, else the end of the IRI.
+    assert_eq!(
+        listed("fr", "material"),
+        json!([
+            { "value": "http://example.com/Steel", "label": "Acier" },
+            { "value": "http://example.com/Wood", "label": "Wood" },
+        ])
+    );
+    assert_eq!(listed("en", "material")[0]["label"], "Steel");
+    assert_eq!(
+        listed("en", "mode"),
+        json!([{ "value": "a", "label": "a" }, { "value": "b", "label": "b" }])
+    );
+    // What the data happens to have is no rule.
+    assert_eq!(listed("en", "side"), Value::Null);
+
+    // The definition: every `enum` under a key of what a write takes.
+    let (_, _, openapi) = get(&format!("{base}/kg/api/openapi.json"));
+    let schemas = openapi["components"]["schemas"].as_object().unwrap();
+    let input = schemas
+        .iter()
+        .find(|(name, _)| name.starts_with("Section") && name.contains("nput"))
+        .unwrap_or_else(|| panic!("{:?}", schemas.keys().collect::<Vec<_>>()))
+        .1;
+    let of = |key: &str| input["properties"][key].to_string();
+    assert!(
+        of("status").contains(r#""enum":["closed","planned"]"#),
+        "{input:#}"
+    );
+    assert!(of("speed").contains(r#""enum":[80,120,160]"#), "{input:#}");
+    assert!(
+        of("material").contains(r#""enum":["http://example.com/Steel","http://example.com/Wood"]"#),
+        "{input:#}"
+    );
+    assert!(!of("side").contains("enum"), "{input:#}");
+
+    // A value outside the list is written and flagged, as before.
+    let (status, flagged, written) = write(
+        "PATCH",
+        &format!("{base}/kg/api/v1/Section/http%3A%2F%2Fexample.com%2FS1"),
+        &json!({ "speed": 100 }),
+    );
+    assert_eq!((status, flagged.as_deref()), (200, Some("1")), "{written}");
+}
+
 /// Status, content type and body of a GET, whatever its status.
 fn raw(url: &str) -> (u16, String, String) {
     match ureq::get(url).call() {

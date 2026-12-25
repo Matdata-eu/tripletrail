@@ -5105,7 +5105,12 @@ reader's shapes, and a limited caller sees only what it can read.
   `onSection`, whose section the mast is drawn with, stays a `reference`, #1378), and `required`
   (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
   its pack's, which a write is checked against and flagged by; a generated shape's
-  `sh:minCount` asks nothing of a write, so it makes no key required), `inferred`: true when every
+  `sh:minCount` asks nothing of a write, so it makes no key required), `in` (#2019: the values
+  that `sh:in` of such a shape allows, each with its `value` as a record gives it, an IRI for a
+  resource, and a `label`: a resource's name in the reader's language, else the end of its IRI;
+  where several shapes list the values of one property, those in all of the lists; left out
+  above 1,000 values, for texts with a language, and for an `sh:in` inside `sh:or`; the API's
+  OpenAPI definition has the same values as the key's `enum`), `inferred`: true when every
   value follows from other triples under a kept entailment (#1773), and `unit` when the
   property shape gives one (#1262: `rd:unit` as written, else `qudt:hasUnit` as a symbol such
   as `km/h`). `map` (#1378) is the OGC API collection of the class, the Map page's layer of

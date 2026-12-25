@@ -225,3 +225,87 @@ test("Enter on a cell the grid does not edit says where it is edited, without an
   await page.locator(".records-cell-editor input").waitFor();
   await page.keyboard.press("Escape");
 });
+
+/** Gives the dataset a shape of its own that lists the values of three keys of Section. */
+async function lists(base) {
+  const r = await fetch(base + "/$/datasets/ds/shapes/files/lists.ttl", { method: "PUT", headers: { "Content-Type": "text/turtle", "X-TripleTrail-Client": "ui" }, body: `
+    @prefix sh: <http://www.w3.org/ns/shacl#> .
+    @prefix ex: <${EX}> .
+    ex:Lists a sh:NodeShape ; sh:targetClass ex:Section ;
+      sh:property [ sh:path ex:line ; sh:in ( "25" "36" "50A" ) ] ,
+        [ sh:path ex:maxSpeed ; sh:in ( 50 120 160 ) ] ,
+        [ sh:path ex:from ; sh:in ( ex:BXS ex:MEC ) ] .` });
+  assert.ok(r.ok, `${r.status} ${await r.text()}`);
+}
+
+test("the values a shape allows are a list in the form, by keyboard too (#2019)", async (t) => {
+  const base = await serve();
+  await lists(base);
+  const { context, page, errors } = await open(base, grid);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.locator(".tabulator-row a[title$='#S01']").click();
+  await page.locator("#records-record").getByRole("button", { name: "Edit" }).click();
+  const form = page.locator("#records-record");
+  const texts = (select) => select.locator("option").evaluateAll((os) => os.map((o) => o.textContent));
+  const selected = (select) => select.evaluate((s) => s.selectedOptions[0].textContent);
+  const line = form.locator("select", { has: page.locator('option[value="50A"]') });
+  // The stored value is not in the list: shown, and not dropped.
+  assert.equal(await selected(line), "0 (not in the list)");
+  assert.deepEqual(await texts(line), ["none", "0 (not in the list)", "25", "36", "50A", "Another value…"]);
+  // By keyboard: the first letters choose.
+  await line.focus();
+  await page.keyboard.type("36");
+  assert.equal(await selected(line), "36");
+  // A station by its name.
+  const from = form.locator("select", { has: page.locator(`option[value="${EX}MEC"]`) });
+  assert.ok(!(await texts(from)).some((x) => x.includes("example.org")), String(await texts(from)));
+  await from.selectOption(EX + "MEC");
+  // Another value than the list's is still possible.
+  const speed = form.locator("select", { has: page.locator('option[value="160"]') });
+  assert.equal(await selected(speed), "50");
+  const id = await speed.getAttribute("id");
+  await speed.selectOption({ label: "Another value…" });
+  await form.locator(`input[id="${id}"]`).fill("90");
+  const saved = page.waitForResponse((r) => r.request().method() === "PATCH" && !r.url().includes("dry"));
+  await form.getByRole("button", { name: /^Save/ }).click();
+  assert.equal((await saved).status(), 200);
+  const now = await section(base, "S01");
+  assert.equal(now.line, "36");
+  assert.equal(now.maxSpeed, 90);
+  assert.equal(now.from.id ?? now.from["@id"] ?? now.from, EX + "MEC");
+});
+
+test("Edit cells offers the values a shape allows, and an optional one can be emptied (#2019)", async (t) => {
+  const base = await serve();
+  await lists(base);
+  const { context, page, errors } = await editing(base);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await cell(page, "S01", "maxSpeed").dblclick();
+  await page.locator(".records-cell-editor select").selectOption("160");
+  await page.keyboard.press("Enter");
+  await cell(page, "S02", "line").dblclick();
+  await page.locator(".records-cell-editor select").selectOption("");
+  await page.keyboard.press("Enter");
+  await cell(page, "S03", "maxSpeed").dblclick();
+  await page.locator(".records-cell-editor select").selectOption({ label: "Another value…" });
+  await page.locator(".records-cell-editor input").fill("70");
+  await page.keyboard.press("Enter");
+  // Opened and left as it was: no change.
+  await cell(page, "S04", "line").dblclick();
+  await page.keyboard.press("Enter");
+  await page.locator(".records-pending-count", { hasText: "3 changes in 3 records" }).waitFor();
+  await page.click("#records-save-cells");
+  await page.locator(".records-diff-table tbody tr").first().waitFor();
+  const saved = page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("batch"));
+  await page.locator("dialog, .dlg").getByRole("button", { name: /^Save/ }).click();
+  assert.equal((await saved).status(), 200);
+  assert.equal((await section(base, "S01")).maxSpeed, 160);
+  assert.equal((await section(base, "S02")).line, undefined);
+  assert.equal((await section(base, "S03")).maxSpeed, 70);
+});

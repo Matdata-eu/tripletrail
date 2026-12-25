@@ -1638,6 +1638,13 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .records .tabulator .tabulator-row .tabulator-cell:has(.form-datetime) { overflow: visible; z-index: 5; }
 .records-cell-editor .form-datetime { flex: none; flex-wrap: nowrap; background: var(--surface); outline: 2px solid var(--brand); }
 .records-cell-editor .form-datetime > * { width: auto; }
+/* A list of values is wider than a narrow cell: over the cells beside it. */
+.records .tabulator .tabulator-row .tabulator-cell:has(.records-cell-editor > select) { overflow: visible; z-index: 5; }
+.records .records-cell-editor > select { min-width: 150px; background: var(--surface); outline: 2px solid var(--brand); }
+.records-cell-choices { min-width: 150px; }
+/* A list's lines with the values to add under them: over the rows below. */
+.records .tabulator .tabulator-row .tabulator-cell:has(.records-cell-choices) { overflow: visible; z-index: 5; }
+.records-cell-choices { display: flex; flex-direction: column; gap: 2px; width: 100%; background: var(--surface); }
 .records-diff-table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .records-diff-table th, .records-diff-table td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; }
 .records-diff-table del { color: var(--danger); }

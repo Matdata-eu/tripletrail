@@ -287,26 +287,46 @@
         }, 0);
         const id = "records-cell-" + p.key;
         let control;
+        let swapping = false; // while "Another value…" puts another control in the list's place
+        const free = () => (p.kind === "reference" || p.kind === "iri" ? reference(p, now, (v) => { now = v; })
+          : Forms.editor(Edit.unlisted(field), { el, id, value: now == null ? (p.kind === "boolean" ? null : "") : now, name: p.title || p.key, editable: true,
+            set: (v) => { now = v === "" ? null : v; } }));
         if (!p.single) {
           // A list: one value per line (Shift+Enter for a new line).
           control = el("textarea", { id, rows: 3, "aria-label": p.title || p.key, class: "records-cell-list" });
           // References are listed by their IRIs: a label is not something a write can take.
           const before = now == null ? [] : Array.isArray(now) ? now : [now];
           control.value = listText(p, before);
-          control.addEventListener("input", () => { now = listValues(p, control.value, before); });
-        } else if (p.kind === "reference" || p.kind === "iri") {
-          control = reference(p, now, (v) => { now = v; });
+          const area = control;
+          const taken = () => { now = listValues(p, area.value, before); };
+          area.addEventListener("input", taken);
+          if (field.in) {
+            // The values the shapes allow (#2019): picking one adds its line.
+            const add = el("select", { "aria-label": "Add a value of " + (p.title || p.key), onchange: () => {
+              if (!add.value) return;
+              area.value = (area.value.trim() ? area.value.replace(/\n*$/, "\n") : "") + add.value;
+              add.value = "";
+              taken();
+            } }, el("option", { value: "" }, "Add a value…"), field.in.map((o) => el("option", { value: o.value }, o.label)));
+            control = el("span", { class: "records-cell-choices" }, area, add);
+          }
+        } else if (field.in && p.kind !== "boolean") {
+          control = Edit.listed(Forms, field, { el, id, value: now, nameOf: Edit.shortName, set: (v) => { now = v === "" ? null : v; },
+            other: () => {
+              swapping = true;
+              setTimeout(() => { swapping = false; }, 0);
+              return (control = free());
+            } });
         } else {
-          control = Forms.editor({ ...field, multiple: false }, { el, id, value: now == null ? (p.kind === "boolean" ? null : "") : now, name: p.title || p.key, editable: true,
-            set: (v) => { now = v === "" ? null : v; } });
+          control = free();
         }
         const box = el("span", { class: "records-cell-editor" }, control);
         box.addEventListener("keydown", (e) => {
           if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); stop(); }
-          else if (e.key === "Enter" && !(e.shiftKey && control.tagName === "TEXTAREA")) { e.preventDefault(); e.stopPropagation(); commit(); }
+          else if (e.key === "Enter" && !(e.shiftKey && e.target.tagName === "TEXTAREA")) { e.preventDefault(); e.stopPropagation(); commit(); }
           else e.stopPropagation(); // the table's own keys (arrows) wait while a cell is edited
         });
-        box.addEventListener("focusout", (e) => { if (!box.contains(e.relatedTarget)) setTimeout(commit, 0); });
+        box.addEventListener("focusout", (e) => { if (!swapping && !box.contains(e.relatedTarget)) setTimeout(commit, 0); });
         // Focused once the table is done with the key or click that opened the editor: it
         // focuses itself after Enter.
         onRendered(() => setTimeout(() => {

@@ -46,6 +46,15 @@ test("a property of /search/classes as a form field", () => {
   assert.strictEqual(edit.formField({ ...both, datatypes: ["http://www.w3.org/2001/XMLSchema#date", both.datatype] }).editor, "TextFieldEditor");
 });
 
+test("a key whose values a shape lists is edited with that list (#2019)", () => {
+  const list = [{ value: 80, label: "80" }, { value: 120, label: "120" }];
+  const f = edit.formField({ key: "speed", kind: "number", datatypes: ["http://www.w3.org/2001/XMLSchema#integer", "http://www.w3.org/2001/XMLSchema#decimal"], single: true, in: list });
+  assert.strictEqual(f.editor, null);
+  assert.deepStrictEqual(f.in, list);
+  assert.strictEqual(edit.unlisted(f).in, null);
+  assert.strictEqual(edit.formField({ key: "speed", kind: "number", single: true }).in, null);
+});
+
 test("a saved record's violations as marks by key (#1054)", () => {
   const flags = edit.flagsByKey({ dry: true, violations: [
     { key: "maxSpeed", constraint: "sh:maxInclusive", message: "At most 250 km/h" },
