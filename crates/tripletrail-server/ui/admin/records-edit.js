@@ -164,8 +164,8 @@
   /**
    * Opens the form in `ctx.box`: `ctx.ds`, `ctx.cls` (the `/search/classes` entry), `ctx.iri`
    * (null for a new record), `ctx.field` (a key to open the form at, #1157), `ctx.saved(iri)`
-   * once written, `ctx.closed()` when left, and
-   * `ctx.deleted()` once deleted.
+   * once written, `ctx.closed()` when left, `ctx.deleted()` once deleted, and
+   * `ctx.current()`, false once something else was opened in the box: the form is not drawn then.
    */
   async function open(shared, ctx) {
     ui = shared;
@@ -196,6 +196,7 @@
       : Promise.resolve({});
     if (ctx.iri) {
       const r = await call("GET", recordUrl(ctx.iri));
+      if (!ctx.current()) return;
       if (r.status !== 200) { box.replaceChildren(el("p", { class: "error" }, r.text || "The record cannot be read: " + r.status)); return; }
       etag = r.etag;
       record = r.json || {};
@@ -212,6 +213,7 @@
     }
     const view = await named;
     const inferred = await derived;
+    if (!ctx.current()) return;
     const names = new Map();
     for (const g of (view && view.groups) || []) {
       for (const row of g.rows || []) for (const v of row.values || []) if (v.type === "uri" && v.label) names.set(v.value, v.label);
