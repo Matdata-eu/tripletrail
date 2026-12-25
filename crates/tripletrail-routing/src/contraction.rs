@@ -218,6 +218,9 @@ pub fn contract(
     }
     let mut queued = vec![false; n];
     for _ in 0..cycles {
+        if crate::cancel::stopped_now() {
+            break;
+        }
         for &method in methods {
             let mut queue: std::collections::VecDeque<u32> = (0..n as u32)
                 .filter(|&v| work.alive[v as usize] && !forbidden[v as usize])

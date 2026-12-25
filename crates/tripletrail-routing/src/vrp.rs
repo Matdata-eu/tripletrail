@@ -151,6 +151,9 @@ impl Problem<'_> {
         let mut best: Option<(f64, Route)> = None;
         let n = route.len();
         for i in 0..=n {
+            if crate::cancel::stopped_now() {
+                break;
+            }
             for j in i..=n {
                 let mut r = Vec::with_capacity(n + 2);
                 r.extend_from_slice(&route[..i]);

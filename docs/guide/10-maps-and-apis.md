@@ -2336,8 +2336,8 @@ refused. In the same way a key that holds dates with and without a time takes bo
 
 The generated shapes describe the data as it is, so they only decide how values are read. Once
 the dataset has shapes of its own, every write is checked against the record's shape:
-`sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s. A record
-that breaks its shape is written all the same, and flagged: the answer has a
+`sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s (in the language of the request's
+`Accept-Language`, where a shape has them in several). A record that breaks its shape is written all the same, and flagged: the answer has a
 `TripleTrail-Violations` header with how many violations it has, and a dry run (below) lists
 them. If the shapes themselves have a mistake and can't be used, that list holds one item with
 the constraint `notChecked` and the reason. GraphQL mutations return the record with the
@@ -2522,6 +2522,11 @@ curl -s http://localhost:7878/ds/graphql -H 'Content-Type: application/json' \
 ```
 
 The next page sends `{"after": "1"}` as its variables.
+
+GraphQL's `Int` holds 32 bits, and its `Float` no `NaN`. A value that does not fit its field, such
+as an `xsd:integer` of 3,000,000,000, is `null` in the answer, and an entry in `errors` gives its
+path and, under `extensions.value`, the value itself. Data typed `xsd:long` has a type of its own,
+`Long`, for whole numbers of up to 64 bits.
 
 TripleTrail reads only the keys the query asks for, so a list of a hundred records with only
 their labels comes back quickly even when their class has a hundred keys. A reference is an

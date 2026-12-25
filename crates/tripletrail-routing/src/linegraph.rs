@@ -2,6 +2,7 @@
 //! another) and pgr_lineGraphFull (every vertex split into one vertex per arc end, so that
 //! each turn is an arc of its own).
 
+use crate::cancel::Tally;
 use crate::graph::{FxMap, Graph};
 use crate::search::NONE;
 
@@ -21,8 +22,10 @@ pub struct LineEdge {
 /// sorted by `(source, target)` with `source < target`.
 pub fn line_graph(graph: &Graph) -> Vec<LineEdge> {
     let mut pairs: FxMap<(u32, u32), (f64, f64)> = FxMap::default();
-    for v in 0..graph.num_vertices() as u32 {
+    let mut tally = Tally::default();
+    'vertices: for v in 0..graph.num_vertices() as u32 {
         for (_, c_in, e_in) in graph.bwd.arcs(v) {
+            let before = pairs.len();
             for (_, _, e_out) in graph.fwd.arcs(v) {
                 if e_in == e_out {
                     continue;
@@ -35,6 +38,12 @@ pub fn line_graph(graph: &Graph) -> Vec<LineEdge> {
                 let entry = pairs.entry(key).or_insert((f64::INFINITY, f64::INFINITY));
                 let slot = if forward { &mut entry.0 } else { &mut entry.1 };
                 *slot = slot.min(c_in);
+            }
+            // A pair in the map, and again in the rows made from it.
+            if crate::cancel::stopped()
+                || !tally.add((pairs.len() - before) * 2 * size_of::<LineEdge>())
+            {
+                break 'vertices;
             }
         }
     }
@@ -67,6 +76,7 @@ pub struct LineGraphFull {
 pub fn line_graph_full(graph: &Graph) -> LineGraphFull {
     let n = graph.num_vertices();
     let mut out = LineGraphFull::default();
+    let mut tally = Tally::default();
     // The new vertex at the tail and at the head of every forward arc slot.
     let m = graph.num_arcs();
     let mut at_tail = vec![NONE; m];
@@ -93,6 +103,9 @@ pub fn line_graph_full(graph: &Graph) -> LineGraphFull {
             out.vertex.push(v);
         }
         for &a in &arriving[v as usize] {
+            if !tally.add(leaving.len() * size_of::<(u32, u32, f64, Option<u32>)>()) {
+                return LineGraphFull::default();
+            }
             for &b in &leaving {
                 out.arcs.push((at_head[a], at_tail[b], 0.0, None));
             }

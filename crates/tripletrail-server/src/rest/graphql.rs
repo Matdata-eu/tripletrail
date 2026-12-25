@@ -330,9 +330,10 @@ fn scalar_of(field: &Field) -> &'static str {
     };
     match d {
         "boolean" => "Boolean",
-        "integer" | "int" | "long" | "short" | "byte" | "nonNegativeInteger"
-        | "positiveInteger" | "negativeInteger" | "nonPositiveInteger" | "unsignedInt"
-        | "unsignedLong" | "unsignedShort" | "unsignedByte" => "Int",
+        // `Int` is 32 bits in GraphQL: a datatype made for more has a scalar of its own (#2005).
+        "long" | "unsignedLong" | "unsignedInt" => "Long",
+        "integer" | "int" | "short" | "byte" | "nonNegativeInteger" | "positiveInteger"
+        | "negativeInteger" | "nonPositiveInteger" | "unsignedShort" | "unsignedByte" => "Int",
         "decimal" | "double" | "float" => "Float",
         _ => "String",
     }
@@ -393,6 +394,7 @@ impl Names {
             "JSON",
             "PageInfo",
             "LangString",
+            "Long",
             "String",
             "Int",
             "Float",
@@ -613,6 +615,10 @@ fn make_schema(sets: &Sets) -> Result<Schema, async_graphql::dynamic::SchemaErro
         .register(
             Scalar::new("LangString")
                 .description("Text by language tag: {\"en\": \"…\", \"fr\": \"…\"}, several texts of one language as a list"),
+        )
+        .register(
+            Scalar::new("Long")
+                .description("A whole number of up to 64 bits, as a JSON number"),
         )
         .limit_depth(MAX_DEPTH)
         .limit_complexity(MAX_COMPLEXITY);
@@ -911,10 +917,20 @@ fn json_field(gql: &str, ty: TypeRef, key: &str, kind: Kind<'_>, single: bool) -
                 one => vec![one],
             };
             let convert = |v: &Value| -> Option<FieldValue<'static>> {
-                match scalar {
+                let given = match scalar {
                     Some(s) => scalar_value(s, v).map(FieldValue::value),
-                    None => Some(FieldValue::owned_any(v.clone())),
+                    None => v.is_object().then(|| FieldValue::owned_any(v.clone())),
+                };
+                // Left out, and said so. An object that is not given is a blank node read as
+                // text, which has no IRI: the schema and the documentation say it is null.
+                if given.is_none() && !v.is_object() {
+                    let error = does_not_fit(&key, scalar, v);
+                    ctx.ctx.add_error(
+                        ctx.ctx
+                            .set_error_path(error.into_server_error(ctx.ctx.item.pos)),
+                    );
                 }
+                given
             };
             if single {
                 Ok(values.first().and_then(|v| convert(v)))
@@ -964,16 +980,37 @@ fn list_field(gql: &str, ty: TypeRef, key: &str) -> GqlField {
 /// A JSON value as a GraphQL scalar of type `scalar`; `None` when it is not one.
 fn scalar_value(scalar: &str, v: &Value) -> Option<GqlValue> {
     match (scalar, v) {
-        ("Int", Value::Number(n)) => n.as_i64().map(GqlValue::from),
+        ("Int", Value::Number(n)) => n
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .map(GqlValue::from),
+        ("Long", Value::Number(n)) if n.is_i64() || n.is_u64() => Some(GqlValue::Number(n.clone())),
         ("Float", Value::Number(n)) => n.as_f64().map(GqlValue::from),
         ("Boolean", Value::Bool(b)) => Some(GqlValue::from(*b)),
         ("LangString", v) => GqlValue::from_json(v.clone()).ok(),
-        ("Int" | "Float" | "Boolean", _) => None,
+        ("Int" | "Long" | "Float" | "Boolean", _) => None,
         // A reference or embedded object read as text: its IRI.
         (_, Value::Object(map)) => map.get("id").and_then(Value::as_str).map(GqlValue::from),
         (_, Value::String(s)) => Some(GqlValue::from(s.as_str())),
         (_, other) => Some(GqlValue::from(other.to_string())),
     }
+}
+
+/// The error for a value of `key` that its field's type cannot hold (#2005), with the value as
+/// the REST API gives it.
+fn does_not_fit(key: &str, scalar: Option<&str>, v: &Value) -> async_graphql::Error {
+    let wanted = match scalar {
+        Some("Int") => "Int (a whole number of 32 bits)",
+        Some("Long") => "Long (a whole number of 64 bits)",
+        Some("Float") => "Float (a finite number)",
+        Some(other) => other,
+        None => "a reference or an embedded object",
+    };
+    let value = GqlValue::from_json(v.clone()).unwrap_or(GqlValue::Null);
+    async_graphql::Error::new(format!(
+        "{key}: the value {v} is not {wanted}, so it is left out"
+    ))
+    .extend_with(|_, e| e.set("value", value.clone()))
 }
 
 fn find<'a>(sets: &'a [ApiSet], slug: &str) -> Result<&'a ApiSet, async_graphql::Error> {

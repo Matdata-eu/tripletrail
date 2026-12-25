@@ -648,6 +648,53 @@ impl<'a> Reporter<'a> {
         })
     }
 
+    /// The focus nodes of all rows of each of `edges`, each once, as indices in `foci`.
+    fn foci_of(&self, edges: impl Iterator<Item = u32>) -> HashMap<u32, Vec<u32>> {
+        let mut foci_of: HashMap<u32, Vec<u32>> = edges.map(|e| (e, Vec::new())).collect();
+        for (r, f) in self.network.graph.rows.iter().zip(&self.row_focus) {
+            if let (Some(list), Some(f)) = (foci_of.get_mut(&r.id), f)
+                && !list.contains(f)
+            {
+                list.push(*f);
+            }
+        }
+        foci_of
+    }
+
+    /// Corrects `rows`, each with its edge, where another focus node of the edge than the
+    /// row's own fails: the filter leaves the edge out, whatever is only unknown of this one.
+    fn settle(&self, rows: &mut [(u32, Row)]) -> Result<(), PgrError> {
+        let kept = self.keeps("pass");
+        let foci_of = self.foci_of(
+            rows.iter()
+                .filter(|(_, row)| row[CONFORMS] == kept)
+                .map(|(edge, _)| *edge),
+        );
+        let several = || foci_of.iter().filter(|(_, foci)| foci.len() > 1);
+        let mut nodes: Vec<u32> = several().flat_map(|(_, foci)| foci).copied().collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        let mut fails: HashSet<u32> = HashSet::new();
+        for part in nodes.chunks(BATCH) {
+            let batch: Vec<&Term> = part.iter().map(|&f| self.foci[f as usize]).collect();
+            for (f, found) in part.iter().zip(self.results(&batch)?) {
+                if overall(&found) == "fail" {
+                    fails.insert(*f);
+                }
+            }
+        }
+        let left_out: HashSet<u32> = several()
+            .filter(|(_, foci)| foci.iter().any(|f| fails.contains(f)))
+            .map(|(edge, _)| *edge)
+            .collect();
+        for (edge, row) in rows {
+            if left_out.contains(edge) {
+                row[CONFORMS] = self.keeps("fail");
+            }
+        }
+        Ok(())
+    }
+
     /// The row of an edge that `tt:constraint` rejects.
     fn constraint_row(&self, edge: u32, focus: Option<&Term>) -> Row {
         let mut row = vec![None; REPORT_COLUMNS.len()];
@@ -662,8 +709,8 @@ impl<'a> Reporter<'a> {
         row
     }
 
-    /// The rows of an edge whose focus node has the results `found`, each with whether the
-    /// filter keeps the edge.
+    /// The rows of an edge whose focus node, or focus nodes, have the results `found`, each with
+    /// whether the filter keeps the edge.
     fn edge_rows(&self, edge: u32, focus: Option<&Term>, found: &[Row]) -> Vec<Row> {
         let mut rows = Vec::with_capacity(found.len());
         if self.rejects(edge) {
@@ -777,33 +824,37 @@ pub(crate) fn report_table(
             list.push(r.id);
         }
     }
-    let mut out = Vec::new();
+    let mut out: Vec<(u32, Row)> = Vec::new();
     for (start, batch) in (0..).step_by(BATCH).zip(foci.chunks(BATCH)) {
-        let found = reporter.results(batch)?;
-        for (k, rows) in found.into_iter().enumerate() {
+        if out.len() >= limit {
+            break;
+        }
+        for (k, rows) in reporter.results(batch)?.into_iter().enumerate() {
             for &edge in &edges_of[start + k] {
-                out.extend(reporter.edge_rows(edge, Some(foci[start + k]), &rows));
+                let rows = reporter.edge_rows(edge, Some(foci[start + k]), &rows);
+                out.extend(rows.into_iter().map(|row| (edge, row)));
             }
             if out.len() >= limit {
-                out.truncate(limit);
-                return Ok(out);
+                break;
             }
         }
     }
-    out.extend(
-        unfocused
-            .iter()
-            .filter(|&&e| reporter.rejects(e))
-            .flat_map(|&e| reporter.edge_rows(e, None, &[])),
-    );
+    if out.len() < limit {
+        for edge in unfocused.into_iter().filter(|&e| reporter.rejects(e)) {
+            let rows = reporter.edge_rows(edge, None, &[]);
+            out.extend(rows.into_iter().map(|row| (edge, row)));
+        }
+    }
     out.truncate(limit);
-    Ok(out)
+    reporter.settle(&mut out)?;
+    Ok(out.into_iter().map(|(_, row)| row).collect())
 }
 
 /// `tt:compatibilityReport`, route mode (#953): for each step of a route found without the
 /// rules (`steps`: the edge's id in the network and the cost of the route up to it), one row
 /// with `seq`, `edge`, `agg_cost` and `conforms`, then one row per failing result of its
-/// edge, as in edge mode, with the same `seq` and `agg_cost`.
+/// edge, as in edge mode, with the same `seq` and `agg_cost`. An edge with several focus nodes
+/// has the results of each.
 pub(crate) fn report_route_table(
     store: &Dataset,
     union: bool,
@@ -813,21 +864,17 @@ pub(crate) fn report_route_table(
     steps: &[(u32, Option<Term>)],
 ) -> Result<Vec<Row>, PgrError> {
     let reporter = Reporter::new(store, union, evaluator, network, request)?;
-    // The first row of each edge gives its focus node.
-    let mut focus_of: HashMap<u32, Option<u32>> = HashMap::new();
-    for (r, f) in network.graph.rows.iter().zip(&reporter.row_focus) {
-        focus_of.entry(r.id).or_insert(*f);
-    }
+    // An edge has the focus nodes of all its rows (one per track, say), each once: like the
+    // filter, which leaves an edge out when any of its rows fails (#2022).
+    let foci_of = reporter.foci_of(steps.iter().map(|s| s.0));
     // The route's focus nodes, each once, checked together.
     let mut index: HashMap<u32, usize> = HashMap::new();
     let mut batch: Vec<&Term> = Vec::new();
-    for &(edge, _) in steps {
-        if let Some(Some(f)) = focus_of.get(&edge) {
-            index.entry(*f).or_insert_with(|| {
-                batch.push(reporter.foci[*f as usize]);
-                batch.len() - 1
-            });
-        }
+    for f in steps.iter().flat_map(|(edge, _)| &foci_of[edge]) {
+        index.entry(*f).or_insert_with(|| {
+            batch.push(reporter.foci[*f as usize]);
+            batch.len() - 1
+        });
     }
     let mut found = Vec::new();
     for part in batch.chunks(BATCH) {
@@ -837,16 +884,20 @@ pub(crate) fn report_route_table(
     for (seq, (edge, agg_cost)) in steps.iter().enumerate() {
         let seq: Term = Literal::from((seq + 1) as i64).into();
         let edge = *edge;
-        let focus = focus_of.get(&edge).copied().flatten();
-        let results = focus.and_then(|f| index.get(&f));
-        let rows = reporter.edge_rows(
-            edge,
-            focus.map(|f| reporter.foci[f as usize]),
-            results.map_or(&[], |k| &found[*k]),
-        );
+        let checked = &foci_of[&edge];
+        let results: Vec<Row> = checked
+            .iter()
+            .flat_map(|f| found[index[f]].iter().cloned())
+            .collect();
+        // The step is about one node only when one was checked.
+        let focus = match checked[..] {
+            [f] => Some(reporter.foci[f as usize]),
+            _ => None,
+        };
+        let rows = reporter.edge_rows(edge, focus, &results);
         let mut step = vec![None; REPORT_COLUMNS.len()];
         step[0] = Some(network.graph.edges[edge as usize].clone());
-        step[1] = focus.map(|f| reporter.foci[f as usize].clone());
+        step[1] = focus.cloned();
         let all = overall(&rows);
         step[CONFORMS] = reporter.keeps(all);
         step[RESULT] = result(all);

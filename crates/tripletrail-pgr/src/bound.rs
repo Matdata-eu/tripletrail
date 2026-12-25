@@ -12,6 +12,7 @@ use spargebra::algebra::GraphPattern;
 use spargebra::term::{GroundTerm, NamedNodePattern, TermPattern};
 use std::collections::HashMap;
 use std::sync::Arc;
+use tripletrail_routing::cancel;
 
 /// Most distinct values the engine hands over from the pattern before a SERVICE (its bind
 /// join's limit); more are taken with a sub-select inside the SERVICE.
@@ -458,7 +459,11 @@ pub fn join(
         };
         let mut base: Vec<Option<Term>> = values.to_vec();
         base.resize(all.len(), None);
-        for n in candidates {
+        for (i, n) in candidates.into_iter().enumerate() {
+            // The answer's own row is counted already; each further row of values repeats it.
+            if i > 0 && !cancel::hold(size_of_val(base.as_slice()) + size_of::<QuerySolution>()) {
+                return (all, out);
+            }
             let mut wide = vec![None; all.len()];
             for (v, value) in table.variables.iter().zip(&table.rows[n]) {
                 if let Some(i) = all.iter().position(|w| w == v) {
