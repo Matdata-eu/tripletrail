@@ -5996,11 +5996,14 @@ curl http://localhost:7878/kg/api/openapi.json
 
 - **Datasets.** `/{ds}/api/v1` lists one dataset per node shape with an `sh:targetClass` (one per class
   when it targets several, each under its class's name, #1916): its
-  `id` (the shape's `tts:key`, else the class's local name in kebab case), title, class, URL
+  `id` (the shape's `tts:key`, else the class's local name as written, `WorkOrder`), title, class, URL
   and `count`, the number of records its list gives: counted as for `/search/classes` (#1738), in
   the graphs a query reads. Generated shapes give every class and property an
   `tts:key`, its local name as written (`OperationalPoint`, `hasTrackCount`). A property of the
-  dataset's own shapes that sets no key has that same key.
+  dataset's own shapes that sets no key has that same key, and a class keeps its name when it gets
+  a shape without `tts:key` (#2008). Of two classes with one local name, the second gets a number
+  (`WorkOrder_2`). Up to 1.0.0-rc.1 such a class was `work-order`: that name still answers in 1.x
+  where no other class has it, but no list and no definition gives it.
 - **Records.** `GET /{ds}/api/v1/{dataset}` gives a page of the class's instances (IRIs only,
   in the store's order), `GET /{ds}/api/v1/{dataset}/{id}` one of them; `id` is the
   percent-encoded IRI, its slashes too. Under `tts:mostSpecificOnly` (see

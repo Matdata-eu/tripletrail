@@ -54,9 +54,7 @@ pub(crate) fn labels(
         Some(wanted) => {
             let mut chosen = Vec::new();
             for w in wanted.split(',').map(str::trim).filter(|w| !w.is_empty()) {
-                let set = sets
-                    .iter()
-                    .find(|s| s.slug == w || s.class.as_str() == w)
+                let set = super::lookup_class(&sets, w)
                     .ok_or_else(|| HttpError(404, format!("No class {w} to search")))?;
                 chosen.push(set);
             }
@@ -978,8 +976,7 @@ fn area_spec(area: &Value) -> Result<AreaSpec, HttpError> {
 
 /// The class of `m`.
 fn class_of<'a>(sets: &'a [ApiSet], m: &Model) -> Result<&'a ApiSet, HttpError> {
-    sets.iter()
-        .find(|s| s.slug == m.class || s.class.as_str() == m.class)
+    super::lookup_class(sets, &m.class)
         .ok_or_else(|| HttpError(404, format!("No class {} to search", m.class)))
 }
 
@@ -1354,9 +1351,7 @@ fn near_pattern(
     nearest: bool,
     run: Option<Run<'_>>,
 ) -> Result<String, HttpError> {
-    let other = sets
-        .iter()
-        .find(|s| s.slug == of.class || s.class.as_str() == of.class)
+    let other = super::lookup_class(sets, &of.class)
         // The Search page knows this message by its text (search-near.js).
         .ok_or_else(|| HttpError::bad_request(format!("near: no class {} to search", of.class)))?;
     let side = |set: &'_ ApiSet| {
