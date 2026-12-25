@@ -291,21 +291,33 @@ fn all_numeric(datatypes: &[NamedNode]) -> bool {
             .all(|d| crate::idtree::is_numeric_datatype(d.as_ref()))
 }
 
-/// Whether `datatypes` are those of dates, of dates with a time, or of both (#1839).
+/// Whether `datatypes` are those of dates: with or without a time (#1839), or known only to the
+/// month or the year (#2056).
 fn all_dates(datatypes: &[NamedNode]) -> bool {
     !datatypes.is_empty()
-        && datatypes
-            .iter()
-            .all(|d| [xsd::DATE, xsd::DATE_TIME, xsd::DATE_TIME_STAMP].contains(&d.as_ref()))
+        && datatypes.iter().all(|d| {
+            [
+                xsd::DATE,
+                xsd::DATE_TIME,
+                xsd::DATE_TIME_STAMP,
+                xsd::G_YEAR,
+                xsd::G_YEAR_MONTH,
+            ]
+            .contains(&d.as_ref())
+        })
 }
 
 /// Orders the datatypes of numbers from the narrowest a number is read as: whole numbers,
-/// decimals, then floating point; and those of dates: a date, then one with a time.
+/// decimals, then floating point; and those of dates: a year, a month, a date, then one with a
+/// time.
 fn width(datatype: &NamedNode) -> (u8, String) {
     let width = match datatype.as_ref() {
-        xsd::INTEGER | xsd::DATE => 0,
-        xsd::DATE_TIME => 2,
-        xsd::DECIMAL => 2,
+        xsd::INTEGER | xsd::G_YEAR => 0,
+        // `_`, the other whole numbers: 1.
+        xsd::G_YEAR_MONTH => 1,
+        xsd::DECIMAL | xsd::DATE => 2,
+        xsd::DATE_TIME_STAMP => 3,
+        xsd::DATE_TIME => 4,
         xsd::DOUBLE => 3,
         xsd::FLOAT => 4,
         _ => 1,
@@ -314,7 +326,7 @@ fn width(datatype: &NamedNode) -> (u8, String) {
 }
 
 /// The datatypes a property shape gives its values: its `sh:datatype`, or those of a list of
-/// numeric ones (#1715) or of dates and times (#1839), the narrowest first. Empty for none, and
+/// numeric ones (#1715) or of dates (#1839, #2056), the narrowest first. Empty for none, and
 /// for a list of others.
 pub fn datatypes_of(shapes: &Graph, property: NamedOrBlankNodeRef<'_>) -> Vec<NamedNode> {
     let mut cell = match shapes.object_for_subject_predicate(property, &sh("datatype")) {
@@ -343,8 +355,8 @@ pub fn datatypes_of(shapes: &Graph, property: NamedOrBlankNodeRef<'_>) -> Vec<Na
 }
 
 /// The one datatype that says what kind of values `datatypes` ([`datatypes_of`]) are: the
-/// only one, or for several numeric ones the type that holds them all, and for dates with and
-/// without a time `xsd:dateTime`.
+/// only one, or for several numeric ones the type that holds them all, and for dates of several
+/// precisions `xsd:dateTime`.
 pub fn common_datatype(datatypes: &[NamedNode]) -> Option<NamedNode> {
     let widest = match datatypes {
         [] => return None,
@@ -663,7 +675,7 @@ fn property_shape_of(
         } else if all_numeric(&datatypes) || all_dates(&datatypes) {
             // Whole numbers and decimals side by side, as Turtle's `12` and `3.5` are: still
             // numbers (#1715), as SHACL 1.2's list of datatypes. Dates beside dates with a time
-            // are still dates (#1839).
+            // are still dates (#1839), and so are years beside them (#2056).
             datatypes.sort_by_key(width);
             let head = list(graph, datatypes.into_iter().map(Term::from));
             add(graph, sh("datatype"), head);
@@ -1126,7 +1138,8 @@ mod tests {
             <urn:whole> sh:datatype ( xsd:int xsd:integer ) .
             <urn:floating> sh:datatype ( xsd:float xsd:integer ) .
             <urn:dates> sh:datatype ( xsd:dateTime xsd:date ) .
-            <urn:years> sh:datatype ( xsd:gYear xsd:date ) .
+            <urn:years> sh:datatype ( xsd:date xsd:gYearMonth xsd:gYear ) .
+            <urn:times> sh:datatype ( xsd:time xsd:date ) .
             <urn:text> sh:datatype ( xsd:string xsd:integer ) .
             <urn:none> sh:minCount 1 .";
         let mut graph = Graph::new();
@@ -1146,7 +1159,8 @@ mod tests {
         assert_eq!(of("urn:whole"), (is(xsd::INTEGER), is(xsd::INTEGER)));
         assert_eq!(of("urn:floating"), (is(xsd::INTEGER), is(xsd::DOUBLE)));
         assert_eq!(of("urn:dates"), (is(xsd::DATE), is(xsd::DATE_TIME)));
-        assert_eq!(of("urn:years"), (None, None));
+        assert_eq!(of("urn:years"), (is(xsd::G_YEAR), is(xsd::DATE_TIME)));
+        assert_eq!(of("urn:times"), (None, None));
         assert_eq!(of("urn:text"), (None, None));
         assert_eq!(of("urn:none"), (None, None));
     }

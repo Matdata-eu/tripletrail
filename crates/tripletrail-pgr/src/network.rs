@@ -1140,6 +1140,9 @@ fn expression_reads(e: &Expression, out: &mut BTreeSet<String>) -> bool {
 pub struct NetworkCache {
     generation: AtomicU64,
     entries: Mutex<HashMap<CacheKey, Cached>>,
+    /// The networks being built or read from disk now, by a number of their own. Locked after
+    /// `entries`.
+    builds: Mutex<HashMap<u64, Building>>,
     /// Stale networks that had a hierarchy, kept until their key is built again so the new
     /// network can reuse the hierarchy (see [`Network::adopt_hierarchy`]).
     previous: Mutex<HashMap<CacheKey, Arc<Network>>>,
@@ -1170,6 +1173,7 @@ impl Default for NetworkCache {
         Self {
             generation: AtomicU64::new(0),
             entries: Mutex::default(),
+            builds: Mutex::default(),
             previous: Mutex::default(),
             dir: None,
             saved_generation: AtomicU64::new(0),
@@ -1325,6 +1329,9 @@ impl NetworkCache {
     /// these predicates.
     pub fn invalidate_for(&self, predicates: &HashSet<&str>) {
         let mut entries = self.entries.lock_unpoisoned();
+        for build in self.builds.lock_unpoisoned().values_mut() {
+            build.stale |= !unread(build.reads.as_ref(), predicates);
+        }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         // Taken before the generation file is written, so a network saved meanwhile sets
         // it again and is removed by a later write.
@@ -1334,10 +1341,7 @@ impl NetworkCache {
         }
         let mut previous = self.previous.lock_unpoisoned();
         entries.retain(|key, c| {
-            let keep = c.generation + 1 == generation
-                && c.reads
-                    .as_ref()
-                    .is_some_and(|r| r.iter().all(|p| !predicates.contains(p.as_str())));
+            let keep = c.generation + 1 == generation && unread(c.reads.as_ref(), predicates);
             if keep {
                 c.generation = generation;
                 c.network.set_generation(generation);
@@ -1373,8 +1377,14 @@ impl NetworkCache {
 
     /// Drops every cached network; call after any change to the data.
     pub fn invalidate(&self) {
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let stale = std::mem::take(&mut *self.entries.lock_unpoisoned());
+        let (generation, stale) = {
+            let mut entries = self.entries.lock_unpoisoned();
+            for build in self.builds.lock_unpoisoned().values_mut() {
+                build.stale = true;
+            }
+            let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            (generation, std::mem::take(&mut *entries))
+        };
         self.previous.lock_unpoisoned().extend(
             stale
                 .into_iter()
@@ -1393,6 +1403,9 @@ impl NetworkCache {
     /// The cached network for `key`, or one made by `build`. `reads` are the predicates its
     /// edge query reads (see [`predicates_read`]), so that writes to other predicates keep it.
     /// A `pinned` network (a named one) is never dropped for the memory budget.
+    ///
+    /// Writes that come while the network is built keep it out of the cache only when they
+    /// change a predicate that the edge query reads (#2060).
     pub fn get_or_build(
         &self,
         key: String,
@@ -1401,14 +1414,20 @@ impl NetworkCache {
         pinned: bool,
         build: impl FnOnce() -> Result<Network, PgrError>,
     ) -> Result<(Arc<Network>, bool), PgrError> {
-        let generation = self.generation.load(Ordering::SeqCst);
         let tick = self.clock.fetch_add(1, Ordering::Relaxed);
-        if let Some(c) = self.entries.lock_unpoisoned().get(&(key.clone(), directed))
-            && c.generation == generation
-        {
-            c.used.store(tick, Ordering::Relaxed);
-            return Ok((Arc::clone(&c.network), true));
-        }
+        let (generation, registered) = {
+            let entries = self.entries.lock_unpoisoned();
+            // Read under the lock: a write moves it and the kept networks along together.
+            let generation = self.generation.load(Ordering::SeqCst);
+            if let Some(c) = entries.get(&(key.clone(), directed))
+                && c.generation == generation
+            {
+                c.used.store(tick, Ordering::Relaxed);
+                return Ok((Arc::clone(&c.network), true));
+            }
+            // From here on, writes say whether they make the network stale.
+            (generation, Registered::new(self, tick, reads.clone()))
+        };
         let persisted = self.dir.as_ref().map(|dir| {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1421,55 +1440,104 @@ impl NetworkCache {
                 files: Arc::clone(&self.files),
             }
         });
-        let cached = |network: &Arc<Network>| Cached {
-            generation,
-            network: Arc::clone(network),
-            reads: reads.clone(),
-            pinned,
-            bytes: network.approx_bytes(),
-            used: AtomicU64::new(tick),
-        };
-        if let Some(network) = persisted.clone().and_then(|p| Network::load(p, generation)) {
-            let network = Arc::new(network);
-            let mut entries = self.entries.lock_unpoisoned();
-            if self.generation.load(Ordering::SeqCst) == generation {
-                let k = (key, directed);
-                entries.insert(k.clone(), cached(&network));
-                self.evict(&mut entries, Some(&k));
-            }
-            return Ok((network, true));
-        }
-        let mut network = build()?;
-        network.generation = AtomicU64::new(generation);
-        let old = self
-            .previous
-            .lock_unpoisoned()
-            .remove(&(key.clone(), directed));
-        if let Some(old) = old {
-            network.adopt_hierarchy(&old);
-        }
-        let network = {
-            // Under the lock, so an invalidation cannot slip in between the check and the insert.
-            let mut entries = self.entries.lock_unpoisoned();
-            if self.generation.load(Ordering::SeqCst) == generation {
-                if persisted.is_some() && self.saved_generation.load(Ordering::SeqCst) != generation
-                {
-                    // Brought up to date only now (see `files`): a network saved with the
-                    // current generation must be read back after a restart.
-                    self.save_generation(generation);
+        let loaded = persisted.clone().and_then(|p| Network::load(p, generation));
+        let from_file = loaded.is_some();
+        let mut network = match loaded {
+            Some(network) => network,
+            None => {
+                let mut network = build()?;
+                let old = self
+                    .previous
+                    .lock_unpoisoned()
+                    .remove(&(key.clone(), directed));
+                if let Some(old) = old {
+                    network.adopt_hierarchy(&old);
                 }
-                network.file = persisted;
-                network.save();
-                let network = Arc::new(network);
-                let k = (key, directed);
-                entries.insert(k.clone(), cached(&network));
-                self.evict(&mut entries, Some(&k));
                 network
-            } else {
-                Arc::new(network)
             }
         };
-        Ok((network, false))
+        // Under the lock, so an invalidation cannot slip in between the check and the insert.
+        let mut entries = self.entries.lock_unpoisoned();
+        if registered.is_stale() {
+            network.generation = AtomicU64::new(generation);
+            // Its file is gone, or another network's by now.
+            network.file = None;
+            return Ok((Arc::new(network), from_file));
+        }
+        let now = self.generation.load(Ordering::SeqCst);
+        network.generation = AtomicU64::new(now);
+        // A write since the file was read has removed it: it is written again.
+        if !from_file || now != generation {
+            if persisted.is_some() && self.saved_generation.load(Ordering::SeqCst) != now {
+                // Brought up to date only now (see `files`): a network saved with the
+                // current generation must be read back after a restart.
+                self.save_generation(now);
+            }
+            network.file = persisted;
+            network.save();
+        }
+        let network = Arc::new(network);
+        let k = (key, directed);
+        entries.insert(
+            k.clone(),
+            Cached {
+                generation: now,
+                network: Arc::clone(&network),
+                reads,
+                pinned,
+                bytes: network.approx_bytes(),
+                used: AtomicU64::new(tick),
+            },
+        );
+        self.evict(&mut entries, Some(&k));
+        Ok((network, from_file))
+    }
+}
+
+/// Whether a write of `predicates` changes nothing that an edge query reading `reads` sees.
+fn unread(reads: Option<&BTreeSet<String>>, predicates: &HashSet<&str>) -> bool {
+    reads.is_some_and(|r| r.iter().all(|p| !predicates.contains(p.as_str())))
+}
+
+/// A network that is being built.
+#[derive(Debug)]
+struct Building {
+    /// The predicates its edge query reads; `None` if it can read any.
+    reads: Option<BTreeSet<String>>,
+    /// Whether a write changed one of them since the build began.
+    stale: bool,
+}
+
+/// A [`Building`] in [`NetworkCache::builds`], taken out when the build ends or fails.
+struct Registered<'a> {
+    cache: &'a NetworkCache,
+    number: u64,
+}
+
+impl<'a> Registered<'a> {
+    /// To be called with the cache's entries locked.
+    fn new(cache: &'a NetworkCache, number: u64, reads: Option<BTreeSet<String>>) -> Self {
+        let build = Building {
+            reads,
+            stale: false,
+        };
+        cache.builds.lock_unpoisoned().insert(number, build);
+        Self { cache, number }
+    }
+
+    /// To be called with the cache's entries locked, so that the answer stays true.
+    fn is_stale(&self) -> bool {
+        self.cache
+            .builds
+            .lock_unpoisoned()
+            .get(&self.number)
+            .is_none_or(|b| b.stale)
+    }
+}
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        self.cache.builds.lock_unpoisoned().remove(&self.number);
     }
 }
 

@@ -1015,7 +1015,10 @@ fn queryables(
 /// Whether values of `datatypes` are dates with and without a time side by side (#1839).
 pub(crate) fn mixed_dates(datatypes: &[NamedNode]) -> bool {
     use tripletrail::oxigraph::model::vocab::xsd;
-    datatypes.len() > 1 && datatypes.iter().any(|d| *d == xsd::DATE)
+    datatypes.len() > 1
+        && datatypes
+            .iter()
+            .any(|d| [xsd::DATE, xsd::G_YEAR, xsd::G_YEAR_MONTH].contains(&d.as_ref()))
 }
 
 /// The names of a property shape by language (`None`: without one), the one for a reader whose
@@ -1096,11 +1099,24 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
         },
     };
     out.insert("type".into(), kind.into());
-    if mixed_dates(&datatypes_of(shapes, p)) {
-        out.insert(
-            "anyOf".into(),
-            json!([{ "format": "date" }, { "format": "date-time" }]),
-        );
+    let datatypes = datatypes_of(shapes, p);
+    if mixed_dates(&datatypes) {
+        // JSON Schema has no format for a month or a year.
+        let mut forms: Vec<Value> = Vec::new();
+        for d in &datatypes {
+            let form = match d.as_str().strip_prefix(XSD) {
+                Some("gYear") => json!({ "pattern": "^-?[0-9]{4,}(Z|[+-][0-9]{2}:[0-9]{2})?$" }),
+                Some("gYearMonth") => {
+                    json!({ "pattern": "^-?[0-9]{4,}-[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})?$" })
+                }
+                Some("date") => json!({ "format": "date" }),
+                _ => json!({ "format": "date-time" }),
+            };
+            if !forms.contains(&form) {
+                forms.push(form);
+            }
+        }
+        out.insert("anyOf".into(), forms.into());
     } else if let Some(format) = format {
         out.insert("format".into(), format.into());
     }
@@ -1243,6 +1259,8 @@ pub(crate) struct OgcCaches {
     shared: Mutex<HashMap<ProfileKey, (DataVersion, Option<Collections>)>>,
     /// The readers whose collections are being made again in the background.
     rebuilding: Mutex<HashSet<Reader>>,
+    /// The readers whose collections were made while the dataset had no data (#2023).
+    of_nothing: Mutex<HashSet<Reader>>,
     /// The number of features of each collection unfiltered, by collection and grants'
     /// fingerprint, with the data version it was counted at.
     counts: Mutex<HashMap<CountKey, (DataVersion, usize)>>,
@@ -1700,6 +1718,9 @@ fn collection_bytes(c: &Collection) -> usize {
 /// request after it starts another and the kept collections keep answering meanwhile, so its
 /// error is not shown to clients (a failure without kept collections is).
 ///
+/// Those made while the dataset had no data at all do not answer after its first write (#2023):
+/// a new dataset would have no layers on the first look at it.
+///
 /// Also gives the data version the collections were made for, which is older than the
 /// store's while a rebuild runs: what is made from them (tiles, extents) is kept under that
 /// version, never under the newer one, so nothing made from out-of-date collections outlives
@@ -1712,13 +1733,17 @@ pub(crate) fn collections_for(
     let version = data_version(state, entry);
     if let Some(version) = version
         && let Some((made_for, collections)) = kept_collections(entry, reader)
-        && (made_for == version || (made_for.1 == version.1 && rebuilding(entry, reader)))
+        && (made_for == version
+            || (made_for.1 == version.1
+                && rebuilding(entry, reader)
+                && !lock(&entry.map.ogc.of_nothing).contains(&reader)))
     {
         return Ok((collections, Some(made_for)));
     }
+    let empty = no_data(entry);
     let collections = Arc::new(make_collections(state, entry, reader, &View::default())?);
     if let Some(version) = version {
-        keep_collections(entry, reader, version, &collections);
+        keep_collections(entry, reader, version, &collections, empty);
     }
     Ok((collections, version))
 }
@@ -1738,9 +1763,10 @@ pub(crate) fn fresh_collections(
     {
         return Ok((collections, Some(version)));
     }
+    let empty = no_data(entry);
     let collections = Arc::new(make_collections(state, entry, reader, &View::default())?);
     if let Some(version) = version {
-        keep_collections(entry, reader, version, &collections);
+        keep_collections(entry, reader, version, &collections, empty);
     }
     Ok((collections, version))
 }
@@ -1771,13 +1797,23 @@ pub(crate) fn set_rebuilding(entry: &Entry, reader: Reader, on: bool) {
     }
 }
 
+/// Whether the dataset has no data in any graph.
+fn no_data(entry: &Entry) -> bool {
+    let mut quads = entry
+        .engine
+        .store()
+        .quads_for_pattern(None, None, None, None);
+    quads.next().is_none()
+}
+
 /// Keeps `collections` made for `version`, unless newer ones (of a later store generation
-/// with the same shapes) are kept already.
+/// with the same shapes) are kept already. `empty`: the dataset had no data when they were made.
 fn keep_collections(
     entry: &Entry,
     reader: Reader,
     version: DataVersion,
     collections: &Collections,
+    empty: bool,
 ) {
     let mut cache = lock(&entry.map.ogc.collections);
     if cache
@@ -1787,6 +1823,12 @@ fn keep_collections(
         return;
     }
     cache.insert(reader, (version, Arc::clone(collections)));
+    let mut of_nothing = lock(&entry.map.ogc.of_nothing);
+    if empty {
+        of_nothing.insert(reader);
+    } else {
+        of_nothing.remove(&reader);
+    }
 }
 
 /// Starts making the collections of `reader` again on a thread when a write made the kept
@@ -1798,7 +1840,9 @@ pub(crate) fn refresh_collections(state: &Arc<State>, entry: &Arc<Entry>, reader
         return;
     };
     let stale = kept_collections(entry, reader)
-        .is_some_and(|(made_for, _)| made_for.1 == version.1 && made_for.0 < version.0);
+        .is_some_and(|(made_for, _)| made_for.1 == version.1 && made_for.0 < version.0)
+        // The request makes those itself.
+        && !lock(&entry.map.ogc.of_nothing).contains(&reader);
     if !stale || !lock(&entry.map.ogc.rebuilding).insert(reader) {
         return;
     }
@@ -1815,10 +1859,12 @@ pub(crate) fn refresh_collections(state: &Arc<State>, entry: &Arc<Entry>, reader
         let _over = Over(Arc::clone(&entry), reader);
         // The version is read before the data: a write during the rebuild leaves it out of
         // date, and the next request starts another.
-        if let Some(version) = data_version(&state, &entry)
+        let version = data_version(&state, &entry);
+        let empty = no_data(&entry);
+        if let Some(version) = version
             && let Ok(collections) = make_collections(&state, &entry, reader, &View::default())
         {
-            keep_collections(&entry, reader, version, &Arc::new(collections));
+            keep_collections(&entry, reader, version, &Arc::new(collections), empty);
         }
     });
 }
@@ -1958,6 +2004,11 @@ fn make_collections_in(
     view: &View,
     profiles: &[NamedNode],
 ) -> Result<Vec<Collection>, HttpError> {
+    // Those of the whole dataset are kept for every request: the client of the one that makes
+    // them does not stop them, as a query that failed for it could pass for an answer (a
+    // geometry way read whole, [`Ways::narrowed`](crate::geometry_ways::Ways::narrowed)).
+    // Those of a limited view stop, and are not kept then.
+    let _outside = view.stop.is_none().then(|| crate::stop::enter(None));
     let shapes = crate::shapes::projected_in(state, entry, reader, view, profiles)?;
     let mut collections = collections_of(&shapes)?;
     if reader == Reader::Map && view.fingerprint().is_none() && profiles.is_empty() {
@@ -2789,14 +2840,14 @@ impl QueryTurns {
 
     /// Waits for a turn for a query of the request `view` reads for, at most `timeout`: 503
     /// when the request stops first (its client left, or `--map-timeout` passed) or the time
-    /// runs out. Work that is no request's (a warm-up, a facet index build: `view.stop` is
-    /// None) runs at once: it is kept for every request, one build at a time.
+    /// runs out. Other work (`view.turns` is false) runs at once: other requests' queries, and
+    /// what is kept for every request (a warm-up, a facet index build), one build at a time.
     pub(crate) fn take(
         &self,
         view: &View,
         timeout: Option<Duration>,
     ) -> Result<Turn<'_>, HttpError> {
-        if view.stop.is_none() {
+        if !view.turns {
             return Ok(Turn {
                 of: None,
                 held: false,
@@ -4504,6 +4555,7 @@ mod tests {
         let (stop, _deadline) = crate::stop::Stop::new(None);
         let request = View {
             stop: Some(Arc::clone(&stop)),
+            turns: true,
             ..View::default()
         };
         let first = turns.take(&request, None).unwrap();

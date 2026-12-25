@@ -1049,26 +1049,15 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                             path_eval.constant_end =
                                 matches!(subject_selector, TupleSelector::Constant(_))
                                     || matches!(object_selector, TupleSelector::Constant(_));
-                            // tripletrail: a negated property set gives a row per triple.
-                            if let Some(count) = path_eval.negated_closed_count(
+                            // tripletrail: a negated property set gives a row per triple, an
+                            // alternative the rows of both its sides.
+                            match path_eval.closed_count_in_graph(
                                 &path,
                                 &input_subject,
                                 &input_object,
                                 input_graph_name.as_ref(),
                             ) {
-                                return match count {
-                                    Ok(n) => Box::new(std::iter::repeat_n(from, n).map(Ok)),
-                                    Err(e) => Box::new(once(Err(e))),
-                                };
-                            }
-                            match path_eval.eval_closed_in_graph(
-                                &path,
-                                &input_subject,
-                                &input_object,
-                                input_graph_name.as_ref(),
-                            ) {
-                                Ok(true) => Box::new(once(Ok(from))),
-                                Ok(false) => Box::new(empty()),
+                                Ok(n) => Box::new(std::iter::repeat_n(from, n).map(Ok)),
                                 Err(e) => Box::new(once(Err(e))),
                             }
                         }
@@ -3787,36 +3776,44 @@ struct PathEvaluator<'a, D: QueryableDataset<'a>> {
 }
 
 impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
-    /// tripletrail: how many triples join two bound ends by a negated property set (`!(…)` or
-    /// `^!(…)`), `None` for another path. Each is a solution, as Jena counts them, and as the
-    /// set gives one row per triple when an end is open: the answer doesn't depend on which
-    /// end the join order binds first.
-    fn negated_closed_count(
+    /// tripletrail: how many solutions a path between two bound ends gives: one per triple of
+    /// a negated property set (`!(…)`), the sum of the two sides of an alternative (#2071), one
+    /// per way through a sequence, and at most one for the others. As many as when an end is
+    /// open, so the answer doesn't depend on which end the join order binds first.
+    fn closed_count_in_graph(
         &self,
         path: &PropertyPath<D::InternalTerm>,
         start: &D::InternalTerm,
         end: &D::InternalTerm,
         graph_name: Option<&D::InternalTerm>,
-    ) -> Option<Result<usize, QueryEvaluationError>> {
-        let (ps, start, end) = match path {
-            PropertyPath::NegatedPropertySet(ps) => (ps, start, end),
-            PropertyPath::Reverse(p) => match &**p {
-                PropertyPath::NegatedPropertySet(ps) => (ps, end, start),
-                _ => return None,
-            },
-            _ => return None,
-        };
-        let mut count = 0;
-        for t in
-            self.dataset
-                .internal_quads_for_pattern(Some(start), None, Some(end), Some(graph_name))
-        {
-            match t {
-                Ok(t) => count += usize::from(!ps.contains(&t.predicate)),
-                Err(e) => return Some(Err(e)),
+    ) -> Result<usize, QueryEvaluationError> {
+        Ok(match path {
+            PropertyPath::Reverse(p) => self.closed_count_in_graph(p, end, start, graph_name)?,
+            PropertyPath::Alternative(a, b) => {
+                self.closed_count_in_graph(a, start, end, graph_name)?
+                    + self.closed_count_in_graph(b, start, end, graph_name)?
             }
-        }
-        Some(Ok(count))
+            PropertyPath::Sequence(a, b) => {
+                let mut count = 0;
+                for middle in self.eval_from_in_graph(a, start, graph_name) {
+                    count += self.closed_count_in_graph(b, &middle?, end, graph_name)?;
+                }
+                count
+            }
+            PropertyPath::NegatedPropertySet(ps) => {
+                let mut count = 0;
+                for t in self.dataset.internal_quads_for_pattern(
+                    Some(start),
+                    None,
+                    Some(end),
+                    Some(graph_name),
+                ) {
+                    count += usize::from(!ps.contains(&t?.predicate));
+                }
+                count
+            }
+            _ => usize::from(self.eval_closed_in_graph(path, start, end, graph_name)?),
+        })
     }
 
     fn eval_closed_in_graph(
@@ -3925,16 +3922,19 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 let end = end.clone();
                 Box::new(self.eval_from_in_unknown_graph(a, start).flat_map_ok(
                     move |(middle, graph_name)| {
-                        eval.eval_closed_in_graph(&b, &middle, &end, graph_name.as_ref())
-                            .map(|is_found| is_found.then_some(graph_name))
-                            .transpose()
+                        // tripletrail: one per way through (#2071).
+                        match eval.closed_count_in_graph(&b, &middle, &end, graph_name.as_ref()) {
+                            Ok(n) => vec![graph_name; n].into_iter().map(Ok).collect(),
+                            Err(e) => vec![Err(e)],
+                        }
                     },
                 ))
             }
-            PropertyPath::Alternative(a, b) => Box::new(hash_deduplicate(
+            // tripletrail: a union of the two, duplicates kept (#2071).
+            PropertyPath::Alternative(a, b) => Box::new(
                 self.eval_closed_in_unknown_graph(a, start, end)
                     .chain(self.eval_closed_in_unknown_graph(b, start, end)),
-            )),
+            ),
             PropertyPath::ZeroOrMore(p) => {
                 let eval = self.clone();
                 let start2 = start.clone();
@@ -3955,7 +3955,8 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 let eval = self.clone();
                 let end = end.clone();
                 let p = Rc::clone(p);
-                Box::new(
+                // tripletrail: each graph once, however many first steps lead to the end (#2071).
+                Box::new(hash_deduplicate(
                     self.eval_from_in_unknown_graph(&p, start)
                         .filter_map(move |r| {
                             r.and_then(|(start, graph_name)| {
@@ -3969,7 +3970,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                             })
                             .transpose()
                         }),
-                )
+                ))
             }
             PropertyPath::ZeroOrOne(p) => {
                 if start == end {
@@ -4046,10 +4047,11 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                         }),
                 )
             }
-            PropertyPath::Alternative(a, b) => Box::new(hash_deduplicate(
+            // tripletrail: a union of the two, duplicates kept (#2071).
+            PropertyPath::Alternative(a, b) => Box::new(
                 self.eval_from_in_graph(a, start, graph_name)
                     .chain(self.eval_from_in_graph(b, start, graph_name)),
-            )),
+            ),
             PropertyPath::ZeroOrMore(p) => self.zero_length_or(start, graph_name, || {
                 let eval = self.clone();
                 let p = Rc::clone(p);
@@ -4144,10 +4146,11 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                     },
                 ))
             }
-            PropertyPath::Alternative(a, b) => Box::new(hash_deduplicate(
+            // tripletrail: a union of the two, duplicates kept (#2071).
+            PropertyPath::Alternative(a, b) => Box::new(
                 self.eval_from_in_unknown_graph(a, start)
                     .chain(self.eval_from_in_unknown_graph(b, start)),
-            )),
+            ),
             PropertyPath::ZeroOrMore(p) => {
                 let start2 = start.clone();
                 let eval = self.clone();
@@ -4242,10 +4245,11 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                         }),
                 )
             }
-            PropertyPath::Alternative(a, b) => Box::new(hash_deduplicate(
+            // tripletrail: a union of the two, duplicates kept (#2071).
+            PropertyPath::Alternative(a, b) => Box::new(
                 self.eval_to_in_graph(a, end, graph_name)
                     .chain(self.eval_to_in_graph(b, end, graph_name)),
-            )),
+            ),
             PropertyPath::ZeroOrMore(p) => self.zero_length_or(end, graph_name, || {
                 let eval = self.clone();
                 let p = Rc::clone(p);
@@ -4340,10 +4344,11 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                     },
                 ))
             }
-            PropertyPath::Alternative(a, b) => Box::new(hash_deduplicate(
+            // tripletrail: a union of the two, duplicates kept (#2071).
+            PropertyPath::Alternative(a, b) => Box::new(
                 self.eval_to_in_unknown_graph(a, end)
                     .chain(self.eval_to_in_unknown_graph(b, end)),
-            )),
+            ),
             PropertyPath::ZeroOrMore(p) => {
                 let end2 = end.clone();
                 let eval = self.clone();
@@ -4445,10 +4450,11 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                     },
                 ))
             }
-            PropertyPath::Alternative(a, b) => Box::new(hash_deduplicate(
+            // tripletrail: a union of the two, duplicates kept (#2071).
+            PropertyPath::Alternative(a, b) => Box::new(
                 self.eval_open_in_graph(a, graph_name)
                     .chain(self.eval_open_in_graph(b, graph_name)),
-            )),
+            ),
             PropertyPath::ZeroOrMore(p) => {
                 let eval = self.clone();
                 let p = Rc::clone(p);
@@ -4555,10 +4561,11 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                     },
                 ))
             }
-            PropertyPath::Alternative(a, b) => Box::new(hash_deduplicate(
+            // tripletrail: a union of the two, duplicates kept (#2071).
+            PropertyPath::Alternative(a, b) => Box::new(
                 self.eval_open_in_unknown_graph(a)
                     .chain(self.eval_open_in_unknown_graph(b)),
-            )),
+            ),
             PropertyPath::ZeroOrMore(p) => {
                 let eval = self.clone();
                 let p = Rc::clone(p);

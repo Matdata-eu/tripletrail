@@ -15,7 +15,8 @@
 //! `1.0`, `1.5E10`), booleans as `xsd:boolean`, dates as UTC `xsd:dateTime` text in a plain
 //! string (`2020-01-31T00:00:00Z`). Formula cells give the formula text (`A2+B2`), or with
 //! `spreadsheet.evaluate-formulas=true` the value the file holds for it.
-//! `spreadsheet.ignore-columns-with-no-header` drops cells of columns without a header.
+//! `spreadsheet.ignore-columns-with-no-header` drops cells of columns without a header, and
+//! `spreadsheet.align-headers` counts a row's cells from column A, as its headers are.
 
 use crate::FxError;
 use crate::options::{Needs, Options};
@@ -277,6 +278,7 @@ pub(crate) fn triplify(
     };
     let evaluate = options.flag("spreadsheet.evaluate-formulas", false)?;
     let ignore_unnamed = options.flag("spreadsheet.ignore-columns-with-no-header", false)?;
+    let align = options.flag("spreadsheet.align-headers", false)?;
 
     let max_cells = limit(options, "spreadsheet.max-cells", MAX_CELLS as u64)?;
     let max_bytes = limit(options, "spreadsheet.max-bytes", MAX_BYTES)?;
@@ -306,6 +308,7 @@ pub(crate) fn triplify(
             &mut sink,
             headers.then_some(header_row - 1),
             ignore_unnamed,
+            align,
             extras.as_ref(),
         )?;
         quads.append(&mut sink.quads);
@@ -599,6 +602,7 @@ impl Sheet {
         sink: &mut Sink<'_>,
         header_row: Option<u32>,
         ignore_unnamed: bool,
+        align: bool,
         composite: Option<&HashMap<(u32, u32), Extras>>,
     ) -> Result<(), FxError> {
         let root = sink.root();
@@ -644,7 +648,10 @@ impl Sheet {
                 // An empty row between used ones is still a row container.
                 continue;
             };
-            let first = cells.first().map_or(0, |(col, _)| *col);
+            // Without `align`, cells are counted from the row's first one, as SPARQL Anything does.
+            let first = cells
+                .first()
+                .map_or(0, |(col, _)| if align { 0 } else { *col });
             for (col, cell) in cells {
                 let id = col - first + 1;
                 let value = match (composite, cell) {

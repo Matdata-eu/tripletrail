@@ -2018,6 +2018,31 @@ fn extents_hold_the_arcs_of_projected_edges() {
     assert_eq!(items["features"].as_array().unwrap().len(), 1, "{items}");
 }
 
+/// The first load into a dataset that the server started without data shows its classes at once
+/// (#2023): the collections made of nothing do not answer after it.
+#[test]
+fn the_first_load_shows_its_collections_at_once() {
+    let engine = Engine::new_tripletrail();
+    let base = start(engine.clone());
+    let url = format!("{base}/kg/ogc/collections");
+    let count = |c: &Value| c["collections"].as_array().unwrap().len();
+    // Made, and kept, while there is nothing.
+    assert_eq!(count(&get(&url).2), 0);
+    assert_eq!(tile(&format!("{base}/kg/tiles/all/0/0/0.mvt")).0, 200);
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:a a ex:Site ; geo:hasGeometry [ geo:asWKT \"POINT(1 2)\"^^geo:wktLiteral ] .\n\
+         ex:b a ex:Depot ; geo:hasGeometry [ geo:asWKT \"POINT(3 4)\"^^geo:wktLiteral ] .\n";
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let first = get(&url).2;
+    assert_eq!(count(&first), 2, "{first}");
+    let (code, _, items) = get(&format!("{url}/Depot/items"));
+    assert_eq!(
+        (code, items["features"].as_array().unwrap().len()),
+        (200, 1)
+    );
+}
+
 #[test]
 fn collections_follow_writes() {
     // After a write the collections made before it answer while new ones are made in the
