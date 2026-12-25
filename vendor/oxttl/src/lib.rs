@@ -5,6 +5,8 @@
 #![doc(html_logo_url = "https://raw.githubusercontent.com/oxigraph/oxigraph/main/logo.svg")]
 
 mod chunker;
+// tripletrail: the case of language tags in what is written (#2073).
+pub mod language;
 mod lexer;
 mod line_formats;
 pub mod n3;

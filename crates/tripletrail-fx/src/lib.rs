@@ -529,11 +529,22 @@ impl FxService {
                 object: any("o").into(),
             }],
         };
-        let call = options::prepare(iri, &pattern)?;
+        let mut call = options::prepare(iri, &pattern)?;
         if self.config.fixed_limits {
             fixed_limits(&call.options)?;
         }
-        Ok(FxGraph(self.triplify(&call.options, &call.needs, None)?))
+        let quads = self.triplify(&call.options, &call.needs, None)?;
+        if !FxGraph::has_roots(&quads) {
+            return Ok(FxGraph::new(quads));
+        }
+        // Several roots, each in a graph of its own: once more, with those.
+        drop(quads);
+        call.needs.named_graph = true;
+        Ok(FxGraph::with_roots(self.triplify(
+            &call.options,
+            &call.needs,
+            None,
+        )?))
     }
 
     /// The options every format shares, with the root: `root`, else the location's IRI, else

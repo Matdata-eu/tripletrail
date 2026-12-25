@@ -347,7 +347,9 @@ data), `spreadsheet.ignore-columns-with-no-header`, `spreadsheet.evaluate-formul
 false: a formula cell gives its formula, `A2+B2`; true gives the value saved in the file,
 which is what Excel computed, not a new evaluation). Headers are counted from column A and
 data cells from the row's first cell, as SPARQL Anything does, so a header row and data rows
-starting in different columns do not line up. Numbers are `xsd:double` written as Java does
+starting in different columns do not line up: a row whose first cell is empty has its other
+values one column off. `spreadsheet.align-headers=true` (not in SPARQL Anything) counts a row's
+cells from column A too, so that each value is under its own header. Numbers are `xsd:double` written as Java does
 (`1.0`, `1.5E10`); dates are `2020-01-31T00:00:00Z` as plain strings.
 
 `spreadsheet.composite-values=true` makes each cell a container, as SPARQL Anything does:
@@ -530,7 +532,8 @@ Known differences:
 - `fx:entity` percent-encodes the characters an IRI may not contain (a space becomes `%20`),
   so it always gives a valid IRI; SPARQL Anything keeps them as they are.
 - String positions count characters, not UTF-16 code units.
-- Language tags are lower-cased (`"Colour"@en-gb`; SPARQL Anything keeps `en-GB`).
+- Language tags are written in the form of RFC 5646 whatever the file has (`"Colour"@en-gb`
+  comes back as `@en-GB`; SPARQL Anything keeps the text of the file).
 - XML: only the five predefined entities and character references are resolved (no DTD),
   gzipped files are not read, and documents must be UTF-8.
 - A prefixed name with two dots in its local part (`fxe:csv.headers.sanitize`) does not

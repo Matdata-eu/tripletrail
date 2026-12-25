@@ -32,6 +32,7 @@ mod hnsw;
 mod idstring;
 mod idtree;
 mod idvalue;
+pub mod language;
 mod measures;
 mod misspelt;
 #[doc(hidden)]
@@ -652,6 +653,23 @@ fn limit_update(
     Ok(services)
 }
 
+/// The dataset (`USING`, `WITH`) of each `DELETE`/`INSERT` operation whose `WHERE` calls a
+/// `SERVICE`.
+fn service_datasets(update: &spargebra::Update) -> Vec<Option<spargebra::algebra::QueryDataset>> {
+    update
+        .operations
+        .iter()
+        .filter_map(|operation| match operation {
+            spargebra::GraphUpdateOperation::DeleteInsert { using, pattern, .. }
+                if pattern.to_string().contains("SERVICE ") =>
+            {
+                Some(using.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The view of `snapshot` that the id rewrites read the union default graph from, with the
 /// graphs they read: every graph, without the copies of a triple held by several (#808).
 /// `None` when the query has nothing those rewrites take (groups, `MINUS`, `FILTER`, `ORDER
@@ -1112,9 +1130,11 @@ pub struct Engine {
     udf: Arc<udf::Functions>,
     /// `geof:` tests and distances refuse geometries in different CRSs ([`Engine::with_strict_crs`]).
     strict_crs: bool,
-    /// The dataset the sub-selects of the `st:` and window services read, for a caller who
-    /// reads only some graphs (#203): the calling query's, narrowed to those graphs.
+    /// The dataset the built-in services read: that of the query that calls them (`FROM`,
+    /// `USING`, the protocol's; #2033), narrowed for a caller who reads only some graphs (#203).
     service_dataset: Option<QueryDataset>,
+    /// Whether `service_dataset` is a caller's limit: what reads the store past it is refused.
+    service_limited: bool,
     /// What the built-in services read for a caller under row rules (#202): the rows the
     /// calling query sees, so their sub-selects and searches see no more.
     service_rows: Option<tripletrail_store::RowView>,
@@ -1646,6 +1666,7 @@ impl Engine {
             text_properties: Arc::new(Mutex::new(text::default_properties())),
             text_views: Arc::default(),
             service_dataset: None,
+            service_limited: false,
             service_rows: None,
             write_check: Arc::default(),
             text_view_work: Arc::default(),
@@ -1922,7 +1943,14 @@ impl Engine {
         };
         let mut evaluator = functions.clone();
         for f in self.udf.iter() {
-            let engine = self.clone();
+            // The body is a query of its own: the calling query's dataset is not its.
+            let engine = match &self.service_dataset {
+                Some(_) if !self.service_limited => Self {
+                    service_dataset: None,
+                    ..self.clone()
+                },
+                _ => self.clone(),
+            };
             let f = Arc::clone(f);
             evaluator = evaluator
                 .with_custom_function(f.iri.clone(), move |args| udf::call(&engine, &f, args));
@@ -2022,7 +2050,8 @@ impl Engine {
         // The union of all graphs as the default graph is no caller's limit: the shape
         // filters then read every graph (#949).
         let pgr = match &self.service_dataset {
-            Some(d) => pgr.with_dataset(d.clone()),
+            Some(d) if self.service_limited => pgr.with_dataset(d.clone()),
+            Some(d) => pgr.with_query_dataset(d.clone()),
             None if self.reads_named_graphs_as_default() => pgr.with_union_default_graph(),
             None => pgr,
         };
@@ -2440,14 +2469,52 @@ impl Engine {
                 // The st: and window: services read the same graphs as the query.
                 let scoped = Self {
                     service_dataset: Some(dataset.clone()),
+                    service_limited: true,
                     ..self.clone()
                 };
                 options.dataset = Some(dataset);
                 return scoped.query_narrowed(query, options, calls_functions);
             }
             options.dataset = Some(dataset);
+        } else if let Some(scoped) = self.on_query_dataset(&query, options.dataset.as_ref()) {
+            return scoped.query_narrowed(query, options, calls_functions);
         }
         self.query_narrowed(query, options, calls_functions)
+    }
+
+    /// This engine with its services reading `dataset`, that of the operation that calls them.
+    fn with_service_dataset(&self, mut dataset: QueryDataset) -> Self {
+        tripletrail_store::read_stored_default_graph(&mut dataset);
+        Self {
+            service_dataset: Some(dataset),
+            service_limited: false,
+            ..self.clone()
+        }
+    }
+
+    /// [`Engine::with_service_dataset`] for a query that calls a service and has a dataset:
+    /// `given` (the protocol's), else its own `FROM` (#2033). `None` when there is nothing to
+    /// change, or a caller's limit or the query around this one set it already.
+    fn on_query_dataset(
+        &self,
+        query: &spargebra::Query,
+        given: Option<&QueryDataset>,
+    ) -> Option<Self> {
+        if self.service_dataset.is_some() {
+            return None;
+        }
+        let (spargebra::Query::Select { dataset, .. }
+        | spargebra::Query::Construct { dataset, .. }
+        | spargebra::Query::Describe { dataset, .. }
+        | spargebra::Query::Ask { dataset, .. }) = query;
+        let dataset = given
+            .filter(|d| !d.is_default_dataset())
+            .cloned()
+            .or_else(|| dataset.clone().map(QueryDataset::from))?;
+        query
+            .to_string()
+            .contains("SERVICE ")
+            .then(|| self.with_service_dataset(dataset))
     }
 
     /// [`Engine::query_hinted`] after the dataset was narrowed to the caller's graphs.
@@ -2790,7 +2857,10 @@ impl Engine {
             ),
             base_iri: update.base_iri.clone(),
         };
-        let result = self.bind_join(&mut query, &QueryOptions::default());
+        let result = match self.on_query_dataset(&query, None) {
+            Some(scoped) => scoped.bind_join(&mut query, &QueryOptions::default()),
+            None => self.bind_join(&mut query, &QueryOptions::default()),
+        };
         let spargebra::Query::Select { pattern: p, .. } = query else {
             unreachable!("a SELECT query")
         };
@@ -3767,7 +3837,13 @@ impl Engine {
         query: &str,
         readable: Option<&ReadableGraphs>,
     ) -> Result<String, Error> {
+        let text = query;
         let mut query = self.with_validity(|| Self::parse_query(query))?;
+        if readable.is_none()
+            && let Some(scoped) = self.on_query_dataset(&query, None)
+        {
+            return scoped.explain_scoped_in(text, None);
+        }
         if self.inline_functions(&mut query) && readable.is_some() {
             return Err(Error::Forbidden(FUNCTIONS_REFUSED.to_owned()));
         }
@@ -4207,6 +4283,21 @@ impl Engine {
         mut update: spargebra::Update,
         options: &UpdateOptions,
     ) -> Result<Option<UpdateCounts>, Error> {
+        // The request's fault, before anything is written (#2067). With SILENT it goes on, as
+        // SPARQL has it.
+        if update.operations.iter().any(|o| {
+            matches!(
+                o,
+                spargebra::GraphUpdateOperation::Load { silent: false, .. }
+            )
+        }) {
+            return Err(Error::Request(
+                "LOAD is not supported: nothing is fetched from an address. Fetch the file and \
+                 send it to the Graph Store (POST /{dataset}/data?graph=IRI), or use the Import \
+                 page or tripletrail load"
+                    .into(),
+            ));
+        }
         if let Some((default, named)) = &options.using {
             for operation in &mut update.operations {
                 if let spargebra::GraphUpdateOperation::DeleteInsert { using, .. } = operation {
@@ -4266,6 +4357,7 @@ impl Engine {
         if let Some(dataset) = services {
             let scoped = Self {
                 service_dataset: Some(dataset),
+                service_limited: true,
                 ..self.clone()
             };
             return tripletrail_store::table_scope(|| scoped.update_scoped(update, false));
@@ -4310,7 +4402,7 @@ impl Engine {
             store.apply_update(
                 t,
                 &update,
-                || self.evaluator(),
+                |_| self.evaluator(),
                 self.union_default_graph(),
                 before,
             )
@@ -4410,6 +4502,26 @@ impl Engine {
         mut update: spargebra::Update,
         rewrite: bool,
     ) -> Result<Option<UpdateCounts>, Error> {
+        let calls = if self.service_dataset.is_some() {
+            Vec::new()
+        } else {
+            service_datasets(&update)
+        };
+        if let (Dataset::Oxigraph(_), Some(first)) = (&self.store, calls.first()) {
+            // That store runs all the operations with one evaluator.
+            if calls.iter().any(|d| d != first) {
+                return Err(Error::Request(
+                    "On Oxigraph's store, the operations of an update that call a SERVICE must \
+                     read the same graphs (USING, WITH)"
+                        .to_owned(),
+                ));
+            }
+            if let Some(d) = first {
+                return self
+                    .with_service_dataset(d.clone().into())
+                    .update_scoped(update, rewrite);
+            }
+        }
         let _reading = self.reading();
         update = self.search_rewrite_update(update, false, true)?;
         if rewrite && self.spatial_rewrite_on() {
@@ -4448,7 +4560,13 @@ impl Engine {
         let _limit = self.limit_check();
         let result = self.store.update_with(
             plan::plan_update(update),
-            || self.evaluator(),
+            // The services read the graphs of the operation that calls them (#2033).
+            |using| match using {
+                Some(d) if calls.iter().flatten().any(|c| c == d) => {
+                    self.with_service_dataset(d.clone().into()).evaluator()
+                }
+                _ => self.evaluator(),
+            },
             self.union_default_graph(),
             rewrite.then_some(&prepare as &tripletrail_store::PrepareWhere<'_>),
         );

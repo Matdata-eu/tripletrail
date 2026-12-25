@@ -11,6 +11,8 @@ license.workspace = true
 tripletrail-fx.workspace = true
 oxigraph.workspace = true
 oxiri.workspace = true
+# The case of language tags in what is written.
+oxttl.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 yaml-rust2.workspace = true

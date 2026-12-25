@@ -681,6 +681,21 @@ fn monitors(caller: Option<&crate::auth::Caller>) -> bool {
     caller.is_some_and(|c| c.is_admin() || c.in_group(crate::auth::MONITOR))
 }
 
+/// Whether the caller sees the figures of the dataset or alias `name`: one that it may read, or
+/// in the monitor group one that its key is not kept from (#2102).
+fn sees_figures(
+    state: &State,
+    caller: Option<&crate::auth::Caller>,
+    registry: &Registry,
+    name: &str,
+) -> bool {
+    let target = registry.resolve(name).map(|e| e.name.clone());
+    let mut names = vec![name];
+    names.extend(target.as_deref());
+    (monitors(caller) && caller.is_none_or(|c| c.may_use(&names)))
+        || readable(state, caller, registry, name)
+}
+
 /// Whether the caller may read the dataset or alias `name` (unknown names count as readable;
 /// the caller learns nothing from them).
 fn readable(
@@ -808,7 +823,8 @@ fn scope<'a>(
         (Method::Post, ["datasets"]) => new_dataset(),
         _ if limited => {
             listing
-                || (get && matches!(rest, ["datasets"] | ["datasets", _]))
+                || (get && matches!(rest, ["datasets" | "stats"] | ["datasets" | "stats", _]))
+                || (get && matches!(rest, ["limits", _]))
                 || matches!(rest, ["ping" | "ready"] | ["role", _])
         }
         // Binding a repository names files and URLs of the server: server admins only.
@@ -919,6 +935,11 @@ pub(crate) fn route(
     // Who may do what under /$/ is checked once the form body's parameters are in: a new
     // dataset's name and a swap's target can come in either.
     let scope = scope(state, caller, &method, rest, params, changes)?;
+    // A forge's webhook is let in by its signature, not as a change; what it pulls is one.
+    #[cfg(feature = "enterprise")]
+    if changes || (method == Method::Post && matches!(rest, ["datasets", _, "shapes", "pull"])) {
+        crate::audit::may_change(state)?;
+    }
     let get = matches!(method, Method::Get | Method::Head);
     match rest {
         ["ping"] => Ok(Reply::bytes(200, "text/plain", b"ok\n".to_vec())),
@@ -1213,14 +1234,14 @@ pub(crate) fn route(
             let datasets: serde_json::Map<String, Value> = registry
                 .datasets
                 .values()
-                .filter(|e| monitors(caller) || readable(state, caller, &registry, &e.name))
+                .filter(|e| sees_figures(state, caller, &registry, &e.name))
                 .map(|e| (format!("/{}", e.name), stats_json(state, &registry, e)))
                 .collect();
             Ok(json_reply(200, &json!({ "datasets": datasets })))
         }
         ["stats", name] if get => {
             let registry = state.registry.read_unpoisoned();
-            if !monitors(caller) && !readable(state, caller, &registry, name) {
+            if !sees_figures(state, caller, &registry, name) {
                 return Err(HttpError(404, format!("No dataset {name}")));
             }
             let entry = registry
@@ -1401,36 +1422,51 @@ fn server_info(state: &State) -> Reply {
         .chain(registry.aliases.keys())
         .filter_map(|n| describe(state, &registry, n, false))
         .collect();
-    json_reply(
-        200,
-        &json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "built": "tripletrail",
-            "edition": crate::EDITION,
-            "startDateTime": rfc3339(state.started),
-            "uptime": state.started.elapsed().map(|d| d.as_secs()).unwrap_or(0),
-            "timeoutSeconds": state.options.timeout.map(|t| t.as_secs_f64()),
-            "adminToken": state.options.admin_token.is_some(),
-            // Who may change datasets (#1811): the callers `--auth-config` lets, the holders
-            // of `--admin-token`, or anyone.
-            "changes": match (&state.auth, &state.options.admin_token) {
-                (Some(_), _) => "auth-config",
-                (None, Some(_)) => "admin-token",
-                (None, None) => "open",
-            },
-            "backupDir": state.options.backup_dir.as_ref().map(|p| p.display().to_string()),
-            "location": state.options.location.as_ref().map(|p| p.display().to_string()),
-            "configFile": state.options.config_file.as_ref().map(|p| p.display().to_string()),
-            "runningTasks": state.tasks.running(),
-            "requestsInFlight": state.in_flight.load(Ordering::Relaxed),
-            "threads": state.options.threads,
-            "slowQueryMs": state.options.slow_query.map(|d| d.as_millis()),
-            "residentBytes": crate::metrics::resident_bytes(),
-            "memoryLimit": tripletrail::store::Store::memory_limit(),
-            "freeDiskBytes": state.options.location.as_deref().and_then(crate::auto_compact::free_bytes),
-            "datasets": datasets,
-        }),
-    )
+    #[allow(unused_mut)]
+    let mut info = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "built": "tripletrail",
+        "edition": crate::EDITION,
+        "startDateTime": rfc3339(state.started),
+        "uptime": state.started.elapsed().map(|d| d.as_secs()).unwrap_or(0),
+        "timeoutSeconds": state.options.timeout.map(|t| t.as_secs_f64()),
+        "adminToken": state.options.admin_token.is_some(),
+        // Who may change datasets (#1811): the callers `--auth-config` lets, the holders
+        // of `--admin-token`, or anyone.
+        "changes": match (&state.auth, &state.options.admin_token) {
+            (Some(_), _) => "auth-config",
+            (None, Some(_)) => "admin-token",
+            (None, None) => "open",
+        },
+        "backupDir": state.options.backup_dir.as_ref().map(|p| p.display().to_string()),
+        "location": state.options.location.as_ref().map(|p| p.display().to_string()),
+        "configFile": state.options.config_file.as_ref().map(|p| p.display().to_string()),
+        "runningTasks": state.tasks.running(),
+        "requestsInFlight": state.in_flight.load(Ordering::Relaxed),
+        "threads": state.options.threads,
+        "slowQueryMs": state.options.slow_query.map(|d| d.as_millis()),
+        "residentBytes": crate::metrics::resident_bytes(),
+        "memoryLimit": tripletrail::store::Store::memory_limit(),
+        "freeDiskBytes": state.options.location.as_deref().and_then(crate::auto_compact::free_bytes),
+        "datasets": datasets,
+    });
+    // Whether the audit log is written, for monitoring.
+    #[cfg(feature = "enterprise")]
+    if let Some(log) = &state.audit {
+        info["auditLog"] = audit_log_info(state, log);
+    }
+    json_reply(200, &info)
+}
+
+/// How the audit log is doing: `required` (`--audit-required`), whether it can be written now,
+/// and the entries lost since the start.
+#[cfg(feature = "enterprise")]
+fn audit_log_info(state: &State, log: &tripletrail_enterprise::audit::Log) -> Value {
+    json!({
+        "required": state.options.audit_required,
+        "writable": log.problem().is_none(),
+        "lost": log.failures(),
+    })
 }
 
 /// Attaches a directory, creates an empty dataset, restores one from a backup, or adds an

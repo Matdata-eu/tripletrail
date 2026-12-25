@@ -8,7 +8,7 @@
 //!   namespace, whole, kinds, warnings, schema, query}`: the first records of its Facade-X graph and a
 //!   CONSTRUCT that lifts it in its own vocabulary under `namespace` (#275, see `import_draft`).
 //! - `POST /{ds}/import/{id}/draft` with `{namespace, keys: {KIND: COLUMN or null}}`: the draft
-//!   again, `{namespace, whole, kinds, query}`, with other IRIs or key columns.
+//!   again, `{namespace, whole, kinds, warnings, query}`, with other IRIs or key columns.
 //! - `POST /{ds}/import/{id}/preview` with a CONSTRUCT as the body: its triples, as a query.
 //! - `POST /{ds}/import/{id}/run?graph=IRI` with a CONSTRUCT as the body: adds its triples to
 //!   the named graph, as `INSERT { GRAPH <graph> { … } } WHERE { … }`, and answers
@@ -290,6 +290,7 @@ pub(crate) fn route(
             let body = serde_json::json!({
                 "namespace": namespace,
                 "whole": sample.whole,
+                "warnings": warnings(&reading, &upload, d.warnings),
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
                 "query": d.query,
             });
@@ -334,6 +335,13 @@ pub(crate) fn route(
                     .any(|e| name.to_ascii_lowercase().ends_with(e)) =>
                 {
                     "media-type=text/plain".to_owned()
+                }
+                // A sheet's first row names its columns too (#2028).
+                None if [".xlsx", ".xlsm", ".xlsb", ".xls", ".ods"]
+                    .iter()
+                    .any(|e| name.to_ascii_lowercase().ends_with(e)) =>
+                {
+                    "spreadsheet.headers=true,spreadsheet.align-headers=true".to_owned()
                 }
                 None if is_geojson(name, &bytes) => "geo=true".to_owned(),
                 None => String::new(),
@@ -414,8 +422,6 @@ pub(crate) fn route(
                 &graph,
             );
             let id = random_id()?;
-            let mut warnings = reading.take_fx_warnings();
-            warnings.extend(unknown_crs(&upload.options));
             let body = serde_json::json!({
                 "id": id,
                 "name": upload.name,
@@ -430,8 +436,7 @@ pub(crate) fn route(
                 "namespace": namespace,
                 "whole": sample.whole,
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
-                // Such as a coordinate system that is not known (#1757).
-                "warnings": warnings,
+                "warnings": warnings(&reading, &upload, d.warnings),
                 "coordinates": coordinates.map(|c| c.json()),
                 "schema": schema(&upload.bytes),
                 // The file is itself a schema the schema tools read (#276).
@@ -687,6 +692,15 @@ fn reads_upload(query: &str, name: &str) -> String {
         }
     }
     out
+}
+
+/// What the page says about the file: such as a coordinate system that is not known (#1757), and
+/// what the draft does not keep.
+fn warnings(reading: &Engine, upload: &Upload, drafted: Vec<String>) -> Vec<String> {
+    let mut warnings = reading.take_fx_warnings();
+    warnings.extend(unknown_crs(&upload.options));
+    warnings.extend(drafted);
+    warnings
 }
 
 /// A source the mapping may not read (a file outside the allowed folders, a URL, another

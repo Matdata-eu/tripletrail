@@ -201,7 +201,8 @@ fn write_json_term<'a>(output: &mut Vec<JsonEvent<'a>>, term: TermRef<'a>) {
             output.push(JsonEvent::String(literal.value().into()));
             if let Some(language) = literal.language() {
                 output.push(JsonEvent::ObjectKey("xml:lang".into()));
-                output.push(JsonEvent::String(language.into()));
+                // tripletrail: with the case of RFC 5646 (#2073).
+                output.push(JsonEvent::String(oxttl::language::format_language_tag(language)));
                 #[cfg(feature = "sparql-12")]
                 if let Some(direction) = literal.direction() {
                     output.push(JsonEvent::ObjectKey("its:dir".into()));

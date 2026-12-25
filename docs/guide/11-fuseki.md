@@ -851,7 +851,33 @@ v
 2020-01-01T03:00:00
 ```
 
+Language tags come back as Fuseki gives them, in the usual form of RFC 5646, however the data
+writes them: `en-GB`, `zh-Hant-TW`. `LANG()` gives that form too, so compare with `"en-GB"`, or
+use `langMatches`, which ignores case:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/kg/sparql -H 'Accept: text/csv' \
+  --data-urlencode 'query=SELECT (LANG(?v) AS ?lang) (LANG(?v) = "en-gb" AS ?lower) (langMatches(LANG(?v), "en-gb") AS ?matches) WHERE { VALUES ?v { "colour"@en-gb } }'
+```
+
+<!-- test: output -->
+```text
+lang,lower,matches
+en-GB,false,true
+```
+
 A few things differ on purpose:
+
+- `LOAD <address>` is not run: the server fetches nothing for an update, and answers 400. As
+  SPARQL has it, `LOAD SILENT` answers 200 all the same, and loads nothing, so change the
+  scripts that use it. Fetch the file and send it to the Graph Store instead (`PUT` replaces the
+  graph, `POST` adds to it), or load it with `tripletrail load`:
+
+  ```sh
+  curl -sL https://example.org/stations.ttl | curl -X PUT -H 'Content-Type: text/turtle' \
+    --data-binary @- 'http://localhost:7878/kg/data?graph=https://example.org/stations'
+  ```
 
 - Typed literals keep the form they were loaded in (`"100.0"` stays `"100.0"`), while
   comparisons and arithmetic go by value.
