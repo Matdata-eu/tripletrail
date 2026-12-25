@@ -61,7 +61,7 @@ pub use graph::{DataGraph, Edited, IdGraph, StoreGraph, Triple3, Union};
 pub use inferred::Inferred;
 pub use path::Path;
 pub use report::{
-    CELL_SAMPLES, Cell, Cells, FINDING_KEYS_HELD, FailingFocusNodes, ReportWriter, Sample,
+    CELL_SAMPLES, Cell, Cells, Checked, FINDING_KEYS_HELD, FailingFocusNodes, ReportWriter, Sample,
     ShapeCount, Summary, ValidationResult, disallows_conformance,
 };
 pub use rules::{

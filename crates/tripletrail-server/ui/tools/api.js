@@ -66,10 +66,11 @@ function leave() {
   document.documentElement.classList.remove("dark-mode");
 }
 
-/** The request as it leaves: the caller's credentials and, in the tools app, the profile. */
+/** The request as it leaves: the caller's credentials (those entered under Swagger UI's
+ * Authorize come first) and, in the tools app, the profile. */
 function outgoing(request) {
   request.url = ui.profiled(request.url);
-  request.headers = { ...(request.headers || {}), ...ui.requestHeaders(request.url) };
+  request.headers = { ...ui.requestHeaders(request.url), ...(request.headers || {}) };
   return request;
 }
 

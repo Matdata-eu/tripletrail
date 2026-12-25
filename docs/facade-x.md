@@ -75,7 +75,7 @@ sent to the server, kept in its memory; nothing else can be read there.
 | Text | `.txt`, `text/plain`, `content` without a media type | the root has `rdf:_1` with the whole text |
 | HTML | `.html`, `.htm`, `text/html` | parsed as browsers parse it; the element `html.selector` picks (`:root` by default) is the root, or the root holds the elements it picks as slots; each element is a container typed `xhtml:<tag>`, with its attributes as `xhtml:<name>`, its children (elements, text, comments) as slots, and `whatwg:innerHTML` and `whatwg:innerText` (see below) |
 | Markdown | `.md`, `.markdown`, `text/markdown`, `text/x-markdown` | CommonMark with tables and YAML front matter: the root is also `xyz:Document`; each block and inline is a container typed `xyz:<CommonMark node>` (`xyz:Heading` with `xyz:level`, `xyz:Link` with `xyz:destination`, `xyz:TableCell` with `xyz:alignment`, ...) holding text and children in slots |
-| Shapefile | `.shp` (with its `.shx` and `.dbf`) | TripleTrail's own: one container per record (`<root>#feature<n>`), attributes as keys typed by their dBase type, and `geo:hasGeometry` to `<feature>/geometry` with `geo:asWKT`; set `geo.crs` for its CRS |
+| Shapefile | `.shp` (with its `.shx` and `.dbf`, also in an archive) | TripleTrail's own: one container per record (`<root>#feature<n>`), attributes as keys typed by their dBase type, and `geo:hasGeometry` to `<feature>/geometry` with `geo:asWKT`; set `geo.crs` for its CRS and, when it does not name it itself, `charset` for its encoding ([more](#shapefiles)) |
 | KML | `.kml`, `application/vnd.google-earth.kml+xml` | TripleTrail's own: one feature per `Placemark`, with `name`, `description` and its `ExtendedData` as keys, and its geometry as for Shapefile |
 | GPX | `.gpx`, `application/gpx+xml` | TripleTrail's own: one feature per waypoint, route and track, its simple child elements as keys, and its geometry as for Shapefile |
 | Archive | `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `application/zip`, `application/x-tar`, `application/x-compressed-tar`, `application/x-bzip-compressed-tar` | the root's slots are the names of the entries, directories included, in archive order |
@@ -172,9 +172,42 @@ options are read: `http.method` (`GET` or `POST`), `http.payload` (the body of a
 `true`). The headers and credentials are sent only to the URL's own scheme, host and port:
 after a redirect to another, even an allowed one, they are dropped, as curl and browsers
 do. The `http.query.*` parameters are not added again to a redirect's URL. A `Host`
-header, and a payload without `http.method=POST`, are errors. An archive (`from-archive`) may be a URL too; a Shapefile may not, since its
-`.shx` and `.dbf` are separate files. RML sources that name a URL are read under the same allowlist; the lift steps of a workspace
+header, and a payload without `http.method=POST`, are errors. An archive (`from-archive`) may be a URL too. A `.shp` may not, since its
+`.shx` and `.dbf` are separate files; a zip of them may. RML sources that name a URL are read under the same allowlist; the lift steps of a workspace
 pipeline on a server read local files only.
+
+### Shapefiles
+
+The text of the attributes is decoded with the encoding that the `charset` option names, else
+the one in the `.cpg` file next to the `.shp`, else the code page that the `.dbf` names in its
+header, else UTF-8. `charset` takes the names that `.cpg` files use: `ISO-8859-1`,
+`windows-1252`, `1252`, `ANSI 1252`, `CP850`, `UTF-8`, and so on. Text that is not in that
+encoding is an error that names the record and the field; it is never replaced by `�`. To read
+such a file, name its encoding:
+
+```sparql
+SERVICE <x-sparql-anything:location=municipalities.shp,charset=ISO-8859-1> { ?f ?key ?value }
+```
+
+| dBase field | Literal |
+|---|---|
+| Character | `xsd:string` |
+| Numeric without decimals, `N(n,0)` | `xsd:integer`, with all its digits |
+| Numeric with decimals, float, double, currency | `xsd:double` |
+| Integer | `xsd:int` |
+| Logical | `xsd:boolean` |
+| Date, timestamp | `xsd:date`, `xsd:dateTime` |
+
+Empty values give no triple, and deleted records no feature. A memo field with text in it is an
+error. Geometries with heights keep them (`LINESTRING Z(172000 173000 12.5, 172100 173000 13)`),
+unless a point has none: then the geometry is written without. Measures (M values) are not kept.
+
+A Shapefile in a zip or tar archive is read with `from-archive`, with the files next to its
+`.shp` there:
+
+```sparql
+SERVICE <x-sparql-anything:from-archive=gis.zip,location=municipalities.shp> { ?f ?key ?value }
+```
 
 ### Databases
 
@@ -253,7 +286,7 @@ query runs them.
 CSV options, as SPARQL Anything: `csv.headers` (default false), `csv.headers-row` (the row
 of the headers, default 1; the rows before it are data rows too), `csv.headers.sanitize`
 (`true` replaces each run of characters other than letters and digits in header names with
-`_`, any other value with that value), `csv.delimiter` (one character; default that of
+`_`, any other value with that value), `csv.delimiter` (one character, or percent-encoded where the IRI cannot hold it: `%09` a tab, `%2C` a comma, `%7C` a bar; default that of
 `csv.format`, else tab for `.tsv`, `.tab` and `text/tab-separated-values`, else comma),
 `csv.quote-char` (`"` by default; `false` or empty for no quoting), `csv.format` (`Default`,
 `RFC4180`, `Excel`, `TDF`, `PostgreSQLCsv`, `InformixUnloadCsv`, `MySQL`, `PostgreSQLText`,
@@ -291,6 +324,10 @@ SERVICE <x-sparql-anything:location=data.zip,archive.matches=.*csv> {
     fxe:properties fxe:location ?file ; fxe:from-archive "data.zip" ; fxe:csv.headers "true" .
     ?row ?p ?o } }
 ```
+
+A name that an IRI can't hold is written percent-encoded in the `SERVICE` IRI:
+`location=Water%2C%20pipes.csv` reads `Water, pipes.csv`, if the archive has no file with the
+encoded name itself.
 
 Tar archives may be compressed with gzip (`.tar.gz`, `.tgz`) or bzip2 (`.tar.bz2`, `.tbz2`). A
 bzip2 or gzip file that is not a tar archive (`data.csv.bz2`) is not read, as in SPARQL Anything.
@@ -401,7 +438,7 @@ is refused with an error.
 
 General options: `location`, `content`, `media-type`, `triplifier` (matched on `csv`,
 `json`, `xml`, `yaml`, `spreadsheet` or `xls`, `text`, `html`, `markdown` or `md`, `shapefile` or `shp`, `kml`, `gpx`, `zip`, `tar` or `archive`), `root`, `namespace`, `blank-nodes`,
-`null-string`, `trim-strings`, `charset` (UTF-8 only; a byte order mark is skipped),
+`null-string`, `trim-strings`, `charset` (UTF-8 only, except for [Shapefiles](#shapefiles); a byte order mark is skipped),
 `slice`. Others are ignored.
 
 `slice=true`, for CSV: the pattern runs on the root with `slice.rows` rows at a time (10,000

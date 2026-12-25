@@ -1,12 +1,15 @@
 //! Shape sets as files, their checks, and layers: a higher set overrides a lower one's node
 //! shapes by IRI.
 
-use super::{Reader, TTS, VOCABULARY, node_shapes, sh, subject_of, to_turtle, tts};
+use super::{
+    Reader, TTS, VOCABULARY, is_plain, is_plain_constraint, node_shapes, sh, subject_of, to_turtle,
+    tts,
+};
 use oxigraph::io::{RdfFormat, RdfParser};
 use oxigraph::model::dataset::CanonicalizationAlgorithm;
 use oxigraph::model::vocab::{rdf, xsd};
 use oxigraph::model::{
-    Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, TermRef, Triple, TripleRef,
+    BlankNode, Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, TermRef, Triple, TripleRef,
 };
 use spargebra::algebra::{AggregateExpression, Expression, GraphPattern, OrderExpression};
 use std::collections::{HashMap, HashSet};
@@ -519,11 +522,18 @@ fn meetings(lower: &Graph, upper: &Graph) -> Vec<Meeting> {
     out
 }
 
+/// What a generated property shape says of the values the profile found: its value list, its
+/// counts, and whether all of them are inferred. It describes the data as it is, so no copy in
+/// a set of the dataset's own holds it (see [`keep_profile`]).
+pub fn profiled_predicates() -> [NamedNode; 4] {
+    [sh("in"), sh("minCount"), sh("maxCount"), tts("inferred")]
+}
+
 /// `all` (the layers overlaid on `generated`) with the profile a generated property keeps for
 /// the readers (#1186, #1196): a property shape that a node shape of a higher set puts in place
 /// of a generated one of the same `sh:path`, under the generated node shape's IRI (refining it
 /// with `tts:refines`, or a customised copy of it), takes the generated one's `sh:in`,
-/// `sh:minCount` and `sh:maxCount` where it has none of its own. The shapes editor and
+/// `sh:minCount`, `sh:maxCount` and `tts:inferred` where it has none of its own. The shapes editor and
 /// customising leave those out of what they write, as they only describe the data the profile
 /// was made of; the readers still need them (one value or a list, a choice list), and as the
 /// generated shapes are made again from the data, they hold for it.
@@ -545,8 +555,7 @@ pub fn keep_profile(all: &Graph, generated: &Graph) -> Graph {
         else {
             continue;
         };
-        for name in ["in", "minCount", "maxCount"] {
-            let c = sh(name);
+        for c in profiled_predicates() {
             if all.object_for_subject_predicate(upper, &c).is_some() {
                 continue;
             }
@@ -555,6 +564,158 @@ pub fn keep_profile(all: &Graph, generated: &Graph) -> Graph {
                 if let TermRef::BlankNode(b) = v {
                     copy_all(generated, &mut out, b.into(), &mut copied);
                 }
+            }
+        }
+    }
+    out
+}
+
+/// `all` (the layers of `uppers` overlaid on `generated`) with what the plain constraint shapes
+/// say to a reader said by the classes' own shapes (#1736, #1778), for the readers that list
+/// classes: [`super::project`] joins a plain shape's checks to the other node shapes of its
+/// classes, and this gives those its words.
+///
+/// The name and description of a plain shape's property go to the property shape of the same
+/// path of each other node shape of its classes. So do the settings of a plain shape that a
+/// higher set refines, which is how the Shapes page changes a shape: the refined shape would
+/// otherwise count as one written for the readers, and be a class of its own beside its target
+/// classes. It is left as plain as it was.
+///
+/// What a class's own shape says itself stays; only what the generator wrote gives way.
+pub fn lend(all: &Graph, generated: &Graph, uppers: &[&Graph]) -> Graph {
+    let (property, path, target) = (sh("property"), sh("path"), sh("targetClass"));
+    let hidden = tts("hiddenFrom");
+    let own_only = [tts("refines"), tts("key"), tts("instances"), tts("inSet")];
+    let properties = |node: &NamedOrBlankNode| -> Vec<NamedOrBlankNode> {
+        all.objects_for_subject_predicate(node, &property)
+            .filter_map(subject_of)
+            .map(NamedOrBlankNodeRef::into_owned)
+            .collect()
+    };
+    let classes = |node: &NamedOrBlankNode| -> Vec<NamedNode> {
+        all.objects_for_subject_predicate(node, &target)
+            .filter_map(|c| match c {
+                TermRef::NamedNode(c) => Some(c.into_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    // A plain shape of a layer that a higher one refines, or only puts in profiles.
+    let refined = |node: &NamedOrBlankNode| {
+        uppers.iter().any(|g| is_plain_constraint(g, node.as_ref()))
+            && (all.contains(TripleRef::new(
+                node,
+                &tts("refines"),
+                &oxigraph::model::Literal::from(true),
+            )) || all
+                .triples_for_subject(node)
+                .all(|t| is_plain(t.predicate) || t.predicate == tts("inProfile").as_ref()))
+    };
+    let mut hosts: HashMap<NamedNode, Vec<NamedOrBlankNode>> = HashMap::new();
+    let mut lenders = Vec::new();
+    for node in node_shapes(all) {
+        let plain = is_plain_constraint(all, node.as_ref());
+        if plain || refined(&node) {
+            lenders.push((node, plain));
+        } else {
+            for class in classes(&node) {
+                hosts.entry(class).or_default().push(node.clone());
+            }
+        }
+    }
+    let mut out = all.clone();
+    // Gives `to` the values that `from` has of `predicate`, unless it says something itself.
+    let give =
+        |out: &mut Graph, from: &NamedOrBlankNode, to: &NamedOrBlankNode, predicate: &NamedNode| {
+            let values = |g: &Graph, s: &NamedOrBlankNode| -> HashSet<oxigraph::model::Term> {
+                g.objects_for_subject_predicate(s, predicate)
+                    .map(TermRef::into_owned)
+                    .collect()
+            };
+            let (given, has) = (values(all, from), values(out, to));
+            if given.is_empty() {
+                return;
+            }
+            if *predicate != hidden {
+                if !has.is_empty() && has != values(generated, to) {
+                    return;
+                }
+                for v in &has {
+                    out.remove(TripleRef::new(to, predicate, v));
+                }
+            }
+            for v in &given {
+                out.insert(TripleRef::new(to, predicate, v));
+            }
+        };
+    let settings = |s: &NamedOrBlankNode| -> HashSet<NamedNode> {
+        all.triples_for_subject(s)
+            .filter(|t| !is_plain(t.predicate))
+            .map(|t| t.predicate.into_owned())
+            .collect()
+    };
+    lenders.sort_by_cached_key(|(n, _)| n.to_string());
+    for (node, plain) in &lenders {
+        let classes = classes(node);
+        // A class that has no other node shape is this shape's.
+        if !classes.iter().all(|c| hosts.contains_key(c)) {
+            continue;
+        }
+        let mut of_classes: Vec<&NamedOrBlankNode> = Vec::new();
+        for h in classes.iter().flat_map(|c| &hosts[c]) {
+            if !of_classes.contains(&h) {
+                of_classes.push(h);
+            }
+        }
+        if !plain {
+            for predicate in settings(node) {
+                if !own_only.contains(&predicate) {
+                    for h in &of_classes {
+                        give(&mut out, node, h, &predicate);
+                    }
+                }
+                let values: Vec<Triple> = out
+                    .triples_for_subject(node)
+                    .filter(|t| t.predicate == predicate.as_ref())
+                    .map(TripleRef::into_owned)
+                    .collect();
+                for t in &values {
+                    out.remove(t);
+                }
+            }
+        }
+        for p in properties(node) {
+            let settings = settings(&p);
+            let p_path = all.object_for_subject_predicate(&p, &path);
+            for h in &of_classes {
+                let twin = properties(h).into_iter().find(|q| {
+                    *q != p
+                        && p_path.is_some()
+                        && all.object_for_subject_predicate(q, &path) == p_path
+                });
+                match twin {
+                    Some(twin) => {
+                        for predicate in [sh("name"), sh("description")].iter().chain(&settings) {
+                            give(&mut out, &p, &twin, predicate);
+                        }
+                    }
+                    // The class's data has no such property: this shape's stands in for it.
+                    None if !settings.is_empty() => {
+                        out.insert(TripleRef::new(*h, &property, &p));
+                    }
+                    None => {}
+                }
+            }
+            // Its checks stay with the plain shape, without the settings.
+            if !settings.is_empty() {
+                let check = BlankNode::default();
+                for t in all.triples_for_subject(&p) {
+                    if is_plain(t.predicate) {
+                        out.insert(TripleRef::new(&check, t.predicate, t.object));
+                    }
+                }
+                out.remove(TripleRef::new(node, &property, &p));
+                out.insert(TripleRef::new(node, &property, &check));
             }
         }
     }

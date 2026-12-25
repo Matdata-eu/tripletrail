@@ -595,11 +595,17 @@ impl Dataset {
             Self::Oxigraph(s) => {
                 let mut parser = parser.into();
                 if blank_nodes == BlankNodes::PerLoad {
-                    // Oxigraph's loader parses a reader in one piece, so one rename map.
+                    // The reader is parsed in one piece, so one rename map.
                     parser = parser.rename_blank_nodes();
                 }
                 let mut loader = s.bulk_loader();
-                let result = loader.load_from_reader(parser, reader);
+                // What the loader's `load_from_reader` does, with a document loader, which
+                // that one takes none of.
+                let quads = parser
+                    .rename_blank_nodes()
+                    .for_reader(reader)
+                    .with_document_loader(crate::no_remote_context);
+                let result = loader.load_ok_quads::<_, LoaderError>(quads);
                 loader.commit()?;
                 Ok(result?)
             }

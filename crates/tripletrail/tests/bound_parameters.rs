@@ -4,7 +4,8 @@ use oxigraph::model::Term;
 use oxigraph::sparql::QueryResults;
 use tripletrail::Engine;
 
-const P: &str = "PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+const P: &str =
+    "PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX tt: <http://w3id.org/tripletrail/fn#>
 PREFIX path: <http://w3id.org/tripletrail/path#>
 PREFIX ex: <http://example.com/>
 ";
@@ -76,7 +77,7 @@ fn the_issues_queries_answer() {
             &e,
             &format!(
                 "SELECT ?s ?node {{ ?s a ex:Start .
-                   SERVICE <http://w3id.org/tripletrail/pgr> {{ [] pgr:function pgr:pgr_dijkstra ;
+                   SERVICE <http://w3id.org/tripletrail/pgr> {{ [] tt:function pgr:pgr_dijkstra ;
                      pgr:start_vid ?s ; pgr:end_vid ex:c ; pgr:node ?node . {EDGES} }} }}"
             ),
             &["s", "node"]
@@ -100,7 +101,7 @@ fn a_bound_variable_answers_as_its_constants() {
     let e = engine();
     let call = |start: &str| {
         format!(
-            "SERVICE <http://w3id.org/tripletrail/pgr> {{ [] pgr:function pgr:pgr_dijkstraCost ;
+            "SERVICE <http://w3id.org/tripletrail/pgr> {{ [] tt:function pgr:pgr_dijkstraCost ;
                pgr:start_vid {start} ; pgr:end_vid ex:d ; pgr:start_vid ?s ; pgr:agg_cost ?c . {EDGES} }}"
         )
     };
@@ -113,20 +114,20 @@ fn a_bound_variable_answers_as_its_constants() {
     // VALUES inside the SERVICE, before it, and a sub-select inside it.
     let inside = format!(
         "SELECT ?s ?c {{ SERVICE <http://w3id.org/tripletrail/pgr> {{ VALUES ?s {{ ex:a ex:b }}
-           [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ?s ; pgr:end_vid ex:d ;
+           [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ?s ; pgr:end_vid ex:d ;
            pgr:agg_cost ?c . {EDGES} }} }}"
     );
     assert_eq!(rows(&e, &inside, &["s", "c"]), constants);
     let before = format!(
         "SELECT ?s ?c {{ VALUES ?s {{ ex:a ex:b }}
-           SERVICE <http://w3id.org/tripletrail/pgr> {{ [] pgr:function pgr:pgr_dijkstraCost ;
+           SERVICE <http://w3id.org/tripletrail/pgr> {{ [] tt:function pgr:pgr_dijkstraCost ;
            pgr:start_vid ?s ; pgr:end_vid ex:d ; pgr:agg_cost ?c . {EDGES} }} }}"
     );
     assert_eq!(rows(&e, &before, &["s", "c"]), constants);
     let select = format!(
         "SELECT ?s ?c {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
            {{ SELECT ?s {{ {{ ?s a ex:Start }} UNION {{ ?s a ex:Other }} }} }}
-           [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ?s ; pgr:end_vid ex:d ;
+           [] tt:function pgr:pgr_dijkstraCost ; pgr:start_vid ?s ; pgr:end_vid ex:d ;
            pgr:agg_cost ?c . {EDGES} }} }}"
     );
     assert_eq!(rows(&e, &select, &["s", "c"]), constants);
@@ -137,7 +138,7 @@ fn two_variables_are_taken_as_pairs() {
     let e = engine();
     let q = format!(
         "SELECT ?s ?t ?c {{ VALUES (?s ?t) {{ (ex:a ex:c) (ex:b ex:d) }}
-           SERVICE <http://w3id.org/tripletrail/pgr> {{ [] pgr:function pgr:pgr_dijkstraCost ;
+           SERVICE <http://w3id.org/tripletrail/pgr> {{ [] tt:function pgr:pgr_dijkstraCost ;
            pgr:start_vid ?s ; pgr:end_vid ?t ; pgr:agg_cost ?c . {EDGES} }} }}"
     );
     // Not a -> d nor b -> c.
@@ -174,7 +175,7 @@ fn a_variable_nothing_binds_is_an_error_that_says_how_to_bind_it() {
         &e,
         &format!(
             "SELECT ?node {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-               [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ?s ; pgr:end_vid ex:c ;
+               [] tt:function pgr:pgr_dijkstra ; pgr:start_vid ?s ; pgr:end_vid ex:c ;
                pgr:node ?node . {EDGES} }} }}"
         ),
     );
@@ -208,9 +209,10 @@ fn a_shacl_rule_routes_from_each_focus_node() {
 ex:Reach a sh:NodeShape ; sh:targetClass ex:Start, ex:Other ;
   sh:rule [ a sh:SPARQLRule ; sh:construct """
     PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+    PREFIX tt: <http://w3id.org/tripletrail/fn#>
     PREFIX ex: <http://example.com/>
     CONSTRUCT {{ $this ex:toD ?c }} WHERE {{
-      SERVICE <http://w3id.org/tripletrail/pgr> {{ [] pgr:function pgr:pgr_dijkstraCost ;
+      SERVICE <http://w3id.org/tripletrail/pgr> {{ [] tt:function pgr:pgr_dijkstraCost ;
         pgr:start_vid $this ; pgr:end_vid ex:d ; pgr:agg_cost ?c . {EDGES} }} }}""" ] .
 "#
         )
@@ -238,7 +240,7 @@ fn more_values_before_the_service_than_one_call_takes_is_an_error_that_names_the
         &e,
         &format!(
             "SELECT ?s ?c {{ VALUES ?s {{ {} }}
-               SERVICE <http://w3id.org/tripletrail/pgr> {{ [] pgr:function pgr:pgr_dijkstraCost ;
+               SERVICE <http://w3id.org/tripletrail/pgr> {{ [] tt:function pgr:pgr_dijkstraCost ;
                pgr:start_vid ?s ; pgr:end_vid ex:d ; pgr:agg_cost ?c . {EDGES} }} }}",
             values.join(" ")
         ),
@@ -257,7 +259,7 @@ fn a_variable_beside_constants_stays_a_result_column() {
     // the SERVICE only joins with its rows, as before #785.
     let q = format!(
         "SELECT DISTINCT ?s ?t ?c {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-           [] pgr:function pgr:pgr_dijkstraCostMatrix ; pgr:start_vid ex:a, ex:c ;
+           [] tt:function pgr:pgr_dijkstraCostMatrix ; pgr:start_vid ex:a, ex:c ;
            pgr:start_vid ?s ; pgr:end_vid ?t ; pgr:agg_cost ?c . {EDGES} }}
            ?s ?p ?o . ?r ?q ?t }}"
     );
@@ -269,7 +271,7 @@ fn insert_where_routes_from_the_bound_variable() {
     let e = engine();
     e.update(&format!(
         "{P} INSERT {{ ?s ex:toD ?c }} WHERE {{ ?s a ex:Start .
-           SERVICE <http://w3id.org/tripletrail/pgr> {{ [] pgr:function pgr:pgr_dijkstraCost ;
+           SERVICE <http://w3id.org/tripletrail/pgr> {{ [] tt:function pgr:pgr_dijkstraCost ;
            pgr:start_vid ?s ; pgr:end_vid ex:d ; pgr:agg_cost ?c . {EDGES} }} }}"
     ))
     .unwrap();
@@ -316,7 +318,7 @@ fn hundreds_of_pairs_search_each_start_only_for_its_own_ends() {
     expected.sort();
     let q = format!(
         "SELECT ?s ?t ?c {{ VALUES (?s ?t) {{ {} }}
-           SERVICE <http://w3id.org/tripletrail/pgr> {{ [] pgr:function pgr:pgr_dijkstraCost ;
+           SERVICE <http://w3id.org/tripletrail/pgr> {{ [] tt:function pgr:pgr_dijkstraCost ;
            pgr:start_vid ?s ; pgr:end_vid ?t ; pgr:agg_cost ?c . {EDGES} }} }}",
         pairs.join(" ")
     );

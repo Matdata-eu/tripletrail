@@ -152,7 +152,8 @@ test("a grid cell saves whole minutes with its zone, and one left as it was is n
   await page.locator("#records-edit-cells[aria-pressed=true]").waitFor();
   // Opened and left: the fraction and the offset stay.
   await cell("t2").dblclick();
-  await page.locator(".records-cell-editor input").waitFor();
+  // The editor's box takes the focus just after it is drawn; an Enter before that is the table's (#1953).
+  await page.locator(".records-cell-editor input:focus").waitFor();
   await page.keyboard.press("Enter");
   await page.locator(".records-cell-editor").waitFor({ state: "detached" });
   assert.equal(await page.locator(".records-cell-changed").count(), 0);

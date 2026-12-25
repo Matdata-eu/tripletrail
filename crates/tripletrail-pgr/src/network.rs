@@ -15,7 +15,7 @@ use tripletrail_geo::sync::LockUnpoisoned;
 use tripletrail_routing::{Cch, Graph, GraphBuilder, InternedGraph};
 use tripletrail_store::{Dataset, RowView};
 
-/// The state of a built network, as `pgr:networkInfo` reports it.
+/// The state of a built network, as `tt:networkInfo` reports it.
 #[derive(Debug, Clone)]
 pub struct NetworkInfo {
     pub vertices: usize,
@@ -29,7 +29,7 @@ pub struct NetworkInfo {
     pub columns: Vec<String>,
     /// Whether the contraction hierarchy has been built (or loaded).
     pub hierarchy: bool,
-    /// Filtered graphs (`pgr:constraint`, `pgr:shapes`, `pgr:vehicle`) cached on the network.
+    /// Filtered graphs (`tt:constraint`, `tt:shapes`, `tt:vehicle`) cached on the network.
     pub filters: usize,
     /// How many of those have the hierarchy customized for them.
     pub customized: usize,
@@ -73,7 +73,7 @@ pub struct Network {
     edge_rows: OnceLock<Vec<u32>>,
     /// Vertex coordinates from `?x1 ?y1 ?x2 ?y2`, or else from the ends of the geometries.
     vertex_xy: OnceLock<Vec<Option<(f64, f64)>>>,
-    /// Graphs without the edges a filter (`pgr:constraint`, `pgr:shapes`, `pgr:vehicle`)
+    /// Graphs without the edges a filter (`tt:constraint`, `tt:shapes`, `tt:vehicle`)
     /// rejects, by filter key, with what they read in the store; newest last.
     constrained: Mutex<Vec<(String, FilterReads, Arc<Constrained>)>>,
     /// Vertex and edge ids in pgRouting's id order, built on first use (see [`Network::id_order`]).
@@ -140,7 +140,7 @@ impl Constrained {
 /// What a filtered graph depends on besides the network's edge rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterReads {
-    /// Only the rows (`pgr:constraint`).
+    /// Only the rows (`tt:constraint`).
     Rows,
     /// Quads with these predicates, in any graph (SHACL shapes and compatibility rules read
     /// the shapes or rules graph and follow paths in the data).
@@ -504,7 +504,7 @@ impl Network {
         self.hierarchy.get().is_some() || self.saved_hierarchy.lock_unpoisoned().is_some()
     }
 
-    /// What `pgr:networkInfo` reports about the network.
+    /// What `tt:networkInfo` reports about the network.
     pub fn info(&self) -> NetworkInfo {
         let filters = self.constrained.lock_unpoisoned();
         NetworkInfo {
@@ -571,7 +571,7 @@ impl Network {
         for d in [self.stats.edge_query, self.stats.build] {
             bytes.extend_from_slice(&d.as_secs_f64().to_le_bytes());
         }
-        // The extra `?c_*` columns (for `pgr:constraint`), row by row.
+        // The extra `?c_*` columns (for `tt:constraint`), row by row.
         match &self.extras {
             None => bytes.push(0),
             Some(x) => {
@@ -725,6 +725,30 @@ impl Network {
             }
             rows
         })
+    }
+
+    /// A group number for every edge id: the edges with the same value in the extra column
+    /// `column` (of their first row) share one, and an edge without a value has its own.
+    pub(crate) fn edge_groups(&self, column: &str) -> Result<Vec<u32>, PgrError> {
+        let (extras, c) = self
+            .extras
+            .as_ref()
+            .and_then(|x| Some((x, x.names.iter().position(|n| n == column)?)))
+            .ok_or_else(|| PgrError::Request(format!("the edge set does not project ?{column}")))?;
+        let mut numbers: HashMap<&Term, u32> = HashMap::new();
+        let mut next = 0;
+        let mut new = || {
+            next += 1;
+            next - 1
+        };
+        Ok(self
+            .edge_rows()
+            .iter()
+            .map(|&row| match &extras.row(row as usize)[c] {
+                Some(value) => *numbers.entry(value).or_insert_with(&mut new),
+                None => new(),
+            })
+            .collect())
     }
 
     /// The geometry of edge `e` (of its first row), when the edge set has `?geom`.
@@ -914,7 +938,7 @@ struct Cached {
     network: Arc<Network>,
     /// The predicates the edge query reads; `None` if it can read any.
     reads: Option<BTreeSet<String>>,
-    /// A named network (`pgr:network`): never evicted for the memory budget.
+    /// A named network (`tt:network`): never evicted for the memory budget.
     pinned: bool,
     /// Roughly how many bytes the network took when it was built.
     bytes: usize,
@@ -1133,7 +1157,7 @@ impl NetworkCache {
 
     /// Sets how many bytes the networks built from inline edge sub-selects may take
     /// together (`usize::MAX` for no limit); past it, the least recently used are dropped.
-    /// Named networks (`pgr:network`) are kept whatever their size. The network a query
+    /// Named networks (`tt:network`) are kept whatever their size. The network a query
     /// has just built is kept too, even alone over the budget.
     pub fn set_budget(&self, bytes: usize) {
         self.budget.store(bytes, Ordering::Relaxed);

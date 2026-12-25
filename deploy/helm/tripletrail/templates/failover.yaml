@@ -1,5 +1,5 @@
 {{- if .Values.failover.enabled }}
-# Automatic failover (#780): what the members of the cluster need besides their StatefulSet.
+# Automatic failover: what the members of the cluster need besides their StatefulSet.
 #
 # The headless Service that gives each member its own address
 # (MEMBER.{{ include "tripletrail.membersService" . }}.NAMESPACE.svc), also before it is ready:
@@ -10,6 +10,7 @@ metadata:
   name: {{ include "tripletrail.membersService" . }}
   labels:
     {{- include "tripletrail.labels" . | nindent 4 }}
+    app.kubernetes.io/component: members
 spec:
   clusterIP: None
   publishNotReadyAddresses: true
@@ -30,6 +31,7 @@ metadata:
   name: {{ include "tripletrail.leaderService" (list $ .) }}
   labels:
     {{- include "tripletrail.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: leader
   {{- with $.Values.service.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}

@@ -410,10 +410,9 @@ fn records_are_written_with_mutations_and_checked_against_the_shapes() {
         let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
         v["boolean"].as_bool().unwrap()
     };
-    let create =
-        "mutation($r: JSON!) { createStation(record: $r) { id label tracks operator { label } } }";
+    let create = "mutation($r: JSON!) { createStation(record: $r) { id label tracks hasOperator { label } } }";
     let ghent = json!({ "id": "http://example.com/s2", "label": "Ghent", "tracks": 12,
-                        "operator": "http://example.com/o1" });
+                        "hasOperator": "http://example.com/o1" });
 
     // The same write rights as SPARQL Update and the REST API.
     let (status, _) = post_as(&base, None, create, json!({ "r": ghent }));
@@ -437,7 +436,7 @@ fn records_are_written_with_mutations_and_checked_against_the_shapes() {
     assert_eq!(
         made["data"]["createStation"],
         json!({ "id": "http://example.com/s2", "label": "Ghent", "tracks": 12,
-                "operator": { "label": "Infrabel" } }),
+                "hasOperator": { "label": "Infrabel" } }),
         "{made}"
     );
     let (_, again) = post_as(&base, w, create, json!({ "r": ghent }));
@@ -493,7 +492,7 @@ fn records_are_written_with_mutations_and_checked_against_the_shapes() {
         &base,
         w,
         update,
-        json!({ "id": "http://example.com/s2", "r": { "operator": "http://example.com/s1" } }),
+        json!({ "id": "http://example.com/s2", "r": { "hasOperator": "http://example.com/s1" } }),
     );
     let constraints: Vec<&Value> = flagged["errors"][0]["extensions"]["violations"]
         .as_array()

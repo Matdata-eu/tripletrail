@@ -28,6 +28,7 @@ mod archive;
 mod correlate;
 mod csv;
 pub mod database;
+mod dbf;
 mod features;
 mod functions;
 mod geo;
@@ -45,6 +46,7 @@ mod xlsx_extras;
 mod xml;
 mod yaml;
 
+pub use archive::shapefiles;
 pub use correlate::correlate;
 pub use database::{
     Condition, DatabaseCall, Databases, OneOf, Op, Query as DatabaseQuery, Rows, Select,
@@ -52,7 +54,7 @@ pub use database::{
 };
 pub use functions::{Function, functions};
 pub use options::{Options, SCHEME};
-pub use sample::{Sample, SampleSize};
+pub use sample::{FxGraph, Sample, SampleSize};
 
 use oxigraph::model::{NamedNode, Quad, Term, Variable};
 use oxigraph::sparql::{
@@ -478,9 +480,9 @@ impl FxService {
         }
     }
 
-    /// Samples of the graph that `SERVICE <iri> { ?s ?p ?o }` matches, one of each size: whole
-    /// records, from the root down. The source is read once.
-    pub fn sample(&self, iri: &str, sizes: &[SampleSize]) -> Result<Vec<Sample>, FxError> {
+    /// The graph that `SERVICE <iri> { ?s ?p ?o }` matches, without the store a query of it
+    /// is run on.
+    pub fn graph(&self, iri: &str) -> Result<FxGraph, FxError> {
         let any = |name| Variable::new_unchecked(name);
         let pattern = GraphPattern::Bgp {
             patterns: vec![TriplePattern {
@@ -493,9 +495,7 @@ impl FxService {
         if self.config.fixed_limits {
             fixed_limits(&call.options)?;
         }
-        let quads = self.triplify(&call.options, &call.needs, None)?;
-        let mut sampler = sample::Sampler::new(&quads);
-        Ok(sizes.iter().map(|&size| sampler.take(size)).collect())
+        Ok(FxGraph(self.triplify(&call.options, &call.needs, None)?))
     }
 
     /// The options every format shares, with the root: `root`, else the location's IRI, else
@@ -620,6 +620,10 @@ impl FxService {
             }
             (format, _) => format?,
         };
+        // The text of a Shapefile's attributes can be in any encoding.
+        if !matches!(format, Format::Shapefile) {
+            sources::only_utf8(options)?;
+        }
         let common = self.common(options, location)?;
         if let Format::Spreadsheet = format {
             return spreadsheet::triplify(bytes, options, &common, needs);
@@ -633,25 +637,33 @@ impl FxService {
             Format::Kml => features::kml(bytes, options, &mut sink)?,
             Format::Gpx => features::gpx(bytes, options, &mut sink)?,
             Format::Shapefile => match &source.location {
-                // The reader opens the .shx and .dbf next to the .shp itself.
+                Some((name, _)) if options.get("from-archive").is_some() => {
+                    let files = dbf::Files::Memory {
+                        name,
+                        shp: bytes,
+                        beside: &source.beside,
+                    };
+                    features::shapefile(&files, options, &mut sink)?
+                }
+                // The reader opens the files next to the .shp itself.
                 Some((location, path))
-                    if options.get("from-archive").is_none()
-                        && !source.remote
-                        && !location.starts_with(sources::UPLOAD) =>
+                    if !source.remote && !location.starts_with(sources::UPLOAD) =>
                 {
-                    // The .shx and .dbf next to it are read under the same rules: a link
-                    // there to a file outside the allowed directories is denied.
-                    for ext in ["shx", "dbf"] {
+                    // They are read under the same rules: a link there to a file outside the
+                    // allowed directories is denied.
+                    for ext in dbf::SIBLINGS {
                         let sibling = path.with_extension(ext);
                         if sibling.symlink_metadata().is_ok() {
                             sources::resolve(&self.config, &sibling.to_string_lossy())?;
                         }
                     }
-                    features::shapefile(path, options, &mut sink)?
+                    features::shapefile(&dbf::Files::Disk(path), options, &mut sink)?
                 }
                 _ => {
                     return Err(FxError::Unsupported(
-                        "a Shapefile from content, a URL or an archive (give its .shp file)".into(),
+                        "a .shp file from a URL or content, without the .shx and .dbf files that \
+                         belong to it (put them in one zip, and read that with from-archive)"
+                            .into(),
                     ));
                 }
             },
