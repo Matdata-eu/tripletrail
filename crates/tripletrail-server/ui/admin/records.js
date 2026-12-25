@@ -451,7 +451,7 @@ window.TripleTrailRecords = (function () {
     const undo = state.undo && state.undo.ds === state.ds && state.undo.cls === c.id ? state.undo.batch : null;
     const cells = editing ? Grid.setup(ui, { ds: state.ds, cls: c, bar, undo, table: () => state.table,
       keys, model: () => last || searchModel([]),
-      reload: () => { if (state.table) state.table.setData(); },
+      reload: reread,
       saved: (batch) => { state.undo = batch ? { ds: state.ds, cls: c.id, batch } : null; } }) : null;
     state.gridEdit = cells;
     const menu = [
@@ -583,6 +583,12 @@ window.TripleTrailRecords = (function () {
   }
 
   // ---------- the search box and the chips (#1261) ----------
+  /** Reads the grid's records again. A grid just made is built in the next task and reads them
+   *  then, with the search and the chips as they are by that time: asked before, Tabulator
+   *  fails on parts it has not got yet (#2147). */
+  function reread() {
+    if (state.table && state.table.initialized) state.table.setData();
+  }
   /** Reads the grid again from its first page, after the search or the chips changed. */
   function refilter() {
     writeLink();
@@ -590,7 +596,7 @@ window.TripleTrailRecords = (function () {
     const t = state.table;
     if (!t) return;
     if (paged() && Number(t.getPage()) > 1) t.setPage(1);
-    else t.setData();
+    else reread();
   }
   function searchFor(text) {
     const q = String(text || "").trim();
@@ -1089,7 +1095,6 @@ window.TripleTrailRecords = (function () {
     box.classList.add("records-editing", "records-drawer-wide");
     box.removeAttribute("aria-labelledby");
     box.setAttribute("aria-label", iri ? "Edit " + (label || iri.replace(/^.*[#/]/, "") || iri) : "New record");
-    const refresh = () => { if (state.table) state.table.setData(); };
     // Opened from a finding (#1157): the form at that key, and an offer to check again after.
     const focus = field ? keyOf(cls, field) : null;
     state.field = null;
@@ -1097,9 +1102,9 @@ window.TripleTrailRecords = (function () {
     Promise.resolve(window.TripleTrailRecordEdit.open(ui, {
       box, ds: state.ds, cls, iri, label: label || null, field: focus, current,
       // An answer that arrives once something else is open changes the grid only (#1980).
-      saved: (id) => { refresh(); if (current()) record(id, { cls }).then(() => { if (focus) recheck(id, cls); }); },
+      saved: (id) => { reread(); if (current()) record(id, { cls }).then(() => { if (focus) recheck(id, cls); }); },
       closed: () => { if (current()) { if (iri) record(iri, { cls }); else shut(); } },
-      deleted: () => { if (current()) shut(); refresh(); },
+      deleted: () => { if (current()) shut(); reread(); },
     })).then(() => { if (current()) reveal(box); });
   }
 

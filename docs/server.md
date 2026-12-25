@@ -1523,7 +1523,7 @@ curl -X PUT -H "Authorization: Bearer $ADMIN" http://localhost:7878/$/datasets/r
   query timeout counts as found).
 - `tripletrail serve --pack DIR` installs the pack in a folder as the datasets open: on the first
   `--dataset`, or `--pack NAME=DIR` on another `--dataset` or `--attach` (repeatable; not a
-  `--follow` replica, which takes its leader's shapes). The folder holds the pack's `.ttl`
+  `--follow` replica, which has [no shapes of its own](#read-replicas) until it is promoted). The folder holds the pack's `.ttl`
   files and, optionally, `pack.json` with its `name`, `version` and `source` (as in a `PUT`);
   without one the pack is named after the folder, version `local`, and one that cannot be
   read is an error. A release already installed (the same
@@ -2267,6 +2267,15 @@ both. The leader's answers say who may read the dataset there (`X-TripleTrail-Re
 `signed-in` for every caller with credentials, or `policies`). When the replica lets more
 people read than that, it says so in its log as it starts to follow, and still serves the copy.
 It compares only these three: that both have policies does not tell that they are the same.
+
+Nor does it copy the leader's [shape pack](#shape-packs) and [own shapes](#a-datasets-own-shapes);
+only [shapes in the data](#shapes-in-the-data) arrive, as data. So the Map, Search, Records and the REST API of a
+replica use the generated shapes. The shapes of a replica can't be changed (`409`): after a
+promotion, put the pack and the own set on the new leader, with `PUT …/shapes/pack` and
+`PUT …/shapes/files`, from files that you keep apart from the leader (its `GET …/shapes/files` lists
+the own set's, and `GET …/shapes/files/{file}` gives one). A replica logs a warning when it
+starts to follow a leader that has a pack or own shapes, and when a dataset without them is
+promoted, by hand or by `--failover`.
 
 `/$/status` and `GET /$/datasets/{name}` show a `replica` object for a followed dataset:
 `state` (`copying`, `following`, `error`, or `stopped` once the dataset served under the name
