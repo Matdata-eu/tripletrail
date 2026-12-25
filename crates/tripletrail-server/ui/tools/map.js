@@ -7,7 +7,8 @@
 // (#zoom/lat/lon, MapLibre's), the hidden layers as `hide=id,id`, the filters as the tiles
 // take them (`{collection}.{key}=value`, `{collection}.{key}.min`/`.max`) and the facets
 // collections are coloured by (`color.{collection}={key}`) in the query, and the map view
-// picked (`view={key}`), whose layers, filters and colours they were set from.
+// picked (`view={key}`), whose layers, filters and colours they were set from; and the interval
+// it refreshes at (`refresh=SECONDS`, map-refresh.js).
 //
 // Everything the map shows comes from the dataset's style (/{ds}/tiles/style.json): a layer
 // per collection the `map` reader reads, in its colour and from its zoom, over the vector
@@ -18,6 +19,7 @@ import * as MapTools from "./map-tools.js";
 import * as MapShare from "../core/map-share.js";
 import * as MapOverview from "./map-overview.js";
 import * as MapContext from "./map-context.js";
+import * as MapRefresh from "./map-refresh.js";
 import * as SearchMap from "./search-map.js";
 import * as Where from "./search-where.js";
 
@@ -36,6 +38,8 @@ const MAX_PICKED = 25;
 const VALUE_COLOURS = ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b07aa1", "#ff9da7", "#9c755f", "#bab0ac"];
 /** Colours of a range facet's classes, low (blue) to high (red). */
 const RANGE_COLOURS = ["#313695", "#4575b4", "#74add1", "#66bd63", "#fdae61", "#f46d43", "#d73027", "#a50026"];
+/** How long to wait before asking counts again that are from before a write, in ms. */
+const COUNT_AGAIN = [1000, 2000, 4000, 8000, 16000];
 const OTHER_COLOUR = "#8a8f98";
 /** The outline of the feature open beside the map: the top bar's navy, as no layer has it. */
 const SELECTED = "#10273f";
@@ -48,6 +52,8 @@ const ICONS = {
   filter: '<path d="M3 4h18l-7 8.5V19l-4 2v-8.5z"/>',
   zoomIn: '<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21M11 8v6M8 11h6"/>',
   extent: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.3-4L3 9.5M4 13a8 8 0 0 0 14.3 4l2.7-2.5"/><path d="M3 4v5.5h5.5M21 20v-5.5h-5.5"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
   tools: '<path d="M3 17.5L17.5 3 21 6.5 6.5 21z"/><path d="M7 13.5l2 2M10 10.5l2 2M13 7.5l2 2"/>',
 };
@@ -63,6 +69,9 @@ let preview = null; // the id of proposed shapes it is drawn with (/{ds}/tiles/p
 let profiles = []; // the shapes profiles it is drawn with (`profile=`, #1367), or none: every shape
 let labelStrip = null; // what the shapes take out of labels (tts:labelStrip), or null
 let overview = null; // what the layers hold in view (map-overview.js, #1214)
+let refresher = null; // the refresh button and its interval (map-refresh.js, #2070)
+let recountLayers = null; // counts the layer list again (legend)
+let card = null; // the feature open beside the map, to load it again
 let ogcShown = null; // the collections in view, for the OGC API panel (map-ogc.js)
 /** Tile URL template `tiles` with filter query `q`: after its own query (its `?v=`, #869), if
  *  it has one. */
@@ -75,10 +84,59 @@ let versionCheck = null; // the timer that asks /{ds}/tiles/version while the pa
 const withVersion = (url) => (tileVersion ? url.replace(/([?&]v=)[0-9a-f]+/, "$1" + tileVersion) : url);
 /** Tile version `v`, seen in a style, a header or the version's answer: a new one moves the tiles. */
 function takeVersion(v) {
-  if (!v || v === tileVersion) return;
+  if (!v) return;
   const before = tileVersion;
   tileVersion = v;
-  if (before) styled((m) => setTiles(m, m.getSource("tripletrail").tiles.map(withVersion)));
+  if (v !== before || (behind && !catching)) {
+    if (before) catchUp().catch(() => { /* asked again with the next check */ });
+  }
+  if (refresher && !behind) refresher.seen(v);
+}
+/** How long to wait between looks at whether the tiles are of the last write yet, in ms. */
+const CATCH_UP = [250, 500, 1000, 2000, 4000, 8000, 15000];
+let behind = false; // whether the tiles on the map may be from before the last write
+let catching = null; // the round of catchUp under way: a later one takes over
+/** Asks for the tiles again (`now`), and once more when the server could only draw them from
+ *  the data before a write (`tilesBehind` of the tile version): after one it takes a moment to
+ *  bring its map up to date, and nothing says of a tile which it is of. Answers whether the
+ *  tiles are of the data as it is. */
+function catchUp(now = true) {
+  const ds = shown;
+  const round = async () => {
+    const mine = () => catching === going && shown === ds;
+    // Before the tiles: those asked while it is false are of the data as it is.
+    let late = !preview && (await getJson(service(ds, "tiles/version"))).tilesBehind;
+    if (!mine()) return catching || false;
+    behind = late;
+    if (now) askTiles();
+    for (const wait of CATCH_UP) {
+      if (!late) break;
+      await new Promise((r) => setTimeout(r, wait));
+      if (!mine()) return catching || false;
+      late = (await getJson(service(ds, "tiles/version"))).tilesBehind;
+      if (!mine()) return catching || false;
+      if (!late) askTiles();
+    }
+    behind = late;
+    return !late;
+  };
+  // In a turn of its own, once `going` is set.
+  const going = Promise.resolve().then(round).finally(() => { if (catching === going) catching = null; });
+  catching = going;
+  return going;
+}
+/** Asks for the tiles on the map again, at the current tile version. */
+const askTiles = () => styled((m) => setTiles(m, m.getSource("tripletrail").tiles.map(withVersion)));
+/** Everything the map shows, asked again (#2070): the tiles (the list of the features in view
+ *  follows them), the counts, the overview and the open feature's card. `asked` by the button: the open filters
+ *  too, which an interval leaves alone under the reader's hands. Answers whether the tiles are
+ *  of the data as it is. */
+async function reload(versionBefore, asked) {
+  // A new version is moving the tiles already, on its way in (takeVersion).
+  const tiles = catching && tileVersion !== versionBefore ? catching : catchUp();
+  if (overview) overview.update();
+  const [current] = await Promise.all([tiles, recountLayers && recountLayers(asked), card && card.load()]);
+  return current;
 }
 /** Runs `f` with the map once it has its style: at once, or as soon as it has. A colour or a
  *  filter picked before that would find no layer to go to, and be lost. */
@@ -298,7 +356,10 @@ async function render(shared, args) {
   const collections = (style.metadata && style.metadata["tripletrail:collections"]) || [];
   if (!preview) layered.set(name, Promise.resolve(collections.length > 0));
   tileVersion = (style.metadata && style.metadata["tripletrail:tileVersion"]) || null;
-  if (tileVersion) followVersion(name);
+  if (tileVersion) {
+    followVersion(name);
+    catchUp(false).catch(() => { /* asked again with the next check */ });
+  }
   drawn = collections;
   labelStrip = null;
   try {
@@ -364,6 +425,19 @@ async function render(shared, args) {
     layer: (c) => layerQuery(name, c, state),
   });
   if (share) map.addControl(share.control, "top-right");
+  let versionBefore = tileVersion;
+  refresher = MapRefresh.control({
+    ui, icon, menu: menuButton, every: state.refresh, version: tileVersion,
+    setEvery: (every) => { state.refresh = every; writeState(state); },
+    askVersion: async () => {
+      versionBefore = tileVersion;
+      const out = await getJson(service(name, "tiles/version"));
+      return preview ? null : out.tileVersion;
+    },
+    reload: (asked) => reload(versionBefore, asked),
+  });
+  map.addControl(refresher.control, "top-right");
+  map.addControl(refresher.line, "bottom-left");
   // What the layers shown hold in view, per layer and facet value, to download (#1214).
   overview = MapOverview.control({
     map, ui, ds: name,
@@ -422,6 +496,7 @@ async function render(shared, args) {
   map.on("click", (e) => { if (!(tools && tools.click(e))) pick(name, e, collections, pickable()); });
   inViewOf = { ds: name, collections, layers: pickable };
   map.on("idle", () => inView());
+  map.on("sourcedata", (e) => { if (e.sourceId === "tripletrail" && e.tile) newTiles = true; });
   // Right-click or long press: a menu for that place (map-context.js, #1216).
   MapContext.attach({ map, ui, tools, busy: () => !!(tools && tools.busy()),
     hasFeatures: (point) => map.queryRenderedFeatures(box(point, 4), { layers: pickable() }).length > 0,
@@ -507,12 +582,24 @@ function mapButtons(ds, basemaps, state) {
   const box = el("div", { class: "maplibregl-ctrl maplibregl-ctrl-group map-ctrl" });
   const extent = el("button", { type: "button", class: "map-ctrl-btn", title: "Zoom to all the data", "aria-label": "Zoom to all the data",
     onclick: () => fit(ds, true) }, icon("extent"));
-  const menu = el("div", { class: "map-basemaps card", role: "menu", "aria-label": "Base map", hidden: true });
-  const open = el("button", { type: "button", class: "map-ctrl-btn", title: "Base map", "aria-label": "Base map", "aria-haspopup": "menu", "aria-expanded": "false" }, icon("layers"));
+  box.append(extent);
+  if (basemaps.length < 2) return { onAdd: () => box, onRemove: () => box.remove() }; // none to pick
+  const menu = menuButton({ name: "Base map", icon: "layers", choices: basemaps, current: () => state.basemap,
+    pick: (key) => switchBasemap(basemaps.find((b) => b.key === key), state) });
+  box.append(menu.wrap);
+  return { onAdd: () => box, onRemove: () => { menu.remove(); box.remove(); } };
+}
+
+/** A button of the map called `name` that opens a menu of `choices` ({key, title}), one of them
+ *  `current()`; choosing one calls `pick(key)`. `remove()` ends its listener. */
+function menuButton({ name, icon: drawing, id, choices, current, pick }) {
+  const menu = el("div", { class: "map-basemaps card", role: "menu", "aria-label": name, hidden: true });
+  const open = el("button", { type: "button", class: "map-ctrl-btn", id, title: name, "aria-label": name, "aria-haspopup": "menu", "aria-expanded": "false" }, icon(drawing));
+  const wrap = el("div", { class: "map-basemap-wrap" }, open, menu);
   const close = () => { menu.hidden = true; open.setAttribute("aria-expanded", "false"); };
-  const fill = () => menu.replaceChildren(el("div", { class: "map-basemaps-head small muted" }, "Base map"),
-    ...basemaps.map((b) => el("button", { type: "button", role: "menuitemradio", class: "map-basemap", "aria-checked": String(b.key === state.basemap),
-      onclick: () => { switchBasemap(b, state); close(); open.focus(); } }, b.title)));
+  const fill = () => menu.replaceChildren(el("div", { class: "map-basemaps-head small muted" }, name),
+    ...choices.map((c) => el("button", { type: "button", role: "menuitemradio", class: "map-basemap", "aria-checked": String(c.key === current()),
+      onclick: () => { pick(c.key); close(); open.focus(); } }, c.title)));
   open.addEventListener("click", () => {
     if (!menu.hidden) return close();
     fill();
@@ -530,11 +617,9 @@ function mapButtons(ds, basemaps, state) {
       items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
     }
   });
-  document.addEventListener("pointerdown", (e) => { if (!box.contains(e.target)) close(); });
-  box.append(extent);
-  // With no base map to pick, no menu.
-  if (basemaps.length > 1) box.append(el("div", { class: "map-basemap-wrap" }, open, menu));
-  return { onAdd: () => box, onRemove: () => box.remove() };
+  const outside = (e) => { if (!wrap.contains(e.target)) close(); };
+  document.addEventListener("pointerdown", outside);
+  return { wrap, button: open, remove: () => document.removeEventListener("pointerdown", outside) };
 }
 
 /** The search box: the features whose labels hold the words typed (the server's full-text
@@ -711,17 +796,19 @@ function readState(collections) {
   // The name of the feature that is the area: for the reader only, no request has it.
   const label = params.get("area-label");
   if (area && label && /^(https?:|urn:)/i.test(at)) area.label = label;
-  return { hidden, chosen, colors, area, view: params.get("view") || "", basemap: params.get("basemap") || "" };
+  return { hidden, chosen, colors, area, view: params.get("view") || "", basemap: params.get("basemap") || "",
+    refresh: MapRefresh.readEvery(params.get("refresh")) };
 }
 
 /** Writes the hidden layers, filters and colourings into the page's link, keeping the
  *  map's hash. */
-function writeState({ hidden, chosen, colors, area, view, basemap, defaultBasemap }) {
+function writeState({ hidden, chosen, colors, area, view, basemap, defaultBasemap, refresh }) {
   const q = new URLSearchParams(filterQuery(chosen, colors, area));
   if (area && area.label) q.set("area-label", area.label);
   if (hidden.size) q.set("hide", [...hidden].join(","));
   if (view) q.set("view", view);
   if (basemap && basemap !== defaultBasemap) q.set("basemap", basemap);
+  if (refresh) q.set("refresh", refresh);
   if (preview) q.set("preview", preview);
   for (const p of profiles) q.append("profile", p);
   const open = new URLSearchParams(location.search).get("feature");
@@ -850,9 +937,12 @@ function legend(target, collections, ds, tiles, state) {
   };
   // Every layer's count at once, in requests of up to 64 collections; an answer to an older
   // area or filter is dropped. Until it comes, the number before shows dimmed.
+  // Right after a write the server may answer the counts from before it, marked stale, while it
+  // makes the new ones: those stay dimmed, and are asked again a few times.
   let counting = 0;
-  const recount = async () => {
+  const recount = async (again = 0) => {
     const round = ++counting;
+    let stale = false;
     for (const { count } of counts.values()) count.classList.add("map-counting");
     for (let i = 0; i < collections.length; i += 64) {
       const part = collections.slice(i, i + 64);
@@ -876,8 +966,24 @@ function legend(target, collections, ds, tiles, state) {
       for (const one of out.collections || []) {
         const c = part.find((x) => x.id === one.collection);
         if (c) showCount(c, one);
+        if (c && one.stale) {
+          stale = true;
+          counts.get(c.id).count.classList.add("map-counting");
+          counts.get(c.id).count.title = "Counted before the last change to the data";
+        }
       }
     }
+    if (!stale || again >= COUNT_AGAIN.length) return;
+    const next = () => {
+      if (round !== counting || !target.isConnected) return;
+      if (document.visibilityState !== "visible") {
+        document.addEventListener("visibilitychange", next, { once: true });
+        return;
+      }
+      recount(again + 1);
+      if (overview) overview.update();
+    };
+    setTimeout(next, COUNT_AGAIN[again]);
   };
   const refilter = () => {
     const q = filterQuery(chosen, colors, state.area);
@@ -907,6 +1013,12 @@ function legend(target, collections, ds, tiles, state) {
       }
     });
     return values;
+  };
+  // Loads the open filters of each layer again.
+  const loads = new Map();
+  recountLayers = (panels) => {
+    if (panels) for (const again of loads.values()) again();
+    return recount();
   };
   // The eye of each layer, to show it as it turns on or off.
   const eyes = new Map();
@@ -960,6 +1072,7 @@ function legend(target, collections, ds, tiles, state) {
     const zoomTo = c.minZoom ? el("button", { type: "button", class: "map-zoomto", title: `Zoom in to where ${c.title} is drawn (zoom ${c.minZoom})`,
       "aria-label": `Zoom in to where ${c.title} is drawn`, onclick: () => map && map.easeTo({ zoom: c.minZoom + 0.01 }) }, icon("zoomIn")) : null;
     const load = async () => {
+      loads.set(c.id, () => { if (!panel.hidden) load(); });
       const params = new URLSearchParams();
       for (const [key, choice] of Object.entries(chosen[c.id] || {})) append(params, "", key, choice);
       // The colouring, for the counts of its legend.
@@ -1220,30 +1333,34 @@ const isFeature = (iri) => ["any", ["==", ["get", "iri"], iri], ["==", ["id"], f
 /** What "Features in view" lists from: the dataset, its collections and the drawn layers. */
 let inViewOf = null;
 let inViewKey = "";
+let inViewRound = 0;
+let newTiles = false; // whether tiles came since the list was made
 const MAX_IN_VIEW = 50;
 /** Lists the features drawn in view, when "Features in view" is open (#46): by label, with
  *  their layer, each opening beside the map. Asked again when the map has settled at
- *  another view or with other layers. */
+ *  another view, with other layers, or with new tiles (unless the list has the focus). */
 async function inView() {
   const box = document.getElementById("map-inview");
   if (!box || !box.open || !map || !inViewOf) return;
   const { ds, collections, layers } = inViewOf;
   const shownLayers = layers();
   const key = [ds, map.getCenter().toArray().join(), map.getZoom(), shownLayers.join()].join("|");
-  if (key === inViewKey) return;
-  inViewKey = key;
   const status = box.querySelector(".map-inview-status");
   const list = box.querySelector(".map-inview-list");
+  if (key === inViewKey && (!newTiles || list.contains(document.activeElement))) return;
+  inViewKey = key;
+  newTiles = false;
+  const round = ++inViewRound;
   const byId = new Map(collections.map((c) => [c.id, c]));
   const seen = new Map();
   for (const [iri, layer] of await featureIris(ds, map.queryRenderedFeatures({ layers: shownLayers }))) {
     if (!seen.has(iri)) seen.set(iri, byId.get(layer) || { id: layer, title: layer, color: "#888" });
   }
-  if (inViewKey !== key) return;
+  if (round !== inViewRound) return;
   const picked = [...seen].slice(0, MAX_IN_VIEW);
   let named = new Map();
   try { named = new Map(await labels(ds, picked.map(([iri]) => iri))); } catch (e) { /* short names */ }
-  if (inViewKey !== key) return;
+  if (round !== inViewRound) return;
   status.textContent = !seen.size ? "No feature is drawn in view." :
     seen.size > MAX_IN_VIEW ? `${seen.size.toLocaleString()} features in view; the first ${MAX_IN_VIEW}. Zoom in for the rest.` :
       `${seen.size.toLocaleString()} feature${seen.size === 1 ? "" : "s"} in view.`;
@@ -1332,6 +1449,7 @@ function closeDetail() {
   highlight(null);
   setFeature(null);
   detailFrame = null;
+  card = null;
   panel.hidden = true;
   panel.parentElement.classList.remove("with-detail");
   if (map) map.resize();
@@ -1390,40 +1508,63 @@ async function detail(ds, iri, title, collection, { focus = true, back, at } = {
     }
   }
   if (focus) heading.focus({ preventScroll: true });
-  let html;
-  try {
-    const r = await ui.fetch(describeUrl(ds, iri) + "&format=html", { headers: { Accept: "text/html", ...headers() } });
-    html = await r.text();
-    if (!r.ok) throw new Error(html.trim() || r.statusText);
-  } catch (e) {
-    frame.replaceWith(el("p", { class: "error small map-frame-error" }, "The description could not be loaded: " + (e.message || e)));
-    return;
-  }
-  // Root-relative links and scripts resolve against the server.
-  const base = '<base href="' + new URL(window.ttUrl?.("/") ?? "/", location.href).href + '" target="_blank">';
-  if (detailFrame !== frame) return;
-  // The panel's map over the Map page's base map, the feature in its layer's colour.
-  const layer = drawn.find((c) => c.id === collection);
-  html = withPanelMap(html, layer && layer.color);
-  frame.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (h) => h + base) : base + html;
-  frame.addEventListener("load", () => {
-    const doc = frame.contentDocument;
-    if (!doc) return;
-    doc.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !ev.defaultPrevented) closeDetail(); });
-    doc.addEventListener("click", (ev) => {
-      const a = ev.target.closest && ev.target.closest("a[href]");
-      if (!a || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
-      const url = new URL(a.getAttribute("href"), location.origin + "/");
-      const next = url.origin === location.origin && (window.ttPath?.(url.pathname) ?? url.pathname) === "/" + encodeURIComponent(ds) + "/describe" && url.searchParams.get("iri");
-      if (next) {
-        ev.preventDefault();
-        detail(ds, next, a.textContent.trim() || short(next));
-      } else if (url.origin === location.origin) {
-        // Any other page of the server opens in a new tab, not inside the panel.
-        a.target = "_blank";
+  // What the panel shows under its heading: the frame, or why there is none.
+  let body = frame;
+  let drawnHtml = null;
+  const put = (next) => { if (next !== body) { body.replaceWith(next); body = next; } };
+  /** Loads the description; a refresh loads it again, and keeps the place read in it. */
+  const load = async () => {
+    let html;
+    let answered = false;
+    try {
+      const r = await ui.fetch(describeUrl(ds, iri) + "&format=html", { headers: { Accept: "text/html", ...headers() } });
+      html = await r.text();
+      answered = true;
+      if (!r.ok) throw new Error(html.trim() || r.statusText);
+    } catch (e) {
+      if (detailFrame !== frame) return;
+      // A refresh that reaches no server keeps the description, and the map says that it failed.
+      if (drawnHtml !== null && !answered) throw e;
+      drawnHtml = null;
+      put(el("p", { class: "error small map-frame-error" }, "The description could not be loaded: " + (e.message || e)));
+      return;
+    }
+    if (detailFrame !== frame || html === drawnHtml) return;
+    const place = drawnHtml !== null && frame.contentWindow
+      ? { top: frame.contentWindow.scrollY, focused: document.activeElement === frame } : null;
+    drawnHtml = html;
+    put(frame);
+    // Root-relative links and scripts resolve against the server.
+    const base = '<base href="' + new URL(window.ttUrl?.("/") ?? "/", location.href).href + '" target="_blank">';
+    // The panel's map over the Map page's base map, the feature in its layer's colour.
+    const layer = drawn.find((c) => c.id === collection);
+    html = withPanelMap(html, layer && layer.color);
+    frame.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (h) => h + base) : base + html;
+    frame.addEventListener("load", () => {
+      const doc = frame.contentDocument;
+      if (!doc) return;
+      if (place) {
+        frame.contentWindow.scrollTo(0, place.top);
+        if (place.focused) frame.focus();
       }
-    });
-  }, { once: true });
+      doc.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !ev.defaultPrevented) closeDetail(); });
+      doc.addEventListener("click", (ev) => {
+        const a = ev.target.closest && ev.target.closest("a[href]");
+        if (!a || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
+        const url = new URL(a.getAttribute("href"), location.origin + "/");
+        const next = url.origin === location.origin && (window.ttPath?.(url.pathname) ?? url.pathname) === "/" + encodeURIComponent(ds) + "/describe" && url.searchParams.get("iri");
+        if (next) {
+          ev.preventDefault();
+          detail(ds, next, a.textContent.trim() || short(next));
+        } else if (url.origin === location.origin) {
+          // Any other page of the server opens in a new tab, not inside the panel.
+          a.target = "_blank";
+        }
+      });
+    }, { once: true });
+  };
+  card = { load };
+  await load();
 }
 
 /** Outlines feature `iri` of collection `collection` on the map:
@@ -1541,6 +1682,7 @@ async function labels(ds, iris) {
 function leave() {
   inViewOf = null;
   inViewKey = "";
+  inViewRound++;
   // Removing the map removes its controls, the tools' key listener with them.
   if (map) { map.remove(); map = null; }
   fits++;
@@ -1548,8 +1690,13 @@ function leave() {
   zoomNote = () => {};
   stopVersion();
   tileVersion = null;
+  catching = null;
+  behind = false;
   tools = null;
   overview = null;
+  refresher = null;
+  recountLayers = null;
+  card = null;
   shown = null;
 }
 

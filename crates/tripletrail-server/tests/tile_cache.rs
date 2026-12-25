@@ -281,6 +281,56 @@ fn the_tile_urls_name_the_data_they_show() {
     assert_eq!(after.version.as_deref(), Some(new.as_str()));
 }
 
+/// After a write a tile may be drawn from the data before it, until the map's indexes are
+/// brought up to date. The version's answer says so (#2070), so that a page knows when to ask
+/// its tiles once more: those asked once `tilesBehind` is false are of the data as it is.
+#[test]
+fn the_version_says_whether_tiles_are_behind_the_last_write() {
+    let base = served(&stations(300));
+    let version = || get(&format!("{base}/kg/tiles/version"), &[]);
+    let json = |a: &Answer| serde_json::from_slice::<serde_json::Value>(&a.body).unwrap();
+    let settled = || {
+        for _ in 0..200 {
+            let v = version();
+            let body = json(&v);
+            if body["tilesBehind"] == false {
+                return (
+                    v.tag.unwrap(),
+                    body["tileVersion"].as_str().unwrap().to_owned(),
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the tiles stay behind");
+    };
+    settled();
+    for i in 0..5 {
+        ureq::post(&format!("{base}/kg/update"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(&format!(
+                "PREFIX ex: <http://example.com/> DELETE {{ ex:s0 ex:kind ?k }} \
+                 INSERT {{ ex:s0 ex:kind ex:new{i} }} WHERE {{ ex:s0 ex:kind ?k }}"
+            ))
+            .unwrap();
+        // While it is behind, the tag is another one, so a check with it sees the end.
+        let now = version();
+        if json(&now)["tilesBehind"] == true {
+            assert!(now.tag.unwrap().ends_with("-behind\""));
+        }
+        let (tag, token) = settled();
+        assert_eq!(tag, format!("\"{token}\""));
+        let tile = get(
+            &format!("{base}/kg/tiles/all/12/2093/1374.mvt?color.Station=kind&v={token}"),
+            &[],
+        );
+        let kind = format!("new{i}");
+        assert!(
+            tile.body.windows(kind.len()).any(|w| w == kind.as_bytes()),
+            "the tile is not of write {i}"
+        );
+    }
+}
+
 #[test]
 fn a_tile_asked_with_the_current_version_is_kept_for_the_max_age() {
     let base = served(&stations(300));
