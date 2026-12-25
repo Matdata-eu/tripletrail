@@ -510,13 +510,17 @@ pub(crate) fn route(
                 for (graph, text) in &graphs {
                     let g = tripletrail::oxigraph::model::NamedNode::new(graph.as_str())
                         .map_err(|e| HttpError(500, e.to_string()))?;
-                    // Replaced, so that making them again gives what the schema says now.
-                    engine.update(&format!("DROP SILENT GRAPH {g}"))?;
-                    engine.load_into(
-                        g,
+                    // Replaced, so that making them again gives what the schema says now: in
+                    // one transaction, so that a refused one (#1660) leaves what was there.
+                    let quads = tripletrail::oxigraph::io::RdfParser::from_format(
                         tripletrail::oxigraph::io::RdfFormat::Turtle,
-                        text.as_bytes(),
-                    )?;
+                    )
+                    .rename_blank_nodes()
+                    .with_default_graph(g.clone())
+                    .for_slice(text.as_bytes())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| HttpError(500, e.to_string()))?;
+                    engine.write_quads(tripletrail::Replace::Graph(g.as_ref().into()), quads)?;
                 }
             }
             let body = serde_json::json!({

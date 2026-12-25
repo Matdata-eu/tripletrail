@@ -364,6 +364,11 @@ pub(crate) fn generated_shown(folder: &Path) -> bool {
 
 /// Keeps `generatedShapes` in the shapes folder `folder`, which it creates if need be.
 pub(crate) fn set_generated_shown(folder: &Path, shown: bool) -> std::io::Result<()> {
+    set_setting(folder, "generatedShapes", Value::Bool(shown))
+}
+
+/// Keeps one setting in the shapes folder `folder`, which it creates if need be.
+fn set_setting(folder: &Path, name: &str, value: Value) -> std::io::Result<()> {
     let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(folder)?;
     let mut settings = fs::read_to_string(folder.join(SETTINGS))
@@ -371,10 +376,45 @@ pub(crate) fn set_generated_shown(folder: &Path, shown: bool) -> std::io::Result
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
-    settings["generatedShapes"] = Value::Bool(shown);
+    settings[name] = value;
     let temporary = folder.join(".settings.json.new");
     fs::write(&temporary, serde_json::to_vec_pretty(&settings)?)?;
     fs::rename(&temporary, folder.join(SETTINGS))
+}
+
+/// What happens to a write that adds a violation of the dataset's shapes (#1660).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnViolation {
+    /// It is made; the pages that check a record flag it.
+    Flag,
+    Refuse,
+}
+
+impl OnViolation {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Flag => "flag",
+            Self::Refuse => "refuse",
+        }
+    }
+}
+
+/// `onViolation` of the shapes folder `folder`: to flag, unless the dataset is set to refuse.
+pub(crate) fn on_violation(folder: &Path) -> OnViolation {
+    let refuse = fs::read_to_string(folder.join(SETTINGS))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|v| v["onViolation"] == OnViolation::Refuse.name());
+    if refuse {
+        OnViolation::Refuse
+    } else {
+        OnViolation::Flag
+    }
+}
+
+/// Keeps `onViolation` in the shapes folder `folder`, which it creates if need be.
+pub(crate) fn set_on_violation(folder: &Path, setting: OnViolation) -> std::io::Result<()> {
+    set_setting(folder, "onViolation", setting.name().into())
 }
 
 /// [`generated_shown`] of the dataset: true when it cannot keep shapes.
@@ -1168,6 +1208,66 @@ fn layered_with(folder: Option<&Path>, data: Option<&Graph>) -> Result<Option<Gr
 /// Shape sets and packs this server wrote (own sets and packs of any dataset), for
 /// [`follow_validity`]'s cache.
 static WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The shapes that the dataset's writes are checked against: those it declares, as the
+/// validation reader reads them. Generated ones come from the data and refuse nothing.
+pub(crate) fn write_shapes(
+    state: &State,
+    entry: &Entry,
+) -> std::sync::Arc<dyn tripletrail::WriteShapes> {
+    std::sync::Arc::new(Declared {
+        folder: folder_of(state, entry),
+        seen: Mutex::default(),
+    })
+}
+
+struct Declared {
+    folder: Option<PathBuf>,
+    seen: Mutex<Option<Seen>>,
+}
+
+/// The shapes folder as [`Declared`] last looked at it.
+struct Seen {
+    written: u64,
+    checked: std::time::Instant,
+    stamp: Option<u64>,
+    version: u64,
+}
+
+impl tripletrail::WriteShapes for Declared {
+    /// Changes at once when this server wrote shapes, else within [`VALIDITY_CHECK`].
+    fn version(&self) -> u64 {
+        let written = WRITTEN.load(std::sync::atomic::Ordering::Relaxed);
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = seen.as_ref()
+            && s.written == written
+            && s.checked.elapsed() < VALIDITY_CHECK
+        {
+            return s.version;
+        }
+        let stamp = self.folder.as_deref().and_then(shapes_stamp);
+        let version = match seen.as_ref() {
+            Some(s) if s.stamp == stamp => s.version,
+            Some(s) => s.version + 1,
+            None => 0,
+        };
+        *seen = Some(Seen {
+            written,
+            checked: std::time::Instant::now(),
+            stamp,
+            version,
+        });
+        version
+    }
+
+    fn shapes(&self, data: &Graph) -> Result<Graph, String> {
+        let data = (!data.is_empty()).then_some(data);
+        let all = layered_with(self.folder.as_deref(), data).map_err(|e| e.1)?;
+        Ok(all.map_or_else(Graph::new, |all| {
+            shapes::project(&all, Some(Reader::Validation), &[])
+        }))
+    }
+}
 
 /// How long [`follow_validity`] trusts the shapes folder it read, when this server wrote no
 /// shapes since: another process (a `tripletrail shapes` command) may change them.

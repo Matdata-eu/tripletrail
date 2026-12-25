@@ -57,7 +57,7 @@ mod sparql;
 mod validate;
 mod value;
 
-pub use added::AddedViolations;
+pub use added::{Added, AddedViolations};
 pub use affected::Foci;
 pub use graph::{DataGraph, Edited, IdGraph, StoreGraph, Triple3, Union};
 pub use inferred::Inferred;
@@ -69,7 +69,7 @@ pub use report::{
 pub use rules::{
     Inference, Origin, PLAN_EDGES, Plan, PlanEdge, PlanGroup, PlanRule, PlanSink, RuleRun,
 };
-pub use shapes::{Shape, ShapeId, Shapes};
+pub use shapes::{Shape, ShapeId, Shapes, Slow};
 pub use sparql::{Evaluator, prebind};
 pub use validate::Validator;
 pub use value::{compare, has_datatype, number};
@@ -122,6 +122,10 @@ pub mod vocab {
             NamedNodeRef::new_unchecked("http://w3id.org/tripletrail/shacl#failingFocusNodes");
         pub const VALIDATION_MILLISECONDS: NamedNodeRef<'static> =
             NamedNodeRef::new_unchecked("http://w3id.org/tripletrail/shacl#validationMilliseconds");
+        /// On a result of a refused write: the resource that was judged, when `sh:focusNode`
+        /// is another one (a property shape of a property shape reports the linked node).
+        pub const JUDGED_NODE: NamedNodeRef<'static> =
+            NamedNodeRef::new_unchecked("http://w3id.org/tripletrail/shacl#judgedNode");
     }
 
     /// TripleTrail's shapes vocabulary (`tts:`): the constraint components it adds.

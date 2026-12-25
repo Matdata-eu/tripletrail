@@ -592,7 +592,7 @@ fn every_node_whose_results_differ_is_found() {
         let got = shapes
             .added_violations(&old, &new, &changed, usize::MAX, &|| false)
             .unwrap();
-        let got_keys: BTreeSet<u128> = got.results.iter().map(|r| r.key()).collect();
+        let got_keys: BTreeSet<u128> = got.results.iter().map(|r| r.result.key()).collect();
         assert_eq!(got.count, got_keys.len(), "seed {seed}: each once");
         assert_eq!(
             got_keys, expected,
@@ -640,6 +640,7 @@ fn added(shapes: &str, data: &str, removed: &str, added: &str) -> Vec<String> {
     let mut out: Vec<String> = found
         .results
         .iter()
+        .map(|r| &r.result)
         .map(|r| {
             let c = local(&r.source_constraint_component);
             format!(
