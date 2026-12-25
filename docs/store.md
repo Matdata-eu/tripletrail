@@ -101,7 +101,8 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   `&&`, `||` (with SPARQL's error rules), `sameTerm`, `=` and `!=` between variables, IRIs and
   literals (values of different literals are compared by the evaluator), `isIRI` /
   `isBlank` / `isLiteral` / `isNumeric`, `LANG(?v) = "x"`, `langMatches(LANG(?v), "x")` and
-  `DATATYPE(?v) = <iri>`; the last three decode each distinct literal once. `?v IN (…)` and
+  `DATATYPE(?v) = <iri>` (`LANG` gives the form of RFC 5646, `en-GB`, so `"en-gb"` equals none,
+  #2073); the last three decode each distinct literal once. `?v IN (…)` and
   `?v NOT IN (…)` over IRIs and literals look each row up in a hash set of the items' ids, and
   compare a literal by value only with the literal items of another kind (`1` and `1.0`):
   1,000 IRIs over 133k rows 933 → 16 ms, against 11 ms for the same list as `VALUES`. A chain

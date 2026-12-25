@@ -1100,6 +1100,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "oxrdf",
+ "oxttl",
  "quick-xml",
  "thiserror 2.0.21",
 ]
@@ -1612,6 +1613,7 @@ dependencies = [
  "json-event-parser",
  "memchr",
  "oxrdf",
+ "oxttl",
  "quick-xml",
  "thiserror 2.0.21",
 ]
@@ -1627,6 +1629,7 @@ dependencies = [
  "oxiri",
  "oxrdf",
  "oxsdatatypes",
+ "oxttl",
  "rand",
  "regex",
  "rustc-hash",
@@ -1813,6 +1816,7 @@ dependencies = [
  "oxigraph",
  "oxiri",
  "oxsdatatypes",
+ "oxttl",
  "regex",
  "rust-stemmers",
  "sha1",
@@ -1848,6 +1852,7 @@ dependencies = [
  "calamine",
  "crabz2",
  "csv",
+ "encoding_rs",
  "flate2",
  "html5ever",
  "markup5ever_rcdom",
@@ -1861,6 +1866,7 @@ dependencies = [
  "spargebra",
  "tar",
  "thiserror 2.0.21",
+ "tripletrail-geo",
  "yaml-rust2",
  "zip",
 ]

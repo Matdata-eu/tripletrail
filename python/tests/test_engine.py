@@ -222,3 +222,15 @@ def test_other_threads_run_while_a_query_does(form, prepared):
     during = [t for t in times if start <= t <= start + asked]
     # Without the GIL it beats some hundreds of times; with it, only between two queries.
     assert len(during) > 50, f"{len(during)} beats in {asked:.2f} s"
+
+
+def test_language_tags_are_written_as_rfc_5646():
+    # As Jena writes them; the term itself keeps pyoxigraph's lower case (#2073).
+    e = Engine()
+    e.load(b'<http://e/a> <http://e/p> "colour"@en-gb .', format=ox.RdfFormat.N_TRIPLES)
+    rows = list(e.query('SELECT ?l (LANG(?l) AS ?t) { ?s ?p ?l FILTER(LANG(?l) = "en-GB") }'))
+    assert [(r["l"].language, r["t"].value) for r in rows] == [("en-gb", "en-GB")]
+    assert b'"colour"@en-GB' in e.dump(format=ox.RdfFormat.N_QUADS)
+    assert b'"colour"@en-GB' in ox.serialize(iter(e), format=ox.RdfFormat.N_QUADS)
+    results = e.query("SELECT ?l { ?s ?p ?l }").serialize(format=ox.QueryResultsFormat.JSON)
+    assert b'"en-GB"' in results

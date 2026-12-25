@@ -14,6 +14,7 @@
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 use std::io::Write;
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{RdfFormat, RdfSerializer, WriterQuadSerializer};
 use tripletrail::oxigraph::model::{
     BlankNode, GraphName, GraphNameRef, Literal, NamedNode, NamedOrBlankNode, Quad, QuadRef, Term,
@@ -273,7 +274,10 @@ fn write_json_term(out: &mut String, t: TermRef<'_>) -> std::io::Result<()> {
                 json_string(l.value())
             ));
             if let Some(lang) = l.language() {
-                out.push_str(&format!(",\"lang\":{}", json_string(lang)));
+                out.push_str(&format!(
+                    ",\"lang\":{}",
+                    json_string(&tripletrail::language::format_language_tag(lang))
+                ));
             } else if l.datatype().as_str() != "http://www.w3.org/2001/XMLSchema#string" {
                 out.push_str(&format!(
                     ",\"datatype\":{}",
@@ -545,7 +549,7 @@ fn write_trix_term(out: &mut impl Write, t: TermRef<'_>, indent: &str) -> std::i
                 Some(lang) => writeln!(
                     out,
                     "{indent}<plainLiteral xml:lang=\"{}\">{value}</plainLiteral>",
-                    xml_escape(lang)
+                    xml_escape(&tripletrail::language::format_language_tag(lang))
                 ),
                 None if l.datatype().as_str() == "http://www.w3.org/2001/XMLSchema#string" => {
                     writeln!(out, "{indent}<plainLiteral>{value}</plainLiteral>")
@@ -632,7 +636,7 @@ impl<W: Write> QuadWriter<W> {
     pub fn serialize_quad<'a>(&mut self, q: impl Into<QuadRef<'a>>) -> std::io::Result<()> {
         let q = q.into();
         match self {
-            Self::Rdf(s) => s.serialize_quad(q),
+            Self::Rdf(s) => s.write_quad(q),
             Self::RdfJson { triples, limit, .. } => {
                 if triples.len() >= *limit {
                     return Err(std::io::Error::other(format!(
