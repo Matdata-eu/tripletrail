@@ -1,6 +1,10 @@
 //! Caller identity (#199): API keys, trusted proxy headers and anonymous access, with the
 //! `auth` configuration of sparql-guard.
 
+#[cfg(all(feature = "enterprise", target_os = "linux"))]
+#[path = "support/audit_gap.rs"]
+mod audit_gap;
+
 use std::path::Path;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
@@ -1341,7 +1345,7 @@ fn a_graph_write_grant_writes_only_its_graphs() {
         "COPY GRAPH <urn:wip> TO DEFAULT",
         "COPY GRAPH <urn:wip> TO GRAPH <urn:other>",
         "ADD GRAPH <urn:wip> TO GRAPH <urn:release>",
-        "LOAD <http://127.0.0.1:9/data.ttl> INTO GRAPH <urn:release>",
+        "LOAD SILENT <http://127.0.0.1:9/data.ttl> INTO GRAPH <urn:release>",
         "CLEAR GRAPH <urn:wip> ; DROP GRAPH <urn:release>",
     ] {
         assert_eq!(update("editor", refused), 403, "{refused}");

@@ -250,3 +250,15 @@ def test_results_in_another_thread():
         json = b'{"head":{"vars":["o"]},"results":{"bindings":[{"o":{"type":"literal","value":"x"}}]}}'
         parsed = pool.submit(ox.parse_query_results, json, ox.QueryResultsFormat.JSON).result()
         assert [v.value for v in parsed.variables] == ["o"] and len(list(parsed)) == 1
+
+
+def test_language_tags_are_written_as_rfc_5646():
+    # As Jena writes them; the term itself keeps pyoxigraph's lower case (#2073).
+    e = Engine()
+    e.load(b'<http://e/a> <http://e/p> "colour"@en-gb .', format=ox.RdfFormat.N_TRIPLES)
+    rows = list(e.query('SELECT ?l (LANG(?l) AS ?t) { ?s ?p ?l FILTER(LANG(?l) = "en-GB") }'))
+    assert [(r["l"].language, r["t"].value) for r in rows] == [("en-gb", "en-GB")]
+    assert b'"colour"@en-GB' in e.dump(format=ox.RdfFormat.N_QUADS)
+    assert b'"colour"@en-GB' in ox.serialize(iter(e), format=ox.RdfFormat.N_QUADS)
+    results = e.query("SELECT ?l { ?s ?p ?l }").serialize(format=ox.QueryResultsFormat.JSON)
+    assert b'"en-GB"' in results

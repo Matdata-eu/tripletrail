@@ -198,7 +198,8 @@ fn write_xml_term<'a>(output: &mut Vec<Event<'a>>, term: TermRef<'a>) {
         TermRef::Literal(literal) => {
             let mut start = BytesStart::new("literal");
             if let Some(language) = literal.language() {
-                start.push_attribute(("xml:lang", language));
+                // tripletrail: with the case of RFC 5646 (#2073).
+                start.push_attribute(("xml:lang", oxttl::language::format_language_tag(language).as_ref()));
                 #[cfg(feature = "sparql-12")]
                 if let Some(direction) = literal.direction() {
                     start.push_attribute((

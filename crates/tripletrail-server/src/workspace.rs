@@ -746,6 +746,17 @@ fn may_change(
     request: &Request,
     caller: Option<&crate::auth::Caller>,
 ) -> Result<(), HttpError> {
+    may_change_by_rights(state, request, caller)?;
+    #[cfg(feature = "enterprise")]
+    crate::audit::may_change(state)?;
+    Ok(())
+}
+
+fn may_change_by_rights(
+    state: &State,
+    request: &Request,
+    caller: Option<&crate::auth::Caller>,
+) -> Result<(), HttpError> {
     if let Some(caller) = caller {
         return if caller.agent.is_some() || caller.may_write() {
             Ok(())

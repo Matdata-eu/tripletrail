@@ -326,7 +326,8 @@ pub fn write_tsv_term<'a>(output: &mut String, term: impl Into<TermRef<'a>>) {
             if let Some(language) = literal.language() {
                 write_tsv_quoted_str(output, value);
                 output.push('@');
-                output.push_str(language);
+                // tripletrail: with the case of RFC 5646 (#2073).
+                output.push_str(&oxttl::language::format_language_tag(language));
                 #[cfg(feature = "sparql-12")]
                 if let Some(direction) = literal.direction() {
                     output.push_str(match direction {
