@@ -9,7 +9,7 @@ use crate::literal::{Crs, crs_from_iri, wkt_literal};
 use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geodesic};
 use geo::{
     BooleanOps, BoundingRect, ChaikinSmoothing, Closest, ClosestPoint, Coord, CoordsIter, Geometry,
-    GeometryCollection, HausdorffDistance, InteriorPoint, Line, LineString, MapCoords,
+    GeometryCollection, HausdorffDistance, InteriorPoint, Line, LineString, LinesIter, MapCoords,
     MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw,
     Validation, orient::Direction,
 };
@@ -254,6 +254,26 @@ pub(crate) fn densify(g: &Geometry<f64>, max: f64) -> Geometry<f64> {
         other => other.clone(),
     }
 }
+
+/// The edges of lines and rings.
+pub(crate) fn edges(g: &Geometry<f64>) -> Vec<Line<f64>> {
+    match g {
+        Geometry::LineString(l) => l.lines().collect(),
+        Geometry::MultiLineString(l) => l.iter().flat_map(LineString::lines).collect(),
+        Geometry::Polygon(p) => p.lines_iter().collect(),
+        Geometry::MultiPolygon(p) => p.lines_iter().collect(),
+        Geometry::GeometryCollection(c) => c.0.iter().flat_map(edges).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The length of `edges` together. Infinite or NaN for coordinates too large to add up.
+pub(crate) fn edges_length(edges: &[Line<f64>]) -> f64 {
+    edges.iter().map(|e| e.dx().hypot(e.dy())).sum()
+}
+
+/// The most points `ST_Segmentize` adds to one geometry.
+const SEGMENTIZE_POINTS: f64 = 10_000_000.0;
 
 fn orient(g: &Geometry<f64>, dir: Direction) -> Geometry<f64> {
     match g {
@@ -849,7 +869,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, d] = args else { return None };
             let g = geom(a)?;
             let d = num(d)?;
-            (d > 0.0).then_some(())?;
+            // Not for a length that is not a number either.
+            (d > 0.0 && edges_length(&edges(&g.geometry)) / d <= SEGMENTIZE_POINTS).then_some(())?;
             out(densify(&g.geometry, d), &g.crs)
         }),
     );
