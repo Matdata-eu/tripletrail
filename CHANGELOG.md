@@ -257,6 +257,11 @@ version by name. No change to the store format is planned between this candidate
   key it follows from, and the REST API (single writes, batches and CSV import) refuses to
   change or remove it with a 422 that names that key. New values are never written into the
   inferred graph, and `?dry=true` lists the `inferred` values (#1774).
+- REST and OGC API: a record or feature read and sent back with `PUT` stays as it was. Its values
+  that no read shows, such as a geometry or an address on a blank node without a shape, were
+  deleted without a word. A `PUT` that would still delete such data, by changing an object with more
+  below it than the record gives, is refused with a 422 that names the key. Values sent back as
+  they were read also keep their form (`1.50`) and their graph (#2002).
 - A `LIMIT` or `OFFSET` in a SPARQL-based SHACL constraint, a SPARQL validator or a SHACL-AF rule
   counts the rows of each focus node. It counted those of up to 4,096 focus nodes together, so
   validation missed violations, rules inferred too little, and an `ASK` validator with a limit
@@ -473,6 +478,9 @@ version by name. No change to the store format is planned between this candidate
   one-way street (#1718).
 - A load into Oxigraph's store (`--store oxigraph`), and `read_target` of the RML crate, name a
   JSON-LD file's remote context and what to do about it, as the other loads do (#1896).
+- What a routing function finds counts against the query memory (`--query-memory`, `queryMemory`,
+  else 1 GiB), and every function stops at the query's timeout (enterprise#253, enterprise#254). Past
+  the limit the query answers 503. See [Routing](docs/routing.md#graph-analysis).
 - REST API: clients generated from the OpenAPI definition can write. The bodies of `POST`, `PUT` and
   `PATCH` have schemas of their own, without a required `id` or `type` (#2004), and `bbox` is described as
   one parameter with commas. A list with `bbox` given once per number is read too (#2003).

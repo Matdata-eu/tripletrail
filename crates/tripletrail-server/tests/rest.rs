@@ -820,7 +820,7 @@ fn records_in_named_graphs_are_written_where_they_are() {
     let (status, changed) = send(
         "PATCH",
         &one,
-        Some(&json!({ "address": { "city": "Gent", "zip": 9000 } })),
+        Some(&json!({ "address": { "city": "Aalst", "zip": 9000 } })),
     );
     assert_eq!(status, 200, "{changed}");
     assert_eq!(changed["address"]["zip"], 9000, "{changed}");
@@ -830,7 +830,7 @@ fn records_in_named_graphs_are_written_where_they_are() {
     );
     assert_eq!(
         count(
-            "SELECT * WHERE { GRAPH <http://example.com/g1> { <http://example.com/s1> <http://example.com/address> ?a . ?a <http://example.com/zip> 9000 ; <http://example.com/city> \"Gent\" ; a <http://example.com/Address> } }"
+            "SELECT * WHERE { GRAPH <http://example.com/g1> { <http://example.com/s1> <http://example.com/address> ?a . ?a <http://example.com/zip> 9000 ; <http://example.com/city> \"Aalst\" ; a <http://example.com/Address> } }"
         ),
         1
     );
