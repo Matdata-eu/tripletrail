@@ -5,6 +5,7 @@ use oxigraph::sparql::Variable;
 use spargebra::algebra::GraphPattern;
 use spargebra::term::{NamedNodePattern, TermPattern};
 use std::collections::HashMap;
+use tripletrail_shacl::compat::Unknown;
 
 /// The pgRouting functions implemented so far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -518,6 +519,9 @@ pub struct Request {
     /// The vehicle's values read from it (see [`Request::give`]).
     pub given: Vec<(NamedNode, Term)>,
     pub rules: Option<NamedNode>,
+    /// `tt:unknown`: whether an edge a rule cannot tell about (`compat:whenMissing
+    /// compat:Unknown`) passes, as by default, or fails (#941).
+    pub unknown: Unknown,
     /// `tt:data_graph`: the graph shapes validate against (default: the default graph).
     pub data_graph: Option<NamedNode>,
     /// `tt:departure` of tt:routeAt (a number or an `xsd:dateTime`).
@@ -593,6 +597,7 @@ impl Request {
         let mut vehicle = None;
         let mut rules = None;
         let mut data_graph = None;
+        let mut unknown = None;
         let mut departure = None;
         let mut wait = true;
         let mut tolerance = None;
@@ -705,6 +710,17 @@ impl Request {
                     };
                     let flag = || boolean(value).ok_or_else(|| not_boolean(&name, value));
                     match name.as_str() {
+                        "unknown" => {
+                            unknown = Some(match value {
+                                "pass" => Unknown::Pass,
+                                "fail" => Unknown::Fail,
+                                _ => {
+                                    return Err(PgrError::Request(
+                                        "tt:unknown is \"pass\" or \"fail\"".into(),
+                                    ));
+                                }
+                            });
+                        }
                         "strict" => strict = flag()?,
                         "U_turn_on_edge" | "u_turn_on_edge" => u_turn_on_edge = flag()?,
                         "directed" => directed = flag()?,
@@ -1171,6 +1187,9 @@ impl Request {
                     "tt:shapes and tt:vehicle apply to the path and distance functions".into(),
                 ));
             }
+            if unknown.is_some() && rules.is_none() {
+                return Err(PgrError::Request("tt:unknown goes with tt:rules".into()));
+            }
             if has_vehicle != rules.is_some() {
                 return Err(PgrError::Request(
                     "tt:vehicle (or a vehicle's values as ?v_property ?v_value) and tt:rules go together".into(),
@@ -1196,6 +1215,7 @@ impl Request {
             vehicle,
             vehicle_values,
             given: Vec::new(),
+            unknown: unknown.unwrap_or_default(),
             rules,
             data_graph,
             departure,
@@ -1417,7 +1437,7 @@ fn collect(
 }
 
 /// The names of the parameters a routing call takes (`pgr:name value`, `tt:name value`), any function's.
-pub(crate) const PARAMETERS: [&str; 52] = [
+pub(crate) const PARAMETERS: [&str; 53] = [
     "K",
     "U_turn_on_edge",
     "cap",
@@ -1467,6 +1487,7 @@ pub(crate) const PARAMETERS: [&str; 52] = [
     "strict",
     "tolerance",
     "u_turn_on_edge",
+    "unknown",
     "vehicle",
     "via",
     "wait",
@@ -1641,6 +1662,7 @@ pub const OWN_NAMES: &[&str] = &[
     "persisted",
     "predicate",
     "problem",
+    "result",
     "ring_geometries",
     "routeAsList",
     "routeGeometry",
@@ -1658,6 +1680,7 @@ pub const OWN_NAMES: &[&str] = &[
     "subject",
     "time",
     "total_cost",
+    "unknown",
     "value",
     "vehicle",
     "vehicle_value",
@@ -1830,6 +1853,7 @@ mod function_names {
                 "rules",
                 "shape",
                 "shapes",
+                "unknown",
                 "vehicle",
                 "wait",
             ]

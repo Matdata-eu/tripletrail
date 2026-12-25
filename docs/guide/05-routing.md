@@ -457,6 +457,59 @@ section,message
 HarbourMarket,"Nominal track gauge: the vehicle needs 1435, the edge has 1668"
 ```
 
+Data has gaps too. Say the line goes on from Mill to a Quarry, and nobody has recorded the gauge
+of its track. A track without a value passes, unless the rule says otherwise: with
+`compat:whenMissing compat:Fail` it fails, and with `compat:Unknown` the report says that it
+cannot tell. Add the section, and that line to the rule:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/era/update --data-urlencode 'update=
+  PREFIX ex:     <https://example.org/rail#>
+  PREFIX era:    <http://data.europa.eu/949/>
+  PREFIX compat: <http://w3id.org/tripletrail/compat#>
+  INSERT DATA {
+    ex:MillQuarry a era:SectionOfLine ; era:opStart ex:Mill ; era:opEnd ex:Quarry ;
+      era:lengthOfSectionOfLine 4 .
+    ex:MillQuarry-1 a era:RunningTrack ; era:isPartOf ex:MillQuarry .
+    GRAPH ex:rinf {
+      <http://w3id.org/tripletrail/compat/rinf#wheelSetGauge> compat:whenMissing compat:Unknown
+    }
+  }'
+```
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX era:  <http://data.europa.eu/949/>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?section ?result ?message WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:compatibilityReport ;
+       tt:vehicle ex:standardGauge ; tt:rules ex:rinf ; tt:focus "c_track" ;
+       pgr:edge ?edge ; tt:result ?result ; tt:message ?message .
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+ORDER BY ?section
+```
+
+<!-- test: output -->
+```text
+section,result,message
+HarbourMarket,fail,"Nominal track gauge: the vehicle needs 1435, the edge has 1668"
+MillQuarry,unknown,"Nominal track gauge: the vehicle needs 1435, the edge has none"
+```
+
+A route still takes such a section. Add `tt:unknown "fail"` to the call for only the routes the
+data vouches for.
+
 A rule with its own `sh:message` gives that instead. See [compatibility](../routing.md#compatibility-shacl) for
 how rules are written and what the profile covers.
 

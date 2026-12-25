@@ -492,6 +492,110 @@ fn compatibility_filters_are_cached_and_invalidated() {
     assert_eq!(drive(&e, &vehicle("tall")), ["s1", "s2", "s3"]);
 }
 
+/// A rule that says a road without a height limit is unknown (#941): the filter takes it as
+/// asked, and the report tells it from a failure.
+#[test]
+fn a_missing_value_can_be_unknown() {
+    let e = road_engine();
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{ GRAPH ex:roadRules {{
+            ex:heightRule compat:whenMissing compat:Unknown }} }}"
+    ))
+    .unwrap();
+    // 4 m: s2's bridge is too low and s3's 4.5 m enough; the others say nothing of a height.
+    let with = |unknown: &str| format!("{} {unknown}", vehicle("tall"));
+    let strict = "tt:unknown \"fail\" ;";
+    for engine in ["dijkstra", "ch"] {
+        let drive =
+            |unknown: &str| drive(&e, &with(&format!("tt:engine \"{engine}\" ; {unknown}")));
+        // Either way in turn: each has a filter of its own.
+        for _ in 0..2 {
+            assert_eq!(drive(""), ["s1", "s4", "s5", "s3"]);
+            assert_eq!(drive("tt:unknown \"pass\" ;"), ["s1", "s4", "s5", "s3"]);
+            assert!(drive(strict).is_empty());
+        }
+    }
+    let report = |unknown: &str, params: &str| {
+        let q = format!(
+            r#"SELECT ?edge ?rule ?result ?conforms ?message WHERE {{
+            SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] tt:function tt:compatibilityReport ; {} {params} pgr:edge ?edge ; tt:rule ?rule ;
+               tt:result ?result ; tt:conforms ?conforms ; tt:message ?message .
+            {ROAD_EDGES} }} }}"#,
+            with(unknown)
+        );
+        let mut rows: Vec<String> = rows(&e, &q)
+            .unwrap_or_else(|err| panic!("{err}\n{q}"))
+            .iter()
+            .map(|r| {
+                let of = |i: usize| r[i].as_deref().unwrap_or("-");
+                let says = of(4).rsplit(", ").next().unwrap();
+                format!("{} {} {} {} {says}", of(0), of(1), of(2), of(3))
+            })
+            .collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(
+        report("", ""),
+        [
+            "s1 heightRule unknown true the edge has none",
+            "s2 heightRule fail false the edge has 3.8",
+            "s4 heightRule unknown true the edge has none",
+            "s5 heightRule unknown true the edge has none",
+            "s6 heightRule unknown true the edge has none",
+            "s7 heightRule unknown true the edge has none",
+        ]
+    );
+    // Under a filter that takes unknown as a failure, those edges do not conform either.
+    assert!(
+        report(strict, "")
+            .iter()
+            .all(|r| r.contains(" false ") && (r.starts_with("s2") || r.contains(" unknown ")))
+    );
+    // Step by step along a route.
+    assert_eq!(
+        report("", "pgr:start_vid ex:A ; pgr:end_vid ex:D ;"),
+        [
+            "s1 - unknown true -",
+            "s1 heightRule unknown true the edge has none",
+            "s2 - fail false -",
+            "s2 heightRule fail false the edge has 3.8",
+            "s3 - pass true -",
+        ]
+    );
+    // An edge that fails one rule and is unknown to another: a row of each, and it fails.
+    e.update(&format!(
+        "{PREFIXES} DELETE DATA {{ ex:tall ex:length 10 }} ; INSERT DATA {{ ex:tall ex:length 18 }}"
+    ))
+    .unwrap();
+    let rows = report("", "");
+    let s5: Vec<_> = rows.iter().filter(|r| r.starts_with("s5")).collect();
+    assert_eq!(
+        s5,
+        [
+            "s5 heightRule unknown false the edge has none",
+            "s5 lengthRule fail false the edge has 15",
+        ]
+    );
+    // What the parameter takes.
+    for (params, says) in [
+        (with("tt:unknown \"maybe\" ;"), "\"pass\" or \"fail\""),
+        (
+            "tt:constraint \"1 = 1\" ; tt:unknown \"fail\" ;".to_owned(),
+            "tt:rules",
+        ),
+    ] {
+        let err = report_error(&e, &params);
+        assert!(err.contains(says), "{err}");
+    }
+}
+
+/// The error of a report under `params`.
+fn report_error(e: &Engine, params: &str) -> String {
+    report(e, params, ROAD_EDGES).unwrap_err()
+}
+
 /// The rows of a vehicle given in the query (#942).
 fn given(rows: &str) -> String {
     format!(

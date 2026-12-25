@@ -22,7 +22,9 @@
 //! - `sh:hasValue`: the edge has one of the vehicle's values;
 //! - `sh:in`: every edge value is one of the vehicle's.
 //!
-//! `compat:whenMissing compat:Fail` makes an edge without a value fail. `compat:noneValue`
+//! `compat:whenMissing compat:Fail` makes an edge without a value fail, and `compat:Unknown`
+//! leaves it open (#941): [`compile_with`] reads it as a pass or as a failure, and an edge that
+//! passes the one and fails the other is unknown. `compat:noneValue`
 //! names a value the vehicle may have that means "also runs where the edge has none" (say,
 //! not electrified, for a bi-mode train): with it, an edge without a value passes, and the
 //! none value is not compared. `compat:factor` multiplies the vehicle's value before a
@@ -80,6 +82,7 @@ terms! {
     WHEN_MISSING = "whenMissing",
     PASS = "Pass",
     FAIL = "Fail",
+    UNKNOWN = "Unknown",
     NONE_VALUE = "noneValue",
     FACTOR = "factor",
     RANK = "rank",
@@ -97,6 +100,9 @@ pub struct Compiled {
     /// The rules checked, and those skipped because the vehicle has no value for them.
     pub checked: usize,
     pub skipped: usize,
+    /// Whether a checked rule has `compat:whenMissing compat:Unknown`: compiled with the other
+    /// [`Unknown`], the shapes may answer otherwise.
+    pub open: bool,
     /// The predicates of the rules graph, and those the edges' paths and the ranks read.
     pub reads: BTreeSet<String>,
     /// The predicates the vehicle's paths read.
@@ -256,13 +262,50 @@ fn bad(rule: &Term, msg: &str) -> ShaclError {
     ShaclError::Rules(format!("{rule}: {msg}"))
 }
 
+/// How the shapes answer where a rule with `compat:whenMissing compat:Unknown` has no edge
+/// value to compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Unknown {
+    #[default]
+    Pass,
+    Fail,
+}
+
+impl Unknown {
+    fn other(self) -> Self {
+        match self {
+            Self::Pass => Self::Fail,
+            Self::Fail => Self::Pass,
+        }
+    }
+}
+
+/// What a rule says of an edge without a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    Pass,
+    Fail,
+    Unknown,
+}
+
 /// Compiles the rules of `rules` with the values of `vehicle` (read from `vehicles`) into a
-/// node shape, at `root` (a blank node when `None`).
+/// node shape, at `root` (a blank node when `None`), where what is unknown passes.
 pub fn compile(
     rules: &dyn DataGraph,
     vehicles: &dyn DataGraph,
     vehicle: &Term,
     root: Option<NamedNode>,
+) -> Result<Compiled, ShaclError> {
+    compile_with(rules, vehicles, vehicle, root, Unknown::Pass)
+}
+
+/// [`compile`], where what is unknown passes or fails.
+pub fn compile_with(
+    rules: &dyn DataGraph,
+    vehicles: &dyn DataGraph,
+    vehicle: &Term,
+    root: Option<NamedNode>,
+    unknown: Unknown,
 ) -> Result<Compiled, ShaclError> {
     let mut c = Compiler {
         rules,
@@ -272,6 +315,8 @@ pub fn compile(
         reads: BTreeSet::new(),
         vehicle_reads: BTreeSet::new(),
         vehicle_values: Vec::new(),
+        unknown,
+        open: false,
         rule: None,
         sources: HashMap::new(),
         messages: HashMap::new(),
@@ -297,6 +342,7 @@ pub fn compile(
         shape,
         checked,
         skipped,
+        open: c.open,
         reads: c.reads,
         vehicle_reads: c.vehicle_reads,
         vehicle_values: c.vehicle_values,
@@ -313,6 +359,10 @@ struct Compiler<'a> {
     reads: BTreeSet<String>,
     vehicle_reads: BTreeSet<String>,
     vehicle_values: Vec<(Term, Vec<Term>)>,
+    /// How an unknown answer is read here.
+    unknown: Unknown,
+    /// See [`Compiled::open`].
+    open: bool,
     /// The top-level rule being compiled.
     rule: Option<Term>,
     sources: HashMap<Term, Source>,
@@ -422,30 +472,25 @@ impl Compiler<'_> {
                 "compat:constraint is one of sh:minInclusive, sh:minExclusive, sh:maxInclusive, sh:maxExclusive, sh:hasValue, sh:in",
             )
         })?;
-        let fail_when_missing = match rules.object(rule, WHEN_MISSING) {
-            None => false,
-            Some(t) if t.as_ref() == PASS.into() => false,
-            Some(t) if t.as_ref() == FAIL.into() => true,
+        let missing = match rules.object(rule, WHEN_MISSING) {
+            None => Missing::Pass,
+            Some(t) if t.as_ref() == PASS.into() => Missing::Pass,
+            Some(t) if t.as_ref() == FAIL.into() => Missing::Fail,
+            Some(t) if t.as_ref() == UNKNOWN.into() => Missing::Unknown,
             Some(_) => {
                 return Err(bad(
                     rule,
-                    "compat:whenMissing is compat:Pass or compat:Fail",
+                    "compat:whenMissing is compat:Pass, compat:Fail or compat:Unknown",
                 ));
             }
         };
+        let fail_when_missing = missing == Missing::Fail
+            || missing == Missing::Unknown && self.unknown == Unknown::Fail;
         edge_path.predicates(&mut self.reads);
         let mut fields = Vec::new();
         rules.objects(rule, FIELD, &mut fields);
         if !fields.is_empty() {
-            return self.record(
-                rule,
-                shape,
-                depth,
-                &edge_path,
-                kind,
-                fail_when_missing,
-                fields,
-            );
+            return self.record(rule, shape, depth, &edge_path, kind, missing, fields);
         }
 
         let vehicle_path = Path::parse(rules, &required(VEHICLE_PATH)?)?;
@@ -482,9 +527,11 @@ impl Compiler<'_> {
         let none = values.iter().any(|v| none_values.contains(v));
         values.retain(|v| !none_values.contains(v));
         let missing_passes = none || !fail_when_missing;
+        let missing = if none { Missing::Pass } else { missing };
+        self.open |= missing == Missing::Unknown;
         let name = name(rules, rule, &vehicle_path, &edge_path);
-        let needs = Message::needs(&name, kind, &values, factor, !ranks.is_empty())
-            .failing(!missing_passes);
+        let needs =
+            Message::needs(&name, kind, &values, factor, !ranks.is_empty()).missing(missing);
         let mut made = Vec::new();
         let g = &mut self.g;
 
@@ -610,9 +657,11 @@ impl Compiler<'_> {
         depth: usize,
         edge_path: &Path,
         kind: Kind,
-        fail_when_missing: bool,
+        missing: Missing,
         mut fields: Vec<Term>,
     ) -> Result<bool, ShaclError> {
+        let fail_when_missing = missing == Missing::Fail
+            || missing == Missing::Unknown && self.unknown == Unknown::Fail;
         if !matches!(kind, Kind::HasValue | Kind::In) {
             return Err(bad(
                 rule,
@@ -641,10 +690,18 @@ impl Compiler<'_> {
         } else {
             blank()
         };
+        self.open |= missing == Missing::Unknown;
         let mut selected = false;
+        // Under sh:in a record that is not selected passes: it is the selection that has to
+        // fail for the record to pass.
+        let unknown = self.unknown;
+        if kind == Kind::In {
+            self.unknown = unknown.other();
+        }
         for s in &selects {
             selected |= self.rule(s, &applies, depth + 1)?;
         }
+        self.unknown = unknown;
         let message = Message::record(label(self.rules, rule).as_deref(), kind, edge_path, &values);
         let mut made = Vec::new();
         let g = &mut self.g;
@@ -738,8 +795,8 @@ struct Message {
     text: String,
     /// Whether the edge's value follows (not for a record, which is a node).
     with_edge: bool,
-    /// Whether an edge without a value fails.
-    fail_when_missing: bool,
+    /// What an edge without a value gets.
+    missing: Missing,
 }
 
 impl Message {
@@ -765,12 +822,12 @@ impl Message {
                 if ranked { " by rank" } else { "" }
             ),
             with_edge: true,
-            fail_when_missing: false,
+            missing: Missing::Pass,
         }
     }
 
-    fn failing(mut self, fail_when_missing: bool) -> Self {
-        self.fail_when_missing = fail_when_missing;
+    fn missing(mut self, missing: Missing) -> Self {
+        self.missing = missing;
         self
     }
 
@@ -782,7 +839,7 @@ impl Message {
                 short_values(values)
             ),
             with_edge: true,
-            fail_when_missing: false,
+            missing: Missing::Pass,
         }
     }
 
@@ -804,16 +861,16 @@ impl Message {
         Self {
             text,
             with_edge: false,
-            fail_when_missing: false,
+            missing: Missing::Pass,
         }
     }
 
     /// The message without the edge's value, as the shape's `sh:message`.
     fn text(&self) -> String {
-        if self.fail_when_missing {
-            format!("{}; an edge without a value fails", self.text)
-        } else {
-            self.text.clone()
+        match self.missing {
+            Missing::Pass => self.text.clone(),
+            Missing::Fail => format!("{}; an edge without a value fails", self.text),
+            Missing::Unknown => format!("{}; an edge without a value is unknown", self.text),
         }
     }
 
