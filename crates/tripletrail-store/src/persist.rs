@@ -4748,18 +4748,30 @@ mod tests {
             let files = FilesToCheck(vec![(path.to_owned(), File::open(path).unwrap(), sum)]);
             assert!(verify_files(files, &stop, &|| false).unwrap());
         };
-        // Just written and read: in memory, and it stays there.
-        let cached = dir.join("cached");
-        std::fs::write(&cached, &bytes).unwrap();
-        // Written back, so that the kernel can drop its pages (it keeps dirty ones).
-        File::open(&cached).unwrap().sync_all().unwrap();
-        std::fs::read(&cached).unwrap();
-        let had = in_memory(&cached);
-        check(&cached);
+        // Just written and read: in memory, and it stays there. The kernel also drops clean
+        // pages of its own when other processes need the memory (#1961), so another file is
+        // tried then: a check that drops the pages does so with every file.
+        let mut seen = Vec::new();
+        for i in 0..10 {
+            let cached = dir.join(format!("cached-{i}"));
+            std::fs::write(&cached, &bytes).unwrap();
+            // Written back, so that the kernel can drop its pages (it keeps dirty ones).
+            File::open(&cached).unwrap().sync_all().unwrap();
+            std::fs::read(&cached).unwrap();
+            let had = in_memory(&cached);
+            check(&cached);
+            seen.push((had, in_memory(&cached)));
+            std::fs::remove_file(&cached).unwrap();
+            if seen[i].0 >= 0.9 && seen[i].1 >= 0.9 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        // Without a file that was in memory before its check, there is nothing to tell.
+        let told: Vec<_> = seen.iter().filter(|(had, _)| *had >= 0.9).collect();
         assert!(
-            in_memory(&cached) >= had.min(0.9),
-            "{had} then {}",
-            in_memory(&cached)
+            told.is_empty() || told.iter().any(|(_, has)| *has >= 0.9),
+            "in memory before and after each check: {seen:?}"
         );
         // Out of memory before the check: it is dropped again after.
         let cold = dir.join("cold");

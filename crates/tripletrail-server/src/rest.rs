@@ -9,8 +9,8 @@
 //! - `POST /{ds}/api/batch`: many records written in one transaction (see [`batch`]).
 //! - `POST /{ds}/api/import`: the rows of a CSV file as records (see [`import`]).
 //!
-//! A record has a key per property shape: `tts:key`, else the predicate's local name
-//! without a leading `has`/`is`, in lower camel case. `sh:maxCount 1` gives one value,
+//! A record has a key per property shape: `tts:key`, else the predicate's local name (see
+//! [`property_keys`]). `sh:maxCount 1` gives one value,
 //! otherwise a list; an IRI of a class that is a dataset a reference (`id`, `type`,
 //! `label`); `rdf:langString` a language map; numbers and booleans JSON's own. Its
 //! `@context` maps the keys back to the predicates (`@reverse` for an inverse path), so the
@@ -32,18 +32,20 @@ pub(crate) use write::{
 
 use crate::View;
 use crate::admin::Entry;
+use crate::api_security::Security;
 use crate::ogc::{
     local_name, number, percent_decode, property_schema, run, sparql_path, subject, value,
 };
 use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tripletrail::oxigraph::model::{
     Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
 };
 use tripletrail::shapes::{Reader, common_datatype, datatypes_of};
+use tripletrail::text::folded;
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 const TTS: &str = "http://w3id.org/tripletrail/shapes#";
@@ -130,9 +132,12 @@ struct Field {
     iri: bool,
     /// `sh:class`.
     class: Option<NamedNode>,
-    /// The datatypes of a number whose values are of several (#1715), the narrowest first;
-    /// `datatype` is then the one that holds them all. Empty for any other key.
-    numbers: Vec<NamedNode>,
+    /// The datatypes of a number (#1715) or a date (#1839) whose values are of several, the
+    /// narrowest first; `datatype` is then the one that says what they are. Empty for any other
+    /// key.
+    several: Vec<NamedNode>,
+    /// Its names by language ([`crate::ogc::names_of`]); the schema's title is the first.
+    names: Vec<(Option<String>, String)>,
     /// The JSON Schema of one value.
     schema: Value,
     /// The keys of the values' node shape: blank nodes, and IRIs that are no dataset's
@@ -141,10 +146,22 @@ struct Field {
 }
 
 impl Field {
+    /// Whether its values are dates, some with a time and some without (#1839).
+    fn dates_and_times(&self) -> bool {
+        crate::ogc::mixed_dates(&self.several)
+    }
+
     fn lang(&self) -> bool {
         self.datatype
             .as_ref()
             .is_some_and(|d| d.as_str() == LANG_STRING)
+    }
+
+    /// Its name for a reader of `lang` (#1736), else its key.
+    fn title(&self, lang: &str) -> &str {
+        crate::ogc::name_for(&self.names, lang)
+            .or_else(|| self.schema.get("title")?.as_str())
+            .unwrap_or(&self.key)
     }
 }
 
@@ -214,6 +231,7 @@ pub(crate) fn route(
     timeout: Option<Duration>,
     view: &View,
     accept: &[String],
+    security: Security,
 ) -> Result<Reply, HttpError> {
     let only = |allowed: &[&str]| -> Result<(), HttpError> {
         match params
@@ -269,7 +287,9 @@ pub(crate) fn route(
             Ok(Reply::bytes(
                 200,
                 OPENAPI,
-                openapi(entry, base, &sets).to_string().into_bytes(),
+                openapi(entry, base, &sets, security)
+                    .to_string()
+                    .into_bytes(),
             ))
         }
         ["openapi.yaml"] => {
@@ -277,7 +297,7 @@ pub(crate) fn route(
             let sets = sets(state, entry, view)?;
             let mut out = String::new();
             yaml_rust2::YamlEmitter::new(&mut out)
-                .dump(&yaml(&openapi(entry, base, &sets)))
+                .dump(&yaml(&openapi(entry, base, &sets, security)))
                 .map_err(|e| HttpError(500, format!("Writing the YAML failed: {e:?}")))?;
             out.push('\n');
             Ok(Reply::bytes(200, OPENAPI_YAML, out.into_bytes()))
@@ -356,7 +376,7 @@ pub(crate) fn route(
             let mut record = records
                 .pop()
                 .ok_or_else(|| crate::internal("a record not read back"))?;
-            let tag = record_tag(&record);
+            let tag = record_tag(&sets, set, &record);
             if linked && let Value::Object(map) = &mut record {
                 let mut out = Map::new();
                 out.insert("@context".into(), context(&sets, set));
@@ -368,6 +388,8 @@ pub(crate) fn route(
             reply
                 .headers
                 .push(("ETag", if linked { tag } else { plain_tag(&tag) }));
+            // Its references' labels are in the reader's language.
+            reply.headers.push(("Vary", "Accept-Language".to_owned()));
             Ok(reply)
         }
         _ => Err(HttpError(404, "Not found".to_owned())),
@@ -375,17 +397,63 @@ pub(crate) fn route(
 }
 
 /// A record's `ETag`: from its keys' values, so it changes when any of them does, and a
-/// write with `If-Match` is refused once the record changed since it was read.
-fn record_tag(record: &Value) -> String {
+/// write with `If-Match` is refused once the record changed since it was read. The labels of
+/// its references are the reader's (#1775), so a record that shows any has a second part made
+/// from all it shows, which [`tag_matches`] leaves aside: another reader's tag of the same
+/// record will do.
+fn record_tag(sets: &[ApiSet], set: &ApiSet, record: &Value) -> String {
     use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(record.to_string().as_bytes());
-    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    format!("\"{hex}\"")
+    let hex = |v: &Value| -> String {
+        let digest = Sha256::digest(v.to_string().as_bytes());
+        digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+    };
+    let mut bare = record.clone();
+    if drop_labels(sets, &set.fields, &mut bare) {
+        format!("\"{}.{}\"", hex(&bare), hex(record))
+    } else {
+        format!("\"{}\"", hex(record))
+    }
+}
+
+/// Takes the labels of the references out of `object`, whose keys are `fields`; whether it had
+/// any. A key `label` of an embedded object is a value, and stays.
+fn drop_labels(sets: &[ApiSet], fields: &[Field], object: &mut Value) -> bool {
+    let mut any = false;
+    for f in fields {
+        let refers = f.iri && reference(sets, f).is_some();
+        let values = match object.get_mut(&f.key) {
+            Some(Value::Array(values)) => values.iter_mut().collect(),
+            Some(v) => vec![v],
+            None => continue,
+        };
+        for v in values {
+            // With a target dataset, an IRI is a reference; what is embedded has no `id`.
+            if refers && v.get("id").is_some() {
+                any |= v
+                    .as_object_mut()
+                    .is_some_and(|m| m.remove("label").is_some());
+            } else if let Some(keys) = &f.embed {
+                any |= drop_labels(sets, keys, v);
+            }
+        }
+    }
+    any
 }
 
 /// The `ETag` of a record as plain JSON (`f=json`), from its JSON-LD one.
 fn plain_tag(tag: &str) -> String {
     format!("{}-json\"", tag.trim_end_matches('"'))
+}
+
+/// Whether `wanted`, one tag of an `If-Match`, is of the record as `tag` ([`record_tag`]) says
+/// it is now, in any format and with any reader's labels.
+fn tag_matches(wanted: &str, tag: &str) -> bool {
+    fn values(tag: &str) -> Option<&str> {
+        let tag = tag.strip_prefix('"')?.strip_suffix('"')?;
+        let tag = tag.strip_suffix("-json").unwrap_or(tag);
+        Some(tag.split_once('.').map_or(tag, |(values, _)| values))
+    }
+    values(wanted).is_some_and(|w| values(tag) == Some(w))
 }
 
 /// What an answer is written as (`f`).
@@ -853,34 +921,28 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
             _ => None,
         }
     };
-    let target = sh("targetClass");
-    let mut nodes: Vec<_> = shapes
-        .triples_for_predicate(&target)
-        .map(|t| t.subject.into_owned())
-        .collect();
-    nodes.sort_by_key(|n| n.to_string());
-    nodes.dedup();
-    // The node shape of each target class: the first in IRI order.
+    let targets = crate::ogc::targets_of(shapes);
+    // The node shape of each target class: the first of them.
     let mut by_class: HashMap<NamedNode, NamedOrBlankNode> = HashMap::new();
-    for node in &nodes {
-        if let Some(TermRef::NamedNode(class)) =
-            shapes.object_for_subject_predicate(node.as_ref(), &target)
-        {
-            by_class
-                .entry(class.into_owned())
-                .or_insert_with(|| node.clone());
-        }
+    for (node, class, _) in &targets {
+        by_class
+            .entry(class.clone())
+            .or_insert_with(|| node.clone());
     }
     let mut memo = Embeds::new();
     let mut out: Vec<ApiSet> = Vec::new();
     let mut taken = HashSet::new();
-    for node in nodes {
-        let node = node.as_ref();
-        let Some(TermRef::NamedNode(class)) = shapes.object_for_subject_predicate(node, &target)
-        else {
+    let mut listed = HashSet::new();
+    for (node, class, shared) in &targets {
+        let (node, shared) = (node.as_ref(), *shared);
+        // A class that has a shape of its own is listed by that one.
+        if shared && listed.contains(class) {
             continue;
-        };
-        let slug = text(node, &tts("key")).unwrap_or_else(|| kebab(local_name(class.as_str())));
+        }
+        // A shape's key and name can't be those of several classes: each has its own name.
+        let slug = text(node, &tts("key"))
+            .filter(|_| !shared)
+            .unwrap_or_else(|| kebab(local_name(class.as_str())));
         if slug.is_empty()
             || !slug
                 .chars()
@@ -889,6 +951,7 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
         {
             continue;
         }
+        listed.insert(class.clone());
         let geometry = crate::geometry_ways::Ways::of(shapes, node);
         let label = shapes
             .object_for_subject_predicate(node, &tts("labelPath"))
@@ -896,13 +959,17 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
         let fields = fields_of(shapes, &by_class, &mut memo, node, 0);
         out.push(ApiSet {
             node: node.into_owned().into(),
-            title: node_title(shapes, node).unwrap_or_else(|| slug.clone()),
+            title: node_title(shapes, node)
+                .filter(|_| !shared)
+                .unwrap_or_else(|| slug.clone()),
             description: text(node, &sh("description")),
             slug,
-            class: class.into_owned(),
+            class: class.clone(),
             label,
             geometry,
-            instances: text(node, &tts("instances")).and_then(|n| n.trim().parse().ok()),
+            instances: text(node, &tts("instances"))
+                .filter(|_| !shared)
+                .and_then(|n| n.trim().parse().ok()),
             iri_template: text(node, &tts("iriTemplate")),
             fields,
             most_specific: matches!(
@@ -923,6 +990,142 @@ pub(crate) fn record_keys(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> Vec<
         .into_iter()
         .map(|f| f.key)
         .collect()
+}
+
+/// A property shape of a node shape, for its key.
+struct Keyed<'a> {
+    shape: NamedOrBlankNodeRef<'a>,
+    path_term: TermRef<'a>,
+    /// The path, in SPARQL.
+    path: String,
+    /// Its `tts:key`.
+    explicit: Option<String>,
+}
+
+/// The keys of a node shape's property shapes: each with its index in `properties`, in their
+/// order. The same shapes give the same keys at every load, and a property shape without
+/// `tts:key` takes no key from another, so adding one changes no key (#1753, #1755):
+///
+/// 1. `tts:key`, which every generated property shape has; the first of a key wins.
+/// 2. Without it, a property shape of a path that has a key already adds none.
+/// 3. For a property, its key in the generated shapes ([`tripletrail::shapes::property_key`]).
+/// 4. For the inverse of a property, that with `_inverse` (#1735).
+/// 5. For another path, its `sh:name` in lower camel case, else the key of its last step.
+///
+/// A property shape whose path and name give no key that is free is left out.
+fn property_keys(shapes: &Graph, properties: &[Keyed<'_>]) -> Vec<(usize, String)> {
+    let free = |mut key: String| {
+        while RESERVED.contains(&key.as_str()) || LIST_PARAMS.contains(&key.as_str()) {
+            key.push('_');
+        }
+        key
+    };
+    let mut taken: HashSet<String> = HashSet::new();
+    let mut paths: HashSet<&str> = HashSet::new();
+    let mut out: Vec<(usize, String)> = Vec::new();
+    for (at, p) in properties.iter().enumerate() {
+        if let Some(key) = &p.explicit {
+            let key = free(key.clone());
+            if taken.insert(key.clone()) {
+                paths.insert(&p.path);
+                out.push((at, key));
+            }
+        }
+    }
+    // Properties before their inverses, and those before other paths, whatever `sh:order` says.
+    let rank = |t: TermRef<'_>| match t {
+        TermRef::NamedNode(_) => 0,
+        t if inverse_of(shapes, t).is_some() => 1,
+        _ => 2,
+    };
+    for wanted in 0..3 {
+        for (at, p) in properties.iter().enumerate() {
+            if p.explicit.is_some()
+                || rank(p.path_term) != wanted
+                || paths.contains(p.path.as_str())
+            {
+                continue;
+            }
+            let name = (wanted == 2)
+                .then(|| shape_name(shapes, p.shape))
+                .flatten()
+                .map(|n| camel(&n))
+                .filter(|n| n.starts_with(|c: char| c.is_ascii_alphabetic()));
+            let key = [name, path_key(shapes, p.path_term, 0)]
+                .into_iter()
+                .flatten()
+                .map(free)
+                .find(|k| !taken.contains(k));
+            if let Some(key) = key {
+                taken.insert(key.clone());
+                paths.insert(&p.path);
+                out.push((at, key));
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// The property that `path` is the inverse of.
+pub(crate) fn inverse_of<'a>(
+    shapes: &'a Graph,
+    path: TermRef<'a>,
+) -> Option<oxigraph::model::NamedNodeRef<'a>> {
+    let TermRef::BlankNode(b) = path else {
+        return None;
+    };
+    match shapes
+        .object_for_subject_predicate(b, &NamedNode::new_unchecked(format!("{SH}inversePath")))
+    {
+        Some(TermRef::NamedNode(n)) => Some(n),
+        _ => None,
+    }
+}
+
+/// The key a path gives: that of its last property, with `_inverse` when it is followed
+/// backwards. `None` for alternatives, which have no one last property.
+fn path_key(shapes: &Graph, path: TermRef<'_>, depth: usize) -> Option<String> {
+    if depth > 16 {
+        return None;
+    }
+    let b = match path {
+        TermRef::NamedNode(n) => return Some(tripletrail::shapes::property_key(n.as_str())),
+        TermRef::BlankNode(b) => b,
+        _ => return None,
+    };
+    if let Some(n) = inverse_of(shapes, path) {
+        let key = tripletrail::shapes::property_key(n.as_str());
+        return Some(format!("{key}_inverse"));
+    }
+    if let Some(steps) = crate::ogc::rdf_list(shapes, path) {
+        return path_key(shapes, *steps.last()?, depth + 1);
+    }
+    ["zeroOrMorePath", "oneOrMorePath", "zeroOrOnePath"]
+        .iter()
+        .find_map(|p| {
+            shapes.object_for_subject_predicate(b, &NamedNode::new_unchecked(format!("{SH}{p}")))
+        })
+        .and_then(|inner| path_key(shapes, inner, depth + 1))
+}
+
+/// A shape's `sh:name`: the one without a language, else the English one, else the first.
+fn shape_name(shapes: &Graph, shape: NamedOrBlankNodeRef<'_>) -> Option<String> {
+    shapes
+        .objects_for_subject_predicate(shape, &NamedNode::new_unchecked(format!("{SH}name")))
+        .filter_map(|o| match o {
+            TermRef::Literal(l) if !l.value().trim().is_empty() => Some(l),
+            _ => None,
+        })
+        .min_by_key(|l| {
+            let rank = match l.language() {
+                None => 0,
+                Some("en") => 1,
+                Some(_) => 2,
+            };
+            (rank, l.language().map(str::to_owned), l.value().to_owned())
+        })
+        .map(|l| l.value().to_owned())
 }
 
 /// The embedded keys of node shapes, by shape and depth.
@@ -955,16 +1158,61 @@ fn fields_of(
         .objects_for_subject_predicate(node, &sh("property"))
         .filter_map(subject)
         .collect();
-    properties.sort_by_key(|p| (order(*p), p.to_string()));
-    let mut keys: HashSet<String> = RESERVED.iter().map(|k| (*k).to_owned()).collect();
+    // A blank node's label changes at every load: its path and name order it (#1753).
+    properties.sort_by_cached_key(|p| {
+        let stable = match p {
+            NamedOrBlankNodeRef::NamedNode(n) => (false, n.as_str().to_owned(), None),
+            NamedOrBlankNodeRef::BlankNode(_) => {
+                let path = shapes.object_for_subject_predicate(*p, &sh("path"));
+                (
+                    true,
+                    path.and_then(|t| sparql_path(shapes, t))
+                        .unwrap_or_default(),
+                    shape_name(shapes, *p),
+                )
+            }
+        };
+        (order(*p), stable, p.to_string())
+    });
+    let properties: Vec<Keyed<'_>> = properties
+        .into_iter()
+        .filter_map(|shape| {
+            let path_term = shapes.object_for_subject_predicate(shape, &sh("path"))?;
+            Some(Keyed {
+                shape,
+                path_term,
+                path: sparql_path(shapes, path_term)?,
+                explicit: text(shape, &tts("key")),
+            })
+        })
+        .collect();
+    let keys = property_keys(shapes, &properties);
+    // Only a shape of the dataset's own (or its pack's): a write is checked against those,
+    // while a generated shape's `sh:minCount` only says that every record has the key now, and
+    // asks nothing of a write (#576).
+    let requires = |p: NamedOrBlankNodeRef<'_>| {
+        !p.to_string().starts_with("<urn:tripletrail:shape:")
+            && text(p, &sh("minCount"))
+                .and_then(|n| n.trim().parse::<u64>().ok())
+                .is_some_and(|n| n >= 1)
+    };
+    // A second property shape of the same path, such as a constraint shape's that joined the
+    // class's own (#658), makes the key required when it does.
+    let required_paths: HashSet<&str> = properties
+        .iter()
+        .filter(|p| requires(p.shape))
+        .map(|p| p.path.as_str())
+        .collect();
     let mut fields: Vec<Field> = Vec::new();
-    for p in properties {
-        let Some(path_term) = shapes.object_for_subject_predicate(p, &sh("path")) else {
-            continue;
-        };
-        let Some(path) = sparql_path(shapes, path_term) else {
-            continue;
-        };
+    for (at, key) in keys {
+        let Keyed {
+            shape: p,
+            path_term,
+            path,
+            ..
+        } = &properties[at];
+        let (p, path_term, path) = (*p, *path_term, path.clone());
+        let required = required_paths.contains(path.as_str());
         let predicate = match path_term {
             TermRef::NamedNode(n) => Some((n.into_owned(), false)),
             TermRef::BlankNode(b) => {
@@ -975,35 +1223,16 @@ fn fields_of(
             }
             _ => None,
         };
-        let mut key = text(p, &tts("key")).unwrap_or_else(|| match &predicate {
-            Some((n, _)) => camel(local_name(n.as_str())),
-            None => format!("p{}", fields.len()),
-        });
-        while RESERVED.contains(&key.as_str()) || LIST_PARAMS.contains(&key.as_str()) {
-            key.push('_');
-        }
-        // Only a shape of the dataset's own (or its pack's): a write is checked against
-        // those, while a generated shape's `sh:minCount` only says that every record has
-        // the key now, and asks nothing of a write (#576).
-        let required = !p.to_string().starts_with("<urn:tripletrail:shape:")
-            && text(p, &sh("minCount"))
-                .and_then(|n| n.trim().parse::<u64>().ok())
-                .is_some_and(|n| n >= 1);
-        if !keys.insert(key.clone()) {
-            // A second property shape of the same path, such as a constraint shape's that
-            // joined the class's own (#658), makes the key required when it does.
-            if let Some(f) = fields.iter_mut().find(|f| f.key == key && f.path == path) {
-                f.required |= required;
-            }
-            continue;
-        }
         let named = |p2: &str| match shapes.object_for_subject_predicate(p, &sh(p2)) {
             Some(TermRef::NamedNode(n)) => Some(n.into_owned()),
             _ => None,
         };
         let datatypes = datatypes_of(shapes, p);
         let class = named("class");
-        let iri = class.is_some() || named("nodeKind").is_some_and(|k| k == sh("IRI"));
+        // The values of an inverse path are resources too: the subjects (#1735).
+        let iri = class.is_some()
+            || named("nodeKind").is_some_and(|k| k == sh("IRI"))
+            || predicate.as_ref().is_some_and(|(_, inverse)| *inverse);
         // The shape of the values: `sh:node` when it has keys, else their class's.
         let value_shape = shapes
             .objects_for_subject_predicate(p, &sh("node"))
@@ -1039,6 +1268,7 @@ fn fields_of(
         };
         fields.push(Field {
             schema: property_schema(shapes, p, &key),
+            names: crate::ogc::names_of(shapes, p),
             key,
             path,
             predicate,
@@ -1046,7 +1276,7 @@ fn fields_of(
             required,
             inferred: text(p, &tts("inferred")).is_some_and(|b| b == "true"),
             datatype: common_datatype(&datatypes),
-            numbers: if datatypes.len() > 1 {
+            several: if datatypes.len() > 1 {
                 datatypes
             } else {
                 Vec::new()
@@ -1059,22 +1289,33 @@ fn fields_of(
     fields
 }
 
-/// A regular expression that finds `text` regardless of case and of the accents of Latin
-/// letters, as the full-text index folds them: `Köln` → `k[oòóôõöøōŏő]ln`.
+/// A regular expression that finds `text` regardless of case and accents, as the full-text
+/// index folds them ([`folded`]): `Köln` → `k[oòóô…]ln`, with room for a combining accent after
+/// each letter, and `ss` finding `ß`.
 fn accent_free(text: &str) -> String {
-    use tripletrail::text::fold;
-    let mut out = String::new();
-    for c in text.chars().flat_map(char::to_lowercase) {
-        let base = fold(c);
-        let alike: Vec<char> = std::iter::once(base)
-            .chain(
-                ('\u{c0}'..='\u{17f}')
-                    .filter(|a| a.is_lowercase() && *a != base && fold(*a) == base),
-            )
-            .collect();
-        if alike.len() > 1 {
-            out.push('[');
-            out.extend(alike);
+    /// Combining accents, any number of them.
+    const ACCENTS: &str = "[\u{300}-\u{36f}]*";
+    /// The accented letters that fold to a letter, or to two (`ß`).
+    static ALIKE: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let alike = ALIKE.get_or_init(|| {
+        let mut alike: HashMap<String, String> = HashMap::new();
+        for c in ('\u{c0}'..='\u{24f}')
+            .chain('\u{370}'..='\u{3ff}')
+            .chain('\u{1e00}'..='\u{1fff}')
+            .filter(|c| c.is_lowercase())
+        {
+            let base = folded(&c.to_string());
+            if !base.chars().eq([c]) {
+                alike.entry(base).or_default().push(c);
+            }
+        }
+        alike
+    });
+    let one = |c: char| {
+        let mut out = String::new();
+        if let Some(letters) = alike.get(c.encode_utf8(&mut [0; 4]) as &str) {
+            out.extend(['[', c]);
+            out.push_str(letters);
             out.push(']');
         } else {
             // Only the meta characters: in the regex engine `\<` and `\>` are word boundaries.
@@ -1082,6 +1323,24 @@ fn accent_free(text: &str) -> String {
                 out.push('\\');
             }
             out.push(c);
+        }
+        if c.is_alphabetic() {
+            out.push_str(ACCENTS);
+        }
+        out
+    };
+    let mut out = String::new();
+    let text = folded(text);
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        let two = rest.peek().map(|next| format!("{c}{next}"));
+        match two.as_ref().and_then(|two| Some((two, alike.get(two)?))) {
+            Some((two, letters)) => {
+                let plain: String = two.chars().map(one).collect();
+                out.push_str(&format!("(?:{plain}|[{letters}]{ACCENTS})"));
+                rest.next();
+            }
+            None => out.push_str(&one(c)),
         }
     }
     out
@@ -1106,19 +1365,11 @@ fn kebab(name: &str) -> String {
     out.trim_end_matches('-').to_owned()
 }
 
-/// `hasTrackGauge` → `trackGauge`, `is-part-of` → `partOf`, `Name` → `name`.
+/// A name as a key: `is open` → `isOpen`, `Track gauge (mm)` → `trackGaugeMm`. Empty when it has
+/// no ASCII letter or digit.
 fn camel(name: &str) -> String {
-    let words: Vec<String> = kebab(name)
-        .split('-')
-        .filter(|w| !w.is_empty())
-        .map(str::to_owned)
-        .collect();
-    let words = match words.first().map(String::as_str) {
-        Some("has" | "is") if words.len() > 1 => &words[1..],
-        _ => &words[..],
-    };
     let mut out = String::new();
-    for (i, w) in words.iter().enumerate() {
+    for (i, w) in kebab(name).split('-').enumerate() {
         if i == 0 {
             out.push_str(w);
         } else {
@@ -1129,7 +1380,7 @@ fn camel(name: &str) -> String {
             }
         }
     }
-    if out.is_empty() { name.to_owned() } else { out }
+    out
 }
 
 /// The JSON-LD `@context` of a dataset's records.
@@ -1168,8 +1419,8 @@ fn key_terms(sets: &[ApiSet], fields: &[Field], ctx: &mut Map<String, Value>) {
             }
         } else if let Some(d) = &field.datatype {
             // JSON's own numbers and booleans, and plain strings, need no type.
-            // Numbers of several datatypes have no one type to give.
-            let native = !field.numbers.is_empty()
+            // Values of several datatypes have no one type to give.
+            let native = !field.several.is_empty()
                 || ["string", "boolean", "integer", "double"]
                     .iter()
                     .any(|t| d.as_str() == format!("{XSD}{t}"));
@@ -1657,29 +1908,51 @@ fn labels(
     }
     let mut out: HashMap<NamedNode, String> = HashMap::new();
     for (path, iris) in wanted {
-        let mut iris: Vec<_> = iris.into_iter().map(|n| n.to_string()).collect();
-        iris.sort();
-        for chunk in iris.chunks(1000) {
-            let query = format!(
-                "SELECT ?r ?l WHERE {{ VALUES ?r {{ {} }} ?r {path} ?l }}",
-                chunk.join(" ")
-            );
-            for row in run(entry, &query, timeout, view)? {
-                if let (Some(Term::NamedNode(r)), Some(Term::Literal(l))) = (&row[0], &row[1]) {
-                    // The first label in text order, whatever order rows come in.
-                    let l = l.value();
-                    match out.get_mut(r) {
-                        Some(kept) if kept.as_str() <= l => {}
-                        Some(kept) => *kept = l.to_owned(),
-                        None => {
-                            out.insert(r.clone(), l.to_owned());
-                        }
-                    }
+        for (iri, label) in labels_at(entry, &path, iris, timeout, view)? {
+            // Of two datasets' label paths, the first in text order.
+            match out.get(&iri) {
+                Some(kept) if *kept <= label => {}
+                _ => {
+                    out.insert(iri, label);
                 }
             }
         }
     }
     Ok(out)
+}
+
+/// The label of each of `iris` that has one at `path`: the one that suits the view's reader
+/// best ([`crate::tiles::label_rank`], as on the map), and of several as good the first in
+/// text order, whatever order rows come in (#1775).
+fn labels_at(
+    entry: &Entry,
+    path: &str,
+    iris: impl IntoIterator<Item = NamedNode>,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<HashMap<NamedNode, String>, HttpError> {
+    let mut iris: Vec<_> = iris.into_iter().map(|n| n.to_string()).collect();
+    iris.sort();
+    iris.dedup();
+    let mut best: HashMap<NamedNode, (u8, String)> = HashMap::new();
+    for chunk in iris.chunks(1000) {
+        let query = format!(
+            "SELECT ?r ?l WHERE {{ VALUES ?r {{ {} }} ?r {path} ?l }}",
+            chunk.join(" ")
+        );
+        for row in run(entry, &query, timeout, view)? {
+            if let (Some(Term::NamedNode(r)), Some(Term::Literal(l))) = (&row[0], &row[1]) {
+                let rank = crate::tiles::label_rank(l.language(), view.language());
+                match best.get(r) {
+                    Some((n, kept)) if (*n, kept.as_str()) <= (rank, l.value()) => {}
+                    _ => {
+                        best.insert(r.clone(), (rank, l.value().to_owned()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(best.into_iter().map(|(r, (_, l))| (r, l)).collect())
 }
 
 /// A field's JSON value from its terms (sorted, not empty). `nested`: the values of the
@@ -1946,7 +2219,7 @@ fn yaml(value: &Value) -> yaml_rust2::Yaml {
 }
 
 /// An OpenAPI 3.1 definition of the API, from the same datasets.
-fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
+fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Value {
     let param = |name: &str, place: &str, schema: Value, description: &str| json!({ "name": name, "in": place, "required": place == "path", "schema": schema, "description": description });
     let error = json!({ "description": "An error (RFC 9457)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
     let mut paths = Map::new();
@@ -2415,7 +2688,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
             },
         }}),
     );
-    json!({
+    let mut definition = json!({
         "openapi": "3.1.0",
         "info": {
             "title": format!("{}: REST API", entry.name),
@@ -2427,7 +2700,12 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
         "tags": tags,
         "paths": paths,
         "components": { "schemas": schemas },
-    })
+    });
+    security.describe(
+        &mut definition,
+        &json!({ "$ref": "#/components/schemas/Problem" }),
+    );
+    definition
 }
 
 /// A schema name OpenAPI accepts: `operational-point` → `OperationalPoint`.
@@ -2552,21 +2830,119 @@ mod tests {
     fn names() {
         assert_eq!(kebab("OperationalPoint"), "operational-point");
         assert_eq!(kebab("SoL_Track"), "so-l-track");
-        assert_eq!(camel("hasTrackGauge"), "trackGauge");
-        assert_eq!(camel("isPartOf"), "partOf");
+        assert_eq!(camel("is open"), "isOpen");
+        assert_eq!(camel("Track gauge (mm)"), "trackGaugeMm");
         assert_eq!(camel("Name"), "name");
-        assert_eq!(camel("has"), "has");
         assert_eq!(camel("opName"), "opName");
+        assert_eq!(camel("名"), "");
         assert_eq!(schema_name("operational-point"), "OperationalPoint");
         assert_eq!(super::accent_free("<->"), "<->");
-        let pattern = super::accent_free("Köln (Hbf)");
-        assert!(pattern.starts_with("[kķ][oòóôõö"), "{pattern}");
-        assert!(pattern.ends_with(" \\([hĥħ]bf\\)"), "{pattern}");
+    }
+
+    /// `q` finds a label whatever the case and accents of either (#1769).
+    #[test]
+    fn a_label_is_found_without_its_accents() {
+        let finds = |q: &str, label: &str| {
+            regex::RegexBuilder::new(&super::accent_free(q))
+                .case_insensitive(true)
+                .size_limit(1_000_000)
+                .build()
+                .unwrap()
+                .is_match(label)
+        };
+        for (q, label) in [
+            ("koln (h", "Köln (Hbf)"),
+            ("KÖLN", "Koln"),
+            ("liege", "Lie\u{300}ge"),
+            ("lie\u{300}ge", "Liège"),
+            ("strasse", "Große Straße"),
+            ("Straße", "STRASSE"),
+            ("aero", "Ærøskøbing"),
+            ("ærø", "Aeroskobing"),
+            ("angstrom", "Ångström"),
+            ("μαρμαρο", "μάρμαρο"),
+        ] {
+            assert!(finds(q, label), "{q} in {label}");
+        }
+        assert!(!finds("koln", "Kln"));
+        assert!(!finds("a.b", "axb"));
+        // A whole sentence stays well under the evaluator's limit for a pattern.
+        assert!(finds(&"é".repeat(200), &"e".repeat(200)));
     }
 
     /// A page reads its records' keys with a few patterns whatever their number (#883): one
     /// for the keys of one predicate, one per first predicate of the keys of two, and one per
     /// other key; and only the keys asked for.
+    /// The keys of a node shape's property shapes, each with its path in short.
+    fn keys_of(properties: &str) -> Vec<(String, String)> {
+        use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
+        use tripletrail::oxigraph::model::{Graph, Triple};
+        let shapes = format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> .
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .
+             ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property {properties} ."
+        );
+        let mut graph = Graph::new();
+        for quad in RdfParser::from_format(RdfFormat::Turtle).for_slice(shapes.as_bytes()) {
+            graph.insert(&Triple::from(quad.unwrap()));
+        }
+        let mut keys: Vec<_> = super::make_sets(&graph)[0]
+            .fields
+            .iter()
+            .map(|f| {
+                (
+                    f.key.clone(),
+                    f.path
+                        .replace("http://example.org/", "")
+                        .replace(['<', '>'], ""),
+                )
+            })
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    // #1735, #1753, #1755: the same key at every load, whatever the blank nodes are called.
+    #[test]
+    fn a_property_has_one_key_that_no_other_shape_changes() {
+        let pairs = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(k, p)| ((*k).to_owned(), (*p).to_owned()))
+                .collect()
+        };
+        for _ in 0..20 {
+            assert_eq!(
+                keys_of(
+                    "[ sh:path ( ex:geo ex:wkt ) ; sh:name \"the location\" ] , [ sh:path ( ex:geo ex:crs ) ] ,
+                     [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ] , [ sh:path ex:isOpen ] ,
+                     [ sh:path [ sh:inversePath ex:from ] ; sh:name \"starts\" ] , [ sh:path ex:from ] ,
+                     [ sh:path [ sh:zeroOrMorePath ex:part-of ] ] , [ sh:path ex:limit ]"
+                ),
+                pairs(&[
+                    ("crs", "geo/crs"),
+                    ("from", "from"),
+                    ("from_inverse", "^(from)"),
+                    ("isOpen", "isOpen"),
+                    ("limit_", "limit"),
+                    ("part-of", "(part-of)*"),
+                    ("theLocation", "geo/wkt"),
+                ])
+            );
+        }
+        // A shape without a key adds none for a path that has one, and takes none: here the
+        // paths' own keys are `wkt` (its name is taken) and none at all.
+        let with = keys_of(
+            "[ sh:path ex:isOpen ; tts:key \"open\" ; sh:order 9 ] , [ sh:path ex:isOpen ; sh:order 1 ] ,
+             [ sh:path ex:name ; tts:key \"name\" ; sh:order 9 ] ,
+             [ sh:path ( ex:geo ex:wkt ) ; sh:name \"Name\" ; sh:order 0 ] ,
+             [ sh:path ( ex:other ex:name ) ; sh:order 0 ]",
+        );
+        assert_eq!(
+            with,
+            pairs(&[("name", "name"), ("open", "isOpen"), ("wkt", "geo/wkt")])
+        );
+    }
+
     #[test]
     fn a_page_reads_its_keys_in_a_few_patterns() {
         use super::{DIRECT, Plan, make_sets};
@@ -2580,7 +2956,7 @@ mod tests {
               sh:property [ sh:path ex:name ] , [ sh:path ex:length ] , [ sh:path ex:gauge ] ,
                 [ sh:path ( ex:system ex:voltage ) ] , [ sh:path ( ex:system ex:current ) ] ,
                 [ sh:path [ sh:inversePath ex:track ] ] ,
-                [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ] .
+                [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:name "a or b" ] .
         "#;
         let mut graph = Graph::new();
         for quad in RdfParser::from_format(RdfFormat::Turtle).for_slice(shapes.as_bytes()) {

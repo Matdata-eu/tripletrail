@@ -9,15 +9,88 @@
 //!   source: every row with a value there gets `geo:asWKT`. Columns are named by their
 //!   header, or by number from 1.
 //! - `geo.crs`: the CRS of the coordinates (`EPSG:25833`, or a CRS IRI); the WKT literal then
-//!   starts with the CRS IRI. GeoJSON is longitude/latitude (CRS84) by default.
+//!   starts with the CRS IRI. Without it, a Shapefile's `.prj` and a GeoJSON file's `crs` say
+//!   the CRS (`FileCrs`); GeoJSON is longitude/latitude (CRS84) by default.
 
 use crate::FxError;
 use crate::options::Options;
+use tripletrail_geo::Crs;
 
 pub(crate) const AS_WKT: &str = "http://www.opengis.net/ont/geosparql#asWKT";
 pub(crate) const HAS_GEOMETRY: &str = "http://www.opengis.net/ont/geosparql#hasGeometry";
 pub(crate) const WKT_LITERAL: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
 const CRS84: &str = "http://www.opengis.net/def/crs/OGC/1.3/CRS84";
+
+/// The CRS of the coordinates of a file that can name it itself.
+pub(crate) struct FileCrs {
+    /// The `<IRI> ` prefix of WKT literals, empty for longitudes and latitudes.
+    pub prefix: String,
+    /// Whether the coordinates are taken as longitudes and latitudes and have not been seen to
+    /// be something else.
+    check: bool,
+}
+
+impl FileCrs {
+    /// `geo.crs`, for a format that is in longitudes and latitudes.
+    pub(crate) fn given(options: &Options) -> Result<Self, FxError> {
+        Ok(Self {
+            prefix: crs_prefix(options)?,
+            check: false,
+        })
+    }
+
+    /// `geo.crs`, else what the file says: `named` gives that, or the name of a CRS that is not
+    /// known. `of` says where the name comes from, for the warning.
+    pub(crate) fn new(
+        options: &Options,
+        of: &str,
+        named: impl FnOnce() -> Result<Option<Result<Crs, String>>, FxError>,
+        warnings: &mut Vec<String>,
+    ) -> Result<Self, FxError> {
+        if options.get("geo.crs").is_some() {
+            return Self::given(options);
+        }
+        Ok(match named()? {
+            None | Some(Ok(Crs::Crs84)) => Self {
+                prefix: String::new(),
+                check: true,
+            },
+            Some(Ok(crs)) => Self {
+                prefix: format!("<{}> ", crs.iri()),
+                check: false,
+            },
+            Some(Err(name)) => {
+                warnings.push(format!(
+                    "{of} names a coordinate system that is not known here, {name:?}: its \
+                     coordinates are taken as longitude and latitude. {NAME_IT}"
+                ));
+                // One warning is enough.
+                Self {
+                    prefix: String::new(),
+                    check: false,
+                }
+            }
+        })
+    }
+
+    /// Whether [`Self::see`] can still warn.
+    pub(crate) fn checks(&self) -> bool {
+        self.check
+    }
+
+    /// Warns, once, when `x` and `y` are taken as a longitude and a latitude but cannot be.
+    pub(crate) fn see(&mut self, x: f64, y: f64, warnings: &mut Vec<String>) {
+        if self.check && (x.abs() > 180.0 || y.abs() > 90.0) {
+            self.check = false;
+            warnings.push(format!(
+                "coordinates such as {x} {y} are taken as longitude and latitude, which they \
+                 cannot be. {NAME_IT}"
+            ));
+        }
+    }
+}
+
+const NAME_IT: &str = "Name the coordinate system with the option geo.crs=EPSG:<code>";
 
 /// The `<IRI> ` prefix of WKT literals for `geo.crs`, empty for CRS84 or none.
 pub(crate) fn crs_prefix(options: &Options) -> Result<String, FxError> {

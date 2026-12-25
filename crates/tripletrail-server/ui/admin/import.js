@@ -100,7 +100,8 @@ window.TripleTrailImport = (function () {
     return maxBytes[ds];
   }
 
-  async function read(f) {
+  /** Sends `f` to the server and shows its draft; `entry` names the file to read in an archive. */
+  async function read(f, entry) {
     forget();
     const work = $("imp-work");
     fill(work, el("p", { class: "muted loading" }, "Reading " + f.name + "…"));
@@ -125,14 +126,52 @@ window.TripleTrailImport = (function () {
       sample = true;
     }
     try {
-      upload = JSON.parse(await send("POST", base() + "?name=" + encodeURIComponent(name), body));
+      upload = JSON.parse(await send("POST", base() + "?name=" + encodeURIComponent(name) + (entry ? "&file=" + encodeURIComponent(entry) : ""), body));
     } catch (e) {
       fill(work, el("p", { class: "error" }, e.message), next());
       return;
     }
-    upload.file = f;
-    upload.sample = sample;
+    // `entry`: what is read in an archive.
+    Object.assign(upload, { entry: upload.file, file: f, sample, body });
     show();
+  }
+
+  /** What separates a CSV file's cells: the option's value, and its name on the page. */
+  const SEPARATORS = [["%2C", "comma"], [";", "semicolon"], ["%09", "tab"], ["%7C", "vertical bar"]];
+  /** The separator the file is read with: its option, else the one its name says. */
+  const separatorOf = (u) => {
+    const d = u.options.split(",").find((o) => o.startsWith("csv.delimiter="));
+    return d ? d.slice("csv.delimiter=".length) : /\.tsv$/i.test(u.name) ? "%09" : "%2C";
+  };
+
+  /** The separator of a CSV file, which the server found in its header (#1733), to change. */
+  function separator() {
+    if (!/\.(csv|tsv)$/i.test(upload.name)) return null;
+    const now = separatorOf(upload);
+    return el("label", { class: "small" }, "Cells separated by ",
+      el("select", { id: "imp-separator", title: "Another separator reads the file again and drafts a new query", onchange: (e) => reread(e.target.value) },
+        SEPARATORS.map(([v, name]) => el("option", { value: v, selected: v === now }, name))));
+  }
+
+  /** Reads the file again with the cells separated by `value`; the draft is made anew. */
+  async function reread(value) {
+    const was = upload;
+    const options = [...was.options.split(",").filter((o) => o && !o.startsWith("csv.delimiter=")), "csv.delimiter=" + value].join(",");
+    status("Reading…");
+    try {
+      const u = JSON.parse(await send("POST", base() + "?name=" + encodeURIComponent(was.name) + "&options=" + encodeURIComponent(options)
+        + "&namespace=" + encodeURIComponent($("imp-ns").value.trim()) + (was.entry ? "&file=" + encodeURIComponent(was.entry) : ""), was.body));
+      if (upload !== was) { send("DELETE", base() + "/" + u.id).catch(() => { /* gone already */ }); return; }
+      forget();
+      upload = Object.assign(u, { entry: u.file, file: was.file, sample: was.sample, body: was.body });
+      show();
+      $("imp-separator").focus();
+    } catch (e) {
+      if (upload !== was) return;
+      $("imp-separator").value = separatorOf(was);
+      status("");
+      fail(e);
+    }
   }
 
   /** "Next file: NAME" while handed-over files wait, else nothing. */
@@ -150,7 +189,10 @@ window.TripleTrailImport = (function () {
         el("span", {}, el("strong", {}, k.class.slice(u.namespace.length) || k.name), el("span", { class: "muted small" }, ` ${u.whole || k.records === "document" ? "" : "first "}${ui.fmtNum(k.sampled)} ${k.records}`)),
         el("select", { "data-kind": k.name, "aria-label": "IRIs of " + k.name },
           el("option", { value: "", selected: !k.key }, k.records === "rows" ? "IRIs from the row number" : k.records === "document" ? "One IRI" : "Blank nodes"),
-          k.columns.map((c) => el("option", { value: c, selected: c === k.key }, "IRIs from " + c))))));
+          k.columns.map((c) => el("option", { value: c, selected: c === k.key }, "IRIs from " + c))),
+        // Values that don't fit the type of their column (#1759).
+        (k.kept || []).map((v) => el("span", { class: "muted small imp-kept" },
+          `${v.column}: ${ui.fmtNum(v.values)} ${v.values === 1 ? "value is" : "values are"} no ${v.datatype} and ${v.values === 1 ? "stays" : "stay"} text`)))));
   }
 
   /** The draft again, with the namespace and key columns on the page. */
@@ -204,17 +246,33 @@ window.TripleTrailImport = (function () {
       out);
   }
 
+  /** The name of what is read, without its extension: the file's, or that of the one in the zip. */
+  const stem = () => (upload.entry || upload.name).split("/").pop().replace(/\.[^.]*$/, "").replace(/[^A-Za-z0-9._-]/g, "_");
+
+  /** What is read of a zipped shapefile, with a choice when the zip holds more than one. */
+  function shapefile(u) {
+    if (!u.entry) return null;
+    if (u.shapefiles.length < 2) return el("p", { class: "muted small", id: "imp-shp" }, "Reads the shapefile " + u.entry + ".");
+    return el("p", { class: "small", id: "imp-shp" },
+      el("label", {}, `Shapefile, of the ${u.shapefiles.length} in the file `,
+        el("select", { onchange: (e) => read(u.file, e.target.value) },
+          u.shapefiles.map((s) => el("option", { value: s, selected: s === u.entry }, s)))));
+  }
+
   function show() {
     const u = upload;
-    const graph = "urn:import:" + u.name.replace(/\.[^.]*$/, "");
+    const graph = "urn:import:" + stem();
     const schemaNames = { xsd: "an XML Schema", "json-schema": "a JSON Schema", openapi: "an OpenAPI document" };
     fill($("imp-work"),
       el("div", { class: "card imp-card" },
         el("div", { class: "toolbar" }, el("h2", {}, u.name),
           el("span", { class: "muted small" }, ui.fmtBytes(u.bytes) + " · " + ui.fmtNum(u.triples) + (u.truncated ? "+" : "") + " triples as Facade-X" + (u.options ? " · " + u.options : "")),
+          separator(),
           el("span", { class: "grow" }),
           el("button", { class: "btn small", type: "button", onclick: () => { forget(); fill($("imp-work")); } }, "Forget the file")),
         u.sample ? el("p", { class: "error", id: "imp-sample" }, `${u.file.name} is ${ui.fmtBytes(u.file.size)}, more than the import keeps in memory: the query is drafted from its first ${ui.fmtBytes(u.bytes)}. Save it as a lift query or download it, and lift the whole file with tripletrail lift or a pipeline.`) : null,
+        shapefile(u),
+        u.warnings?.length ? el("div", { id: "imp-warnings" }, u.warnings.map((w) => el("p", { class: "error" }, w))) : null,
         u.schema ? el("p", { class: "muted small", id: "imp-schema" }, `The file names ${schemaNames[u.schema.kind] || "a schema"}` + (u.schema.location ? ": " + u.schema.location : "") + ". Generating an ontology and shapes from it is a step of its own (schema to RDF).") : null,
         el("details", { open: true }, el("summary", {}, "The file as triples" + (u.truncated ? " (the first ones)" : "")),
           el("pre", { class: "imp-tree", id: "imp-tree" }, u.tree))),
@@ -403,14 +461,14 @@ window.TripleTrailImport = (function () {
     let list = [];
     try { list = JSON.parse(await wsSend("GET", WS) || "{}").workspaces || []; }
     catch (e) { fail(e); return; }
-    const stem = upload.name.replace(/\.[^.]*$/, "");
+    const name = stem();
     const pick = el("select", { id: "imp-ws", "aria-label": "Workspace" },
       el("option", { value: "" }, "A new workspace: lift " + upload.name),
       list.map((w) => el("option", { value: w.id }, w.name || w.id)));
     fill(out, el("h2", {}, "Save as lift query"),
-      el("p", { class: "muted small" }, `Writes lift/${stem}.rq, reading lift/${upload.name}` + (upload.sample ? "" : ", the file beside it") + `, and a lift step into graph ${$("imp-graph").value.trim()} in the workspace's pipeline.yaml.`),
+      el("p", { class: "muted small" }, `Writes lift/${name}.rq, reading lift/${upload.name}` + (upload.sample ? "" : ", the file beside it") + `, and a lift step into graph ${$("imp-graph").value.trim()} in the workspace's pipeline.yaml.`),
       el("div", { class: "sb-actions" }, el("label", {}, "Workspace ", pick),
-        el("button", { class: "btn primary", type: "button", id: "imp-ws-save", onclick: () => saveInto(pick.value, stem) }, "Save")),
+        el("button", { class: "btn primary", type: "button", id: "imp-ws-save", onclick: () => saveInto(pick.value, name) }, "Save")),
       el("p", { class: "small", id: "imp-ws-msg", role: "status" }));
     out.hidden = false;
   }
@@ -446,7 +504,7 @@ window.TripleTrailImport = (function () {
   /** The query as a lift query: it reads the file by its name instead of the upload. */
   function download() {
     const text = liftQuery(upload.name);
-    const a = el("a", { href: URL.createObjectURL(new Blob([text], { type: "application/sparql-query" })), download: upload.name.replace(/\.[^.]*$/, "") + ".rq" });
+    const a = el("a", { href: URL.createObjectURL(new Blob([text], { type: "application/sparql-query" })), download: stem() + ".rq" });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }

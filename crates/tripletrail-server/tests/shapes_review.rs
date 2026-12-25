@@ -626,7 +626,7 @@ fn a_proposal_validates_the_data_with_the_proposed_shapes() {
         "{text}"
     );
     assert!(
-        text.contains("New results by shape:\n- `[") && text.contains("minCount"),
+        text.contains("New results by shape:\n- `Thing › name`: 1"),
         "{text}"
     );
     // The data stays on the server unless the binding says the forge may list it.

@@ -3,13 +3,13 @@
 //! (planar, in the units of the CRS) unless a function says otherwise.
 
 use crate::functions::{
-    Func, FunctionTable, GEOF, ST, boolean, double, func, geom, integer, num, same_space,
+    Func, FunctionTable, GEOF, ST, boolean, double, func, geom, integer, num, one_space, same_space,
 };
 use crate::literal::{Crs, crs_from_iri, wkt_literal};
 use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geodesic};
 use geo::{
     BooleanOps, BoundingRect, ChaikinSmoothing, Closest, ClosestPoint, Coord, CoordsIter, Geometry,
-    GeometryCollection, HausdorffDistance, InteriorPoint, Line, LineString, MapCoords,
+    GeometryCollection, HausdorffDistance, InteriorPoint, Line, LineString, LinesIter, MapCoords,
     MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw,
     Validation, orient::Direction,
 };
@@ -254,6 +254,26 @@ pub(crate) fn densify(g: &Geometry<f64>, max: f64) -> Geometry<f64> {
         other => other.clone(),
     }
 }
+
+/// The edges of lines and rings.
+pub(crate) fn edges(g: &Geometry<f64>) -> Vec<Line<f64>> {
+    match g {
+        Geometry::LineString(l) => l.lines().collect(),
+        Geometry::MultiLineString(l) => l.iter().flat_map(LineString::lines).collect(),
+        Geometry::Polygon(p) => p.lines_iter().collect(),
+        Geometry::MultiPolygon(p) => p.lines_iter().collect(),
+        Geometry::GeometryCollection(c) => c.0.iter().flat_map(edges).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The length of `edges` together. Infinite or NaN for coordinates too large to add up.
+pub(crate) fn edges_length(edges: &[Line<f64>]) -> f64 {
+    edges.iter().map(|e| e.dx().hypot(e.dy())).sum()
+}
+
+/// The most points `ST_Segmentize` adds to one geometry.
+const SEGMENTIZE_POINTS: f64 = 10_000_000.0;
 
 fn orient(g: &Geometry<f64>, dir: Direction) -> Geometry<f64> {
     match g {
@@ -528,7 +548,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             let mut coords = points(&a.geometry);
             for c in points(&b.geometry) {
                 if coords.last() != Some(&c) {
@@ -592,7 +612,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let geoms = args.iter().map(geom).collect::<Option<Vec<_>>>()?;
             let first = geoms.first()?;
-            geoms.iter().all(|g| same_space(first, g)).then_some(())?;
+            geoms.iter().all(|g| one_space(first, g)).then_some(())?;
             let parts: Vec<Geometry<f64>> = geoms.iter().map(|g| g.geometry.clone()).collect();
             out(collect(parts), &first.crs)
         }),
@@ -699,7 +719,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             let l = shortest_line(&a.geometry, &b.geometry)?;
             out(
                 Geometry::LineString(LineString::new(vec![l.start, l.end])),
@@ -713,7 +733,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (g, b) = (geom(a)?, geom(b)?);
-            same_space(&g, &b).then_some(())?;
+            one_space(&g, &b).then_some(())?;
             if geo::HasDimensions::is_empty(&g.geometry) {
                 return out(g.geometry.clone(), &g.crs);
             }
@@ -849,7 +869,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, d] = args else { return None };
             let g = geom(a)?;
             let d = num(d)?;
-            (d > 0.0).then_some(())?;
+            // Not for a length that is not a number either.
+            (d > 0.0 && edges_length(&edges(&g.geometry)) / d <= SEGMENTIZE_POINTS).then_some(())?;
             out(densify(&g.geometry, d), &g.crs)
         }),
     );
@@ -1020,7 +1041,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             double(a.geometry.hausdorff_distance(&b.geometry))
         }),
     );
@@ -1030,7 +1051,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             double(Euclidean.frechet_distance(line(&a.geometry)?, line(&b.geometry)?))
         }),
     );
@@ -1040,7 +1061,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             double(max_distance(&a.geometry, &b.geometry))
         }),
     );
@@ -1050,7 +1071,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b, d] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             boolean(max_distance(&a.geometry, &b.geometry) <= num(d)?)
         }),
     );
@@ -1062,13 +1083,13 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 [a, b] => (geom(a)?, geom(b)?),
                 [a, b, Term::Literal(p)] => {
                     let (a, b) = (geom(a)?, geom(b)?);
-                    same_space(&a, &b).then_some(())?;
+                    one_space(&a, &b).then_some(())?;
                     use geo::Relate;
                     return boolean(a.geometry.relate(&b.geometry).matches(p.value()).ok()?);
                 }
                 _ => return None,
             };
-            same_space(&a, &b).then_some(())?;
+            one_space(&a, &b).then_some(())?;
             use geo::Relate;
             let m = a.geometry.relate(&b.geometry);
             // The DE-9IM string, row by row (Interior, Boundary, Exterior of a).

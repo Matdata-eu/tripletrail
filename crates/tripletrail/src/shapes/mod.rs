@@ -14,7 +14,9 @@
 //! geometry paths, map colour and zoom, facet kinds, describe groups, keys).
 
 use crate::DatasetProfile;
-use crate::profile::{CLASS_LOOKUPS, ClassProfile, MAX_LINKS_PER_NODE, PropertyProfile};
+use crate::profile::{
+    CLASS_LOOKUPS, ClassProfile, MAX_LINKS_PER_NODE, PropertyProfile, is_geometry_class,
+};
 use oxigraph::model::vocab::{rdf, rdfs, xsd};
 use oxigraph::model::{
     BlankNode, Graph, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef,
@@ -29,7 +31,7 @@ mod turtle;
 pub use atlas::{ATLAS, VALIDITY, from_atlas};
 pub use layers::{
     Override, QUALITY_KEY, SetFile, Upgrade, add_quality, add_rollups, check, check_select,
-    files_of, hide_generated, inline_select, keep_profile, load, mark_most_specific, overlay,
+    files_of, hide_generated, inline_select, keep_profile, lend, load, mark_most_specific, overlay,
     profiled_predicates, upgrade,
 };
 pub use turtle::to_turtle;
@@ -202,8 +204,15 @@ fn local_name(iri: &str) -> &str {
         .unwrap_or(iri)
 }
 
-/// A key from a name: letters, digits, `_` and `-`, made unique among `taken`.
-fn key(name: &str, taken: &mut HashSet<String>) -> String {
+/// The key of a property without `tts:key`: its local name as written, with a `_` for what is
+/// no ASCII letter, digit, `_` or `-`. The generated shapes give this key, and the REST API gives
+/// it to the property shapes of a dataset's own, so a property has one key in both (#1755).
+pub fn property_key(property: &str) -> String {
+    plain_key(local_name(property))
+}
+
+/// `name` as a key: see [`property_key`].
+fn plain_key(name: &str) -> String {
     let mut base: String = name
         .chars()
         .map(|c| {
@@ -217,6 +226,12 @@ fn key(name: &str, taken: &mut HashSet<String>) -> String {
     if base.is_empty() || base.starts_with(|c: char| c.is_ascii_digit()) {
         base.insert(0, '_');
     }
+    base
+}
+
+/// A key from a name ([`plain_key`]), made unique among `taken`.
+fn key(name: &str, taken: &mut HashSet<String>) -> String {
+    let base = plain_key(name);
     let mut key = base.clone();
     let mut n = 2;
     while !taken.insert(key.clone()) {
@@ -276,11 +291,20 @@ fn all_numeric(datatypes: &[NamedNode]) -> bool {
             .all(|d| crate::idtree::is_numeric_datatype(d.as_ref()))
 }
 
-/// Orders numeric datatypes from the narrowest a number is read as: whole numbers, decimals,
-/// then floating point.
-fn number_width(datatype: &NamedNode) -> (u8, String) {
+/// Whether `datatypes` are those of dates, of dates with a time, or of both (#1839).
+fn all_dates(datatypes: &[NamedNode]) -> bool {
+    !datatypes.is_empty()
+        && datatypes
+            .iter()
+            .all(|d| [xsd::DATE, xsd::DATE_TIME, xsd::DATE_TIME_STAMP].contains(&d.as_ref()))
+}
+
+/// Orders the datatypes of numbers from the narrowest a number is read as: whole numbers,
+/// decimals, then floating point; and those of dates: a date, then one with a time.
+fn width(datatype: &NamedNode) -> (u8, String) {
     let width = match datatype.as_ref() {
-        xsd::INTEGER => 0,
+        xsd::INTEGER | xsd::DATE => 0,
+        xsd::DATE_TIME => 2,
         xsd::DECIMAL => 2,
         xsd::DOUBLE => 3,
         xsd::FLOAT => 4,
@@ -289,8 +313,9 @@ fn number_width(datatype: &NamedNode) -> (u8, String) {
     (width, datatype.as_str().to_owned())
 }
 
-/// The datatypes a property shape gives its values: its `sh:datatype`, or the numeric ones of
-/// a list (#1715), the narrowest first. Empty for none, and for a list of others.
+/// The datatypes a property shape gives its values: its `sh:datatype`, or those of a list of
+/// numeric ones (#1715) or of dates and times (#1839), the narrowest first. Empty for none, and
+/// for a list of others.
 pub fn datatypes_of(shapes: &Graph, property: NamedOrBlankNodeRef<'_>) -> Vec<NamedNode> {
     let mut cell = match shapes.object_for_subject_predicate(property, &sh("datatype")) {
         Some(TermRef::NamedNode(n)) if n != rdf::NIL => return vec![n.into_owned()],
@@ -309,21 +334,23 @@ pub fn datatypes_of(shapes: &Graph, property: NamedOrBlankNodeRef<'_>) -> Vec<Na
             _ => break,
         }
     }
-    if out.len() > 1 && !all_numeric(&out) {
+    if out.len() > 1 && !all_numeric(&out) && !all_dates(&out) {
         return Vec::new();
     }
-    out.sort_by_key(number_width);
+    out.sort_by_key(width);
     out.dedup();
     out
 }
 
 /// The one datatype that says what kind of values `datatypes` ([`datatypes_of`]) are: the
-/// only one, or for several numeric ones the type that holds them all.
+/// only one, or for several numeric ones the type that holds them all, and for dates with and
+/// without a time `xsd:dateTime`.
 pub fn common_datatype(datatypes: &[NamedNode]) -> Option<NamedNode> {
     let widest = match datatypes {
         [] => return None,
         [one] => return Some(one.clone()),
-        many => many.iter().map(|d| number_width(d).0).max()?,
+        many if all_dates(many) => return Some(xsd::DATE_TIME.into_owned()),
+        many => many.iter().map(|d| width(d).0).max()?,
     };
     Some(
         match widest {
@@ -363,7 +390,9 @@ pub fn generate(profile: &DatasetProfile) -> Graph {
     let mut colours = PALETTE.iter().cycle();
     // SHACL's own classes (the shapes in the data) are never records (#1499).
     for class in profile.classes.iter().filter(|c| !is_shacl_class(&c.class)) {
-        // An umbrella class's features are drawn as those of its narrower classes.
+        // An umbrella class's features are drawn as those of its narrower classes. The
+        // instances of GeoSPARQL's and Simple Features' classes (`geo:Geometry`, `sf:Point`…)
+        // are the geometries of features, which the map draws as those features.
         let off_map = is_geometry_class(&class.class) || class.umbrella;
         node_shape(
             &mut graph,
@@ -400,17 +429,6 @@ fn is_vocabulary_class(class: &NamedNode) -> bool {
 
 /// The readers that show an ontology's own classes: the rest leave them out (#1499).
 const VOCABULARY_READERS: [Reader; 3] = [Reader::Search, Reader::Describe, Reader::Validation];
-
-/// GeoSPARQL's and Simple Features' classes (`geo:Geometry`, `sf:Point`…): their instances
-/// are the geometries of features, which the map draws as those features.
-fn is_geometry_class(class: &NamedNode) -> bool {
-    [
-        "http://www.opengis.net/ont/geosparql#",
-        "http://www.opengis.net/ont/sf#",
-    ]
-    .iter()
-    .any(|ns| class.as_str().starts_with(ns))
-}
 
 fn node_shape<'a>(
     graph: &mut Graph,
@@ -462,6 +480,12 @@ fn node_shape<'a>(
         // Its features are on the map as its narrower classes, or as the features whose
         // geometries they are.
         add(graph, tts("hiddenFrom"), Reader::Map.iri().into());
+        // Nor are they a layer or a class to search, when each is another resource's (#1815).
+        if class.geometry_nodes {
+            for reader in [Reader::OgcFeatures, Reader::Search] {
+                add(graph, tts("hiddenFrom"), reader.iri().into());
+            }
+        }
     } else {
         if let Some(colour) = colours.next() {
             add(
@@ -636,10 +660,11 @@ fn property_shape_of(
             property.datatypes.iter().map(|(d, _)| d.clone()).collect();
         if let [one] = datatypes.as_slice() {
             add(graph, sh("datatype"), one.clone().into());
-        } else if all_numeric(&datatypes) {
+        } else if all_numeric(&datatypes) || all_dates(&datatypes) {
             // Whole numbers and decimals side by side, as Turtle's `12` and `3.5` are: still
-            // numbers (#1715), as SHACL 1.2's list of datatypes.
-            datatypes.sort_by_key(number_width);
+            // numbers (#1715), as SHACL 1.2's list of datatypes. Dates beside dates with a time
+            // are still dates (#1839).
+            datatypes.sort_by_key(width);
             let head = list(graph, datatypes.into_iter().map(Term::from));
             add(graph, sh("datatype"), head);
         }
@@ -795,20 +820,34 @@ fn in_profiles(shapes: &Graph, shape: NamedOrBlankNodeRef<'_>, profiles: &[Named
         || tagged.any(|p| profiles.iter().any(|q| TermRef::from(q.as_ref()) == p))
 }
 
-/// Whether `node` is a plain SHACL constraint shape of a class (#658): it targets a class,
-/// and it and its property shapes say nothing but SHACL, RDF and RDFS, so it is not written
-/// for a reader (no `tts:` annotation, nor rinf-describe's or DASH's).
-pub(crate) fn is_plain_constraint(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> bool {
+/// Whether `predicate` is of SHACL, RDF or RDFS, which every shape may use: it says nothing to
+/// one reader in particular.
+fn is_plain(predicate: NamedNodeRef<'_>) -> bool {
     const PLAIN: [&str; 3] = [
         SH,
         "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
         "http://www.w3.org/2000/01/rdf-schema#",
     ];
-    let plain = |s: NamedOrBlankNodeRef<'_>| {
-        shapes
-            .triples_for_subject(s)
-            .all(|t| PLAIN.iter().any(|ns| t.predicate.as_str().starts_with(ns)))
-    };
+    PLAIN.iter().any(|ns| predicate.as_str().starts_with(ns))
+}
+
+/// Whether property shape `p` says anything of where or how a page shows its values: an order,
+/// a group, or a word of any other vocabulary than SHACL, RDF and RDFS (#1737).
+pub fn has_layout(shapes: &Graph, p: NamedOrBlankNodeRef<'_>) -> bool {
+    shapes.triples_for_subject(p).any(|t| {
+        !is_plain(t.predicate)
+            || [sh("order"), sh("group")]
+                .iter()
+                .any(|l| t.predicate == l.as_ref())
+    })
+}
+
+/// Whether `node` is a plain SHACL constraint shape of a class (#658): it targets a class,
+/// and it and its property shapes say nothing but SHACL, RDF and RDFS, so it is not written
+/// for a reader (no `tts:` annotation, nor rinf-describe's or DASH's).
+pub(crate) fn is_plain_constraint(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> bool {
+    let plain =
+        |s: NamedOrBlankNodeRef<'_>| shapes.triples_for_subject(s).all(|t| is_plain(t.predicate));
     shapes
         .object_for_subject_predicate(node, &sh("targetClass"))
         .is_some()
@@ -1086,6 +1125,8 @@ mod tests {
             <urn:mixed> sh:datatype ( xsd:decimal xsd:integer ) .
             <urn:whole> sh:datatype ( xsd:int xsd:integer ) .
             <urn:floating> sh:datatype ( xsd:float xsd:integer ) .
+            <urn:dates> sh:datatype ( xsd:dateTime xsd:date ) .
+            <urn:years> sh:datatype ( xsd:gYear xsd:date ) .
             <urn:text> sh:datatype ( xsd:string xsd:integer ) .
             <urn:none> sh:minCount 1 .";
         let mut graph = Graph::new();
@@ -1104,6 +1145,8 @@ mod tests {
         assert_eq!(of("urn:mixed"), (is(xsd::INTEGER), is(xsd::DECIMAL)));
         assert_eq!(of("urn:whole"), (is(xsd::INTEGER), is(xsd::INTEGER)));
         assert_eq!(of("urn:floating"), (is(xsd::INTEGER), is(xsd::DOUBLE)));
+        assert_eq!(of("urn:dates"), (is(xsd::DATE), is(xsd::DATE_TIME)));
+        assert_eq!(of("urn:years"), (None, None));
         assert_eq!(of("urn:text"), (None, None));
         assert_eq!(of("urn:none"), (None, None));
     }

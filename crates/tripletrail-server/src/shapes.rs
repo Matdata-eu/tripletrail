@@ -213,8 +213,9 @@ impl ProfileScope {
         state: &State,
         entry: &Entry,
         params: &Params,
+        view: &View,
     ) -> Result<Option<Self>, HttpError> {
-        let asked = asked(state, entry, params)?;
+        let asked = asked(state, entry, params, view)?;
         if asked.is_empty() {
             return Ok(None);
         }
@@ -236,11 +237,13 @@ impl ProfileScope {
 /// The profiles `params` ask for (`profile=`, IRIs, repeated or comma-separated), sorted and
 /// once each. A profile that the dataset's shapes neither declare (`a tts:Profile`) nor put a
 /// shape in is a 400, so that a typo does not quietly show only the shapes in no profile;
-/// with `preview=`, those the preview's files declare are known too.
+/// with `preview=`, those the preview's files declare are known too. The shapes in the data
+/// count as far as `view` may read them.
 pub(crate) fn asked(
     state: &State,
     entry: &Entry,
     params: &Params,
+    view: &View,
 ) -> Result<Vec<NamedNode>, HttpError> {
     let mut asked = profiles(params)?;
     if asked.is_empty() {
@@ -258,6 +261,14 @@ pub(crate) fn asked(
     if let Some(id) = params.get("preview") {
         let files = crate::tiles::preview_files(entry, id)?;
         known.extend(known_profiles(&own_set(0, &files, None)?));
+    }
+    // So may the shapes in the data (#1922): those the caller may read, so that the answer
+    // tells nothing of a graph they may not.
+    if asked.iter().any(|p| !known.contains(p)) {
+        let data = entry
+            .engine
+            .data_shapes_of(view.graphs.as_ref(), view.rows.as_ref())?;
+        known.extend(data.profiles.iter().cloned());
     }
     if let Some(unknown) = asked.iter().find(|p| !known.contains(p)) {
         return Err(HttpError::bad_request(format!(
@@ -1351,6 +1362,19 @@ fn active(
     if pack.is_some() || data.is_some() || own.is_some() {
         all = shapes::keep_profile(&all, &generated);
     }
+    let uppers: Vec<&Graph> = pack
+        .iter()
+        .map(|(_, g)| g)
+        .chain(data.as_ref().map(|d| &d.graph))
+        .chain(own.as_ref())
+        .collect();
+    // What plain constraint shapes say to a reader, said by the classes' own shapes (#1736,
+    // #1778). A describe page reads every shape of a class itself.
+    if !uppers.is_empty()
+        && reader.is_some_and(|r| !matches!(r, Reader::Validation | Reader::Describe))
+    {
+        all = shapes::lend(&all, &generated, &uppers);
+    }
     // A higher set may keep the generated shapes it does not take over from some readers.
     // The dataset may show only the classes that have a shape (#1481): then every reader.
     let shown = folder.as_deref().is_none_or(generated_shown);
@@ -1358,12 +1382,6 @@ fn active(
         true => Vec::new(),
         false => Reader::ALL.iter().map(|r| r.iri()).collect(),
     };
-    let uppers: Vec<&Graph> = pack
-        .iter()
-        .map(|(_, g)| g)
-        .chain(data.as_ref().map(|d| &d.graph))
-        .chain(own.as_ref())
-        .collect();
     let all = shapes::hide_generated(&all, &generated, &uppers, &every);
     // A set that files each instance under its most specific class only (#448).
     let all = shapes::mark_most_specific(&all, &uppers);

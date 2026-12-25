@@ -25,7 +25,10 @@ writeFileSync(network, readFileSync(join(workspace, "docs", "guide", "data", "ne
   Array.from({ length: 120 }, (_, i) => `ex:P${String(i).padStart(3, "0")} a ex:Pole ; rdfs:label "Pole ${String(i).padStart(3, "0")}" ; ex:height ${i % 7} .`).join("\n") +
   // Two buoys on both sides of the antimeridian, and one far away.
   [["West", 179.99], ["East", -179.99], ["Far", 170]].map(([n, x]) => `\nex:B${n} a ex:Buoy ; rdfs:label "${n} buoy" ;
-    geo:hasGeometry [ geo:asWKT "POINT(${x} -17)"^^geo:wktLiteral ] .`).join("") + "\n");
+    geo:hasGeometry [ geo:asWKT "POINT(${x} -17)"^^geo:wktLiteral ] .`).join("") +
+  // Roads that each also have a narrower class: the map draws those, not Road (#1728).
+  Array.from({ length: 12 }, (_, i) => `\nex:road${i} a ex:Road, ex:${i % 2 ? "Motorway" : "LocalRoad"} ; rdfs:label "Road ${i}" ; ex:lanes ${1 + (i % 4)} ;
+    geo:hasGeometry [ geo:asWKT "LINESTRING(${4 + i / 100} 50.8, ${4 + i / 100} 50.9)"^^geo:wktLiteral ] .`).join("") + "\n");
 const EX = "https://example.org/rail#";
 
 let server;
@@ -139,7 +142,7 @@ test("Map view: the same rows as the table, and Open on the Map page carries the
   assert.deepEqual(q.getAll("Section.maxSpeed"), ["160", "120"]);
   assert.equal(q.get("Section.lengthKm.min"), "20");
   assert.equal(q.get("Section.lengthKm.max"), "60");
-  assert.equal(q.get("hide"), "Buoy,Station");
+  assert.equal(q.get("hide"), "Buoy,LocalRoad,Motorway,Station");
   assert.equal(await page.locator(".sb-map-left").innerText(), "");
   // The Map page opens with those filters: the same 9 sections.
   await to.click();
@@ -158,6 +161,23 @@ test("Map view: the same rows as the table, and Open on the Map page carries the
   await note.waitFor();
   assert.equal(await note.innerText(), "The Map page can't filter by this, so it shows more: from is Brussels-South or from is Mechelen");
   assert.equal(await page.locator("#sb-map-page").getAttribute("aria-describedby"), await note.getAttribute("id"));
+});
+
+test("Open on the Map page: a class drawn under its narrower classes shows their layers (#1728)", async (t) => {
+  const page = await open(t);
+  const refused = [];
+  page.on("response", (r) => { if (r.status() >= 400) refused.push(r.status() + " " + new URL(r.url()).pathname); });
+  await page.goto(link({ class: "Road", where: [{ key: "lanes", op: "is", value: "2" }] }));
+  await count(page).filter({ hasText: "3 of 12 Road" }).waitFor();
+  const note = page.locator(".sb-map-left", { hasText: "The Map page shows Road as" });
+  await note.waitFor();
+  assert.equal(await note.innerText(), "The Map page shows Road as LocalRoad and Motorway.");
+  assert.deepEqual(refused, []);
+  await page.click("#sb-map-page");
+  await page.waitForURL(/\/map\/ds\?/);
+  const q = new URL(page.url()).searchParams;
+  assert.equal(q.get("hide"), "Buoy,Section,Station");
+  assert.deepEqual([q.get("LocalRoad.lanes"), q.get("Motorway.lanes")], ["2", "2"]);
 });
 
 /** The Map view of a class once its map is ready to draw on, and the map's box on the page. */
@@ -235,6 +255,64 @@ test("Drawing: a circle's radius can be changed, and a polygon and a corridor se
   await at(0.5, 0.9);
   await page.keyboard.press("Enter");
   await chips(page).filter({ hasText: /within .* of the line given/ }).waitFor();
+});
+
+test("Drawing: a distance being typed stays when the answer of the search before it arrives", async (t) => {
+  const page = await open(t);
+  const box = await onMap(page, { class: "Station" }, 10);
+  await page.getByRole("button", { name: "Map tools" }).click();
+  await panel(page).getByRole("button", { name: "Circle" }).click();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  await page.route(/\/ds\/search\/results\?.*limit=50/, async (route) => { await held; await route.continue(); });
+  await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.5);
+  await page.waitForTimeout(300);
+  await page.mouse.click(box.x + box.width * 0.35, box.y + box.height * 0.5);
+  await chips(page).filter({ hasText: /within .* km of/ }).waitFor();
+  const metres = panel(page).getByLabel("Distance in metres");
+  await metres.fill("");
+  await metres.pressSequentially("500");
+  const same = await metres.elementHandle();
+  release();
+  await count(page).filter({ hasNotText: "10 of 10 Station" }).waitFor();
+  await page.waitForFunction(() => document.querySelector(".sb-map").dataset.drawn !== "10");
+  assert.ok(await same.evaluate((f) => f.isConnected && f === document.activeElement), "the field was replaced");
+  await page.keyboard.type("000");
+  await page.keyboard.press("Tab");
+  await chips(page).filter({ hasText: "within 500 km of" }).waitFor();
+  await count(page).filter({ hasText: "10 of 10 Station" }).waitFor();
+  assert.equal(await metres.inputValue(), "500000");
+});
+
+test("Drawing: the answer of a search leaves the field with the focus and the button being pressed", async (t) => {
+  const page = await open(t);
+  const box = await onMap(page, { class: "Station" }, 10);
+  await page.getByRole("button", { name: "Map tools" }).click();
+  await panel(page).getByRole("button", { name: "Circle" }).click();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  await page.route(/\/ds\/search\/results\?.*limit=50/, async (route) => { await held; await route.continue(); });
+  await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.5);
+  await page.waitForTimeout(300);
+  await page.mouse.click(box.x + box.width * 0.35, box.y + box.height * 0.5);
+  await chips(page).filter({ hasText: /within .* km of/ }).waitFor();
+  // Chosen, and nothing typed yet when the answer arrives.
+  const metres = panel(page).getByLabel("Distance in metres");
+  await metres.click({ clickCount: 3 });
+  const same = await metres.elementHandle();
+  release();
+  await page.waitForFunction(() => document.querySelector(".sb-map").dataset.drawn !== "10");
+  assert.ok(await same.evaluate((f) => f.isConnected && f === document.activeElement), "the field was replaced");
+  await page.keyboard.type("500000");
+  // Straight to a button: the distance is taken, and so is the click.
+  const polygon = await panel(page).getByRole("button", { name: "Polygon" }).boundingBox();
+  await page.mouse.move(polygon.x + polygon.width / 2, polygon.y + polygon.height / 2);
+  await page.mouse.down();
+  await chips(page).filter({ hasText: "within 500 km of" }).waitFor();
+  await count(page).filter({ hasText: "10 of 10 Station" }).waitFor();
+  await page.mouse.up();
+  assert.equal(await panel(page).getByRole("button", { name: "Polygon" }).getAttribute("aria-pressed"), "true");
+  assert.equal(await metres.inputValue(), "500000");
 });
 
 test("Search in this view: across the antimeridian too", async (t) => {

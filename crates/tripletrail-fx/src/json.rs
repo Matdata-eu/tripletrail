@@ -12,12 +12,13 @@
 //! `float_roundtrip` feature).
 
 use crate::FxError;
-use crate::geo;
+use crate::geo::{self, FileCrs};
 use crate::options::Options;
 use crate::tree::{Sink, escape_iri};
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{NamedNode, NamedOrBlankNode, Term};
 use std::borrow::Cow;
+use tripletrail_geo::{Crs, crs_of_name};
 
 pub(crate) fn triplify(
     bytes: &[u8],
@@ -28,7 +29,12 @@ pub(crate) fn triplify(
     let nulls = options.flag("json.include-null-values", false)?;
     let geo = if options.flag("geo", false)? {
         Some(Geo {
-            crs: geo::crs_prefix(options)?,
+            crs: FileCrs::new(
+                options,
+                "the member crs",
+                || Ok(named_crs(&value)),
+                &mut sink.warnings,
+            )?,
             as_wkt: sink.predicate(geo::AS_WKT.to_owned()),
             has_geometry: sink.predicate(geo::HAS_GEOMETRY.to_owned()),
         })
@@ -58,7 +64,7 @@ struct Json {
 }
 
 struct Geo {
-    crs: String,
+    crs: FileCrs,
     /// The predicates, when the pattern can match them.
     as_wkt: Option<NamedNode>,
     has_geometry: Option<NamedNode>,
@@ -83,12 +89,17 @@ impl Json {
                         sink.key(c, k, o);
                     }
                 }
-                if let Some(g) = &self.geo
+                if let Some(g) = &mut self.geo
                     && let Some(p) = &g.as_wkt
                     && let Some(wkt) = geometry_wkt(value)
                 {
+                    if g.crs.checks()
+                        && let Some((x, y)) = position(value)
+                    {
+                        g.crs.see(x, y, &mut sink.warnings);
+                    }
                     let literal = oxigraph::model::Literal::new_typed_literal(
-                        format!("{}{wkt}", g.crs),
+                        format!("{}{wkt}", g.crs.prefix),
                         NamedNode::new_unchecked(geo::WKT_LITERAL),
                     );
                     sink.emit(c, p, literal.into());
@@ -142,15 +153,46 @@ fn member<'v>(value: &'v Value<'_>, key: &str) -> Option<&'v str> {
     })
 }
 
-/// The WKT of a GeoJSON geometry object.
-fn geometry_wkt(value: &Value<'_>) -> Option<String> {
-    let kind = member(value, "type")?;
+/// The CRS that the member `crs` of a GeoJSON file names, as GeoJSON had it before RFC 7946 and
+/// GDAL writes it: `{"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::25833"}}`.
+/// The error is the name of one that is not known.
+fn named_crs(file: &Value<'_>) -> Option<Result<Crs, String>> {
+    member(file, "type")?;
+    let crs = get(file, "crs").filter(|v| **v != Value::Null)?;
+    let name = get(crs, "properties").and_then(|p| member(p, "name"));
+    Some(match name {
+        Some(name) => crs_of_name(name),
+        None => Err(member(crs, "type").unwrap_or_default().to_owned()),
+    })
+}
+
+/// The first position of a GeoJSON geometry, or of a list of them or of coordinates.
+fn position(value: &Value<'_>) -> Option<(f64, f64)> {
+    match value {
+        Value::Array(items) => match &items[..] {
+            [Value::Number(x), Value::Number(y), ..] => Some((x.parse().ok()?, y.parse().ok()?)),
+            items => items.iter().find_map(position),
+        },
+        Value::Object(_) => ["coordinates", "geometries"]
+            .iter()
+            .find_map(|key| position(get(value, key)?)),
+        _ => None,
+    }
+}
+
+/// The member `key` of an object.
+fn get<'v, 'a>(value: &'v Value<'a>, key: &str) -> Option<&'v Value<'a>> {
     let Value::Object(members) = value else {
         return None;
     };
-    let get = |key: &str| members.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+    members.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+/// The WKT of a GeoJSON geometry object.
+fn geometry_wkt(value: &Value<'_>) -> Option<String> {
+    let kind = member(value, "type")?;
     if kind == "GeometryCollection" {
-        let Value::Array(items) = get("geometries")? else {
+        let Value::Array(items) = get(value, "geometries")? else {
             return None;
         };
         if items.is_empty() {
@@ -159,7 +201,7 @@ fn geometry_wkt(value: &Value<'_>) -> Option<String> {
         let parts: Option<Vec<String>> = items.iter().map(geometry_wkt).collect();
         return Some(format!("GEOMETRYCOLLECTION({})", parts?.join(", ")));
     }
-    geo::geojson_wkt(kind, Some(&coords(get("coordinates")?)))
+    geo::geojson_wkt(kind, Some(&coords(get(value, "coordinates")?)))
 }
 
 fn coords<'a>(value: &'a Value<'_>) -> geo::Coords<'a> {

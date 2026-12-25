@@ -13,7 +13,7 @@
 # real networks are unreachable, because a train cannot change between branches that only meet
 # at a junction pointing away from each other.
 #
-# Use it as the edge sub-select of a pgr SERVICE call, or as the pgr:edgeQuery of a named network.
+# Use it as the edge sub-select of a pgr SERVICE call, or as the tt:edgeQuery of a named network.
 # To route from element E in either direction, pass both "E#fwd" and "E#bwd" as start_vid.
 #
 # Property names and navigability concepts match RINF data published with ERA ontology 3.1
