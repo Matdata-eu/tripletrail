@@ -375,7 +375,7 @@ fn bd72_grid_for(at: usize) -> Option<&'static crate::grid::Grid> {
 
 /// `c` converted by `proj4rs` from `src` to `dst` (radians for longitude/latitude); NaN if
 /// it fails.
-fn proj4(src: &proj4rs::Proj, dst: &proj4rs::Proj, c: (f64, f64)) -> (f64, f64) {
+pub(crate) fn proj4(src: &proj4rs::Proj, dst: &proj4rs::Proj, c: (f64, f64)) -> (f64, f64) {
     let mut p = (c.0, c.1, 0.0);
     match proj4rs::transform::transform(src, dst, &mut p) {
         Ok(()) => (p.0, p.1),
@@ -423,6 +423,18 @@ pub(crate) fn projection(crs: &Crs) -> Option<Projection> {
             None => Projection::Registry(registry(code)?),
         },
     })
+}
+
+/// Whether `crs` is Web Mercator (EPSG:3857), whose unit is a metre at the equator only: 1.6
+/// of them to a metre on the ground in Brussels. A measure in metres is taken on the ground
+/// there (#1795).
+pub fn is_web_mercator(crs: &Crs) -> bool {
+    matches!(crs, Crs::Other(_)) && projection(crs) == Some(Projection::WebMercator)
+}
+
+/// The latitude in degrees of the Web Mercator ordinate `y`.
+pub fn web_mercator_latitude(y: f64) -> f64 {
+    inverse(Projection::WebMercator, Coord { x: 0.0, y }).y
 }
 
 /// Metres in one unit of a projected CRS's coordinates: 1 for the projections computed here,

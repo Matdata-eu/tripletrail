@@ -1,5 +1,5 @@
 //! End-to-end tests of SHACL-SPARQL constraints and SHACL-AF rules as edge filters
-//! (`pgr:shapes`), and of `rail:shaclRules`: trucks under bridges whose clearance, less a
+//! (`tt:shapes`), and of `tt:shaclRules`: trucks under bridges whose clearance, less a
 //! safety margin set by the bridge's owner, must be above the truck.
 
 use std::time::Duration;
@@ -13,7 +13,7 @@ PREFIX ex: <http://example.com/>
 PREFIX osm: <https://wiki.openstreetmap.org/wiki/Key:>
 PREFIX sh: <http://www.w3.org/ns/shacl#>
 PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
-PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 "#;
 
 /// Roads, usable both ways:
@@ -154,7 +154,7 @@ fn rows(e: &Engine, q: &str) -> Result<Vec<Vec<Option<String>>>, String> {
 fn drive(e: &Engine, params: &str) -> Vec<String> {
     let q = format!(
         r#"SELECT ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function rail:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ; {params}
+        [] tt:function tt:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ; {params}
            pgr:seq ?seq ; pgr:edge ?edge .
         {{ SELECT ?id ?source ?target ?cost ?reverse_cost WHERE {{
             ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost .
@@ -179,7 +179,7 @@ fn raise_margin(e: &Engine) {
 fn sparql_constraints_filter_edges() {
     for shapes in ["sparqlShapes", "componentShapes"] {
         let e = engine();
-        let p = format!("pgr:shapes ex:{shapes} ;");
+        let p = format!("tt:shapes ex:{shapes} ;");
         // 4.5 - 0.3 = 4.2 m: the truck fits under the bridge.
         assert_eq!(drive(&e, &p), ["s1", "s2", "s3"], "{shapes}");
         // Cached.
@@ -199,7 +199,7 @@ fn sparql_constraints_filter_edges() {
     ))
     .unwrap();
     assert_eq!(
-        drive(&e, "pgr:shapes ex:componentShapes ;"),
+        drive(&e, "tt:shapes ex:componentShapes ;"),
         ["s1", "s2", "s3"]
     );
 }
@@ -208,13 +208,13 @@ fn sparql_constraints_filter_edges() {
 fn sparql_constraints_call_geo_functions() {
     let e = engine();
     // s1 lies outside the zone: the long way round.
-    assert_eq!(drive(&e, "pgr:shapes ex:zoneShapes ;"), ["s6", "s7"]);
+    assert_eq!(drive(&e, "tt:shapes ex:zoneShapes ;"), ["s6", "s7"]);
 }
 
 #[test]
 fn rules_derive_values_for_constraints() {
     let e = engine();
-    let p = "pgr:shapes ex:ruleShapes ;";
+    let p = "tt:shapes ex:ruleShapes ;";
     assert_eq!(drive(&e, p), ["s1", "s2", "s3"]);
     raise_margin(&e);
     assert_eq!(drive(&e, p), ["s1", "s4", "s5", "s3"]);
@@ -235,8 +235,8 @@ fn rules_can_be_run_and_stored() {
     let e = engine();
     raise_margin(&e);
     let q = r#"SELECT ?s ?p ?o WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-        [] pgr:function rail:shaclRules ; pgr:shapes ex:ruleShapes ;
-           pgr:subject ?s ; pgr:predicate ?p ; pgr:object ?o . } } ORDER BY ?p"#;
+        [] tt:function tt:shaclRules ; tt:shapes ex:ruleShapes ;
+           tt:subject ?s ; tt:predicate ?p ; tt:object ?o . } } ORDER BY ?p"#;
     let triples = rows(&e, q).unwrap();
     assert_eq!(triples.len(), 2, "{triples:?}");
     assert_eq!(triples[0][0].as_deref(), Some("s2"));
@@ -246,8 +246,8 @@ fn rules_can_be_run_and_stored() {
     e.update(&format!(
         r#"{PREFIXES} INSERT {{ GRAPH ex:inferred {{ ?s ?p ?o }} }} WHERE {{
         SERVICE <http://w3id.org/tripletrail/pgr> {{
-        [] pgr:function rail:shaclRules ; pgr:shapes ex:ruleShapes ;
-           pgr:subject ?s ; pgr:predicate ?p ; pgr:object ?o . }} }}"#
+        [] tt:function tt:shaclRules ; tt:shapes ex:ruleShapes ;
+           tt:subject ?s ; tt:predicate ?p ; tt:object ?o . }} }}"#
     ))
     .unwrap();
     let stored = rows(&e, "SELECT * WHERE { GRAPH ex:inferred { ?s ?p ?o } }").unwrap();
@@ -258,12 +258,12 @@ fn rules_can_be_run_and_stored() {
             &e,
             &format!(
                 r#"SELECT ?s WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-                [] pgr:function rail:shaclRules ; {params} pgr:subject ?s . }} }}"#
+                [] tt:function tt:shaclRules ; {params} tt:subject ?s . }} }}"#
             ),
         )
     };
     assert!(run("").is_err());
-    assert!(run("pgr:shapes ex:sparqlShapes ;").is_err());
+    assert!(run("tt:shapes ex:sparqlShapes ;").is_err());
 }
 
 /// Timings on a generated grid (`cargo test --release -p tripletrail --test shacl_sparql --
@@ -336,7 +336,7 @@ fn sparql_on_a_large_grid() {
     let q = |params: &str| {
         format!(
             r#"SELECT ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-            [] pgr:function rail:route ; pgr:start_vid ex:v0_0 ; pgr:end_vid ex:v{m}_{m} ; pgr:directed false ;
+            [] tt:function tt:route ; pgr:start_vid ex:v0_0 ; pgr:end_vid ex:v{m}_{m} ; pgr:directed false ;
                {params} pgr:edge ?edge . {edge_set} }} }}"#,
             m = n - 1
         )
@@ -351,7 +351,7 @@ fn sparql_on_a_large_grid() {
             format!("{DECLARE}{ttl}").as_bytes(),
         )
         .unwrap();
-        let params = format!("pgr:shapes ex:{name} ;");
+        let params = format!("tt:shapes ex:{name} ;");
         let r = rows(&e, &q(&params)).unwrap();
         let s = e.last_routing_stats();
         println!(
@@ -378,7 +378,7 @@ fn failing_queries_are_errors() {
     )
     .unwrap();
     let q = r#"SELECT ?edge WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
-        [] pgr:function rail:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ; pgr:shapes ex:badShapes ;
+        [] tt:function tt:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ; tt:shapes ex:badShapes ;
            pgr:edge ?edge .
         { SELECT ?id ?source ?target ?cost WHERE { ?id ex:from ?source ; ex:to ?target ; ex:len ?cost } } } }"#;
     assert!(rows(&e, q).is_err());

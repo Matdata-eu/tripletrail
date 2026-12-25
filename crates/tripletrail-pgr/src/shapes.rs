@@ -1,6 +1,6 @@
-//! `pgr:shapes` and `pgr:vehicle`: SHACL shapes as an edge filter.
+//! `tt:shapes` and `tt:vehicle`: SHACL shapes as an edge filter.
 //!
-//! Each edge's focus node (`?id`, or the column `pgr:focus` names) is validated against the
+//! Each edge's focus node (`?id`, or the column `tt:focus` names) is validated against the
 //! shapes of a named graph, or against the shapes a vehicle's compatibility rules compile to,
 //! reading the store's data; edges whose focus node does not conform are left out of the
 //! search. When the shapes graph has SHACL-AF rules, they run first, in memory, and validation
@@ -181,7 +181,7 @@ pub(crate) fn rejects(
     Ok((disabled, reads))
 }
 
-/// The graph the shapes validate and read vehicles in: `pgr:data_graph`, else the default
+/// The graph the shapes validate and read vehicles in: `tt:data_graph`, else the default
 /// graph, which is every graph read as one when the store's default graph is their union
 /// (#949).
 fn data_graph(store: &Dataset, union: bool, request: &Request) -> StoreGraph {
@@ -192,7 +192,7 @@ fn data_graph(store: &Dataset, union: bool, request: &Request) -> StoreGraph {
     }
 }
 
-/// The checks a request asks for (`pgr:shapes`, `pgr:vehicle`), with what they read.
+/// The checks a request asks for (`tt:shapes`, `tt:vehicle`), with what they read.
 struct Checks {
     checks: Vec<Check>,
     /// What the shapes graph's rules infer, kept in memory.
@@ -265,9 +265,9 @@ fn checks(
                 None => "the default graph".to_owned(),
             };
             return Err(PgrError::Request(format!(
-                "pgr:vehicle {vehicle} has none of the values the rules of graph {rules} compare \
+                "tt:vehicle {vehicle} has none of the values the rules of graph {rules} compare \
                  (read in {read} and in the rules graph), so nothing would be checked; give \
-                 the vehicle's graph as pgr:data_graph, or load it into the default graph"
+                 the vehicle's graph as tt:data_graph, or load it into the default graph"
             )));
         }
         let shapes = Shapes::compile_with(&compiled.graph, std::slice::from_ref(&compiled.shape))
@@ -298,7 +298,7 @@ fn checks(
     })
 }
 
-/// The focus node of every row of the network (`?id`, or the `pgr:focus` column), as an
+/// The focus node of every row of the network (`?id`, or the `tt:focus` column), as an
 /// index into the distinct focus nodes, in the order they first come.
 fn foci<'n>(
     network: &'n Network,
@@ -311,7 +311,7 @@ fn foci<'n>(
                 .as_ref()
                 .and_then(|x| x.names.iter().position(|n| n == name))
                 .ok_or_else(|| {
-                    PgrError::Request(format!("pgr:focus: the edge set does not project ?{name}"))
+                    PgrError::Request(format!("tt:focus: the edge set does not project ?{name}"))
                 })?,
         ),
         None => None,
@@ -385,8 +385,8 @@ fn validate(
     Ok(out)
 }
 
-/// `rail:compatibilityShapes`: the shapes a vehicle's rules compile to, one row per triple
-/// (`pgr:subject`, `pgr:predicate`, `pgr:object`).
+/// `tt:compatibilityShapes`: the shapes a vehicle's rules compile to, one row per triple
+/// (`tt:subject`, `tt:predicate`, `tt:object`).
 pub(crate) fn compatibility_table(
     store: &Dataset,
     union: bool,
@@ -408,9 +408,9 @@ pub(crate) fn compatibility_table(
     Ok(triple_rows(compiled.graph.iter()))
 }
 
-/// `rail:shaclRules`: the triples the SHACL-AF rules of the `pgr:shapes` graph infer from the
-/// default graph (or `pgr:data_graph`), one row per triple (`pgr:subject`, `pgr:predicate`,
-/// `pgr:object`). Nothing is written: `INSERT ... WHERE { SERVICE ... }` stores them.
+/// `tt:shaclRules`: the triples the SHACL-AF rules of the `tt:shapes` graph infer from the
+/// default graph (or `tt:data_graph`), one row per triple (`tt:subject`, `tt:predicate`,
+/// `tt:object`). Nothing is written: `INSERT ... WHERE { SERVICE ... }` stores them.
 pub(crate) fn rules_table(
     store: &Dataset,
     union: bool,
@@ -445,7 +445,7 @@ fn triple_rows<'a>(triples: impl Iterator<Item = oxigraph::model::TripleRef<'a>>
         .collect()
 }
 
-/// The columns of `rail:compatibilityReport`. `seq` and `agg_cost` are those of route mode's
+/// The columns of `tt:compatibilityReport`. `seq` and `agg_cost` are those of route mode's
 /// steps (#953), unbound in edge mode; `conforms` is whether the row's edge passes.
 pub(crate) const REPORT_COLUMNS: &[&str] = &[
     "edge",
@@ -472,7 +472,7 @@ struct Reporter<'a> {
     evaluator: &'a Evaluator,
     data: StoreGraph,
     checks: Checks,
-    /// The edges `pgr:constraint` rejects.
+    /// The edges `tt:constraint` rejects.
     rejected: Option<Vec<bool>>,
     /// The focus node of each row of the network, as an index in `foci`.
     row_focus: Vec<Option<u32>>,
@@ -516,7 +516,7 @@ impl<'a> Reporter<'a> {
         })
     }
 
-    /// The row of an edge that `pgr:constraint` rejects.
+    /// The row of an edge that `tt:constraint` rejects.
     fn constraint_row(&self, edge: u32, focus: Option<&Term>) -> Row {
         let mut row = vec![None; REPORT_COLUMNS.len()];
         row[0] = Some(self.network.graph.edges[edge as usize].clone());
@@ -525,7 +525,7 @@ impl<'a> Reporter<'a> {
             .request
             .constraint
             .as_ref()
-            .map(|c| Literal::from(format!("pgr:constraint {c} is false")).into());
+            .map(|c| Literal::from(format!("tt:constraint {c} is false")).into());
         row[CONFORMS] = Some(Literal::from(false).into());
         row
     }
@@ -574,11 +574,11 @@ impl<'a> Reporter<'a> {
     }
 }
 
-/// `rail:compatibilityReport`, edge mode (#952): for every edge of the network that the
+/// `tt:compatibilityReport`, edge mode (#952): for every edge of the network that the
 /// request's filter would leave out, one row per failing result ([`REPORT_COLUMNS`]): the
-/// edge, its focus node, the rule (the `compat:Rule`, or the shape of `pgr:shapes`), the
+/// edge, its focus node, the rule (the `compat:Rule`, or the shape of `tt:shapes`), the
 /// path, the edge's value (one row each; unbound when it has none), the vehicle's value
-/// (one row each) and the message. An edge `pgr:constraint` rejects has a row with the
+/// (one row each) and the message. An edge `tt:constraint` rejects has a row with the
 /// constraint as message. In the order of the edges, at most `limit` rows: validation stops
 /// once that many are found.
 pub(crate) fn report_table(
@@ -634,7 +634,7 @@ pub(crate) fn report_table(
     Ok(out)
 }
 
-/// `rail:compatibilityReport`, route mode (#953): for each step of a route found without the
+/// `tt:compatibilityReport`, route mode (#953): for each step of a route found without the
 /// rules (`steps`: the edge's id in the network and the cost of the route up to it), one row
 /// with `seq`, `edge`, `agg_cost` and `conforms`, then one row per failing result of its
 /// edge, as in edge mode, with the same `seq` and `agg_cost`.

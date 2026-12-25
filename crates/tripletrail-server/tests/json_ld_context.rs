@@ -79,6 +79,15 @@ fn the_command_line_names_the_remote_context_and_the_way_out() {
     for args in [
         &["convert", "remote.jsonld", "--to", "ttl"][..],
         &["load", "--location", "db", "remote.jsonld"],
+        &[
+            "query",
+            "--store",
+            "oxigraph",
+            "--data",
+            "remote.jsonld",
+            "--query",
+            "ASK {}",
+        ],
         &["query", "--data", "remote.jsonld", "--query", "ASK {}"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))

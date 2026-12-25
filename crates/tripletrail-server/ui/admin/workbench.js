@@ -927,6 +927,7 @@ ex:OrderShape a sh:NodeShape ;
   function table(name, holder, options) {
     if (tables[name]) { try { tables[name].destroy(); } catch (e) { /* gone */ } }
     tables[name] = new window.Tabulator(holder, { layout: "fitDataStretch", maxHeight: "100%", placeholder: "Nothing", ...options });
+    tables[name].on("tableBuilt", () => window.TripleTrailKit.gridRoles(holder));
     return tables[name];
   }
   // Tabulator puts a string a formatter returns into the page as HTML: text from the data goes in
@@ -1770,6 +1771,7 @@ steps:
         el("p", { class: "small" }, ...s.files.flatMap((f, i) => [i ? " " : null, link(f)]),
           s.graph ? el("span", { class: "muted" }, " → ", el("code", {}, s.graph)) : null),
         r && r.status === "waiting" ? waitingStep(s) : r && r.error ? el("p", { class: "error small" }, r.error) : null,
+        ((r && r.warnings) || []).map((w) => el("p", { class: "warn small" }, w)),
         r && r.results ? el("p", { class: "small" }, "Validation results: " + (Object.entries(r.results).map(([k, n]) => `${ui.fmtNum(n)} ${k}`).join(", ") || "none")
           + ` (stops at ${r.failOn})`) : null,
         r && r.triples != null ? el("p", { class: "small muted" }, `${ui.fmtNum(r.triples)} triples ${s.kind === "export" ? "written" : "inferred"}`) : null,

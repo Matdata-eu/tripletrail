@@ -335,19 +335,34 @@ impl ReadableGraphs {
 const SCOPED_SERVICES: [&str; 4] = [ST_SERVICE, WINDOW_SERVICE, PATH_SERVICE, PGR_SERVICE];
 
 /// The parameters of the pgr or path service at `iri` that take a variable bound by the
-/// pattern before the SERVICE (#785), as full IRIs, by the vertices they give (starts, ends),
+/// pattern before the SERVICE (#785), as full IRIs in each
+/// namespace they are read in (#1934), by the vertices they give (starts, ends),
 /// and the vehicle of the pgr service (#952).
 fn bound_parameters(iri: &str) -> Option<&'static [&'static [&'static str]]> {
     match iri {
         PGR_SERVICE => Some(&[
             &[
+                "http://w3id.org/tripletrail/fn#start_vid",
                 "http://w3id.org/tripletrail/pgr#start_vid",
+                "http://w3id.org/tripletrail/rail#start_vid",
+                "http://w3id.org/tripletrail/fn#root_vid",
                 "http://w3id.org/tripletrail/pgr#root_vid",
+                "http://w3id.org/tripletrail/rail#root_vid",
+                "http://w3id.org/tripletrail/fn#root_vertex",
                 "http://w3id.org/tripletrail/pgr#root_vertex",
+                "http://w3id.org/tripletrail/rail#root_vertex",
             ],
-            &["http://w3id.org/tripletrail/pgr#end_vid"],
+            &[
+                "http://w3id.org/tripletrail/fn#end_vid",
+                "http://w3id.org/tripletrail/pgr#end_vid",
+                "http://w3id.org/tripletrail/rail#end_vid",
+            ],
             // One run per vehicle (#952).
-            &["http://w3id.org/tripletrail/pgr#vehicle"],
+            &[
+                "http://w3id.org/tripletrail/fn#vehicle",
+                "http://w3id.org/tripletrail/pgr#vehicle",
+                "http://w3id.org/tripletrail/rail#vehicle",
+            ],
         ]),
         PATH_SERVICE => Some(&[
             &["http://w3id.org/tripletrail/path#source"],
@@ -844,7 +859,7 @@ impl Error {
                 || matches!(e.downcast_ref(), Some(window::WindowError::Request(_)))
                 || matches!(e.downcast_ref(), Some(StError::Request(_)))
                 || matches!(e.downcast_ref(), Some(tripletrail_pgr::PgrError::Request(_)))
-                // A SERVICE in a service's own query (a stored pgr:edgeQuery, #861), where
+                // A SERVICE in a service's own query (a stored tt:edgeQuery, #861), where
                 // no handler answers it.
                 || matches!(
                     e.downcast_ref(),
@@ -1648,6 +1663,15 @@ impl Engine {
             .as_ref()
             .ok_or_else(|| Error::Request("This engine reads no Facade-X sources".to_owned()))?;
         fx.graph(iri).map_err(|e| Error::Request(e.to_string()))
+    }
+
+    /// What was found in the Facade-X sources read since the last call that their reader should
+    /// know, though they were read (see [`FxService::take_warnings`]).
+    pub fn take_fx_warnings(&self) -> Vec<String> {
+        self.fx
+            .as_ref()
+            .map(FxService::take_warnings)
+            .unwrap_or_default()
     }
 
     /// The same engine, reading `GRAPH <iri>` as `SERVICE <service>` for each `(iri, service)`

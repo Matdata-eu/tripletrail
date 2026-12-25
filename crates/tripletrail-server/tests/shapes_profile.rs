@@ -244,6 +244,100 @@ fn a_describe_page_keeps_the_profile_and_shows_the_same_data() {
     );
 }
 
+/// #1922: the shapes in the data declare and name profiles too. A caller who may not read
+/// their graph gets the same answer as for a profile that nobody knows.
+#[test]
+fn a_profile_of_the_shapes_in_the_data_is_known_to_who_may_read_them() {
+    use tripletrail_server::auth::{sha256, to_hex};
+    let dir = tripletrail_testdir::tempdir("shapes-profile-data");
+    std::fs::write(
+        dir.join("ds.ttl"),
+        "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+         @prefix ex: <https://example.org/policies/> .
+         ex:M a sg:Policy ; sg:group \"modeller\" ; sg:readGraph <urn:data> , <urn:model> .
+         ex:C a sg:Policy ; sg:group \"contractor\" ; sg:readGraph <urn:data> .",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [
+                {{"sha256": "{}", "agent": "https://example.org/people/m", "groups": ["modeller"]}},
+                {{"sha256": "{}", "agent": "https://example.org/people/c", "groups": ["contractor"]}}]}},
+                "datasets": {{"kg": {{"policies": ["ds.ttl"]}}}}}}"#,
+            to_hex(&sha256(b"m")),
+            to_hex(&sha256(b"c"))
+        ),
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::TriG,
+            br#"@prefix ex: <http://example.com/> .
+                @prefix sh: <http://www.w3.org/ns/shacl#> .
+                @prefix tts: <http://w3id.org/tripletrail/shapes#> .
+                GRAPH <urn:data> { ex:p1 a ex:Painting . ex:t1 a ex:Statue . }
+                GRAPH <urn:model> {
+                    ex:Curators a tts:Profile ; sh:name "Curators" .
+                    ex:Empty a tts:Profile .
+                    ex:PaintingShape a sh:NodeShape ; sh:targetClass ex:Painting ;
+                        tts:inProfile ex:Curators .
+                    ex:StatueShape a sh:NodeShape ; sh:targetClass ex:Statue ;
+                        tts:inProfile ex:Named .
+                }"#
+            .as_slice(),
+        )
+        .unwrap();
+    engine.set_union_default_graph(true);
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            location: Some(dir.join("data")),
+            auth_config: Some(dir.join("guard.json")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let get = |key: &str, path: &str, profile: &str| {
+        let r = ureq::get(&format!(
+            "{base}/kg/{path}{}",
+            enc(&format!("{EX}{profile}"))
+        ))
+        .set("Authorization", &format!("Bearer {key}"))
+        .call();
+        match r {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let paths = [
+        "search/classes?profile=".to_owned(),
+        format!("describe?iri={}&profile=", enc(&format!("{EX}p1"))),
+        "tiles/style.json?profile=".to_owned(),
+    ];
+    for path in &paths {
+        // Declared and used, only used, and only declared.
+        for profile in ["Curators", "Named", "Empty"] {
+            let (code, body) = get("m", path, profile);
+            assert_eq!(code, 200, "{path}{profile}: {body}");
+        }
+        for (key, profile) in [("m", "Typo"), ("c", "Typo"), ("c", "Curators")] {
+            let (code, body) = get(key, path, profile);
+            assert_eq!(code, 400, "{key} {path}{profile}: {body}");
+            assert_eq!(body.trim(), format!("Unknown profile <{EX}{profile}>"));
+        }
+    }
+    // The classes of the profile, and not those of another.
+    let (_, body) = get("m", &paths[0], "Curators");
+    assert!(body.contains("Painting"), "{body}");
+    assert!(!body.contains("Statue"), "{body}");
+}
+
 #[test]
 fn a_profile_never_shows_more_or_less_than_the_caller_may_read() {
     use tripletrail_server::auth::{sha256, to_hex};

@@ -78,8 +78,30 @@ function takeVersion(v) {
   if (!v || v === tileVersion) return;
   const before = tileVersion;
   tileVersion = v;
-  const source = before && map && map.getSource("tripletrail");
-  if (source && source.tiles) source.setTiles(source.tiles.map(withVersion));
+  if (before) styled((m) => setTiles(m, m.getSource("tripletrail").tiles.map(withVersion)));
+}
+/** Runs `f` with the map once it has its style: at once, or as soon as it has. A colour or a
+ *  filter picked before that would find no layer to go to, and be lost. */
+function styled(f) {
+  const m = map;
+  if (!m) return;
+  if (m.getSource("tripletrail")) f(m);
+  else m.once("style.load", () => { if (m === map) f(m); });
+}
+/** Asks the tiles of map `m` at `urls`. MapLibre doesn't ask a tile again that was still on its
+ *  way from the old address, so with any of those they are set once more when all have come. */
+function setTiles(m, urls) {
+  const source = m.getSource("tripletrail");
+  const late = !m.isSourceLoaded("tripletrail");
+  source.setTiles(urls);
+  if (!late) return;
+  const again = () => {
+    const current = m === map && source.tiles === urls;
+    if (current && !m.isSourceLoaded("tripletrail")) return;
+    m.off("sourcedata", again);
+    if (current) source.setTiles(urls);
+  };
+  m.on("sourcedata", again);
 }
 /** Asks the dataset's tile version, every 30 s while the page is visible and when it shows again. */
 function followVersion(ds) {
@@ -358,16 +380,18 @@ async function render(shared, args) {
   // A view picked: its layers, filters and colours, on the map as it is.
   const apply = (next) => {
     Object.assign(state, next);
-    for (const c of collections) {
-      for (const [kind, property] of [["fill", "fill-color"], ["line", "line-color"], ["point", "circle-color"]]) {
-        const id = c.id + "-" + kind;
-        if (!map.getLayer(id)) continue;
-        map.setLayoutProperty(id, "visibility", state.hidden.has(c.id) ? "none" : "visible");
-        map.setPaintProperty(id, property, c.color);
-      }
-    }
     const q = filterQuery(state.chosen, state.colors, state.area);
-    map.getSource("tripletrail").setTiles([withQuery(withVersion(tiles), q)]);
+    styled((m) => {
+      for (const c of collections) {
+        for (const [kind, property] of [["fill", "fill-color"], ["line", "line-color"], ["point", "circle-color"]]) {
+          const id = c.id + "-" + kind;
+          if (!m.getLayer(id)) continue;
+          m.setLayoutProperty(id, "visibility", state.hidden.has(c.id) ? "none" : "visible");
+          m.setPaintProperty(id, property, c.color);
+        }
+      }
+      setTiles(m, [withQuery(withVersion(tiles), q)]);
+    });
     writeState(state);
     legend(layers, collections, name, tiles, state);
   };
@@ -375,10 +399,10 @@ async function render(shared, args) {
   state.onlyShaped = !!style.metadata && style.metadata["tripletrail:generatedShapes"] === false;
   viewPicker(views, state.views, collections, state, apply);
   legend(layers, collections, name, tiles, state);
-  const zoomNote = () => {
+  zoomNote = () => {
     const z = map.getZoom();
     for (const row of layers.querySelectorAll("[data-min]")) row.classList.toggle("map-off", z < Number(row.dataset.min));
-    status.textContent = `zoom ${z.toFixed(1)}`;
+    status.textContent = `zoom ${z.toFixed(1)}` + (seeking ? ", finding where the data is…" : "");
   };
   map.on("zoomend", zoomNote);
   map.on("load", zoomNote);
@@ -852,8 +876,7 @@ function legend(target, collections, ds, tiles, state) {
   };
   const refilter = () => {
     const q = filterQuery(chosen, colors, state.area);
-    const source = map && map.getSource("tripletrail");
-    if (source) source.setTiles([withQuery(withVersion(tiles), q)]);
+    styled((m) => setTiles(m, [withQuery(withVersion(tiles), q)]));
     writeState(state);
     recount();
   };
@@ -872,19 +895,23 @@ function legend(target, collections, ds, tiles, state) {
       const pairs = values.flatMap((v, i) => [v.value, VALUE_COLOURS[i]]);
       color = !f ? c.color : pairs.length ? ["match", ["get", "value"], ...pairs, OTHER_COLOUR] : OTHER_COLOUR;
     }
-    for (const [kind, property] of [["fill", "fill-color"], ["line", "line-color"], ["point", "circle-color"]]) {
-      const id = c.id + "-" + kind;
-      if (map && map.getLayer(id)) map.setPaintProperty(id, property, color);
-    }
+    styled((m) => {
+      for (const [kind, property] of [["fill", "fill-color"], ["line", "line-color"], ["point", "circle-color"]]) {
+        const id = c.id + "-" + kind;
+        if (m.getLayer(id)) m.setPaintProperty(id, property, color);
+      }
+    });
     return values;
   };
   // The eye of each layer, to show it as it turns on or off.
   const eyes = new Map();
   const toggle = (c, on) => {
-    for (const kind of ["fill", "line", "point"]) {
-      const id = c.id + "-" + kind;
-      if (map && map.getLayer(id)) map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
-    }
+    styled((m) => {
+      for (const kind of ["fill", "line", "point"]) {
+        const id = c.id + "-" + kind;
+        if (m.getLayer(id)) m.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+      }
+    });
     if (on) hidden.delete(c.id); else hidden.add(c.id);
     const eye = eyes.get(c.id);
     if (eye) eyeState(eye, c, on);
@@ -1136,23 +1163,48 @@ function startOf(ds) {
   return [zoom, lat, lon].every(Number.isFinite) ? { zoom, center: [lon, lat] } : null;
 }
 
-/** Fits the map to the collections' extents (from the OGC API), or keeps the start view. */
+/** The box of the collections' extents (from the OGC API), or null, and whether some have none:
+ *  the server reads them in the background, and answers without those it has not read yet. */
+async function dataBox(ds) {
+  const out = await getJson(service(ds, "ogc/collections"));
+  let box = null, missing = false;
+  for (const c of out.collections || []) {
+    const b = c.extent && c.extent.spatial && c.extent.spatial.bbox && c.extent.spatial.bbox[0];
+    if (!b || b.length < 4 || !b.every(Number.isFinite)) { missing = true; continue; }
+    box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.max(box[2], b[2]), Math.max(box[3], b[3])] : b.slice(0, 4);
+  }
+  return { box, missing };
+}
+
+/** How long to wait before asking the extents again while some are missing (#1947), in ms. */
+const FIT_AGAIN = [1000, 2000, 4000, 8000];
+let fits = 0; // the fits begun: a new one ends the one before
+let seeking = false; // whether the map waits for the extents to know where the data is
+let zoomNote = () => {};
+
+/** Fits the map to the collections' extents, or keeps the start view. Extents that the server
+ *  does not have yet are asked again, unless the map has been moved meanwhile. */
 async function fit(ds, animate) {
+  const m = map, turn = ++fits;
+  const camera = () => { const c = m.getCenter(); return [c.lng, c.lat, m.getZoom()].join(); };
+  let at = camera(), done = "";
+  const note = (on) => { if (turn === fits && m === map) { seeking = on; zoomNote(); } };
   try {
-    const out = await getJson(service(ds, "ogc/collections"));
-    let b = null;
-    for (const c of out.collections || []) {
-      const bbox = c.extent && c.extent.spatial && c.extent.spatial.bbox && c.extent.spatial.bbox[0];
-      if (!bbox || bbox.length < 4 || !bbox.every(Number.isFinite)) continue;
-      b = b ? [Math.min(b[0], bbox[0]), Math.min(b[1], bbox[1]), Math.max(b[2], bbox[2]), Math.max(b[3], bbox[3])] : bbox.slice(0, 4);
+    for (const wait of [...FIT_AGAIN, 0]) {
+      const { box: b, missing } = await dataBox(ds);
+      if (m !== map || shown !== ds || turn !== fits || camera() !== at) return;
+      const start = startOf(ds);
+      if (b && b.join() !== done && !(start && (b[2] - b[0] >= 180 || b[3] - b[1] >= 90))) {
+        done = b.join();
+        m.fitBounds([[b[0], Math.max(b[1], -85)], [b[2], Math.min(b[3], 85)]], { padding: 40, maxZoom: 16, animate: !!animate });
+        if (animate) return; // the camera is on its way: where it was says nothing of a move
+      } else if (start && !done) m.jumpTo(start);
+      if (!missing || !wait) return;
+      at = camera();
+      note(!b);
+      await new Promise((r) => setTimeout(r, wait));
     }
-    const start = startOf(ds);
-    if (start && (!b || b[2] - b[0] >= 180 || b[3] - b[1] >= 90)) {
-      if (map && shown === ds) map.jumpTo(start);
-      return;
-    }
-    if (b && map && shown === ds) map.fitBounds([[b[0], Math.max(b[1], -85)], [b[2], Math.min(b[3], 85)]], { padding: 40, maxZoom: 16, animate: !!animate });
-  } catch (e) { /* the world view stays */ }
+  } catch (e) { /* the world view stays */ } finally { note(false); }
 }
 
 /** The number of feature `iri` in a generalised low-zoom tile, which carries no IRI. */
@@ -1454,6 +1506,9 @@ function leave() {
   inViewKey = "";
   // Removing the map removes its controls, the tools' key listener with them.
   if (map) { map.remove(); map = null; }
+  fits++;
+  seeking = false;
+  zoomNote = () => {};
   stopVersion();
   tileVersion = null;
   tools = null;

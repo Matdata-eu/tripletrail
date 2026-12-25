@@ -2370,6 +2370,7 @@ mod tests {
             query_memory: None,
             stop: None,
             steps: None,
+            lang: None,
         };
         let version = (1, None);
         keep(&entry, &View::default(), version, "c", empty());

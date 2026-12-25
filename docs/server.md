@@ -374,7 +374,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   TripleTrail's store keeps no such caches and is skipped.
 - `--cors <origin>` (repeatable) allows cross-origin requests from those origins, `--cors`
   alone from every origin. Pages may send `Authorization`, `Content-Type`, `Accept` and `X-API-Key`, and
-  read `X-Result-Incomplete`, `X-Cache`, `X-Truncated`, `Server`, `TripleTrail-Violations` and `TripleTrail-Tile-Version` from answers. Every answer
+  read `X-Result-Incomplete`, `X-Cache`, `X-Truncated`, `Server`, `TripleTrail-Violations`,
+  `TripleTrail-Warning` and `TripleTrail-Tile-Version` from answers. Every answer
   carries `Server: TripleTrail/<version>`, which names the engine so that query tools can
   recognise it: MatGUI's Explain view (from 6.15.0) and YASGUI's explain plugin (from 1.1.0)
   then ask `/{ds}/explain` for the plan.
@@ -383,7 +384,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   of queries and updates the union of all graphs, as Fuseki's `tdb2:unionDefaultGraph`: rules
   without `USING` read every source graph. Inserts without `GRAPH` still go to the real default
   graph, and `FROM` / `USING` keep their own dataset. The `st:`, `window`, `path` and `pgr`
-  services read the union too, including the `pgr:edgeQuery` of a named network stored in a
+  services read the union too, including the `tt:edgeQuery` of a named network stored in a
   named graph (#861). `COPY`, `MOVE` and `ADD DEFAULT TO <g>`
   take the stored default graph, not the union, as Fuseki does. As in Jena,
   `<urn:x-arq:DefaultGraph>` names the stored default graph, with or without the union (#706): in
@@ -409,7 +410,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   refuses to start; see [running it in production](#running-it-in-production).
 - `--network-cache-mb` (2048 by default, 0 for no limit) caps the memory of routing networks
   built from inline edge sub-selects; past it the least recently used are dropped. Named
-  networks (`pgr:network`) are always kept.
+  networks (`tt:network`) are always kept.
 - `--result-cache-mb` (256 by default, 0 turns it off) keeps the results of repeated `SELECT`
   and `ASK` queries per dataset, answered again without evaluating until the next write. The
   `X-Cache` response header says `HIT`, `MISS` (evaluated, kept if it fits in a quarter of
@@ -464,12 +465,12 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (#232): the store's step (`reading`, `sorting`, `writing`, `entailing`), the triples read so
   far, and how much of the file has been read. `Store::load_progress()` gives the same step
   and count to code that loads through the store.
-- When a file is loaded, `tripletrail load` writes a `load step` line for each step of the
+- With `--verbose`, or for a file that took 10 s or more, `tripletrail load` writes a `load step` line for each step of the
   load (`read`, `sort`, `write`, `entail`) with its wall time and the process's peak memory so
   far, each followed by the time its parts kept a thread busy (`read/parse`,
   `read/add terms`, `sort/posg`, `write/dict-0.bin`...) (#730). The other commands that load
-  files (`serve --load`, `validate --data`, ...) write them only for a file that took 10 s or
-  more (#898).
+  files (`serve --load`, `validate --data`, ...) write them for a file that took 10 s or
+  more (#898). Its last line says how many quads the dataset has.
   `Store::load_steps()` gives them to code that loads through the store. See
   [store.md](store.md#where-a-bulk-load-spends-its-time-730).
 - `tripletrail load` (and every command that loads files: `serve --load`, `query --data`,
@@ -733,6 +734,11 @@ An old target that another alias still points at is refused with a `409` naming 
 nothing changes, as `DELETE` refuses an aliased dataset.
 The old version can no longer be swapped back to, so keep a backup if you may want to roll back.
 
+A released version leaves `GET /$/datasets` at once, before it is idle: its running requests still
+read its directory, and the server may still write a last checkpoint of a writable one. So don't
+remove or move the directory yourself when the name leaves the list. Use `delete-files=true`, or
+`DELETE /$/datasets/{name}`, which answers once the server is done with the directory.
+
 Clients always query `/network/sparql`. The alias is created with
 `POST /$/datasets?name=network&alias-of=network_20261106`, or `--alias network=network_20261106` at start.
 
@@ -808,7 +814,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/role/{name}` | 200 `leader` when the server takes writes to the dataset; 503 `follower` (a read replica), `read-only` or `lease-expired` (a leader past its lease's deadline); open without a token, for load balancers ([promotion](#read-replicas)) |
 | `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. While the datasets open, a request for one that isn't open yet answers 503 with `Retry-After`, not 404. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
 | `GET /$/status` | readiness per dataset |
-| `GET /$/server` | version, uptime, settings, datasets, and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live) |
+| `GET /$/server` | version, uptime, settings, datasets, who may change datasets (`changes`: `auth-config`, the callers its configuration lets, `admin-token`, or `open`, anyone), and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live) |
 | `GET /$/datasets` | datasets and aliases, with Fuseki's `ds.name`, `ds.state`, `ds.services` and ours (mode, location, aliases...), and the `title` and `description` the `--catalog` file gives them (on the name, or the alias that names it), which the Datasets page shows |
 | `GET /$/datasets/{name}` | one of them, with triple and graph counts |
 | `GET /$/datasets/{name}/profile` | what the dataset contains, for generated shapes and the map: see [Dataset profile](#dataset-profile) |
@@ -898,7 +904,9 @@ percent-encoded, so a customised set can override it by IRI) with:
 - per property a property shape: `sh:path`, `sh:name` (the property's label, else its local
   name), `sh:nodeKind`, `sh:datatype` or `sh:class` when the values agree (numbers of several
   datatypes, such as `12` and `3.5` in Turtle, give SHACL 1.2's list, `sh:datatype ( xsd:integer
-  xsd:decimal )`, and every reader takes the property as a number, #1715), `sh:in` for a code
+  xsd:decimal )`, and every reader takes the property as a number, #1715; `xsd:date` beside
+  `xsd:dateTime` gives `sh:datatype ( xsd:date xsd:dateTime )`, and every reader takes the
+  property as a date, #1839), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -945,6 +953,10 @@ percent-encoded, so a customised set can override it by IRI) with:
   `era:InfrastructureElement` over operational points, tracks and sections). The sample of the
   first instances tells first; when it says yes, the profile reads every instance's types to
   confirm, as the instances outside the sample may have no other type.
+  A GeoSPARQL or Simple Features class is hidden from OGC API Features and Search too when each of
+  its instances is another resource's geometry (the object of `geo:hasGeometry`,
+  `geo:hasDefaultGeometry`, `geo:defaultGeometry`, `geo:hasCentroid` or `geo:hasBoundingBox`, #1815); features typed `geo:Geometry` themselves, with a WKT of their own, keep their
+  collection.
   The vocabularies' own classes are not records (#1499): SHACL's classes (`sh:NodeShape`,
   `sh:PropertyShape`, SHACL-AF's rules and functions: shapes held in the data) get no
   generated shape, and the classes of OWL, RDF and RDFS (`owl:Class`, `owl:ObjectProperty`,
@@ -996,7 +1008,8 @@ the describe pages (`/{ds}/describe` and the Linked Data pages) and the map's `/
 with the shapes of the profiles asked for, and the links they make (to describe pages, from
 search results and from a describe page to other resources) keep `profile=`, as they keep
 `preview=`. A profile the shapes neither declare (`a tts:Profile`) nor name (`tts:inProfile`)
-is `400 Unknown profile <iri>` (with `preview=`, a profile the preview's files declare is known
+is `400 Unknown profile <iri>` (the shapes in the data count as far as the caller may read
+their graphs (#1922); with `preview=`, a profile the preview's files declare is known
 too), and so is a profile that is not an IRI. A profile chooses
 shapes only: it never hides data that SPARQL gives the same caller, and never shows what the
 caller may not read. What the server keeps from the shapes (a search's classes and their
@@ -1050,9 +1063,10 @@ An entity of no declared class is valid in the period of each `time:hasTime` of 
 `dcat:startDate` or `schema:startDate` to its `dcat:endDate` or `schema:endDate`, and from its
 `schema:validFrom` to its `schema:validThrough`; one of a declared class only by its
 declaration. An entity with none of these is never valid at a time. With `?x a C` in the same
-group, and `C` declared, only `C`'s declaration is read. The OGC API's `datetime` keeps the
-features `tt:validDuring` keeps, so a collection with `tts:validity` or `tts:time` gives the
-same features for `datetime=2026-11-26` as `tt:validAt "2026-11-26"^^xsd:date` does. The
+group, and `C` declared, only `C`'s declaration is read. For a collection with `tts:validity` or `tts:time`, the map's
+`datetime=2026-11-26` keeps the features that `tt:validAt "2026-11-26"^^xsd:date` does. The OGC
+API's items keep those and the features without a time, as [its standard
+asks](#ogc-api--features). The
 declarations are read again when the pack, the own set or the [shapes in the
 data](#shapes-in-the-data) change; outside the server,
 `Engine::set_validity` takes them (`tripletrail::validity::declarations` reads a shapes graph).
@@ -1194,7 +1208,15 @@ Such a plain shape (only SHACL, RDF and RDFS on it and its property shapes, so n
 a reader) is no class of its own for the readers when its classes have another node shape: its
 property shapes and node-level constraints join each of those, so the REST and GraphQL APIs,
 the search and the record forms list the class once, require what it requires, and check a
-write against it (#658); validation applies it through its own target. A replacing shape without `tts:instances`
+write against it (#658); validation applies it through its own target. The `sh:name` and
+`sh:description` it gives a property are those of the property in each of its classes, in place
+of the generated ones (#1736); a name that a class's own shape gives stays. So are the settings
+(`tts:`, a unit) that a change on the Shapes page or a refining shape of the same IRI adds to a
+plain shape, for every class it targets: it stays no class of its own (#1778). A shape written
+for the readers that targets several classes counts for each of them (#1916): one that refines
+changes the shape of each class, which keeps its own key, name and properties, and one that
+replaces them is a class per target, under the class's local name rather than the shape's
+`tts:key` and name, unless a class has a shape of its own. A replacing shape without `tts:instances`
 takes the generated shape's count. A shape with the same IRI and `tts:refines true` changes the
 shape below instead of replacing it: what it says about the node shape replaces the lower
 values of those predicates, each of its property shapes replaces the lower one with the same
@@ -1676,7 +1698,8 @@ curl -X POST -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/jso
   `new` and `gone`: results told apart by their
   [finding key](validation-and-reasoning.md#finding-keys) (focus node, path, value, source
   shape by its stable IRI, constraint component and severity). In the answer, a blank source
-  shape is written out, IRIs are as they are and other terms as in N-Triples. With them come `newByShape` (the 20 shapes with the most new results) and
+  shape is written out, IRIs are as they are and other terms as in N-Triples. The rows by shape
+  give a shape without an IRI a `label` too, its node shape and its name or path ("Section › Maximum speed", #1741). With them come `newByShape` (the 20 shapes with the most new results) and
   `newResults` (the first 20), `goneByShape` and `goneResults` (the same for gone results,
   of which the first 10,000 are kept to list), and `ms`. Results are counted as they are found, some 40 bytes
   for each distinct one (about 75 MB for 3 million results on 1 million nodes); past 4 million
@@ -2083,8 +2106,10 @@ on what earlier runs left in the dataset. It prints each step as it goes on stan
 writes a JSON report to `--report FILE` (standard output by default): per step its `status`
 (`ok`, `failed`, `stopped` by its gate, or `skipped` after one of those), `seconds`,
 `peakMemory` (bytes, Linux), `quadsBefore` and `quadsAfter`, its `files` with their times
-(and triples, for lift), `triples` inferred or exported, and for validate the `results` by
-severity, and for infer its `rules`: each rule run in order with its `pass`, `seconds`,
+(and triples, for lift), `triples` inferred or exported, for validate the `results` by severity,
+its `warnings` if there are any (a list of sentences: a lifted file whose coordinate system is not
+known, or a graph to validate (`data:`) that does not exist, as an earlier step may have had nothing
+to put there; the pipeline goes on), and for infer its `rules`: each rule run in order with its `pass`, `seconds`,
 `focusNodes`, `constructed` and `new` triples, to find the slow ones. It stops at the first step that fails or whose gate stops it, and then exits with
 status 1. `peakMemory` is the process's, so it is the step's only when nothing else runs in
 it. An export or a validation report is written as `NAME.partial` and renamed when
@@ -2984,7 +3009,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
 - `/$/datasets` and `/$/stats` list only the datasets the caller may read, and
   `/.well-known/void` describes only those. `/$/server`, `/$/metrics`, `/$/status` and
   `/$/limits` name every dataset, so with policies they need `tripletrail:admin` or
-  `tripletrail:monitor` (give the Prometheus scraper a key in that group). With policies,
+  `tripletrail:monitor` (give the Prometheus scraper a key in that group). These two groups
+  also see every dataset in `/$/stats` (#1808): counts and sizes, not the data. With policies,
   `/$/tasks` and `/$/backups-list` show anyone else only the tasks and backups of the datasets
   they administer (#1535).
 - `sg:readGraph <g>` (repeatable) lets the caller read only those graphs of the dataset (#201);
@@ -3028,7 +3054,7 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   called: their sub-selects read the same readable graphs as the query, narrowed by its
   `FROM`; path search follows only the edges of those graphs (a `path:graph` outside them has
   no edges), and a routing network is built from them and cached apart for each set of
-  graphs. `pgr:shapes`, `pgr:vehicle`, `pgr:compatibilityShapes` and `pgr:shaclRules`, which
+  graphs. `tt:shapes`, `tt:vehicle`, `tt:compatibilityShapes` and `tt:shaclRules`, which
   check shapes on the store itself, are refused (#203). An update may call the same services:
   their sub-selects read the graphs of its `WHERE` (the readable named graphs, or its `USING`
   narrowed to them), and the operations of one update that call one must read the same
@@ -3126,8 +3152,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   an index of the visible labels alone, ranked as on a store holding only them (#203; see
   [full-text search](full-text-search.md#access-control)). The built-in services (`st:`, the window service, path search and `pgr`)
   read the same view: their sub-selects, the edges path search follows and the networks routing
-  builds hold only the visible rows, and the networks are cached apart per rules. `pgr:shapes`,
-  `pgr:vehicle`, `pgr:compatibilityShapes` and `pgr:shaclRules`, which read the store
+  builds hold only the visible rows, and the networks are cached apart per rules. `tt:shapes`,
+  `tt:vehicle`, `tt:compatibilityShapes` and `tt:shaclRules`, which read the store
   directly, are refused, as are other services and a service called inside another (400). The
   query cache is not used. Compiling the rules stops with the query's timeout. Such a caller may
   also read RDF descriptions (`describe`, Linked Data; a hidden resource is not found, 404)
@@ -3202,7 +3228,7 @@ the API the access pages use:
   it is closed (policies are on and none apply to it); the API keys (label, agent, groups,
   datasets, expiry, and the first 8 hex digits of the hash as an id, never the hash); the
   users (name, agent, groups, datasets, expiry; never the password hash); the
-  groups in use, with how many keys and which policies name them; anonymous access and the
+  groups in use, with how many keys and users are in them and which policies name them; anonymous access and the
   trusted headers.
 - `GET /$/access/datasets/{name}/graphs`: the named graphs, with their triple counts and a
   label (`dct:title` or `rdfs:label` of the graph, in any graph), for the graph access matrix.
@@ -3307,7 +3333,7 @@ Once one dataset has policies, every dataset without any is closed to all but ad
 each dataset its policies before opening one to the public.
 
 The UI's **Access** page (`/$/ui/access`) is built on this API: an overview of the datasets
-(with a warning for the closed ones), the API keys (create one, shown once, or revoke one) and the groups, an anonymous access switch, and per dataset a graph
+(with a warning for the closed ones, and each one's `admins`), the API keys (create one, shown once, or revoke one), the password users (changed in the configuration file) and the groups, an anonymous access switch, and per dataset a graph
 access matrix. Its rows are the graphs (with "All graphs" and the default graph), its columns
 the policies, one per group or agent (a new column makes a policy
 `urn:tripletrail:access:{dataset}:{name}`), and each cell is none, read, add only, read and
@@ -4102,7 +4128,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   [Importing files](#importing-files).
 - **Workbench** (`/$/ui/workbench/{workspace}/{file}`): develop shapes, rules and queries in a
   [workspace](#workbench-workspaces), described below.
-- **Access** (`/$/ui/access`): API keys, groups, anonymous access and who may read and write
+- **Access** (`/$/ui/access`): API keys, users, groups, dataset admins, anonymous access and who may read and write
   each dataset and graph, with a history of the changes (see
   [The access admin API](#the-access-admin-api)). It needs `--auth-config`.
 - **Tasks & backups**: background tasks, and backups with restore.
@@ -4351,7 +4377,8 @@ token prompt and no "view as". Single sign-on for the tools app is in the enterp
 
 **Accessibility (#46).** The tools app is checked against WCAG 2.1 AA in both themes by the
 browser tests (`ui-tests/a11y.mjs`: names, labels, ids, contrast, visible focus, language; and
-axe-core's WCAG 2.0 and 2.1 A and AA rules).
+axe-core's WCAG 2.0 and 2.1 A and AA rules). The admin UI's Server and Records pages and
+the OGC API's items as HTML pass the same rules of axe-core (#1820).
 The Map page's side panel has **Features in view**: the features drawn in view (up to 50,
 by label, with their layer), asked again when the map settles at another view, each opening
 the detail panel. The Explore graph is an SVG `role="group"` of node buttons (each named by
@@ -4438,16 +4465,22 @@ dataset answers 405.
 - `GET /{ds}/import`: `{"maxBytes", "kept", "schemaTools"}`, the largest file it takes
   (`--max-body`, at most 256 MiB), how many files it keeps, and whether the server runs the
   schema tools (`--schema-tools`).
-- `POST /{ds}/import?name=NAME[&options=…][&namespace=IRI]`: the file as the body. `NAME`
+- `POST /{ds}/import?name=NAME[&file=ENTRY][&options=…][&namespace=IRI]`: the file as the body. `NAME`
   (ASCII letters, digits, `.`, `-`, `_`; other names are refused) chooses the format as a file name does; `options` are
   Facade-X options (by default `csv.headers=true` for `.csv` and `.tsv`, with the separator the
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
   a tab, or `%2C` for commas in a `.tsv`, #1733;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
-  Answers 201 with `id`, `name`, `bytes`, `options`, `location` (`upload:NAME`), `tree` (the
+  Of an archive, `file` names the file in it to read. Without it, a zip or tar with Shapefiles
+  is read as its first `.shp`, and another archive gives the names of its files (as one with
+  Shapefiles does with the option `archive.matches`, `media-type` or `triplifier`). A `.shp`,
+  `.shx` or `.dbf` on its own is a 422 that says to send them in one zip.
+  Answers 201 with `id`, `name`, `bytes`, `options`, `file` (the file read in an archive, else
+  `null`), `shapefiles` (the `.shp` files in it), `location` (`upload:NAME`), `tree` (the
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
-  `kinds`, `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
+  `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
+  coordinate system that is [not known](facade-x.md#coordinate-systems)), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
   The lift is drafted from the first records of the file: at most 1,000 rows of a table, items
   of an array or elements of one name, fewer when they are large (`sampled` in each of the
@@ -4479,7 +4512,8 @@ From the first records of the file's Facade-X graph it finds the kinds of record
 rows of a table (named after the file), the XML elements of one name, the objects under one
 JSON or YAML key, and the document itself when it has keys. Each kind becomes a class, each
 column, key or attribute a property, and records in records links under the key or element
-name that holds them. All are named in `namespace` (`https://data.example.org/src/{file}/`
+name that holds them. A feature's geometry (Shapefile, KML, GPX) becomes `geo:hasGeometry` with
+its `geo:asWKT`, named `{record}/geometry`. All are named in `namespace` (`https://data.example.org/src/{file}/`
 when none is given; one that ends in neither `/` nor `#` gets a `/`), the odd name
 percent-encoded. Values the file gives only as text (CSV cells, XML attributes) are typed by
 what all those of the column look like: `xsd:integer` (not with a leading zero), `xsd:decimal`,
@@ -4641,7 +4675,8 @@ the dataset's DASH shapes when it has them (#140).
 
 - **Layout.** A header with the resource's classes, title and IRI, and its actions: Copy IRI,
   Share (copies the page's URL with the open tab, `&tab=<key>`), Open in map
-  (`/$/ui/map/{ds}?feature=<iri>#zoom/lat/lon`, for longitude/latitude geometries), Explore
+  (`/$/ui/map/{ds}?feature=<iri>#zoom/lat/lon`, for geometries that can be put in
+  longitude/latitude), Explore
   (`/$/ui/explore/{ds}?iri=<iri>`) and Export (the documents below, saved as `{local name}.{format}`; in the tools app,
   signed in, fetched with the key, #1360). Then tabs, each a
   `<section class="tab-panel" data-tab="…">`: `overview` (the map and the groups without
@@ -4678,7 +4713,8 @@ the dataset's DASH shapes when it has them (#140).
   A path other than a property or its inverse is followed from the resource reading at most
   100,000 triples (a path of more than 256 nodes, counting shared named paths each time they
   are used, gives no row), and its row's tooltip (and `path` in the JSON) gives it in SPARQL syntax;
-  without `sh:name` the row is labelled with that path in local names. A path that is not well
+  without `sh:name` the row is labelled with that path in local names, and an inverse property's
+  with an arrow (`← from`, #1735). A path that is not well
   formed (a sequence of one, a list that does not end) gives no row. A named node with path
   triples (`ex:parts sh:alternativePath ( ... )`) is that path wherever a path goes, so shape
   files can share paths. Two shapes with the same `tts:key` (or path; for a row of the
@@ -4693,7 +4729,9 @@ the dataset's DASH shapes when it has them (#140).
   title. The rinf-describe terms load as they are: `rd:key` (as `tts:key`), `rd:unit` (written
   after the values; without it, `qudt:hasUnit` as a symbol such as `km/h`), `rd:tab` on a group (the overview first, then each tab as a heading over
   its groups; with groups of the dataset's own shapes, the generic *Attributes* and *Links*
-  groups go to an *Other properties* tab), `rd:class` (only the values of that class), `rd:hidden`, and
+  groups go to an *Other properties* tab; property shapes that only check the data, without
+  `sh:group`, `sh:order` or a term of another vocabulary than SHACL, add their rows to
+  *Attributes* or *Links* and move nothing, #1737), `rd:class` (only the values of that class), `rd:hidden`, and
   `rd:over` with `rd:aggregate` (`count`, `distinct-count`, `range` or `sum` of the path's
   values on the resources `rd:over` reaches, read as rinf-describe reads them: `count` counts
   those resources, a distinct count ends with `none (n)` for the ones without a value, so it
@@ -4862,7 +4900,7 @@ data.
 `GET /{ds}/search/labels?q=…` finds resources by their labels, for a search box: those of the
 classes the `search` reader's shapes offer (`/$/datasets/{ds}/shapes?reader=search`; every
 class with instances when the dataset has no shapes of its own) with a label holding every word
-of `q`, the last as a prefix so it works while typing, case and Latin accents aside, from the
+of `q`, the last as a prefix so it works while typing, case and accents aside, from the
 [full-text index](full-text-search.md). Labels with the fewest other words come first, then by
 score.
 
@@ -4928,7 +4966,9 @@ the link (`?m=`, the JSON below), so links made before keep working. The results
 as a **Table**, as **Cards** or, for a class with `geometry` and a `map` layer, on a **Map**
 (#1288: each row's geometry from the OGC API's item of the class's `map` collection; **Open on the Map page** turns
 `is`, `true`/`false`, number ranges and `contains` into the Map page's link filters and `area`
-into an area of its own, with `rel` and `dist`, and names the rest) (the link's `view`, which the page keeps and does not send);
+into an area of its own, with `rel` and `dist`, and names the rest; for a class that has no layer of
+its own, such as an umbrella class, it shows the layers of the other classes its instances have, found
+with a SPARQL query for their types, and without such a layer there is no link, #1728) (the link's `view`, which the page keeps and does not send);
 **Columns (n)** sets `show`, a click on a header of the name or of a `single` property sets
 `sort`, and they come 50 at a time (`limit=50`, **Show 50 more** asks the next `offset`, up to
 1,000,000). Each result links to its describe page and to Explore. The results' toolbar (#1268) has
@@ -4960,8 +5000,9 @@ reader's shapes, and a limited caller sees only what it can read.
   one the Records page's **Add a column…** adds a property shape to through
   `POST /$/datasets/{ds}/shapes/edit` with `properties`), `count` of instances with an IRI (#1382: blank nodes are not
   records; `blankNodes`: true when the class has members but all are blank nodes), `geometry`,
-  and `properties`, each with `key`,
-  `title`, `path` (SPARQL), `single`, and `kind`: `text`, `number`, `year`
+  and `properties`, each with `key`, `title` (its property shape's `sh:name`: with names in
+  several languages, the one for `lang=…`, or else for the first of `Accept-Language`, #1736),
+  `path` (SPARQL), `single`, and `kind`: `text`, `number`, `year`
   (`xsd:gYear`, #1777), `boolean`, `date` (a date, a date-time or an `xsd:gYearMonth`),
   `reference` (with the `target` class's id), `iri`, `object` or `geometry` (the first step of
   the way the map draws the class's geometry, unless it links to another class: a mast's
@@ -5163,7 +5204,8 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
 - **Collections** are the node shapes the `ogc-features` reader reads
   (`/$/datasets/{ds}/shapes?reader=ogc-features`): each one with an `sh:targetClass` and an
   `tts:geometry` way. Its id is the shape's `tts:key`, its title the shape's name (see
-  `/{ds}/search/classes`). Generated shapes
+  `/{ds}/search/classes`). A shape that targets several classes gives one per class, under the
+  class's local name (#1916). Generated shapes
   give one per class with a geometry; a dataset's own shapes choose the classes, their ids and
   properties, and hide one with `tts:hiddenFrom tts:Reader-OgcFeatures`.
 - **Features** are the class's instances. With `tts:mostSpecificOnly true` on the
@@ -5301,12 +5343,17 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   marked with `tts:time`: `tts:Time-Instant` (it holds then), or
   `tts:Time-Start` and `tts:Time-End` (a missing start or end leaves that side open, so work
   without an end still holds). An instant meets the filter when it is in the interval, a
-  start and end when the two overlap; a feature without any time is left out. Values and
+  start and end when the two overlap. A feature without a time (or without one that can be
+  read) is kept too, as Part 1 asks (requirement 26 C). `tt:validAt`, `tt:validDuring` and the
+  map's tiles and facets leave it out: they ask what is valid then, and nothing says that such a
+  feature is. So a map can count fewer features than `numberMatched` does. Values and
   bounds without a timezone are read at the dataset's `--time-offset` (UTC by default; RFC
   3339 asks for one in `datetime`), and a date with a timezone covers its day in that timezone.
   JSON-FG's `time` and the temporal extent read the `tts:time` marks. Generated shapes mark no
-  time, so `datetime` is ignored until the dataset's own shapes add `tts:validity` or
-  `tts:time`, for example in a file of their own:
+  time. `datetime` then keeps every feature, as Part 1 asks for features without a time
+  (requirement 26 C), and the client is told: the collection's `description` ends with a sentence
+  on it, and the items carry the header `TripleTrail-Ignored: datetime`. To filter, add
+  `tts:validity` or `tts:time` to the dataset's own shapes, for example in a file of their own:
 
   ```turtle
   <urn:tripletrail:shape:http%3A%2F%2Fexample.com%2FWork:http%3A%2F%2Fexample.com%2Ffrom>
@@ -5687,7 +5734,9 @@ contain (generated for other plain and language-tagged strings, such as names):
   filter, which keeps only features with a geometry: ask without it to count them), and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
   from `rdfs:label` or `skos:prefLabel`: the one in the request's language, `lang=…` or else
   the first of `Accept-Language`, then English, then one without a language, then any, without
-  what the shapes' `tts:labelStrip` matches (#260); `count`), with `more` when it has others, and
+  what the shapes' `tts:labelStrip` matches (#260); `count`; the facet's `title` is its shape's
+  `sh:name` in the same language, #1736; values with the same text, such as `160` and `"160"`, are one, as they are to the
+  filters, with their counts added up), with `more` when it has others, and
   `boolean: true` when all of them are `xsd:boolean`, which the map shows as "yes" and "no" (#1636). A facet's
   counts are under the filters of the other facets only, so they show what choosing another of
   its values gives. A range facet instead has `range: true` and the `min` and `max` of its
@@ -5767,7 +5816,7 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   the facets: a collection the caller cannot see is `404`.
 - `/{ds}/tiles/search?q=…` finds the map's features by name, with the
   [full-text index](full-text-search.md): those with a label holding every word of `q` (the
-  last as a prefix, so it works while typing; case and Latin accents aside), labels with the
+  last as a prefix, so it works while typing; case and accents aside), labels with the
   fewest other words first, then by score, at most 5 of a class and 20 in all. Each result has
   `iri`, `label` (the label that matched, without what `tts:labelStrip` matches), `collection`
   and `bbox` (CRS84, around its geometries). The map's warm-up builds the index (or else
@@ -5790,7 +5839,8 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   numbers by their value (#1751), as the OGC API's property filters. A facet lists each number
   once, written the shortest way (`400` for `400.0`). A range takes `{key}.min` and `{key}.max` (either may be left out),
   read as the facet's `sh:datatype` (numbers, or dates and times), and keeps the features with
-  a value within it. `{key}.missing=true` (#591; another value is `400`) keeps the features
+  a value within it. Where a property holds both dates and dates with a time (#1839), the range
+  compares their texts, and a `max` of a day keeps the times of that day. `{key}.missing=true` (#591; another value is `400`) keeps the features
   without a value of the facet, on the facets, the tiles and `/{ds}/tiles/features` alike;
   beside values or a range of the same facet it keeps the features with one of them or with
   none. A filtered collection's tiles are made and kept apart.
@@ -5821,7 +5871,7 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   `graph=IRI`, repeated for up to 100 graphs, the features with triples in one of those named
   graphs (under a union default graph, or a caller's graphs; the filter is a `UNION` of `GRAPH <iri>` patterns, which the id executor answers, #437); `q=words`, the features with a
   literal in the [full-text index](full-text-search.md) that holds every word (up to 8, the
-  last as a prefix; case and Latin accents aside), as `/{ds}/tiles/search` matches them. The
+  last as a prefix; case and accents aside), as `/{ds}/tiles/search` matches them. The
   values of the collection's `tts:Facet-Text` facets are its text too (#820): the full-text
   index covers the last property of each text facet's path in the dataset's own shape set or
   shape pack (not in the shapes generated from the data), besides `--text-properties` (set again, and the index made again on the next search, when the
@@ -5922,23 +5972,31 @@ curl 'http://localhost:7878/kg/api/v1/OperationalPoint/http%3A%2F%2Fexample.com%
 curl http://localhost:7878/kg/api/openapi.json
 ```
 
-- **Datasets.** `/{ds}/api/v1` lists one dataset per node shape with an `sh:targetClass`: its
+- **Datasets.** `/{ds}/api/v1` lists one dataset per node shape with an `sh:targetClass` (one per class
+  when it targets several, each under its class's name, #1916): its
   `id` (the shape's `tts:key`, else the class's local name in kebab case), title, class, URL
   and `count`, the number of records its list gives: counted as for `/search/classes` (#1738), in
   the graphs a query reads. Generated shapes give every class and property an
-  `tts:key`, its local name as written (`OperationalPoint`, `hasTrackCount`); the kebab-case
-  and camel-case names below are for shapes of the dataset's own that set no key.
+  `tts:key`, its local name as written (`OperationalPoint`, `hasTrackCount`). A property of the
+  dataset's own shapes that sets no key has that same key.
 - **Records.** `GET /{ds}/api/v1/{dataset}` gives a page of the class's instances (IRIs only,
   in the store's order), `GET /{ds}/api/v1/{dataset}/{id}` one of them; `id` is the
   percent-encoded IRI, its slashes too. Under `tts:mostSpecificOnly` (see
   [OGC API Features](#ogc-api--features)), an instance of a more specific dataset's class is a
   record of that dataset only, and a 404 in the others (#534); a `POST` or `PUT` of it to a
   less specific dataset is a 409 that names the more specific one, and `PATCH` and `DELETE` a 404. A record has `id`, `type` (the class) and a key per property shape: its
-  `tts:key`, else the predicate's local name without a leading `has` or `is`, in lower camel
-  case (`id`, `type`, `truncated` and the list parameters get a `_` after them). With `sh:maxCount 1` a key
+  `tts:key`, else the predicate's local name as written, with a `_` for a character that is no
+  ASCII letter, digit, `_` or `-` (`hasTrackGauge`). An inverse path has that name with `_inverse`
+  (`from_inverse`, titled `← from` without a `sh:name`), and another path its `sh:name` in lower camel case
+  (`"lock code"` is `lockCode`), else the key of its last property (`asWKT`); a path that gives no
+  key this way, such as `sh:alternativePath` without a name, or whose key is taken, is left out. `id`,
+  `type`, `truncated` and the list parameters get a `_` after them. The keys are the same at every
+  load, and a property shape without a key on a path that has one adds none and changes none
+  (#1735, #1753, #1755). With `sh:maxCount 1` a key
   has one value, otherwise a list. Numbers and booleans are JSON's own; an IRI whose
   `sh:class` is another dataset's class is a reference `{id, type, label}` (the label from that
-  dataset's `tts:labelPath`); `rdf:langString` values are a language map (`{"en": …, "fr": …}`).
+  dataset's `tts:labelPath`; of labels in several languages, the one in the first language of
+  `Accept-Language`, else in English, then one without a language, then any, #1775); `rdf:langString` values are a language map (`{"en": …, "fr": …}`).
   A key whose values have a node shape (its `sh:node`, else the node shape of its
   `sh:class`) embeds them: a blank node, or an IRI that is no dataset's record, is an object
   with its `type`, the IRI as `id`, and a key per property shape of that node shape
@@ -5974,14 +6032,15 @@ curl http://localhost:7878/kg/api/openapi.json
   `application/ld+json`, `application/json`, `application/geo+json` or `text/csv`, JSON-LD
   otherwise.
 - **Filters and paging.** `?{key}=value` keeps records with that value, compared as text (an
-  IRI for references), a number by its value (`400` finds `400.0`, #1751); `q` keeps those whose label contains the text, regardless of case and of the accents of Latin letters (`koln` finds `Köln`); `bbox`
+  IRI for references), a number by its value (`400` finds `400.0`, #1751); `q` keeps those whose label contains the text, regardless of case and accents (`koln` finds `Köln`), [folded](full-text-search.md#what-is-indexed) as the full-text search does; `bbox`
   (CRS84, `minlon,minlat,maxlon,maxlat`) those whose geometry (the shape's first
   `tts:geometry`) meets the box. `limit` (100 by default, at most 10,000) and `offset` page,
   and a page has `next` and `prev` URLs. An unknown parameter is a 400.
 - **Writes.** Records are written as they are read (a reference as `{"id": …}` or its IRI, a
   language map, JSON numbers, booleans and strings as literals of the key's `sh:datatype` (of a
   list of numeric ones the first that fits, whole numbers before decimals: `18` or `"18"` is an
-  `xsd:integer`, `3.5` an `xsd:decimal`, and `"heavy"` a 422), an
+  `xsd:integer`, `3.5` an `xsd:decimal`, and `"heavy"` a 422; of a list of dates and times
+  likewise, `"2026-12-24"` an `xsd:date` and `"2026-12-24T08:00:00Z"` an `xsd:dateTime`), an
   embedded object without `id` as a new blank node with its keys' values, of the key's
   `sh:class` when it gives no `type`):
   - `POST /{ds}/api/v1/{dataset}` makes a record, its IRI in `id`: 201 with the record and its
@@ -6059,7 +6118,9 @@ curl http://localhost:7878/kg/api/openapi.json
     unknown code, a column the file lacks, a column in `columns` too, or a dataset whose geometry
     is missing or not written through one or two properties is a 400.
 
-  A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. `PUT`, `PATCH` and
+  A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. The tag
+  tells the reader's labels of its references apart, but `If-Match` leaves them aside, so a tag read in one
+  language is good for a write in another (#1775). `PUT`, `PATCH` and
   `DELETE` with `If-Match` (that tag, or `*` for any existing record) are refused with 412
   when the record has changed since: a client that reads, edits and writes back keeps others'
   changes.
@@ -6109,7 +6170,11 @@ curl http://localhost:7878/kg/api/openapi.json
   the same, with `f` and `timeout` (#1305). A write lists the parameters it takes (`dry` and
   `timeout`, and `graph` for a `POST`), its `If-Match`, and its answers: the dry run's `200`,
   `400` for an unknown parameter or a bad body, `403` for a graph the caller may not write or
-  row-level rules, and the write's own (#1430).
+  row-level rules, and the write's own (#1430). On a server with tokens, keys or users,
+  `components.securitySchemes` has `bearerAuth` (and `basicAuth` with password users), each
+  operation that takes credentials lists them in `security`, and its answers have the `401`
+  (#1734): with only an update token, the writes; where anyone may read, credentials are
+  optional for the reads (`{}` in the list). The definition of OGC API Features says the same.
 - **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457, the `Problem` schema):
   `type` (`about:blank`), `title`, `status` and `detail`, such as `No class Nope` or
   `No record https://example.org/rail#NOPE in Station` (the id decoded). A refused write's

@@ -1538,8 +1538,10 @@ ex:sol4 a era:SectionOfLine ; geo:hasGeometry [ geo:asWKT "LINESTRING(4 4,5 5)"^
             vec!["sol2"],
         ),
     ] {
-        assert_eq!(ogc_ids(datetime), expected, "{datetime}");
         assert_eq!(sparql_ids(pattern), expected, "{pattern}");
+        // The items keep the feature without a validity too, as Part 1 asks (#1932).
+        let items = [&expected[..], &["sol4"]].concat();
+        assert_eq!(ogc_ids(datetime), items, "{datetime}");
     }
     // The map's facets (and tiles) read the validity in a FILTER EXISTS that names the class
     // again, so only its declaration is read, for the row at hand.
@@ -1662,8 +1664,21 @@ fn datetime_filters_on_the_time_shapes() {
         ids.sort();
         ids
     };
-    // Without tts:time in the shapes, datetime is ignored.
+    // Without tts:time in the shapes, datetime keeps every feature, as Part 1 asks, and the
+    // collection and the answer say so (#1792).
     assert_eq!(ids("Work", "2020-01-01"), ["w1", "w2", "w3", "w4"]);
+    let no_time = "No property is marked as the features' time (tts:time), so datetime keeps \
+                   all of them.";
+    let description = |c: &str| get(&format!("{ogc}/collections/{c}")).2["description"].clone();
+    assert_eq!(description("Work"), no_time);
+    let ignored = |query: &str| {
+        let page = ureq::get(&format!("{ogc}/collections/Work/items?{query}")).call();
+        page.unwrap()
+            .header("TripleTrail-Ignored")
+            .map(str::to_owned)
+    };
+    assert_eq!(ignored("datetime=2020-01-01").as_deref(), Some("datetime"));
+    assert_eq!(ignored("limit=1"), None);
 
     let shape = |class: &str, property: &str| {
         format!(
@@ -1684,6 +1699,9 @@ fn datetime_filters_on_the_time_shapes() {
     shapes("POST", "/customise").call().unwrap();
     shapes("PUT", "/files/time.ttl").send_string(&time).unwrap();
 
+    assert_eq!(description("Work"), Value::Null);
+    assert_eq!(ignored("datetime=2020-01-01"), None);
+
     // The time span: the earliest start, and an open end while a work has none.
     let work = with_extent(&format!("{ogc}/collections/Work"));
     assert_eq!(
@@ -1698,14 +1716,17 @@ fn datetime_filters_on_the_time_shapes() {
         "{event}"
     );
     // Start and end: the intervals overlap, a date covering its day, no end still open,
-    // no time at all left out.
-    assert_eq!(ids("Work", "2026-02-01"), ["w1"]);
-    assert_eq!(ids("Work", "2026-03-31"), ["w1"]);
-    assert_eq!(ids("Work", "2026-03-31T22:00:00Z/.."), ["w1", "w2", "w4"]);
-    assert_eq!(ids("Work", "2026-04-01/.."), ["w2", "w4"]);
-    assert_eq!(ids("Work", "../2025-12-31"), Vec::<String>::new());
-    assert_eq!(ids("Work", "/2026-01-01"), ["w1"]);
-    assert_eq!(ids("Work", "2030-01-01"), ["w2"]);
+    // the work without any time always there, as Part 1 asks (requirement 26 C, #1932).
+    assert_eq!(ids("Work", "2026-02-01"), ["w1", "w3"]);
+    assert_eq!(ids("Work", "2026-03-31"), ["w1", "w3"]);
+    assert_eq!(
+        ids("Work", "2026-03-31T22:00:00Z/.."),
+        ["w1", "w2", "w3", "w4"]
+    );
+    assert_eq!(ids("Work", "2026-04-01/.."), ["w2", "w3", "w4"]);
+    assert_eq!(ids("Work", "../2025-12-31"), ["w3"]);
+    assert_eq!(ids("Work", "/2026-01-01"), ["w1", "w3"]);
+    assert_eq!(ids("Work", "2030-01-01"), ["w2", "w3"]);
     // An instant: in the interval; a value without a timezone is read as UTC.
     assert_eq!(ids("Event", "2026-02-01"), ["e1", "e2"]);
     assert_eq!(ids("Event", "2026-02-01T11:00:00Z/.."), ["e2"]);
@@ -1714,7 +1735,7 @@ fn datetime_filters_on_the_time_shapes() {
     assert_eq!(ids("Event", "2026-02-01T10:00:00"), ["e1"]);
     assert_eq!(ids("Event", "2026-02-01T11:00:00/.."), ["e2"]);
     // A date with a timezone also ends at the end of its day.
-    assert_eq!(ids("Work", "2026-07-31T20:00:00Z"), ["w2", "w4"]);
+    assert_eq!(ids("Work", "2026-07-31T20:00:00Z"), ["w2", "w3", "w4"]);
     // Bad values are refused.
     for bad in ["soon", "../..", "2026-13-01", "2026-01-01/2026-02-30"] {
         let url = format!(
