@@ -322,7 +322,9 @@ classes is the next step. What the draft cannot keep, such as arrays inside arra
 or the order of an array with repeated values, is named above the triples.
 The cells of a CSV file may be separated by commas, semicolons or tabs: the page finds out from the
 first row, shows it beside the file's name (**Cells separated by**), and drafts the query again when
-you choose another.
+you choose another. Beside it the page says which encoding it read the text in (**Text in**): UTF-8,
+or Windows-1252 for a file that is not UTF-8, as Excel saves "CSV (Comma delimited)" on Windows.
+Windows-1252 holds all of Latin-1 (ISO-8859-1).
 Edit the query, **Preview** the triples it makes, and **Add to the graph** puts them in the
 named graph you give.
 

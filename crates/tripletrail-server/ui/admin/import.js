@@ -121,8 +121,9 @@ window.TripleTrailImport = (function () {
           next()));
         return;
       }
-      const head = await f.slice(0, Math.min(SAMPLE, max)).text();
-      body = new Blob([head.slice(0, head.lastIndexOf("\n") + 1)]);
+      // Bytes, not text: the file may not be in UTF-8.
+      const head = new Uint8Array(await f.slice(0, Math.min(SAMPLE, max)).arrayBuffer());
+      body = new Blob([head.subarray(0, head.lastIndexOf(10) + 1)]);
       sample = true;
     }
     try {
@@ -159,6 +160,19 @@ window.TripleTrailImport = (function () {
   /** Reads the file again with the cells separated by `value`: its coordinates are looked for anew. */
   const reseparate = (value) =>
     reread([...optionsWithout(upload, "csv.delimiter=", "geo."), "csv.delimiter=" + value], "&geometry=guess", "imp-separator", separatorOf);
+
+  /** The encoding a CSV file is read in: its option, else UTF-8. */
+  const encodingOf = (u) => (optionsWithout(u).some((o) => /^charset=(?!utf-?8$)/i.test(o)) ? "windows-1252" : "utf-8");
+
+  /** The encoding of a CSV file, which the server found (#2051), to change. */
+  function encoding() {
+    if (!/\.(csv|tsv)$/i.test(upload.name)) return null;
+    const now = encodingOf(upload);
+    return el("label", { class: "small" }, "Text in ",
+      el("select", { id: "imp-encoding", title: "Another encoding reads the file again and drafts a new query",
+        onchange: (e) => reread([...optionsWithout(upload, "charset=", "geo."), ...(e.target.value === "utf-8" ? [] : ["charset=" + e.target.value])], "&geometry=guess", "imp-encoding", encodingOf) },
+        [["utf-8", "UTF-8"], ["windows-1252", "Windows-1252 (Latin-1)"]].map(([v, name]) => el("option", { value: v, selected: v === now }, name))));
+  }
 
   /** The coordinate system the page's field names: a code alone is an EPSG code. EPSG:4326
    *  and 4258 (ETRS89) are longitude and latitude here, as X and Y are: their own order is the
@@ -313,6 +327,7 @@ window.TripleTrailImport = (function () {
         el("div", { class: "toolbar" }, el("h2", {}, u.name),
           el("span", { class: "muted small" }, ui.fmtBytes(u.bytes) + " · " + ui.fmtNum(u.triples) + (u.truncated ? "+" : "") + " triples as Facade-X" + (u.options ? " · " + u.options : "")),
           separator(),
+          encoding(),
           el("span", { class: "grow" }),
           el("button", { class: "btn small", type: "button", onclick: () => { forget(); fill($("imp-work")); } }, "Forget the file")),
         u.sample ? el("p", { class: "error", id: "imp-sample" }, `${u.file.name} is ${ui.fmtBytes(u.file.size)}, more than the import keeps in memory: the query is drafted from its first ${ui.fmtBytes(u.bytes)}. Save it as a lift query or download it, and lift the whole file with tripletrail lift or a pipeline.`) : null,

@@ -4639,7 +4639,8 @@ dataset answers 405.
   (ASCII letters, digits, `.`, `-`, `_`; other names are refused) chooses the format as a file name does; `options` are
   Facade-X options (by default `csv.headers=true` for `.csv` and `.tsv`, with the separator the
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
-  a tab, or `%2C` for commas in a `.tsv`, #1733;
+  a tab, or `%2C` for commas in a `.tsv`, #1733, and `charset=windows-1252` when the file is not
+  in UTF-8, #2051;
   `spreadsheet.headers=true,spreadsheet.align-headers=true` for `.xlsx`, `.xlsm`, `.xlsb`, `.xls`
   and `.ods`: the first row of each sheet names its columns, #2028;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`, `geo=true` for
