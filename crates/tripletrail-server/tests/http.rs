@@ -889,9 +889,10 @@ fn timeouts_stop_routing_functions() {
         .unwrap();
     let query = r#"
         PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+        PREFIX tt: <http://w3id.org/tripletrail/fn#>
         SELECT (COUNT(*) AS ?n) WHERE {
           SERVICE <http://w3id.org/tripletrail/pgr> {
-            [] pgr:function pgr:pgr_floydWarshall ; pgr:directed false ;
+            [] tt:function pgr:pgr_floydWarshall ; pgr:directed false ;
                pgr:start_vid ?s ; pgr:end_vid ?t ; pgr:agg_cost ?agg .
             { SELECT ?id ?source ?target ?cost WHERE {
                 ?id <http://example.com/from> ?source ; <http://example.com/to> ?target .
@@ -1858,14 +1859,14 @@ fn wrong_parameters_of_the_built_in_services_are_bad_requests() {
             "path:source",
         ),
         (
-            "PREFIX pgr: <http://w3id.org/tripletrail/pgr#> SELECT * { SERVICE <http://w3id.org/tripletrail/pgr> \
-             { [] pgr:function pgr:nope ; pgr:node ?n } }",
+            "PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX tt: <http://w3id.org/tripletrail/fn#> SELECT * { SERVICE <http://w3id.org/tripletrail/pgr> \
+             { [] tt:function pgr:nope ; pgr:node ?n } }",
             "pgr:",
         ),
         // A cost that is not a number (#741).
         (
-            "PREFIX pgr: <http://w3id.org/tripletrail/pgr#> SELECT * { SERVICE <http://w3id.org/tripletrail/pgr> \
-             { [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid <urn:a> ; pgr:end_vid <urn:b> ; pgr:agg_cost ?c . \
+            "PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX tt: <http://w3id.org/tripletrail/fn#> SELECT * { SERVICE <http://w3id.org/tripletrail/pgr> \
+             { [] tt:function pgr:pgr_dijkstra ; pgr:start_vid <urn:a> ; pgr:end_vid <urn:b> ; pgr:agg_cost ?c . \
                { SELECT ?id ?source ?target ?cost { VALUES (?id ?source ?target ?cost) { (<urn:e> <urn:a> <urn:b> \"far\") } } } } }",
             "?cost of edge <urn:e> is not a number (\"far\")",
         ),
@@ -1891,8 +1892,8 @@ fn wrong_parameters_of_the_built_in_services_are_bad_requests() {
                  <http://w3id.org/tripletrail/pgr#edgeQuery> "SELECT ?id ?source ?target ?cost { SERVICE <http://w3id.org/tripletrail/window> { ?id ?source ?target } BIND(1 AS ?cost) }" }"#,
         )
         .unwrap();
-    let query = "PREFIX pgr: <http://w3id.org/tripletrail/pgr#> SELECT * { SERVICE <http://w3id.org/tripletrail/pgr> \
-                 { [] pgr:function pgr:pgr_dijkstra ; pgr:network <urn:net> ; pgr:start_vid <urn:a> ; pgr:end_vid <urn:b> ; pgr:agg_cost ?c } }";
+    let query = "PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX tt: <http://w3id.org/tripletrail/fn#> SELECT * { SERVICE <http://w3id.org/tripletrail/pgr> \
+                 { [] tt:function pgr:pgr_dijkstra ; tt:network <urn:net> ; pgr:start_vid <urn:a> ; pgr:end_vid <urn:b> ; pgr:agg_cost ?c } }";
     match ureq::get(&format!("{base}/ds/query"))
         .query("query", query)
         .call()

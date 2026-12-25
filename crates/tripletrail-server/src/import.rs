@@ -3,9 +3,9 @@
 //! by the requests that name it. Writers only, as running a mapping writes the dataset.
 //!
 //! - `GET /{ds}/import`: `{maxBytes}`, the largest file it takes.
-//! - `POST /{ds}/import?name=FILE[&options=…][&namespace=IRI]` with the file as the body: keeps
+//! - `POST /{ds}/import?name=FILE[&file=ENTRY][&options=…][&namespace=IRI]` with the file as the body: keeps
 //!   it for an hour and answers `{id, name, bytes, options, location, tree, triples, truncated,
-//!   namespace, whole, kinds, schema, query}`: the first records of its Facade-X graph and a
+//!   namespace, whole, kinds, warnings, schema, query}`: the first records of its Facade-X graph and a
 //!   CONSTRUCT that lifts it in its own vocabulary under `namespace` (#275, see `import_draft`).
 //! - `POST /{ds}/import/{id}/draft` with `{namespace, keys: {KIND: COLUMN or null}}`: the draft
 //!   again, `{namespace, whole, kinds, query}`, with other IRIs or key columns.
@@ -22,7 +22,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tiny_http::{Method, Request};
 use tripletrail::Engine;
-use tripletrail::fx::{Sample, SampleSize};
+use tripletrail::fx::{FxGraph, Sample, SampleSize};
 use tripletrail::oxigraph::model::Term;
 use tripletrail::oxigraph::sparql::QueryResults;
 
@@ -50,19 +50,70 @@ struct Upload {
     name: String,
     /// The Facade-X options it is read with (`csv.headers=true`, …), joined with commas.
     options: String,
+    /// The file read in it, when it is an archive: a Shapefile's `.shp`, or the one asked for.
+    entry: Option<String>,
     bytes: Arc<[u8]>,
     used: Mutex<Instant>,
+}
+
+/// The options a CSV file is read with: its first row names its columns, and the cells are
+/// separated by what that row has most of outside quotes, of comma, semicolon (what a
+/// spreadsheet writes where the comma is the decimal sign) and tab (#1733). `tab`: a `.tsv`
+/// file, whose separator is a tab unless its first row has none.
+fn csv_options(bytes: &[u8], tab: bool) -> String {
+    let (mut commas, mut semicolons, mut tabs) = (0, 0, 0);
+    let mut quoted = false;
+    for b in bytes {
+        match b {
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b'\n' | b'\r' => break,
+            b',' => commas += 1,
+            b';' => semicolons += 1,
+            b'\t' => tabs += 1,
+            _ => {}
+        }
+    }
+    let mut options = "csv.headers=true".to_owned();
+    let most = commas.max(semicolons).max(tabs);
+    // Percent-encoded where the IRI or its list of options needs it.
+    let delimiter = match (tab, most) {
+        (_, 0) => None,
+        (true, _) if tabs > 0 => None,
+        (true, _) if commas == most => Some("%2C"),
+        (false, _) if commas == most => None,
+        _ if semicolons == most => Some(";"),
+        _ => Some("%09"),
+    };
+    if let Some(d) = delimiter {
+        options.push_str(",csv.delimiter=");
+        options.push_str(d);
+    }
+    options
 }
 
 impl Upload {
     /// `upload:NAME` with its options, as the SERVICE IRI names it.
     fn service(&self) -> String {
-        let mut iri = format!("x-sparql-anything:location=upload:{}", self.name);
+        let mut iri = match &self.entry {
+            Some(entry) => format!(
+                "x-sparql-anything:from-archive=upload:{},location={}",
+                self.name,
+                encoded(entry)
+            ),
+            None => format!("x-sparql-anything:location=upload:{}", self.name),
+        };
         if !self.options.is_empty() {
             iri.push(',');
             iri.push_str(&self.options);
         }
         iri
+    }
+
+    /// The name of the file that is read, without the folders it is in.
+    fn file(&self) -> &str {
+        let entry = self.entry.as_deref().and_then(|e| e.rsplit('/').next());
+        entry.unwrap_or(&self.name)
     }
 
     fn idle(&self) -> Duration {
@@ -72,6 +123,21 @@ impl Upload {
             .elapsed()
     }
 }
+
+/// The name of a file in an archive as an option in a SERVICE IRI can hold it.
+fn encoded(entry: &str) -> String {
+    entry.bytes().fold(String::new(), |mut out, b| {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+        out
+    })
+}
+
+/// Facade-X options that say what an archive is read as: its Shapefile is then not looked for.
+const ARCHIVE_KEYS: [&str; 3] = ["archive.matches", "media-type", "triplifier"];
 
 /// Facade-X options that choose the source, which an upload's options may not set.
 const SOURCE_KEYS: [&str; 7] = [
@@ -149,7 +215,7 @@ pub(crate) fn route(
                     .map_err(|e| HttpError::bad_request(format!("The body: {e}")))?;
             let namespace = match body.get("namespace").and_then(|n| n.as_str()) {
                 Some(n) => checked_namespace(n)?,
-                None => crate::import_draft::default_namespace(&upload.name),
+                None => crate::import_draft::default_namespace(upload.file()),
             };
             let mut keys = std::collections::HashMap::new();
             if let Some(given) = body.get("keys").and_then(|k| k.as_object()) {
@@ -161,13 +227,15 @@ pub(crate) fn route(
                 .with_upload(&upload.name, Arc::clone(&upload.bytes))
                 .map_err(|e| HttpError::bad_request(e.to_string()))?;
             let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let [sample, _] = samples(&reading, &upload)?;
+            let graph = read(&reading, &upload)?;
+            let [sample, _] = samples(&graph)?;
             let d = crate::import_draft::draft(
-                &upload.name,
+                upload.file(),
                 &upload.service(),
                 &namespace,
                 &keys,
                 &sample,
+                &graph,
             );
             let body = serde_json::json!({
                 "namespace": namespace,
@@ -204,7 +272,8 @@ pub(crate) fn route(
                     .iter()
                     .any(|e| name.to_ascii_lowercase().ends_with(e)) =>
                 {
-                    "csv.headers=true".to_owned()
+                    let tab = name.to_ascii_lowercase().ends_with(".tsv");
+                    csv_options(&bytes, tab)
                 }
                 // A schema is read as what it is written in, for the schema tools (#276).
                 None if name.to_ascii_lowercase().ends_with(".xsd") => {
@@ -233,10 +302,33 @@ pub(crate) fn route(
                     "options: {key} names another source; the upload is the source"
                 )));
             }
+            let lower = name.to_ascii_lowercase();
+            if [".shp", ".shx", ".dbf"].iter().any(|e| lower.ends_with(e)) {
+                return Err(HttpError(
+                    422,
+                    format!(
+                        "{name} is one of the files of a Shapefile: put its .shp, .shx and .dbf \
+                         files (and its .cpg, if it has one) in one zip, and upload that"
+                    ),
+                ));
+            }
+            // A zipped Shapefile is read, where another archive gives the names in it.
+            let shapefiles = if options
+                .split(',')
+                .any(|o| ARCHIVE_KEYS.contains(&o.split('=').next().unwrap_or(o).trim()))
+            {
+                Vec::new()
+            } else {
+                tripletrail::fx::shapefiles(name, &bytes)
+            };
             let upload = Upload {
                 dataset: entry.id,
                 name: name.to_owned(),
                 options,
+                entry: params
+                    .get("file")
+                    .map(str::to_owned)
+                    .or_else(|| shapefiles.first().cloned()),
                 bytes,
                 used: Mutex::new(Instant::now()),
             };
@@ -244,17 +336,19 @@ pub(crate) fn route(
                 .with_upload(&upload.name, Arc::clone(&upload.bytes))
                 .map_err(|e| HttpError::bad_request(e.to_string()))?;
             let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let [sample, shown] = samples(&reading, &upload)?;
+            let graph = read(&reading, &upload)?;
+            let [sample, shown] = samples(&graph)?;
             let namespace = match params.get("namespace") {
                 Some(n) => checked_namespace(n)?,
-                None => crate::import_draft::default_namespace(&upload.name),
+                None => crate::import_draft::default_namespace(upload.file()),
             };
             let d = crate::import_draft::draft(
-                &upload.name,
+                upload.file(),
                 &upload.service(),
                 &namespace,
                 &std::collections::HashMap::new(),
                 &sample,
+                &graph,
             );
             let id = random_id()?;
             let body = serde_json::json!({
@@ -262,6 +356,8 @@ pub(crate) fn route(
                 "name": upload.name,
                 "bytes": upload.bytes.len(),
                 "options": upload.options,
+                "file": upload.entry,
+                "shapefiles": shapefiles,
                 "location": format!("upload:{}", upload.name),
                 "tree": shown.triples.iter().map(|t| format!("{t} .\n")).collect::<String>(),
                 "triples": shown.triples.len(),
@@ -269,6 +365,8 @@ pub(crate) fn route(
                 "namespace": namespace,
                 "whole": sample.whole,
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
+                // Such as a coordinate system that is not known (#1757).
+                "warnings": reading.take_fx_warnings(),
                 "schema": schema(&upload.bytes),
                 // The file is itself a schema the schema tools read (#276).
                 "schemaTool": schema_tool(&upload.name, &upload.bytes).map(|t| t.name()),
@@ -309,7 +407,7 @@ pub(crate) fn route(
                 Some(n) => tripletrail::oxigraph::model::NamedNode::new(n)
                     .map_err(|e| HttpError::bad_request(format!("namespace: {e}")))?
                     .into_string(),
-                None => crate::import_draft::default_namespace(&upload.name),
+                None => crate::import_draft::default_namespace(upload.file()),
             };
             let write = body.get("write").and_then(|w| w.as_bool()).unwrap_or(false);
             // The tool reads a file: the upload, under its own name, in a folder of its own.
@@ -583,12 +681,17 @@ fn random_id() -> Result<String, HttpError> {
     }))
 }
 
-/// The upload's Facade-X graph: what the query is drafted from, and what is shown.
-fn samples(engine: &Engine, upload: &Upload) -> Result<[Sample; 2], HttpError> {
-    let samples = engine
-        .sample_fx(&upload.service(), &[DRAFTED, SHOWN])
-        .map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))?;
-    samples
+/// The upload's Facade-X graph.
+fn read(engine: &Engine, upload: &Upload) -> Result<FxGraph, HttpError> {
+    engine
+        .fx_graph(&upload.service())
+        .map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))
+}
+
+/// What the query is drafted from, and what is shown.
+fn samples(graph: &FxGraph) -> Result<[Sample; 2], HttpError> {
+    graph
+        .sample(&[DRAFTED, SHOWN])
         .try_into()
         .map_err(|_| HttpError(500, "A sample is missing".to_owned()))
 }
@@ -691,6 +794,30 @@ fn schema(bytes: &[u8]) -> Option<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
+    /// #1733: the separator of a CSV file is what its header has most of, outside quotes.
+    #[test]
+    fn the_header_tells_the_separator() {
+        let of = |text: &str, tab| super::csv_options(text.as_bytes(), tab);
+        let plain = "csv.headers=true";
+        assert_eq!(
+            of("Code;Naam;Km\nS1;Ulberg;1,5\n", false),
+            "csv.headers=true,csv.delimiter=;"
+        );
+        assert_eq!(
+            of("code\tname\r\nS1\tUlberg", false),
+            "csv.headers=true,csv.delimiter=%09"
+        );
+        assert_eq!(of("code,name\nS1,a;b;c;d\n", false), plain);
+        assert_eq!(of("code,\"name; or; label\",km\n", false), plain);
+        assert_eq!(of("\"a\nb;c;d\",e\n", false), plain);
+        assert_eq!(of("code\n1;2\n", false), plain);
+        assert_eq!(of("code\tname, in full, as written\n", true), plain);
+        assert_eq!(
+            of("code,name\n", true),
+            "csv.headers=true,csv.delimiter=%2C"
+        );
+    }
+
     #[test]
     fn a_query_naming_the_file_reads_the_upload() {
         let q = "SERVICE <x-sparql-anything:location=a.csv,csv.headers=true> {} \

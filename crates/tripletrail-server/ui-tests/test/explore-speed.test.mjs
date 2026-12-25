@@ -143,6 +143,7 @@ test("Explore: opening a node with 20 kinds of links takes at most 3 requests", 
   await settled(page);
   assert.ok(requests.length <= 3, requests.length + " requests:\n" + requests.join("\n\n"));
   // Its 60 neighbours are drawn, with their labels and a class colour.
+  await page.locator(".ex-node", { hasText: "A1_20_3" + EX }).first().waitFor();
   const labels = await page.locator(".ex-node").allTextContents();
   for (let p = 1; p <= 20; p++) assert.ok(labels.some((l) => l.startsWith("A1_" + p + "_3" + EX)), "A1_" + p + "_3 in " + labels.join(" | "));
   const fill = await page.locator('.ex-node[data-node="' + EX + 'A1_1_1"] circle').first().getAttribute("fill");

@@ -141,6 +141,9 @@ pub(crate) fn to_json(name: &str, profile: &DatasetProfile) -> Value {
                     if let Some(label) = &p.label {
                         v["label"] = json!(label);
                     }
+                    if p.inferred {
+                        v["inferred"] = true.into();
+                    }
                     if let Some(values) = &p.distinct_values {
                         v["distinctValues"] = Value::Array(values.iter().map(term).collect());
                     }

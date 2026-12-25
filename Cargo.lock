@@ -4694,6 +4694,7 @@ dependencies = [
  "tripletrail-spatial",
  "tripletrail-store",
  "tripletrail-testdir",
+ "unicode-normalization",
  "ureq 3.5.2",
 ]
 
@@ -4704,6 +4705,7 @@ dependencies = [
  "calamine",
  "crabz2",
  "csv",
+ "encoding_rs",
  "flate2",
  "html5ever",
  "markup5ever_rcdom",
@@ -4717,6 +4719,7 @@ dependencies = [
  "spargebra",
  "tar",
  "thiserror 2.0.21",
+ "tripletrail-geo",
  "tripletrail-testdir",
  "ureq 3.5.2",
  "yaml-rust2",

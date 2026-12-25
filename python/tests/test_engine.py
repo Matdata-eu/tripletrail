@@ -1,6 +1,8 @@
 """tripletrail against the acceptance test of issue #21."""
 
 import io
+import threading
+import time
 
 import tripletrail as ox
 import pytest
@@ -178,3 +180,43 @@ def test_deeply_nested_triple_terms_are_a_syntax_error(engine):
         engine.load(deep, "nt")
     ok = "<urn:s> <urn:p> " + "<<( <urn:s> <urn:p> " * 128 + "<urn:o>" + " )>>" * 128 + " .\n"
     assert len(list(ox.parse(ok.encode(), ox.RdfFormat.N_TRIPLES))) == 1
+
+
+@pytest.mark.parametrize(
+    "form", ["SELECT (COUNT(*) AS ?n)", "CONSTRUCT { ?a ex:most ?m } WHERE { SELECT ?a (MAX(?x) AS ?m)", "ASK"]
+)
+@pytest.mark.parametrize("prepared", [False, True])
+def test_other_threads_run_while_a_query_does(form, prepared):
+    """The GIL is released while a query is evaluated and its results are read (#1720)."""
+    e = Engine()
+    numbers = " ".join(f"ex:s{i} ex:v {i} ." for i in range(700))
+    e.update(PREFIXES + "INSERT DATA { " + numbers + " }")
+    # Every pair of numbers, none of which ASK finds.
+    never = " && ?x < 0" if form == "ASK" else ""
+    text = PREFIXES + form + " WHERE { ?a ex:v ?x . ?b ex:v ?y FILTER(?x * ?y + ?x >= ?y - 700" + never + ") }"
+    if form.startswith("CONSTRUCT"):
+        text += " GROUP BY ?a }"
+    query = e.prepare(text) if prepared else text
+    done = threading.Event()
+    times = []
+
+    def beat():
+        while not done.is_set():
+            times.append(time.perf_counter())
+            time.sleep(0.001)
+
+    beating = threading.Thread(target=beat)
+    beating.start()
+    try:
+        # Long enough that a stall stands out from a busy machine's own pauses.
+        start = time.perf_counter()
+        while time.perf_counter() - start < 0.5:
+            results = e.query(query)
+            assert not results if form == "ASK" else len(list(results)) > 0
+            asked = time.perf_counter() - start
+    finally:
+        done.set()
+        beating.join()
+    during = [t for t in times if start <= t <= start + asked]
+    # Without the GIL it beats some hundreds of times; with it, only between two queries.
+    assert len(during) > 50, f"{len(during)} beats in {asked:.2f} s"

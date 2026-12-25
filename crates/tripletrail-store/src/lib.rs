@@ -135,6 +135,18 @@ use std::sync::{Arc, Mutex, RwLock};
 use tripletrail_geo::sync::{LockUnpoisoned, RwLockUnpoisoned};
 use tripletrail_geo::{Geom, parse_wkt_literal_uncached};
 
+/// For `with_document_loader`: a JSON-LD file's remote `@context` is not fetched, as a load
+/// makes no requests of its own. The parser puts the context's URL before the message (#1768).
+pub fn no_remote_context(
+    _url: &str,
+) -> Result<oxigraph::io::LoadedDocument, Box<dyn std::error::Error + Send + Sync>> {
+    Err(
+        "TripleTrail does not fetch remote JSON-LD contexts. Put the context in the file, or \
+         convert the file to Turtle or N-Triples first"
+            .into(),
+    )
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error(transparent)]
@@ -2129,7 +2141,10 @@ impl Store {
             self.intern_pipelined(sorter, |tx| {
                 let mut batch = KeyBatch::default();
                 let mut key = Vec::new();
-                for q in parser.for_reader(reader) {
+                for q in parser
+                    .for_reader(reader)
+                    .with_document_loader(no_remote_context)
+                {
                     batch.push(q?.as_ref(), scope, &mut key);
                     if (batch.terms.len() >= 4 * PARSE_BATCH || batch.bytes.len() >= PARSE_BLOCK)
                         && handing

@@ -503,9 +503,24 @@ function panel(ctx) {
     return unfold;
   }
 
-  /** The panel, from the area and the tool that is on. */
-  function fill() {
+  // A redraw makes the panel's fields and buttons anew, and the answer of an earlier search
+  // redraws too. So a redraw waits while a field has the focus, and while a button is pressed:
+  // replaced between the press and the release, it would get no click (#1907).
+  const inField = () => { const f = document.activeElement; return box.contains(f) && f.matches("input"); };
+  let pressed = false;
+  let waiting = false;
+  box.addEventListener("focusout", (e) => { if (waiting && !box.contains(e.relatedTarget)) fill(); });
+  box.addEventListener("pointerdown", (e) => { pressed = !!e.target.closest("button"); });
+  box.addEventListener("click", () => { pressed = false; }, true);
+  // After the click, if there is one.
+  for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, () => { if (pressed) setTimeout(() => { pressed = false; if (waiting) fill(); }); });
+
+  /** The panel, from the area and the tool that is on. `taken`: a field's own change asks, so its
+   *  text is taken and it needs no wait. */
+  function fill(taken) {
     if (box.hidden) return;
+    waiting = pressed || (!taken && inField());
+    if (waiting) return;
     box.classList.toggle("folded", !!(folded && mode));
     if (folded && mode) {
       // The button that started the tool is gone: the focus goes to the strip.
@@ -528,11 +543,12 @@ function panel(ctx) {
     const metres = el("input", { type: "number", min: "0", max: String(MAX_DIST), step: "any", value: String(dist), class: "map-tools-dist",
       "aria-label": "Distance in metres", onchange: (e) => {
         const d = Number(e.target.value);
-        if (!(d >= 0 && d <= MAX_DIST)) { ui.toast("A distance from 0 to 1,000,000 m.", "bad"); e.target.value = String(pref.dist); return; }
+        if (!(d >= 0 && d <= MAX_DIST)) { ui.toast("A distance from 0 to 1,000,000 m.", "bad"); e.target.value = e.target.defaultValue; return; }
+        e.target.defaultValue = e.target.value;
         pref.dist = d;
         const cur = ctx.getArea();
         if (cur && cur.rel === "dwithin") ctx.setArea({ ...cur, dist: d });
-        refresh();
+        refresh(true);
       } });
     const close = el("button", { type: "button", class: "icon-btn close", title: "Close the tools", "aria-label": "Close the tools", onclick: () => { show(false); toggle.focus(); } }, "✕");
     liveResults = el("div", { class: "map-tools-results", "aria-live": "polite" });
@@ -578,8 +594,9 @@ function panel(ctx) {
             const v = e.target.value.trim();
             if (v && !geometry.epsgIri(v)) { ui.toast("An EPSG code: digits, such as 31370.", "bad"); e.target.value = epsg; return; }
             epsg = v;
+            e.target.defaultValue = e.target.value;
             try { if (v) localStorage.setItem(EPSG_KEY, v); else localStorage.removeItem(EPSG_KEY); } catch (err) { /* this page still has it */ }
-            fill();
+            fill(true);
           } })) : "",
         geometry.epsgIri(epsg) ? el("p", { class: "small" }, "EPSG:" + epsg.replace(/^EPSG:/i, "") + " ", liveProjected, el("span", { class: "muted" }, " (x, y)")) : "",
         el("div", { class: "map-tools-row" }, tool("point", "Copy a point", "Click the map to copy that point as WKT" + (geometry.epsgIri(epsg) ? ", in the EPSG code" : "")))),
@@ -590,7 +607,7 @@ function panel(ctx) {
   const withRel = (a, rel, dist) => ({ area: a.area, rel, ...(rel === "dwithin" ? { dist: a.rel === "dwithin" ? a.dist : dist } : {}), ...(a.label ? { label: a.label } : {}) });
 
   /** Draws and lists the area again, after it changed. */
-  function refresh() { draw(); fill(); }
+  function refresh(taken) { draw(); fill(taken); }
 
   /** The geometry of feature `iri` as the area, from the detail panel. */
   function useFeature(iri, label) {

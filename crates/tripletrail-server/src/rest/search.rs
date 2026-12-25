@@ -5,7 +5,7 @@
 //! - `GET /{ds}/search/classes`: the classes to search, with the properties to search them
 //!   by: what the builder offers, and the SPARQL path it writes for each.
 
-use super::{ApiSet, Field, reference, sets_for};
+use super::{ApiSet, Field, labels_at, reference, sets_for};
 use crate::admin::Entry;
 use crate::area::{Area, AreaSpec};
 use crate::{HttpError, Params, Reply, State, View};
@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tripletrail::oxigraph::model::vocab::xsd;
 use tripletrail::oxigraph::model::{NamedNode, Term};
 use tripletrail::shapes::Reader;
 
@@ -144,16 +145,18 @@ pub(crate) fn labels(
 /// After a write the list may lag it by a moment (#1466): the classes and the map's
 /// collections are made again on a thread, as the map's are (#438), and the request waits up to
 /// [`SETS_WAIT`] for them before it answers those kept from before the write; the counts are
-/// those of the last finished count until the new ones are made.
+/// those of the last finished count until the new ones are made. The keys are named in `lang`
+/// where their shapes have names in several languages (#1736).
 pub(crate) fn classes(
     state: &Arc<State>,
     entry: &Arc<Entry>,
     view: &View,
     writable: bool,
+    lang: &str,
 ) -> Result<Reply, HttpError> {
     let until = std::time::Instant::now() + SETS_WAIT;
     let sets = super::sets_kept_or_fresh(state, entry, view, Reader::Search, until)?;
-    let counts = counts(state, entry, view, &sets, COUNT_WAIT);
+    let counts = counts(state, entry, view, &sets, Reader::Search, COUNT_WAIT);
     // Where a record is written (#82): the REST API's dataset of the same class.
     let rest = if writable {
         Some(super::sets_kept_or_fresh(
@@ -181,16 +184,16 @@ pub(crate) fn classes(
     } else {
         Vec::new()
     };
-    let out: Vec<_> =
-        sets.iter()
-            .zip(&counts)
-            // SHACL's own classes are the shapes, not records (as on the map).
-            .filter(|(s, _)| !s.class.as_str().starts_with(SH))
-            .map(|(s, count)| {
-                let api = rest
-                    .as_ref()
-                    .and_then(|r| r.iter().find(|a| a.class == s.class));
-                let properties: Vec<_> = s
+    let out: Vec<_> = sets
+        .iter()
+        .zip(&counts)
+        // SHACL's own classes are the shapes, not records (as on the map).
+        .filter(|(s, _)| !s.class.as_str().starts_with(SH))
+        .map(|(s, count)| {
+            let api = rest
+                .as_ref()
+                .and_then(|r| r.iter().find(|a| a.class == s.class));
+            let properties: Vec<_> = s
                 .fields
                 .iter()
                 .map(|f| {
@@ -208,7 +211,7 @@ pub(crate) fn classes(
                     }
                     let mut p = json!({
                         "key": f.key,
-                        "title": f.schema.get("title").and_then(|t| t.as_str()).unwrap_or(&f.key),
+                        "title": f.title(lang),
                         "path": f.path,
                         "kind": kind,
                         "single": f.single,
@@ -219,13 +222,20 @@ pub(crate) fn classes(
                             .iter()
                             .any(|k| k.key == f.key && k.predicate.is_some())),
                     });
+                    if f.inferred {
+                        p["inferred"] = true.into();
+                    }
                     if let Some(t) = target {
                         // The target's keys a CSV import can match its records by (#1495).
                         let by: Vec<&str> = sets
                             .iter()
                             .find(|x| x.slug == t)
                             .and_then(|x| rest.as_ref()?.iter().find(|a| a.class == x.class))
-                            .map(|a| super::import::match_keys(a).map(|f| f.key.as_str()).collect())
+                            .map(|a| {
+                                super::import::match_keys(a)
+                                    .map(|f| f.key.as_str())
+                                    .collect()
+                            })
                             .unwrap_or_default();
                         if !by.is_empty() {
                             p["match"] = by.into();
@@ -234,6 +244,15 @@ pub(crate) fn classes(
                     }
                     if let Some(d) = &f.datatype {
                         p["datatype"] = d.as_str().into();
+                    }
+                    // Dates with and without a time (#1839): a form lets the reader write both.
+                    if f.dates_and_times() {
+                        p["datatypes"] = f
+                            .several
+                            .iter()
+                            .map(|d| json!(d.as_str()))
+                            .collect::<Vec<_>>()
+                            .into();
                     }
                     if let Some(d) = f.schema.get("description") {
                         p["description"] = d.clone();
@@ -244,56 +263,56 @@ pub(crate) fn classes(
                     p
                 })
                 .collect();
-                let mut c = json!({
-                    "id": s.slug,
-                    "title": s.title,
-                    "class": s.class.as_str(),
-                    "geometry": s.geometry.is_some(),
-                    "properties": properties,
-                });
-                // The node shape the class's keys come from, which the Records page adds a
-                // column (a property shape) to (#1487).
-                if let Term::NamedNode(n) = &s.node {
-                    c["shape"] = n.as_str().into();
+            let mut c = json!({
+                "id": s.slug,
+                "title": s.title,
+                "class": s.class.as_str(),
+                "geometry": s.geometry.is_some(),
+                "properties": properties,
+            });
+            // The node shape the class's keys come from, which the Records page adds a
+            // column (a property shape) to (#1487).
+            if let Term::NamedNode(n) = &s.node {
+                c["shape"] = n.as_str().into();
+            }
+            if let Some((n, blank)) = count {
+                c["count"] = (*n).into();
+                // Members, but no records to list: they are all blank nodes (#1382).
+                if *blank {
+                    c["blankNodes"] = true.into();
                 }
-                if let Some((n, blank)) = count {
-                    c["count"] = (*n).into();
-                    // Members, but no records to list: they are all blank nodes (#1382).
-                    if *blank {
-                        c["blankNodes"] = true.into();
-                    }
+            }
+            if let Some((_, id)) = served.iter().find(|(class, _)| *class == s.class) {
+                c["map"] = id.as_str().into();
+            }
+            if let Some(a) = api {
+                c["writable"] = true.into();
+                c["rest"] = a.slug.as_str().into();
+                if let Some((_, id)) = editable.iter().find(|(class, _)| *class == s.class) {
+                    c["collection"] = id.as_str().into();
                 }
-                if let Some((_, id)) = served.iter().find(|(class, _)| *class == s.class) {
-                    c["map"] = id.as_str().into();
-                }
-                if let Some(a) = api {
-                    c["writable"] = true.into();
-                    c["rest"] = a.slug.as_str().into();
-                    if let Some((_, id)) = editable.iter().find(|(class, _)| *class == s.class) {
-                        c["collection"] = id.as_str().into();
-                    }
-                }
-                if let Some(t) = &s.iri_template {
-                    c["iriTemplate"] = t.as_str().into();
-                }
-                if let Some(l) = &s.label {
-                    c["label"] = l.as_str().into();
-                }
-                if let Some(d) = &s.description {
-                    c["description"] = d.as_str().into();
-                }
-                // A shape of the dataset's own or of its pack, not only a generated one (#1283).
-                let shaped = shaped.contains(&s.class)
-                    || !matches!(&s.node, Term::NamedNode(n) if n.as_str().starts_with(GENERATED));
-                if shaped {
-                    c["shaped"] = true.into();
-                }
-                if meta(&s.class) {
-                    c["meta"] = true.into();
-                }
-                c
-            })
-            .collect();
+            }
+            if let Some(t) = &s.iri_template {
+                c["iriTemplate"] = t.as_str().into();
+            }
+            if let Some(l) = &s.label {
+                c["label"] = l.as_str().into();
+            }
+            if let Some(d) = &s.description {
+                c["description"] = d.as_str().into();
+            }
+            // A shape of the dataset's own or of its pack, not only a generated one (#1283).
+            let shaped = shaped.contains(&s.class)
+                || !matches!(&s.node, Term::NamedNode(n) if n.as_str().starts_with(GENERATED));
+            if shaped {
+                c["shaped"] = true.into();
+            }
+            if meta(&s.class) {
+                c["meta"] = true.into();
+            }
+            c
+        })
+        .collect();
     let mut out = out;
     out.sort_by(|a, b| {
         first_rank(a)
@@ -376,16 +395,16 @@ impl Counting {
 }
 
 /// The fill for the data version, and the last finished fill of an older one, per (grants'
-/// fingerprint, shapes profiles) of one dataset; kept on the dataset's entry (#1445).
+/// fingerprint, reader, shapes profiles) of one dataset; kept on the dataset's entry (#1445).
 pub(crate) type CountCache = HashMap<
-    (Option<u64>, Vec<String>),
+    (Option<u64>, &'static str, Vec<String>),
     (
         crate::ogc::DataVersion,
         Arc<Counting>,
         Option<Arc<Counting>>,
     ),
 >;
-// The records of each class per (grants' fingerprint, shapes profiles), with the data version
+// The records of each class per (grants' fingerprint, reader, shapes profiles), with the data version
 // they were counted for: a fill counts the classes of the request that started it, which a
 // profile chooses (#1367).
 /// Sets of grants whose counts are kept, per dataset.
@@ -404,7 +423,7 @@ pub(crate) fn counts_bytes(cache: &CountCache) -> usize {
     };
     cache
         .iter()
-        .map(|((_, profiles), (_, now, before))| {
+        .map(|((_, _, profiles), (_, now, before))| {
             64 + profiles.iter().map(String::capacity).sum::<usize>()
                 + counting(now)
                 + before.as_deref().map_or(0, counting)
@@ -429,12 +448,13 @@ const COUNT_TIMEOUT: Duration = Duration::from_secs(60);
 /// [`count_classes`]). Requests that come while it counts share that one fill. A class not
 /// counted yet has the count of the last finished fill, else the profile's; one whose count
 /// fails or times out has the profile's. Without a data version (a store with no generation)
-/// every count is the profile's.
+/// every count is the profile's. `reader` is the one `sets` are of.
 fn counts(
     state: &State,
     entry: &Entry,
     view: &View,
     sets: &[ApiSet],
+    reader: Reader,
     wait: Duration,
 ) -> Vec<Option<(u64, bool)>> {
     let Some(version) = crate::ogc::data_version(state, entry) else {
@@ -443,11 +463,11 @@ fn counts(
             .map(|s| s.instances.map(|n| (n, false)))
             .collect();
     };
-    let profiles = crate::shapes::asked_profiles(Reader::Search)
+    let profiles = crate::shapes::asked_profiles(reader)
         .into_iter()
         .map(NamedNode::into_string)
         .collect();
-    let key = (view.fingerprint(), profiles);
+    let key = (view.fingerprint(), reader.name(), profiles);
     let (counting, previous, started) = {
         let mut cache = entry
             .readers
@@ -482,7 +502,6 @@ fn counts(
         let view = view.clone();
         let queries: Vec<(NamedNode, String)> = sets
             .iter()
-            .filter(|s| !s.class.as_str().starts_with(SH))
             .map(|s| (s.class.clone(), s.members("?s")))
             .collect();
         std::thread::spawn(move || {
@@ -534,12 +553,49 @@ fn counts(
         .collect()
 }
 
+/// The number of records of each of `sets`, the REST API's, for its index (#1738): as its lists
+/// give them, which is as the search counts them. The counts are the search's own while every
+/// class has the same members there, so that a large dataset is counted once; shapes that say
+/// otherwise per reader have a fill of their own.
+pub(super) fn rest_counts(
+    state: &State,
+    entry: &Entry,
+    view: &View,
+    sets: &[ApiSet],
+) -> Result<Vec<Option<u64>>, HttpError> {
+    let search = sets_for(state, entry, view, Reader::Search)?;
+    let at: HashMap<&NamedNode, usize> = search
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (&s.class, i))
+        .collect();
+    let shared: Option<Vec<usize>> = sets
+        .iter()
+        .map(|s| {
+            at.get(&s.class)
+                .copied()
+                .filter(|&i| search[i].excludes == s.excludes)
+        })
+        .collect();
+    let number = |count: Option<(u64, bool)>| count.map(|(n, _)| n);
+    Ok(match shared {
+        Some(at) => {
+            let counts = counts(state, entry, view, &search, Reader::Search, COUNT_WAIT);
+            at.into_iter().map(|i| number(counts[i])).collect()
+        }
+        None => counts(state, entry, view, sets, Reader::RestApi, COUNT_WAIT)
+            .into_iter()
+            .map(number)
+            .collect(),
+    })
+}
+
 /// Counts the records of each class for the search's class list (#577), as the map warm-up
 /// does once the dataset is open: waits for the counts until `timeout`.
 pub(crate) fn count_classes(state: &State, entry: &Entry, timeout: Duration) -> Result<(), String> {
     let view = View::default();
     let sets = sets_for(state, entry, &view, Reader::Search).map_err(|e| e.1)?;
-    counts(state, entry, &view, &sets, timeout);
+    counts(state, entry, &view, &sets, Reader::Search, timeout);
     Ok(())
 }
 
@@ -557,6 +613,13 @@ fn kind(sets: &[ApiSet], f: &Field) -> (&'static str, Option<String>) {
     if f.lang() {
         return ("text", None);
     }
+    // Their JSON is a string without a format, but they are no text (#1777): a year compares as
+    // a number, a month as a date does, by its text.
+    match f.datatype.as_ref().map(NamedNode::as_ref) {
+        Some(xsd::G_YEAR) => return ("year", None),
+        Some(xsd::G_YEAR_MONTH) => return ("date", None),
+        _ => {}
+    }
     match (
         f.schema.get("type").and_then(|t| t.as_str()),
         f.schema.get("format").and_then(|t| t.as_str()),
@@ -565,6 +628,8 @@ fn kind(sets: &[ApiSet], f: &Field) -> (&'static str, Option<String>) {
         (Some("boolean"), _) => ("boolean", None),
         (_, Some("date" | "date-time")) => ("date", None),
         (_, Some("uri")) => ("iri", None),
+        // Dates with and without a time have no one format (#1839).
+        _ if f.dates_and_times() => ("date", None),
         _ => ("text", None),
     }
 }
@@ -938,6 +1003,38 @@ fn area_of(
     spec.read(entry, view).map(Some)
 }
 
+/// SPARQL that picks the label (`var`) of a group that suits a reader of `lang` best, as
+/// [`crate::tiles::label_rank`] ranks them, and of several as good the least (#1775): the rank
+/// is written before each label, so that the least of all is the one.
+fn best_label(var: &str, lang: &str) -> String {
+    // A language tag has letters, digits and hyphens only; the header may hold anything.
+    let clean = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let lang = if clean(lang) { lang } else { "en" }.to_ascii_lowercase();
+    let primary = lang.split('-').next().unwrap_or(&lang);
+    let tag = format!("LANG({var})");
+    let mut rank = format!("IF({tag} = \"\", \"3\", \"4\")");
+    if primary != "en" {
+        rank = format!("IF(LANGMATCHES({tag}, \"en\"), \"2\", {rank})");
+    }
+    rank = format!("IF(LANGMATCHES({tag}, \"{primary}\"), \"1\", {rank})");
+    rank = format!("IF(LCASE({tag}) = \"{lang}\", \"0\", {rank})");
+    format!("SUBSTR(MIN(CONCAT({rank}, STR({var}))), 2)")
+}
+
+/// Whether the labels of `set` may be in languages: not when its shape says that they are
+/// plain strings, whose least label needs no rank.
+fn labels_in_languages(set: &ApiSet) -> bool {
+    let Some(label) = &set.label else {
+        return false;
+    };
+    !set.fields.iter().any(|f| {
+        f.path == *label
+            && f.datatype
+                .as_ref()
+                .is_some_and(|d| d.as_str() == "http://www.w3.org/2001/XMLSchema#string")
+    })
+}
+
 /// A column of the answer: the variable, the property, and the variable of a reference's label.
 struct Column<'a> {
     var: String,
@@ -1025,6 +1122,12 @@ fn condition<'a>(
             (kind(sets, f).0, Some(f), binds(v), binds(&any))
         }
     };
+    // What a number compares with: a year by its number, so that no lexical form or time zone
+    // of an xsd:gYear matters.
+    let n = match kind {
+        "year" => format!("YEAR({v})"),
+        _ => v.to_owned(),
+    };
     let value = w.value.trim();
     // A text to find may be a space; other values are read without their spaces around.
     let exact = matches!(w.op.as_str(), "has" | "matches");
@@ -1055,6 +1158,27 @@ fn condition<'a>(
             None => format!("CONTAINS(LCASE(STR({v})), {})", lower()),
         };
         return Ok((format!("{binds} FILTER({text})"), f));
+    }
+    // A comparison with a number that no value can meet would find nothing without a word
+    // (#1777). A key without a datatype holds values of several, maybe numbers.
+    if matches!(
+        w.op.as_str(),
+        "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "between"
+    ) {
+        let instead = match kind {
+            "number" | "year" => None,
+            "text" if f.is_some_and(|f| f.datatype.is_none()) => None,
+            "text" => Some("holds text: use contains, starts or is"),
+            "date" => Some("holds dates: use before, after or on"),
+            "boolean" => Some("holds yes or no: use true or false"),
+            _ => Some("holds no numbers"),
+        };
+        if let Some(instead) = instead {
+            return Err(bad(format!(
+                "{} compares numbers, and {} {instead}",
+                w.op, w.key
+            )));
+        }
     }
     let filter = match w.op.as_str() {
         "exists" => {
@@ -1090,7 +1214,7 @@ fn condition<'a>(
                 .split_once("..")
                 .and_then(|(a, b)| Some((number(a)?, number(b)?)))
                 .ok_or_else(|| bad(format!("Give {} as two numbers, like 10..20", w.key)))?;
-            format!("{v} >= {a} && {v} <= {b}")
+            format!("{n} >= {a} && {n} <= {b}")
         }
         op => {
             let sign = match op {
@@ -1102,8 +1226,8 @@ fn condition<'a>(
                 "ge" => ">=",
                 _ => return Err(bad(format!("Unknown operator {op}"))),
             };
-            let n = number(value).ok_or_else(|| bad(format!("{} needs a number", w.key)))?;
-            format!("{v} {sign} {n}")
+            let to = number(value).ok_or_else(|| bad(format!("{} needs a number", w.key)))?;
+            format!("{n} {sign} {to}")
         }
     };
     Ok((format!("{binds} FILTER({filter})"), f))
@@ -1192,7 +1316,10 @@ fn condition_patterns<'a>(
             let v = format!("?w{i}");
             let (p, f) = condition(sets, set, w, &v, i)?;
             pattern.push(p);
-            if let Some(field) = f {
+            // A property is one column, however many conditions name it (#1790).
+            if let Some(field) = f
+                && !columns.iter().any(|c: &Column| c.field.key == field.key)
+            {
                 columns.push(Column {
                     var: v,
                     field,
@@ -1275,6 +1402,7 @@ enum Ask {
 }
 
 /// The SPARQL of `m`: the rows (with `limit`, after `offset`) or their number; and the columns.
+#[allow(clippy::too_many_arguments)]
 fn sparql<'a>(
     sets: &'a [ApiSet],
     m: &Model,
@@ -1282,6 +1410,7 @@ fn sparql<'a>(
     limit: usize,
     offset: usize,
     ask: Ask,
+    lang: &str,
     run: Option<Run<'_>>,
 ) -> Result<(String, &'a ApiSet, Vec<Column<'a>>), HttpError> {
     let bad = |m: String| HttpError(422, m);
@@ -1337,7 +1466,11 @@ fn sparql<'a>(
         pattern.push(format!("OPTIONAL {{ ?s {label} ?label }}"));
     }
     // MIN, not SAMPLE: the same data always gives the same answer.
-    let mut select = vec!["?s".to_owned(), "(MIN(?label) AS ?l)".to_owned()];
+    let label = match labels_in_languages(set) {
+        true => best_label("?label", lang),
+        false => "MIN(?label)".to_owned(),
+    };
+    let mut select = vec!["?s".to_owned(), format!("({label} AS ?l)")];
     for c in &columns {
         match (c.many, ask) {
             (true, Ask::Rows) => {}
@@ -1446,7 +1579,7 @@ const MAX_VALUES: usize = 100;
 /// The values of a number key it reads to put a number written in several ways together.
 const MAX_NUMBERS: usize = 10_000;
 
-/// The rows of [`values`] (a value, its resources, its label) with a number written in several
+/// The rows of [`values`] (a value, its resources) with a number written in several
 /// ways once (#1751), counted again over `body` so that a resource with two of them counts once.
 fn by_number(
     entry: &Entry,
@@ -1484,7 +1617,7 @@ fn by_number(
         .into_iter()
         .map(|(v, n)| {
             let n = tripletrail::oxigraph::model::Literal::from(n);
-            vec![v, Some(n.into()), None]
+            vec![v, Some(n.into())]
         })
         .collect())
 }
@@ -1568,10 +1701,14 @@ pub(crate) fn values(
         }
     };
     if let Some(n) = buckets {
-        if kind != "number" {
-            return Err(HttpError(422, format!("{key} is not a number")));
+        match (kind, field) {
+            ("number", _) => pattern.push(format!("{binds} FILTER(isNumeric(?v))")),
+            ("year", Some(f)) => pattern.push(format!(
+                "?s {} ?vy . BIND(YEAR(?vy) AS ?v) FILTER(BOUND(?v))",
+                f.path
+            )),
+            _ => return Err(HttpError(422, format!("{key} is not a number"))),
         }
-        pattern.push(format!("{binds} FILTER(isNumeric(?v))"));
         let mut body = if field.is_some() {
             histogram(entry, &pattern, n, timeout, view)?
         } else {
@@ -1601,11 +1738,9 @@ pub(crate) fn values(
     }
     pattern.push(binds);
     let label = field.and_then(|f| reference(&sets, f)?.label.clone());
-    if let Some(label) = &label {
-        pattern.push(format!("OPTIONAL {{ ?v {label} ?vl }}"));
-    }
     if let Some(q) = params.get("q").map(|q| q.trim()).filter(|q| !q.is_empty()) {
-        let text = if label.is_some() {
+        let text = if let Some(label) = &label {
+            pattern.push(format!("OPTIONAL {{ ?v {label} ?vl }}"));
             "COALESCE(?vl, STR(?v))"
         } else {
             "STR(?v)"
@@ -1617,7 +1752,7 @@ pub(crate) fn values(
     }
     let body = pattern.join("\n  ");
     let query = format!(
-        "SELECT ?v (COUNT(DISTINCT ?s) AS ?n) (MIN(?vl) AS ?l) WHERE {{\n  {body}\n}}\nGROUP BY ?v\nORDER BY DESC(?n) ?v\nLIMIT {}",
+        "SELECT ?v (COUNT(DISTINCT ?s) AS ?n) WHERE {{\n  {body}\n}}\nGROUP BY ?v\nORDER BY DESC(?n) ?v\nLIMIT {}",
         // Numbers are listed by their value: another way to write one may lie beyond the cut.
         if kind == "number" {
             MAX_NUMBERS
@@ -1630,6 +1765,17 @@ pub(crate) fn values(
         found = by_number(entry, found, &body, timeout, view)?;
     }
     let more = found.len() > limit;
+    // The labels of the values listed, whichever label holds `q`.
+    let labels = match &label {
+        Some(path) => {
+            let iris = found.iter().take(limit).filter_map(|r| match &r[0] {
+                Some(Term::NamedNode(n)) => Some(n.clone()),
+                _ => None,
+            });
+            labels_at(entry, path, iris, timeout, view)?
+        }
+        None => Default::default(),
+    };
     let values: Vec<_> = found
         .iter()
         .take(limit)
@@ -1643,8 +1789,10 @@ pub(crate) fn values(
                 t @ Term::Literal(_) => json!({"value": crate::numbers::value_text(t)}),
                 other => json!({"value": other.to_string()}),
             };
-            if let Some(Term::Literal(l)) = &r[2] {
-                v["label"] = l.value().into();
+            if let Some(Term::NamedNode(n)) = &r[0]
+                && let Some(l) = labels.get(n)
+            {
+                v["label"] = l.as_str().into();
             }
             v["count"] = count.into();
             Some(v)
@@ -1828,7 +1976,16 @@ pub(crate) fn query_text(
     let m = model(params)?;
     let sets = sets_for(state, entry, view, Reader::Search)?;
     let area = area_of(&sets, &m, entry, view)?;
-    let (query, _, _) = sparql(&sets, &m, area.as_ref(), rows(params)?, 0, Ask::Whole, None)?;
+    let (query, _, _) = sparql(
+        &sets,
+        &m,
+        area.as_ref(),
+        rows(params)?,
+        0,
+        Ask::Whole,
+        view.language(),
+        None,
+    )?;
     Ok(Reply::bytes(
         200,
         "application/sparql-query; charset=utf-8",
@@ -1860,6 +2017,7 @@ const MAX_OFFSET: usize = 1_000_000;
 /// `GET /{ds}/search/results?m=`: the resources a search finds: how many, and the first
 /// `limit` (100; at most 1,000) by label, each with its label and the values of the
 /// conditions' and shown properties (a reference with its label), and the SPARQL it ran.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn results(
     state: &State,
     entry: &Entry,
@@ -1868,6 +2026,7 @@ pub(crate) fn results(
     ds: &str,
     timeout: Option<Duration>,
     view: &View,
+    lang: &str,
 ) -> Result<Reply, HttpError> {
     use std::collections::HashMap;
     use tripletrail::oxigraph::model::{NamedNode, Term};
@@ -1907,8 +2066,8 @@ pub(crate) fn results(
         until: timeout.map(|t| std::time::Instant::now() + t),
     };
     let left = || run.left();
-    let (query, set, columns) = sparql(&sets, &m, area, limit, offset, Ask::Rows, Some(run))?;
-    let (counting, _, _) = sparql(&sets, &m, area, limit, 0, Ask::Count, Some(run))?;
+    let (query, set, columns) = sparql(&sets, &m, area, limit, offset, Ask::Rows, lang, Some(run))?;
+    let (counting, _, _) = sparql(&sets, &m, area, limit, 0, Ask::Count, lang, Some(run))?;
     let found = crate::ogc::run(entry, &query, left(), view)?;
     let total = match crate::ogc::run(entry, &counting, left(), view)?
         .first()
@@ -1944,7 +2103,8 @@ pub(crate) fn results(
             // rows are; other values in their own order.
             let order = match &c.label {
                 Some(path) => format!(
-                    "OPTIONAL {{ ?v {path} ?label }} }} GROUP BY ?s ?v ORDER BY ?s (COALESCE(MIN(STR(?label)), STR(?v))) ?v"
+                    "OPTIONAL {{ ?v {path} ?label }} }} GROUP BY ?s ?v ORDER BY ?s (COALESCE({}, STR(?v))) ?v",
+                    best_label("?label", lang)
                 ),
                 None => "} GROUP BY ?s ?v ORDER BY ?s ?v".to_owned(),
             };
@@ -1982,7 +2142,7 @@ pub(crate) fn results(
     paths.sort();
     paths.dedup();
     for path in paths {
-        let mut iris: Vec<&NamedNode> = cells
+        let iris: Vec<NamedNode> = cells
             .iter()
             .flat_map(|row| {
                 columns
@@ -1991,27 +2151,13 @@ pub(crate) fn results(
                     .filter(|(c, _)| c.label.as_ref() == Some(path))
                     .flat_map(|(_, (terms, _))| terms)
                     .filter_map(|t| match t {
-                        Term::NamedNode(n) => Some(n),
+                        Term::NamedNode(n) => Some(n.clone()),
                         _ => None,
                     })
             })
             .collect();
-        iris.sort();
-        iris.dedup();
-        if iris.is_empty() {
-            continue;
-        }
-        let query = format!(
-            "SELECT ?o (MIN(?label) AS ?l) WHERE {{ VALUES ?o {{ {} }} ?o {path} ?label }} GROUP BY ?o",
-            iris.iter()
-                .map(|n| n.to_string())
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
-        for r in crate::ogc::run(entry, &query, left(), view)? {
-            if let (Some(Term::NamedNode(o)), Some(Term::Literal(l))) = (&r[0], &r[1]) {
-                labels.insert((path, o.clone()), l.value().to_owned());
-            }
+        for (iri, label) in labels_at(entry, path, iris, left(), view)? {
+            labels.insert((path, iri), label);
         }
     }
     let value = |t: &Option<Term>, label: Option<&String>| match t {
@@ -2106,7 +2252,7 @@ pub(crate) fn results(
         .map(|c| {
             json!({
                 "key": c.field.key,
-                "title": c.field.schema.get("title").and_then(|t| t.as_str()).unwrap_or(&c.field.key),
+                "title": c.field.title(lang),
                 "kind": kind(&sets, c.field).0,
             })
         })
@@ -2125,7 +2271,7 @@ pub(crate) fn results(
         "rows": rows,
         // The list of those near another class is no query to read (#1677).
         "sparql": match m.near {
-            Some(_) => sparql(&sets, &m, area, limit, offset, Ask::Rows, None)?.0,
+            Some(_) => sparql(&sets, &m, area, limit, offset, Ask::Rows, lang, None)?.0,
             None => query,
         },
     });

@@ -7,9 +7,9 @@
 # shapes/running-track.ttl). Load this file into a named graph and route with it:
 #
 #   SERVICE <http://w3id.org/tripletrail/pgr> {
-#     [] pgr:function rail:route ; pgr:start_vid op:A ; pgr:end_vid op:B ;
-#        pgr:vehicle ex:myVehicleType ; pgr:rules <urn:rinf-compatibility> ;
-#        pgr:focus "c_track" ;
+#     [] tt:function tt:route ; pgr:start_vid op:A ; pgr:end_vid op:B ;
+#        tt:vehicle ex:myVehicleType ; tt:rules <urn:rinf-compatibility> ;
+#        tt:focus "c_track" ;
 #        pgr:edge ?edge ; pgr:agg_cost ?cost .
 #     { SELECT ?id ?source ?target ?cost ?reverse_cost ?c_track WHERE {
 #         ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
@@ -18,7 +18,7 @@
 #         BIND(?km * 1000 AS ?cost) BIND(?cost AS ?reverse_cost) } }
 #   }
 #
-# The focus node is the running track behind each edge (pgr:focus "c_track"); an edge with
+# The focus node is the running track behind each edge (tt:focus "c_track"); an edge with
 # several tracks is routable only when every one of them is compatible (era-sol-tracks.rq makes
 # an edge of each track instead). A rule is checked only
 # when the vehicle type has a value for it. A track without a value passes (the atlas calls
@@ -28,7 +28,7 @@
 # - Train composition (atlas:combineOver, atlas:combineBy, atlas:vehicleDefault,
 #   atlas:lengthFrom): the rules compare one vehicle's values. To check a train, give it a
 #   node with the combined values (the sum of the currents, the lowest wire height reached,
-#   the length of the train, ...) and pass that node as pgr:vehicle.
+#   the length of the train, ...) and pass that node as tt:vehicle.
 # - Record facets selected by the train's speed are in for the load capability (compat:field
 #   and compat:selectBy, below), not for the raised pantographs and their spacing: those
 #   combine the vehicles of a train (see above).

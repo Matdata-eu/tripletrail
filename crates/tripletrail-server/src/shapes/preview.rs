@@ -109,6 +109,97 @@ pub(crate) fn validation(
     compare(engine, before, after, timeout, &[], None)
 }
 
+/// A blank node shape of `g` in words (#1741): its node shape's name, then the name of each
+/// property on the way to it, or else its path: "Section › Maximum speed". With the IRI of
+/// that node shape, when it has one.
+fn blank_shape(g: &Graph, shape: &tripletrail::oxigraph::model::Term) -> (Option<String>, String) {
+    use tripletrail::oxigraph::model::NamedOrBlankNode;
+    let sh = |l: &str| NamedNode::new_unchecked(format!("http://www.w3.org/ns/shacl#{l}"));
+    let (path, target) = (sh("path"), sh("targetClass"));
+    let mut words: Vec<String> = Vec::new();
+    let mut at: Option<NamedOrBlankNode> = match shape {
+        tripletrail::oxigraph::model::Term::BlankNode(b) => Some(b.clone().into()),
+        _ => None,
+    };
+    let mut top = None;
+    // Up to the node shape that holds it, through `sh:property`, `sh:node` and lists.
+    for _ in 0..64 {
+        let Some(node) = at.take() else { break };
+        if let Some(p) = g.object_for_subject_predicate(&node, &path) {
+            words.push(
+                crate::rest::node_title(g, node.as_ref()).unwrap_or_else(|| path_words(g, p, 0)),
+            );
+        }
+        let named = matches!(node, NamedOrBlankNode::NamedNode(_));
+        let is_top = named && g.object_for_subject_predicate(&node, &path).is_none();
+        if !is_top {
+            // The least of several holders, so that every answer is the same.
+            at = g
+                .triples_for_object(&tripletrail::oxigraph::model::Term::from(node.clone()))
+                .map(|t| t.subject.into_owned())
+                .min_by_key(ToString::to_string);
+        }
+        top = Some(node);
+    }
+    if let Some(top) = &top
+        && g.object_for_subject_predicate(top, &path).is_none()
+    {
+        words.push(crate::rest::node_title(g, top.as_ref()).unwrap_or_else(|| {
+            match (g.object_for_subject_predicate(top, &target), top) {
+                (Some(TermRef::NamedNode(c)), _) => crate::ogc::local_name(c.as_str()).to_owned(),
+                (_, NamedOrBlankNode::NamedNode(n)) => {
+                    crate::ogc::local_name(n.as_str()).to_owned()
+                }
+                _ => "(unnamed shape)".to_owned(),
+            }
+        }));
+    }
+    words.reverse();
+    let of = match top {
+        Some(NamedOrBlankNode::NamedNode(n)) => Some(n.into_string()),
+        _ => None,
+    };
+    (of, words.join(" › "))
+}
+
+/// A path of `g` in words: local names, `←` before a property read backwards.
+fn path_words(g: &Graph, p: TermRef<'_>, depth: usize) -> String {
+    let node: NamedOrBlankNodeRef<'_> = match p {
+        TermRef::NamedNode(n) => return crate::ogc::local_name(n.as_str()).to_owned(),
+        TermRef::BlankNode(b) if depth < 16 => b.into(),
+        _ => return "…".to_owned(),
+    };
+    let one = |l: &str| {
+        let l = NamedNode::new_unchecked(format!("http://www.w3.org/ns/shacl#{l}"));
+        g.object_for_subject_predicate(node, &l)
+    };
+    let list = |head: TermRef<'_>, between: &str| {
+        crate::ogc::rdf_list(g, head).map(|steps| {
+            steps
+                .into_iter()
+                .map(|s| path_words(g, s, depth + 1))
+                .collect::<Vec<_>>()
+                .join(between)
+        })
+    };
+    if let Some(p) = one("inversePath") {
+        return format!("← {}", path_words(g, p, depth + 1));
+    }
+    if let Some(l) = one("alternativePath") {
+        return list(l, " or ").unwrap_or_else(|| "…".to_owned());
+    }
+    for (l, sign) in [
+        ("zeroOrMorePath", "*"),
+        ("oneOrMorePath", "+"),
+        ("zeroOrOnePath", "?"),
+    ] {
+        if let Some(p) = one(l) {
+            return format!("{}{sign}", path_words(g, p, depth + 1));
+        }
+    }
+    list(p, " / ").unwrap_or_else(|| "…".to_owned())
+}
+
 /// The bytes a quad of a copied union of graphs is counted at: its ids in the copy's
 /// permutations and the sort that makes them (#1165).
 pub(crate) const COPIED_QUAD_BYTES: usize = 200;
@@ -137,32 +228,49 @@ pub(crate) fn compare(
     // Per result: after's count less before's, and its shape (an index into `shapes`).
     let mut found: HashMap<u128, (i64, u32)> = HashMap::new();
     let mut shapes: Vec<String> = Vec::new();
-    let mut shape_index: HashMap<String, u32> = HashMap::new();
+    let mut shape_index: HashMap<(String, Option<String>), u32> = HashMap::new();
+    // The words for a blank node shape (#1741), by index.
+    let mut labels: HashMap<usize, String> = HashMap::new();
     let mut by_shape: Vec<[u64; 3]> = Vec::new(); // before, after, new
     let (mut counts, mut new, mut compared) = ([0u64; 2], 0u64, true);
     let mut listed: Vec<Value> = Vec::new();
     // Before's results in full, by key, to list the gone ones.
     let mut held: HashMap<u128, Value> = HashMap::new();
-    // A blank node shape is told by what it says (in its set), not by its label.
+    // A blank node shape is told by what it says (in its set) and the node shape that holds it,
+    // not by its label.
     let sets = [before, after];
-    let mut blank: HashMap<(usize, tripletrail::oxigraph::model::Term), String> = HashMap::new();
+    #[allow(clippy::type_complexity)]
+    let mut blank: HashMap<
+        (usize, tripletrail::oxigraph::model::Term),
+        (String, Option<String>, String),
+    > = HashMap::new();
     let data: Vec<tripletrail::oxigraph::model::GraphNameRef<'_>> =
         graphs.iter().map(GraphName::as_ref).collect();
     let outcome =
         engine.validate_graphs_results_in(&data, &[before, after], max_quads, &mut |set, r| {
             counts[set] += 1;
-            let shape = match r.source_shape {
-                tripletrail::oxigraph::model::Term::BlankNode(_) => blank
-                    .entry((set, r.source_shape.clone()))
-                    .or_insert_with(|| inline(sets[set], r.source_shape.as_ref()))
-                    .clone(),
-                other => text_of(other),
+            let (shape, of, label) = match r.source_shape {
+                tripletrail::oxigraph::model::Term::BlankNode(_) => {
+                    let (shape, of, label) = blank
+                        .entry((set, r.source_shape.clone()))
+                        .or_insert_with(|| {
+                            let (of, label) = blank_shape(sets[set], r.source_shape);
+                            (inline(sets[set], r.source_shape.as_ref()), of, label)
+                        })
+                        .clone();
+                    (shape, of, Some(label))
+                }
+                other => (text_of(other), None, None),
             };
+            let shape = (shape, of);
             let index = match shape_index.get(&shape) {
                 Some(i) => *i,
                 None => {
                     let i = shapes.len() as u32;
-                    shapes.push(shape.clone());
+                    shapes.push(shape.0.clone());
+                    if let Some(label) = label {
+                        labels.insert(i as usize, label);
+                    }
                     shape_index.insert(shape, i);
                     by_shape.push([0; 3]);
                     i
@@ -202,6 +310,12 @@ pub(crate) fn compare(
     if let Err(e) = outcome {
         return json!({ "status": "failed", "error": e.to_string(), "ms": ms });
     }
+    let labelled = |i: usize, mut row: Value| {
+        if let Some(label) = labels.get(&i) {
+            row["label"] = json!(label);
+        }
+        row
+    };
     let mut answer = json!({
         "status": "done",
         "before": counts[0],
@@ -236,7 +350,7 @@ pub(crate) fn compare(
                 order
                     .iter()
                     .take(NEW_LISTED)
-                    .map(|i| json!({ "shape": shapes[*i], "results": counts(*i) }))
+                    .map(|i| labelled(*i, json!({ "shape": shapes[*i], "results": counts(*i) })))
                     .collect::<Vec<_>>()
             )
         };
@@ -253,7 +367,7 @@ pub(crate) fn compare(
         order.retain(|i| more(i) > 0);
         order.sort_by(|a, b| more(b).cmp(&more(a)).then(shapes[*a].cmp(&shapes[*b])));
         answer["moreByShape"] = json!(order.iter().take(NEW_LISTED)
-            .map(|i| json!({ "shape": shapes[*i], "before": by_shape[*i][0], "after": by_shape[*i][1] }))
+            .map(|i| labelled(*i, json!({ "shape": shapes[*i], "before": by_shape[*i][0], "after": by_shape[*i][1] })))
             .collect::<Vec<_>>());
     }
     answer
@@ -458,5 +572,57 @@ fn inline_within(
             format!("[ {} ]", parts.join(" ; "))
         }
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
+    use tripletrail::oxigraph::model::{Term, Triple};
+
+    /// #1741: a property shape without an IRI is named by its node shape, and its name or path.
+    #[test]
+    fn a_blank_shape_is_told_in_words() {
+        let ttl = "@prefix ex: <https://example.org/rail#> .
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ;
+              sh:property [ sh:path ex:maxSpeed ; sh:name \"Maximum speed\" ; sh:maxInclusive 1 ] ;
+              sh:property [ sh:path ex:from ; sh:node [ sh:property [ sh:path ex:code ; sh:maxInclusive 2 ] ] ] ;
+              sh:or ( [ sh:property [ sh:path ( ex:to ex:label ) ; sh:maxInclusive 3 ] ] ) .
+            ex:StationShape a sh:NodeShape ; sh:name \"Stop\" ;
+              sh:property [ sh:path [ sh:inversePath ex:from ] ; sh:maxInclusive 4 ] ;
+              sh:property [ sh:path [ sh:alternativePath ( ex:a [ sh:zeroOrMorePath ex:b ] ) ] ; sh:maxInclusive 5 ] .
+            [] a sh:NodeShape ; sh:targetClass ex:Switch ; sh:property [ sh:path ex:kind ; sh:maxInclusive 6 ] .";
+        let mut g = Graph::new();
+        for quad in RdfParser::from_format(RdfFormat::Turtle).for_slice(ttl.as_bytes()) {
+            g.insert(&Triple::from(quad.unwrap()));
+        }
+        let most = NamedNode::new_unchecked("http://www.w3.org/ns/shacl#maxInclusive");
+        let mut said: Vec<(String, Option<String>, String)> = g
+            .triples_for_predicate(&most)
+            .map(|t| {
+                let shape: Term = t.subject.into_owned().into();
+                let (of, words) = blank_shape(&g, &shape);
+                let of = of.map(|o| crate::ogc::local_name(&o).to_owned());
+                (t.object.to_string()[1..2].to_owned(), of, words)
+            })
+            .collect();
+        said.sort();
+        let section = Some("SectionShape".to_owned());
+        let station = Some("StationShape".to_owned());
+        assert_eq!(
+            said.into_iter()
+                .map(|(_, of, w)| (of, w))
+                .collect::<Vec<_>>(),
+            [
+                (section.clone(), "Section › Maximum speed".to_owned()),
+                (section.clone(), "Section › from › code".to_owned()),
+                (section, "Section › to / label".to_owned()),
+                (station.clone(), "Stop › ← from".to_owned()),
+                (station, "Stop › a or b*".to_owned()),
+                (None, "Switch › kind".to_owned()),
+            ]
+        );
     }
 }

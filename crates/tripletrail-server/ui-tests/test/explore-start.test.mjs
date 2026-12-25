@@ -157,6 +157,23 @@ test("a class chip lists its instances, and Backspace leaves the class", async (
   assert.equal(await box(page).getAttribute("placeholder"), "Search by name or paste an IRI");
 });
 
+test("the list of a class chip stays after the click, and closes when the focus leaves (#1955)", async (t) => {
+  const page = await open(t);
+  for (const path of ["/$/ui/explore/ds", "/~/ds/explore"]) {
+    await page.goto(base + path);
+    await chips(page).first().waitFor();
+    // The focus leaves the box at the press, and the answer comes at once after the release.
+    await chips(page).filter({ hasText: "Railway station" }).click({ delay: 60 });
+    await options(page).filter({ hasText: "Mechelen" }).waitFor();
+    await page.waitForTimeout(500);
+    assert.equal(await options(page).count(), 5, path);
+    assert.ok(await options(page).first().isVisible(), `the list is still shown on ${path}`);
+    // It closes when the focus leaves the box for good.
+    await page.evaluate(() => document.activeElement.blur());
+    await options(page).first().waitFor({ state: "hidden" });
+  }
+});
+
 test("a class's records without a label are found by the name its list shows (#1187)", async (t) => {
   const page = await open(t);
   await page.goto(base + "/$/ui/explore/ds");
