@@ -2260,7 +2260,8 @@ tripletrail serve --location /replica --follow kg=http://leader:7878/kg --follow
 
 `--follow NAME=URL` (`TRIPLETRAIL_FOLLOW`, comma-separated) names the dataset the replica
 serves and the leader's dataset URL; `--follow-token` (`TRIPLETRAIL_FOLLOW_TOKEN`) is the
-leader's admin token, or an API key of its `tripletrail:admin` group with `--auth-config`. The
+leader's admin token, or an API key of its `tripletrail:admin` group with `--auth-config` (one
+limited to `datasets` that cover the dataset is enough). The
 replica first copies a base backup of the dataset into `--location` (`NAME.r1`); the dataset
 is served once it is in place, and `/$/ready` answers `503` (listing it under `copying`) until
 then. While the leader cannot be reached or has no such dataset yet (both started together,
@@ -3021,6 +3022,11 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   `datasets.<name>.admins` lists agents or groups that may detach, back up, compact, upgrade
   and swap that dataset, and create a dataset of that name; snapshots to a server path,
   opening a directory of the server and everything server-wide stay with `tripletrail:admin`.
+- A key or user in `tripletrail:admin` with `datasets` of its own administers those datasets only,
+  as if it were in their `admins`. It can also follow them as a replica (`--follow-token`), but
+  not promote one. The access pages, `/$/server`, `/$/metrics`, changes of `/$/limits`,
+  running a request as someone else ("view as") and everything else server-wide need an admin
+  without `datasets`.
 - A key of `datasets` that ends in `*` is a name pattern (#1535): `net*` covers every dataset
   (and alias) whose name starts with `net`. A dataset's own entry wins, then the longest
   pattern that covers it, then the top-level `policies`; a `*` anywhere else stops the server
@@ -3260,7 +3266,8 @@ longer parses keeps the previous configuration and the error goes to standard er
 
 ### The access admin API
 
-Server admins (`tripletrail:admin`) read and change who may do what under `/$/access` (#205),
+Server admins (`tripletrail:admin`, not limited to `datasets`) read and change who may do what
+under `/$/access` (#205),
 the API the access pages use:
 
 - `GET /$/access`: for each dataset, its policies (as JSON: `id`, `agents`, `groups`,
@@ -3323,7 +3330,7 @@ the API the access pages use:
   answer (201, `{"id", "key"}`) shows once. Only its SHA-256 hash goes into the configuration's
   `apiKeys`. An `expires` in the past is a 400. `DELETE /$/access/keys/{id}` revokes the key with
   that id; 409 for a built-in token (`--admin-token`, `--update-token`) or an id that is the start
-  of several hashes. Two more are a 409 (#2103): the last key that gives `tripletrail:admin`, when no
+  of several hashes. Two more are a 409 (#2103): the last key that gives `tripletrail:admin` without a limit to `datasets`, when no
   user with a password and no `--admin-token` gives it either, and the key of the request itself,
   unless `?confirm=self` is there. An admin who signed in through a proxy or an identity provider
   may revoke the last key. The overview shows when each key was last used since the server
@@ -3374,7 +3381,7 @@ A server admin can run a request as someone else, to check what they see ("view 
 header `X-TripleTrail-View-As` names an agent IRI (or `anonymous`) and
 `X-TripleTrail-View-As-Groups` that caller's groups, separated by commas. The request then has
 exactly that caller's access, and none of the admin's own (so `/$/` admin pages answer 403).
-A caller outside `tripletrail:admin` sending the header gets 403.
+A caller outside `tripletrail:admin`, or limited to `datasets`, sending the header gets 403.
 
 Once one dataset has policies, every dataset without any is closed to all but admins: give
 each dataset its policies before opening one to the public.
