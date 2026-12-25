@@ -133,29 +133,51 @@ pub(crate) fn bind_update(
 ) -> Result<(), Error> {
     check_repeats(substitutions)?;
     for (variable, term) in substitutions {
-        let mut b = Binder::new(variable, term, "update")?;
-        for operation in &mut update.operations {
-            if let GraphUpdateOperation::DeleteInsert {
-                delete,
-                insert,
-                pattern,
-                ..
-            } = operation
-            {
-                *delete = std::mem::take(delete)
-                    .into_iter()
-                    .filter_map(|q| b.ground_quad(q))
-                    .collect();
-                *insert = std::mem::take(insert)
-                    .into_iter()
-                    .filter_map(|q| b.quad(q))
-                    .collect();
-                **pattern = b.top(std::mem::replace(&mut **pattern, empty()))?;
-            }
-        }
+        let b = bind_in_update(update, variable, term)?;
         b.used()?;
     }
     Ok(())
+}
+
+/// Leaves in `substitutions` the values of variables that `update` has, checking them.
+pub(crate) fn keep_used(
+    update: &Update,
+    substitutions: &mut Vec<(Variable, Term)>,
+) -> Result<(), Error> {
+    check_repeats(substitutions)?;
+    let mut bound = update.clone();
+    let mut kept = Vec::new();
+    for (variable, term) in substitutions.drain(..) {
+        if bind_in_update(&mut bound, &variable, &term)?.found {
+            kept.push((variable, term));
+        }
+    }
+    *substitutions = kept;
+    Ok(())
+}
+
+fn bind_in_update(update: &mut Update, variable: &Variable, term: &Term) -> Result<Binder, Error> {
+    let mut b = Binder::new(variable, term, "update")?;
+    for operation in &mut update.operations {
+        if let GraphUpdateOperation::DeleteInsert {
+            delete,
+            insert,
+            pattern,
+            ..
+        } = operation
+        {
+            *delete = std::mem::take(delete)
+                .into_iter()
+                .filter_map(|q| b.ground_quad(q))
+                .collect();
+            *insert = std::mem::take(insert)
+                .into_iter()
+                .filter_map(|q| b.quad(q))
+                .collect();
+            **pattern = b.top(std::mem::replace(&mut **pattern, empty()))?;
+        }
+    }
+    Ok(b)
 }
 
 fn check_repeats(substitutions: &[(Variable, Term)]) -> Result<(), Error> {

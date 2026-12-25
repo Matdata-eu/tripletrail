@@ -806,9 +806,9 @@ fn graph_management_keeps_to_the_grants() {
         rows
     };
     for (update, after) in [
-        // The source is unreadable: as if empty. COPY clears the target, ADD adds nothing.
-        ("COPY <urn:g2> TO <urn:g1>", Some(without_g1.clone())),
-        ("ADD <urn:g2> TO <urn:g1>", Some(before.clone())),
+        // The source is unreadable: as if it did not exist, so the target stays (#2077).
+        ("COPY SILENT <urn:g2> TO <urn:g1>", Some(before.clone())),
+        ("ADD SILENT <urn:g2> TO <urn:g1>", Some(before.clone())),
         // The caller's default graph is the union of its readable graphs: g1 itself, read as
         // it was before the request (#782), so a copy changes nothing.
         ("ADD DEFAULT TO <urn:g1>", Some(before.clone())),
@@ -846,6 +846,16 @@ fn graph_management_keeps_to_the_grants() {
                 assert!(err.to_string().contains("may not write"), "{update}: {err}");
                 assert_eq!(quads(&e), before, "{update}");
             }
+        }
+    }
+    // Without SILENT, an unreadable source and one that does not exist answer the same.
+    for operation in ["COPY", "ADD"] {
+        for source in ["urn:g2", "urn:none"] {
+            let e = engine();
+            let update = format!("{operation} <{source}> TO <urn:g1>");
+            let err = e.update_with_options(&update, &options).unwrap_err();
+            assert_eq!(err.to_string(), format!("graph <{source}> does not exist"));
+            assert_eq!(quads(&e), before, "{update}");
         }
     }
 }

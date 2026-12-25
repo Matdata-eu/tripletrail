@@ -386,7 +386,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   graph, and `FROM` / `USING` keep their own dataset. The `st:`, `window`, `path` and `pgr`
   services read the union too, including the `tt:edgeQuery` of a named network stored in a
   named graph (#861). `COPY`, `MOVE` and `ADD DEFAULT TO <g>`
-  take the stored default graph, not the union, as Fuseki does. As in Jena,
+  take the stored default graph, not the union, as Fuseki does. `COPY`, `MOVE` or `ADD` of a
+  named graph that does not exist (one without triples) answers 400 and changes nothing; with
+  `SILENT` it does nothing, so the target keeps its triples, as on Fuseki. As in Jena,
   `<urn:x-arq:DefaultGraph>` names the stored default graph, with or without the union (#706): in
   `FROM`, `FROM NAMED` and `GRAPH` of a query (where `GRAPH ?g` binds `?g` to it when
   `FROM NAMED` names it, and otherwise lists only the named graphs), in `default-graph-uri` and
@@ -3075,8 +3077,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   without either it reads the union of the readable named graphs, never the stored default
   graph. So for a caller that may write only the default graph, `DELETE WHERE { <s> ?p ?o }`
   matches nothing and deletes nothing (200); use `DELETE DATA` there. A `WHERE` that names a
-  graph the caller may not read sees it empty, so `COPY <unreadable> TO <mine>` empties
-  `<mine>`. `COPY DEFAULT TO <mine>` reads the caller's default graph (the union of the graphs it
+  graph the caller may not read sees it empty, so `COPY <unreadable> TO <mine>` answers that the
+  graph does not exist, as for one that doesn't, and leaves `<mine>` as it is. `COPY DEFAULT TO <mine>` reads the caller's default graph (the union of the graphs it
   reads) as it was before the request, so `<mine>` ends up holding all of it, its own triples
   included. Over the Graph Store Protocol such a caller writes one writable graph, named with
   `?graph=` (or `?default` with `<urn:x-arq:DefaultGraph>`); a TriG or N-Quads body that names
@@ -6396,7 +6398,10 @@ Queries and updates are read as RDF4J's server reads them:
   may be used without a `PREFIX` declaration.
 - **Requests.** `baseURI`, `$name` bindings, `default-graph-uri` and `named-graph-uri` are
   read. A bound variable keeps GeoSPARQL's relations (`?f geo:sfWithin $area`) and computed
-  properties (`geo:hasMetricLength`), as an unbound one does. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
+  properties (`geo:hasMetricLength`), as an unbound one does. Updates take `$name` bindings
+  too, alone and in a transaction, where each update has its own; one whose value can't be bound
+  (a blank node) is refused. A value of a variable that the query or update does not have is
+  ignored. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
   refused; write `USING`, `WITH` or `GRAPH` in the update instead.
 - **Uploads.** Uploads may be gzip or zip files. Their blank nodes are new ones unless the
   client sends `preserveNodeId=true`.

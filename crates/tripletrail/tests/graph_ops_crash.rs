@@ -562,13 +562,14 @@ fn operation(rng: &mut Rng, size: Size, Model(graphs): &mut Model) -> String {
             )
         }
         9 | 10 => {
-            if a != b {
+            // A named graph without triples does not exist: `b` stays as it is (#2077).
+            if a != b && (a == 0 || !graphs[a].is_empty()) {
                 graphs[b] = graphs[a].clone();
             }
             format!("COPY SILENT {} TO {}", name(a), name(b))
         }
         11 | 12 => {
-            if a != b {
+            if a != b && (a == 0 || !graphs[a].is_empty()) {
                 graphs[b] = std::mem::take(&mut graphs[a]);
             }
             format!("MOVE SILENT {} TO {}", name(a), name(b))
