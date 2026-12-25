@@ -1806,6 +1806,34 @@ fn block_rows(p: &GraphPattern) -> usize {
     }
 }
 
+/// The most pairs whose block of `VALUES` may fit the query memory `budget` (#1688): it holds a
+/// term or two a row, and is copied on its way to the evaluator.
+fn most_values(budget: usize) -> usize {
+    budget / (VALUES_COPIES * size_of::<Option<GroundTerm>>())
+}
+
+/// Candidates of an index nested loop collected before they are tested: their pairs are fewer
+/// (#1688).
+const PROBED_AT_ONCE: usize = 1 << 20;
+
+/// The memory counted for a distance a join on term ids gives a row: a literal of about 20
+/// characters (#1016).
+const DISTANCE_BYTES: usize = size_of::<Term>() + 24;
+
+/// What [`Rewriter::pairs_on_ids`] found.
+enum Pairs {
+    /// This many pairs of geometries, and of their rows.
+    Found {
+        pairs: usize,
+        rows: usize,
+    },
+    /// More rows than the query memory has room for.
+    PastRoom,
+    /// More than a table holds ([`MAX_TABLE_IDS`]): the join is made another way.
+    TooMany,
+    Cancelled,
+}
+
 /// The bytes a block of `VALUES` holds, those of its unions and joins included.
 fn block_bytes(p: &GraphPattern) -> usize {
     match p {
@@ -1963,6 +1991,7 @@ fn side_not_read(var: &Variable, cancelled: bool) -> String {
 }
 
 /// How a join refines its candidate pairs (see [`sweep_lazy`]).
+#[derive(Clone, Copy)]
 struct Refine<'a> {
     /// Parses a geometry of the probe side, kept for the next pairs and queries.
     load_probe: &'a (dyn Fn(TermId) -> Option<Arc<Geom>> + Send + Sync),
@@ -1974,6 +2003,34 @@ struct Refine<'a> {
     cancelled: &'a (dyn Fn() -> bool + Sync),
     /// When the join started, for [`note_slow`].
     started: Instant,
+    /// The pairs the join may still find.
+    room: &'a PairRoom,
+}
+
+/// How many pairs a join may find: it stops at the first ones past `limit`, before they take
+/// the memory (#1688).
+struct PairRoom {
+    limit: usize,
+    found: std::sync::atomic::AtomicUsize,
+}
+
+impl PairRoom {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            found: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn add(&self, pairs: usize) {
+        self.found
+            .fetch_add(pairs, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether more pairs than the limit were found.
+    fn is_past(&self) -> bool {
+        self.found.load(std::sync::atomic::Ordering::Relaxed) > self.limit
+    }
 }
 
 /// Candidate pairs a join collects at most before testing them (16 bytes each while
@@ -1982,12 +2039,20 @@ struct Refine<'a> {
 /// as the sweep finds them, keeping every parsed geometry until the join ends.
 const MAX_CANDIDATES: usize = 64 << 20;
 
+/// [`MAX_CANDIDATES`] within a query memory (#1688): the candidates then take at most about an
+/// eighth of it (some 32 bytes each as they are put together), but 1 Mi of them are always held.
+fn max_candidates(budget: Option<usize>) -> usize {
+    budget.map_or(MAX_CANDIDATES, |b| {
+        (b / (8 * 32)).clamp(1 << 20, MAX_CANDIDATES)
+    })
+}
+
 /// A pair `(probe at, other at, value)` that passes a join's test, with the value of its
 /// function (see [`Refine::test`]).
 type Found = (u32, u32, f64);
 
 /// The pairs `(probe at, other at, value)` of geometries whose boxes meet (the probe's grown
-/// by `margin`) and that pass the test, in that order.
+/// by `margin`) and that pass the test, in that order. `None` when cancelled, or past [`Refine::room`].
 ///
 /// The sweep only reads boxes and the probe side's geometries (the smaller side): a pair is
 /// a candidate when a part of the probe (a point, or a segment of a line) comes near the
@@ -2103,7 +2168,8 @@ struct Join<'r> {
 }
 
 impl Join<'_> {
-    /// The pairs of `probe` and `other` that pass the test (`None` when cancelled).
+    /// The pairs of `probe` and `other` that pass the test (`None` when cancelled, or when
+    /// there are more than the join has room for).
     fn pairs(&self, probe: Side<'_, '_>, other: &Side<'_, '_>) -> Option<Vec<Found>> {
         let refine = self.refine;
         let ((pl, pb), (ol, ob)) = (probe, other);
@@ -2144,7 +2210,7 @@ impl Join<'_> {
             note_slow(refine.started, || {
                 format!("{n} candidates tested, {} pairs", found.len())
             });
-            return Some(found);
+            return (!refine.room.is_past()).then_some(found);
         }
         if (refine.cancelled)() {
             return None;
@@ -2186,10 +2252,20 @@ impl Join<'_> {
             &pb,
             ob,
             self.threads,
-            usize::MAX,
+            refine.room.limit,
             &|i, j| (self.accepts)(pl[i], ol[j]),
             refine.cancelled,
-        )?;
+        );
+        let Some(found) = found else {
+            if !(refine.cancelled)() {
+                refine.room.add(refine.room.limit.saturating_add(1));
+            }
+            return None;
+        };
+        refine.room.add(found.len());
+        if refine.room.is_past() {
+            return None;
+        }
         // With the values of the test, the other geometry read again.
         let mut out = Vec::with_capacity(found.len());
         for (i, j) in found {
@@ -2237,9 +2313,10 @@ impl Join<'_> {
             let mut found = Vec::new();
             loop {
                 let c = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if c + 1 >= cuts.len() || (refine.cancelled)() {
+                if c + 1 >= cuts.len() || (refine.cancelled)() || refine.room.is_past() {
                     return found;
                 }
+                let before = found.len();
                 let part = &candidates[cuts[c]..cuts[c + 1]];
                 for run in part.chunk_by(|x, y| x.0 == y.0) {
                     let o = ol[run[0].0 as usize];
@@ -2255,6 +2332,7 @@ impl Join<'_> {
                         }
                     }
                 }
+                refine.room.add(found.len() - before);
             }
         };
         // On the query pool (#728), which keeps the query's CRS setting (#564).
@@ -3061,33 +3139,41 @@ impl<'a> Rewriter<'a> {
                         v.extend(side_b.variables.iter().cloned());
                         variables = Some(v);
                     }
+                    // The rows the budget still has room for: the join stops at the first ones
+                    // past it, rather than once it holds them all (#1688).
+                    let per_row = (side_a.rows.width + side_b.rows.width) * size_of::<TermId>()
+                        + distances.as_ref().map_or(0, |_| DISTANCE_BYTES);
+                    let taken = held_bytes + side_bytes(&part) + total * per_row;
+                    let room =
+                        budget.map_or(usize::MAX, |b| b.saturating_sub(taken) / per_row.max(1));
                     match self.pairs_on_ids(
                         plan,
                         (a, b),
                         (side_a, side_b),
                         left,
                         start,
-                        &mut ids,
+                        (&mut ids, room),
                         distances.as_mut(),
                     ) {
-                        Some(Some((p, r))) => {
+                        Pairs::Found { pairs: p, rows } => {
                             pairs += p;
-                            total += r;
+                            total += rows;
                         }
-                        other => {
-                            outcome = other.map(|_| None);
+                        Pairs::PastRoom => {
+                            over = true;
                             return false;
                         }
-                    }
-                    // A distance a row: a literal of about 20 characters (#1016).
-                    let measured = distances
-                        .as_ref()
-                        .map_or(0, |d| d.len() * (size_of::<Term>() + 24));
-                    let bytes =
-                        held_bytes + side_bytes(&part) + ids.len() * size_of::<TermId>() + measured;
-                    if budget.is_some_and(|b| bytes > b) {
-                        over = true;
-                        return false;
+                        Pairs::Cancelled => {
+                            outcome = Some(None);
+                            return false;
+                        }
+                        Pairs::TooMany => {
+                            // So many as a block of values would pass the budget as well.
+                            let pairs = MAX_TABLE_IDS * size_of::<TermId>() / per_row.max(1);
+                            over = budget.is_some_and(|b| pairs > most_values(b));
+                            outcome = None;
+                            return false;
+                        }
                     }
                 }
                 true
@@ -3175,9 +3261,8 @@ impl<'a> Rewriter<'a> {
     }
 
     /// The pairs of two sides (or parts of sides) on term ids passing `plan`, a row per pair
-    /// of their rows appended to `ids` (`side_a`'s columns, then `side_b`'s): the number of
-    /// pairs of geometries and of rows. `None` when the join is given up (its table would
-    /// pass [`MAX_TABLE_IDS`]), `Some(None)` once the query is cancelled.
+    /// of their rows appended to `ids` (`side_a`'s columns, then `side_b`'s), at most `room`
+    /// rows.
     #[allow(clippy::too_many_arguments)]
     fn pairs_on_ids(
         &mut self,
@@ -3186,15 +3271,15 @@ impl<'a> Rewriter<'a> {
         (side_a, side_b): (&IdSide, &IdSide),
         left: &[(&Plan, Variable)],
         start: Instant,
-        ids: &mut Vec<TermId>,
+        (ids, room): (&mut Vec<TermId>, usize),
         mut distances: Option<&mut Vec<Term>>,
-    ) -> Option<Option<(usize, usize)>> {
+    ) -> Pairs {
         // Rows and geometries are numbered in 32 bits below.
         if [&side_a, &side_b]
             .iter()
             .any(|s| s.rows.len() >= u32::MAX as usize || s.geometries.len() >= u32::MAX as usize)
         {
-            return None;
+            return Pairs::TooMany;
         }
         debug_assert!(
             [&side_a, &side_b]
@@ -3287,12 +3372,18 @@ impl<'a> Rewriter<'a> {
             })
         };
         let cancelled = || ctx.cancelled();
+        // Every pair of geometries is at least a row.
+        let (wa, wb) = (side_a.rows.width, side_b.rows.width);
+        let width = wa + wb;
+        let most = MAX_TABLE_IDS.saturating_sub(ids.len()) / width.max(1);
+        let pair_room = PairRoom::new(room.min(most));
         let refine = Refine {
             load_probe,
             read_other,
             test: &test,
             cancelled: &cancelled,
             started: start,
+            room: &pair_room,
         };
         let found = sweep_lazy(
             plan.margin,
@@ -3302,15 +3393,23 @@ impl<'a> Rewriter<'a> {
             threads,
             &accepts,
             &refine,
-            MAX_CANDIDATES,
+            max_candidates(ctx.query_memory()),
         );
         self.stats.pairing += pairing.elapsed();
-        let Some(found) = found else {
-            return Some(None);
+        // Past the room, or past what a table holds.
+        let past = |rows: usize| {
+            if rows > room {
+                Pairs::PastRoom
+            } else {
+                Pairs::TooMany
+            }
         };
         if ctx.cancelled() {
-            return Some(None);
+            return Pairs::Cancelled;
         }
+        let Some(found) = found else {
+            return past(pair_room.limit.saturating_add(1));
+        };
         self.stats.sweeps += 1;
         self.stats.candidates += found.len();
         // The sides' own geometries tell which systems were not compared (#1763).
@@ -3339,8 +3438,6 @@ impl<'a> Rewriter<'a> {
             RowsByGeometry::new(side_a, threads),
             RowsByGeometry::new(side_b, threads),
         );
-        let (wa, wb) = (side_a.rows.width, side_b.rows.width);
-        let width = wa + wb;
         let pair = |&(p, o, _): &Found| if probe_a { (p, o) } else { (o, p) };
         let mut total = 0usize;
         for f in &found {
@@ -3362,8 +3459,8 @@ impl<'a> Rewriter<'a> {
                 }
             }
         }
-        if total.saturating_mul(width).saturating_add(ids.len()) > MAX_TABLE_IDS {
-            return None;
+        if total > room.min(most) {
+            return past(total);
         }
         ids.reserve(total * width);
         if let Some(d) = distances.as_mut() {
@@ -3397,7 +3494,10 @@ impl<'a> Rewriter<'a> {
                 }
             }
         }
-        Some(Some((found.len() + empties.len(), total)))
+        Pairs::Found {
+            pairs: found.len() + empties.len(),
+            rows: total,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3427,11 +3527,14 @@ impl<'a> Rewriter<'a> {
             }
             _ => None,
         };
+        let mut tried_ids = false;
         if let Some((pa, pb)) = on_ids
             && !self.few_from_sub_select(pa, pb)
-            && let Some(found) = self.join_on_ids(plan, (a, b), (pa, pb), left, conjuncts, start)
         {
-            return found;
+            tried_ids = true;
+            if let Some(found) = self.join_on_ids(plan, (a, b), (pa, pb), left, conjuncts, start) {
+                return found;
+            }
         }
         let index = self.index()?;
         // Sizes before evaluating anything: exact after a constant test, else estimated.
@@ -3608,27 +3711,41 @@ impl<'a> Rewriter<'a> {
                 .collect()
         };
         let pairing = Instant::now();
-        let mut pairs: Vec<(&Literal, &Literal)> = if sweep {
+        // The pairs are found within the query memory too (#1688): `None` past it.
+        let budget = self.ctx.query_memory();
+        let most = budget.map_or(usize::MAX, most_values);
+        let pairs: Option<Vec<(&Literal, &Literal)>> = if sweep {
             let limit = if global { MAX_SWEEP_PAIRS } else { usize::MAX };
-            let Some(found) = sweep_pairs(
+            let found = sweep_pairs(
                 &index,
                 plan,
                 &probe,
                 probe_entries.as_deref(),
                 other_items.as_deref(),
-                limit,
+                limit.min(most),
                 &accepts,
-            ) else {
+            );
+            if found.is_none() && (limit <= most || ctx.cancelled()) {
                 self.stats.lookup += start.elapsed();
                 self.stats.pairing += pairing.elapsed();
                 return None;
-            };
+            }
             self.stats.sweeps += 1;
             found
         } else {
             // Index nested loop: the candidates of every probe geometry, then their exact
-            // tests on every core.
+            // tests on every core, some at a time.
             let mut candidates: Vec<(usize, &crate::index::Entry)> = Vec::new();
+            let (mut pairs, mut met) = (Vec::new(), 0usize);
+            let mut test = |candidates: &mut Vec<(usize, &'_ crate::index::Entry)>| {
+                let found = sweep::par_map(candidates, threads, 64, |&(i, e)| {
+                    accepts(&probe[i].1, index.geom(e)).then_some((&probe[i].0, index.literal(e)))
+                });
+                candidates.clear();
+                pairs.extend(found.into_iter().flatten());
+                pairs.len() <= most
+            };
+            let mut fits = true;
             for (i, (_, geom)) in probe.iter().enumerate() {
                 if i % 1024 == 0 && ctx.cancelled() {
                     break;
@@ -3645,51 +3762,58 @@ impl<'a> Rewriter<'a> {
                         continue;
                     }
                     candidates.push((i, e));
-                    if candidates.len() > limit {
+                    met += 1;
+                    if met > limit {
                         self.stats.lookup += start.elapsed();
                         self.stats.pairing += pairing.elapsed();
                         return None;
                     }
+                    if candidates.len() >= PROBED_AT_ONCE && !test(&mut candidates) {
+                        fits = false;
+                        break;
+                    }
+                }
+                if !fits {
+                    break;
                 }
             }
-            sweep::par_map(&candidates, threads, 64, |&(i, e)| {
-                accepts(&probe[i].1, index.geom(e)).then_some((&probe[i].0, index.literal(e)))
-            })
-            .into_iter()
-            .flatten()
-            .collect()
+            (fits && test(&mut candidates)).then_some(pairs)
         };
         let other_empties = empties_of(other_var, other.as_ref());
-        for (p, probe_geom) in empties_of(probe_var, probe_set.as_ref()) {
-            for &(o, other_geom) in &other_empties {
-                if accepts(probe_geom, other_geom) {
-                    pairs.push((p, o));
+        let pairs = pairs.map(|mut pairs| {
+            for (p, probe_geom) in empties_of(probe_var, probe_set.as_ref()) {
+                for &(o, other_geom) in &other_empties {
+                    if accepts(probe_geom, other_geom) {
+                        pairs.push((p, o));
+                    }
                 }
             }
-        }
+            pairs
+        });
         self.stats.lookup += start.elapsed();
         self.stats.pairing += pairing.elapsed();
         if ctx.cancelled() {
             return None;
         }
-        // Within the query memory (#1688): a block of values holds a term or two a row, and is
-        // copied on its way to the evaluator. At least one term a pair, before it is made, then
-        // what it holds.
-        let budget = self.ctx.query_memory();
+        // The block of values is within the query memory as well (#1688): at least one term a
+        // pair, before it is made, then what it holds.
         let past = |bytes: usize| budget.is_some_and(|b| bytes.saturating_mul(VALUES_COPIES) > b);
-        let count = pairs.len();
-        let met = pairs.iter().any(|(p, o)| p != o);
-        let found = (!past(count.saturating_mul(size_of::<Option<GroundTerm>>())))
-            .then(|| match self.materialized((probe_var, other_var), &pairs) {
-                Some(found) => found,
-                None => (pairs_pattern((probe_var, other_var), &pairs), Vec::new()),
-            })
+        let count = pairs.as_ref().map_or(0, Vec::len);
+        let met = pairs.iter().flatten().any(|(p, o)| p != o);
+        let found = pairs
+            .filter(|pairs| pairs.len() <= most)
+            .map(
+                |pairs| match self.materialized((probe_var, other_var), &pairs) {
+                    Some(found) => found,
+                    None => (pairs_pattern((probe_var, other_var), &pairs), Vec::new()),
+                },
+            )
             .filter(|(block, _)| !past(block_bytes(block)));
         self.side_rows.clear();
         let Some(found) = found else {
-            drop(pairs);
             // Joined on term ids after all, in far less memory, where that is possible.
             if let Some((pa, pb)) = on_ids
+                && !tried_ids
                 && let Some(found) =
                     self.join_on_ids(plan, (a, b), (pa, pb), left, conjuncts, start)
             {
@@ -5494,12 +5618,14 @@ mod tests {
         let test = |a: &Geom, b: &Geom| a.geometry.intersects(&b.geometry);
         let value = |a: &Geom, b: &Geom| test(a, b).then_some(1.0);
         let cancelled = || false;
+        let room = PairRoom::new(usize::MAX);
         let refine = Refine {
             load_probe: &load,
             read_other: &load,
             test: &value,
             cancelled: &cancelled,
             started: Instant::now(),
+            room: &room,
         };
         let expected: Vec<(u32, u32)> = (0..40)
             .flat_map(|p| (40..geoms.len()).map(move |o| (p, o)))
@@ -5540,6 +5666,26 @@ mod tests {
                 );
                 let used = fallback.load(std::sync::atomic::Ordering::Relaxed) > 0;
                 assert_eq!(used, falls_back, "cap {cap}, {threads} threads");
+                // With room for fewer pairs than there are, it stops; for just as many, not.
+                for (limit, stops) in [(expected.len() - 1, true), (expected.len(), false)] {
+                    let room = PairRoom::new(limit);
+                    let refine = Refine {
+                        room: &room,
+                        ..refine
+                    };
+                    let found = sweep_lazy(
+                        Margin::None,
+                        false,
+                        &probe,
+                        &other,
+                        threads,
+                        &accepts,
+                        &refine,
+                        cap,
+                    );
+                    assert_eq!(found.is_none(), stops, "cap {cap}, room {limit}");
+                    assert_eq!(room.is_past(), stops, "cap {cap}, room {limit}");
+                }
             }
         }
     }
