@@ -254,8 +254,8 @@ out. The other files stay the same, and what is on npm or on `main` already is l
 14 days GitHub has removed the files the run built, and only "Re-run all jobs" is left, which
 builds every file again.
 
-A build that fails stops the release, on macOS too. A run that someone cancels publishes nothing
-more.
+A macOS build that fails or runs out of time stops the release, as on the other platforms. A run
+that someone cancels publishes nothing more.
 
 ## Security issues
 
