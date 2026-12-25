@@ -132,6 +132,9 @@ version the rest of the workspace uses).
    `GroupConcatAccumulator`): a literal gives its lexical form as stored (`01`, `1.0`), an IRI its
    text and a blank node `_:label`, as Jena 5.6 and 6.4 do; one number made the whole aggregate an
    error. An unbound value or an error still does, as in Jena.
+20. **`DESCRIBE` reads the named graphs too** (#2075, `src/eval.rs`, `quads_to_describe`): the
+   triples of the resource in every graph of the query's dataset, each once, as Jena does. It
+   read the default graph only. `FROM` and `FROM NAMED` still decide which graphs those are.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

@@ -119,6 +119,7 @@ mod slow_log;
 mod sso;
 mod stop;
 pub mod testing;
+mod text_results;
 mod threads;
 mod tiles;
 #[cfg(feature = "tls")]
@@ -1584,8 +1585,7 @@ impl From<tripletrail::Error> for HttpError {
                     | tripletrail::oxigraph::sparql::UpdateEvaluationError::GraphDoesNotExist(_),
                 )
                 | tripletrail::store::DatasetError::StoreUpdate(
-                    tripletrail::store::UpdateError::GraphAlreadyExists(_)
-                    | tripletrail::store::UpdateError::GraphDoesNotExist(_),
+                    tripletrail::store::UpdateError::GraphDoesNotExist(_),
                 ),
             ) => Self(400, message),
             tripletrail::Error::Loader(_)
@@ -1939,10 +1939,49 @@ fn answered_at_once(request: &Request) -> bool {
         }
 }
 
+/// Whether a request to a dataset's own address (`/{ds}`) is one of the Graph Store, for what
+/// `/{ds}/data` serves, rather than of the SPARQL Protocol: Jena's connection to a Fuseki
+/// server uses that one address for everything (#2087).
+///
+/// A `GET` of no graph and no query keeps answering the service description, which is one graph,
+/// unless its client asks for a format of quads, as Jena does to fetch a dataset.
+fn asks_graph_store(request: &Request, params: &Params) -> bool {
+    use tiny_http::Method;
+    if params.has("query") || params.has("update") {
+        return false;
+    }
+    match request.method() {
+        Method::Put | Method::Delete => true,
+        Method::Post => posts_rdf(request),
+        Method::Get | Method::Head => {
+            params.has("default")
+                || params.has("graph")
+                || match params.get("format").or_else(|| params.get("output")) {
+                    Some(_) => false,
+                    None => accepted(request)
+                        .first()
+                        .and_then(|t| rdf_formats::Format::from_media_type(t))
+                        .is_some_and(|f| {
+                            f.supports_datasets()
+                                && !matches!(f, rdf_formats::Format::Rdf(RdfFormat::JsonLd { .. }))
+                        }),
+                }
+        }
+        _ => false,
+    }
+}
+
+/// Whether the body of a `POST` is RDF, or files of it, by its `Content-Type`.
+fn posts_rdf(request: &Request) -> bool {
+    content_type(request).is_some_and(|t| {
+        t == "multipart/form-data" || rdf_formats::Format::from_media_type(&t).is_some()
+    })
+}
+
 /// Whether `request` takes a dataset's writer lock (#1036), told from its method, path and
 /// `Content-Type` alone: a SPARQL update (to `…/update`, or with `Content-Type:
 /// application/sparql-update` to `…/sparql` or the dataset), an RDF Patch, a Graph Store write
-/// (`…/data`) and a REST API write (`…/api/…`). Other requests, a POST that only reads
+/// (`…/data`, or the dataset) and a REST API write (`…/api/…`). Other requests, a POST that only reads
 /// included, stay on the workers; so does an update sent as a form to `…/sparql`, which only
 /// its body tells from a query.
 fn takes_writer_lock(request: &Request) -> bool {
@@ -1975,6 +2014,12 @@ fn takes_writer_lock(request: &Request) -> bool {
     match service {
         "update" | "patch" | "data" | "api" | "data-shape" => true,
         "sparql" => sparql_update,
+        // A dataset's own address, which takes Graph Store writes too (#2087).
+        _ if segments.len() == 1 && !routes::DATASET_SERVICES.contains(&service) => {
+            sparql_update
+                || matches!(request.method(), Method::Put | Method::Delete)
+                || (*request.method() == Method::Post && posts_rdf(request))
+        }
         _ => segments.len() == 1 && sparql_update,
     }
 }
@@ -3435,7 +3480,10 @@ fn route(
                     _ => None,
                 };
                 match (segments.as_slice(), named, single) {
-                    ([_], Some(entry), _) => (entry, "sparql"),
+                    ([_], Some(entry), _) => {
+                        let graphs = asks_graph_store(request, &params);
+                        (entry, if graphs { "data" } else { "sparql" })
+                    }
                     ([_, tree, ..], Some(entry), _) if DATASET_TREES.contains(tree) => {
                         (entry, *tree)
                     }
@@ -5479,10 +5527,45 @@ fn results_format(request: &Request, params: &Params) -> Result<QueryResultsForm
             _ => {}
         }
     }
-    Err(HttpError(
-        406,
-        format!("No supported results format in {}", types.join(", ")),
-    ))
+    if refuses_others(request) {
+        return Err(HttpError(
+            406,
+            format!("No supported results format in {}", types.join(", ")),
+        ));
+    }
+    Ok(QueryResultsFormat::Json)
+}
+
+/// Whether `Accept` refuses every type it does not name (`*/*;q=0`). Without that, a client
+/// that names only types the server does not write gets the default one, as on Fuseki (#2078):
+/// what a library sends by itself is often not in its user's hands.
+fn refuses_others(request: &Request) -> bool {
+    request_header(request, "Accept").is_some_and(|accept| {
+        accept.split(',').any(|item| {
+            let mut parts = item.split(';').map(str::trim);
+            parts.next() == Some("*/*")
+                && parts
+                    .filter_map(|p| p.strip_prefix("q="))
+                    .any(|q| q.parse::<f32>().is_ok_and(|q| q == 0.0))
+        })
+    })
+}
+
+/// Whether the request asks for `SELECT` results as a text table (#2078): `output=text`, or
+/// `text/plain` before the other formats of `Accept`.
+fn wants_text_results(request: &Request, params: &Params) -> bool {
+    match params.get("format").or_else(|| params.get("output")) {
+        Some(f) => matches!(f.to_ascii_lowercase().as_str(), "text" | "text/plain"),
+        None => accepted(request)
+            .iter()
+            .find(|t| {
+                matches!(
+                    t.as_str(),
+                    "text/plain" | "*/*" | "application/*" | "text/*" | "application/json"
+                ) || QueryResultsFormat::from_media_type(t).is_some()
+            })
+            .is_some_and(|t| t == "text/plain"),
+    }
 }
 
 /// The GeoParquet media type: `SELECT` results as a GeoParquet file.
@@ -5565,11 +5648,6 @@ fn rdf_format(
     default: RdfFormat,
     quads: bool,
 ) -> Result<RdfFormat, HttpError> {
-    // JSON-LD holds one graph as well as a dataset, as TriG does.
-    let pick = |f: RdfFormat| {
-        (quads || !f.supports_datasets() || matches!(f, RdfFormat::TriG | RdfFormat::JsonLd { .. }))
-            .then_some(f)
-    };
     if let Some(f) = params.get("format").or_else(|| params.get("output")) {
         let format = match f.to_ascii_lowercase().as_str() {
             "turtle" | "ttl" => Some(RdfFormat::Turtle),
@@ -5578,11 +5656,11 @@ fn rdf_format(
             "trig" => Some(RdfFormat::TriG),
             "xml" | "rdfxml" | "rdf/xml" => Some(RdfFormat::RdfXml),
             "jsonld" | "json-ld" => RdfFormat::from_extension("jsonld"),
+            // A SELECT's text table (#2078); a graph's text is Turtle, as on Fuseki.
+            "text" => Some(RdfFormat::Turtle),
             other => RdfFormat::from_media_type(other),
         };
-        return format
-            .and_then(pick)
-            .ok_or_else(|| HttpError(406, format!("Unsupported RDF format {f}")));
+        return format.ok_or_else(|| HttpError(406, format!("Unsupported RDF format {f}")));
     }
     let types = accepted(request);
     if types.is_empty() {
@@ -5594,17 +5672,20 @@ fn rdf_format(
         if t == "application/json" && !quads {
             continue;
         }
-        if let Some(f) = RdfFormat::from_media_type(t).and_then(pick) {
+        if let Some(f) = RdfFormat::from_media_type(t) {
             return Ok(f);
         }
         if matches!(t.as_str(), "*/*" | "text/*" | "application/*") {
             return Ok(default);
         }
     }
-    Err(HttpError(
-        406,
-        format!("No supported RDF format in {}", types.join(", ")),
-    ))
+    if refuses_others(request) {
+        return Err(HttpError(
+            406,
+            format!("No supported RDF format in {}", types.join(", ")),
+        ));
+    }
+    Ok(default)
 }
 
 /// [`rdf_format`], with RDF/JSON and TriX (#831) too: for the Graph Store and the results
@@ -5616,34 +5697,19 @@ fn graph_format(
     quads: bool,
 ) -> Result<rdf_formats::Format, HttpError> {
     use rdf_formats::Format;
-    // TriX and the binary formats hold one graph as well as a dataset, as TriG does.
-    let pick = |f: Format| {
-        (quads
-            || !f.supports_datasets()
-            || matches!(
-                f,
-                Format::Rdf(RdfFormat::TriG) | Format::TriX | Format::Thrift | Format::Protobuf
-            ))
-        .then_some(f)
-    };
     if let Some(f) = params.get("format").or_else(|| params.get("output")) {
         if let Some(extra) = Format::from_name(f).or_else(|| match Format::from_media_type(f) {
             Some(Format::Rdf(_)) | None => None,
             extra => extra,
         }) {
-            return pick(extra)
-                .ok_or_else(|| HttpError(406, format!("Unsupported RDF format {f}")));
+            return Ok(extra);
         }
         return rdf_format(request, params, default, quads).map(Format::Rdf);
     }
     for t in &accepted(request) {
         match Format::from_media_type(t) {
             Some(Format::Rdf(_)) => break,
-            Some(extra) => {
-                if let Some(f) = pick(extra) {
-                    return Ok(f);
-                }
-            }
+            Some(extra) => return Ok(extra),
             None if matches!(t.as_str(), "*/*" | "text/*" | "application/*") => break,
             None => {}
         }
@@ -5728,6 +5794,7 @@ fn run_query(
     let _ = geoparquet;
     let results_format = results_format(request, params);
     let graph_format = graph_format(request, params, RdfFormat::Turtle, false);
+    let text = wants_text_results(request, params);
     let (engine, deadline) = with_deadline(engine, timeout);
     // A caller who reads only some graphs (#203) is not told whether the cache answered: a
     // miss after a hit would tell that a write happened, in graphs it may not read too.
@@ -5750,16 +5817,23 @@ fn run_query(
     let evaluate = || -> Result<(&'static str, Body, Option<usize>), HttpError> {
         Ok(match results {
             QueryResults::Boolean(value) => {
-                let format = results_format?;
                 let mut data = Vec::new();
-                QueryResultsSerializer::from_format(format)
-                    .serialize_boolean_to_writer(&mut data, value)?;
+                let media = if text {
+                    writeln!(data, "{value}")?;
+                    text_results::TEXT
+                } else {
+                    let format = results_format?;
+                    // Jena's CSV answer to an ASK is a table of one value (#2078).
+                    if format == QueryResultsFormat::Csv {
+                        write!(data, "_askResult\r\n{value}\r\n")?;
+                    } else {
+                        QueryResultsSerializer::from_format(format)
+                            .serialize_boolean_to_writer(&mut data, value)?;
+                    }
+                    format.media_type()
+                };
                 let length = data.len();
-                (
-                    format.media_type(),
-                    Box::new(std::io::Cursor::new(data)),
-                    Some(length),
-                )
+                (media, Box::new(std::io::Cursor::new(data)), Some(length))
             }
             #[cfg(feature = "geoparquet")]
             QueryResults::Solutions(solutions) if geoparquet => {
@@ -5793,15 +5867,17 @@ fn run_query(
             }
             QueryResults::Solutions(mut solutions) => {
                 let binary = wants_binary_results(request, params);
-                // Thrift and Protobuf are not among the formats `results_format` knows.
-                let format = match binary {
-                    Some(_) => QueryResultsFormat::Json,
-                    None => results_format?,
+                // These are not among the formats `results_format` knows.
+                let format = if text || binary.is_some() {
+                    QueryResultsFormat::Json
+                } else {
+                    results_format?
                 };
                 let variables = solutions.variables().to_vec();
                 // An answer on term ids (#11) is written from its ids, each term once.
                 if budget.max.is_none()
                     && binary.is_none()
+                    && !text
                     && let Some(answer) = solutions
                         .attachment()
                         .and_then(|a| Arc::clone(a).downcast::<tripletrail::IdSolutions>().ok())
@@ -5850,6 +5926,17 @@ fn run_query(
                     .map(|s| s.map_err(std::io::Error::other));
                 let rows = head.into_iter().map(Ok).chain(rest);
                 let sink = Sink::default();
+                if text {
+                    let (body, length) = Pulled::start(
+                        sink.clone(),
+                        rows,
+                        text_results::TextResults::start(variables, sink),
+                        |s, row| s.serialize(row),
+                        |s| s.finish(),
+                        deadline,
+                    )?;
+                    return Ok((text_results::TEXT, body, length));
+                }
                 if let Some(encoding) = binary {
                     let serializer = BinaryResults::start(encoding, variables, sink.clone())?;
                     let (body, length) = Pulled::start(

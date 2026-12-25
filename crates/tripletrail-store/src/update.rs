@@ -59,11 +59,7 @@ pub enum UpdateError {
     Query(#[from] QueryEvaluationError),
     #[error("{0}")]
     Graph(String),
-    /// `CREATE` of a graph that exists, without `SILENT`: the request's fault.
-    #[error("graph {0} already exists")]
-    GraphAlreadyExists(String),
-    /// `CLEAR`, `DROP`, `COPY`, `MOVE` or `ADD` of a graph that does not exist, without
-    /// `SILENT`.
+    /// `CLEAR`, `COPY`, `MOVE` or `ADD` of a graph that does not exist, without `SILENT`.
     #[error("graph {0} does not exist")]
     GraphDoesNotExist(String),
     /// A write row rules do not allow (#202).
@@ -554,16 +550,14 @@ fn apply(
                 ));
             }
         }
-        GraphUpdateOperation::Create { graph, silent } => {
-            if !silent && has_graph(t, graph) {
-                return Err(UpdateError::GraphAlreadyExists(graph.to_string()));
-            }
-        }
+        // Empty graphs are not kept, so whether one was created before is not known. As on
+        // Fuseki, `CREATE` of a graph with data and `DROP` of one without do nothing (#2076).
+        GraphUpdateOperation::Create { .. } => {}
         GraphUpdateOperation::Clear { graph, silent }
         | GraphUpdateOperation::Drop { graph, silent } => match graph {
             GraphTarget::NamedNode(g) => {
                 if !has_graph(t, g) {
-                    if *silent {
+                    if *silent || matches!(op, GraphUpdateOperation::Drop { .. }) {
                         return Ok(());
                     }
                     return Err(UpdateError::GraphDoesNotExist(g.to_string()));
