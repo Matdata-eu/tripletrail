@@ -303,6 +303,9 @@ version by name. No change to the store format is planned between this candidate
   deleted without a word. A `PUT` that would still delete such data, by changing an object with more
   below it than the record gives, is refused with a 422 that names the key. Values sent back as
   they were read also keep their form (`1.50`) and their graph (#2002).
+- The REST API, GraphQL and the OGC API read and give decimals and whole numbers with all their digits.
+  A small number such as `1e-7`, as JavaScript and Python write it, was refused for an `xsd:decimal`,
+  a long one lost digits without a word, and a whole number beyond 64 bits could not be written (#2006).
 - A `LIMIT` or `OFFSET` in a SPARQL-based SHACL constraint, a SPARQL validator or a SHACL-AF rule
   counts the rows of each focus node. It counted those of up to 4,096 focus nodes together, so
   validation missed violations, rules inferred too little, and an `ASK` validator with a limit

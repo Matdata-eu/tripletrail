@@ -5927,7 +5927,11 @@ curl http://localhost:7878/kg/api/openapi.json
   `xsd:integer`, `3.5` an `xsd:decimal`, and `"heavy"` a 422; of a list of dates and times
   likewise, `"2026-12-24"` an `xsd:date` and `"2026-12-24T08:00:00Z"` an `xsd:dateTime`), an
   embedded object without `id` as a new blank node with its keys' values, of the key's
-  `sh:class` when it gives no `type`):
+  `sh:class` when it gives no `type`). A number is read
+  and given with the digits it is written with (#2006): `0.12345678901234567891` for an
+  `xsd:decimal` is stored so, `1e-7` as `0.0000001`, and `1.0` for an `xsd:integer` as `1`. Many
+  JSON libraries read numbers as 64-bit floating point: send and read more than 15 digits with
+  one that keeps them, or send them as text:
   - `POST /{ds}/api/v1/{dataset}` makes a record, its IRI in `id`: 201 with the record and its
     URL in `Location`, 409 when it exists. Without `id` (#82), the IRI comes from the node
     shape's `tts:iriTemplate` (`{uuid}` a random UUID, `{key}` the body's value of that key,
