@@ -946,6 +946,10 @@ percent-encoded, so a customised set can override it by IRI) with:
   `era:InfrastructureElement` over operational points, tracks and sections). The sample of the
   first instances tells first; when it says yes, the profile reads every instance's types to
   confirm, as the instances outside the sample may have no other type.
+  A GeoSPARQL or Simple Features class is hidden from OGC API Features and Search too when each of
+  its instances is another resource's geometry (the object of `geo:hasGeometry`,
+  `geo:hasDefaultGeometry`, `geo:defaultGeometry`, `geo:hasCentroid` or `geo:hasBoundingBox`, #1815); features typed `geo:Geometry` themselves, with a WKT of their own, keep their
+  collection.
   The vocabularies' own classes are not records (#1499): SHACL's classes (`sh:NodeShape`,
   `sh:PropertyShape`, SHACL-AF's rules and functions: shapes held in the data) get no
   generated shape, and the classes of OWL, RDF and RDFS (`owl:Class`, `owl:ObjectProperty`,
