@@ -72,7 +72,8 @@ for Fuseki or oxigraph-server work unchanged:
   parameter of one of TripleTrail's own services (`path:`, `pgr:`, `window:`, `st:`), is answered
   400 with the reason. A syntax error gives its line and column and names the mistake where it
   can: an undeclared prefix, a triple pattern without its object, an unknown keyword, a string,
-  IRI or `{` not closed, an update sent as a query (`error at 1:22: unknown prefix foo: in
+  IRI or `{` not closed, a variable of the `SELECT` that is neither in the `GROUP BY` nor in an
+  aggregate, an update sent as a query (`error at 1:22: unknown prefix foo: in
   foo:bar; declare it with PREFIX foo: <…>`). Otherwise it names the token the parser stopped
   at and the keywords it expected there.
 - `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}/sparql` and `/{ds}` take both.
