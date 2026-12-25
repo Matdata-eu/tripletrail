@@ -409,6 +409,72 @@ fn graph_store_and_construct_speak_rdf_json_and_trix() {
     }
 }
 
+/// #2052: data that RDF/XML can't write answers 406 with the predicate, and a body that is
+/// already on its way is cut off, not ended as if it were whole.
+#[test]
+fn rdf_xml_answers_say_what_they_cannot_write() {
+    let base = start(&["kg"], None);
+    let put = |graph: &str, data: &str| {
+        ureq::put(&format!("{base}/kg/data?graph={graph}"))
+            .set("Content-Type", "application/n-triples")
+            .send_string(data)
+            .unwrap();
+    };
+    let bad = "<http://e/last> <http://e/12> \"x\" .\n";
+    put("http://e/small", bad);
+    let refused = |r: Result<ureq::Response, ureq::Error>| match r {
+        Err(ureq::Error::Status(status, r)) => (status, body(r)),
+        other => panic!("{other:?}"),
+    };
+    let in_small = "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH <http://e/small> { ?s ?p ?o } }";
+    for (status, message) in [
+        refused(
+            ureq::get(&format!("{base}/kg/data?graph=http://e/small"))
+                .set("Accept", "application/rdf+xml")
+                .call(),
+        ),
+        refused(
+            ureq::get(&format!("{base}/kg/query"))
+                .query("query", in_small)
+                .set("Accept", "application/rdf+xml")
+                .call(),
+        ),
+    ] {
+        assert_eq!(status, 406, "{message}");
+        assert!(
+            message.contains("RDF/XML cannot write the predicate <http://e/12>")
+                && message.contains("another format"),
+            "{message}"
+        );
+    }
+    let mut large = String::new();
+    for i in 0..20_000 {
+        large.push_str(&format!("<http://e/{i}> <http://e/p> \"{i}\" .\n"));
+    }
+    put("http://e/large", &large);
+    #[allow(clippy::result_large_err)]
+    let get = || {
+        ureq::get(&format!("{base}/kg/data?graph=http://e/large"))
+            .set("Accept", "application/rdf+xml")
+            .call()
+    };
+    let whole = |r: ureq::Response| {
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut r.into_reader(), &mut out).map(|_| out)
+    };
+    assert!(whole(get().unwrap()).unwrap().ends_with(b"</rdf:RDF>"));
+    // A new subject is read last. Oxigraph's store reads in the order of its hashes, where it
+    // may be among the first, before anything is sent.
+    put(
+        "http://e/large",
+        &(large + &bad.replace("last", "very-last")),
+    );
+    match get() {
+        Ok(r) => assert!(whole(r).is_err()),
+        refusal => assert_eq!(refused(refusal).0, 406),
+    }
+}
+
 /// Jena's RDF Thrift and RDF Protobuf (#831): the Graph Store reads and writes them, and
 /// SELECT answers in Thrift and Protobuf results.
 #[test]

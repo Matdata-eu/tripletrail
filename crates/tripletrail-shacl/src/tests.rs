@@ -785,9 +785,10 @@ fn both_ways(rules: &str, vehicle: &str, data: &str, edges: &[&str]) -> [Vec<boo
 }
 
 /// An edge without a value that `compat:implied` applies to is as one with the implied values
-/// (#979), whatever the rule: compared with edges that have them.
+/// (#979), and one that `compat:fallbackPath` finds a value for as one with that value (#943),
+/// whatever the rule: compared with edges that have them.
 #[test]
-fn an_implied_value_counts_as_the_edges_own() {
+fn a_fallback_or_implied_value_counts_as_the_edges_own() {
     let ranks = "ex:low ex:t 3 . ex:high ex:t 5 .";
     let options = "compat:option [ compat:choice 5 ; compat:accepts 4 ; compat:maybe 3 ]";
     let values = [
@@ -795,7 +796,12 @@ fn an_implied_value_counts_as_the_edges_own() {
     ];
     let mut data = String::new();
     for (i, v) in values.iter().enumerate() {
-        data += &format!("ex:has{i} ex:has {v} . ex:says{i} ex:says ex:No{i} . ");
+        let next = (i + 1) % values.len();
+        data += &format!(
+            "ex:has{i} ex:has {v} . ex:says{i} ex:says ex:No{i} . ex:up{i} ex:in ex:has{i} .
+             ex:own{i} ex:has {v} ; ex:in ex:has{next} ; ex:says ex:No{next} .
+             ex:upSays{i} ex:in ex:has{i} ; ex:says ex:No{next} . "
+        );
     }
     data += "ex:silent ex:other 1 .";
     let edges = |of: &str| {
@@ -834,6 +840,9 @@ fn an_implied_value_counts_as_the_edges_own() {
                             compat:when [ sh:path ex:says ; sh:hasValue ex:No{i} ] ] ."
                     );
                 }
+                let up = " ex:r compat:fallbackPath ( ex:in ex:has ) .";
+                let both = format!("{implied} {up}");
+                let up = format!("{rule} {up}");
                 let vehicle = format!("ex:v ex:need {vehicle} .");
                 let ask = |rules: &str, edges: &[String]| {
                     let edges: Vec<&str> = edges.iter().map(String::as_str).collect();
@@ -842,10 +851,18 @@ fn an_implied_value_counts_as_the_edges_own() {
                 let at = format!("{constraint}, {missing}: {vehicle}");
                 let own = ask(&rule, &edges("has"));
                 assert_eq!(own, ask(&implied, &edges("says")), "{at}");
+                assert_eq!(own, ask(&up, &edges("up")), "{at}");
+                // The edge's own value first, then the fallback, then what is implied.
+                let of = ["has", "own", "up", "upSays", "says"];
+                let all: Vec<String> = of.iter().flat_map(|of| edges(of)).collect();
+                let expected = own.clone().map(|own| own.repeat(of.len()));
+                assert_eq!(expected, ask(&both, &all), "{at}");
                 // An edge with a value, and one that says nothing, are as without it.
                 assert_eq!(own, ask(&implied, &edges("has")), "{at}");
                 let silent = ["silent".to_owned()];
-                assert_eq!(ask(&rule, &silent), ask(&implied, &silent), "{at}");
+                for rules in [&implied, &up, &both] {
+                    assert_eq!(ask(&rule, &silent), ask(rules, &silent), "{at}");
+                }
                 seen.extend(own.into_iter().flatten());
             }
         }
@@ -913,14 +930,16 @@ fn what_a_missing_value_implies() {
     assert!(!has("NoWire", crate::vocab::sh::TARGET_CLASS));
 }
 
-/// Records, and their fields, on an edge or a record that says a value does not apply (#979).
+/// Records, and their fields, on an edge or a record that says a value does not apply (#979),
+/// and those of the fallback path (#943).
 #[test]
-fn implied_in_records() {
+fn fallback_and_implied_in_records() {
     let rules = |constraint: &str| {
         format!(
             "ex:r a compat:Rule ; compat:edgePath ex:record ; compat:constraint {constraint} ;
                 compat:whenMissing compat:Fail ;
                 compat:implied [ compat:when [ sh:path ex:na ; sh:hasValue ex:record ] ] ;
+                compat:fallbackPath ( ex:in ex:record ) ;
                 compat:field [ compat:vehiclePath ex:load ; compat:edgePath ex:max ;
                     compat:constraint sh:minInclusive ; compat:whenMissing compat:Fail ;
                     compat:implied [ compat:when [ sh:path ex:kind ; sh:hasValue ex:Strong ] ;
@@ -930,10 +949,16 @@ fn implied_in_records() {
     };
     let data = "ex:good ex:record [ ex:max 22 ] . ex:bad ex:record [ ex:max 18 ] .
         ex:strong ex:record [ ex:kind ex:Strong ] . ex:weak ex:record [ ex:kind ex:Weak ] .
-        ex:open ex:record [ ex:kind ex:Other ] . ex:exempt ex:na ex:record .";
-    let at = ["good", "bad", "strong", "weak", "open", "exempt", "none"];
+        ex:open ex:record [ ex:kind ex:Other ] . ex:exempt ex:na ex:record .
+        ex:inGood ex:in ex:good . ex:inWeak ex:in ex:weak ; ex:na ex:record .
+        ex:own ex:record [ ex:max 22 ] ; ex:in ex:bad .";
+    let at = [
+        "good", "bad", "strong", "weak", "open", "exempt", "none", "inGood", "inWeak", "own",
+    ];
     for constraint in ["sh:in", "sh:hasValue"] {
-        let says = vec![true, false, true, false, false, true, false];
+        let says = vec![
+            true, false, true, false, false, true, false, true, false, true,
+        ];
         assert_eq!(
             both_ways(&rules(constraint), "ex:v ex:load 20 .", data, &at),
             [says.clone(), says],
@@ -946,6 +971,11 @@ fn implied_in_records() {
 fn bad_implied() {
     let vehicle = graph("ex:v ex:need 5 .");
     for (more, implied, says) in [
+        (
+            "compat:fallbackPath ex:a, ex:b ;",
+            "compat:when [ sh:nodeKind sh:IRI ]",
+            "one compat:fallbackPath",
+        ),
         ("", "compat:value 5", "one compat:when"),
         ("", "compat:when ex:A, ex:B", "one compat:when"),
         ("", "compat:when ex:Nothing", "not a shape"),

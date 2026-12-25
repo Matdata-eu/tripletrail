@@ -253,7 +253,7 @@ impl ResultCache {
 
     fn insert(self: &Arc<Self>, key: String, generation: u64, value: Cached, bytes: usize) {
         // An answer with a warning (#1763) is evaluated again, so that it has the warning again.
-        if tripletrail_geo::mixed_crs_notes().is_some_and(|n| n.any()) {
+        if tripletrail_geo::mixed_crs_notes().is_some_and(|n| n.from_rows()) {
             return;
         }
         let budget = self.budget();

@@ -669,10 +669,24 @@ impl FxService {
             }
             (format, _) => format?,
         };
-        // The text of a Shapefile's attributes can be in any encoding.
-        if !matches!(format, Format::Shapefile) {
-            sources::only_utf8(options)?;
-        }
+        let text;
+        let bytes = match format {
+            // The text of a Shapefile's attributes can be in any encoding.
+            Format::Shapefile => bytes,
+            Format::Csv { .. } | Format::Text => {
+                let what = if matches!(format, Format::Text) {
+                    "text"
+                } else {
+                    "CSV"
+                };
+                text = sources::decoded(what, bytes, options.get("charset"))?;
+                &*text
+            }
+            _ => {
+                sources::only_utf8(options)?;
+                bytes
+            }
+        };
         let common = self.common(options, location)?;
         if let Format::Spreadsheet = format {
             return spreadsheet::triplify(bytes, options, &common, needs);

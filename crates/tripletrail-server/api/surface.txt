@@ -1051,6 +1051,7 @@ route /$/datasets/{}
 route /$/datasets/{}/entailment
 route /$/datasets/{}/generated-shapes
 route /$/datasets/{}/infer
+route /$/datasets/{}/on-violation
 route /$/datasets/{}/profile
 route /$/datasets/{}/shapes/**
 route /$/datasets/{}/snapshot
