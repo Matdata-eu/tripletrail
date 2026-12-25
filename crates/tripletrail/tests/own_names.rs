@@ -57,6 +57,8 @@ const MICRO: &str = "{ SELECT ?id ?source ?target ?cost WHERE {
 const MAPPING: &str =
     "{ SELECT ?coarse_edge ?fine_edge WHERE { ?fine_edge ex:partOf ?coarse_edge } }";
 const COARSE: &str = "{ SELECT ?coarse_edge WHERE { ?coarse_edge a ex:Section } }";
+const PENALTIES: &str =
+    "{ SELECT ?rule ?fail WHERE { VALUES (?rule ?fail) { (ex:weightRule 2) } } }";
 
 /// The parameters of a call, its result columns and its sub-selects.
 type Call = (&'static str, &'static str, Vec<&'static str>);
@@ -150,6 +152,12 @@ fn calls() -> Vec<Call> {
             "pgr:edge ?edge ; tt:focus_node ?f ; tt:rule ?r ; tt:path ?p ; tt:value ?v ;
              tt:vehicle_value ?vv ; tt:message ?m ; tt:result ?res ; tt:conforms ?ok",
             vec![TRACKS],
+        ),
+        (
+            "tt:function tt:route ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+             tt:vehicle ex:truck ; tt:rules ex:rules ;",
+            "pgr:edge ?edge ; tt:penalty ?p ; tt:result ?res",
+            vec![TRACKS, PENALTIES],
         ),
         (
             "tt:function tt:compatibilityShapes ; tt:vehicle ex:truck ; tt:rules ex:rules ;
