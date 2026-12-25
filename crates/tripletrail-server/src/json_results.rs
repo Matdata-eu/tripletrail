@@ -64,7 +64,7 @@ pub(crate) fn write_term(out: &mut impl Write, term: TermRef<'_>) -> io::Result<
             write_string(out, l.value())?;
             if let Some(language) = l.language() {
                 out.write_all(b",\"xml:lang\":")?;
-                write_string(out, language)?;
+                write_string(out, &tripletrail::language::format_language_tag(language))?;
                 if let Some(direction) = l.direction() {
                     out.write_all(match direction {
                         BaseDirection::Ltr => b",\"its:dir\":\"ltr\"",

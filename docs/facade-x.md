@@ -530,7 +530,8 @@ Known differences:
 - `fx:entity` percent-encodes the characters an IRI may not contain (a space becomes `%20`),
   so it always gives a valid IRI; SPARQL Anything keeps them as they are.
 - String positions count characters, not UTF-16 code units.
-- Language tags are lower-cased (`"Colour"@en-gb`; SPARQL Anything keeps `en-GB`).
+- Language tags are written in the form of RFC 5646 whatever the file has (`"Colour"@en-gb`
+  comes back as `@en-GB`; SPARQL Anything keeps the text of the file).
 - XML: only the five predefined entities and character references are resolved (no DTD),
   gzipped files are not read, and documents must be UTF-8.
 - A prefixed name with two dots in its local part (`fxe:csv.headers.sanitize`) does not

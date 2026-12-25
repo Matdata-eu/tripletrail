@@ -65,6 +65,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+A term's `Literal::language()` and `to_string()` have the tag in lower case (`en-gb`), as Oxigraph
+keeps it, while `LANG()` in a query and every written format give the form of RFC 5646 (`en-GB`).
+`tripletrail::language::format_language_tag` makes the second of the first.
+
 ### The engine
 
 ```rust

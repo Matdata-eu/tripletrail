@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{RdfFormat, RdfSerializer};
 use tripletrail::oxigraph::model::vocab::{rdf, xsd};
 use tripletrail::oxigraph::model::{Graph, Literal, NamedNode, NamedOrBlankNode, TermRef, Triple};
@@ -1561,7 +1562,7 @@ pub(crate) fn reply(
     } else {
         let mut writer = RdfSerializer::from_format(format).for_writer(Vec::new());
         for triple in graph.iter() {
-            writer.serialize_triple(triple)?;
+            writer.write_triple(triple)?;
         }
         writer.finish()?
     };

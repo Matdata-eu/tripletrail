@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tiny_http::Request;
 use tripletrail::Engine;
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{RdfFormat, RdfSerializer};
 use tripletrail::oxigraph::model::{GraphName, GraphNameRef, NamedNode, Term, Triple};
 use tripletrail::oxigraph::sparql::QueryResults;
@@ -63,7 +64,7 @@ pub(crate) fn rdf_reply(format: RdfFormat, triples: &[Triple]) -> Result<Reply, 
         .map_err(|e| HttpError(500, e.to_string()))?
         .for_writer(Vec::new());
     for t in triples {
-        serializer.serialize_triple(t)?;
+        serializer.write_triple(t)?;
     }
     let bytes = serializer.finish()?;
     Ok(Reply::bytes(200, format.media_type(), bytes))

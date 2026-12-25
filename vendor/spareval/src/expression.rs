@@ -552,7 +552,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
             Function::Lang => {
                 let e = build_written_evaluator(&parameters[0], context)?;
                 Rc::new(move |tuple| {
-                    Some(ExpressionTerm::StringLiteral(match e(tuple)? {
+                    let language = match e(tuple)? {
                         ExpressionTerm::LangStringLiteral { language, .. } => language,
                         #[cfg(feature = "sparql-12")]
                         ExpressionTerm::DirLangStringLiteral { language, .. } => language,
@@ -562,6 +562,12 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         #[cfg(feature = "sparql-12")]
                         ExpressionTerm::Triple(_) => return None,
                         _ => String::new(),
+                    };
+                    // tripletrail: with the case of RFC 5646 (#2073).
+                    Some(ExpressionTerm::StringLiteral(if language.contains('-') {
+                        oxttl::language::format_language_tag(&language).into_owned()
+                    } else {
+                        language
                     }))
                 })
             }

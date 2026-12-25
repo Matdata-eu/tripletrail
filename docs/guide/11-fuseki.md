@@ -848,6 +848,22 @@ v
 2020-01-01T03:00:00
 ```
 
+Language tags come back as Fuseki gives them, in the usual form of RFC 5646, however the data
+writes them: `en-GB`, `zh-Hant-TW`. `LANG()` gives that form too, so compare with `"en-GB"`, or
+use `langMatches`, which ignores case:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/kg/sparql -H 'Accept: text/csv' \
+  --data-urlencode 'query=SELECT (LANG(?v) AS ?lang) (LANG(?v) = "en-gb" AS ?lower) (langMatches(LANG(?v), "en-gb") AS ?matches) WHERE { VALUES ?v { "colour"@en-gb } }'
+```
+
+<!-- test: output -->
+```text
+lang,lower,matches
+en-GB,false,true
+```
+
 A few things differ on purpose:
 
 - Typed literals keep the form they were loaded in (`"100.0"` stays `"100.0"`), while

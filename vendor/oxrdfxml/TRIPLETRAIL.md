@@ -19,6 +19,10 @@ itself (#1444); these changes are what it still lacks:
 2. **Triple terms nest at most 128 levels deep** (`src/parser.rs`, `rdf:parseType="Triple"`):
    a deeper one is a syntax error, as in Oxigraph PR 2019 (see `vendor/oxttl/TRIPLETRAIL.md`).
 
+3. **Language tags are written in the form of RFC 5646** (`src/serializer.rs`, with
+   `oxttl::language`, #2073): `xml:lang="en-GB"`, not `en-gb`. The crate depends on the vendored
+   oxttl for it.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxrdfxml: copy it over `src/`, apply the `tripletrail:` changes again (drop

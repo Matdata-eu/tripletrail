@@ -801,7 +801,11 @@ fn settings_of(graph: &Graph, subject: NamedOrBlankNodeRef<'_>) -> Map<String, V
             let mut by_lang = Map::new();
             for v in &values {
                 if let TermRef::Literal(l) = v {
-                    by_lang.insert(l.language().unwrap_or("").to_owned(), json!(l.value()));
+                    let lang = l.language().unwrap_or("");
+                    by_lang.insert(
+                        tripletrail::language::format_language_tag(lang).into_owned(),
+                        json!(l.value()),
+                    );
                 }
             }
             let first = by_lang
@@ -1245,7 +1249,11 @@ fn groups_of(all: &Graph) -> Vec<Value> {
             let mut by_language = Map::new();
             for l in from.objects_for_subject_predicate(g, &label) {
                 if let TermRef::Literal(l) = l {
-                    by_language.insert(l.language().unwrap_or("").to_owned(), json!(l.value()));
+                    let lang = l.language().unwrap_or("");
+                    by_language.insert(
+                        tripletrail::language::format_language_tag(lang).into_owned(),
+                        json!(l.value()),
+                    );
                 }
             }
             let first = by_language
@@ -1272,6 +1280,14 @@ fn groups_of(all: &Graph) -> Vec<Value> {
 
 fn skos(local: &str) -> NamedNode {
     NamedNode::new_unchecked(format!("http://www.w3.org/2004/02/skos/core#{local}"))
+}
+
+/// Whether two language tags are the same, whatever their case.
+fn same_language(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 
 /// One change: `{shape, path?, setting, value, lang?}`. `value: null` removes the setting.
@@ -1734,7 +1750,7 @@ fn change_in(g: &mut Graph, c: &Change, layers: &mut Layers<'_>) -> Result<(), H
         .filter(|t| t.predicate == c.predicate.as_ref())
         .filter(|t| {
             c.kind != Kind::Text
-                || matches!(t.object, TermRef::Literal(l) if l.language() == c.lang.as_deref())
+                || matches!(t.object, TermRef::Literal(l) if same_language(l.language(), c.lang.as_deref()))
         })
         .map(|t| t.into_owned())
         .collect();
@@ -1993,7 +2009,7 @@ pub(crate) fn edit(
             let old: Vec<Triple> = g
                 .triples_for_subject(&iri)
                 .filter(|t| t.predicate == label.as_ref())
-                .filter(|t| matches!(t.object, TermRef::Literal(l) if l.language() == lang))
+                .filter(|t| matches!(t.object, TermRef::Literal(l) if same_language(l.language(), lang)))
                 .map(|t| t.into_owned())
                 .collect();
             for t in &old {
