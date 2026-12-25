@@ -3464,6 +3464,16 @@ fn serve(args: ServeArgs) -> Result<()> {
         // --dataset of the same name would open (or create) another directory.
         if let Some(location) = &location {
             for name in tripletrail_server::promoted_replicas(location) {
+                // Every member of a cluster keeps one command, also after an election (#2015).
+                if !failover.is_empty()
+                    && datasets.contains(&name)
+                    && follows.iter().any(|f| f.name == name)
+                {
+                    eprintln!(
+                        "{name}: elected leader of the cluster earlier, so served from its copy rather than as a --dataset"
+                    );
+                    datasets.retain(|d| *d != name);
+                }
                 if datasets.contains(&name) {
                     return Err(format!(
                         "--dataset {name}: {name} is a read replica promoted to a leader ({}): it is served from its copy, so leave out --dataset {name}",
