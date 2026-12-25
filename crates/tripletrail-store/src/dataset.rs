@@ -42,7 +42,9 @@ pub enum Dataset {
 /// alone (#2077): the parser's clearing of it becomes a `DELETE` that needs a triple of the
 /// source. Without `SILENT` they are an error, as `ADD` is, when they are the update's first
 /// operation: what the operations before one make is not known here.
-fn keep_targets(
+///
+/// `CREATE` of a graph that exists and `DROP` of one that does not are no error (#2076).
+fn as_fuseki(
     store: &oxigraph::store::Store,
     update: &mut spargebra::Update,
 ) -> Result<(), DatasetError> {
@@ -53,6 +55,11 @@ fn keep_targets(
     };
     use spargebra::{GraphUpdateOperation as Op, Update};
     let Update { operations, .. } = update;
+    for op in operations.iter_mut() {
+        if let Op::Create { silent, .. } | Op::Drop { silent, .. } = op {
+            *silent = true;
+        }
+    }
     for i in 0..operations.len() {
         let cleared =
             i > 0 && crate::update::clears_for(&operations[i - 1], operations.get(i), |_| true);
@@ -414,7 +421,7 @@ impl Dataset {
         match self {
             Self::Oxigraph(s) => {
                 let mut update = update;
-                keep_targets(s, &mut update)?;
+                as_fuseki(s, &mut update)?;
                 let mut prepared = evaluator(None).for_update(update);
                 for d in prepared.using_datasets_mut() {
                     if union_default_graph && d.is_default_dataset() {

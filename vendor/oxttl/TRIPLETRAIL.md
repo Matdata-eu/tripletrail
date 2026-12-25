@@ -28,6 +28,11 @@ PR 2019) before an oxttl release has it (0.2.6 does not).
    does, where oxrdf keeps and prints `en-gb`. The module is public: the other vendored crates
    and TripleTrail's own writers use it. The terms themselves, and `Display`, stay as they are.
 
+4. **A byte order mark at the start of a document is skipped** (`src/toolkit/lexer.rs`,
+   `skip_byte_order_mark`, #2079), as `riot` does. Files saved on Windows often start with one.
+   Anywhere else it is still a syntax error. The test is `byte_order_mark` in
+   `src/ntriples.rs`.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxttl: copy it over `src/` and apply the `tripletrail:` changes again (if

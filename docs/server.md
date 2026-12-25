@@ -53,12 +53,19 @@ Every dataset `{ds}` has these endpoints, at the same paths as on Fuseki, so cli
 for Fuseki or oxigraph-server work unchanged:
 
 - `/{ds}/query`: `GET ?query=`, `POST` form or `application/sparql-query`. Results as JSON
-  (default), XML, CSV, TSV or GeoParquet by `Accept` (or `?format=json|xml|csv|tsv|parquet`);
+  (default), XML, CSV, TSV, a text table (`text/plain`, with the columns measured on the first
+  1,000 rows) or GeoParquet by `Accept` (or `?format=json|xml|csv|tsv|text|parquet`; `output=`
+  is the same parameter);
   CONSTRUCT/DESCRIBE as
-  Turtle (default), N-Triples, RDF/XML, JSON-LD, RDF/JSON (`application/rdf+json`), TriX
+  Turtle (default), N-Triples, N-Quads, TriG, RDF/XML, JSON-LD, RDF/JSON (`application/rdf+json`), TriX
   (`application/trix`), RDF Thrift (`application/rdf+thrift`) or RDF Protobuf
   (`application/rdf+protobuf`), by `Accept` or
-  `?format=turtle|nt|rdfxml|jsonld|rdfjson|trix|thrift|protobuf`. JSON-LD is
+  `?format=turtle|nt|nq|trig|rdfxml|jsonld|rdfjson|trix|thrift|protobuf`. An `Accept` that names
+  only types the server does not write gets the default format, as on Fuseki; with `*/*;q=0` in
+  it, and for an unknown `?format=`, the answer is 406. An ASK as CSV is Fuseki's `_askResult`
+  header and the value. `DESCRIBE` gives the triples of the resource in the default graph and in
+  every named graph that the caller may read, each once; `FROM` and `FROM NAMED` limit it to
+  their graphs. JSON-LD is
   `application/ld+json`: `application/json` asks for a SELECT's results only. SELECT results also
   come as Jena's Thrift (`application/sparql-results+thrift`) and Protobuf (`application/sparql-results+protobuf`),
   or `?format=thrift|protobuf`; an unbound value is `UNDEF`. A syntax error, or a wrong
@@ -70,6 +77,10 @@ for Fuseki or oxigraph-server work unchanged:
   foo:bar; declare it with PREFIX foo: <…>`). Otherwise it names the token the parser stopped
   at and the keywords it expected there.
 - `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}/sparql` and `/{ds}` take both.
+  `/{ds}` also takes the Graph Store requests of `/{ds}/data` (below), as on Fuseki, whose Java
+  client sends everything there: a `POST` of RDF, `PUT`, `DELETE`, and a `GET` with `?default` or
+  `?graph=`. A `GET` of `/{ds}` alone is the service description, unless `Accept` names a format
+  of quads first (TriG, N-Quads, TriX, RDF Thrift or RDF Protobuf): that fetches the dataset.
   An update that succeeds answers 200 with Fuseki's page. It says what it changed in the headers
   `TripleTrail-Added` and `TripleTrail-Removed`, the quads added and removed (#1521). With `Accept:
   application/json`, the body is `{"added": n, "removed": m}` instead of the page. The counts are
@@ -398,7 +409,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   named graph (#861). `COPY`, `MOVE` and `ADD DEFAULT TO <g>`
   take the stored default graph, not the union, as Fuseki does. `COPY`, `MOVE` or `ADD` of a
   named graph that does not exist (one without triples) answers 400 and changes nothing; with
-  `SILENT` it does nothing, so the target keeps its triples, as on Fuseki. As in Jena,
+  `SILENT` it does nothing, so the target keeps its triples, as on Fuseki. `DROP` of a graph
+  that does not exist and `CREATE` of one with triples do nothing, with or without `SILENT`, so
+  `DROP GRAPH <g> ; INSERT DATA …` works on its first run; `CLEAR` of a missing graph answers 400. As in Jena,
   `<urn:x-arq:DefaultGraph>` names the stored default graph, with or without the union (#706): in
   `FROM`, `FROM NAMED` and `GRAPH` of a query (where `GRAPH ?g` binds `?g` to it when
   `FROM NAMED` names it, and otherwise lists only the named graphs), in `default-graph-uri` and
@@ -6789,8 +6802,8 @@ configuration (the assembler file `fuseki-server --config` reads) into such a fi
 | `fuseki:Service` with `fuseki:name` | a dataset of that name |
 | `tdb2:unionDefaultGraph true` (or TDB1's) | `union-default-graph: true` |
 | `tdb2:location` | a comment with the `tdb2.tdbdump` and `tripletrail load` commands that move the data |
-| `ja:InfModel` with the RDFS reasoner | `rdfs: true` |
-| `ja:InfModel` with an OWL reasoner | `owl-rl: true` (OWL 2 RL, noted as an approximation) |
+| `ja:InfModel` with the RDFS reasoner | `rdfs: true` and `union-default-graph: true`, as the inferred triples are kept in a named graph; the dataset's own named graphs then show in the default graph too |
+| `ja:InfModel` with an OWL reasoner | `owl-rl: true` (OWL 2 RL, noted as an approximation) and `union-default-graph: true` |
 | `arq:queryTimeout` (server, service or dataset `ja:context`, ms) | `timeout` in seconds (the overall limit, the largest) |
 | `ja:data` files of the first dataset | `load` |
 | `text:TextDataset`, `geosparql:GeosparqlDataset` | the dataset they wrap (TripleTrail's full-text and spatial indexes are built in) |

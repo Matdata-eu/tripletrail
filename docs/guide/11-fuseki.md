@@ -64,6 +64,28 @@ n
 159
 ```
 
+`output=text` gives the table that Fuseki shows, for a look from the command line:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/sparql -d output=text --data-urlencode \
+  'query=SELECT ?s ?code { ?s <https://example.org/rail#code> ?code } ORDER BY ?code LIMIT 2'
+```
+
+<!-- test: output -->
+```text
+------------------------------------------
+| s                              | code  |
+==========================================
+| <https://example.org/rail#ANT> | "ANT" |
+| <https://example.org/rail#BXC> | "BXC" |
+------------------------------------------
+```
+
+The dataset's own address (`/ds`) takes the Graph Store requests of `/ds/data` too, with Jena's
+binary formats. So a Java application that opens `RDFConnectionFuseki` on that one address
+queries, updates, loads, fetches and replaces data without a change.
+
 Code that talks to Fuseki through SPARQLWrapper, rdflib or `requests` needs only the new base
 URL, if that:
 
@@ -87,9 +109,15 @@ print(sparql.queryAndConvert())
 | `/$/ping`, `/$/datasets`, `/$/backup`, `/$/backups-list`, `/$/tasks`, `/$/stats`, `/$/server` | the same paths and keys |
 | `/$/compact/kg`, `/$/sleep`, `/$/logs`, `/$/validate/…` | the same (below) |
 | RDF Patch service `/kg/patch` | the same (below) |
+| `/kg` for queries, updates and the Graph Store | the same; a `GET` without a query or a graph answers the service description, unless `Accept` names a format of quads (TriG, N-Quads, TriX, Thrift, Protobuf) |
+| `output=text`, and an `Accept` that names no format the server writes | the same: a text table, and the default format |
+| `DESCRIBE` reads the default graph and every named graph | the same; `FROM` and `FROM NAMED` limit it |
+| `DROP GRAPH` of a missing graph and `CREATE GRAPH` of one with data succeed | the same |
+| `callback=` (JSONP) | not available: use `--cors` |
 | Java functions and property functions (Fuseki modules) | SHACL-AF functions (`sh:SPARQLFunction`, [chapter 6](06-validation-and-reasoning.md#your-own-functions)) |
 | `tdb2:unionDefaultGraph true` | `--union-default-graph kg` |
-| RDFS reasoner in the assembler | `--rdfs kg` ([chapter 6](06-validation-and-reasoning.md#kept-up-to-date-on-a-server)) |
+| RDFS reasoner in the assembler | `--rdfs kg --union-default-graph kg` ([chapter 6](06-validation-and-reasoning.md#kept-up-to-date-on-a-server)): the inferred triples are kept in a named graph, so the default graph shows them only as part of the union, with your own named graphs |
+| OWL reasoner in the assembler | `--owl-rl kg --union-default-graph kg` (OWL 2 RL) |
 | `jena-text` with `text:query` | built in, nothing to configure (below) |
 | SHACL service `/kg/shacl` | the same (below) |
 | Shiro admin password | `--admin-token` |
