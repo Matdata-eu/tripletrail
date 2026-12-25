@@ -144,6 +144,8 @@ let loaded = false;
 let basemapNow = null;
 /** The detail panel's frame, while it shows a feature. */
 let detailFrame = null;
+/** What had the focus before the detail panel took it, and gets it back when it closes. */
+let detailBack = null;
 
 function loadLibrary() {
   if (lib) return Promise.resolve(lib);
@@ -427,7 +429,7 @@ async function render(shared, args) {
   // The link's open feature (`feature=IRI`), beside the map again.
   const open = new URLSearchParams(location.search).get("feature");
   if (open) {
-    detail(name, open, short(open));
+    detail(name, open, short(open), undefined, { focus: false });
     labels(name, [open]).then((found) => {
       for (const [iri, label] of found) for (const t of document.querySelectorAll("#map-detail .map-detail-head strong")) if (t.title === iri) t.textContent = label;
     }).catch(() => { /* the short name stays */ });
@@ -546,11 +548,14 @@ function searchBox(ds, input, list, collections) {
     const c = byId.get(r.collection);
     const [w, s, e, n] = r.bbox;
     const minZoom = (c && c.minZoom) || 0;
-    map.fitBounds([[w, s], [e, n]], { padding: 80, maxZoom: Math.max(15, minZoom), minZoom, duration: 600 });
+    detail(ds, r.iri, r.label, r.collection, { back: input });
+    // On a phone, into the part of the map above the sheet.
+    const under = covered();
+    const padding = under ? { top: 40, left: 40, right: 40, bottom: under + 40 } : 80;
+    map.fitBounds([[w, s], [e, n]], { padding, maxZoom: Math.max(15, minZoom), minZoom, duration: 600 });
     // Its layer on, if it was hidden.
     const eye = c && document.querySelector(`.map-entry[data-id="${CSS.escape(c.id)}"] .map-eye[aria-pressed="false"]`);
     if (eye) eye.click();
-    detail(ds, r.iri, r.label, r.collection);
   };
   const ask = async () => {
     const q = input.value.trim();
@@ -1241,7 +1246,7 @@ async function inView() {
     const label = named.get(iri) || short(iri);
     return el("li", {},
       el("span", { class: "map-swatch", style: "background:" + c.color, "aria-hidden": "true" }),
-      el("button", { type: "button", class: "link-btn", title: iri, onclick: () => detail(ds, iri, label, c.id) }, label),
+      el("button", { type: "button", class: "link-btn", title: iri, onclick: (e) => detail(ds, iri, label, c.id, { back: e.currentTarget }) }, label),
       el("span", { class: "muted small" }, " " + c.title));
   }));
 }
@@ -1284,7 +1289,7 @@ async function pick(ds, e, collections, layers) {
     const a = el("a", { href: describeUrl(ds, iri), title: iri, onclick: (ev) => {
       if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
       ev.preventDefault();
-      detail(ds, iri, a.textContent, c.id);
+      detail(ds, iri, a.textContent, c.id, { back: a, at: e.lngLat });
     } }, short(iri));
     links.set(iri, a);
     return el("li", {}, el("span", { class: "map-swatch", style: "background:" + c.color, title: c.title }), el("span", {}, a, el("span", { class: "muted small" }, " " + c.title)), ui.copyButton(iri));
@@ -1293,7 +1298,7 @@ async function pick(ds, e, collections, layers) {
     seen.size > MAX_PICKED ? el("p", { class: "muted small" }, `and ${seen.size - MAX_PICKED} more: zoom in`) : null);
   new lib.Popup({ maxWidth: "360px" }).setLngLat(e.lngLat).setDOMContent(body).addTo(map);
   // One feature: its page opens beside the map at once.
-  if (seen.size === 1) detail(ds, picked[0][0], short(picked[0][0]), picked[0][1].id);
+  if (seen.size === 1) detail(ds, picked[0][0], short(picked[0][0]), picked[0][1].id, { back: map.getCanvas(), at: e.lngLat });
   try {
     for (const [iri, label] of await labels(ds, picked.map(([iri]) => iri))) {
       const a = links.get(iri);
@@ -1314,27 +1319,47 @@ function setFeature(iri) {
 
 const describeUrl = (ds, iri) => service(ds, withProfiles("describe?iri=" + encodeURIComponent(iri)));
 
+/** Closes the detail panel; the focus goes back to where it was, or to the map. */
+function closeDetail() {
+  const panel = document.getElementById("map-detail");
+  if (!panel || panel.hidden) return;
+  const had = panel.contains(document.activeElement);
+  highlight(null);
+  setFeature(null);
+  detailFrame = null;
+  panel.hidden = true;
+  panel.parentElement.classList.remove("with-detail");
+  if (map) map.resize();
+  if (had) (detailBack && detailBack.isConnected && detailBack.getClientRects().length ? detailBack : map && map.getCanvas())?.focus({ preventScroll: true });
+  detailBack = null;
+}
+
+/** How much of the map's lower part the detail panel covers, in pixels: on a phone it is a
+ *  sheet over the map (#2068), elsewhere it is beside the map. */
+function covered() {
+  const panel = document.getElementById("map-detail");
+  if (!map || !panel || panel.hidden || getComputedStyle(panel).position !== "fixed") return 0;
+  return Math.max(0, map.getCanvas().getBoundingClientRect().bottom - panel.getBoundingClientRect().top);
+}
+
 /** The detail panel: the feature's describe page beside the map, fetched with the caller's
  *  headers (so it works on datasets that need a key), its links to other resources opening
- *  in the panel too. */
-async function detail(ds, iri, title, collection) {
+ *  in the panel too. The focus goes to its heading, and to `back` when it closes; `at` is the
+ *  place clicked, kept in view where the panel covers part of the map. */
+async function detail(ds, iri, title, collection, { focus = true, back, at } = {}) {
   const panel = document.getElementById("map-detail");
   if (!panel) return;
   highlight(iri, collection);
   const wrap = panel.parentElement;
-  const close = el("button", { class: "icon-btn close", type: "button", title: "Close", "aria-label": "Close", onclick: () => {
-    highlight(null);
-    setFeature(null);
-    detailFrame = null;
-    panel.hidden = true;
-    wrap.classList.remove("with-detail");
-    if (map) map.resize();
-  } }, "✕");
+  if (back) detailBack = back;
+  const close = el("button", { class: "icon-btn close", type: "button", title: "Close", "aria-label": "Close", onclick: closeDetail }, "✕");
+  panel.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); closeDetail(); } };
+  const heading = el("strong", { class: "map-name", title: iri, tabindex: "-1" }, title);
   const frame = el("iframe", { class: "map-frame", title: "Description of " + title });
   detailFrame = frame;
   panel.replaceChildren(
     el("div", { class: "map-detail-head" },
-      el("strong", { class: "map-name", title: iri }, title),
+      heading,
       ui.copyButton(iri),
       el("a", { class: "btn small", href: describeUrl(ds, iri), target: "_blank", rel: "noopener" }, "Open page"),
       el("a", { class: "btn small", href: ui.ctx.link("explore", ds, new URLSearchParams([["iri", iri], ...profiles.map((p) => ["profile", p])]).toString()), "data-route": true,
@@ -1349,6 +1374,17 @@ async function detail(ds, iri, title, collection) {
     wrap.classList.add("with-detail");
     if (map) map.resize();
   }
+  if (getComputedStyle(panel).position === "fixed" && focus) {
+    // The map to the top of the screen, so that the sheet leaves some of it in view.
+    if (!document.fullscreenElement) document.getElementById("map-canvas")?.scrollIntoView({ block: "start" });
+    const under = covered();
+    if (at && under) {
+      const shown = map.getCanvas().clientHeight - under;
+      const y = map.project(at).y;
+      if (y > shown - 30) map.panBy([0, y - shown / 2]);
+    }
+  }
+  if (focus) heading.focus({ preventScroll: true });
   let html;
   try {
     const r = await ui.fetch(describeUrl(ds, iri) + "&format=html", { headers: { Accept: "text/html", ...headers() } });
@@ -1368,6 +1404,7 @@ async function detail(ds, iri, title, collection) {
   frame.addEventListener("load", () => {
     const doc = frame.contentDocument;
     if (!doc) return;
+    doc.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !ev.defaultPrevented) closeDetail(); });
     doc.addEventListener("click", (ev) => {
       const a = ev.target.closest && ev.target.closest("a[href]");
       if (!a || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;

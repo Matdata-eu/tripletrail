@@ -2627,7 +2627,9 @@ Without policies, the groups decide what a caller may do: every identified calle
 included, when allowed) may read, the groups `tripletrail:writer` and `tripletrail:admin` may write,
 and `tripletrail:admin` may change things under `/$/`. A request with no identity is 401 (with
 `WWW-Authenticate: Bearer`, and `Basic` when there are users), an identity that is not enough is 403. `/$/ping`, `/$/role/{name}` and `/$/ready`
-stay open for health checks. `--update-token` and `--admin-token` keep working as two built-in
+stay open for health checks. The web UI's own pages and files (`/$/ui/`, and `/~/` with the tools
+app) hold no data and answer without credentials too, so that a browser can open them and give its
+key; `/` leads a browser there. `--update-token` and `--admin-token` keep working as two built-in
 keys (agent `urn:tripletrail:admin`, groups `tripletrail:writer` and `tripletrail:admin`).
 
 ### Behind a reverse proxy
@@ -3957,7 +3959,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   `id` is the feature's IRI, the GeoJSON's the id of the OGC API, #1635); a layer
   whose request fails is left out and named (#1282). A feature's describe page opens in a panel
   beside the map (at once when the click hit one feature), and its links to other resources
-  open there too. The page's link holds the view, so it can be shared: the position in its
+  open there too. On a narrow screen the panel is a sheet over the lower part of the map. It takes
+  the focus, and Escape closes it and gives the focus back. The page's link holds the view, so it can be shared: the position in its
   hash (`#zoom/lat/lon`), the hidden layers as `hide=id,id`, the feature open beside the map as
   `feature=IRI` and the filters as the tiles take them (`{collection}.{key}=value`, `.min`,
   `.max`) in its query. A collection's filter panel
