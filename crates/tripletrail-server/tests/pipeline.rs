@@ -205,6 +205,32 @@ fn a_validation_gate_stops_the_pipeline() {
     assert!(!dir.join("out/kg.nt").exists());
 }
 
+/// #1714: a misspelt graph does not read as data that conforms; an earlier step may leave the
+/// graph empty, so the pipeline goes on.
+#[test]
+fn a_gate_on_a_graph_that_is_not_there_warns() {
+    let dir = scratch("gate-graph");
+    std::fs::write(
+        dir.join("gate.yaml"),
+        "steps:
+  - lift: lift/
+  - validate: shapes/coded.ttl
+    data: http://e/typo
+  - validate: shapes/coded.ttl
+",
+    )
+    .unwrap();
+    let (ok, report, stderr) = tripletrail(&dir, &["gate.yaml"]);
+    assert!(ok, "{report:#}");
+    let warning = "the dataset has no graph <http://e/typo>: nothing was validated";
+    assert_eq!(report["steps"][1]["warning"], warning);
+    assert!(report["steps"][2]["warning"].is_null(), "{report:#}");
+    assert!(
+        stderr.contains(&format!("(warning: {warning})")),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn runs_part_of_a_pipeline_on_a_dataset_on_disk() {
     let dir = scratch("disk");

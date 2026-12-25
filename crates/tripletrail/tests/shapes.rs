@@ -586,13 +586,13 @@ fn the_map_leaves_out_umbrella_classes_and_geometries() {
             .collect()
     };
     let map = format!("<{}>", Reader::Map.iri().as_str());
-    // On the map as tracks and stations, and as the elements their geometries belong to;
-    // the OGC API still has them.
+    // On the map as tracks and stations; the OGC API still has the elements.
     assert_eq!(hidden(&format!("{EX}Element")), std::slice::from_ref(&map));
-    assert_eq!(
-        hidden("http://www.opengis.net/ont/geosparql#Geometry"),
-        std::slice::from_ref(&map)
-    );
+    // The geometries are the elements', so no layer and nothing to search either (#1815).
+    let mut geometry = hidden("http://www.opengis.net/ont/geosparql#Geometry");
+    geometry.sort();
+    let readers = [Reader::Map, Reader::OgcFeatures, Reader::Search];
+    assert_eq!(geometry, readers.map(|r| format!("<{}>", r.iri().as_str())));
     let geometry = shapes::generated_shape(&iri("http://www.opengis.net/ont/geosparql#Geometry"));
     assert!(object(&g, &geometry, &format!("{TTS}color")).is_none());
     for shown in ["Track", "Station", "Device", "Signal"] {

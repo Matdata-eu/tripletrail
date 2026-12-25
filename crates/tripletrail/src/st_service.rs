@@ -4,7 +4,7 @@
 //! `ST_ClusterIntersectingWin`, `ST_ClusterWithinWin`, `ST_ClusterIntersecting`,
 //! `ST_ClusterWithin`, `ST_IsValidDetail`, `ST_FromFlatGeobuf`) as rows, `ST_AsMVT` (a vector
 //! tile with the sub-select's other columns as attributes), `ST_AsFlatGeobuf` and `ST_AsGeobuf`
-//! (with them as feature properties), `rail:conflate` (source lines matched to target lines,
+//! (with them as feature properties), `tt:conflate` (source lines matched to target lines,
 //! from two sub-selects), and `st:srs` / `st:srsSearch` (`postgis_srs`, `postgis_srs_all` and
 //! `postgis_srs_search` over the CRSs the transforms support).
 //!
@@ -38,7 +38,8 @@ use tripletrail_store::Dataset;
 
 pub const ST_SERVICE: &str = "http://w3id.org/tripletrail/st";
 const ST: &str = "http://w3id.org/tripletrail/st#";
-const RAIL: &str = tripletrail_geo::RAIL;
+/// Our own functions are in `tt:`; `rail:` is the namespace they had before (#1934).
+const OWN: [&str; 2] = [crate::ttfn::MG, tripletrail_geo::RAIL];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StError {
@@ -252,9 +253,9 @@ impl ServiceHandler for StService {
                     function = Some(match n.as_str().strip_prefix(ST) {
                         Some(f) => f.to_owned(),
                         None => format!(
-                            "rail:{}",
-                            n.as_str()
-                                .strip_prefix(RAIL)
+                            "tt:{}",
+                            OWN.iter()
+                                .find_map(|ns| n.as_str().strip_prefix(ns))
                                 .ok_or_else(|| bad(format!("unknown function {n}")))?
                         ),
                     });
@@ -273,7 +274,7 @@ impl ServiceHandler for StService {
             }
         }
         let function = function.ok_or_else(|| bad("st:function is required"))?;
-        let max_inputs = if function == "rail:conflate" { 2 } else { 1 };
+        let max_inputs = if function == "tt:conflate" { 2 } else { 1 };
         if subselects.len() > max_inputs {
             return Err(bad(format!("at most {max_inputs} input sub-select(s)")));
         }
@@ -529,14 +530,14 @@ impl ServiceHandler for StService {
                 let tile = mvt::encode_tile(&name, extent as u32, &features);
                 Output::Rows(vec![vec![("mvt", mvt::tile_literal(&tile))]])
             }
-            "rail:conflate" => {
+            "tt:conflate" => {
                 let Some((target_vars, target_rows)) = &second else {
-                    return Err(bad("rail:conflate needs a source and a target sub-select"));
+                    return Err(bad("tt:conflate needs a source and a target sub-select"));
                 };
                 let col = |vars: &[Variable], name: &str| {
-                    vars.iter().position(|v| v.as_str() == name).ok_or_else(|| {
-                        bad(format!("each rail:conflate input must project ?{name}"))
-                    })
+                    vars.iter()
+                        .position(|v| v.as_str() == name)
+                        .ok_or_else(|| bad(format!("each tt:conflate input must project ?{name}")))
                 };
                 let (sid, sgeom) = (col(&input_vars, "id")?, col(&input_vars, "geom")?);
                 let (tid, tgeom) = (col(target_vars, "id")?, col(target_vars, "geom")?);

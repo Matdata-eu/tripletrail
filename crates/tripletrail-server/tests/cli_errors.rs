@@ -78,6 +78,77 @@ fn validate_names_a_missing_file() {
     );
 }
 
+/// Data conforms when nothing was checked: the command still succeeds, and says so (#1726).
+#[test]
+fn validate_warns_when_it_checked_nothing() {
+    let dir = tripletrail_testdir::tempdir("cli-validate-nothing");
+    let prefixes =
+        "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> .\n";
+    for (name, text) in [
+        (
+            "data.ttl",
+            "ex:t1 a ex:Truck ; ex:plate \"A\" . ex:t2 a ex:Truck ; ex:plate \"B\" .",
+        ),
+        ("empty.ttl", ""),
+        ("untargeted.ttl", "ex:S a sh:NodeShape ; sh:closed true ."),
+        (
+            "lorry.ttl",
+            "ex:S a sh:NodeShape ; sh:targetClass ex:Lorry ; sh:property [ sh:path ex:plate ; sh:minCount 1 ] .",
+        ),
+        (
+            "both.ttl",
+            "ex:S a sh:NodeShape ; sh:targetClass ex:Lorry ; sh:nodeKind sh:IRI .\n\
+          ex:T a sh:NodeShape ; sh:targetClass ex:Truck ; sh:nodeKind sh:IRI .\n\
+          ex:Off a sh:NodeShape ; sh:targetClass ex:Van ; sh:deactivated true .",
+        ),
+        (
+            "truck.ttl",
+            "ex:T a sh:NodeShape ; sh:targetClass ex:Truck ; sh:nodeKind sh:IRI .",
+        ),
+    ] {
+        std::fs::write(dir.join(name), format!("{prefixes}{text}")).unwrap();
+    }
+    for (shapes, warning, summary) in [
+        (
+            "data.ttl",
+            Some("warning: data.ttl: no shapes found, so nothing was checked"),
+            "0 shapes, 0 focus nodes, 0 results",
+        ),
+        (
+            "empty.ttl",
+            Some("warning: empty.ttl: no shapes found, so nothing was checked"),
+            "0 shapes, 0 focus nodes, 0 results",
+        ),
+        (
+            "untargeted.ttl",
+            Some("warning: untargeted.ttl: no shape has a target, so nothing was checked"),
+            "0 shapes, 0 focus nodes, 0 results",
+        ),
+        (
+            "lorry.ttl",
+            Some("warning: 1 of 1 shapes matched no data: <http://example.org/S>"),
+            "1 shape, 0 focus nodes, 0 results",
+        ),
+        (
+            "both.ttl",
+            Some("warning: 1 of 2 shapes matched no data: <http://example.org/S>"),
+            "2 shapes, 2 focus nodes, 0 results",
+        ),
+        ("truck.ttl", None, "1 shape, 2 focus nodes, 0 results"),
+    ] {
+        let run = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .args(["validate", "--data", "data.ttl", "--shapes", shapes])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        assert!(run.status.success(), "{shapes}: {stderr}");
+        let said = stderr.lines().find(|l| l.starts_with("warning:"));
+        assert_eq!(said, warning, "{shapes}");
+        assert!(stderr.trim_end().ends_with(summary), "{shapes}: {stderr}");
+    }
+}
+
 #[test]
 fn serve_names_an_address_in_use() {
     let dir = tripletrail_testdir::tempdir("cli-errors-serve");
@@ -255,5 +326,65 @@ fn a_bad_tools_config_profile_is_named_as_written() {
             !stderr.contains("String(") && !stderr.contains("Integer("),
             "{stderr}"
         );
+    }
+}
+
+/// #1714: a misspelt graph is an error, not data that conforms.
+#[test]
+fn validate_and_infer_name_a_graph_that_does_not_exist() {
+    let dir = tripletrail_testdir::tempdir("cli-errors-graphs");
+    std::fs::write(dir.join("d.nq"), "<urn:a> <urn:p> <urn:b> <urn:g> .\n").unwrap();
+    std::fs::write(dir.join("empty.ttl"), "").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let load = ["load", "--location", "db", "--dataset", "k", "d.nq"];
+    assert!(run(&load).status.success());
+    let on_disk = |command: &'static str, more: &[&'static str]| {
+        let mut args = vec![command, "--location", "db", "--dataset", "k"];
+        args.extend(more);
+        args
+    };
+    for (more, message) in [
+        (
+            &["--shapes-graph", "urn:typo"][..],
+            "--shapes-graph: the dataset has no graph <urn:typo>",
+        ),
+        (
+            &["--shapes-graph", "urn:g", "--data-graph", "urn:typo"],
+            "--data-graph: the dataset has no graph <urn:typo>",
+        ),
+    ] {
+        for command in ["validate", "infer"] {
+            let stderr = tripletrail(&dir, &on_disk(command, more));
+            assert!(stderr.contains(message), "{command}: {stderr}");
+        }
+    }
+    let lookup = ["--shapes-graph", "urn:g", "--lookup-graph", "urn:typo"];
+    let stderr = tripletrail(&dir, &on_disk("validate", &lookup));
+    assert!(
+        stderr.contains("--lookup-graph: the dataset has no graph <urn:typo>"),
+        "{stderr}"
+    );
+    // Graphs that are there, and empty files.
+    let there = ["--shapes-graph", "urn:g", "--data-graph", "urn:g"];
+    assert!(run(&on_disk("validate", &there)).status.success());
+    let files = ["--data", "empty.ttl", "--shapes", "empty.ttl"];
+    for more in [
+        &[][..],
+        &["--data-graph", "urn:d", "--shapes-graph", "urn:s"],
+    ] {
+        for command in ["validate", "infer"] {
+            let mut args = vec![command];
+            args.extend(files);
+            args.extend(more);
+            let out = run(&args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{args:?}: {stderr}");
+        }
     }
 }

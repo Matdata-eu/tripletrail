@@ -28,9 +28,9 @@ which issue changes that.
   `h3o` = H3. There is no GEOS, PROJ or SFCGAL dependency: the plan's GEOS/PROJ/SFCGAL entries
   were all written in pure Rust instead (see [architecture.md](architecture.md), D10).
 - **IRIs**: `geof:` = `http://www.opengis.net/def/function/geosparql/`, `st:` =
-  `http://w3id.org/tripletrail/st#`, `pgr:` = `http://w3id.org/tripletrail/pgr#`, `rail:` =
-  `http://w3id.org/tripletrail/rail#`. A PostGIS function `ST_Foo` is `st:ST_Foo`; a pgRouting function
-  `pgr_foo` is `pgr:function pgr:pgr_foo` in the `SERVICE <http://w3id.org/tripletrail/pgr>` block.
+  `http://w3id.org/tripletrail/st#`, `pgr:` = `http://w3id.org/tripletrail/pgr#`, `tt:` =
+  `http://w3id.org/tripletrail/fn#`. A PostGIS function `ST_Foo` is `st:ST_Foo`; a pgRouting function
+  `pgr_foo` is `tt:function pgr:pgr_foo` in the `SERVICE <http://w3id.org/tripletrail/pgr>` block.
   Set-returning and window `ST_*` functions are `st:function st:ST_Foo` in
   `SERVICE <http://w3id.org/tripletrail/st>`.
 
@@ -41,7 +41,7 @@ which issue changes that.
 | GeoSPARQL 1.1 (properties, functions, rewrite) | ~120 | all functions and relation rewrites ✅ | virtual `hasCentroid`/`hasBoundingBox`/`hasVolume` ⬜; mixed-dimension set operations ✅ #73 |
 | PostGIS `ST_*` | ~400 | every name in the plan ✅, including the P2 rows | speed of the relation, distance and length paths ✅ #73, ✅ #70; `st:version()` ⬜ |
 | pgRouting `pgr_*` | ~110 | every function ✅, VRP included | components and cost matrix speed ✅ #72; persisted networks at start ✅ #69 |
-| `rail:` beyond pgRouting | ~20 | all ✅ except the two below | `rail:materializeRelations` ⬜; profiles RTM, OSM railway, OpenTNF ⬜ |
+| `tt:` beyond pgRouting | ~20 | all ✅ except the two below | `tt:materializeRelations` ⬜; profiles RTM, OSM railway, OpenTNF ⬜ |
 | SHACL (not in the plan) | | Core, SPARQL, AF rules ✅ | validation report ✅ #59; CLI/Python ✅ #59 #61; per-focus rule planning ✅ #61; `sh:detail` ✅ #109 |
 | Reasoning (not in the plan) | | RDFS ✅, OWL 2 RL with keys, cardinalities and consistency rules ✅ #187, both kept up to date with writes | query-time reasoning ⬜; see [validation-and-reasoning.md](validation-and-reasoning.md) |
 | Full-text search (not in the plan) | | `tt:search`, Jena's `text:query` ✅ #188 | see [full-text-search.md](full-text-search.md) |
@@ -148,7 +148,7 @@ behaviour changes in the target state have a note.
 | B.15 Clustering | `ST_ClusterDBSCAN`, `ST_ClusterKMeans`, `ST_ClusterIntersecting(Win)`, `ST_ClusterWithin(Win)` | A, W | ✅ (`st` SERVICE) | own | |
 | B.16 Bounding box | `ST_Extent`, `ST_3DExtent`, `ST_EstimatedExtent`, `ST_Expand`, `ST_MakeBox2D`, `ST_3DMakeBox`, `ST_XMin … ST_ZMax`, `Box2D`, `Box3D` | S, A | ✅ | own | |
 | B.17 Linear referencing | `ST_LineLocatePoint`, `ST_LineInterpolatePoint(s)`, `ST_3DLineInterpolatePoint`, `ST_LineSubstring`, `ST_LocateAlong`, `ST_LocateBetween`, `ST_LocateBetweenElevations`, `ST_InterpolatePoint`, `ST_AddMeasure` | S, T | ✅ | own | |
-| B.17 `rail:` LR | `rail:locate`, `rail:intrinsicAt`, `rail:kmAt`, `rail:intrinsicAtKm`, `rail:geomBetweenKm`, `rail:offsetGeom` | S | ✅ | own | km-range queries on asserted kilometre values use the range index (✅ #71). |
+| B.17 `tt:` LR | `tt:locate`, `tt:intrinsicAt`, `tt:kmAt`, `tt:intrinsicAtKm`, `tt:geomBetweenKm`, `tt:offsetGeom` | S | ✅ | own | km-range queries on asserted kilometre values use the range index (✅ #71). |
 | B.18 Trajectory | `ST_IsValidTrajectory`, `ST_ClosestPointOfApproach`, `ST_DistanceCPA`, `ST_CPAWithin` | S | ✅ | own | |
 | B.19 SFCGAL-like | `ST_ApproximateMedialAxis`, `ST_StraightSkeleton`, `ST_3DIntersection`, `ST_3DDifference`, `ST_3DUnion`, `ST_3DArea`, `ST_3DConvexHull`, `ST_Extrude`, `ST_Tesselate`, `ST_Volume`, `ST_MakeSolid`, `ST_IsSolid`, `ST_IsPlanar`, `ST_Orientation`, `ST_ForceLHR`, `ST_MinkowskiSum`, `ST_ConstrainedDelaunayTriangles`, `ST_OptimalAlphaShape`, `ST_AlphaShape` | S | ✅ | own (no SFCGAL) | |
 | B.20 Introspection | `st:version()`, `st:fullVersion()` | S | ⬜ | | Not built (`pgr_version` is). No issue. |
@@ -166,16 +166,16 @@ network built from one. That contract is unchanged in the target state.
 
 | Functions | Kind | Status | Target state | Issues |
 |---|---|---|---|---|
-| `pgr_dijkstra`, `pgr_dijkstraCost`, `pgr_dijkstraCostMatrix` | T | ✅ | Many-to-many and cost matrices run their sources in parallel and, when the network has a hierarchy (`pgr:engine "ch"`), as a bucket search. Target: 100 × 100 under 2 s on 750 k edges (10 s today). | ✅ #72 |
+| `pgr_dijkstra`, `pgr_dijkstraCost`, `pgr_dijkstraCostMatrix` | T | ✅ | Many-to-many and cost matrices run their sources in parallel and, when the network has a hierarchy (`tt:engine "ch"`), as a bucket search. Target: 100 × 100 under 2 s on 750 k edges (10 s today). | ✅ #72 |
 | `pgr_dijkstraVia`, `pgr_dijkstraNear`, `pgr_dijkstraNearCost` | T | ✅ | | |
-| `pgr_drivingDistance` (+ `rail:isochrone`) | T | ✅ | Several sources in parallel. | ✅ #72 |
+| `pgr_drivingDistance` (+ `tt:isochrone`) | T | ✅ | Several sources in parallel. | ✅ #72 |
 | `pgr_KSP` | T | ✅ | | |
 | `pgr_bdDijkstra*`, `pgr_aStar*`, `pgr_bdAstar*` (with `CostMatrix`) | T | ✅ | | |
 | `pgr_trsp`, `pgr_trspVia`, `pgr_trsp_withPoints`, `pgr_trspVia_withPoints`, `pgr_turnRestrictedPath` | T | ✅ | | |
 | `pgr_withPoints`, `…Cost`, `…CostMatrix`, `…KSP`, `…DD`, `…Via` | T | ✅ | | |
 | `pgr_floydWarshall`, `pgr_johnson` | T | ✅ | | |
 | `pgr_bellmanFord`, `pgr_edwardMoore`, `pgr_dagShortestPath`, `pgr_breadthFirstSearch`, `pgr_binaryBreadthFirstSearch`, `pgr_depthFirstSearch` | T | ✅ | | |
-| CH / CCH acceleration (`pgr:engine "ch"`) | | ✅ (CCH, re-customised on cost-only writes) | Hierarchies persisted and reloaded at open. | ✅ #69 |
+| CH / CCH acceleration (`tt:engine "ch"`) | | ✅ (CCH, re-customised on cost-only writes) | Hierarchies persisted and reloaded at open. | ✅ #69 |
 
 ### C.2 Analysis families
 
@@ -191,22 +191,23 @@ network built from one. That contract is unchanged in the target state.
 | `pgr_topologicalSort`, `pgr_transitiveClosure`, `pgr_makeConnected`, `pgr_isPlanar`, `pgr_lengauerTarjanDominatorTree`, `pgr_hawickCircuits`, `pgr_sequentialVertexColoring`, `pgr_bipartite`, `pgr_edgeColoring`, `pgr_bandwidth`, `pgr_kingOrdering`, `pgr_sloanOrdering`, `pgr_chinesePostman`, `pgr_chinesePostmanCost` | T | ✅ | | |
 | `pgr_pickDeliver`, `pgr_pickDeliverEuclidean`, `pgr_vrpOneDepot` | T | ✅ | | |
 | `pgr_version`, `pgr_full_version` | S | ✅ | | |
-| Legacy: `rail:buildTopology` (`pgr_createTopology`), `rail:analyzeGraph`, `pgr_nodeNetwork`, `rail:alphaShape` | T | ✅ | | |
+| Legacy: `tt:buildTopology` (`pgr_createTopology`), `pgr:analyzeGraph`, `pgr_nodeNetwork`, `pgr:alphaShape` | T | ✅ | | |
 
-### C.3 Beyond pgRouting (`rail:` and `pgr:` extensions)
+### C.3 Beyond pgRouting (`tt:`)
 
 | Function | Kind | Status | Target state | Issues |
 |---|---|---|---|---|
-| Named networks (`pgr:Network` with `pgr:edgeQuery`, kept across unrelated writes, saved with `Engine::with_network_dir`) | | ✅ | The server persists networks and hierarchies with the store and reloads them at open; a `/$/status` ready state. The plan's `CREATE NETWORK` SPARQL Update syntax is not built (networks are RDF resources instead). | ✅ #69 |
-| `pgr:networkInfo` | T | ✅ | | |
-| `rail:route`, `rail:reachable`, `pgr:constraint` on every path function | T | ✅ | | |
-| `pgr:shapes`, `pgr:vehicle` + `pgr:rules` (`compat:`), `rail:compatibilityShapes`, `rail:compatibilityReport`, `rail:shaclRules` | T | ✅ | | |
-| `rail:routeHierarchical`, `rail:refine` | T | ✅ | | |
-| `rail:routeGeometry`, `rail:routeAsList` | S | ✅ | | |
-| `rail:routeAt` (time-dependent) | T | ✅ | | |
-| `rail:paretoRoutes` | T | ✅ | | |
-| `rail:checkTopology`, `rail:conflate` | T | ✅ | | |
-| `rail:materializeRelations` (write `geo:sf*` triples for a whole graph) | Update | ⬜ | Not built; no issue. | none |
+| Named networks (`tt:Network` with `tt:edgeQuery`, kept across unrelated writes, saved with `Engine::with_network_dir`) | | ✅ | The server persists networks and hierarchies with the store and reloads them at open; a `/$/status` ready state. The plan's `CREATE NETWORK` SPARQL Update syntax is not built (networks are RDF resources instead). | ✅ #69 |
+| `tt:networkInfo` | T | ✅ | | |
+| `tt:route`, `tt:reachable`, `tt:constraint` on every path function | T | ✅ | | |
+| `tt:shapes`, `tt:vehicle` + `tt:rules` (`compat:`), `tt:compatibilityShapes`, `tt:compatibilityReport`, `tt:shaclRules` | T | ✅ | | |
+| `tt:routeHierarchical`, `tt:refine` | T | ✅ | | |
+| `tt:routeGeometry`, `tt:routeAsList` | S | ✅ | | |
+| `tt:routeAt` (time-dependent) | T | ✅ | | |
+| `tt:paretoRoutes` | T | ✅ | | |
+| `tt:alternativeRoutes` | T | ✅ | | ✅ #946 |
+| `tt:checkTopology`, `tt:conflate` | T | ✅ | | |
+| `tt:materializeRelations` (write `geo:sf*` triples for a whole graph) | Update | ⬜ | Not built; no issue. | none |
 | Route results joined back to the data (`pgr:node`/`pgr:edge` → triples → spatial FILTER) | | ✅ | Service rows look up their triples laterally, so "route, then signals within 50 m" runs in 0.82 s on the large set (17 s before; PostGIS 1.16 s). | ✅ #75 (#64) |
 | Profiles: `era-micro`, `era-micro-reversing`, `era-micro-stations`, `era-sol`, `era-sol-tracks`, `era-hybrid`, `generic-triples`, `rinf-compatibility.ttl` | config | ✅ | | |
 | Profiles: RailTopoModel, OSM railway, OpenTNF | config | ⬜ | Data, not code; no issue. | none |

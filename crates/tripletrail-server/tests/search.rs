@@ -2490,3 +2490,31 @@ ex:s1 a ex:Signal ; ex:title \"Signal 1\" ; ex:operator ex:anna .
         assert!(answer.to_string().contains("Anna Peeters"), "{answer}");
     }
 }
+
+/// #1790: a range on one property is two conditions and one column, in the JSON and the CSV.
+#[test]
+fn two_conditions_on_a_property_show_it_once() {
+    let base = network();
+    let m = json!({ "class": "Section", "show": ["maxSpeed"], "where": [
+        { "key": "maxSpeed", "op": "ge", "value": "1" },
+        { "key": "maxSpeed", "op": "le", "value": "1000" } ] });
+    let (status, found, body) = find(&base, &m, None);
+    assert_eq!(status, 200, "{body}");
+    let keys: Vec<&str> = found["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["maxSpeed"], "{body}");
+    let row = &found["rows"][0];
+    assert!(row["values"]["maxSpeed"].is_number(), "{row}");
+    let csv = ureq::get(&format!("{base}/net/search/results"))
+        .query("m", &m.to_string())
+        .query("f", "csv")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert_eq!(csv.lines().next(), Some("iri,label,maxSpeed"), "{csv}");
+}

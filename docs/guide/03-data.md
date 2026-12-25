@@ -798,8 +798,9 @@ https://example.org/rail#SOL3,false,true
 ```
 
 `?section tt:validity ?p` gives the periods themselves, one row each when a section has several
-(versions published as one resource: it is valid when any of them is). The OGC API's
-`datetime` parameter and the map's time filter keep the same features `tt:validDuring` does. A
+(versions published as one resource: it is valid when any of them is). The map's time filter
+keeps the features `tt:validDuring` does; the OGC API's `datetime` keeps those and, as its
+standard asks, the features without a time. A
 class the shapes say nothing of is valid in the period of each `time:hasTime` of it, from its
 `dcat:startDate` or `schema:startDate` to its `dcat:endDate` or `schema:endDate`, and from its
 `schema:validFrom` to its `schema:validThrough`. See [validity](../server.md#validity).

@@ -202,9 +202,9 @@ fn routing_builds_its_network_from_the_readable_graphs() {
                 .as_bytes(),
         )
         .unwrap();
-    let query = r#"PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+    let query = r#"PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX tt: <http://w3id.org/tripletrail/fn#>
         SELECT (MAX(?c) AS ?cost) { SERVICE <http://w3id.org/tripletrail/pgr> {
-          [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:agg_cost ?c .
+          [] tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:a ; pgr:end_vid ex:d ; pgr:agg_cost ?c .
           { SELECT ?id ?source ?target ?cost { ?id a ex:Edge ; ex:from ?source ; ex:to ?target ; ex:len ?cost } }
         } }"#;
     let cost = |graphs: &[&str]| rows(&engine, query, only(graphs, false));
@@ -227,7 +227,7 @@ fn routing_builds_its_network_from_the_readable_graphs() {
     );
     let shapes = query.replace(
         "pgr:agg_cost ?c .",
-        "pgr:agg_cost ?c ; pgr:shapes ex:shapes .",
+        "pgr:agg_cost ?c ; tt:shapes ex:shapes .",
     );
     let err = match engine.query_with_options(&shapes, only(&["urn:g1"], false)) {
         Err(e) => e.to_string(),

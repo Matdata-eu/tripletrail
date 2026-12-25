@@ -6,6 +6,7 @@
 //! produce the edge set.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod alternatives;
 mod analysis;
 pub mod cancel;
 mod cch;
@@ -29,6 +30,7 @@ mod trsp;
 mod tsp;
 mod vrp;
 
+pub use alternatives::{Alternatives, alternative_routes};
 pub use analysis::{
     biconnected_components, circuits, dominator_tree, make_connected, max_cardinality_matching,
     stoer_wagner, transitive_closure,
