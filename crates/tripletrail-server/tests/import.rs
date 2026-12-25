@@ -1046,6 +1046,34 @@ fn geojson_features_are_named_by_their_id_or_place() {
     );
 }
 
+/// #2014: numbers with a decimal comma stay text, and the answer names their columns.
+#[test]
+fn a_csv_file_with_decimal_commas_gives_a_warning() {
+    let base = start();
+    let file = b"code;road;km;max_height;max_ton\nB1;N201;23,689;4,0;45\nB2;N202;7;;40\n";
+    let upload = imported(&base, "/kg/import?name=b.csv", file);
+    let warnings = upload["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{upload}");
+    let warning = warnings[0].as_str().unwrap();
+    assert!(
+        warning.starts_with("Numbers with a decimal comma in km and max_height: they stay text")
+            && warning.contains("23.689 for 23,689"),
+        "{warning}"
+    );
+    let all = triples(&base);
+    assert!(
+        all.iter()
+            .any(|t| t.starts_with("b/b/B1,b/km,") && t.contains("23,689")),
+        "{all:#?}"
+    );
+    // Between commas it may be a thousand; other text is no number.
+    for file in ["id,n\nA,\"1,234\"\n", "id;n\nA;1,5\nB;n/a\n"] {
+        let base = start();
+        let upload = imported(&base, "/kg/import?name=c.csv", file.as_bytes());
+        assert_eq!(upload["warnings"], serde_json::json!([]), "{file}");
+    }
+}
+
 /// #1761: the coordinates of a CSV file become geometries.
 #[test]
 fn a_csv_file_with_coordinates_is_drafted_with_geometries() {

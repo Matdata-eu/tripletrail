@@ -134,7 +134,9 @@
     const dt = /is not a valid \S*?#?(\w+)$/.exec(m);
     if (dt) {
       const k = KINDS[dt[1]];
-      why = k === "whole number" ? `${v} is not a whole number${p && p.unit ? " of " + p.unit : ""}. It takes one such as 120.`
+      // #2014: a spreadsheet's `23,689`.
+      why = k === "number" && /^[-+]?\d+,\d+$/.test(e.value) ? `${v} has a decimal comma. Write it with a point: ${e.value.replace(",", ".")}.`
+        : k === "whole number" ? `${v} is not a whole number${p && p.unit ? " of " + p.unit : ""}. It takes one such as 120.`
         : k === "number" ? `${v} is not a number. It takes one such as 12.5.`
           : k === "yes / no" ? `${v} is not yes or no. Write true or false.`
             : k === "date" ? `${v} is not a date. Write it as 2026-12-31.`
@@ -517,6 +519,7 @@
     async function check() {
       const p = s.parsed;
       const first = await send(true, p.rows);
+      s.warnings = first.warnings || [];
       const result = p.rows.map((row, i) => ({ row, r: first.rows.find((x) => x.row === i + 1) || { action: "create" } }));
       const good = result.filter((x) => x.r.action !== "reject");
       if (good.length < result.length && good.length) {
@@ -632,6 +635,7 @@
         el("tbody", {}, rows.length ? rows : el("tr", {}, el("td", { colspan: String(cols.length + 3 + (geo ? 1 : 0)), class: "muted" }, "No row here.")))));
       const out = [chips, table];
       if (unchecked) out.unshift(el("p", { class: "warn", role: "status", id: "records-import-unchecked" }, unchecked));
+      if ((s.warnings || []).length) out.unshift(el("div", { id: "records-import-warnings", role: "status" }, s.warnings.map((w) => el("p", { class: "warn" }, w))));
       if (bad.length) {
         const box = el("input", { type: "checkbox", id: "records-import-skip", checked: s.skip ? "" : null,
           onchange: () => { s.skip = box.checked; drawReview(); } });

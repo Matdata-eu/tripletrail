@@ -64,6 +64,28 @@ n
 159
 ```
 
+`output=text` gives the table that Fuseki shows, for a look from the command line:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/sparql -d output=text --data-urlencode \
+  'query=SELECT ?s ?code { ?s <https://example.org/rail#code> ?code } ORDER BY ?code LIMIT 2'
+```
+
+<!-- test: output -->
+```text
+------------------------------------------
+| s                              | code  |
+==========================================
+| <https://example.org/rail#ANT> | "ANT" |
+| <https://example.org/rail#BXC> | "BXC" |
+------------------------------------------
+```
+
+The dataset's own address (`/ds`) takes the Graph Store requests of `/ds/data` too, with Jena's
+binary formats. So a Java application that opens `RDFConnectionFuseki` on that one address
+queries, updates, loads, fetches and replaces data without a change.
+
 Code that talks to Fuseki through SPARQLWrapper, rdflib or `requests` needs only the new base
 URL, if that:
 
@@ -99,7 +121,7 @@ These addresses can change a dataset, when the caller may write and the dataset 
 | Address | What it writes |
 |---|---|
 | `/ds/update`, `/ds` | SPARQL updates |
-| `/ds/data` | the Graph Store: `PUT`, `POST` and `DELETE` |
+| `/ds/data`, `/ds` | the Graph Store: `PUT`, `POST` and `DELETE` |
 | `/ds/patch` | RDF Patch |
 | `/ds/api/…`, `/ds/ogc/…`, `/ds/graphql` | records through the REST API, OGC API Features and GraphQL mutations |
 | `/ds/import/…`, `/ds/data-shape` | the CSV import, and shapes kept in the data |
@@ -120,9 +142,15 @@ To decide who may write on the server itself, see [chapter 12](12-access-control
 | `/$/ping`, `/$/datasets`, `/$/backup`, `/$/backups-list`, `/$/tasks`, `/$/stats`, `/$/server` | the same paths and keys |
 | `/$/compact/kg`, `/$/sleep`, `/$/logs`, `/$/validate/…` | the same (below) |
 | RDF Patch service `/kg/patch` | the same (below) |
+| `/kg` for queries, updates and the Graph Store | the same; a `GET` without a query or a graph answers the service description, unless `Accept` names a format of quads (TriG, N-Quads, TriX, Thrift, Protobuf) |
+| `output=text`, and an `Accept` that names no format the server writes | the same: a text table, and the default format |
+| `DESCRIBE` reads the default graph and every named graph | the same; `FROM` and `FROM NAMED` limit it |
+| `DROP GRAPH` of a missing graph and `CREATE GRAPH` of one with data succeed | the same |
+| `callback=` (JSONP) | not available: use `--cors` |
 | Java functions and property functions (Fuseki modules) | SHACL-AF functions (`sh:SPARQLFunction`, [chapter 6](06-validation-and-reasoning.md#your-own-functions)) |
 | `tdb2:unionDefaultGraph true` | `--union-default-graph kg` |
-| RDFS reasoner in the assembler | `--rdfs kg` ([chapter 6](06-validation-and-reasoning.md#kept-up-to-date-on-a-server)) |
+| RDFS reasoner in the assembler | `--rdfs kg --union-default-graph kg` ([chapter 6](06-validation-and-reasoning.md#kept-up-to-date-on-a-server)): the inferred triples are kept in a named graph, so the default graph shows them only as part of the union, with your own named graphs |
+| OWL reasoner in the assembler | `--owl-rl kg --union-default-graph kg` (OWL 2 RL) |
 | `jena-text` with `text:query` | built in, nothing to configure (below) |
 | SHACL service `/kg/shacl` | the same (below) |
 | Shiro admin password | `--admin-token` |
@@ -552,6 +580,9 @@ kg.nq: 146 triples
 network.nt: valid, 158 triples
 ```
 
+The commands also read gzipped files (`kg.nq.gz`, `network.ttl.gz`), so they read the backups of
+Fuseki and of `tripletrail serve` as they are.
+
 The server answers a CONSTRUCT, a DESCRIBE or a graph of the Graph Store in the format that
 `Accept` or `?format=` names, Turtle without one. JSON-LD for a web developer:
 
@@ -897,6 +928,23 @@ lang,lower,matches
 en-GB,false,true
 ```
 
+Integers may be larger than 64 bits, a string with a language tag is true in a `FILTER` when it
+is not empty, a comparison with `NaN` is false, and `SUBSTR` rounds its numbers:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/kg/sparql -H 'Accept: text/csv' \
+  --data-urlencode 'query=PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+    SELECT ("18446744073709551615"^^xsd:unsignedLong + 1 AS ?next) (IF("x"@en, 1, 2) AS ?label)
+           ("NaN"^^xsd:double < 1 AS ?nan) (SUBSTR("hello", 1.5, 2.6) AS ?part) WHERE {}'
+```
+
+<!-- test: output -->
+```text
+next,label,nan,part
+18446744073709551616,1,false,ell
+```
+
 A few things differ on purpose:
 
 - `LOAD <address>` is not run: the server fetches nothing for an update, and answers 400. As
@@ -911,6 +959,11 @@ A few things differ on purpose:
 
 - Typed literals keep the form they were loaded in (`"100.0"` stays `"100.0"`), while
   comparisons and arithmetic go by value.
+- Integers are computed with up to 128 bits, so from -170141183460469231731687303715884105728
+  to 170141183460469231731687303715884105727; Fuseki has no limit. A larger one is stored,
+  returned and `isNumeric`, but arithmetic with it is an error and it sorts as text. A decimal
+  goes up to about 1.7 × 10^20, and so does an integer that is divided or computed with a
+  decimal.
 - Without a property, `text:query` searches every indexed label property, not only
   `rdfs:label`, and scores are BM25 scores, not Lucene's.
 - `SUM` and `AVG` of stored `xsd:double` values, however they are written (`"0.1"^^xsd:double`

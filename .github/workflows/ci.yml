@@ -504,7 +504,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       # A prebuilt binary, instead of compiling cargo-audit from source on every run.
-      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-audit
       - run: cargo audit
@@ -539,7 +539,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       # A prebuilt cargo-deny binary rather than its Docker action, so the job also runs on a
       # runner without Docker access.
-      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-deny
       - run: cargo deny check licenses bans sources

@@ -55,12 +55,19 @@ for Fuseki or oxigraph-server work unchanged:
 - `/{ds}/query` and `/{ds}/sparql`: `GET ?query=`, `POST` form or `application/sparql-query`.
   They take queries only, as on Fuseki: an update is answered 400 as a form and 415 as
   `application/sparql-update`, and the message names `/{ds}/update`. Results as JSON
-  (default), XML, CSV, TSV or GeoParquet by `Accept` (or `?format=json|xml|csv|tsv|parquet`);
+  (default), XML, CSV, TSV, a text table (`text/plain`, with the columns measured on the first
+  1,000 rows) or GeoParquet by `Accept` (or `?format=json|xml|csv|tsv|text|parquet`; `output=`
+  is the same parameter);
   CONSTRUCT/DESCRIBE as
-  Turtle (default), N-Triples, RDF/XML, JSON-LD, RDF/JSON (`application/rdf+json`), TriX
+  Turtle (default), N-Triples, N-Quads, TriG, RDF/XML, JSON-LD, RDF/JSON (`application/rdf+json`), TriX
   (`application/trix`), RDF Thrift (`application/rdf+thrift`) or RDF Protobuf
   (`application/rdf+protobuf`), by `Accept` or
-  `?format=turtle|nt|rdfxml|jsonld|rdfjson|trix|thrift|protobuf`. JSON-LD is
+  `?format=turtle|nt|nq|trig|rdfxml|jsonld|rdfjson|trix|thrift|protobuf`. An `Accept` that names
+  only types the server does not write gets the default format, as on Fuseki; with `*/*;q=0` in
+  it, and for an unknown `?format=`, the answer is 406. An ASK as CSV is Fuseki's `_askResult`
+  header and the value. `DESCRIBE` gives the triples of the resource in the default graph and in
+  every named graph that the caller may read, each once; `FROM` and `FROM NAMED` limit it to
+  their graphs. JSON-LD is
   `application/ld+json`: `application/json` asks for a SELECT's results only. SELECT results also
   come as Jena's Thrift (`application/sparql-results+thrift`) and Protobuf (`application/sparql-results+protobuf`),
   or `?format=thrift|protobuf`; an unbound value is `UNDEF`. A syntax error, or a wrong
@@ -72,6 +79,10 @@ for Fuseki or oxigraph-server work unchanged:
   foo:bar; declare it with PREFIX foo: <…>`). Otherwise it names the token the parser stopped
   at and the keywords it expected there.
 - `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}` takes queries and updates.
+  `/{ds}` also takes the Graph Store requests of `/{ds}/data` (below), as on Fuseki, whose Java
+  client sends everything there: a `POST` of RDF, `PUT`, `DELETE`, and a `GET` with `?default` or
+  `?graph=`. A `GET` of `/{ds}` alone is the service description, unless `Accept` names a format
+  of quads first (TriG, N-Quads, TriX, RDF Thrift or RDF Protobuf): that fetches the dataset.
   An update that succeeds answers 200 with Fuseki's page. It says what it changed in the headers
   `TripleTrail-Added` and `TripleTrail-Removed`, the quads added and removed (#1521). With `Accept:
   application/json`, the body is `{"added": n, "removed": m}` instead of the page. The counts are
@@ -401,7 +412,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   named graph (#861). `COPY`, `MOVE` and `ADD DEFAULT TO <g>`
   take the stored default graph, not the union, as Fuseki does. `COPY`, `MOVE` or `ADD` of a
   named graph that does not exist (one without triples) answers 400 and changes nothing; with
-  `SILENT` it does nothing, so the target keeps its triples, as on Fuseki. As in Jena,
+  `SILENT` it does nothing, so the target keeps its triples, as on Fuseki. `DROP` of a graph
+  that does not exist and `CREATE` of one with triples do nothing, with or without `SILENT`, so
+  `DROP GRAPH <g> ; INSERT DATA …` works on its first run; `CLEAR` of a missing graph answers 400. As in Jena,
   `<urn:x-arq:DefaultGraph>` names the stored default graph, with or without the union (#706): in
   `FROM`, `FROM NAMED` and `GRAPH` of a query (where `GRAPH ?g` binds `?g` to it when
   `FROM NAMED` names it, and otherwise lists only the named graphs), in `default-graph-uri` and
@@ -847,7 +860,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/datasets/{name}/shapes/diagram` | every node shape as a class diagram, as JSON or Mermaid: see [The shapes editor](#the-shapes-editor) |
 | `GET`/`POST /$/datasets/{name}/shapes/sparql` | a SPARQL query over the shapes: see [Querying the shapes](#querying-the-shapes) |
 | `GET /$/datasets/{name}/shapes/history` | the record of the shapes' changes, newest first: see [The shapes history](#the-shapes-history) |
-| `POST /$/datasets` | `name` (or Fuseki's `dbName`) and one of: `location` + `mode` (attach a directory), `type=mem` or `type=disk` (new empty dataset; `disk` goes to `<location>/<name>`), `alias-of` (an alias), plus `from=<backup file>` to restore into a new dataset; `unionDefaultGraph=true`; `entailment=rdfs` or `entailment=owl-rl` (with `entailmentGraph=`, default `urn:tripletrail:inferred`) keeps the RDFS or OWL 2 RL entailment up to date with every write, like `--rdfs` and `--owl-rl`; `generatedShapes=false` shows only the classes that have a shape (see below; needs a disk dataset or `--location`) |
+| `POST /$/datasets` | `name` (or Fuseki's `dbName`) and one of: `location` + `mode` (attach a directory), `type=mem` or `type=disk` (new empty dataset; `disk` goes to `<location>/<name>`), `alias-of` (an alias), plus `from=<backup file>` to restore into a new dataset (a cut-off or damaged file answers `422` and leaves no dataset behind); `unionDefaultGraph=true`; `entailment=rdfs` or `entailment=owl-rl` (with `entailmentGraph=`, default `urn:tripletrail:inferred`) keeps the RDFS or OWL 2 RL entailment up to date with every write, like `--rdfs` and `--owl-rl`; `generatedShapes=false` shows only the classes that have a shape (see below; needs a disk dataset or `--location`) |
 | `DELETE /$/datasets/{name}` | detach once its running requests finish; `delete-files=true` also removes its directory (only a dataset directory); refused while an alias points at it unless `force=true` |
 | `POST /$/datasets/{alias}/swap?to=` | point an alias elsewhere; `release=true` detaches the old target when idle, and `delete-files=true` with it also removes the old target's directory, as `DELETE` does (#1571; without `release=true`, a `400`) |
 | `POST /$/datasets/{name}/snapshot?location=` | save the dataset as a new dataset directory |
@@ -4549,8 +4562,9 @@ dataset answers 405.
   `null`), `shapefiles` (the `.shp` files in it), `location` (`upload:NAME`), `tree` (the
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
   `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
-  coordinate system that is [not known](facade-x.md#coordinate-systems), and on what the drafted
-  lift does not keep), `coordinates` (the
+  coordinate system that is [not known](facade-x.md#coordinate-systems), the columns of a CSV
+  file with `;` or tabs whose numbers have a decimal comma: they stay text, #2014, and what the
+  drafted lift does not keep), `coordinates` (the
   coordinates found in a CSV file, else `null`: `{"options", "columns", "needsCrs"}`, the options
   that read them, and whether they are no degrees and need `geo.crs` with those), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
@@ -6200,6 +6214,8 @@ curl http://localhost:7878/kg/api/openapi.json
     answer reports `columns` (each column's key), `created`, `updated`, `rejected`, `flagged`
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
     id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
+    `warnings` names the columns of a `;` separated file whose numbers have a decimal comma
+    (`23,689`): a key of numbers refuses them, a key of text keeps them as text (#2014).
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
     A column of a link (a key whose values are records of another dataset) takes their IRIs,
     or (#1495) `{"key": "from", "match": "code"}`: each value (each of several, separated by
@@ -6611,7 +6627,8 @@ tripletrail serve --location data \
 ## Offline tools
 
 Four commands work without a server, as Jena's command-line tools do, on files loaded in memory
-(`--data a.ttl b.nq`, or `--data` repeated; format from the extension) or on a dataset folder
+(`--data a.ttl b.nq`, or `--data` repeated; format from the extension, before `.gz` when the file
+is gzipped, as the server's backups are) or on a dataset folder
 (`--location`, `--dataset`, `--store`) that no server has open. Blank node labels belong to
 their file, as in Jena: when several files are read, those of file *i* become `f<i>_<label>`,
 so two files that both say `_:b1` have two blank nodes. `tripletrail load` and `serve --load`
@@ -6788,8 +6805,8 @@ configuration (the assembler file `fuseki-server --config` reads) into such a fi
 | `fuseki:Service` with `fuseki:name` | a dataset of that name |
 | `tdb2:unionDefaultGraph true` (or TDB1's) | `union-default-graph: true` |
 | `tdb2:location` | a comment with the `tdb2.tdbdump` and `tripletrail load` commands that move the data |
-| `ja:InfModel` with the RDFS reasoner | `rdfs: true` |
-| `ja:InfModel` with an OWL reasoner | `owl-rl: true` (OWL 2 RL, noted as an approximation) |
+| `ja:InfModel` with the RDFS reasoner | `rdfs: true` and `union-default-graph: true`, as the inferred triples are kept in a named graph; the dataset's own named graphs then show in the default graph too |
+| `ja:InfModel` with an OWL reasoner | `owl-rl: true` (OWL 2 RL, noted as an approximation) and `union-default-graph: true` |
 | `arq:queryTimeout` (server, service or dataset `ja:context`, ms) | `timeout` in seconds (the overall limit, the largest) |
 | `ja:data` files of the first dataset | `load` |
 | `text:TextDataset`, `geosparql:GeosparqlDataset` | the dataset they wrap (TripleTrail's full-text and spatial indexes are built in) |

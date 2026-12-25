@@ -1190,7 +1190,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     as they will be written: links by their labels, yes/no, numbers with their unit, and a changed
     value as old → new, and the geometry as the point's latitude and longitude. A cell that cannot
     be written is outlined, with the reason under the row ("maxSpeed: “fast” is not a whole
-    number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). A row that breaks a
+    number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). Columns of numbers with a decimal comma (`23,689`)
+    are named above the rows: only the geometry reads them, so write the others with a point. A row that breaks a
     shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **Needs
     a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
     that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves
@@ -2703,7 +2704,7 @@ option that a call doesn't have, is an error, so a misspelt name never answers e
 
 Give `token` (sent as `Authorization: Bearer`) or `apiKey` (`X-API-Key`) to a dataset that
 needs one. A refused request throws a `TripleTrailError` with the HTTP `status` and the server's
-message, and `toValue` turns a term into a number, a boolean or text. In Node, `graphs.put` and
+message (`timedOut` is true when the query's timeout passed), and `toValue` turns a term into a number, a boolean or text. In Node, `graphs.put` and
 `graphs.post` take a stream such as `fs.createReadStream("network.ttl")`, so a large file loads
 without being read into memory first. A web page served from another
 origin can call the server only when it was started with `--cors <origin>` (the page's
