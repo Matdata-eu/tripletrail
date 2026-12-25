@@ -90,6 +90,10 @@ version by name. No change to the store format is planned between this candidate
   an alias of it, answers `503` with `Retry-After` instead of `404`, so a client can tell "not
   yet" from "no such dataset". The paths without a dataset name (`/query`, `/update`) no longer
   go to the first of several datasets that opens (#1580).
+- `pgr_findCloseEdges` refuses a point in another coordinate system than the edges, with an error
+  that names both systems and says how to transform the point. It compared their bare numbers,
+  so it found nothing, or a wrong edge
+  ([#1924](https://github.com/Matdata-eu/tripletrail/issues/1924)).
 - The GraphQL page's first examples leave out the keys the first records have no value for, such
   as a geometry that is a blank node, and the schema describes what `hasGeometry` holds (#1582).
 - On a phone, the row of tabs is scrolled to the page you are on, in the admin UI and in the
