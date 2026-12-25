@@ -306,7 +306,10 @@ See [read replicas](../server.md#read-replicas).
 
 ## Limits
 
-- `--timeout 120` stops queries and updates after 120 seconds (a request may ask for less).
+- `--timeout 120` stops queries and updates after 120 seconds (a request may ask for less). On
+  Linux they also stop when their client closes the connection, an update only before it
+  commits. Set `--timeout` all the same: a proxy in front may keep its connection to the server
+  open after its own client left.
 - `--map-timeout 60` (the default) stops a request of the map or the OGC API after 60 seconds,
   all its queries together; on Linux such a request also stops when its client closes the connection,
   so a page reloaded while a slow map request runs does not keep a worker thread busy. This
