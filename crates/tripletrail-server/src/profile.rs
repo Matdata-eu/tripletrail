@@ -95,7 +95,9 @@ pub(crate) fn term(t: &Term) -> Value {
         Term::NamedNode(n) => json!({"type": "uri", "value": n.as_str()}),
         Term::BlankNode(b) => json!({"type": "bnode", "value": b.as_str()}),
         Term::Literal(l) => match l.language() {
-            Some(lang) => json!({"type": "literal", "value": l.value(), "xml:lang": lang}),
+            Some(lang) => {
+                json!({"type": "literal", "value": l.value(), "xml:lang": tripletrail::language::format_language_tag(lang)})
+            }
             None => {
                 json!({"type": "literal", "value": l.value(), "datatype": l.datatype().as_str()})
             }

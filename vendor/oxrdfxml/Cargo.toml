@@ -46,7 +46,7 @@ async-tokio = [
     "quick-xml/async-tokio",
 ]
 default = []
-rdf-12 = ["oxrdf/rdf-12"]
+rdf-12 = ["oxrdf/rdf-12", "oxttl/rdf-12"]
 
 [lib]
 name = "oxrdfxml"
@@ -60,6 +60,10 @@ version = "0.2.11"
 
 [dependencies.oxrdf]
 version = "=0.3.6"
+
+[dependencies.oxttl]
+version = "=0.2.6"
+path = "../oxttl"
 
 [dependencies.quick-xml]
 version = "0.42"

@@ -10,6 +10,7 @@
 //! comparison of two different literals (`=` compares values) gives `None`, and the query is
 //! evaluated as usual.
 
+use crate::language::format_language_tag;
 use oxigraph::sparql::Variable;
 use spargebra::algebra::PropertyPathExpression;
 use spargebra::algebra::{Expression, Function, GraphPattern};
@@ -2826,7 +2827,13 @@ impl<'a> Eval<'a> {
         if !is_simple(tag) {
             return None;
         }
-        let tag = tag.value().to_owned();
+        // `LANG` gives the tag as RFC 5646 has it (#2073), and the store has it in lower case. Text
+        // in another case is no answer of `LANG`: no tag has a NUL.
+        let tag = if format_language_tag(tag.value()) == tag.value() {
+            tag.value().to_ascii_lowercase()
+        } else {
+            "\0".to_owned()
+        };
         let c = t.col(v);
         let cache = Decoded::new(self.snapshot);
         // The stored language strings of the kernel's rows (a chunk of a filter): their tags
@@ -3040,7 +3047,7 @@ impl<'a> Decoded<'a> {
         }
     }
 
-    /// `LANG(?v)`: `Some(None)` an error (unbound, not a literal).
+    /// `LANG(?v)` with the tag as it is stored, in lower case: `Some(None)` an error (unbound, not a literal).
     fn language(&self, id: Option<TermId>) -> Option<Option<String>> {
         let Some(id) = id.filter(|id| *id != UNBOUND) else {
             return Some(None);

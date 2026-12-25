@@ -4605,8 +4605,8 @@ impl SnapshotReader<'_> {
         self.snapshot
     }
 
-    /// Whether a language string of the dictionary has language tag `tag` (as `LANG` gives
-    /// it, without a base direction), from its key: the term is not decoded. `None` for any
+    /// Whether a language string of the dictionary has language tag `tag` (in lower case,
+    /// without a base direction), from its key: the term is not decoded. `None` for any
     /// other id.
     pub fn language_is(&self, id: TermId, tag: &str) -> Option<bool> {
         if id.kind() != Kind::LangString || !id.is_dictionary() {

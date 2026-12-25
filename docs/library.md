@@ -65,6 +65,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+A term's `Literal::language()` and `to_string()` have the tag in lower case (`en-gb`), as Oxigraph
+keeps it, while `LANG()` in a query and every written format give the form of RFC 5646 (`en-GB`).
+`tripletrail::language::format_language_tag` makes the second of the first.
+
 ### The engine
 
 ```rust
@@ -216,6 +220,17 @@ the text: `{ code: literal(input), station: iri("https://…") }`. They go out a
 too. Anything else, such as plain text or `undefined`, is a `TypeError`. A value is matched as a term, as
 in a query's text: `literal(0.5)` is a double and doesn't match a decimal `0.5` in a triple pattern.
 A refused request throws `TripleTrailError` with `status` and `body`. `toValue(term)` gives a
-number (a `bigint` for an integer beyond 2^53), a boolean or the text of a term, and
-`toValues(result)` does that for every row.
+number (a `bigint` for an integer beyond 2^53), a boolean or the text of a term (of a triple term
+its N-Triples text, `<<( <urn:s> <urn:p> "o" )>>`), and `toValues(result)` does that for every row.
+In a row itself the `value` of a triple term is an object with `subject`, `predicate` and
+`object`; the type `Term` tells the kinds of term apart by `type`.
+
+In Node, `graphs.put` and `graphs.post` also take a stream, which is sent as it is read. A large
+file then never is in memory as a whole:
+
+```js
+import { createReadStream } from "node:fs";
+
+await kg.graphs.put("https://example.org/network", createReadStream("network.ttl"));
+```
 

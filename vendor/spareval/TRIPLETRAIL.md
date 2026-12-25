@@ -137,6 +137,8 @@ version the rest of the workspace uses).
    sequence and in `!(p|^q)`. It was deduplicated. With both ends bound, `closed_count_in_graph`
    counts the solutions. `*`, `+`, `?` and `{n,m}` over an alternative still give a pair once,
    and `GRAPH ?g { :a :p+ :b }` gives each graph once, however many first steps lead there.
+21. **`LANG` gives the form of RFC 5646** (`src/expression.rs`, `Function::Lang`, with
+   `oxttl::language`, #2073): `"en-GB"` for a literal the data has as `en-gb`, as Jena does.
 22. **Integers of up to 128 bits** (#2072, `src/dataset.rs`, `ExpressionTerm::BigIntegerLiteral`,
    made by `ExpressionTerm::integer`; `src/expression.rs`, `integer_operation`,
    `cmp_big_integers`, `NumericBinaryOperands::BigInteger`; `src/eval.rs`, `Exact`): an integer

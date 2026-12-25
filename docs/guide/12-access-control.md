@@ -90,8 +90,16 @@ history.) Each key names an agent, an IRI for who holds it, and its groups. Save
 A caller sends its key as `Authorization: Bearer <key>` (or `X-API-Key: <key>`).
 `"anonymous": true` lets callers without a key in too, as nobody in particular. Without
 policies, everyone identified may read, the groups `tripletrail:writer` and `tripletrail:admin` may
-write, and `tripletrail:admin` may administer. Keys can also expire (`"expires": "2027-06-30"`)
-and be limited to some datasets (`"datasets": ["rail"]`).
+write, and `tripletrail:admin` may administer. Keys can also expire: one with
+`"expires": "2027-06-30"` works through 30 June, until midnight UTC, and one with
+`"expires": "2027-06-30T17:00:00+02:00"` until that moment. They can be limited to some datasets
+too (`"datasets": ["rail"]`).
+
+The **Access** page of the web UI lists the keys, makes new ones and revokes them. It keeps the last
+key or user of `tripletrail:admin`, so that somebody can always manage access. When no admin key is
+left all the same, for example because the last one was lost, get back in on the server: add a key
+of the group `tripletrail:admin` to the file (its hash comes from `tripletrail hash-key`). The
+server reads the file again within a second.
 
 People can also sign in with a user name and password, as on Fuseki, sent with HTTP Basic
 (`curl -u`, a browser's sign-in prompt, SPARQLWrapper's `setCredentials`). The `users` entry
@@ -264,7 +272,7 @@ graph store PUT 403
 graph store POST 201
 ```
 
-`INSERT … WHERE`, `CREATE`, `ADD` and `LOAD` add, so they are allowed. `DELETE`, `CLEAR`,
+`INSERT … WHERE`, `CREATE` and `ADD` add, so they are allowed. `DELETE`, `CLEAR`,
 `DROP`, `COPY` and `MOVE` are refused, and so are a Graph Store `PUT` or `DELETE`, and a REST
 `PATCH`, `PUT` or `DELETE` of a record ([chapter 10](10-maps-and-apis.md)): such a key creates
 records. The policy can mix the grants, for example `sg:writeGraph` on a working graph and
@@ -322,6 +330,24 @@ alias net 200
 create net-2 200
 swap 200
 drop net-1 200
+```
+
+The key also reads the figures and the limits of its datasets, so the Datasets page works for it:
+
+<!-- test: run -->
+```sh
+key=(-H "Authorization: Bearer net-builder-secret")
+admin=http://localhost:7878/\$
+curl -s -o /dev/null -w 'stats net-2 %{http_code}\n' "${key[@]}" "$admin/stats/net-2"
+curl -s -o /dev/null -w 'limits net-2 %{http_code}\n' "${key[@]}" "$admin/limits/net-2"
+curl -s -o /dev/null -w 'stats ds %{http_code}\n' "${key[@]}" "$admin/stats/ds"
+```
+
+<!-- test: output -->
+```text
+stats net-2 200
+limits net-2 200
+stats ds 404
 ```
 
 Everything outside the pattern is refused: a dataset of another name, pointing the alias at
@@ -666,6 +692,78 @@ can be restored. While you view as someone, the query page, the map, the graph e
 search box show their view, under a banner that names them; describe pages still show yours. On a
 server started without `--auth-config`, the page says that access control is off and links to
 this chapter.
+
+### A part for everyone, all of it for your staff
+
+The rules of all policies that apply to a caller hold together, and `sg:Anyone` is everyone, also
+those who signed in. So a row rule on a policy for `sg:Anyone` hides the same rows from your staff,
+whatever their own policy allows; only server admins see past it. There is no rule for callers
+who did not sign in alone.
+
+To show the public a part, put that part in a graph (or a dataset) of its own and grant everyone
+only that. This needs no row rules, so it works in the open build too. Save as
+`public-policies.ttl`:
+
+<!-- test: file public-policies.ttl -->
+```turtle
+@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+@prefix pol: <https://example.org/policies/> .
+
+pol:Public a sg:Policy ; sg:agent sg:Anyone ;
+  sg:readGraph <https://example.org/graphs/published> .
+pol:Staff a sg:Policy ; sg:group "planners" ; sg:readAllGraphs true ; sg:writeAllGraphs true .
+```
+
+and as `public-auth.json`, with Ann's key:
+
+<!-- test: file public-auth.json -->
+```json
+{
+  "auth": {
+    "anonymous": true,
+    "apiKeys": [
+      { "sha256": "b9f571a529bd6992b1eec384ba20cf9be4fb2f854049cb180b7a13976f11019f",
+        "agent": "https://example.org/people/ann", "groups": ["planners"] }
+    ]
+  },
+  "datasets": {
+    "ds": { "policies": ["public-policies.ttl"] }
+  }
+}
+```
+
+<!-- test: serve -->
+```sh
+tripletrail serve --load network.ttl --auth-config public-auth.json
+```
+
+Ann publishes the sections of line 25, then she and an anonymous caller count what they see:
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -w 'publish %{http_code}\n' -H 'Authorization: Bearer writer-secret-2' \
+  http://localhost:7878/ds/update --data-urlencode 'update=PREFIX ex: <https://example.org/rail#>
+    INSERT { GRAPH <https://example.org/graphs/published> { ?s ?p ?o } }
+    WHERE { ?s a ex:Section ; ex:line "25" ; ?p ?o }'
+for key in writer-secret-2 ""; do
+  auth=(); [ -n "$key" ] && auth=(-H "Authorization: Bearer $key")
+  curl -s "${auth[@]}" -H 'Accept: text/csv' http://localhost:7878/ds/query \
+    --data-urlencode 'query=SELECT (COUNT(DISTINCT ?s) AS ?sections) {
+      { ?s a <https://example.org/rail#Section> } UNION
+      { GRAPH ?g { ?s a <https://example.org/rail#Section> } } }'
+done
+```
+
+<!-- test: output -->
+```text
+publish 200
+sections
+12
+sections
+2
+```
+
+Ann sees all twelve sections, the public the two that she published.
 
 ## Signing in with your organisation's accounts
 

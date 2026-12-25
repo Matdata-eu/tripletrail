@@ -886,14 +886,13 @@ impl<'m> Plan<'m> {
         for v in selected {
             match v {
                 serde_json::Value::String(s) => out.push((s.clone(), xsd::STRING)),
-                serde_json::Value::Number(n) => out.push((
-                    n.to_string(),
-                    if n.is_f64() {
-                        xsd::DOUBLE
-                    } else {
-                        xsd::INTEGER
-                    },
-                )),
+                serde_json::Value::Number(n) if n.is_f64() => {
+                    // The double it is, not its text in the file (`1.50`, `1e2`).
+                    let double = n.as_f64().and_then(serde_json::Number::from_f64);
+                    let text = double.map_or_else(|| n.to_string(), |d| d.to_string());
+                    out.push((text, xsd::DOUBLE));
+                }
+                serde_json::Value::Number(n) => out.push((n.to_string(), xsd::INTEGER)),
                 serde_json::Value::Bool(b) => out.push((b.to_string(), xsd::BOOLEAN)),
                 serde_json::Value::Null => {}
                 serde_json::Value::Array(_) | serde_json::Value::Object(_) => {

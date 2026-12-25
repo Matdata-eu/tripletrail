@@ -492,9 +492,15 @@ fn node_shape<'a>(
         // Its features are on the map as its narrower classes, or as the features whose
         // geometries they are.
         add(graph, tts("hiddenFrom"), Reader::Map.iri().into());
-        // Nor are they a layer or a class to search, when each is another resource's (#1815).
+        // Nor are they a layer, a class to search or a resource of the APIs, when each is
+        // another resource's (#1815, #2065).
         if class.geometry_nodes {
-            for reader in [Reader::OgcFeatures, Reader::Search] {
+            for reader in [
+                Reader::OgcFeatures,
+                Reader::Search,
+                Reader::RestApi,
+                Reader::GraphQl,
+            ] {
                 add(graph, tts("hiddenFrom"), reader.iri().into());
             }
         }
@@ -540,12 +546,13 @@ fn node_shape<'a>(
     }
     // Every instance read: the cardinalities seen hold for the class.
     let whole = class.sampled == class.instances;
-    let mut property_keys = HashSet::new();
-    let properties = class
+    let properties: Vec<&PropertyProfile> = class
         .properties
         .iter()
-        .filter(|p| p.property.as_ref() != rdf::TYPE);
-    for (order, property) in properties.enumerate() {
+        .filter(|p| p.property.as_ref() != rdf::TYPE)
+        .collect();
+    let named = property_names(&properties);
+    for (order, (property, named)) in properties.into_iter().zip(named).enumerate() {
         let shape = property_shape(&node, &property.property);
         add(graph, sh("property"), shape.clone().into());
         property_shape_of(
@@ -555,8 +562,60 @@ fn node_shape<'a>(
             classes,
             order,
             whole.then_some(class.sampled),
-            &mut property_keys,
+            named,
         );
+    }
+}
+
+/// The key and the name of each of a class's `properties`, no two the same. The properties whose
+/// values a kept entailment only infers come after the others, so that a super-property with the
+/// same local name (`dct:creator` of `ex:creator`) takes neither from a property of the data
+/// (#2057). A name that is taken gets the vocabulary's prefix: `creator (dct, derived)`.
+fn property_names(properties: &[&PropertyProfile]) -> Vec<(String, String)> {
+    let mut out = vec![(String::new(), String::new()); properties.len()];
+    let (mut keys, mut names) = (HashSet::new(), HashSet::new());
+    for inferred in [false, true] {
+        for (p, out) in properties.iter().zip(&mut out) {
+            if p.inferred != inferred {
+                continue;
+            }
+            let iri = p.property.as_str();
+            let key = key(local_name(iri), &mut keys);
+            let plain = p.label.as_deref().unwrap_or(local_name(iri));
+            let mut name = plain.to_owned();
+            if names.contains(&name) {
+                let of = vocabulary(iri);
+                let derived = if inferred { ", derived" } else { "" };
+                name = format!("{plain} ({of}{derived})");
+            }
+            if !names.insert(name.clone()) {
+                name = format!("{plain} ({key})");
+                names.insert(name.clone());
+            }
+            *out = (key, name);
+        }
+    }
+    out
+}
+
+/// A short name of the vocabulary that `iri` is of: the usual prefix of the best known ones,
+/// else the last part of the namespace.
+fn vocabulary(iri: &str) -> &str {
+    let namespace = iri.strip_suffix(local_name(iri)).unwrap_or(iri);
+    match namespace {
+        "http://purl.org/dc/terms/" => "dct",
+        "http://purl.org/dc/elements/1.1/" => "dc",
+        "http://xmlns.com/foaf/0.1/" => "foaf",
+        "http://www.w3.org/2000/01/rdf-schema#" => "rdfs",
+        "http://www.w3.org/2004/02/skos/core#" => "skos",
+        "http://www.w3.org/2002/07/owl#" => "owl",
+        "http://www.w3.org/ns/prov#" => "prov",
+        "http://www.w3.org/ns/dcat#" => "dcat",
+        "http://www.w3.org/ns/org#" => "org",
+        "http://www.w3.org/ns/locn#" => "locn",
+        "http://www.opengis.net/ont/geosparql#" => "geo",
+        "http://schema.org/" | "https://schema.org/" => "schema",
+        other => local_name(other),
     }
 }
 
@@ -641,20 +700,15 @@ fn property_shape_of(
     classes: &HashMap<&NamedNode, &ClassProfile>,
     order: usize,
     whole: Option<u64>,
-    keys: &mut HashSet<String>,
+    (key, name): (String, String),
 ) {
     let add = |graph: &mut Graph, p: NamedNode, o: Term| {
         graph.insert(&Triple::new(shape.clone(), p, o));
     };
-    let name = property
-        .label
-        .clone()
-        .unwrap_or_else(|| local_name(property.property.as_str()).to_owned());
     add(graph, rdf::TYPE.into_owned(), sh("PropertyShape").into());
     add(graph, sh("path"), property.property.clone().into());
     add(graph, sh("name"), Literal::new_simple_literal(name).into());
     add(graph, sh("order"), integer(order as u64).into());
-    let key = key(local_name(property.property.as_str()), keys);
     add(graph, tts("key"), Literal::new_simple_literal(key).into());
     let (iris, blanks, literals) = (property.iris, property.blank_nodes, property.literals);
     let kind = match (iris > 0, blanks > 0, literals > 0) {

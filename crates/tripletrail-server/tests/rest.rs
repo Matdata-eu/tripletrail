@@ -2437,7 +2437,8 @@ fn a_csv_import_matches_links_by_a_key_of_their_records() {
              ex:s1 a ex:Station ; rdfs:label \"Brussels-North\" ; ex:code \"BXN\" .\n\
              ex:s2 a ex:Station ; rdfs:label \"Mechelen\" ; ex:code \"MEC\" .\n\
              ex:s3 a ex:Station ; rdfs:label \"Mechelen\" ; ex:code \"MEX\" .\n\
-             ex:t1 a ex:Section ; ex:line \"25\" ; ex:from ex:s1 ; ex:to ex:s2 .\n"
+             ex:t1 a ex:Section ; ex:line \"25\" ; ex:from ex:s1 ; ex:to ex:s2 ; ex:count 3 ;\n\
+               ex:due \"2026-01-01\"^^<http://www.w3.org/2001/XMLSchema#date> .\n"
                 .as_bytes(),
         )
         .unwrap();
@@ -2510,6 +2511,27 @@ fn a_csv_import_matches_links_by_a_key_of_their_records() {
     }
     let (_, _, all) = get(&format!("{base}/kg/api/v1/Section"));
     assert_eq!(all["@graph"].as_array().unwrap().len(), 2, "{all}");
+
+    // The rejected row's other faults are told in the same answer (#2021), and nothing of the
+    // link it lacks is told twice.
+    let csv = "line,From,To,count,due\n52,XYZ,http://example.com/s2,x,tomorrow\n53,BXN,http://example.com/s2,x,2026-01-01\n54,BXN,http://example.com/s2,1,2026-01-01\n";
+    let body = json!({ "dataset": "Section", "csv": csv, "columns": {
+        "From": { "key": "from", "match": "code" }, "To": "to" } });
+    let (_, _, report) = write("POST", &format!("{import}?dry=true"), &body);
+    let keys = |row: usize| -> Vec<String> {
+        let errors = report["rows"][row]["errors"].as_array();
+        let mut keys: Vec<String> = errors
+            .into_iter()
+            .flatten()
+            .map(|e| e["key"].as_str().unwrap_or("?").to_owned())
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(keys(0), ["count", "due", "from"], "{report}");
+    assert_eq!(keys(1), ["count"], "{report}");
+    assert_eq!(report["rejected"], 2, "{report}");
+    assert_eq!(report["rows"][2]["action"], "create", "{report}");
 
     // A match key that is not one, and a match on a key that is no link, are the request's.
     for (columns, part) in [
@@ -3154,11 +3176,11 @@ fn a_plain_shape_changes_no_key() {
     assert!(page.to_string().contains("\"← from\""), "{page}");
 }
 
-/// #1815: the geometry nodes of features are no OGC collection and no class to search; features
-/// that are themselves typed as a geometry are.
+/// #1815, #2065: the geometry nodes of features are no OGC collection, no class to search and no
+/// class of the REST and GraphQL APIs; features that are themselves typed as a geometry are.
 #[test]
-fn geometry_nodes_are_no_layer_of_their_own() {
-    let lists = |ttl: &str| -> (Vec<String>, Vec<String>) {
+fn geometry_nodes_are_no_class_of_their_own() {
+    let lists = |ttl: &str| -> [Vec<String>; 5] {
         let engine = Engine::new_tripletrail();
         let ttl = format!(
             "@prefix ex: <http://example.org/> .
@@ -3185,22 +3207,114 @@ fn geometry_nodes_are_no_layer_of_their_own() {
             ids.sort();
             ids
         };
-        (
+        // The classes among the paths of the OpenAPI definition, and among GraphQL's fields.
+        let (_, _, openapi) = get(&format!("{base}/kg/api/openapi.json"));
+        let paths = openapi["paths"].as_object().unwrap();
+        let named = |names: Vec<String>| -> Vec<String> {
+            let mut found: Vec<String> = ["Address", "Geometry"]
+                .into_iter()
+                .filter(|c| names.iter().any(|n| n.eq_ignore_ascii_case(c)))
+                .map(str::to_owned)
+                .collect();
+            found.sort();
+            found
+        };
+        let in_paths = paths
+            .keys()
+            .filter_map(|p| p.rsplit('/').next())
+            .map(str::to_owned)
+            .collect();
+        let schema: Value = ureq::post(&format!("{base}/kg/graphql"))
+            .set("Content-Type", "application/json")
+            .send_string(r#"{"query":"{ __schema { queryType { fields { name } } } }"}"#)
+            .unwrap()
+            .into_string()
+            .map(|t| serde_json::from_str(&t).unwrap())
+            .unwrap();
+        let in_schema = schema["data"]["__schema"]["queryType"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .collect();
+        [
             ids("ogc/collections", "collections"),
             ids("search/classes", "classes"),
-        )
+            ids("api/v1", "datasets"),
+            named(in_paths),
+            named(in_schema),
+        ]
     };
+    let all = |class: &str| [(); 5].map(|()| vec![class.to_owned()]);
     let addresses = "ex:a1 a ex:Address ; geo:hasGeometry [ a geo:Geometry ; geo:asWKT \"POINT(4.40 50.80)\"^^geo:wktLiteral ] .
          ex:a2 a ex:Address ; geo:hasGeometry ex:g2 .
          ex:g2 a geo:Geometry ; geo:asWKT \"POINT(4.41 50.81)\"^^geo:wktLiteral .\n";
-    let only = vec!["Address".to_owned()];
-    assert_eq!(lists(addresses), (only.clone(), only));
-    let (collections, classes) = lists(
-        "ex:p1 a geo:Geometry ; geo:asWKT \"POINT(4.40 50.80)\"^^geo:wktLiteral .
-         ex:p2 a geo:Geometry ; geo:asWKT \"POINT(4.41 50.81)\"^^geo:wktLiteral .\n",
+    assert_eq!(lists(addresses), all("Address"));
+    assert_eq!(
+        lists(
+            "ex:p1 a geo:Geometry ; geo:asWKT \"POINT(4.40 50.80)\"^^geo:wktLiteral .
+             ex:p2 a geo:Geometry ; geo:asWKT \"POINT(4.41 50.81)\"^^geo:wktLiteral .\n",
+        ),
+        all("Geometry")
     );
-    assert_eq!(collections, ["Geometry"]);
-    assert_eq!(classes, ["Geometry"]);
+}
+
+/// #2058: a label is in the first of the reader's languages that the resource has one in, by the
+/// `q` of `Accept-Language`, on the Search page and in the REST API.
+#[test]
+fn labels_are_in_the_first_language_a_resource_has() {
+    let engine = Engine::new_tripletrail();
+    let ttl = "@prefix ex: <http://example.org/> .
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+         ex:m1 a ex:Material ; rdfs:label \"oak\"@en, \"chêne\"@fr .
+         ex:m2 a ex:Material ; rdfs:label \"brick\"@en, \"baksteen\"@nl, \"brique\"@fr .
+         ex:s1 a ex:Site ; rdfs:label \"x\" ; ex:material ex:m1, ex:m2 .\n";
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let read = |path: &str, lang: &str| -> Value {
+        let r = ureq::get(&format!("{base}/kg/{path}"))
+            .set("Accept-Language", lang)
+            .call()
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+        serde_json::from_str(&r.into_string().unwrap()).unwrap()
+    };
+    let model = "m=%7B%22class%22%3A%22Site%22%2C%22show%22%3A%5B%22material%22%5D%7D";
+    let materials = "m=%7B%22class%22%3A%22Material%22%7D";
+    for (lang, expected) in [
+        ("nl", ["baksteen", "oak"]),
+        ("nl, fr;q=0.8, en;q=0.5", ["baksteen", "chêne"]),
+        ("nl-BE, nl;q=0.9, fr;q=0.8, en;q=0.7", ["baksteen", "chêne"]),
+        ("fr;q=0.5, nl;q=0.9", ["baksteen", "chêne"]),
+        ("de, fr;q=0.8", ["brique", "chêne"]),
+        ("nl;q=0, *;q=0.1, fr-BE;q=0.2", ["brique", "chêne"]),
+        ("\", 1); x", ["brick", "oak"]),
+    ] {
+        let labels = |list: &Value| -> Vec<String> {
+            let mut labels: Vec<String> = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v["label"].as_str().unwrap().to_owned())
+                .collect();
+            labels.sort();
+            labels
+        };
+        let site = read("api/v1/Site/http%3A%2F%2Fexample.org%2Fs1", lang);
+        assert_eq!(labels(&site["material"]), expected, "{lang}: {site}");
+        let found = read(&format!("search/results?{model}"), lang);
+        let shown = &found["rows"][0]["values"]["material"];
+        assert_eq!(labels(shown), expected, "{lang}: {found}");
+        // The rows' own labels, which the query picks.
+        let found = read(&format!("search/results?{materials}"), lang);
+        assert_eq!(labels(&found["rows"]), expected, "{lang}: {found}");
+    }
 }
 
 /// #1916: a shape written for the readers that targets two classes is two classes in Search, the
@@ -3222,7 +3336,7 @@ fn a_reader_shape_of_several_classes_lists_each() {
         (
             "replaces",
             "tts:key \"object\" ; sh:name \"Object\" ; tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ]",
-            ["letter", "painting"],
+            ["Letter", "Painting"],
         ),
     ] {
         let engine = Engine::new_tripletrail();

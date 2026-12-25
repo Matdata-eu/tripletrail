@@ -54,9 +54,7 @@ pub(crate) fn labels(
         Some(wanted) => {
             let mut chosen = Vec::new();
             for w in wanted.split(',').map(str::trim).filter(|w| !w.is_empty()) {
-                let set = sets
-                    .iter()
-                    .find(|s| s.slug == w || s.class.as_str() == w)
+                let set = super::lookup_class(&sets, w)
                     .ok_or_else(|| HttpError(404, format!("No class {w} to search")))?;
                 chosen.push(set);
             }
@@ -979,8 +977,7 @@ fn area_spec(area: &Value) -> Result<AreaSpec, HttpError> {
 
 /// The class of `m`.
 fn class_of<'a>(sets: &'a [ApiSet], m: &Model) -> Result<&'a ApiSet, HttpError> {
-    sets.iter()
-        .find(|s| s.slug == m.class || s.class.as_str() == m.class)
+    super::lookup_class(sets, &m.class)
         .ok_or_else(|| HttpError(404, format!("No class {} to search", m.class)))
 }
 
@@ -1008,17 +1005,45 @@ fn area_of(
 /// [`crate::tiles::label_rank`] ranks them, and of several as good the least (#1775): the rank
 /// is written before each label, so that the least of all is the one.
 fn best_label(var: &str, lang: &str) -> String {
-    // A language tag has letters, digits and hyphens only; the header may hold anything.
-    let clean = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    let lang = if clean(lang) { lang } else { "en" }.to_ascii_lowercase();
-    let primary = lang.split('-').next().unwrap_or(&lang);
-    let tag = format!("LANG({var})");
-    let mut rank = format!("IF({tag} = \"\", \"3\", \"4\")");
-    if primary != "en" {
-        rank = format!("IF(LANGMATCHES({tag}, \"en\"), \"2\", {rank})");
+    // `lang` may hold anything: what cannot be a language tag is left out.
+    let lang = lang.to_ascii_lowercase();
+    let mut wanted: Vec<&str> = lang
+        .split(',')
+        .map(str::trim)
+        .filter(|t| crate::tiles::is_language_tag(t))
+        .take(crate::MAX_LANGUAGES)
+        .collect();
+    if wanted.is_empty() {
+        wanted.push("en");
     }
-    rank = format!("IF(LANGMATCHES({tag}, \"{primary}\"), \"1\", {rank})");
-    rank = format!("IF(LCASE({tag}) = \"{lang}\", \"0\", {rank})");
+    let primary = |t: &str| t.split('-').next().unwrap_or(t).to_owned();
+    // One character for each rank, in the order of their code points: 0 to 9, then a, b, c…
+    let digit = |rank: usize| char::from_digit(rank as u32, 36).unwrap_or('z');
+    let after = 2 * wanted.len();
+    let tag = format!("LANG({var})");
+    let mut rank = format!(
+        "IF({tag} = \"\", \"{}\", \"{}\")",
+        digit(after + 1),
+        digit(after + 2)
+    );
+    if wanted.iter().all(|w| primary(w) != "en") {
+        rank = format!(
+            "IF(LANGMATCHES({tag}, \"en\"), \"{}\", {rank})",
+            digit(after)
+        );
+    }
+    for (i, w) in wanted.iter().enumerate().rev() {
+        // `nl-BE, nl`: a label that is `nl` is found by the first already.
+        if wanted[..i].iter().any(|v| primary(v) == primary(w)) {
+            continue;
+        }
+        rank = format!(
+            "IF(LANGMATCHES({tag}, \"{}\"), \"{}\", {rank})",
+            primary(w),
+            digit(2 * i + 1)
+        );
+        rank = format!("IF(LCASE({tag}) = \"{w}\", \"{}\", {rank})", digit(2 * i));
+    }
     format!("SUBSTR(MIN(CONCAT({rank}, STR({var}))), 2)")
 }
 
@@ -1355,9 +1380,7 @@ fn near_pattern(
     nearest: bool,
     run: Option<Run<'_>>,
 ) -> Result<String, HttpError> {
-    let other = sets
-        .iter()
-        .find(|s| s.slug == of.class || s.class.as_str() == of.class)
+    let other = super::lookup_class(sets, &of.class)
         // The Search page knows this message by its text (search-near.js).
         .ok_or_else(|| HttpError::bad_request(format!("near: no class {} to search", of.class)))?;
     let side = |set: &'_ ApiSet| {

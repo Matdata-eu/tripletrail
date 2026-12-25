@@ -1,6 +1,7 @@
 //! A [TriG](https://www.w3.org/TR/trig/) streaming parser implemented by [`TriGParser`]
 //! and a serializer implemented by [`TriGSerializer`].
 
+use crate::language::format_literal;
 use crate::lexer::N3Lexer;
 use crate::terse::TriGRecognizer;
 #[cfg(feature = "async-tokio")]
@@ -1249,6 +1250,10 @@ impl fmt::Display for TurtleTerm<'_> {
                     }
                 };
                 if is_plain {
+                    // tripletrail: with the case of RFC 5646 (#2073).
+                    if let Some(v) = format_literal(v) {
+                        return write!(f, "{v}");
+                    }
                     write!(f, "{v}")
                 } else {
                     let inline = match v.datatype() {

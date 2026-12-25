@@ -11,6 +11,7 @@
 // the start, the opened nodes and groups and the hidden nodes, so it reopens the same view.
 
 const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+const SUBCLASS = "http://www.w3.org/2000/01/rdf-schema#subClassOf";
 const RDF_FIRST = "http://www.w3.org/1999/02/22-rdf-syntax-ns#first";
 const RDF_REST = "http://www.w3.org/1999/02/22-rdf-syntax-ns#rest";
 const RDF_NIL = "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil";
@@ -256,14 +257,43 @@ async function describeBlanks(node, dir, pred) {
     if (b.l && !d.label) d.label = b.l.value;
     if (b.w && !d.wkt) d.wkt = wktType(b.w.value);
   }
+  await learnSuperclasses([...seen.values()].map((d) => [...d.classes]));
   for (const [n, d] of seen) describe(n, d.label, [...d.classes], d.wkt, pred);
 }
+/**
+ * The superclasses of each class met on a node of several, by dataset: `rdfs:subClassOf` in the
+ * data, any number of steps up. A node takes its colour and its place in the legend from its
+ * most specific class (#2037), as its describe page does.
+ */
+const superclasses = new Map();
+const superclassesOf = () => {
+  if (!superclasses.has(state.ds)) superclasses.set(state.ds, new Map());
+  return superclasses.get(state.ds);
+};
+/** Looks up the superclasses of the classes in `lists`, one list per node, not known yet. */
+async function learnSuperclasses(lists) {
+  const known = superclassesOf();
+  const todo = [...new Set(lists.filter((l) => new Set(l).size > 1).flat())].filter((c) => !known.has(c) && iriRef(c));
+  if (!todo.length) return;
+  // Without an answer the classes stay by name.
+  const rows = await select("SELECT ?c ?s WHERE { VALUES ?c { " + todo.map(iriRef).join(" ") + " } ?c <" + SUBCLASS + ">+ ?s FILTER(isIRI(?s)) }").catch(() => null);
+  if (!rows) return;
+  for (const c of todo) known.set(c, new Set());
+  for (const b of rows) known.get(b.c.value)?.add(b.s.value);
+}
+/** `classes` with those that have none of the others below them first, and else by IRI. */
+function mostSpecificFirst(classes) {
+  const known = superclassesOf();
+  const below = new Map(classes.map((c) => [c, classes.filter((o) => o !== c && known.get(o)?.has(c)).length]));
+  return classes.sort((a, b) => below.get(a) - below.get(b) || (a < b ? -1 : 1));
+}
+const classList = (b) => (b.cs && b.cs.value ? b.cs.value.split(" ") : []);
 /**
  * Gives `n` its label and classes. A blank node without a label is named by the predicate
  * `via` with its first class or its geometry's WKT type (#1056).
  */
 function describe(n, label, classes, wkt, via) {
-  n.classes = [...new Set(classes)].sort();
+  n.classes = mostSpecificFirst([...new Set(classes)]);
   if (n.list) {
     // A list keeps the name of its members.
   } else if (n.blank) {
@@ -336,6 +366,7 @@ async function openSmall(node, groups) {
   if (preds.in.length) branches.push("{ VALUES ?p { " + preds.in.join(" ") + " } ?o ?p " + x + " BIND(\"in\" AS ?dir) }");
   const rows = await select("SELECT ?dir ?p ?o (SAMPLE(?l) AS ?label) (GROUP_CONCAT(DISTINCT STR(?c); separator=\" \") AS ?cs) (SAMPLE(?w) AS ?wkt) " +
     "WHERE { " + branches.join(" UNION ") + " " + DESCRIBE_O + "} GROUP BY ?dir ?p ?o ORDER BY ?dir ?p ?o");
+  await learnSuperclasses(rows.map(classList));
   for (const b of rows) {
     const g = byKey.get(b.dir.value + "|" + b.p.value);
     if (!g) continue;
@@ -343,7 +374,7 @@ async function openSmall(node, groups) {
     if (g.dir === "out") addEdge(node, g.pred, other);
     else addEdge(other, g.pred, node);
     if (!other.described) {
-      describe(other, b.label ? b.label.value : null, b.cs && b.cs.value ? b.cs.value.split(" ") : [],
+      describe(other, b.label ? b.label.value : null, classList(b),
         b.wkt ? wktType(b.wkt.value) : null, g.pred);
     }
   }
@@ -447,10 +478,11 @@ async function describeNodes() {
   await Promise.all(parts.map(async (part) => {
     const rows = await select("SELECT ?o (SAMPLE(?l) AS ?label) (GROUP_CONCAT(DISTINCT STR(?c); separator=\" \") AS ?cs) WHERE { VALUES ?o { " +
       part.map((n) => iriRef(n.iri)).join(" ") + " } " + DESCRIBE_O + "} GROUP BY ?o");
+    await learnSuperclasses(rows.map(classList));
     const byIri = new Map(part.map((n) => [n.iri, n]));
     for (const b of rows) {
       const n = byIri.get(b.o.value);
-      if (n) describe(n, b.label ? b.label.value : null, b.cs && b.cs.value ? b.cs.value.split(" ") : [], null);
+      if (n) describe(n, b.label ? b.label.value : null, classList(b), null);
     }
     for (const n of part) n.described = true;
   }));
@@ -470,9 +502,10 @@ async function addPath(a, b, quiet) {
     "[] path:source " + x + " ; path:target " + y + " ; path:exceptPredicate (" + except + ") ; path:direction \"both\" ; path:maxLength " + MAX_PATH +
     " ; path:step ?step ; path:from ?from ; path:edge ?edge ; path:to ?to } } ORDER BY ?step");
   if (!rows.length) return false;
-  if (!(await drawPaths(a, [rows.map((r) => [r.from.value, r.edge.value, r.to.value])]))) return false;
+  const steps = rows.map((r) => [r.from.value, r.edge.value, r.to.value]);
+  if (!(await drawPaths(a, [steps]))) return false;
   if (!state.paths.some(([f, t]) => f === a && t === b)) state.paths.push([a, b]);
-  if (!quiet) { await describeNodes(); restart(); save(); }
+  if (!quiet) { await describeNodes(); restart(); show([a, ...steps.map(([, , to]) => to)]); save(); }
   return true;
 }
 /**
@@ -607,7 +640,7 @@ async function findNearest(spec, signal, quiet) {
   state.nearestEdges = new Set();
   if (paths.length) await drawPaths(spec.from, paths, signal, state.nearestEdges);
   state.nearest = { spec: { ...spec }, ends: list.map(({ id, iri, length, drawn }) => ({ id, iri, length, drawn })) };
-  if (!quiet) { await describeNodes(); restart(); save(); }
+  if (!quiet) { await describeNodes(); restart(); show([spec.from, ...paths.flat().map(([, , to]) => to)]); save(); }
   return state.nearest.ends;
 }
 /** Whether the dataset's store answers full-text search (TripleTrail's store does, Oxigraph's not); yes when unsure. */
@@ -780,6 +813,18 @@ let frame = null;
 let userView = false;
 /** Whether the view follows the layout while it settles: when a link is opened, not on expands. */
 let following = false;
+/** The nodes to have in view while the layout settles: a found path, or the nearest ends (#2036). */
+let toShow = null;
+/** Moves the view to the nodes of `ids` once one of them is outside it, until the layout settles. */
+function show(ids) {
+  toShow = new Set(ids);
+}
+/** Whether the body `b` is inside the canvas, whose rectangle is `r`. */
+function inView(b, r) {
+  const { k, x, y } = state.view;
+  const [px, py] = [b.x * k + x, b.y * k + y];
+  return px >= 12 && py >= 12 && px <= r.width - 12 && py <= r.height - 12;
+}
 /** Repulsion reaches this far. */
 const REACH = 500;
 /** The side of the grid's squares the layout buckets bodies in. */
@@ -791,6 +836,7 @@ const CELL = 125;
 function restart(follow) {
   state.ticks = 0;
   userView = false;
+  toShow = null;
   following = !!follow;
   if (!frame) frame = requestAnimationFrame(tick);
   draw();
@@ -870,15 +916,20 @@ function tick() {
   if (done) for (const b of bodies) b.fresh = false;
   // While a link opens, the view follows the layout unless the user took over.
   if (following && !userView && (state.ticks % 30 === 0 || done)) fit(true);
+  if (toShow && !userView && (state.ticks % 30 === 0 || done)) {
+    const found = nodes.filter((n) => toShow.has(n.id));
+    const r = svg && svg.getBoundingClientRect();
+    if (r && r.width && found.some((n) => !inView(n, r))) fit(true, found);
+  }
+  if (done) toShow = null;
   move();
   if (!done) frame = requestAnimationFrame(tick);
 }
 
-/** Fits the view to what is shown (at most 1.5 times), drawing it unless `quiet`. */
-function fit(quiet) {
+/** Fits the view to `some` bodies, or all that is shown (at most 1.5 times), drawing it unless `quiet`. */
+function fit(quiet, some) {
   if (!svg || !state) return;
-  const edges = visibleEdges();
-  const bodies = [...visibleNodes(edges), ...visibleGroups()].filter((b) => b.x != null);
+  const bodies = (some || [...visibleNodes(visibleEdges()), ...visibleGroups()]).filter((b) => b.x != null);
   if (!bodies.length) return;
   const r = svg.getBoundingClientRect();
   if (!r.width || !r.height) return;
@@ -1642,8 +1693,13 @@ function render(shared, args) {
 const GEO = "http://www.opengis.net/ont/geosparql#";
 let map = null, mapReady = null, mapTimer = null;
 function toggleMap() {
+  // The map takes room from the graph: what was in view stays in view (#2036).
+  const before = svg && svg.getBoundingClientRect();
+  const seen = before ? visibleNodes(visibleEdges()).filter((n) => inView(n, before)) : [];
   state.showMap = !state.showMap;
   showMap();
+  const after = svg && svg.getBoundingClientRect();
+  if (state.showMap && after && after.width && seen.some((n) => !inView(n, after))) fit(false, seen);
   save();
 }
 function showMap() {

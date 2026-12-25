@@ -496,7 +496,7 @@ impl Auth {
     /// What the access pages show (#205): who may read and write each of `datasets` (and of
     /// those the configuration names), from which policy files, the API keys (without their
     /// hashes) and the groups in use.
-    pub(crate) fn overview(&self, datasets: &[String]) -> serde_json::Value {
+    pub(crate) fn overview(&self, datasets: &[String], own: Option<&str>) -> serde_json::Value {
         use serde_json::json;
         self.reload_if_changed();
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
@@ -621,6 +621,7 @@ impl Auth {
                 "expires": k.expires_text,
                 "expired": k.expires.is_some_and(|e| e < SystemTime::now()),
                 "builtIn": k.label.as_deref() == Some("built-in token"),
+                "own": own == Some(to_hex(&k.sha256[..4]).as_str()),
                 "lastUsed": last_used.get(&k.sha256).map(|t| crate::admin::rfc3339(*t)),
             })).collect::<Vec<_>>(),
             "groups": groups.into_iter().map(|(name, (keys, users, policies))| json!({
@@ -880,8 +881,12 @@ impl Auth {
             let text = expires
                 .as_str()
                 .ok_or_else(|| bad("expires must be a string".to_owned()))?;
-            if parse_time(text).is_none() {
-                return Err(bad(format!("expires is not a date or date-time: {text}")));
+            let end = parse_expiry(text)
+                .ok_or_else(|| bad(format!("expires is not a date or date-time: {text}")))?;
+            if end <= SystemTime::now() {
+                return Err(bad(format!(
+                    "expires is in the past: {text}. The key would never work"
+                )));
             }
             entry["expires"] = json!(text);
         }
@@ -905,8 +910,16 @@ impl Auth {
     }
 
     /// Removes the API key whose id (the first 8 hex digits of its hash, as the access pages
-    /// show it) is `id` from the configuration's `apiKeys`.
-    pub(crate) fn revoke_key(&self, id: &str) -> Result<(), HttpError> {
+    /// show it) is `id` from the configuration's `apiKeys`, asked by `caller`, who signed in with
+    /// the key `own`. The last credential of the group `tripletrail:admin` stays, and the
+    /// caller's own key goes only when `confirmed` (#2103).
+    pub(crate) fn revoke_key(
+        &self,
+        id: &str,
+        caller: Option<&Caller>,
+        own: Option<&str>,
+        confirmed: bool,
+    ) -> Result<(), HttpError> {
         let id = id.to_ascii_lowercase();
         if self.builtin.iter().any(|k| to_hex(&k.sha256[..4]) == id) {
             return Err(HttpError(
@@ -916,7 +929,8 @@ impl Auth {
             ));
         }
         let mut found = 0;
-        self.edit_config(|root| {
+        let mut kept = None;
+        let edited = self.edit_config(|root| {
             let Some(keys) = auth_object(root)?
                 .get_mut("apiKeys")
                 .and_then(|k| k.as_array_mut())
@@ -929,11 +943,19 @@ impl Auth {
             };
             found = keys.iter().filter(|k| matches(k)).count();
             if found == 1 {
+                kept = self.why_kept(&id, caller, own, confirmed);
+                if let Some(why) = &kept {
+                    // An error leaves the file as it is.
+                    return Err(why.clone());
+                }
                 keys.retain(|k| !matches(k));
             }
             Ok(())
-        })
-        .map_err(|e| HttpError(422, e))?;
+        });
+        if let Some(why) = kept {
+            return Err(HttpError(409, why));
+        }
+        edited.map_err(|e| HttpError(422, e))?;
         match found {
             1 => Ok(()),
             0 => Err(HttpError(
@@ -945,6 +967,47 @@ impl Auth {
                 format!("{found} keys start with {id}; edit the configuration by hand"),
             )),
         }
+    }
+
+    /// Why the key `id` is not revoked (see [`Auth::revoke_key`]).
+    fn why_kept(
+        &self,
+        id: &str,
+        caller: Option<&Caller>,
+        own: Option<&str>,
+        confirmed: bool,
+    ) -> Option<String> {
+        let now = SystemTime::now();
+        let admin = |groups: &[String], expires: Option<SystemTime>| {
+            groups.iter().any(|g| g == ADMIN) && expires.is_none_or(|e| e > now)
+        };
+        let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
+        let config = &loaded.config;
+        let (this, others): (Vec<_>, Vec<_>) = config
+            .keys
+            .iter()
+            .chain(&self.builtin)
+            .filter(|k| admin(&k.groups, k.expires))
+            .partition(|k| to_hex(&k.sha256[..4]) == id);
+        // An admin who signed in without a key (by a proxy or an identity provider) can do so
+        // again.
+        let signs_in = caller.is_some_and(|c| c.is_admin() && c.method != Method::ApiKey);
+        if !this.is_empty()
+            && others.is_empty()
+            && !signs_in
+            && !config.users.iter().any(|u| admin(&u.groups, u.expires))
+        {
+            return Some(format!(
+                "The key {id} is the last way in for an administrator ({ADMIN}): nobody could \
+                 manage access any more. Create another admin key first"
+            ));
+        }
+        (own == Some(id) && !confirmed).then(|| {
+            format!(
+                "The key {id} is the one this request is signed in with. Add ?confirm=self to \
+                 revoke it"
+            )
+        })
     }
 
     /// Turns anonymous access on or off (the configuration's `anonymous`).
@@ -1120,14 +1183,7 @@ impl Auth {
                 credentials.ok_or_else(|| unauthorized("The Basic credentials cannot be read"))?;
             return self.sign_in(config, header, remote, &name, &password);
         }
-        let key = header("Authorization")
-            .and_then(|h| {
-                let (scheme, value) = h.trim().split_once(' ')?;
-                scheme
-                    .eq_ignore_ascii_case("bearer")
-                    .then(|| value.trim().to_owned())
-            })
-            .or_else(|| header("X-API-Key").map(|k| k.trim().to_owned()));
+        let key = presented_key(header);
         #[cfg(feature = "enterprise")]
         if let (Some(token), Some(oidc)) = (&key, &config.oidc)
             && tripletrail_enterprise::oidc::looks_like_jwt(token)
@@ -2012,7 +2068,7 @@ fn parse_auth(root: &serde_json::Value) -> Result<Config, String> {
                 expires: match string(k, "expires") {
                     None => None,
                     Some(t) => {
-                        Some(parse_time(t).ok_or_else(|| {
+                        Some(parse_expiry(t).ok_or_else(|| {
                             format!("{} is not a date or date-time", at("expires"))
                         })?)
                     }
@@ -2059,7 +2115,7 @@ fn parse_auth(root: &serde_json::Value) -> Result<Config, String> {
                 expires: match string(u, "expires") {
                     None => None,
                     Some(t) => {
-                        Some(parse_time(t).ok_or_else(|| {
+                        Some(parse_expiry(t).ok_or_else(|| {
                             format!("{} is not a date or date-time", at("expires"))
                         })?)
                     }
@@ -2312,6 +2368,45 @@ pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The API key (or token) in a request's headers.
+fn presented_key(header: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    header("Authorization")
+        .and_then(|h| {
+            let (scheme, value) = h.trim().split_once(' ')?;
+            scheme
+                .eq_ignore_ascii_case("bearer")
+                .then(|| value.trim().to_owned())
+        })
+        .or_else(|| header("X-API-Key").map(|k| k.trim().to_owned()))
+}
+
+/// The id of the API key that `caller` signed in with, as the access pages show it.
+pub(crate) fn own_key_id(
+    caller: Option<&Caller>,
+    header: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    caller.filter(|c| c.method == Method::ApiKey)?;
+    Some(to_hex(&sha256(presented_key(header)?.as_bytes())[..4]))
+}
+
+/// When what `expires` on `s` stops working: at that date-time, or, for a date alone, at the end
+/// of that day in UTC (#2066).
+fn parse_expiry(s: &str) -> Option<SystemTime> {
+    let time = parse_time(s)?;
+    let whole_day = s.trim().len() == 10;
+    time.checked_add(Duration::from_secs(if whole_day { 86_400 } else { 0 }))
+}
+
+/// The days of the month `m` (1 to 12) of the year `y`.
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        4 | 6 | 9 | 11 => 30,
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
 /// `YYYY-MM-DD` (midnight UTC) or `YYYY-MM-DDThh:mm:ss` with `Z` or `±hh:mm`.
 fn parse_time(s: &str) -> Option<SystemTime> {
     let s = s.trim();
@@ -2320,7 +2415,7 @@ fn parse_time(s: &str) -> Option<SystemTime> {
         return None;
     }
     let (y, m, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    if !(1..=12).contains(&m) || !(1..=days_in_month(y, m)).contains(&d) {
         return None;
     }
     let mut seconds = days_from_civil(y, m, d) * 86_400;
@@ -2524,6 +2619,20 @@ mod tests {
         assert_eq!(at("2026-11-09T00:00:00.5Z"), 1_794_182_400);
         assert!(parse_time("2026-13-01").is_none());
         assert!(parse_time("tomorrow").is_none());
+        for no_day in [
+            "2027-02-30",
+            "2027-06-31",
+            "2027-02-29",
+            "2100-02-29",
+            "2027-01-00",
+        ] {
+            assert!(parse_time(no_day).is_none(), "{no_day}");
+        }
+        assert!(parse_time("2028-02-29").is_some() && parse_time("2000-02-29").is_some());
+        // An expiry on a day holds through that day (#2066).
+        assert_eq!(parse_expiry("2028-02-29"), parse_time("2028-03-01"));
+        let moment = "2028-02-29T12:00:00Z";
+        assert_eq!(parse_expiry(moment), parse_time(moment));
 
         let c = Cidr::parse("10.0.0.0/8").unwrap();
         assert!(c.contains("10.1.2.3".parse().unwrap()));
