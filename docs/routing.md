@@ -49,6 +49,10 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   `tt:wait`, `pgr:heap_paths`, `pgr:stop_on_first`) take `true`, `false`, `1` or `0`, also as a
   string. Anything else, such as `"yes"` or `"True"`, answers 400: `pgr:directed must be true or
   false, not "yes"` (#1718).
+- The parameters that count something (`pgr:K`, `pgr:cap`, `pgr:max_depth`, `tt:max_paths`,
+  `pgr:cycles`, and `pgr:heuristic`, `pgr:methods` and `pgr:initial_sol`, which number a choice)
+  take a whole number, written `2` or `2.0`; `pgr:distance` and `pgr:tolerance` take a number of
+  at least 0. Anything else answers 400: `pgr:K takes a whole number, not 1.9`.
 - A negative `cost`/`reverse_cost` means no arc in that direction; `pgr:directed false` makes every
   arc usable both ways. Rows with an unbound id, source, target or cost are skipped, and an
   unbound `reverse_cost` leaves out the reverse arc. A bound `cost` or `reverse_cost` that is not
@@ -225,8 +229,9 @@ traverse the minimum spanning tree the same way, `pgr_kruskalDD` and `pgr_primDD
 
 `pgr_maxFlow`, `pgr_pushRelabel`, `pgr_edmondsKarp` and `pgr_boykovKolmogorov` read
 `?capacity` and optionally `?reverse_capacity` from the edge sub-select (a negative capacity means
-no arc) and send flow from the `pgr:start_vid`s to the `pgr:end_vid`s. `pgr_maxFlow` returns the
-total; the others return the flow on each arc (`pgr:edge`, `pgr:start_vid`, `pgr:end_vid`,
+no arc) and send flow from the `pgr:start_vid`s to the `pgr:end_vid`s. Capacities may have
+decimals, which are added up exactly. With `pgr:directed false` an edge without a capacity for the
+way back has its `?capacity` both ways. `pgr_maxFlow` returns the total; the others return the flow on each arc (`pgr:edge`, `pgr:start_vid`, `pgr:end_vid`,
 `pgr:flow`, `pgr:residual_capacity`). All give a maximum flow, but may spread it differently;
 `pgr_boykovKolmogorov` is computed with Dinic's algorithm. `pgr_maxFlowMinCost` and
 `pgr_maxFlowMinCost_Cost` also read `?cost` (and `?reverse_cost`) per unit of flow.
