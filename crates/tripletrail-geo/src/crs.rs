@@ -23,6 +23,8 @@ const EPSG: &str = "http://www.opengis.net/def/crs/EPSG/0/";
 pub(crate) enum Projection {
     Geographic,
     WebMercator,
+    /// EPSG method 1028 at the equator, on WGS 84 ([`EQUIDISTANT_CYLINDRICAL`]).
+    EquidistantCylindrical,
     TransverseMercator {
         lon0: f64,
         k0: f64,
@@ -46,6 +48,9 @@ pub(crate) enum Projection {
 pub(crate) struct Registry {
     code: u16,
     proj: &'static proj4rs::Proj,
+    /// The central meridian of a Mercator or equidistant cylindrical projection
+    /// ([`stretched_from`]).
+    stretched_from: Option<f64>,
 }
 
 impl PartialEq for Registry {
@@ -69,6 +74,11 @@ const NAD27: &str = "+ellps=clrk66 +towgs84=-8,160,176,0,0,0,0";
 /// `+gamma`, some 7-parameter shifts with large scale terms); found by comparing every
 /// projected code with pyproj (#755).
 const REGISTRY_SKIP: &[u16] = &[3167, 3303];
+
+/// WGS 84 / World Equidistant Cylindrical, and the two codes it replaced (Plate Carree): their
+/// northing is the arc of the meridian, which `proj4rs` takes on a sphere, 25 km off in
+/// Belgium (#2053). Those of a sphere (EPSG:4088, 3786) it gets right.
+const EQUIDISTANT_CYLINDRICAL: [u32; 3] = [4087, 32662, 32663];
 
 /// The definition of a projected CRS of the EPSG registry (`crs-definitions`) as `proj4rs`
 /// reads it: code, PROJ.4 text and OGC WKT 1. Left out: longitude/latitude CRSs (whose axis
@@ -129,20 +139,25 @@ pub(crate) fn registry_supported(code: u32) -> bool {
 /// The parsed definition of EPSG `code` from the registry, parsed once per code.
 fn registry(code: u32) -> Option<Registry> {
     static PARSED: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<u16, Option<&'static proj4rs::Proj>>>,
+        std::sync::Mutex<std::collections::HashMap<u16, Option<Registry>>>,
     > = std::sync::OnceLock::new();
     let (code, proj4, _) = registry_def(code)?;
     let mut parsed = PARSED
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let proj = *parsed.entry(code).or_insert_with(|| {
+    *parsed.entry(code).or_insert_with(|| {
         // Leaked: at most one per code of the registry, kept for the process.
-        proj4rs::Proj::from_proj_string(&proj4)
-            .ok()
-            .map(|p| &*Box::leak(Box::new(p)))
-    });
-    Some(Registry { code, proj: proj? })
+        let proj = &*Box::leak(Box::new(proj4rs::Proj::from_proj_string(&proj4).ok()?));
+        let param = |name: &str| proj4.split_whitespace().find_map(|w| w.strip_prefix(name));
+        let stretched_from = matches!(param("+proj="), Some("merc" | "eqc"))
+            .then(|| param("+lon_0=").and_then(|v| v.parse().ok()).unwrap_or(0.0));
+        Some(Registry {
+            code,
+            proj,
+            stretched_from,
+        })
+    })
 }
 
 /// The parsed definitions of [`crate::national::NATIONAL`] (`None` for one `proj4rs` cannot
@@ -283,16 +298,55 @@ pub fn transform_stamp_for(holds_bd72: bool) -> u64 {
 
 /// Whether derived data saved with `saved` is current for this build (#523, #1033): saved
 /// with this build's stamp, or with this [`TRANSFORM_VERSION`] and holding no geometry the
-/// BD72 grid converts. `holds_bd72` says whether it holds one; it is asked only when the
-/// stamp alone does not tell (data saved by an earlier build with another grid or none).
-pub fn stamp_is_current(saved: u64, holds_bd72: impl FnOnce() -> bool) -> bool {
+/// BD72 grid converts. `holds` says whether it holds a geometry of a kind; it is asked only
+/// when the stamp alone does not tell (data saved by an earlier build, or with another grid
+/// or none).
+///
+/// Version 1 differs from this one for [`Affected::Version1`] only: data without a geometry
+/// of those stays current, so that other stores do not build their index again (#2053).
+pub fn stamp_is_current(saved: u64, holds: impl Fn(Affected) -> bool) -> bool {
     if saved == transform_stamp() {
         return true;
     }
-    if saved & 0xffff_ffff != u64::from(TRANSFORM_VERSION) {
-        return false;
+    match u32::try_from(saved & 0xffff_ffff) {
+        Ok(TRANSFORM_VERSION) => {}
+        Ok(1) if !holds(Affected::Version1) => {}
+        _ => return false,
     }
-    saved >> 32 == u64::from(NO_BD72_GEOMETRY) || !holds_bd72()
+    let grid = saved >> 32;
+    grid == u64::from(NO_BD72_GEOMETRY)
+        || grid == transform_stamp() >> 32
+        || !holds(Affected::Bd72Grid)
+}
+
+/// The geometries for which a stamp other than this build's matters ([`stamp_is_current`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Affected {
+    /// Those the BD72 grid converts ([`uses_bd72_grid`]).
+    Bd72Grid,
+    /// Those that [`TRANSFORM_VERSION`] 1 converted otherwise.
+    Version1,
+}
+
+impl Affected {
+    /// Whether geometries in `crs` are among them.
+    pub fn includes(self, crs: &Crs) -> bool {
+        match self {
+            Self::Bd72Grid => uses_bd72_grid(crs),
+            Self::Version1 => {
+                matches!(crs, Crs::Other(_))
+                    && projection(crs) == Some(Projection::EquidistantCylindrical)
+            }
+        }
+    }
+
+    /// Whether geometries in the EPSG CRS `code` are among them.
+    pub fn includes_code(self, code: u32) -> bool {
+        match self {
+            Self::Bd72Grid => code == BD72_LAMBERT,
+            Self::Version1 => EQUIDISTANT_CYLINDRICAL.contains(&code),
+        }
+    }
 }
 
 /// Whether geometries in `crs` convert through the BD72 grid when one is in use (#1033):
@@ -303,7 +357,7 @@ pub fn uses_bd72_grid(crs: &Crs) -> bool {
 }
 
 /// A transform stamp ([`transform_stamp`]) in words, as `tripletrail disk-usage` and the
-/// messages of a rebuild show it (#523): `version 1, BD72 grid 1a2b3c4d`, or `version 1, no
+/// messages of a rebuild show it (#523): `version 2, BD72 grid 1a2b3c4d`, or `version 2, no
 /// BD72 grid`.
 pub fn describe_transform_stamp(stamp: u64) -> String {
     let (version, grid) = (stamp & 0xffff_ffff, stamp >> 32);
@@ -397,6 +451,7 @@ pub(crate) fn projection(crs: &Crs) -> Option<Projection> {
     };
     Some(match code {
         3857 | 900_913 => Projection::WebMercator,
+        code if EQUIDISTANT_CYLINDRICAL.contains(&code) => Projection::EquidistantCylindrical,
         32601..=32660 => utm(code - 32600, false),
         32701..=32760 => utm(code - 32700, true),
         25828..=25838 => utm(code - 25800, false),
@@ -425,16 +480,32 @@ pub(crate) fn projection(crs: &Crs) -> Option<Projection> {
     })
 }
 
-/// Whether `crs` is Web Mercator (EPSG:3857), whose unit is a metre at the equator only: 1.6
-/// of them to a metre on the ground in Brussels. A measure in metres is taken on the ground
-/// there (#1795).
-pub fn is_web_mercator(crs: &Crs) -> bool {
-    matches!(crs, Crs::Other(_)) && projection(crs) == Some(Projection::WebMercator)
+/// The central meridian of a projection of the whole world whose unit is a metre near the
+/// equator only: Mercator in any form (Web Mercator, World Mercator), 1.6 of them to a metre
+/// on the ground in Brussels, and equidistant cylindrical, 1.6 from west to east there. `None`
+/// for any other CRS.
+pub(crate) fn stretched_from(crs: &Crs) -> Option<f64> {
+    if !matches!(crs, Crs::Other(_)) {
+        return None;
+    }
+    match projection(crs)? {
+        Projection::WebMercator | Projection::EquidistantCylindrical => Some(0.0),
+        Projection::Registry(r) => r.stretched_from,
+        _ => None,
+    }
 }
 
-/// The latitude in degrees of the Web Mercator ordinate `y`.
-pub fn web_mercator_latitude(y: f64) -> f64 {
-    inverse(Projection::WebMercator, Coord { x: 0.0, y }).y
+/// Whether a measure in metres of a geometry in `crs` is taken on the ground, as for
+/// longitude and latitude, and not in the plane: in Mercator, whatever its form, and
+/// equidistant cylindrical (#1795, #2054).
+pub fn is_measured_on_the_ground(crs: &Crs) -> bool {
+    stretched_from(crs).is_some()
+}
+
+/// For a CRS [measured on the ground](is_measured_on_the_ground), the latitude in degrees of
+/// its ordinate `y`; NaN past a pole.
+pub fn ground_latitude(crs: &Crs, y: f64) -> f64 {
+    projection(crs).map_or(f64::NAN, |p| inverse(p, Coord { x: 0.0, y }).y)
 }
 
 /// Metres in one unit of a projected CRS's coordinates: 1 for the projections computed here,
@@ -445,6 +516,7 @@ pub fn metres_per_unit(crs: &Crs) -> Option<f64> {
     match projection(crs)? {
         Projection::Geographic => None,
         Projection::WebMercator
+        | Projection::EquidistantCylindrical
         | Projection::TransverseMercator { .. }
         | Projection::LambertAzimuthalEqualArea { .. } => Some(1.0),
         Projection::National(at) => proj4_metres_per_unit(crate::national::NATIONAL[at].proj4),
@@ -530,7 +602,9 @@ fn oxiri_like(s: &str) -> bool {
 /// a `proj4rs` or `crs-definitions` update, [`crate::national`], the projections computed here,
 /// or the densification of [`frame_box`]. The test `the_transform_version_is_pinned` hashes
 /// the definitions and the two crates' versions, and fails until it is bumped.
-pub const TRANSFORM_VERSION: u32 = 1;
+///
+/// - 2 (#2053): EPSG:4087, 32662 and 32663 on the ellipsoid ([`Affected::Version1`]).
+pub const TRANSFORM_VERSION: u32 = 2;
 
 /// The longest edge [`frame_box`] transforms without densifying it, in metres.
 const FRAME_EDGE: f64 = 1000.0;
@@ -747,6 +821,11 @@ pub(crate) fn forward(p: Projection, c: Coord<f64>) -> Coord<f64> {
                 .tan()
                 .ln(),
         },
+        // On its central meridian a transverse Mercator is the arc of the meridian.
+        Projection::EquidistantCylindrical => Coord {
+            x: A * c.x.to_radians(),
+            y: tm::forward(0.0, c.y).1,
+        },
         Projection::TransverseMercator {
             lon0,
             k0,
@@ -798,6 +877,15 @@ pub(crate) fn inverse(p: Projection, c: Coord<f64>) -> Coord<f64> {
         Projection::WebMercator => Coord {
             x: (c.x / A).to_degrees(),
             y: (2.0 * (c.y / A).exp().atan() - std::f64::consts::FRAC_PI_2).to_degrees(),
+        },
+        Projection::EquidistantCylindrical => Coord {
+            x: (c.x / A).to_degrees(),
+            // Past the pole (to the millimetre) there is nothing.
+            y: if c.y.abs() <= tm::forward(0.0, 90.0).1 + 1e-3 {
+                tm::inverse(0.0, c.y).1.clamp(-90.0, 90.0)
+            } else {
+                f64::NAN
+            },
         },
         Projection::TransverseMercator {
             lon0,
@@ -1034,16 +1122,30 @@ mod tests {
         assert_eq!(transform_stamp_for(true), transform_stamp());
         assert_eq!(
             describe_transform_stamp(marker),
-            "version 1, no BD72 geometry"
+            "version 2, no BD72 geometry"
         );
-        let never = || -> bool { unreachable!("asked whether it holds BD72") };
+        let never = |_| -> bool { unreachable!("asked what it holds") };
         assert!(stamp_is_current(marker, never));
         assert!(stamp_is_current(transform_stamp(), never));
         let other_grid = version | 0x1234 << 32;
-        assert!(stamp_is_current(other_grid, || false));
-        assert!(!stamp_is_current(other_grid, || true));
+        assert!(stamp_is_current(other_grid, |_| false));
+        assert!(!stamp_is_current(other_grid, |a| a == Affected::Bd72Grid));
         assert!(!stamp_is_current(version + 1, never));
         assert!(!stamp_is_current((version + 1) | 0xffff_ffff << 32, never));
+        assert!(!stamp_is_current(0, never));
+        // Version 1 converted EPSG:4087 otherwise (#2053), and nothing else.
+        let grid = transform_stamp() >> 32 << 32;
+        for before in [1 | 0xffff_ffff << 32, 1 | grid, 1 | 0x1234 << 32] {
+            assert!(stamp_is_current(before, |_| false));
+            assert!(!stamp_is_current(before, |a| a == Affected::Version1));
+        }
+        assert!(stamp_is_current(1 | grid, |a| a == Affected::Bd72Grid));
+        assert!(!stamp_is_current(1 | 0x1234 << 32, |a| a == Affected::Bd72Grid));
+        for (code, affected) in [(4087, true), (32662, true), (4088, false), (3395, false)] {
+            assert_eq!(Affected::Version1.includes(&epsg(code)), affected, "{code}");
+            assert_eq!(Affected::Version1.includes_code(code), affected, "{code}");
+        }
+        assert!(!Affected::Version1.includes(&Crs::Crs84));
     }
 
     fn close(a: Coord<f64>, b: Coord<f64>, tol: f64) -> bool {
@@ -1590,6 +1692,68 @@ mod tests {
         }
     }
 
+    /// The projections of the whole world against PROJ 9.8 (pyproj, `always_xy`), to a
+    /// millimetre and back: Mercator on the ellipsoid, and equidistant cylindrical on the
+    /// ellipsoid (EPSG method 1028, #2053) and on a sphere.
+    #[test]
+    fn world_cylindrical_crss_match_proj() {
+        let points = [(4.7005, 50.8814), (-60.5, -33.25), (170.0, 75.0)];
+        for (codes, expected) in [
+            (
+                &[4087, 32662, 32663][..],
+                [
+                    (523_257.266, 5_638_891.811),
+                    (-6_734_829.193, -3_680_474.714),
+                    (18_924_313.434, 8_326_937.587),
+                ],
+            ),
+            (
+                &[4088, 3786],
+                [
+                    (522_672.327, 5_657_759.756),
+                    (-6_727_300.453, -3_697_235.373),
+                    (18_903_158.299, 8_339_628.661),
+                ],
+            ),
+            (
+                &[3395],
+                [
+                    (523_257.266, 6_567_170.273),
+                    (-6_734_829.193, -3_905_107.921),
+                    (18_924_313.434, 12_890_914.137),
+                ],
+            ),
+            (
+                &[3832],
+                [
+                    (-16_174_666.352, 6_567_170.273),
+                    (16_642_263.873, -3_905_107.921),
+                    (2_226_389.815, 12_890_914.137),
+                ],
+            ),
+        ] {
+            for &code in codes {
+                for ((lon, lat), (x, y)) in points.into_iter().zip(expected) {
+                    let g = Geometry::Point(point!(x: lon, y: lat));
+                    let there = transform(&g, &Crs::Crs84, &epsg(code)).unwrap();
+                    let p = pt(there.clone());
+                    assert!(close(p, Coord { x, y }, 1.1e-3), "{code}: {p:?}");
+                    let back = pt(transform(&there, &epsg(code), &Crs::Crs84).unwrap());
+                    let there = Coord { x: lon, y: lat };
+                    assert!(close(back, there, 1e-8), "{code}: {back:?}");
+                }
+            }
+        }
+        // The poles, and nothing past them.
+        let pole = Geometry::Point(point!(x: 0.0, y: 90.0));
+        let there = transform(&pole, &Crs::Crs84, &epsg(4087)).unwrap();
+        assert!((pt(there.clone()).y - 10_001_965.729).abs() < 1e-3);
+        let back = pt(transform(&there, &epsg(4087), &Crs::Crs84).unwrap());
+        assert!((back.y - 90.0).abs() < 1e-8, "{back:?}");
+        let past = Geometry::Point(point!(x: 0.0, y: 10_002_000.0));
+        assert_eq!(transform(&past, &epsg(4087), &Crs::Crs84), None);
+    }
+
     /// NAD27 through its mean 3-parameter shift (good to about 10 m in the contiguous US);
     /// a CRS on the antimeridian back to a longitude from -180 to 180; codes whose axes point
     /// south and west, or that `proj4rs` gets wrong, left out (#755).
@@ -1682,6 +1846,9 @@ mod tests {
         for code in REGISTRY_SKIP {
             eat(&code.to_le_bytes());
         }
+        for code in EQUIDISTANT_CYLINDRICAL {
+            eat(&code.to_le_bytes());
+        }
         // The versions of the crates that transform (#523): an update fails here too, so
         // that a change of their code, which the definitions above do not show, bumps the
         // version once checked.
@@ -1699,7 +1866,7 @@ mod tests {
         eat(&FRAME_POLE_PAD.to_le_bytes());
         assert_eq!(
             (TRANSFORM_VERSION, format!("{h:016x}")),
-            (1, "fe51875951a3231c".to_owned()),
+            (2, "003b7cf76b9b94c6".to_owned()),
             "the transformations changed: bump TRANSFORM_VERSION and pin the new hash"
         );
     }

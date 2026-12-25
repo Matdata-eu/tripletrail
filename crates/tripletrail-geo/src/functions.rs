@@ -1,4 +1,4 @@
-use crate::crs::is_web_mercator;
+use crate::crs::is_measured_on_the_ground;
 use crate::geosparql11::literal_like;
 use crate::literal::{Crs, Geom, parse_wkt_literal, wkt_literal};
 use geo::algorithm::dimensions::Dimensions;
@@ -449,33 +449,40 @@ fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
     Some(moved)
 }
 
-/// A Web Mercator geometry in longitude and latitude, for the measures in metres (#1795): its
-/// edges are straight in the projection, so the long ones are densified first, to about a
-/// kilometre.
+/// A geometry in Mercator or equidistant cylindrical
+/// ([`is_measured_on_the_ground`](crate::crs::is_measured_on_the_ground)) in longitude and
+/// latitude, for the measures in metres (#1795): its edges are straight in the projection, so
+/// the long ones are densified first, to about a kilometre. The longitudes go on past 180
+/// degrees where the projection does (EPSG:3832, centred on the Pacific).
 pub(crate) fn on_the_ground(g: &Geom) -> Option<Geom> {
     const STEP: f64 = DENSIFY_DEGREES * 111_320.0;
+    let lon0 = crate::crs::stretched_from(&g.crs)?;
     if g.surface.is_some() {
         return crate::crs::transform_geom(g, &Crs::Crs84);
     }
     let r = g.geometry.bounding_rect()?;
     let step = STEP.max(2.0 * (r.width() + r.height()) / DENSIFY_POINTS);
     let dense = crate::postgis::densify(&g.geometry, step);
-    Some(Geom::new(
-        crate::crs::transform(&dense, &g.crs, &Crs::Crs84)?,
-        Crs::Crs84,
-    ))
+    let mut ground = crate::crs::transform(&dense, &g.crs, &Crs::Crs84)?;
+    if lon0 != 0.0 {
+        ground = ground.map_coords(|c| Coord {
+            x: c.x - 360.0 * ((c.x - lon0) / 360.0).round(),
+            y: c.y,
+        });
+    }
+    Some(Geom::new(ground, Crs::Crs84))
 }
 
 /// The distance in metres of `geof:distance`: measured in the CRS of `a`, as GeoSPARQL 1.1
-/// has it, and on the ground when that is Web Mercator (#1795).
+/// has it, and on the ground when that is Mercator or equidistant cylindrical (#1795, #2054).
 pub(crate) fn distance_in_metres(a: &Geom, b: &Geom) -> Option<f64> {
-    if !is_web_mercator(&a.crs) || same_space(a, b) {
+    if !is_measured_on_the_ground(&a.crs) || same_space(a, b) {
         return metric_distance(a, &*aligned(a, b)?);
     }
     if strict_crs() {
         return None;
     }
-    // `b` straight into longitude and latitude, not by way of Web Mercator.
+    // `b` straight into longitude and latitude, not by way of the projection.
     let a = on_the_ground(a)?;
     if b.crs.is_geographic() {
         metric_distance(&a, b)
@@ -604,7 +611,7 @@ pub(crate) fn metric_distance(a: &Geom, b: &Geom) -> Option<f64> {
     if !one_space(a, b) {
         return None;
     }
-    if is_web_mercator(&a.crs) {
+    if is_measured_on_the_ground(&a.crs) {
         return metric_distance(&on_the_ground(a)?, &on_the_ground(b)?);
     }
     if !a.crs.is_geographic() {
@@ -1010,7 +1017,7 @@ fn metric_length(g: &Geom) -> f64 {
     }
     if g.crs.is_geographic() {
         geodesic(&g.geometry)
-    } else if is_web_mercator(&g.crs)
+    } else if is_measured_on_the_ground(&g.crs)
         && let Some(ground) = on_the_ground(g)
     {
         geodesic(&ground.geometry)
@@ -1500,7 +1507,7 @@ pub fn function_table() -> FunctionTable {
             }
             let parts = match (unit_iri(unit)?, g.crs.is_geographic()) {
                 ("metre", true) => metre_buffer(&g.geometry, r)?,
-                ("metre", false) if is_web_mercator(&g.crs) => {
+                ("metre", false) if is_measured_on_the_ground(&g.crs) => {
                     let ground = on_the_ground(&g)?;
                     let grown = Geometry::MultiPolygon(metre_buffer(&ground.geometry, r)?);
                     match crate::crs::transform(&grown, &Crs::Crs84, &g.crs)? {
@@ -1597,6 +1604,7 @@ pub fn function_table() -> FunctionTable {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
+            one_space(&a, &b).then_some(())?;
             let Geometry::Point(p) = b.geometry else {
                 return None;
             };
@@ -1616,6 +1624,7 @@ pub fn function_table() -> FunctionTable {
         func(|args| {
             let [l, p] = args else { return None };
             let (l, p) = (geom(l)?, geom(p)?);
+            one_space(&l, &p).then_some(())?;
             let Geometry::Point(p) = p.geometry else {
                 return None;
             };
@@ -1682,6 +1691,12 @@ pub fn function_table() -> FunctionTable {
         .map(|(name, f)| {
             let keeps_2d = KEEP_2D.iter().any(|k| name.as_str().ends_with(k));
             let f = if keeps_2d { f } else { zm_aware(f) };
+            let local = name.as_str().strip_prefix(ST);
+            let f = if local.is_some_and(|n| ONE_SPACE.contains(&n)) {
+                in_one_space(f)
+            } else {
+                f
+            };
             (name, contain_panics(f))
         })
         .collect()
@@ -1710,6 +1725,35 @@ const KEEP_2D: [&str; 9] = [
     "ST_AsText",
     "/boundingCircle",
 ];
+
+/// The `st:` functions of several geometries that don't call [`one_space`] themselves, most of
+/// them with a point or a box beside the geometry they are about: [`in_one_space`] does it for
+/// them (#2011). `tests/mixed_crs.rs` finds a function that is missing here.
+const ONE_SPACE: [&str; 12] = [
+    "ST_AddPoint",
+    "ST_Angle",
+    "ST_Azimuth",
+    "ST_DistanceSpheroid",
+    "ST_LargestEmptyCircle",
+    "ST_MakePolygon",
+    "ST_MinkowskiSum",
+    "ST_RemoveIrrelevantPointsForView",
+    "ST_Rotate",
+    "ST_SetPoint",
+    "ST_VoronoiLines",
+    "ST_VoronoiPolygons",
+];
+
+/// `f`, with no value for geometries in two coordinate systems ([`one_space`]).
+fn in_one_space(f: Func) -> Func {
+    func(move |args| {
+        let mut geometries = args.iter().filter_map(geom);
+        if let Some(first) = geometries.next() {
+            geometries.all(|g| one_space(&first, &g)).then_some(())?;
+        }
+        f(args)
+    })
+}
 
 /// Runs `f` with its Z/M inputs as the sources of the Z and M of its geometry result.
 fn zm_aware(f: Func) -> Func {
@@ -2279,12 +2323,76 @@ mod tests {
             &[m.clone(), Literal::from(100.0).into(), metre],
         );
         let b = parse_wkt_literal(&buffered.expect("buffer")).expect("wkt");
-        assert!(is_web_mercator(&b.crs));
+        assert!(is_measured_on_the_ground(&b.crs));
         let r = b.geometry.bounding_rect().expect("box");
         assert!((r.width() / 2.0 - 158.3).abs() < 0.5, "{}", r.width());
         // ST_Distance and ST_Length stay in the plane, as in PostGIS.
         let planar = f(call(&format!("{ST}ST_Distance"), &[m, to(&c, 3857)]));
         assert!((planar - 2599.1).abs() < 0.1, "{planar}");
+    }
+
+    /// The other Mercators and equidistant cylindrical are measured on the ground too (#2054).
+    #[test]
+    fn world_cylindrical_measures_are_metres_on_the_ground() {
+        let metre: Term = NamedNode::new_unchecked(format!("{UOM}metre")).into();
+        let g = |name: &str, args: &[Term]| f(call(&format!("{GEOF}{name}"), args));
+        let to = |g: &Term, code: u32| {
+            let crs =
+                NamedNode::new_unchecked(format!("http://www.opengis.net/def/crs/EPSG/0/{code}"));
+            call(&format!("{GEOF}transform"), &[g.clone(), crs.into()]).expect("transform")
+        };
+        let (a, b) = (wkt("POINT(4.7005 50.8814)"), wkt("POINT(4.7235 50.8840)"));
+        let line = wkt("LINESTRING(4.70 50.88, 4.705 50.885, 4.71 50.88)");
+        let area = wkt("POLYGON((4.70 50.88, 4.71 50.88, 4.71 50.89, 4.70 50.89, 4.70 50.88))");
+        // World Mercator and PDC Mercator, those with a scale, a false origin or another
+        // datum, and equidistant cylindrical on the ellipsoid and on a sphere.
+        for code in [3395, 3832, 3994, 5641, 3388, 4087, 4088] {
+            let (pa, pb) = (to(&a, code), to(&b, code));
+            // pyproj's Geod(ellps="WGS84").inv.
+            for (x, y) in [(&pa, &pb), (&pa, &b), (&a, &pb), (&pb, &a)] {
+                let d = g("distance", &[x.clone(), y.clone(), metre.clone()]);
+                assert!((d - 1644.254).abs() < 0.01, "{code}: {d}");
+            }
+            for (name, shape) in [
+                ("metricLength", &line),
+                ("metricArea", &area),
+                ("metricPerimeter", &area),
+            ] {
+                let there = g(name, &[to(shape, code)]);
+                let here = g(name, std::slice::from_ref(shape));
+                assert!(
+                    (there - here).abs() < here * 1e-5,
+                    "{code} {name}: {there} {here}"
+                );
+            }
+            let grown = call(
+                &format!("{GEOF}buffer"),
+                &[pa.clone(), Literal::from(100.0).into(), metre.clone()],
+            );
+            let grown = grown.expect("buffer");
+            for (p, inside) in [
+                ("POINT(4.7019 50.8814)", true),
+                ("POINT(4.7020 50.8814)", false),
+            ] {
+                // 98.5 and 105.6 m to the east.
+                let holds = call(&format!("{GEOF}sfIntersects"), &[grown.clone(), wkt(p)]);
+                assert_eq!(holds, Some(Literal::from(inside).into()), "{code} {p}");
+            }
+        }
+        // Across the antimeridian in the Mercator of the Pacific: 222.6 km along the equator.
+        let across =
+            wkt("<http://www.opengis.net/def/crs/EPSG/0/3832> LINESTRING(3228265 0, 3450904 0)");
+        let long = g("metricLength", std::slice::from_ref(&across));
+        assert!((long - 222_639.0).abs() < 1.0, "{long}");
+        let halfway = wkt("<http://www.opengis.net/def/crs/EPSG/0/3832> POINT(3339585 0)");
+        let d = g("distance", &[across, halfway, metre]);
+        assert!(d < 0.01, "{d}");
+        // Lambert conic and national grids stay in their plane.
+        for code in [3034, 31370, 2154] {
+            assert!(!is_measured_on_the_ground(&Crs::Other(format!(
+                "http://www.opengis.net/def/crs/EPSG/0/{code}"
+            ))));
+        }
     }
 
     #[test]

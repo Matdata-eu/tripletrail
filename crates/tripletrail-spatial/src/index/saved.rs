@@ -160,7 +160,11 @@ pub fn saved_transform_stamp(dir: &Path) -> Option<(u64, bool)> {
     let mut reader = Reader { map: &map, at: 8 };
     let header: Vec<u64> = (0..9).map(|_| reader.u64()).collect::<Option<_>>()?;
     let stamp = header[0];
-    let mut current = tripletrail_geo::stamp_is_current(stamp, || {
+    let mut current = tripletrail_geo::stamp_is_current(stamp, |affected| {
+        let mut reader = Reader {
+            map: &map,
+            at: reader.at,
+        };
         let n = usize::try_from(header[6]).ok();
         let n_unindexed = usize::try_from(header[7]).ok();
         let crss = n.zip(n_unindexed).and_then(|(n, n_unindexed)| {
@@ -169,7 +173,7 @@ pub fn saved_transform_stamp(dir: &Path) -> Option<(u64, bool)> {
             reader.values::<u64>(n_unindexed)?;
             reader.crss()
         });
-        crss.is_none_or(|(crss, _)| holds_bd72(&crss))
+        crss.is_none_or(|(crss, _)| holds(&crss, affected))
     });
     if current && delta > 0 {
         current = delta_of(dir, origin, delta)
@@ -179,7 +183,11 @@ pub fn saved_transform_stamp(dir: &Path) -> Option<(u64, bool)> {
                 let Some(header) = (0..14).map(|_| reader.u64()).collect::<Option<Vec<_>>>() else {
                     return false;
                 };
-                tripletrail_geo::stamp_is_current(header[0], || {
+                tripletrail_geo::stamp_is_current(header[0], |affected| {
+                    let mut reader = Reader {
+                        map: &map,
+                        at: reader.at,
+                    };
                     let total = usize::try_from(header[8])
                         .ok()
                         .and_then(|t| t.checked_sub(usize::try_from(header[7]).ok()?));
@@ -190,7 +198,7 @@ pub fn saved_transform_stamp(dir: &Path) -> Option<(u64, bool)> {
                         reader.values::<u64>(n_unindexed)?;
                         reader.crss()
                     });
-                    crss.is_none_or(|(crss, _)| holds_bd72(&crss))
+                    crss.is_none_or(|(crss, _)| holds(&crss, affected))
                 })
             });
     }
@@ -208,12 +216,11 @@ fn note_stale(stamp: u64) {
     );
 }
 
-/// Whether one of the projected CRSs `crss` of an index converts through the BD72 grid
-/// (#1033, [`tripletrail_geo::uses_bd72_grid`]): its frame boxes then depend on the grid in
-/// use.
-fn holds_bd72(crss: &[String]) -> bool {
+/// Whether one of the projected CRSs `crss` of an index is among the `affected` (#1033): its
+/// frame boxes then depend on the transformations they were derived with.
+fn holds(crss: &[String], affected: tripletrail_geo::Affected) -> bool {
     crss.iter()
-        .any(|iri| tripletrail_geo::uses_bd72_grid(&tripletrail_geo::Crs::from_iri(iri)))
+        .any(|iri| affected.includes(&tripletrail_geo::Crs::from_iri(iri)))
 }
 
 /// The origin, checkpoint key and delta number `dir/spatial.key` holds, if it reads whole.
@@ -416,7 +423,10 @@ impl SpatialIndex {
             };
             out.bytes(MAGIC)?;
             for v in [
-                tripletrail_geo::transform_stamp_for(holds_bd72(&self.crss)),
+                tripletrail_geo::transform_stamp_for(holds(
+                    &self.crss,
+                    tripletrail_geo::Affected::Bd72Grid,
+                )),
                 predicates_hash(&self.predicates),
                 key[0],
                 key[1],
@@ -504,7 +514,10 @@ impl SpatialIndex {
             };
             out.bytes(DELTA_MAGIC)?;
             for v in [
-                tripletrail_geo::transform_stamp_for(holds_bd72(&self.crss)),
+                tripletrail_geo::transform_stamp_for(holds(
+                    &self.crss,
+                    tripletrail_geo::Affected::Bd72Grid,
+                )),
                 predicates_hash(&self.predicates),
                 base.origin[0],
                 base.origin[1],
@@ -599,7 +612,7 @@ impl SpatialIndex {
         let mut unindexed_ids = reader.values::<u64>(n_unindexed)?.to_vec();
         let (mut crss, mut counts) = reader.crss()?;
         // Built with other transformations (#523), unless none it holds changed (#1033).
-        if !tripletrail_geo::stamp_is_current(header[0], || holds_bd72(&crss)) {
+        if !tripletrail_geo::stamp_is_current(header[0], |a| holds(&crss, a)) {
             note_stale(header[0]);
             return None;
         }
@@ -662,7 +675,7 @@ impl SpatialIndex {
             if all_crss.len() as u64 != header[12] || !all_crss.starts_with(&crss) {
                 return None;
             }
-            if !tripletrail_geo::stamp_is_current(header[0], || holds_bd72(&all_crss)) {
+            if !tripletrail_geo::stamp_is_current(header[0], |a| holds(&all_crss, a)) {
                 note_stale(header[0]);
                 return None;
             }

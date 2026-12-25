@@ -3,7 +3,7 @@
 //! (planar, in the units of the CRS) unless a function says otherwise.
 
 use crate::functions::{
-    Func, FunctionTable, GEOF, ST, boolean, double, func, geom, integer, num, one_space, same_space,
+    Func, FunctionTable, GEOF, ST, boolean, double, func, geom, integer, num, one_space,
 };
 use crate::literal::{Crs, crs_from_iri, wkt_literal};
 use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geodesic};
@@ -519,7 +519,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
-            boolean(same_space(&a, &b) && a.geometry == b.geometry)
+            one_space(&a, &b).then_some(())?;
+            boolean(a.geometry == b.geometry)
         }),
     );
 

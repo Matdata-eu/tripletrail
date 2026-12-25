@@ -2229,6 +2229,90 @@ fn cql2_string_in_compares_the_text_of_other_datatypes() {
     assert_eq!(text("code IN ('7.0', '07')"), ["s1", "s2"]);
 }
 
+/// Filters on an `xsd:gYear` and an `xsd:gYearMonth` (#2012): a year compares with a whole
+/// number, with a quoted year, and with a date or a timestamp by its first day.
+#[test]
+fn cql2_compares_years_with_numbers_and_dates() {
+    let years = [1998, 1999, 2000, 2000, 2001, 2005, 2010, 2011];
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for (i, year) in years.iter().enumerate() {
+        ttl += &format!(
+            "ex:s{i} a ex:Section ; ex:built \"{year}\"^^xsd:gYear ; ex:lanes {i} ; \
+             ex:checked \"{year}-06\"^^xsd:gYearMonth ; \
+             geo:hasGeometry [ geo:asWKT \"POINT({i} 0)\"^^geo:wktLiteral ] .\n"
+        );
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine);
+    let collection = format!("{base}/kg/ogc/collections/Section");
+    let matched = |lang: &str, f: &str| {
+        let q: String = form_urlencoded::byte_serialize(f.as_bytes()).collect();
+        let (status, _, page) = get(&format!("{collection}/items?filter-lang={lang}&filter={q}"));
+        assert_eq!(status, 200, "{f}: {page}");
+        page["numberMatched"].as_u64().unwrap()
+    };
+    let count = |keep: &dyn Fn(i32) -> bool| years.iter().filter(|y| keep(**y)).count() as u64;
+    let cases: &[(&str, &dyn Fn(i32) -> bool)] = &[
+        ("built > 2000", &|y| y > 2000),
+        ("built >= 2000", &|y| y >= 2000),
+        ("built < 2000", &|y| y < 2000),
+        ("2000 < built", &|y| y > 2000),
+        ("built = 2000", &|y| y == 2000),
+        ("built <> 2000", &|y| y != 2000),
+        ("built BETWEEN 2000 AND 2010", &|y| {
+            (2000..=2010).contains(&y)
+        }),
+        ("built NOT BETWEEN 2000 AND 2010", &|y| {
+            !(2000..=2010).contains(&y)
+        }),
+        ("built IN (2000, 2001)", &|y| y == 2000 || y == 2001),
+        ("built IN ('2000', '2001')", &|y| y == 2000 || y == 2001),
+        ("built = '2000'", &|y| y == 2000),
+        ("built > '2000'", &|y| y > 2000),
+        ("built >= DATE('2000-01-01')", &|y| y >= 2000),
+        ("built < DATE('2000-01-01')", &|y| y < 2000),
+        ("built = DATE('2000-01-01')", &|y| y == 2000),
+        ("built > DATE('2000-05-01')", &|y| y > 2000),
+        ("built >= TIMESTAMP('2000-01-01T00:00:00Z')", &|y| y >= 2000),
+        ("built < TIMESTAMP('2000-01-01T00:00:00Z')", &|y| y < 2000),
+        ("checked >= DATE('2000-06-01')", &|y| y >= 2000),
+        ("checked > DATE('2000-06-01')", &|y| y > 2000),
+        ("checked < TIMESTAMP('2000-06-01T00:00:00Z')", &|y| y < 2000),
+        // As an instant, a year covers its days, and a month its own.
+        ("T_AFTER(built, DATE('1999-12-31'))", &|y| y >= 2000),
+        ("T_BEFORE(built, DATE('2001-01-01'))", &|y| y <= 2000),
+        (
+            "T_DURING(built, INTERVAL('1999-12-31', '2001-01-01'))",
+            &|y| y == 2000,
+        ),
+        ("T_INTERSECTS(built, DATE('2000-07-01'))", &|y| y == 2000),
+        ("T_MEETS(built, DATE('2001-01-01'))", &|y| y == 2000),
+        ("T_INTERSECTS(checked, DATE('2000-06-30'))", &|y| y == 2000),
+        ("T_INTERSECTS(checked, DATE('2000-07-01'))", &|_| false),
+        ("T_MEETS(checked, DATE('2000-07-01'))", &|y| y == 2000),
+        ("lanes > 3 AND built > 2005", &|y| y > 2005),
+    ];
+    for (filter, keep) in cases {
+        assert_eq!(matched("cql2-text", filter), count(keep), "{filter}");
+    }
+    assert_eq!(
+        matched(
+            "cql2-json",
+            r#"{"op":">","args":[{"property":"built"},2000]}"#
+        ),
+        count(&|y| y > 2000)
+    );
+    // The items show a year as text, and so do the queryables: both forms work.
+    let (_, _, queryables) = get(&format!("{collection}/queryables"));
+    assert_eq!(queryables["properties"]["built"]["type"], "string");
+    assert_eq!(queryables["properties"]["lanes"]["type"], "integer");
+}
+
 #[test]
 fn cql2_temporal_functions() {
     let ttl = "@prefix ex: <http://example.com/> .\n\

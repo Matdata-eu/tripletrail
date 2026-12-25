@@ -300,13 +300,20 @@ not known (one `geof:transform` cannot convert either, or a unit PROJ does not l
 value rather than a number in the wrong unit. `st:ST_Distance` and `st:ST_DWithin` stay in the CRS's
 unit, as in PostGIS.
 
-Web Mercator (EPSG:3857) is the exception: its unit is a metre at the equator only, 1.6 to a metre
-on the ground in Brussels and 2.9 in Tromsø. What is asked in metres, square metres or kilometres
+The projections of the whole world whose metres hold near the equator only are the exception:
+Mercator in any form, such as Web Mercator (EPSG:3857), World Mercator (EPSG:3395) and PDC Mercator
+(EPSG:3832), and equidistant cylindrical (EPSG:4087, 32662, 4088). A metre on the ground is 1.6 of
+their units in Brussels and 2.9 in Tromsø (from west to east only for the cylindrical ones). What is asked in metres, square metres or kilometres
 of a geometry in it is measured on the ground, as for CRS84: `geof:distance` (whichever geometry
 comes first), `geof:metricLength`, `metricPerimeter`, `metricArea` and `metricSize`, their forms
-with a unit, `geof:buffer`, `st:ST_DistanceSphere` and `st:ST_DWithinSphere` (#1795).
-`st:ST_Distance`, `ST_DWithin`, `ST_Length`, `ST_Area` and `ST_Buffer` stay in its plane, as in
+with a unit, `geof:buffer`, `st:ST_DistanceSphere` and `st:ST_DWithinSphere` (#1795, #2054).
+`st:ST_Distance`, `ST_DWithin`, `ST_Length`, `ST_Area` and `ST_Buffer` stay in their plane, as in
 PostGIS, and so does Jena's `spatialf:distance`, as in Jena.
+
+Other projections are measured in their plane, so their metres are off by the projection's scale:
+within 0.2 % in the national grids, UTM and EPSG:3035 near their centre, but 3 % in the European
+Lambert conic (EPSG:3034) near Belgium and 9 % in polar stereographic (EPSG:3413) there. Transform
+to CRS84 or a national grid first when that matters.
 
 GeoSPARQL 1.1's measures with a unit, `geof:length(?g, uom:metre)`, `geof:perimeter`,
 `geof:area` and `geof:size`, give what `geof:metricLength`, `metricPerimeter`, `metricArea` and
@@ -319,9 +326,9 @@ metres and square metres. Another unit gives no value, as for `geof:distance` (w
 Mixing CRSs: a `geof:` function of two geometries in different CRSs (a relation, `geof:distance`,
 `geof:intersection` and the other set operations) transforms the second into the first's CRS
 and computes there, as GeoSPARQL 1.1 asks: `geof:distance(?lambert72, ?crs84, uom:metre)` is
-measured in Lambert 72 (on the ground if the first is in Web Mercator), and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
+measured in Lambert 72 (on the ground if the first is in Mercator), and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
 (#525). A pair that cannot be transformed (a CRS the list below does not have) is still an error,
-which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does. In a FILTER that leaves the row
+which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does; only `ST_AsMVTGeom` moves a geometry into the system of its tile. In a FILTER that leaves the row
 out, so the server says so: an answer for which an `st:` function got two coordinate systems has
 a `TripleTrail-Warning` header that names both, the log has the same line, and the Query page
 shows it above the results (#1763). A test that the spatial index answers warns when it finds
@@ -385,10 +392,12 @@ once its records show no Lambert 72 geometry (the open reads the CRS of each pro
 geometry for that). So only a store with Lambert 72 geometries made by an earlier TripleTrail
 without `--bd72-grid` derives them again, once, at its first open with 1.1, which has the grid
 built in. The open says so on standard error
-(`the geometries' lon/lat boxes in … were derived with the transformations of version 1, no
-BD72 grid, this build has version 1, BD72 grid 488fb079: deriving them again`, and `the saved
+(`the geometries' lon/lat boxes in … were derived with the transformations of version 2, no
+BD72 grid, this build has version 2, BD72 grid 488fb079: deriving them again`, and `the saved
 spatial index was built with …: building it again`), and `tripletrail disk-usage` shows the
-stamps. The stored coordinates never change, so the rebuilt boxes and index answer as a fresh
+stamps. Version 2 (1.0) converts EPSG:4087, 32662 and 32663 on the ellipsoid, where version 1 was
+25 km off in Belgium (#2053): only a store with a geometry in one of them derives its boxes and its
+index again, once. The stored coordinates never change, so the rebuilt boxes and index answer as a fresh
 load would.
 
 The projected CRSs the [`crs-definitions`](https://crates.io/crates/crs-definitions) crate (CC0)

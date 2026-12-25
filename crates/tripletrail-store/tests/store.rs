@@ -4561,9 +4561,7 @@ fn copy_move_and_add_match_oxigraph() {
             "MOVE ex:g2 TO ex:g2",
             "ADD ex:g1 TO ex:g1",
         ],
-        &["COPY SILENT ex:none TO ex:g1"],
         &["ADD SILENT ex:none TO ex:g2"],
-        &["MOVE SILENT ex:none TO ex:g2"],
         &["COPY DEFAULT TO ex:g1"],
         &["MOVE DEFAULT TO ex:g9"],
         &["ADD ex:g2 TO DEFAULT"],
@@ -4608,14 +4606,85 @@ fn copy_move_and_add_match_oxigraph() {
         let got = normal(store.iter().map(|q| q.to_string()).collect());
         assert_eq!(got, expected, "{request}");
     }
-    // A missing source without SILENT fails, and changes nothing.
-    let (_, store) = load_both();
-    let before = store.len();
-    let missing = spargebra::SparqlParser::new()
-        .parse_update("MOVE <http://example.com/none> TO <http://example.com/g1>")
-        .unwrap();
-    assert!(store.update(&missing, evaluator).is_err());
-    assert_eq!(store.len(), before);
+}
+
+/// `COPY`, `MOVE` and `ADD` of a graph that does not exist (#2077): with `SILENT` the target
+/// keeps what it holds, as on Fuseki, where Oxigraph empties it; without, they fail and the
+/// request changes nothing. On both stores the engine runs on.
+#[test]
+fn a_copy_of_a_missing_graph_leaves_its_target() {
+    use tripletrail_store::Dataset;
+    let run = |update: &str| {
+        let update = format!("PREFIX ex: <http://example.com/>\n{update}");
+        let (reference, store) = load_both();
+        [Dataset::Oxigraph(reference), Dataset::TripleTrail(store)].map(|dataset| {
+            let quads = || {
+                let mut quads: Vec<String> = dataset
+                    .quads_for_pattern(None, None, None, None)
+                    .map(|q| q.unwrap().to_string())
+                    .collect();
+                quads.sort();
+                quads
+            };
+            let before = quads();
+            let parsed = spargebra::SparqlParser::new()
+                .parse_update(&update)
+                .unwrap();
+            let done = dataset
+                .update(parsed, evaluator)
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            (done, before, quads())
+        })
+    };
+    for operation in ["COPY", "MOVE", "ADD"] {
+        for target in ["ex:g1", "DEFAULT"] {
+            let update = format!("{operation} SILENT ex:none TO {target}");
+            for (done, before, after) in run(&update) {
+                assert_eq!(done, Ok(()), "{update}");
+                assert_eq!(after, before, "{update}");
+            }
+            let update = format!("{operation} ex:none TO {target}");
+            for (done, before, after) in run(&update) {
+                let error = done.unwrap_err();
+                assert!(error.contains("none> does not exist"), "{update}: {error}");
+                assert_eq!(after, before, "{update}");
+            }
+        }
+    }
+    // Missing when its turn comes, or made by then.
+    for (done, _, after) in run("DROP GRAPH ex:g2 ; COPY SILENT ex:g2 TO ex:g1") {
+        assert_eq!(done, Ok(()));
+        assert!(after.iter().any(|q| q.ends_with("<http://example.com/g1>")));
+    }
+    for (done, _, after) in
+        run("INSERT DATA { GRAPH ex:new { ex:x ex:y 1 } } ; MOVE ex:new TO ex:g1")
+    {
+        assert_eq!(done, Ok(()));
+        let g1 = after
+            .iter()
+            .filter(|q| q.ends_with("<http://example.com/g1>"))
+            .count();
+        assert_eq!(g1, 1);
+    }
+    // A DROP that the request itself asks for is done.
+    for update in [
+        "DROP SILENT GRAPH ex:g1 ; ADD SILENT ex:none TO ex:g1",
+        "DROP SILENT GRAPH ex:g1 ; COPY SILENT ex:none TO ex:g1",
+    ] {
+        for (done, _, after) in run(update) {
+            assert_eq!(done, Ok(()), "{update}");
+            assert!(
+                !after.iter().any(|q| q.ends_with("<http://example.com/g1>")),
+                "{update}"
+            );
+        }
+    }
+    // A failure later in a request undoes what came before it.
+    let [_, (done, before, after)] =
+        run("DELETE WHERE { GRAPH ex:g1 { ?s ?p ?o } } ; COPY ex:none TO ex:g2");
+    assert!(done.is_err());
+    assert_eq!(after, before);
 }
 
 /// An engine passes a `prepare` with every update (#1602): `COPY`, `MOVE` and `ADD` still copy
