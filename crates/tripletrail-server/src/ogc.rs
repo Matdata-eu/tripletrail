@@ -4032,9 +4032,16 @@ pub(crate) fn value(term: &Term) -> Option<Value> {
                 if let Ok(n) = l.value().parse::<i64>() {
                     return Some(n.into());
                 }
-                if let Ok(n) = l.value().parse::<f64>()
-                    && let Some(n) = serde_json::Number::from_f64(n)
-                {
+                // A decimal or a big integer with all its digits (#2006).
+                let double = d == xsd::DOUBLE || d == xsd::FLOAT;
+                if let Some(n) = if double {
+                    l.value()
+                        .parse()
+                        .ok()
+                        .and_then(serde_json::Number::from_f64)
+                } else {
+                    crate::json_number::exact(l.value())
+                } {
                     return Some(Value::Number(n));
                 }
             }

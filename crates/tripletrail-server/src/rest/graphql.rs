@@ -964,8 +964,8 @@ fn list_field(gql: &str, ty: TypeRef, key: &str) -> GqlField {
 /// A JSON value as a GraphQL scalar of type `scalar`; `None` when it is not one.
 fn scalar_value(scalar: &str, v: &Value) -> Option<GqlValue> {
     match (scalar, v) {
-        ("Int", Value::Number(n)) => n.as_i64().map(GqlValue::from),
-        ("Float", Value::Number(n)) => n.as_f64().map(GqlValue::from),
+        ("Int", Value::Number(n)) => (!n.is_f64()).then_some(GqlValue::Number(n.clone())),
+        ("Float", Value::Number(n)) => Some(GqlValue::Number(n.clone())),
         ("Boolean", Value::Bool(b)) => Some(GqlValue::from(*b)),
         ("LangString", v) => GqlValue::from_json(v.clone()).ok(),
         ("Int" | "Float" | "Boolean", _) => None,

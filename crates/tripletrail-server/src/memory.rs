@@ -46,7 +46,8 @@ pub(crate) fn of(entry: &Entry) -> Option<Usage> {
 pub(crate) fn json_bytes(v: &Value) -> usize {
     const ENTRY: usize = size_of::<String>() + size_of::<Value>() + 16;
     match v {
-        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        Value::Null | Value::Bool(_) => 0,
+        Value::Number(n) => n.as_str().len(),
         Value::String(s) => s.capacity(),
         Value::Array(a) => {
             a.capacity() * size_of::<Value>() + a.iter().map(json_bytes).sum::<usize>()
@@ -66,7 +67,7 @@ mod tests {
     #[test]
     fn json_bytes_count_strings_arrays_and_objects() {
         assert_eq!(json_bytes(&json!(null)), 0);
-        assert_eq!(json_bytes(&json!(1.5)), 0);
+        assert_eq!(json_bytes(&json!(1.5)), 3);
         assert_eq!(json_bytes(&json!("abcd")), 4);
         let array = json!(["ab", "cd"]);
         assert!(json_bytes(&array) >= 2 * size_of::<serde_json::Value>() + 4);
