@@ -556,6 +556,60 @@ MillQuarry,unknown,"Nominal track gauge: the vehicle needs 1435, the edge has no
 A route still takes such a section. Add `tt:unknown "fail"` to the call for only the routes the
 data vouches for.
 
+A rule of your own can also say what a vehicle's value stands for. Here a track may be for quiet
+trains only, or only at night. A quiet train runs on any track. A loud one runs where nothing is
+asked of it, and perhaps where only the night is quiet, which depends on the hour:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/era/update --data-urlencode 'update=
+  PREFIX ex:     <https://example.org/rail#>
+  PREFIX sh:     <http://www.w3.org/ns/shacl#>
+  PREFIX compat: <http://w3id.org/tripletrail/compat#>
+  INSERT DATA {
+    ex:HarbourMarket-1 ex:quiet ex:Always .
+    ex:MillQuarry-1 ex:quiet ex:AtNight .
+    GRAPH ex:noise {
+      ex:quietRule a compat:Rule ; compat:constraint sh:in ;
+        compat:vehiclePath ex:noise ; compat:edgePath ex:quiet ;
+        compat:option [ compat:choice ex:Quiet ; compat:anyEdge true ] ,
+                      [ compat:choice ex:Loud ; compat:maybe ex:AtNight ] .
+    }
+  }'
+```
+
+The train itself can be in the query, as a `VALUES` block of its properties:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX era:  <http://data.europa.eu/949/>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?section ?result ?value WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:compatibilityReport ;
+       tt:rules ex:noise ; tt:focus "c_track" ;
+       pgr:edge ?edge ; tt:result ?result ; tt:value ?value .
+    VALUES (?v_property ?v_value) { (ex:noise ex:Loud) }
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+ORDER BY ?section
+```
+
+<!-- test: output -->
+```text
+section,result,value
+HarbourMarket,fail,https://example.org/rail#Always
+MillQuarry,unknown,https://example.org/rail#AtNight
+```
+
 A rule with its own `sh:message` gives that instead. See [compatibility](../routing.md#compatibility-shacl) for
 how rules are written and what the profile covers.
 

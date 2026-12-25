@@ -30,6 +30,13 @@
 //! none value is not compared. `compat:factor` multiplies the vehicle's value before a
 //! numeric comparison (units: a vehicle weight in t against limits in kg is factor 1000).
 //!
+//! **Options.** With `sh:hasValue` and `sh:in`, `compat:option` says what a vehicle's value
+//! stands for (#980): `[ compat:choice ex:Trailer ; compat:accepts ex:Yes ; compat:maybe
+//! ex:WithPermit ]`. A vehicle value that is a `compat:choice` is replaced by the edge values
+//! its option accepts; any other stands for itself. An edge that passes only thanks to a
+//! `compat:maybe` value is unknown. `compat:anyEdge true` passes every edge, one without a
+//! value too. With several vehicle values, what any of them accepts is accepted.
+//!
 //! **Ordered categories.** With `compat:rank` (one or more SHACL paths, read in the rules
 //! graph from a category to a number), a range constraint compares categories by their
 //! ranks: an edge value is accepted when, for every rank, it is at least (`sh:minInclusive`;
@@ -88,6 +95,11 @@ terms! {
     RANK = "rank",
     FIELD = "field",
     SELECT_BY = "selectBy",
+    OPTION = "option",
+    CHOICE = "choice",
+    ACCEPTS = "accepts",
+    MAYBE = "maybe",
+    ANY_EDGE = "anyEdge",
 }
 
 /// Rules compiled for one vehicle.
@@ -100,8 +112,9 @@ pub struct Compiled {
     /// The rules checked, and those skipped because the vehicle has no value for them.
     pub checked: usize,
     pub skipped: usize,
-    /// Whether a checked rule has `compat:whenMissing compat:Unknown`: compiled with the other
-    /// [`Unknown`], the shapes may answer otherwise.
+    /// Whether a checked rule has `compat:whenMissing compat:Unknown`, or accepts a value only
+    /// as a `compat:maybe`: compiled with the other [`Unknown`], the shapes may answer
+    /// otherwise.
     pub open: bool,
     /// The predicates of the rules graph, and those the edges' paths and the ranks read.
     pub reads: BTreeSet<String>,
@@ -263,7 +276,7 @@ fn bad(rule: &Term, msg: &str) -> ShaclError {
 }
 
 /// How the shapes answer where a rule with `compat:whenMissing compat:Unknown` has no edge
-/// value to compare.
+/// value to compare, or the edge's value is a `compat:maybe`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Unknown {
     #[default]
@@ -349,6 +362,80 @@ pub fn compile_with(
         sources: c.sources,
         messages: c.messages,
     })
+}
+
+/// What a vehicle's value stands for (`compat:option`, #980).
+struct Choice {
+    choices: Vec<Term>,
+    accepts: Vec<Term>,
+    maybe: Vec<Term>,
+    any_edge: bool,
+}
+
+impl Choice {
+    /// The options of `rule`.
+    fn of(rules: &dyn DataGraph, rule: &Term, kind: Kind) -> Result<Vec<Self>, ShaclError> {
+        let mut nodes = Vec::new();
+        rules.objects(rule, OPTION, &mut nodes);
+        if !nodes.is_empty() && !matches!(kind, Kind::HasValue | Kind::In) {
+            return Err(bad(rule, "compat:option goes with sh:hasValue or sh:in"));
+        }
+        let of = |node: &Term| {
+            let all = |p: NamedNodeRef<'_>| {
+                let mut values = Vec::new();
+                rules.objects(node, p, &mut values);
+                values.sort_by_cached_key(Term::to_string);
+                values
+            };
+            let any_edge = match rules.object(node, ANY_EDGE) {
+                None => false,
+                Some(Term::Literal(l)) if matches!(l.value(), "true" | "1") => true,
+                Some(Term::Literal(l)) if matches!(l.value(), "false" | "0") => false,
+                Some(_) => return Err(bad(rule, "compat:anyEdge is true or false")),
+            };
+            let option = Self {
+                choices: all(CHOICE),
+                accepts: all(ACCEPTS),
+                maybe: all(MAYBE),
+                any_edge,
+            };
+            if option.choices.is_empty() {
+                return Err(bad(rule, "a compat:option has a compat:choice"));
+            }
+            if !any_edge && option.accepts.is_empty() && option.maybe.is_empty() {
+                return Err(bad(
+                    rule,
+                    "a compat:option has compat:accepts, compat:maybe or compat:anyEdge true",
+                ));
+            }
+            Ok(option)
+        };
+        nodes.iter().map(of).collect()
+    }
+
+    /// The edge values that the vehicle's `values` accept, and those they may accept; `None`
+    /// when one of them accepts every edge.
+    fn expand(options: &[Self], values: Vec<Term>) -> Option<(Vec<Term>, Vec<Term>)> {
+        let (mut accepted, mut maybe) = (Vec::new(), Vec::new());
+        for v in values {
+            let mut chosen = false;
+            for o in options.iter().filter(|o| o.choices.contains(&v)) {
+                if o.any_edge {
+                    return None;
+                }
+                chosen = true;
+                accepted.extend_from_slice(&o.accepts);
+                maybe.extend_from_slice(&o.maybe);
+            }
+            if !chosen {
+                accepted.push(v);
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        accepted.retain(|t| seen.insert(t.clone()));
+        maybe.retain(|t| seen.insert(t.clone()));
+        Some((accepted, maybe))
+    }
 }
 
 struct Compiler<'a> {
@@ -512,6 +599,7 @@ impl Compiler<'_> {
                 "compat:rank goes with sh:minInclusive, sh:minExclusive, sh:maxInclusive or sh:maxExclusive",
             ));
         }
+        let options = Choice::of(rules, rule, kind)?;
         vehicle_path.predicates(&mut self.vehicle_reads);
         for r in &ranks {
             r.predicates(&mut self.reads);
@@ -526,12 +614,21 @@ impl Compiler<'_> {
         let all_values = values.clone();
         let none = values.iter().any(|v| none_values.contains(v));
         values.retain(|v| !none_values.contains(v));
+        // Only the none value: the vehicle runs only where the edge has no value.
+        let only_none = values.is_empty();
+        let Some((mut values, maybe)) = Choice::expand(&options, values) else {
+            // Every edge passes: checked, with nothing to add to the shape.
+            return Ok(true);
+        };
         let missing_passes = none || !fail_when_missing;
         let missing = if none { Missing::Pass } else { missing };
-        self.open |= missing == Missing::Unknown;
+        self.open |= missing == Missing::Unknown || !maybe.is_empty();
         let name = name(rules, rule, &vehicle_path, &edge_path);
-        let needs =
-            Message::needs(&name, kind, &values, factor, !ranks.is_empty()).missing(missing);
+        let needs = Message::needs(&name, kind, &values, &maybe, factor, !ranks.is_empty())
+            .missing(missing);
+        if self.unknown == Unknown::Pass {
+            values.extend(maybe);
+        }
         let mut made = Vec::new();
         let g = &mut self.g;
 
@@ -549,8 +646,7 @@ impl Compiler<'_> {
             }
             p
         };
-        if values.is_empty() {
-            // Only the none value: the vehicle runs only where the edge has no value.
+        if only_none {
             let p = property(g);
             add(g, &p, sh::MAX_COUNT, Literal::from(0));
             add(g, shape, sh::PROPERTY, p.clone());
@@ -801,12 +897,21 @@ struct Message {
 
 impl Message {
     /// `height: the vehicle needs at least 4`: what the vehicle needs of the edge.
-    fn needs(name: &str, kind: Kind, values: &[Term], factor: Option<f64>, ranked: bool) -> Self {
-        let mut v = short_values(values);
+    fn needs(
+        name: &str,
+        kind: Kind,
+        values: &[Term],
+        maybe: &[Term],
+        factor: Option<f64>,
+        ranked: bool,
+    ) -> Self {
+        let mut listed: Vec<String> = values.iter().map(short_value).collect();
+        listed.extend(maybe.iter().map(|t| format!("{} (maybe)", short_value(t))));
+        let several = listed.len() > 1;
+        let mut v = listed.join(", ");
         if let Some(f) = factor {
             v = format!("{v} × {f}");
         }
-        let several = values.len() > 1;
         let needs = match kind {
             Kind::MinInclusive => format!("at least {v}"),
             Kind::MinExclusive => format!("more than {v}"),

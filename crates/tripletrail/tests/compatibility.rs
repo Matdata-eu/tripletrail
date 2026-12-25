@@ -591,6 +591,94 @@ fn a_missing_value_can_be_unknown() {
     }
 }
 
+/// What a vehicle's value stands for (#980), on roads that want a toll transponder (#978) and
+/// roads that take trailers, some only with a permit.
+#[test]
+fn options_say_what_a_vehicle_value_accepts() {
+    let e = road_engine();
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{
+            ex:s2 ex:requiresTransponder true ; ex:trailers ex:Yes .
+            ex:s3 ex:requiresTransponder false ; ex:trailers ex:Yes .
+            ex:s4 ex:trailers ex:WithPermit . ex:s6 ex:trailers ex:No .
+            ex:with ex:hasTransponder true . ex:without ex:hasTransponder false .
+            ex:solo ex:hasTransponder true ; ex:trailer ex:NoTrailer .
+            ex:pulling ex:hasTransponder false ; ex:trailer ex:Trailer .
+            GRAPH ex:tollRules {{
+                ex:transponder a compat:Rule ; compat:constraint sh:in ;
+                    compat:vehiclePath ex:hasTransponder ;
+                    compat:edgePath ex:requiresTransponder ;
+                    compat:option [ compat:choice true ; compat:anyEdge true ] ,
+                                  [ compat:choice false ; compat:accepts false ] .
+                ex:trailerRule a compat:Rule ; compat:constraint sh:in ;
+                    compat:vehiclePath ex:trailer ; compat:edgePath ex:trailers ;
+                    compat:option [ compat:choice ex:NoTrailer ; compat:anyEdge true ] ,
+                                  [ compat:choice ex:Trailer ; compat:accepts ex:Yes ;
+                                    compat:maybe ex:WithPermit ] }} }}"
+    ))
+    .unwrap();
+    let with = |v: &str, more: &str| format!("tt:vehicle ex:{v} ; tt:rules ex:tollRules ; {more}");
+    for engine in ["dijkstra", "ch"] {
+        let drive =
+            |v: &str, more: &str| drive(&e, &with(v, &format!("tt:engine \"{engine}\" ; {more}")));
+        // With a transponder every road; without, not s2, which needs one.
+        assert_eq!(drive("with", ""), ["s1", "s2", "s3"]);
+        assert_eq!(drive("solo", "tt:unknown \"fail\" ;"), ["s1", "s2", "s3"]);
+        assert_eq!(drive("without", ""), ["s1", "s4", "s5", "s3"]);
+        // A trailer needs a permit on s4, and may not go on s6.
+        assert_eq!(drive("pulling", ""), ["s1", "s4", "s5", "s3"]);
+        assert!(drive("pulling", "tt:unknown \"fail\" ;").is_empty());
+    }
+    let report = |v: &str| {
+        let q = format!(
+            r#"SELECT ?edge ?result ?conforms ?vv ?message WHERE {{
+            SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] tt:function tt:compatibilityReport ; {} pgr:edge ?edge ; tt:result ?result ;
+               tt:conforms ?conforms ; tt:vehicle_value ?vv ; tt:message ?message .
+            {ROAD_EDGES} }} }} ORDER BY ?edge ?result"#,
+            with(v, "")
+        );
+        let rows = rows(&e, &q).unwrap_or_else(|err| panic!("{err}\n{q}"));
+        let line = |r: Vec<Option<String>>| r.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        rows.into_iter().map(line).collect::<Vec<_>>()
+    };
+    assert!(report("with").is_empty() && report("solo").is_empty());
+    let transponder = "s2 fail false false hasTransponder / requiresTransponder: \
+        the vehicle needs only values among false, the edge has true";
+    assert_eq!(report("without"), [transponder]);
+    let trailer = "Trailer trailer / trailers: \
+        the vehicle needs only values among Yes, WithPermit (maybe), the edge has";
+    assert_eq!(
+        report("pulling"),
+        [
+            transponder.to_owned(),
+            format!("s4 unknown true {trailer} WithPermit"),
+            format!("s6 fail false {trailer} No"),
+        ]
+    );
+    // The vehicle's value may come from the query, and the rules may change.
+    let given = "tt:rules ex:tollRules ; pgr:start_vid ex:A ; pgr:end_vid ex:D";
+    let count = |value: &str| {
+        let q = format!(
+            r#"SELECT ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] tt:function tt:route ; {given} ; pgr:seq ?seq ; pgr:edge ?edge .
+            VALUES (?v_property ?v_value) {{ (ex:hasTransponder {value}) }}
+            {ROAD_EDGES} }} FILTER(BOUND(?edge)) }}"#
+        );
+        rows(&e, &q)
+            .unwrap_or_else(|err| panic!("{err}\n{q}"))
+            .len()
+    };
+    assert_eq!((count("true"), count("false")), (3, 4));
+    e.update(&format!(
+        "{PREFIXES} DELETE {{ GRAPH ex:tollRules {{ ?o compat:accepts false }} }}
+         INSERT {{ GRAPH ex:tollRules {{ ?o compat:anyEdge true }} }}
+         WHERE {{ GRAPH ex:tollRules {{ ?o compat:choice false }} }}"
+    ))
+    .unwrap();
+    assert_eq!((count("true"), count("false")), (3, 3));
+}
+
 /// The error of a report under `params`.
 fn report_error(e: &Engine, params: &str) -> String {
     report(e, params, ROAD_EDGES).unwrap_err()
