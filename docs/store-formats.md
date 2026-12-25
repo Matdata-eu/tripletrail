@@ -160,7 +160,8 @@ The files above hold two encodings, and these are fixed with the files that hold
   record with a frame box is in EPSG:31370, #1033; `tripletrail disk-usage` shows it, #523) and
   frame boxes' count. A file whose stamp is not current (`tripletrail_geo::stamp_is_current`:
   another `TRANSFORM_VERSION`, or another grid with a record in EPSG:31370, which the open reads
-  the frame boxes' records' CRSs for) is read without its frame boxes, which are computed again
+  the frame boxes' records' CRSs for; version 1 stays current next to version 2 unless a record is
+  in EPSG:4087, 32662 or 32663, #2053) is read without its frame boxes, which are computed again
   when asked for, and written anew at the next checkpoint. No tagged release wrote `OXGSGEO4` before, so
   the version did not change; a file main wrote between #456 and #522 (a trailer of four
   words) does not read as format 4 and is parsed from the keys again. The stored coordinates
