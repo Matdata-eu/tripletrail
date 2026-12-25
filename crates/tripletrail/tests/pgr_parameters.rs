@@ -119,3 +119,22 @@ fn a_boolean_parameter_is_true_or_false() {
         }
     }
 }
+
+/// A parameter that counts takes a whole number, and a distance is not negative (#2017).
+#[test]
+fn a_number_that_would_be_cut_is_refused() {
+    let ksp = "tt:function pgr:pgr_KSP ; pgr:start_vid ex:A ; pgr:end_vid ex:B";
+    for (call, says) in [
+        (format!("{ksp} ; pgr:K 1.9"), "pgr:K takes a whole number, not 1.9"),
+        (format!("{ksp} ; pgr:K \"NaN\"^^<http://www.w3.org/2001/XMLSchema#double>"), "pgr:K takes a whole number, not NaN"),
+        (format!("{FORTH} ; pgr:cap 1.5"), "pgr:cap takes a whole number, not 1.5"),
+        ("tt:function pgr:pgr_breadthFirstSearch ; pgr:start_vid ex:A ; pgr:max_depth 1.5".into(), "pgr:max_depth takes a whole number, not 1.5"),
+        ("tt:function pgr:pgr_drivingDistance ; pgr:start_vid ex:A ; pgr:distance -1".into(), "pgr:distance must be at least 0, not -1"),
+        ("tt:function pgr:pgr_drivingDistance ; pgr:start_vid ex:A ; pgr:distance \"NaN\"^^<http://www.w3.org/2001/XMLSchema#double>".into(), "pgr:distance must be at least 0, not NaN"),
+    ] {
+        let message = road(&call).unwrap_err();
+        assert!(message.contains(says), "{call}: {message}");
+    }
+    // A whole number may be written as a decimal.
+    road(&format!("{ksp} ; pgr:K 2.0")).unwrap();
+}

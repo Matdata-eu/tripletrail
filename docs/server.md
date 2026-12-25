@@ -4423,7 +4423,8 @@ dataset answers 405.
   `null`), `shapefiles` (the `.shp` files in it), `location` (`upload:NAME`), `tree` (the
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
   `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
-  coordinate system that is [not known](facade-x.md#coordinate-systems)), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
+  coordinate system that is [not known](facade-x.md#coordinate-systems), or the columns of a CSV
+  file with `;` or tabs whose numbers have a decimal comma: they stay text, #2014), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
   The lift is drafted from the first records of the file: at most 1,000 rows of a table, items
   of an array or elements of one name, fewer when they are large (`sampled` in each of the
@@ -5964,6 +5965,8 @@ curl http://localhost:7878/kg/api/openapi.json
     answer reports `columns` (each column's key), `created`, `updated`, `rejected`, `flagged`
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
     id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
+    `warnings` names the columns of a `;` separated file whose numbers have a decimal comma
+    (`23,689`): a key of numbers refuses them, a key of text keeps them as text (#2014).
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
     A column of a link (a key whose values are records of another dataset) takes their IRIs,
     or (#1495) `{"key": "from", "match": "code"}`: each value (each of several, separated by
@@ -6010,7 +6013,9 @@ curl http://localhost:7878/kg/api/openapi.json
   with a violation is written all the same, and flagged (#624): the write's answer has
   `TripleTrail-Violations` with the number of violations (exposed to other origins by CORS),
   and a dry run lists them in `violations`, each with its `key`, `value`, `constraint`
-  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one) and `shape`. When the
+  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one; of several languages,
+  the one for the first of `Accept-Language`, else English, then one without a language, then
+  the first by language tag) and `shape`. When the
   shapes can't be used, such as for a SPARQL constraint with a prefix that nothing declares,
   the record is not checked, and the answer says so in place of an empty list (#1723): one
   item with `constraint` `notChecked` and the reason in `message`. What
@@ -6040,7 +6045,10 @@ curl http://localhost:7878/kg/api/openapi.json
   or with authentication a policy that may write those graphs; under row-level rules writes go
   through SPARQL only (403).
 - **`/{ds}/api/openapi.json`** (and **`openapi.yaml`**, the same as YAML) is an OpenAPI 3.1 definition made from the same shapes: a path
-  per dataset and per record, with their reads and writes, and a schema per dataset. A list
+  per dataset and per record, with their reads and writes, and three schemas per dataset: a
+  record as it is read (`Station`), the body of a `POST` or `PUT` (`StationInput`: the keys that
+  can be written, none required, a reference as an IRI or `{"id": …}`) and that of a `PATCH`
+  (`StationPatch`, where a key may also be `null`) (#2004). A list
   names every parameter it takes (`f`, `limit`, `offset`, `timeout`, `q` when the dataset
   has a label, `bbox` when it has a geometry, and a key filter per key), its answers in each
   format `f` names (`application/ld+json`, `application/json`, `application/geo+json` for a
@@ -6086,7 +6094,8 @@ generated shapes unless the dataset has its own), and writes them with mutations
   `type`. An argument that is `null`, written so or from a variable the request leaves out, is
   no argument (#1498), and so is a `null` key in `filter`: the first page of a query with
   `$after` needs no `after` variable.
-- **Values.** Numbers and booleans by their datatype (`Int`, `Float`, `Boolean`), language
+- **Values.** Numbers and booleans by their datatype (`Int`, `Float`, `Boolean`, and `Long` for
+  `xsd:long`, `xsd:unsignedLong` and `xsd:unsignedInt`: a whole number of up to 64 bits), language
   strings as a `LangString` map (`{"en": …, "fr": …}`), other literals as `String`; a key with
   `sh:maxCount 1` is one value, others a list. A reference to another dataset's records is an
   object of that type, and an embedded object (a blank node, or a value with a node shape and
@@ -6096,13 +6105,17 @@ generated shapes unless the dataset has its own), and writes them with mutations
   batch per level the query follows, not one query per record. Only the keys the query selects
   are read, of a list's records and of the records it refers to (#883): `runningTracks(first:
   1000) { nodes { id label } }` on RINF takes 0.06 s instead of 10 s.
+- **Values that don't fit.** `Int` is 32 bits in GraphQL and `Float` has no `NaN` or `INF`. A value
+  that its field's type cannot hold (a larger `xsd:integer`, `"abc"^^xsd:integer`, text where the
+  shape says a record) is `null`, or left out of its list. An error beside the data has its
+  `path`, and in `extensions.value` the value as the REST API gives it. The rest of the answer stays (#2005).
 - **Limits.** A query is at most 16 levels deep and selects at most 10,000 fields (aliases
   and introspection counted). A request reads at most 500,000 values in all (each object,
   list, text and number, over every root field and level; a record that several places refer
   to counts once per place), and the dataset's query timeout (or `timeout=`) is for the whole
   request, not each read. Past either, the fields not yet read fail with a GraphQL error.
 - **Type names** come from the classes. A name taken by a GraphQL type (`Int`, `String`,
-  `Query`, `PageInfo`, `LangString`, …) or by another class's `…Edge`, `…Connection` or
+  `Query`, `PageInfo`, `LangString`, `Long`, …) or by another class's `…Edge`, `…Connection` or
   `…Filter` type gets `_` added (`Int_`); the root fields keep the class's name (`ints`).
 - **Introspection** works, so GraphQL clients and code generators read the schema from the
   endpoint.

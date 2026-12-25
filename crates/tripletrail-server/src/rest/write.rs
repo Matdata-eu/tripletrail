@@ -1640,6 +1640,7 @@ pub(crate) fn violations(
             &set.fields,
             "",
             0,
+            view.language(),
             errors,
         );
         if let Some(e) = validator.take_error() {
@@ -1665,6 +1666,7 @@ fn explain(
     fields: &[Field],
     prefix: &str,
     depth: usize,
+    lang: &str,
     errors: &mut Vec<Value>,
 ) {
     let violation = Term::from(NamedNode::new_unchecked(format!("{SH}Violation")));
@@ -1713,10 +1715,10 @@ fn explain(
                 crate::ogc::value(v).unwrap_or_else(|| v.to_string().into()),
             );
         }
-        let message = r.messages.iter().find_map(|m| match m {
-            Term::Literal(l) => Some(l.value().to_owned()),
-            _ => None,
-        });
+        // In the reader's language, as labels are (#2007).
+        let message = r
+            .message_by(|l| crate::tiles::label_rank(l, lang))
+            .map(str::to_owned);
         let nested = match (&r.value, field.and_then(|f| f.embed.as_deref())) {
             (Some(v), Some(keys)) if constraint == "sh:node" && message.is_none() => {
                 let targets: Vec<Term> = match subject(r.source_shape) {
@@ -1752,6 +1754,7 @@ fn explain(
                         keys,
                         &inner,
                         depth + 1,
+                        lang,
                         errors,
                     );
                 }

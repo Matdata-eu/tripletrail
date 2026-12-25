@@ -224,3 +224,42 @@ ex:t2 a ex:Tunnel ; geo:hasGeometry [ geo:asWKT "<http://www.opengis.net/def/crs
         assert_eq!(warning.is_some(), expected, "{from}: {warning:?}");
     }
 }
+
+/// The closest edge in degrees may not be the closest on the ground: the answer says so, each
+/// time, and not when both sides are in metres.
+#[test]
+fn the_closest_edge_in_degrees_gives_a_warning() {
+    let base = serve(false);
+    // North of the point 0.0011 degrees (122 m), east of it 0.0012 (84 m).
+    let snap = |wrap: fn(&str) -> String, tolerance: &str| {
+        format!(
+            r#"SELECT ?edge {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+              [] <http://w3id.org/tripletrail/fn#function> <http://w3id.org/tripletrail/pgr#pgr_findCloseEdges> ;
+                 <http://w3id.org/tripletrail/pgr#tolerance> {tolerance} ;
+                 <http://w3id.org/tripletrail/pgr#edge_id> ?edge .
+              {{ SELECT ?pid ?geom {{ BIND(1 AS ?pid) BIND({} AS ?geom) }} }}
+              {{ SELECT ?id ?source ?target ?geom {{
+                  VALUES (?id ?source ?target ?g) {{
+                    ("north" 1 2 "LINESTRING(3.71 51.0511, 3.73 51.0511)"^^geo:wktLiteral)
+                    ("east" 3 4 "LINESTRING(3.7212 51.04, 3.7212 51.06)"^^geo:wktLiteral) }}
+                  BIND({} AS ?geom) }} }} }} }}"#,
+            wrap("\"POINT(3.72 51.05)\"^^geo:wktLiteral"),
+            wrap("?g")
+        )
+    };
+    let degrees = snap(str::to_owned, "0.01");
+    for _ in 0..2 {
+        let (warning, rows) = warned(&base, &degrees);
+        let warning = warning.expect("a warning");
+        assert!(
+            warning.contains("CRS84") && warning.contains("st:ST_Transform"),
+            "{warning}"
+        );
+        assert_eq!(rows, "edge\r\nnorth\r\n");
+    }
+    let metres = snap(|g| format!("st:ST_Transform({g}, 31370)"), "500");
+    assert_eq!(
+        warned(&base, &metres),
+        (None, "edge\r\neast\r\n".to_owned())
+    );
+}
