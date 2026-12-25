@@ -22,6 +22,7 @@ mod hull3d;
 mod jena;
 mod letters;
 mod literal;
+mod mixed;
 pub mod mvt;
 mod national;
 mod pipeline;
@@ -63,6 +64,7 @@ pub use literal::{
     parse_wkt_literal, parse_wkt_literal_uncached, set_cache_enabled, with_geometry_source,
     wkt_literal,
 };
+pub use mixed::{MixedCrs, mixed_crs_notes, noting_mixed_crs};
 pub use postgis_processing::{wkb, wkb_literal};
 pub use predicate::{GeomPredicate, geom_predicate};
 pub use rail::RAIL;

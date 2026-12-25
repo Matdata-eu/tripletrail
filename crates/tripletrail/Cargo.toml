@@ -39,6 +39,8 @@ rayon = { version = "1.12", optional = true }
 ureq = { version = "3", optional = true }
 # Snowball stemmers of full-text search with `lang:` (#830), MIT.
 rust-stemmers = "1.2"
+# Composed and decomposed accents in full-text search (#1769), MIT or Apache-2.0.
+unicode-normalization = "0.1.25"
 
 [features]
 # GeoParquet import and export: `Engine::export_geoparquet`, `Engine::load_geoparquet`.

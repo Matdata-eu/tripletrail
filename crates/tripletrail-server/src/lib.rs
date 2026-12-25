@@ -29,6 +29,7 @@ mod access;
 mod access_history;
 mod access_review;
 mod admin;
+mod api_security;
 pub mod auto_compact;
 mod kept;
 #[doc(hidden)]
@@ -2687,7 +2688,8 @@ fn send_reply(
         headers.extend(header(
             "Access-Control-Expose-Headers",
             "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations, \
-             TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, ETag, Location, \
+             TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, \
+             TripleTrail-Warning, ETag, Location, \
              Content-Crs",
         ));
         if *request.method() == Method::Options {
@@ -3671,6 +3673,7 @@ fn route(
                 timeout,
                 &view,
                 &accept,
+                api_security::Security::of(state, &[asked, entry.name.as_str()]),
             );
         }
         "mcp" => {
@@ -3983,6 +3986,7 @@ fn route(
                 // Only the OpenAPI definition asks (#1429).
                 segments.get(2..) == Some(&["api"][..])
                     && ogc_may_write(state, request, context, read_only),
+                api_security::Security::of(state, &[asked, entry.name.as_str()]),
             ))
             .map(|reply| gzipped(request, reply));
         }
@@ -5655,10 +5659,14 @@ fn run_query(
     // A caller who reads only some graphs (#203) is not told whether the cache answered: a
     // miss after a hit would tell that a write happened, in graphs it may not read too.
     let limited = options.readable.is_some();
+    let mixed = Arc::new(tripletrail::geo::MixedCrs::default());
+    let noting = Some(Arc::clone(&mixed));
     let prepare = || {
-        engine
-            .query_with_cache_status(query, options)
-            .map_err(HttpError::from)
+        tripletrail::geo::noting_mixed_crs(noting.clone(), || {
+            engine
+                .query_with_cache_status(query, options)
+                .map_err(HttpError::from)
+        })
     };
     #[cfg(feature = "otel")]
     let (results, cache) = otel::step("sparql.prepare", prepare)?;
@@ -5842,6 +5850,7 @@ fn run_query(
             }
         })
     };
+    let evaluate = || tripletrail::geo::noting_mixed_crs(noting.clone(), evaluate);
     #[cfg(feature = "otel")]
     let (content_type, body, length) = otel::step("sparql.evaluate", evaluate)?;
     #[cfg(not(feature = "otel"))]
@@ -5857,6 +5866,11 @@ fn run_query(
             "X-Result-Incomplete",
             format!("max-rows={}", budget.max.unwrap_or_default()),
         ));
+    }
+    // What was evaluated before answering, which is all of an empty or a small answer.
+    if let Some(warning) = mixed.warning() {
+        eprintln!("query: {warning}");
+        headers.push(("TripleTrail-Warning", warning));
     }
     Ok(Reply {
         status: 200,

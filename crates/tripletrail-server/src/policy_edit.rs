@@ -50,7 +50,7 @@ impl PolicySpec {
             "id": self.id,
             "agents": self.agents,
             "groups": self.groups,
-            "readAllGraphs": self.read_all && !self.write_all,
+            "readAllGraphs": self.read_all,
             "writeAllGraphs": self.write_all,
             "readGraphs": self.read_graphs,
             "writeGraphs": self.write_graphs,
@@ -1042,6 +1042,17 @@ ex:OwnArea a sh:NodeShape ; sh:targetClass ex:Project ;
         assert_eq!(json["appendAllGraphs"], true);
         let back = PolicySpec::from_json(&json).unwrap();
         assert!(back.append_all && back.append_graphs.is_empty() && back.read_all);
+        // Writing every graph includes reading it, whether the file says so or not (#1812).
+        let written = "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+            <urn:p> a sg:Policy ; sg:group \"g\" ; sg:readAllGraphs true ; sg:writeAllGraphs true .
+            <urn:q> a sg:Policy ; sg:group \"g\" ; sg:writeAllGraphs true .";
+        let read = crate::policy::read_text(written, tripletrail::oxigraph::io::RdfFormat::Turtle)
+            .unwrap();
+        for p in &read {
+            let json = p.spec().unwrap().to_json();
+            assert_eq!(json["writeAllGraphs"], true, "{json}");
+            assert_eq!(json["readAllGraphs"], true, "{json}");
+        }
     }
 
     #[test]
