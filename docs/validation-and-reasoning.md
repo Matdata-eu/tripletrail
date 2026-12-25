@@ -258,6 +258,15 @@ that is not targeted); the server's JSON answer has `shapeIri`, `distinctFocusNo
 `failingFocusNodes` and `validationMilliseconds` (`null` for a shape that is not targeted).
 In Rust it is `ShapeCount::validation_time`.
 
+### The report of a refused write
+
+A server dataset can [refuse the writes that break its
+shapes](server.md#refusing-writes-that-break-the-shapes). The report it answers has the
+violations the write would have added. `ttsh:judgedNode` on a result is the node that the shape
+was judged for, when that is not the result's `sh:focusNode`: a shape of a station that looks at
+its location gives a result on the location, and the station is the judged node. A node that the
+caller may not read is left out.
+
 ### Run summary and cell index
 
 With `--stats`, the report also sums up the run, counted while the results are found rather

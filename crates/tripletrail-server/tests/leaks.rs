@@ -1035,6 +1035,7 @@ fn compare(pair: &Pair) {
         ("POST", "/$/datasets/ds/snapshot", None),
         ("POST", "/$/datasets/ds/entailment", None),
         ("POST", "/$/datasets/ds/generated-shapes", None),
+        ("POST", "/$/datasets/ds/on-violation?onViolation=flag", None),
         ("GET", "/$/datasets/ds/upgrade", None),
         ("POST", "/$/datasets/ds/upgrade?dry=true", None),
         ("POST", "/$/backup/ds", None),

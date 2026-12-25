@@ -73,7 +73,7 @@ pub use profile::{
 };
 pub use statistics::{DatasetStatistics, GraphStatistics, PropertyStatistics};
 pub use validate::InferOptions;
-pub use write_check::{AddedViolation, AddedViolations, WriteRefused};
+pub use write_check::{AddedViolation, AddedViolations, SeenViolation, WriteRefused, WriteShapes};
 
 pub use path::{PATH_SERVICE, PathError, PathService};
 pub use st_service::{ST_SERVICE, StError, StService};
