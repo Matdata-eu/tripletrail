@@ -1153,7 +1153,7 @@ pub(crate) fn route(
     // dataset's own, and like a preview's, nothing made from them is kept.
     let profiles = match previewed {
         Some(_) => Vec::new(),
-        None => crate::shapes::asked(state, entry, params)?,
+        None => crate::shapes::asked(state, entry, params, view)?,
     };
     // When each of the profile's collections reads the same as the dataset's own, those serve
     // it, with their indexes and kept tiles (#1406); else the profile's are read on their own.
@@ -1398,7 +1398,8 @@ pub(crate) fn route(
             each.extend(at.into_iter().zip(answers));
         }
         each.sort_by_key(|(i, _)| *i);
-        let each: Vec<serde_json::Value> = each.into_iter().map(|(_, c)| c).collect();
+        let mut each: Vec<serde_json::Value> = each.into_iter().map(|(_, c)| c).collect();
+        name_facets(&mut each, &collections, lang);
         let stale = each.iter().any(|c| c["stale"] == true);
         let mut counts = combine_facets(each);
         if stale {
@@ -1480,6 +1481,7 @@ pub(crate) fn route(
             // As for several collections (#502, #508).
             if stale { made_for } else { now },
         )?;
+        name_facets(std::slice::from_mut(&mut counts), &collections, lang);
         let mut reply = Reply::bytes(200, "application/json", counts.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
         with_tile_version(&mut reply, state, entry);
@@ -2221,6 +2223,29 @@ pub(crate) fn label_rank(lang: Option<&str>, wanted: &str) -> u8 {
     }
 }
 
+/// Names the facets of `answers` (each one collection's [`facet_counts`]) in `lang`, where
+/// their shapes have names in several languages (#1736). The counts are kept with the name for
+/// any reader.
+fn name_facets(answers: &mut [serde_json::Value], collections: &[Collection], lang: &str) {
+    for answer in answers {
+        let Some(c) = collections
+            .iter()
+            .find(|c| answer["collection"].as_str() == Some(c.id.as_str()))
+        else {
+            continue;
+        };
+        for facet in answer["facets"].as_array_mut().into_iter().flatten() {
+            let known = c
+                .facets
+                .iter()
+                .find(|f| facet["key"].as_str() == Some(f.key.as_str()));
+            if let Some(name) = known.and_then(|f| crate::ogc::name_for(&f.names, lang)) {
+                facet["title"] = name.into();
+            }
+        }
+    }
+}
+
 /// Labels the IRI values of the facets of `answers` (each one collection's
 /// [`facet_counts`]): the `rdfs:label` or `skos:prefLabel` that suits a reader of `lang`
 /// best ([`label_rank`]), without what `strip` matches (#260). The counts are kept for the
@@ -2417,10 +2442,12 @@ impl Filter {
 
 /// One facet filter of a [`Filter`], on the values of the facet `key` (#600).
 enum Test {
-    /// A value whose text is one of these, or (`missing`) no value at all.
+    /// A value whose text is one of these or that is one of these numbers (as
+    /// [`crate::numbers::plain`] writes them), or (`missing`) no value at all.
     Values {
         key: String,
         texts: HashSet<String>,
+        numbers: HashSet<String>,
         missing: bool,
     },
     /// A number from `min` to `max`, or (`missing`) no value at all.
@@ -2451,11 +2478,19 @@ impl Test {
         };
         match self {
             Test::Missing { .. } => values.is_empty(),
-            Test::Values { texts, missing, .. } => {
+            Test::Values {
+                texts,
+                numbers,
+                missing,
+                ..
+            } => {
                 (*missing && values.is_empty())
-                    || values
-                        .iter()
-                        .any(|v| text(v).is_some_and(|t| texts.contains(&t)))
+                    || values.iter().any(|v| {
+                        text(v).is_some_and(|t| texts.contains(&t))
+                            || (!numbers.is_empty()
+                                && crate::numbers::plain_term(v)
+                                    .is_some_and(|n| numbers.contains(&n)))
+                    })
             }
             Test::Range {
                 min, max, missing, ..
@@ -2472,7 +2507,7 @@ impl Test {
 }
 
 /// The number a literal of an XSD numeric datatype holds, as `isNumeric` takes it.
-fn number(t: &Term) -> Option<f64> {
+pub(crate) fn number(t: &Term) -> Option<f64> {
     use oxsdatatypes::{Decimal, Double, Float, Integer};
     const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
     let Term::Literal(l) = t else {
@@ -2546,6 +2581,7 @@ fn facet_filter(
         t.push(Test::Values {
             key: crate::facet_index::GRAPHS.to_owned(),
             texts: graphs.clone(),
+            numbers: HashSet::new(),
             missing: false,
         });
     }
@@ -2592,6 +2628,11 @@ fn facet_filter(
                     return Ok(None);
                 };
                 range_bound(v, facet.datatype.as_deref())
+                    .map(|b| match b.rsplit_once("^^") {
+                        // Compared as text, below.
+                        Some((text, _)) if facet.mixed_dates => text.to_owned(),
+                        _ => b,
+                    })
                     .map(Some)
                     .ok_or_else(|| {
                         HttpError::bad_request(format!("{bare_name}: {v} is not a bound of it"))
@@ -2626,11 +2667,21 @@ fn facet_filter(
                 _ => tests = None,
             }
             let mut conditions = Vec::new();
+            let v = if facet.mixed_dates {
+                format!("STR(?facet{i})")
+            } else {
+                format!("?facet{i}")
+            };
             if let Some(min) = &min {
-                conditions.push(format!("?facet{i} >= {min}"));
+                conditions.push(format!("{v} >= {min}"));
             }
             if let Some(max) = &max {
-                conditions.push(format!("?facet{i} <= {max}"));
+                // To a day includes the times of that day.
+                conditions.push(if facet.mixed_dates {
+                    format!("SUBSTR({v}, 1, STRLEN({max})) <= {max}")
+                } else {
+                    format!("{v} <= {max}")
+                });
             }
             if missing {
                 sparql.push_str(&format!(
@@ -2715,22 +2766,25 @@ fn facet_filter(
             t.push(Test::Values {
                 key: facet.key.clone(),
                 texts: values.iter().map(|v| (*v).to_owned()).collect(),
+                numbers: values
+                    .iter()
+                    .filter_map(|v| crate::numbers::plain(v))
+                    .collect(),
                 missing,
             });
         }
         let texts: Vec<String> = values.iter().map(|v| crate::json_string(v)).collect();
+        let same = crate::numbers::one_of(&format!("?facet{i}"), &values);
         if missing {
             sparql.push_str(&format!(
-                " FILTER(EXISTS {{{} FILTER(STR(?facet{i}) IN ({})) }} || {})",
+                " FILTER(EXISTS {{{} FILTER({same}) }} || {})",
                 facet.bind("?f", &format!("?facet{i}")),
-                texts.join(", "),
                 absent()
             ));
         } else {
             sparql.push_str(&format!(
-                "{} FILTER(STR(?facet{i}) IN ({}))",
+                "{} FILTER({same})",
                 facet.bind("?f", &format!("?facet{i}")),
-                texts.join(", ")
             ));
         }
         computed |= facet.select.is_some();
@@ -2824,20 +2878,27 @@ fn feature_values(
     let iris: Vec<String> = features.iter().map(|f| f.to_string()).collect();
     let query = if range {
         format!(
-            "SELECT ?f (STR(MAX(?v)) AS ?value) WHERE {{ VALUES ?f {{ {} }}{bind} FILTER(isNumeric(?v)) }} GROUP BY ?f",
+            "SELECT ?f (MAX(?v) AS ?value) WHERE {{ VALUES ?f {{ {} }}{bind} FILTER(isNumeric(?v)) }} GROUP BY ?f",
             iris.join(" ")
         )
     } else {
         format!(
-            "SELECT ?f (MIN(STR(?v)) AS ?value) (COUNT(DISTINCT STR(?v)) AS ?n) WHERE {{ VALUES ?f {{ {} }}{bind} }} GROUP BY ?f",
+            "SELECT ?f (MIN(?v) AS ?value) (COUNT(DISTINCT STR(?v)) AS ?n) (MAX(?v) AS ?last) WHERE {{ VALUES ?f {{ {} }}{bind} }} GROUP BY ?f",
             iris.join(" ")
         )
     };
     for row in run(entry, &query, timeout, view)? {
-        if let (Some(Term::NamedNode(f)), Some(Term::Literal(v))) = (&row[0], &row[1]) {
-            let several =
-                !range && matches!(row.get(2), Some(Some(Term::Literal(n))) if n.value() != "1");
-            let value = if several { MIXED } else { v.value() };
+        if let (Some(Term::NamedNode(f)), Some(v)) = (&row[0], &row[1])
+            && let Some(value) = crate::numbers::value_text(v)
+        {
+            // One number written in two ways is one value (#1751).
+            let one = |last: &Option<Term>| {
+                last.as_ref().and_then(crate::numbers::plain_term) == Some(value.to_string())
+            };
+            let several = !range
+                && matches!(row.get(2), Some(Some(Term::Literal(n))) if n.value() != "1")
+                && !row.get(3).is_some_and(one);
+            let value = if several { MIXED } else { &value };
             out.insert(f.clone(), value.to_owned());
         }
     }
@@ -3862,12 +3923,10 @@ fn measure_answer(
                 .filter_map(|v| Some((v["value"].as_str()?.to_owned(), 0.0)))
                 .collect();
             for (term, (_, m)) in &measured.values {
-                let text = match term {
-                    Term::NamedNode(n) => n.as_str(),
-                    Term::Literal(l) => l.value(),
-                    _ => continue,
+                let Some(text) = crate::numbers::value_text(term) else {
+                    continue;
                 };
-                if let Some(at) = metres.get_mut(text) {
+                if let Some(at) = metres.get_mut(text.as_ref()) {
                     *at += m;
                 }
             }
@@ -4594,8 +4653,9 @@ fn counted_facets(
         if facet.range {
             // The span of the values, under the other facets' filters; numbers as numbers.
             // `?ttNone` is never bound: the features without a number are not counted.
+            let v = if facet.mixed_dates { "STR(?v)" } else { "?v" };
             let query = format!(
-                "SELECT (MIN(?v) AS ?min) (MAX(?v) AS ?max) (COUNT(DISTINCT ?f) AS ?n) \
+                "SELECT (MIN({v}) AS ?min) (MAX({v}) AS ?max) (COUNT(DISTINCT ?f) AS ?n) \
                    (COUNT(DISTINCT IF(isNumeric(?v), ?f, ?ttNone)) AS ?features) WHERE {{ \
                    {members}{facet_where} FILTER(isLiteral(?v)) }}",
             );
@@ -4667,20 +4727,51 @@ fn counted_facets(
         }
         // Ties at the cut are kept in the store's order: a second sort key costs a second on
         // RINF's 130,000 track ids.
-        let query = format!(
-            "SELECT ?v ?n WHERE {{ \
-               {{ SELECT ?v (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {members}{facet_where} }} \
-                 GROUP BY ?v ORDER BY DESC(?n) LIMIT {} }} }} ORDER BY DESC(?n) STR(?v)",
-            FACET_VALUES + 1,
-        );
-        let rows = run(&query)?;
-        let counted: Vec<(Option<Term>, u64)> = rows
-            .into_iter()
-            .map(|mut r| {
-                let n = number(&r[1]);
-                (r.swap_remove(0), n)
-            })
-            .collect();
+        let read = |limit: usize| -> Result<Vec<(Option<Term>, u64)>, HttpError> {
+            let query = format!(
+                "SELECT ?v ?n WHERE {{ \
+                   {{ SELECT ?v (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {members}{facet_where} }} \
+                     GROUP BY ?v ORDER BY DESC(?n) LIMIT {limit} }} }} ORDER BY DESC(?n) STR(?v)",
+            );
+            Ok(run(&query)?
+                .into_iter()
+                .map(|mut r| {
+                    let n = number(&r[1]);
+                    (r.swap_remove(0), n)
+                })
+                .collect())
+        };
+        let mut counted = read(FACET_VALUES + 1)?;
+        let numeric = |c: &[(Option<Term>, u64)]| {
+            c.iter()
+                .any(|(v, _)| v.as_ref().and_then(crate::numbers::plain_term).is_some())
+        };
+        // Numbers are listed by their value (#1751): another way to write one may lie beyond
+        // the cut.
+        if numeric(&counted) {
+            if counted.len() > FACET_VALUES {
+                counted = read(MERGED_VALUES)?;
+            }
+            let merged = crate::numbers::merged(counted);
+            counted = merged.counted;
+            if !merged.several.is_empty() {
+                let rows = run(&format!(
+                    "SELECT ?same (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {} {members}{facet_where} }} \
+                     GROUP BY ?same",
+                    crate::numbers::same_values(&merged.several, "?v"),
+                ))?;
+                for r in &rows {
+                    if let Some(c) = counted.get_mut(number(&r[0]) as usize) {
+                        c.1 = number(&r[1]);
+                    }
+                }
+                let text = |v: &Option<Term>| {
+                    v.as_ref()
+                        .and_then(|v| Some(crate::numbers::value_text(v)?.into_owned()))
+                };
+                counted.sort_by_cached_key(|(v, n)| (std::cmp::Reverse(*n), text(v)));
+            }
+        }
         Ok(values_out(facet, &counted))
     };
     // A query per facet, on as many threads as tiles use: a collection of RINF's running
@@ -4832,6 +4923,9 @@ fn counted_facets(
     Ok(counts)
 }
 
+/// The values a facet query reads to put the numbers written in several ways together.
+const MERGED_VALUES: usize = 10_000;
+
 /// A facet's pattern after the filters of the others and the check that a feature is drawn,
 /// in the order a facet query joins them, so that the facet's value (a computed facet's
 /// `BIND` above all) is read only for the features they keep, not for every feature of the
@@ -4842,18 +4936,30 @@ fn counted_facets(
 /// [`FACET_VALUES`] of them and `more` when there are others.
 fn values_out(facet: &Facet, counted: &[(Option<Term>, u64)]) -> serde_json::Value {
     use serde_json::json;
-    let values: Vec<serde_json::Value> = counted
-        .iter()
-        .take(FACET_VALUES)
-        .filter_map(|(v, n)| {
-            let value = match v.as_ref()? {
-                Term::NamedNode(n) => n.as_str().to_owned(),
-                Term::Literal(l) => l.value().to_owned(),
-                _ => return None,
-            };
-            // Labelled for the reader's language by `label_values` (#260).
-            Some(json!({ "value": value, "label": null, "count": n }))
-        })
+    use std::borrow::Cow;
+    use std::collections::hash_map::Entry as Slot;
+    // By their text, as filters and tiles compare them: `160` and `"160"` are one value, with
+    // their counts added up. The map's colours need each text once (#1727).
+    let mut texts: Vec<(Cow<'_, str>, u64)> = Vec::with_capacity(counted.len().min(FACET_VALUES));
+    let mut at: HashMap<Cow<'_, str>, usize> = HashMap::new();
+    for (v, n) in counted.iter().take(FACET_VALUES) {
+        let Some(text) = v.as_ref().and_then(crate::numbers::value_text) else {
+            continue;
+        };
+        match at.entry(text) {
+            Slot::Occupied(e) => texts[*e.get()].1 += n,
+            Slot::Vacant(e) => {
+                texts.push((e.key().clone(), *n));
+                e.insert(texts.len() - 1);
+            }
+        }
+    }
+    // Stable: values of one count stay in the order they came.
+    texts.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+    let values: Vec<serde_json::Value> = texts
+        .into_iter()
+        // Labelled for the reader's language by `label_values` (#260).
+        .map(|(value, n)| json!({ "value": value, "label": null, "count": n }))
         .collect();
     let mut out = json!({
         "key": facet.key,
@@ -6139,21 +6245,17 @@ fn carried_value(values: &[&Term], range: bool) -> Option<String> {
                 }
             }
         }
-        return best.map(|(_, text, _)| text.to_owned());
+        return best.map(|(_, text, _)| crate::numbers::plain(text).unwrap_or(text.to_owned()));
     }
-    let mut texts: Vec<&str> = values
+    let mut texts: Vec<_> = values
         .iter()
-        .filter_map(|v| match v {
-            Term::NamedNode(n) => Some(n.as_str()),
-            Term::Literal(l) => Some(l.value()),
-            _ => None,
-        })
+        .filter_map(|v| crate::numbers::value_text(v))
         .collect();
     texts.sort_unstable();
     texts.dedup();
     match texts.as_slice() {
         [] => None,
-        [one] => Some((*one).to_owned()),
+        [one] => Some(one.to_string()),
         _ => Some(MIXED.to_owned()),
     }
 }

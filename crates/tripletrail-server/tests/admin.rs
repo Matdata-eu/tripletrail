@@ -527,6 +527,7 @@ fn create_backup_restore_snapshot_and_stats() {
     assert!(all["datasets"]["/frozen"]["mappedBytes"].as_u64().unwrap() > 0);
     let server = s.get_json("/$/server");
     assert_eq!(server["adminToken"], true);
+    assert_eq!(server["changes"], "admin-token");
     assert_eq!(server["version"], env!("CARGO_PKG_VERSION"));
 }
 

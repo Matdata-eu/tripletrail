@@ -2338,6 +2338,22 @@ fn a_constraint_without_a_group_leaves_the_row_where_it_was() {
             .all(|g| g["label"] == "Attributes" || g["label"] == "Links"),
         "{v}"
     );
+    // Nor does one for a path the generated shapes have no row of (#1737): it adds its row.
+    put_shapes(
+        &base,
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix ex: <http://example.com/> .\n\
+         ex:NextShape a sh:NodeShape ; sh:targetClass ex:Section ;\n\
+           sh:property [ sh:path [ sh:inversePath ex:next ] ; sh:maxCount 1 ] .\n",
+    );
+    let v = view_of(&base, "S2");
+    let labels: Vec<_> = v["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| (g["label"].as_str().unwrap(), g["tab"].is_null()))
+        .collect();
+    assert_eq!(labels, [("Attributes", true), ("Links", true)], "{v}");
+    assert!(row(group(&v, "Links"), "http://example.com/next").is_some());
     // An explicit sh:group moves it.
     put_shapes(
         &base,

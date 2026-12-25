@@ -199,12 +199,11 @@ impl Index {
         }
         let mut counted: Vec<(u32, u64)> = counts.into_iter().collect();
         let text = |v: u32| match &column.values[v as usize] {
-            Some(Term::NamedNode(n)) => n.as_str(),
-            Some(Term::Literal(l)) => l.value(),
-            Some(Term::BlankNode(b)) => b.as_str(),
-            _ => "",
+            Some(Term::BlankNode(b)) => b.as_str().into(),
+            Some(t) => crate::numbers::value_text(t).unwrap_or_default(),
+            None => "".into(),
         };
-        counted.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| text(a.0).cmp(text(b.0))));
+        counted.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| text(a.0).cmp(&text(b.0))));
         counted.truncate(up_to);
         Some(Counted {
             values: counted
@@ -733,6 +732,22 @@ impl Index {
 impl Column {
     /// The column of `n` features from their (feature, value) pairs.
     fn of(mut pairs: Vec<(u32, u32)>, values: Vec<Option<Term>>, numeric: bool, n: usize) -> Self {
+        // The same number written in two ways is one value (#1751).
+        let mut first: HashMap<String, u32> = HashMap::new();
+        let mut same: HashMap<u32, u32> = HashMap::new();
+        for (i, v) in values.iter().enumerate() {
+            if let Some(text) = v.as_ref().and_then(crate::numbers::plain_term) {
+                let one = *first.entry(text).or_insert(i as u32);
+                if one != i as u32 {
+                    same.insert(i as u32, one);
+                }
+            }
+        }
+        if !same.is_empty() {
+            for (_, v) in &mut pairs {
+                *v = same.get(v).copied().unwrap_or(*v);
+            }
+        }
         pairs.sort_unstable();
         pairs.dedup();
         let mut offsets = Vec::with_capacity(n + 1);
@@ -2355,6 +2370,7 @@ mod tests {
             query_memory: None,
             stop: None,
             steps: None,
+            lang: None,
         };
         let version = (1, None);
         keep(&entry, &View::default(), version, "c", empty());

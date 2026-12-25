@@ -268,6 +268,7 @@ window.TripleTrailRecords = (function () {
   /** What a value for `op` on a key of `kind` looks like, for a value that does not fit (#1503). */
   function expects(kind, op) {
     if (kind === "number") return op === "between" ? "two numbers, such as 20..60" : "a number, such as 120";
+    if (kind === "year") return op === "between" ? "two years, such as 1900..1950" : "a year, such as 1900";
     if (kind === "date") return "a date, such as " + new Date().toISOString().slice(0, 10);
     if (kind === "reference" || kind === "iri") return "a label or an IRI";
     return "some text";
@@ -281,6 +282,7 @@ window.TripleTrailRecords = (function () {
       { op: "eq", says: "=", hint: "120" }, { op: "ne", says: "≠", hint: "120" }, { op: "gt", says: ">", hint: "120" },
       { op: "ge", says: "≥", hint: "120" }, { op: "lt", says: "<", hint: "120" }, { op: "le", says: "≤", hint: "120" },
       { op: "between", says: "between", hint: "20..60" }, ...PRESENCE];
+    if (kind === "year") return opsOf("number").map((o) => (o.hint ? { ...o, hint: o.op === "between" ? "1900..1950" : "1900" } : o));
     if (kind === "boolean") return [{ op: "true", says: "is yes" }, { op: "false", says: "is no" }, ...PRESENCE];
     if (kind === "date") return [{ op: "on", says: "on", hint: "YYYY-MM-DD" }, { op: "before", says: "before", hint: "YYYY-MM-DD" },
       { op: "after", says: "after", hint: "YYYY-MM-DD" }, ...PRESENCE];
@@ -306,7 +308,7 @@ window.TripleTrailRecords = (function () {
     if (!o.hint) return { key, op };
     const v = String(value == null ? "" : value).trim();
     if (!v) return null;
-    if (p.kind === "number" && !(op === "between" ? /^-?\d+(\.\d+)?\s*\.\.\s*-?\d+(\.\d+)?$/ : /^-?\d+(\.\d+)?$/).test(v)) return null;
+    if ((p.kind === "number" || p.kind === "year") && !(op === "between" ? /^-?\d+(\.\d+)?\s*\.\.\s*-?\d+(\.\d+)?$/ : /^-?\d+(\.\d+)?$/).test(v)) return null;
     if (p.kind === "date" && !/^\d{4}(-\d{2}(-\d{2}([T ][\d:.]+(Z|[+-]\d{2}:?\d{2})?)?)?)?$/.test(v)) return null;
     return { key, op, value: op === "between" ? v.replace(/\s+/g, "") : v };
   }
@@ -516,12 +518,13 @@ window.TripleTrailRecords = (function () {
         // so both are given as text nodes.
         ...keys.map((p) => ({ title: p.key, titleFormatter: () => document.createTextNode(p.title || p.key),
           field: p.key, headerSort: p.single,
-          hozAlign: p.kind === "number" ? "right" : "left",
+          hozAlign: p.kind === "number" || p.kind === "year" ? "right" : "left",
           formatter: (cell) => readable(p, cell.getValue()),
           ...(cells ? cells.column(p) : {}) })),
       ],
     });
     table.on("tableBuilt", () => {
+      window.TripleTrailKit.gridRoles(holder);
       holder.querySelector(".tabulator-page-size")?.setAttribute("aria-label", "Records per page");
     });
     // Ctrl+click (⌘ on a Mac) on an IRI describes it in place, in the record panel, and
@@ -842,6 +845,14 @@ window.TripleTrailRecords = (function () {
       el("span", { class: "grow" }),
       el("button", { type: "button", class: "btn small ghost", id: "records-close", "aria-label": "Close the record", title: "Close (Esc)", onclick: () => shut() }, "×"));
   }
+  /** Draws the drawer's record under its ↑/↓ bar. A bar that is there stays in the page: a press
+   *  on a button that is taken out before its release is no click (#1952). */
+  function drawRecord(box, ...parts) {
+    const nav = box.querySelector(":scope > .records-drawer-nav");
+    if (!nav) { box.replaceChildren(drawerNav(), ...parts); return; }
+    for (const child of [...box.childNodes]) if (child !== nav) child.remove();
+    box.append(...parts);
+  }
 
   /** The record `iri` in the drawer; with `incoming`, its Linked from tab (#1217); `focus` names
    *  the element that takes the focus once it is drawn (the heading by default). */
@@ -865,7 +876,7 @@ window.TripleTrailRecords = (function () {
     // While it is read, the drawer keeps its place and says so (its ↑/↓ stay where they were).
     const keep = !opening && focus && box.querySelector(".records-drawer-nav");
     if (keep) box.querySelector(".records-drawer-body")?.replaceChildren(el("p", { class: "muted small" }, "Reading the record…"));
-    else box.replaceChildren(drawerNav(), el("h2", { id: "records-record-title", class: "visually-hidden" }, "Record"), el("p", { class: "muted small records-drawer-body" }, "Reading the record…"));
+    else drawRecord(box, el("h2", { id: "records-record-title", class: "visually-hidden" }, "Record"), el("p", { class: "muted small records-drawer-body" }, "Reading the record…"));
     position();
     if (focus) document.getElementById(focus)?.focus();
     // Whether the saved record breaks the shapes (#1054), asked while the record is read.
@@ -878,7 +889,7 @@ window.TripleTrailRecords = (function () {
     catch (e) {
       if (state.iri !== iri) return;
       // A record that is not (or no longer) there: said in the drawer; the grid stays as it is.
-      box.replaceChildren(drawerNav(), el("h2", { id: "records-record-title", tabindex: "-1" }, shortName(iri)),
+      drawRecord(box, el("h2", { id: "records-record-title", tabindex: "-1" }, shortName(iri)),
         el("p", { class: "muted small mono records-record-iri" }, iri),
         e.status === 404
           ? el("p", { class: "records-gone", role: "status" }, "This record is not in the dataset: it may have been deleted, or you may not read it.")
@@ -919,7 +930,7 @@ window.TripleTrailRecords = (function () {
       classes ? el("span", { class: "muted small records-record-class" }, classes) : null);
     const said = el("p", { class: "muted small mono records-record-iri" }, iri, " ", ui.copyButton(iri));
     if (gone) {
-      box.replaceChildren(drawerNav(), head, said, el("p", { class: "records-gone", role: "status" },
+      drawRecord(box, head, said, el("p", { class: "records-gone", role: "status" },
         "This record is not in the dataset: it may have been deleted, or you may not read it."), actions);
       position();
       if (!focus && mayFocus()) head.querySelector("h2").focus({ preventScroll: true });
@@ -987,7 +998,7 @@ window.TripleTrailRecords = (function () {
         } }, names[k]);
     }
     const tablist = el("div", { class: "records-tabs", role: "tablist", "aria-label": "Record" }, order.map((k) => tabs[k]));
-    box.replaceChildren(drawerNav(), head, said, actions, note,
+    drawRecord(box, head, said, actions, note,
       el("div", { class: "records-drawer-body" }, tablist, panes.details, panes.incoming, panes.triples));
     pick(incoming ? "incoming" : "details", incoming && mayFocus());
     position();
@@ -1093,6 +1104,8 @@ window.TripleTrailRecords = (function () {
       const flags = await window.TripleTrailRecordEdit.violations(ui, { ds: state.ds, cls, iri });
       go.disabled = false;
       if (!flags) { said.textContent = "The record could not be checked."; return; }
+      const unchecked = flags[window.TripleTrailRecordEdit.NOT_CHECKED];
+      if (unchecked) { said.textContent = unchecked.join("; "); return; }
       const all = Object.values(flags).flat();
       said.textContent = all.length
         ? "It still breaks the shapes: " + all.join("; ") + "."
@@ -1110,6 +1123,12 @@ window.TripleTrailRecords = (function () {
   function mark(flags, drawn, note, cls) {
     const keys = Object.keys(flags || {});
     if (!keys.length) return;
+    const unchecked = flags[window.TripleTrailRecordEdit.NOT_CHECKED];
+    if (unchecked) {
+      note.replaceChildren(el("span", { class: "records-flag-icon", "aria-hidden": "true" }, "⚠"), " " + unchecked.join("; "));
+      note.hidden = false;
+      return;
+    }
     const paths = {};
     for (const p of (cls && cls.properties) || []) paths[p.key] = p.path;
     const placed = new Set();

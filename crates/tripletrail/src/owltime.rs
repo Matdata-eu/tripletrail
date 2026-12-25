@@ -704,7 +704,7 @@ fn group_table(
     let (out, args) = parts_of(aggregates)?;
     let arg_cols: Vec<usize> = args.iter().map(|v| t.col(v)).collect::<Option<_>>()?;
     // No `MAX_GROUPS` bound: there is one group per entity, and every entity's period is wanted.
-    let groups = crate::idtree::group_rows(&t, keys, usize::MAX)?;
+    let groups = crate::idtree::group_rows(&t, keys, usize::MAX, eval.cancelled)?;
     let snapshot = eval.snapshot;
     let offset = eval.time_offset;
     let cancelled = eval.cancelled;

@@ -302,7 +302,7 @@ fn topology(lines: &[&[Coord]], tol: f64) -> (Vec<(u32, u32)>, Vec<Coord>) {
     (ends, s.vertices)
 }
 
-/// rail:buildTopology (pgr_createTopology): source and target vertices (numbered from 1)
+/// tt:buildTopology (pgr_createTopology): source and target vertices (numbered from 1)
 /// for every edge geometry.
 pub(crate) fn build_topology(t: &Table, tol: f64) -> Result<Vec<Row>, PgrError> {
     let edges = geo_edges(t)?;
@@ -484,10 +484,10 @@ fn coords_columns(t: &Table) -> Option<[usize; 4]> {
     ])
 }
 
-/// A problem found by rail:checkTopology: its name, edge, vertex and value.
+/// A problem found by tt:checkTopology: its name, edge, vertex and value.
 type Problem = (&'static str, Option<Term>, Option<Term>, Option<f64>);
 
-/// rail:checkTopology: one row per problem found in an edge set.
+/// tt:checkTopology: one row per problem found in an edge set.
 pub(crate) fn check_topology(t: &Table, tol: f64) -> Result<Vec<Row>, PgrError> {
     let (id, source, target) = (
         t.required("id")?,
@@ -597,7 +597,7 @@ fn find(parent: &mut [u32], mut v: u32) -> u32 {
     v
 }
 
-/// rail:analyzeGraph (pgr_analyzeGraph): counts describing an edge set. Without
+/// pgr:analyzeGraph (pgr_analyzeGraph): counts describing an edge set. Without
 /// `?source ?target` the topology is built from the geometries first.
 pub(crate) fn analyze_graph(t: &Table, tol: f64) -> Result<Vec<Row>, PgrError> {
     let geom = t.position("geom");
@@ -631,7 +631,7 @@ pub(crate) fn analyze_graph(t: &Table, tol: f64) -> Result<Vec<Row>, PgrError> {
             }
             _ => {
                 return Err(PgrError::Request(
-                    "rail:analyzeGraph needs ?source ?target or ?geom".into(),
+                    "pgr:analyzeGraph needs ?source ?target or ?geom".into(),
                 ));
             }
         };

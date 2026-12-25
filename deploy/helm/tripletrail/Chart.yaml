@@ -2,9 +2,10 @@ apiVersion: v2
 name: tripletrail
 description: TripleTrail, a spatial RDF store with a SPARQL endpoint, Graph Store Protocol and web UI.
 type: application
-# The chart's own version; appVersion is the image tag used when image.tag is empty.
+# Both are the release's version, and appVersion is "main" on main: it is the image tag used when
+# image.tag is empty. release-notes.sh --check compares them (#1631).
 version: 1.0.0-rc.1
-appVersion: "main"
+appVersion: "1.0.0-rc.1"
 home: https://github.com/Matdata-eu/tripletrail
 sources:
   - https://github.com/Matdata-eu/tripletrail

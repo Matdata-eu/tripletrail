@@ -30,6 +30,9 @@ pub struct DataShapes {
     pub graph: Graph,
     /// The graphs each named node shape is in (`None`: the default graph).
     pub homes: BTreeMap<NamedNode, BTreeSet<Option<NamedNode>>>,
+    /// The profiles the graphs declare (`a tts:Profile`) or `graph` puts a shape in
+    /// (`tts:inProfile`) (#1922).
+    pub profiles: BTreeSet<NamedNode>,
     /// Node shapes found, before the cap.
     pub found: usize,
     /// Whether the cap left some out.
@@ -269,8 +272,13 @@ impl Reader<'_> {
                 );
             }
         }
-        // What they reach: blank nodes (lists among them) and the named objects of shape links.
-        let links: HashSet<NamedNode> = SHAPE_LINKS.iter().map(|l| sh(l)).collect();
+        // What they reach: blank nodes (lists among them) and the named objects of shape links,
+        // of SPARQL constraints and of targets.
+        let links: HashSet<NamedNode> = SHAPE_LINKS
+            .iter()
+            .chain(&["sparql", "target"])
+            .map(|l| sh(l))
+            .collect();
         let mut graph = Graph::new();
         let mut seen: HashSet<NamedOrBlankNode> = HashSet::new();
         let mut queue: VecDeque<NamedOrBlankNode> = shapes.into_iter().map(|(s, _)| s).collect();
@@ -302,13 +310,86 @@ impl Reader<'_> {
                 break;
             }
         }
+        self.prefixes(&mut graph)?;
+        let profiles = self.profiles(&graph)?;
         Ok(DataShapes {
             graph,
             homes,
+            profiles,
             found: total,
             cut: total > MAX_DATA_SHAPES || triples >= MAX_TRIPLES,
             generation: None,
         })
+    }
+
+    /// The profiles that the graphs read declare, and those `graph` puts a shape in.
+    fn profiles(&self, graph: &Graph) -> Result<BTreeSet<NamedNode>, Error> {
+        let tts = |local: &str| NamedNode::new_unchecked(format!("{}{local}", crate::shapes::TTS));
+        let mut out: BTreeSet<NamedNode> = graph
+            .triples_for_predicate(&tts("inProfile"))
+            .filter_map(|t| match t.object {
+                TermRef::NamedNode(n) => Some(n.into_owned()),
+                _ => None,
+            })
+            .collect();
+        let profile: Term = tts("Profile").into();
+        for q in self.quads(None, Some(rdf::TYPE), Some(profile.as_ref())) {
+            if let NamedOrBlankNode::NamedNode(n) = q?.subject {
+                out.insert(n);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Adds the prefixes that the SPARQL constraints of `graph` take from other nodes (#1723):
+    /// the `sh:declare`s of the objects of `sh:prefixes`, mostly an ontology, and of what those
+    /// import. Nothing else of these nodes is read. Without them a constraint has no meaning,
+    /// and the whole set does not compile.
+    fn prefixes(&self, graph: &mut Graph) -> Result<(), Error> {
+        let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
+        let imports = NamedNode::new_unchecked("http://www.w3.org/2002/07/owl#imports");
+        let declare = sh("declare");
+        let declaration = [sh("prefix"), sh("namespace")];
+        let mut queue: VecDeque<Term> = graph
+            .triples_for_predicate(&sh("prefixes"))
+            .map(|t| t.object.into_owned())
+            .collect();
+        let mut seen: HashSet<Term> = HashSet::new();
+        while let Some(node) = queue.pop_front() {
+            if !seen.insert(node.clone()) {
+                continue;
+            }
+            let Some(node) = as_node(&node) else {
+                continue;
+            };
+            self.check()?;
+            for p in [&declare, &imports] {
+                for q in self.quads(Some(node), Some(p.as_ref()), None) {
+                    let q = q?;
+                    if *p == imports {
+                        queue.push_back(q.object.clone());
+                    } else if let Some(declared) = as_node(&q.object) {
+                        for part in &declaration {
+                            for d in self.quads(Some(declared), Some(part.as_ref()), None) {
+                                let d = d?;
+                                graph.insert(&Triple::new(d.subject, d.predicate, d.object));
+                            }
+                        }
+                    }
+                    graph.insert(&Triple::new(q.subject, q.predicate, q.object));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A term as a subject, if it can be one.
+fn as_node(t: &Term) -> Option<NamedOrBlankNodeRef<'_>> {
+    match t {
+        Term::NamedNode(n) => Some(n.into()),
+        Term::BlankNode(b) => Some(b.into()),
+        _ => None,
     }
 }
 
@@ -359,6 +440,47 @@ mod tests {
             shapes.homes[&iri("StationShape")],
             BTreeSet::from([Some(NamedNode::new_unchecked("urn:model"))])
         );
+    }
+
+    /// A SPARQL constraint's prefixes come along (#1723), through imports too, and the rest of
+    /// the ontology that declares them does not.
+    #[test]
+    fn the_prefixes_of_a_sparql_constraint_are_read_with_it() {
+        let engine = Engine::new_tripletrail();
+        let data = r#"@prefix ex: <http://example.com/> .
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .
+            @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            GRAPH <urn:model> {
+                ex:TrackShape a sh:NodeShape ; sh:targetClass ex:Track ;
+                    sh:sparql ex:InOrder .
+                ex:InOrder sh:prefixes ex:onto ;
+                    sh:select "SELECT $this WHERE { $this ex:from ?a ; b:to ?b FILTER(?b <= ?a) }" .
+            }
+            GRAPH <urn:onto> {
+                ex:onto a owl:Ontology ; ex:says "not read" ; owl:imports ex:base ;
+                    sh:declare ex:declaration .
+                ex:declaration sh:prefix "ex" ; sh:namespace "http://example.com/"^^xsd:anyURI ;
+                    ex:says "not read" .
+                ex:base owl:imports ex:onto ;
+                    sh:declare [ sh:prefix "b" ; sh:namespace "http://example.com/b/"^^xsd:anyURI ] .
+            }"#;
+        engine.load(RdfFormat::TriG, data.as_bytes()).unwrap();
+        let shapes = engine.data_shapes_of(None, None).unwrap();
+        assert!(
+            shapes
+                .graph
+                .iter()
+                .any(|t| t.subject.to_string().contains("InOrder"))
+        );
+        crate::shacl::Shapes::compile(&shapes.graph).unwrap();
+        assert!(
+            !shapes
+                .graph
+                .iter()
+                .any(|t| t.object.to_string() == "\"not read\"")
+        );
+        assert_eq!(shapes.homes.len(), 1);
     }
 
     #[test]

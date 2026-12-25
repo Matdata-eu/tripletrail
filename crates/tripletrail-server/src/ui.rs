@@ -418,6 +418,14 @@ pub(crate) fn serve(
                 .replace("{{CUSTOM_CSS}}", brand.css_link())
                 .replace("{{MAP_VIEWS}}", &html_attribute(&map_views.to_string()))
                 .replace("{{UI_HOME}}", brand.defaults.home.unwrap_or("datasets"))
+                .replace(
+                    "{{AUTH}}",
+                    if state.auth.is_some() {
+                        "keys"
+                    } else {
+                        "token"
+                    },
+                )
                 .replace("{{UI_THEME}}", brand.defaults.theme.unwrap_or("auto"))
                 .replace(
                     "{{MAP_VIEW}}",

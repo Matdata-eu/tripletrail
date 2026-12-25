@@ -324,8 +324,14 @@ def _substitutions(substitutions):
     """`substitutions` as the SPARQL Protocol's `$name=<term>` parameters (N-Triples terms)."""
     form = []
     for variable, value in (substitutions or {}).items():
-        name = variable if isinstance(variable, str) else variable.value
-        form.append(("$" + name.lstrip("?$"), str(value)))
+        name = (variable if isinstance(variable, str) else variable.value).lstrip("?$")
+        if isinstance(value, str):
+            # As the engine's `query` does: a text and an IRI are both a str (#1721).
+            raise TypeError(
+                f"substitutions['{name}'] is a {type(value).__name__}: pass Literal('…') for a "
+                "text or NamedNode('…') for an IRI"
+            )
+        form.append(("$" + name, str(value)))
     return form
 
 

@@ -535,7 +535,7 @@ enum Agg<'a> {
     /// error, never a number, so the aggregate is an error (unbound) over any row, and 0 over
     /// none, without computing the condition.
     NotNumbers,
-    /// `GROUP_CONCAT` of a variable's strings (#11), of the distinct ones if `true`, with this
+    /// `GROUP_CONCAT` of a variable's values as text (#11), of the distinct ones if `true`, with this
     /// separator, in order of their text.
     GroupConcat(&'a Variable, bool, &'a str),
 }
@@ -1124,7 +1124,13 @@ impl Pass<'_> {
                 }
                 // No more groups than pay (below): stops as soon as there are more.
                 let cap = (table.len() as u64 / per_group) as usize;
-                crate::idtree::group_counts(&table, &used, &rows, cap.min(MAX_EAGER_GROUPS))?
+                crate::idtree::group_counts(
+                    &table,
+                    &used,
+                    &rows,
+                    cap.min(MAX_EAGER_GROUPS),
+                    self.cancelled,
+                )?
             }
         };
         // Grouping pays when the expressions then run once per group instead of once per
@@ -1665,10 +1671,13 @@ impl Pass<'_> {
                     time_offset: self.time_offset,
                 }
                 .eval(inner)?;
-                let groups = crate::idtree::group_rows(&t, keys, MAX_GROUPS)?;
+                let groups = crate::idtree::group_rows(&t, keys, MAX_GROUPS, self.cancelled)?;
                 let mut group_keys = Vec::with_capacity(groups.len() * width);
                 let mut counts = Vec::with_capacity(groups.len() * n);
                 for g in 0..groups.len() {
+                    if g % 4096 == 0 && (self.cancelled)() {
+                        return None;
+                    }
                     group_keys.extend_from_slice(groups.key(g));
                     let rows = groups.rows(g);
                     counts.extend(wanted.iter().zip(&aggs).map(|(&(v, d), a)| match a {
@@ -1766,7 +1775,10 @@ impl Pass<'_> {
                                     crate::idvalue::Ahead::Rows(&rows[range.clone()]),
                                 )?;
                                 let mut sum = crate::idvalue::Sum::default();
-                                for &r in &rows[range] {
+                                for (n, &r) in rows[range].iter().enumerate() {
+                                    if n % 4096 == 0 && (self.cancelled)() {
+                                        return None;
+                                    }
                                     sum.add(kernel(t.row(r as usize))?.ok()?)?;
                                 }
                                 Some(sum)
@@ -1800,30 +1812,28 @@ impl Pass<'_> {
                         };
                         Value::literal(self.snapshot, value)
                     }
-                    // The strings of the group's rows in order of their text, whatever the
-                    // plan (SPARQL leaves the order open): a simple literal. Any other value
-                    // (unbound, a number, an IRI) makes the evaluator's an error: left to it.
+                    // The texts of the group's values (a literal's lexical form, an IRI's
+                    // text, a blank node's label, as in Jena: #1794) in their order, whatever
+                    // the plan (SPARQL leaves the order open): a simple literal. An unbound
+                    // value makes the evaluator's an error: left to it.
                     (Agg::GroupConcat(v, distinct, separator), Some(t)) => {
                         let c = t.col(v)?;
                         // Each distinct term decoded once, with how often it comes.
                         let mut ids: Vec<TermId> =
                             rows.iter().map(|&r| t.row(r as usize)[c]).collect();
                         ids.sort_unstable();
-                        let mut parts: Vec<(Literal, usize)> = Vec::new();
+                        let mut parts: Vec<(String, usize)> = Vec::new();
                         for run in ids.chunk_by(|a, b| a == b) {
-                            let Term::Literal(l) = self.snapshot.term(run[0]).ok()? else {
-                                return None;
+                            let text = match self.snapshot.term(run[0]).ok()? {
+                                Term::Literal(l) => l.destruct().0,
+                                Term::NamedNode(n) => n.into_string(),
+                                Term::BlankNode(b) => b.to_string(),
+                                #[allow(unreachable_patterns)]
+                                _ => return None,
                             };
-                            if l.datatype() != oxigraph::model::vocab::xsd::STRING
-                                && l.language().is_none()
-                            {
-                                return None;
-                            }
-                            parts.push((l, if *distinct { 1 } else { run.len() }));
+                            parts.push((text, if *distinct { 1 } else { run.len() }));
                         }
-                        // SPARQL leaves the order open, and the evaluator's follows its plan:
-                        // here the strings in order of their text, whatever the plan.
-                        parts.sort_unstable_by(|a, b| a.0.value().cmp(b.0.value()));
+                        parts.sort_unstable();
                         let mut text = String::new();
                         let mut first = true;
                         for (l, n) in &parts {
@@ -1832,7 +1842,7 @@ impl Pass<'_> {
                                     text.push_str(separator);
                                 }
                                 first = false;
-                                text.push_str(l.value());
+                                text.push_str(l);
                             }
                         }
                         // The text counts against the query's memory (#874): past it, the

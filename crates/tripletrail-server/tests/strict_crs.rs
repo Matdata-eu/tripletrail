@@ -56,3 +56,171 @@ fn strict_crs_is_the_servers_setting() {
     assert_eq!(within(&strict), "f\r\nhttp://example.com/ghent\r\n");
     assert!(within(&lenient).contains("brussels"));
 }
+
+/// The `TripleTrail-Warning` header and the CSV rows of `select` with the prefixes below.
+fn warned(base: &str, select: &str) -> (Option<String>, String) {
+    let query = format!(
+        "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+         PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+         PREFIX st: <http://w3id.org/tripletrail/st#> {select}"
+    );
+    let answer = ureq::get(&format!("{base}/ds/sparql"))
+        .query("query", &query)
+        .set("Accept", "text/csv")
+        .call()
+        .unwrap();
+    let warning = answer.header("TripleTrail-Warning").map(str::to_owned);
+    (warning, answer.into_string().unwrap())
+}
+
+/// An `st:` function that gets two CRSs leaves the row out, and the answer says so (#1763).
+#[test]
+fn two_crss_in_an_st_function_give_a_warning() {
+    let (base, strict) = (serve(false), serve(true));
+    const NEAR_PARIS: &str = r#""POINT(2.35 48.85)"^^geo:wktLiteral"#;
+    const EPSG_3857: &str =
+        r#""<http://www.opengis.net/def/crs/EPSG/0/3857> POINT(414000 6630000)"^^geo:wktLiteral"#;
+    let mixed = [
+        // The spatial index answers these two, and the function is never called.
+        format!("SELECT ?w {{ ?f geo:asWKT ?w FILTER(st:ST_Intersects(?w, {EPSG_3857})) }}"),
+        format!("SELECT ?w {{ ?f geo:asWKT ?w FILTER(st:ST_DWithin(?w, {NEAR_PARIS}, 0.1)) }}"),
+        // Here it is.
+        "SELECT ?d { ?f geo:asWKT ?a . ?g geo:asWKT ?b FILTER(?f != ?g)
+           FILTER(st:ST_Distance(?a, ?b) < 10) }"
+            .to_owned(),
+        format!(
+            "SELECT ?w {{ ?f geo:asWKT ?w FILTER(BOUND(?w) && st:ST_Distance(?w, {EPSG_3857}) < 9) }}"
+        ),
+    ];
+    for query in &mixed {
+        // Twice: a kept answer would lose the warning.
+        for _ in 0..2 {
+            let (warning, rows) = warned(&base, query);
+            let warning = warning.unwrap_or_else(|| panic!("no warning: {query}"));
+            assert!(
+                warning.contains("EPSG:31370") || warning.contains("EPSG:3857"),
+                "{warning}"
+            );
+            assert!(warning.contains("st:ST_Transform"), "{warning}");
+            assert_eq!(rows.lines().count(), 1, "{query}: {rows}");
+        }
+    }
+    // The geof: function transforms: nothing to say, unless the server is strict.
+    let geof =
+        format!("SELECT ?w {{ ?f geo:asWKT ?w FILTER(geof:sfIntersects(?w, {EPSG_3857})) }}");
+    assert_eq!(warned(&base, &geof).0, None);
+    assert!(warned(&strict, &geof).0.is_some());
+    // One system, and rows found: nothing to say either.
+    let one = r#"SELECT ?w { ?f geo:asWKT ?w
+        FILTER(st:ST_DWithin(?w, "POINT(3.72 51.05)"^^geo:wktLiteral, 0.1)) }"#;
+    let (warning, rows) = warned(&base, one);
+    assert_eq!((warning, rows.lines().count()), (None, 2));
+}
+
+/// The warning is about the geometries the query asks for, not about others of the dataset
+/// (#1928).
+#[test]
+fn a_class_in_one_system_gives_no_warning() {
+    let engine = Engine::new_tripletrail();
+    let data = r#"
+@prefix ex: <http://example.com/> .
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+ex:b1 a ex:Bridge ; geo:hasGeometry [ geo:asWKT "POINT(3.72 51.05)"^^geo:wktLiteral ] .
+ex:b2 a ex:Bridge ; geo:hasGeometry [ geo:asWKT "POINT(4.35 50.85)"^^geo:wktLiteral ] .
+ex:t1 a ex:Tunnel ; geo:hasGeometry [ geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149000 170000)"^^geo:wktLiteral ] .
+ex:t2 a ex:Tunnel ; geo:hasGeometry [ geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(249000 170000)"^^geo:wktLiteral ] .
+"#;
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let named = data
+        .replace("\nex:b", "\nex:nb")
+        .replace("\nex:t", "\nex:nt");
+    let turtle = |part: &str| {
+        let lines = named
+            .lines()
+            .filter(|l| l.starts_with('@') || l.contains(part));
+        let body: Vec<&str> = lines.filter(|l| !l.starts_with('@')).collect();
+        format!("GRAPH <urn:{part}> {{ {} }}", body.join("\n"))
+    };
+    engine
+        .update(&format!(
+            "PREFIX ex: <http://example.com/> PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+             INSERT DATA {{ {} {} }}",
+            turtle("Bridge"),
+            turtle("Tunnel")
+        ))
+        .unwrap();
+    let options = Options {
+        threads: 2,
+        ..Options::default()
+    };
+    let server = Server::bind("127.0.0.1:0", [("ds".to_owned(), engine)], options).unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let near = |of: &str| {
+        format!(r#"{of} FILTER(st:ST_DWithin(?w, "POINT(2.35 48.85)"^^geo:wktLiteral, 0.1))"#)
+    };
+    let of = |class: &str| {
+        format!("?f a <http://example.com/{class}> . ?f geo:hasGeometry/geo:asWKT ?w .")
+    };
+    let pairs = |a: &str, b: &str| {
+        format!(
+            "?f a <http://example.com/{a}> ; geo:hasGeometry/geo:asWKT ?w .
+             ?g a <http://example.com/{b}> ; geo:hasGeometry/geo:asWKT ?x .
+             FILTER(?f != ?g) FILTER(st:ST_DWithin(?w, ?x, 0.001))"
+        )
+    };
+    let cases = [
+        (near(&of("Bridge")), false),
+        (near(&of("Tunnel")), true),
+        (near("?f geo:hasGeometry/geo:asWKT ?w ."), true),
+        // What the class is, is not in a triple of a constant.
+        (
+            near(&format!(
+                "VALUES ?c {{ <http://example.com/Bridge> }} ?f a ?c . {}",
+                "?f geo:hasGeometry/geo:asWKT ?w ."
+            )),
+            false,
+        ),
+        (
+            near(&format!(
+                "{{ {} }} UNION {{ {} }}",
+                of("Bridge"),
+                of("Tunnel")
+            )),
+            true,
+        ),
+        // Of a class without geometries nothing was left out.
+        (near(&of("Nothing")), false),
+        (pairs("Bridge", "Bridge"), false),
+        (pairs("Bridge", "Tunnel"), true),
+        (
+            format!(
+                "GRAPH <urn:Bridge> {{ {} }}",
+                near("?f geo:hasGeometry/geo:asWKT ?w .")
+            ),
+            false,
+        ),
+        (
+            format!(
+                "GRAPH <urn:Tunnel> {{ {} }}",
+                near("?f geo:hasGeometry/geo:asWKT ?w .")
+            ),
+            true,
+        ),
+    ];
+    for (body, expected) in cases {
+        let (warning, rows) = warned(&base, &format!("SELECT ?f {{ {body} }}"));
+        assert_eq!(rows.lines().count(), 1, "{body}: {rows}");
+        assert_eq!(warning.is_some(), expected, "{body}: {warning:?}");
+    }
+    for (from, expected) in [
+        ("FROM <urn:Bridge>", false),
+        ("FROM <urn:Tunnel>", true),
+        ("FROM <urn:Bridge> FROM <urn:empty>", false),
+        ("FROM <urn:Bridge> FROM <urn:Tunnel>", true),
+    ] {
+        let body = near("?f geo:hasGeometry/geo:asWKT ?w .");
+        let (warning, _) = warned(&base, &format!("SELECT ?f {from} {{ {body} }}"));
+        assert_eq!(warning.is_some(), expected, "{from}: {warning:?}");
+    }
+}

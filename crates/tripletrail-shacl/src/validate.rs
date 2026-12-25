@@ -4,7 +4,7 @@ use crate::ShaclError;
 use crate::graph::DataGraph;
 use crate::path::{Path, dedup, well_formed_list};
 use crate::report::{
-    ShapeCount, ValidationResult, core_component, fill_messages, template_names, term_hash,
+    Checked, ShapeCount, ValidationResult, core_component, fill_messages, template_names, term_hash,
 };
 use crate::shapes::{
     Component, KIND_BLANK, KIND_IRI, KIND_LITERAL, KIND_TRIPLE, Shape, ShapeId, Shapes, Target,
@@ -79,6 +79,8 @@ pub struct Validator<'a> {
     unique_keys: RefCell<UniqueCounts>,
     /// Per targeted shape, the time [`Validator::report`] took on its focus nodes (#938).
     times: RefCell<FxHashMap<u32, Duration>>,
+    /// The focus nodes [`Validator::report`] checked, by targeted shape.
+    focused: RefCell<FxHashMap<u32, usize>>,
     /// For `sh:uniqueValuesFor`: the target nodes of a shape in the whole data graph.
     all_targets: RefCell<FxHashMap<u32, Rc<FxHashSet<Term>>>>,
     error: RefCell<Option<ShaclError>>,
@@ -112,6 +114,7 @@ impl<'a> Validator<'a> {
             unique_keys: RefCell::default(),
             all_targets: RefCell::default(),
             times: RefCell::default(),
+            focused: RefCell::default(),
             error: RefCell::default(),
             id_plans: RefCell::default(),
             id_subclass: RefCell::default(),
@@ -358,7 +361,7 @@ impl<'a> Validator<'a> {
             }
             let mut passing: FxHashSet<(Term, Term)> = FxHashSet::default();
             let mut failed: FxHashSet<Term> = FxHashSet::default();
-            for chunk in pairs.chunks(SPARQL_BATCH) {
+            for chunk in pairs.chunks(if check.batch { SPARQL_BATCH } else { 1 }) {
                 let mut b = Bindings::new(vec![var("this"), var("value")]);
                 b.rows = chunk
                     .iter()
@@ -455,6 +458,7 @@ impl<'a> Validator<'a> {
                         let shape = self.shapes.get(check.shape);
                         let mut violating: FxHashSet<Term> = FxHashSet::default();
                         let mut rows = self.sparql_results.borrow_mut();
+                        let mut seen: FxHashMap<&Term, usize> = FxHashMap::default();
                         for s in &solutions {
                             let focus = match s.get("this") {
                                 Some(t) if check.batch => t,
@@ -462,6 +466,13 @@ impl<'a> Validator<'a> {
                             };
                             if whole && !among.contains(focus) {
                                 continue;
+                            }
+                            if let Some((skip, keep)) = check.slice {
+                                let n = seen.entry(focus).or_default();
+                                *n += 1;
+                                if *n <= skip || keep.is_some_and(|keep| *n - skip > keep) {
+                                    continue;
+                                }
                             }
                             let value = s
                                 .get("value")
@@ -780,6 +791,7 @@ impl<'a> Validator<'a> {
     /// [`Validator::report`] for the focus nodes of one targeted shape.
     fn report_shape(&self, s: ShapeId, emit: &mut dyn FnMut(ValidationResult<'a>)) {
         if let Some((ids, foci)) = self.focus_ids(s) {
+            self.focused.borrow_mut().insert(s.0, foci.len());
             self.prefetch_ids(ids, s, &foci);
             for f in foci {
                 if !self.check_id(ids, f, s, 0)
@@ -791,11 +803,31 @@ impl<'a> Validator<'a> {
             return;
         }
         let foci = self.focus_nodes(s);
+        self.focused.borrow_mut().insert(s.0, foci.len());
         self.prefetch_for(s, &foci);
         for focus in foci {
             if !self.check_any(&focus, s) {
                 self.explain(&focus, s, 0, &Cell::new(MAX_DETAILS), emit);
             }
+        }
+    }
+
+    /// What [`Validator::report`] checked: unlike [`Validator::shape_counts`], known from the
+    /// run itself, without another walk over the data.
+    pub fn checked(&self) -> Checked {
+        let focused = self.focused.borrow();
+        Checked {
+            shapes: self.shapes.len(),
+            targeted: self
+                .targeted()
+                .iter()
+                .map(|s| (s.0, self.shapes.get(*s)))
+                .filter(|(_, shape)| !shape.deactivated)
+                .map(|(id, shape)| {
+                    let foci = focused.get(&id).copied().unwrap_or(0);
+                    (shape.iri.clone(), foci)
+                })
+                .collect(),
         }
     }
 
