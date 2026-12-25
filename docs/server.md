@@ -4537,7 +4537,7 @@ dataset answers 405.
 - `GET /{ds}/import`: `{"maxBytes", "kept", "schemaTools"}`, the largest file it takes
   (`--max-body`, at most 256 MiB), how many files it keeps, and whether the server runs the
   schema tools (`--schema-tools`).
-- `POST /{ds}/import?name=NAME[&file=ENTRY][&options=…][&geometry=guess][&namespace=IRI]`: the file as the body. `NAME`
+- `POST /{ds}/import?name=NAME[&file=ENTRY][&options=…][&geometry=guess][&decimal=comma|point][&namespace=IRI]`: the file as the body. `NAME`
   (ASCII letters, digits, `.`, `-`, `_`; other names are refused) chooses the format as a file name does; `options` are
   Facade-X options (by default `csv.headers=true` for `.csv` and `.tsv`, with the separator the
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
@@ -4552,6 +4552,11 @@ dataset answers 405.
   columns named `lat` and `lon`, `wkt` or `geometry`, or `x` and `y` (and the like, also in Dutch
   and German), when all values in the first 200 rows are numbers in degrees, or WKT. With
   `options`, `geometry=guess` does the same if they name no `geo.` option.
+  `decimal` is the decimal sign of a CSV file's numbers (#2100). Without it, that is the comma when
+  the cells are separated by `;` or tabs and a column has numbers such as `23,689` and no other
+  text; between commas `1,234` may be a thousand, so the comma has to be asked for. The drafted
+  lift then casts such columns to numbers (`xsd:decimal(REPLACE(STR(…), ",", "."))`), except a
+  column that also has numbers with a point, which stays text.
   Of an archive, `file` names the file in it to read. Without it, a zip or tar with Shapefiles
   is read as its first `.shp`, and another archive gives the names of its files (as one with
   Shapefiles does with the option `archive.matches`, `media-type` or `triplifier`). A `.shp`,
@@ -4561,8 +4566,9 @@ dataset answers 405.
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
   `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
   coordinate system that is [not known](facade-x.md#coordinate-systems), the columns of a CSV
-  file with `;` or tabs whose numbers have a decimal comma: they stay text, #2014, and what the
-  drafted lift does not keep), `coordinates` (the
+  file whose numbers have a decimal comma, and whether they are read as numbers or stay text, and
+  what the drafted lift does not keep), `decimal` (`comma` or `point` for a CSV file, else `null`),
+  `coordinates` (the
   coordinates found in a CSV file, else `null`: `{"options", "columns", "needsCrs"}`, the options
   that read them, and whether they are no degrees and need `geo.crs` with those), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
@@ -6212,8 +6218,12 @@ curl http://localhost:7878/kg/api/openapi.json
     answer reports `columns` (each column's key), `created`, `updated`, `rejected`, `flagged`
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
     id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
-    `warnings` names the columns of a `;` separated file whose numbers have a decimal comma
-    (`23,689`): a key of numbers refuses them, a key of text keeps them as text (#2014).
+    `"decimal": "comma"` or `"point"` in the body is the decimal sign of the numbers (#2100).
+    Without it, that is the comma when the cells are separated by `;` and a column of a key of
+    numbers has values such as `23,689` and no other text. A key of numbers then takes `23,689`
+    as 23.689, unless its column also has numbers with a point; a key of text keeps the text. The
+    answer's `decimal` is the sign that was used, the columns read so have `"decimal": "comma"`,
+    and `warnings` names them, and those whose decimal commas are refused or stay text (#2014).
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
     A column of a link (a key whose values are records of another dataset) takes their IRIs,
     or (#1495) `{"key": "from", "match": "code"}`: each value (each of several, separated by

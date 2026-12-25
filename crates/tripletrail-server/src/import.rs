@@ -53,6 +53,8 @@ struct Upload {
     /// The file read in it, when it is an archive: a Shapefile's `.shp`, or the one asked for.
     entry: Option<String>,
     bytes: Arc<[u8]>,
+    /// Its numbers have a decimal comma (#2100).
+    comma: bool,
     used: Mutex<Instant>,
 }
 
@@ -291,6 +293,7 @@ pub(crate) fn route(
                 &keys,
                 &sample,
                 &graph,
+                upload.comma,
             );
             let body = serde_json::json!({
                 "namespace": namespace,
@@ -368,6 +371,8 @@ pub(crate) fn route(
             let coordinates = text.and_then(|(text, d)| crate::import_coordinates::find(text, *d));
             let commas =
                 text.and_then(|(text, d)| crate::import_coordinates::decimal_commas(text, *d));
+            let asked = crate::decimal_comma::asked(params.get("decimal"))?;
+            let comma = asked.unwrap_or(commas.is_some());
             let guess = params.get("options").is_none() || params.get("geometry") == Some("guess");
             if let Some(c) = &coordinates
                 && guess
@@ -420,6 +425,7 @@ pub(crate) fn route(
                     .map(str::to_owned)
                     .or_else(|| shapefiles.first().cloned()),
                 bytes,
+                comma,
                 used: Mutex::new(Instant::now()),
             };
             let reading = engine
@@ -439,9 +445,14 @@ pub(crate) fn route(
                 &std::collections::HashMap::new(),
                 &sample,
                 &graph,
+                upload.comma,
             );
             let id = random_id()?;
-            let mut said: Vec<String> = commas.into_iter().collect();
+            let mut said: Vec<String> = commas
+                .iter()
+                .filter(|_| !comma)
+                .map(crate::import_coordinates::stay_text)
+                .collect();
             said.extend(d.warnings);
             let body = serde_json::json!({
                 "id": id,
@@ -458,6 +469,7 @@ pub(crate) fn route(
                 "whole": sample.whole,
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
                 "warnings": warnings(&reading, &upload, said),
+                "decimal": delimiter.map(|_| crate::decimal_comma::sign(comma)),
                 "coordinates": coordinates.map(|c| c.json()),
                 "schema": schema(&upload.bytes),
                 // The file is itself a schema the schema tools read (#276).

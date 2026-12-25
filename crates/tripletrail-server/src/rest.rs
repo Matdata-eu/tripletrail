@@ -2825,7 +2825,10 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "written": { "type": "boolean" },
             "detail": { "type": "string" },
             "columns": { "type": "array", "items": { "type": "object", "properties": {
-                "column": { "type": "string" }, "key": { "type": ["string", "null"] } } } },
+                "column": { "type": "string" }, "key": { "type": ["string", "null"] },
+                "decimal": { "enum": ["comma"], "description": "Its numbers were read with a decimal comma" } } } },
+            "decimal": { "enum": ["comma", "point"], "description": "The decimal sign that the numbers were read with" },
+            "warnings": { "type": "array", "items": { "type": "string" } },
             "created": { "type": "integer" },
             "updated": { "type": "integer" },
             "rejected": { "type": "integer" },
@@ -2861,6 +2864,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                     "dataset": { "type": "string", "description": "The dataset, as in /v1/{dataset}" },
                     "csv": { "type": "string", "description": "The file's text" },
                     "columns": { "type": "object", "description": "Per column header: a key, key@lang for a key of texts by language, id, or null to leave it out", "additionalProperties": { "type": ["string", "null"] } },
+                    "decimal": { "type": "string", "enum": ["comma", "point"], "description": "The decimal sign of the numbers in the file; found from them when left out" },
                 },
             } } } },
             "responses": {
