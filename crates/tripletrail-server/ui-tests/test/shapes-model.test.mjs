@@ -257,8 +257,16 @@ test("superclasses that arrive late take no drag and no typed form away (#2177)"
   release();
   await (await answered).finished();
   await page.mouse.move(x + 60, y + 90, { steps: 3 });
+  // How often the page is drawn from the drop on.
+  await page.evaluate(() => {
+    window.drawn = 0;
+    new MutationObserver((l) => { window.drawn += l.flatMap((m) => [...m.addedNodes]).filter((n) => n.querySelector?.(".sdg-box")).length; })
+      .observe(document.body, { childList: true, subtree: true });
+  });
   await page.mouse.up();
   await arrow.first().waitFor({ state: "attached" });
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => window.drawn), 1, "drawn once after the drop");
   const now = await apart();
   const moved = [now[0] - before[0], now[1] - before[1]];
   assert.ok(Math.abs(moved[0] - 60) < 3 && Math.abs(moved[1] - 90) < 3, `moved by ${moved}`);
