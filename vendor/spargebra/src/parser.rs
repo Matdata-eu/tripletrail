@@ -2,7 +2,7 @@
 
 // tripletrail: readable syntax errors (#465).
 use crate::algebra::*;
-use crate::explain::{Unit, explain};
+use crate::explain::{Mistake, Unit, explain};
 use crate::query::*;
 use crate::term::*;
 use crate::update::*;
@@ -203,7 +203,7 @@ fn syntax_error(
     state: &ParserState,
     error: &peg::error::ParseError<LineCol>,
 ) -> SparqlSyntaxError {
-    let (location, message) = explain(text, unit, &state.prefixes, error);
+    let (location, message) = explain(text, unit, &state.prefixes, state.mistake.as_ref(), error);
     SparqlSyntaxErrorKind::Syntax { location, message }.into()
 }
 
@@ -630,8 +630,9 @@ enum SelectionOption {
 }
 
 enum SelectionMember {
-    Variable(Variable),
-    Expression(Expression, Variable),
+    // tripletrail: with where the member starts in the text (#2059).
+    Variable(usize, Variable),
+    Expression(usize, Expression, Variable),
 }
 
 #[derive(Default)]
@@ -708,25 +709,27 @@ fn build_select(
             });
             for sel_item in sel_items {
                 let v = match sel_item {
-                    SelectionMember::Variable(v) => {
+                    SelectionMember::Variable(at, v) => {
                         if with_aggregate && !visible.contains(&v) {
                             // We validate projection variables if there is an aggregate
-                            return Err("The SELECT contains a variable that is unbound");
+                            return Err(state.not_grouped(at, v));
                         }
                         v
                     }
-                    SelectionMember::Expression(expression, variable) => {
+                    SelectionMember::Expression(at, expression, variable) => {
                         if visible.contains(&variable) {
                             // We disallow to override an existing variable with an expression
-                            return Err(
-                                "The SELECT overrides an existing variable using an expression",
+                            let message = format!(
+                                "{variable} already has a value in this query: name the \
+                                 expression with another variable after AS"
                             );
+                            return Err(state.mistake(at, variable, message));
                         }
-                        if with_aggregate && !are_variables_bound(&expression, &visible) {
+                        if with_aggregate
+                            && let Some(v) = unbound_variable(&expression, &visible)
+                        {
                             // We validate projection variables if there is an aggregate
-                            return Err(
-                                "The SELECT contains an expression with a variable that is unbound",
-                            );
+                            return Err(state.not_grouped(at, v.clone()));
                         }
                         p = GraphPattern::Extend {
                             inner: Box::new(p),
@@ -796,17 +799,20 @@ fn build_select(
     Ok(m)
 }
 
-fn are_variables_bound(expression: &Expression, variables: &HashSet<Variable>) -> bool {
+// tripletrail: the first variable that the expression needs and `variables` does not hold (#2059).
+fn unbound_variable<'a>(
+    expression: &'a Expression,
+    variables: &HashSet<Variable>,
+) -> Option<&'a Variable> {
+    let unbound = |e: &'a Expression| unbound_variable(e, variables);
     match expression {
         Expression::NamedNode(_)
         | Expression::Literal(_)
         | Expression::Bound(_)
         | Expression::Coalesce(_)
-        | Expression::Exists(_) => true,
-        Expression::Variable(var) => variables.contains(var),
-        Expression::UnaryPlus(e) | Expression::UnaryMinus(e) | Expression::Not(e) => {
-            are_variables_bound(e, variables)
-        }
+        | Expression::Exists(_) => None,
+        Expression::Variable(var) => (!variables.contains(var)).then_some(var),
+        Expression::UnaryPlus(e) | Expression::UnaryMinus(e) | Expression::Not(e) => unbound(e),
         Expression::Or(a, b)
         | Expression::And(a, b)
         | Expression::Equal(a, b)
@@ -818,20 +824,10 @@ fn are_variables_bound(expression: &Expression, variables: &HashSet<Variable>) -
         | Expression::Add(a, b)
         | Expression::Subtract(a, b)
         | Expression::Multiply(a, b)
-        | Expression::Divide(a, b) => {
-            are_variables_bound(a, variables) && are_variables_bound(b, variables)
-        }
-        Expression::In(a, b) => {
-            are_variables_bound(a, variables) && b.iter().all(|b| are_variables_bound(b, variables))
-        }
-        Expression::FunctionCall(_, parameters) => {
-            parameters.iter().all(|p| are_variables_bound(p, variables))
-        }
-        Expression::If(a, b, c) => {
-            are_variables_bound(a, variables)
-                && are_variables_bound(b, variables)
-                && are_variables_bound(c, variables)
-        }
+        | Expression::Divide(a, b) => unbound(a).or_else(|| unbound(b)),
+        Expression::In(a, b) => unbound(a).or_else(|| b.iter().find_map(unbound)),
+        Expression::FunctionCall(_, parameters) => parameters.iter().find_map(unbound),
+        Expression::If(a, b, c) => unbound(a).or_else(|| unbound(b)).or_else(|| unbound(c)),
     }
 }
 
@@ -1015,6 +1011,8 @@ pub struct ParserState {
     used_bnodes: HashSet<BlankNode>,
     currently_used_bnodes: HashSet<BlankNode>,
     aggregates: Vec<Vec<(Variable, AggregateExpression)>>,
+    // tripletrail: the last mistake found in a query that is well formed (#2059).
+    mistake: Option<Mistake>,
 }
 
 impl ParserState {
@@ -1032,7 +1030,27 @@ impl ParserState {
             used_bnodes: HashSet::new(),
             currently_used_bnodes: HashSet::new(),
             aggregates: Vec::new(),
+            mistake: None,
         }
+    }
+
+    // tripletrail: keeps what is wrong with `variable` in the SELECT member that starts at
+    // `at`, and gives the message the grammar fails with (#2059).
+    fn mistake(&mut self, at: usize, variable: Variable, message: String) -> &'static str {
+        self.mistake = Some(Mistake {
+            at,
+            variable,
+            message,
+        });
+        Mistake::MARK
+    }
+
+    fn not_grouped(&mut self, at: usize, variable: Variable) -> &'static str {
+        let message = format!(
+            "{variable} is used in SELECT but is neither a GROUP BY key nor inside an aggregate: \
+             group by it, or name the expression in GROUP BY with AS"
+        );
+        self.mistake(at, variable, message)
     }
 
     // tripletrail: `name(expr, args…)` as `name(<aggregate_arguments>(expr, args…))`.
@@ -1213,8 +1231,8 @@ parser! {
             "*" { SelectionVariables::Star } /
             p:SelectClause_member()+ { SelectionVariables::Explicit(p) }
         rule SelectClause_member() -> SelectionMember =
-            v:Var() _ { SelectionMember::Variable(v) } /
-            "(" _ e:Expression() _ i("AS") _ v:Var() _ ")" _ { SelectionMember::Expression(e, v) }
+            p:position!() v:Var() _ { SelectionMember::Variable(p, v) } /
+            p:position!() "(" _ e:Expression() _ i("AS") _ v:Var() _ ")" _ { SelectionMember::Expression(p, e, v) }
 
         rule ConstructQuery() -> Query =
             i("CONSTRUCT") _ c:ConstructTemplate() ConstructQuery_clear() _ d:DatasetClauses() _ w:WhereClause() _ g:GroupClause()? _ h:HavingClause()? _ o:OrderClause()? _ l:LimitOffsetClauses()? _ v:ValuesClause() {?
@@ -1257,8 +1275,8 @@ parser! {
                     pattern: build_select(Selection {
                         option: SelectionOption::Default,
                         variables: SelectionVariables::Explicit(p.into_iter().map(|var_or_iri| match var_or_iri {
-                            NamedNodePattern::NamedNode(n) => SelectionMember::Expression(n.into(), variable()),
-                            NamedNodePattern::Variable(v) => SelectionMember::Variable(v)
+                            NamedNodePattern::NamedNode(n) => SelectionMember::Expression(0, n.into(), variable()),
+                            NamedNodePattern::Variable(v) => SelectionMember::Variable(0, v)
                         }).collect())
                     }, w.unwrap_or_default(), g, h, o, l, v, state)?,
                     base_iri: state.base_iri.clone()

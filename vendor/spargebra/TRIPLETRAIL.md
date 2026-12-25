@@ -56,5 +56,11 @@ workspace uses).
     starts (`quiet!` and `expected!`), not where its length ends. The error keeps the form
     `error at LINE:COLUMN: message`.
 
+12. **A variable of the SELECT that is not grouped is named** (#2059; `src/parser.rs`,
+    `ParserState::mistake`, `unbound_variable`; `src/explain.rs`, `Mistake`): the message gives
+    the variable, its position and the rule, and does the same for an `AS` variable that already
+    has a value. A message of the grammar at the end of the text no longer starts with
+    "unexpected end of the text".
+
 To move to a newer spargebra: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test select_star --test sparql_syntax`.
