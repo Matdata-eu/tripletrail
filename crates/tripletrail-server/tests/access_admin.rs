@@ -443,6 +443,107 @@ fn the_last_admin_key_stays_and_ones_own_needs_a_confirmation() {
     assert_eq!(delete(&third_id, "?confirm=self", &third).0, 409);
 }
 
+/// An admin limited to some datasets administers those, and nothing server-wide.
+#[test]
+fn an_admin_limited_to_datasets_administers_only_those() {
+    let dir = tripletrail_testdir::tempdir("access-limited-admin");
+    let base = start(&dir);
+    let path = dir.join("guard.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["auth"]["users"] = json!([{
+        "name": "lee", "groups": ["tripletrail:admin"], "datasets": ["rinf"],
+        "password": tripletrail_server::password::hash("lee-secret").unwrap(),
+    }]);
+    std::fs::write(&path, config.to_string()).unwrap();
+    let post = ureq::post(&format!("{base}/$/access/keys"));
+    let spec = json!({"agent": "https://example.org/people/rinf-admin",
+                      "groups": ["tripletrail:admin"], "datasets": ["rinf"]});
+    let (status, created) = call(as_key(post, "admin"), Some(&spec));
+    assert_eq!(status, 201, "{created}");
+    let (limited, id) = (
+        created["key"].as_str().unwrap(),
+        created["id"].as_str().unwrap(),
+    );
+    let ask = |method: &str, path: &str, key: &str| {
+        call(
+            as_key(ureq::request(method, &format!("{base}{path}")), key),
+            None,
+        )
+    };
+    let before = std::fs::read_to_string(&path).unwrap();
+    // Nothing of the access pages, and nothing else server-wide.
+    let any = json!({"agent": "https://example.org/people/x"});
+    let post = ureq::post(&format!("{base}/$/access/keys"));
+    assert_eq!(call(as_key(post, limited), Some(&any)).0, 403);
+    let put = ureq::put(&format!("{base}/$/access/anonymous"));
+    assert_eq!(
+        call(as_key(put, limited), Some(&json!({"anonymous": false}))).0,
+        403
+    );
+    for (method, path) in [
+        ("GET", "/$/access"),
+        ("DELETE", &format!("/$/access/keys/{id}?confirm=self")),
+        ("GET", "/$/server"),
+        ("GET", "/$/metrics"),
+        ("GET", "/$/limits"),
+        ("PUT", "/$/limits/rinf"),
+        ("POST", "/$/sleep?interval=1"),
+        ("POST", "/$/datasets?name=other&type=mem"),
+        ("POST", "/$/datasets?name=rinf&location=/tmp/rinf"),
+        ("POST", "/$/compact/assets"),
+        ("DELETE", "/$/datasets/assets"),
+    ] {
+        let (status, answer) = ask(method, path, limited);
+        assert_eq!(status, 403, "{method} {path}: {answer}");
+    }
+    let get = ureq::get(&format!("{base}/$/access"));
+    let basic = get.set("Authorization", "Basic bGVlOmxlZS1zZWNyZXQ=");
+    assert_eq!(call(basic, None).0, 403);
+    // Nor a request as someone else.
+    let view = ureq::get(&format!("{base}/rinf/sparql?query=ASK%7B%7D"))
+        .set("X-TripleTrail-View-As", "https://example.org/people/admin");
+    assert_eq!(call(as_key(view, limited), None).0, 403);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+    // It may follow its own dataset (this one has no log to give), not promote it.
+    #[cfg(feature = "replication")]
+    for (method, path, refused) in [
+        ("GET", "/$/replication/rinf", false),
+        ("POST", "/$/replication/rinf/promote", true),
+        ("GET", "/$/replication/assets", true),
+    ] {
+        let (status, answer) = ask(method, path, limited);
+        assert_eq!(status == 403, refused, "{method} {path}: {status} {answer}");
+    }
+
+    // Its own dataset: the pages, the shapes, the data, and what an admin of it does.
+    for (method, path) in [
+        ("GET", "/$/datasets/rinf"),
+        ("GET", "/$/datasets/rinf/shapes"),
+        ("GET", "/$/stats/rinf"),
+        ("GET", "/$/tasks"),
+        ("POST", "/$/compact/rinf"),
+        ("DELETE", "/$/datasets/rinf"),
+    ] {
+        let (status, answer) = ask(method, path, limited);
+        assert!(status < 300, "{method} {path}: {status} {answer}");
+    }
+
+    // It is no other way in: the only admin key without a limit stays.
+    let (status, answer) = ask(
+        "DELETE",
+        &format!("/$/access/keys/{}?confirm=self", &hash("admin")[..8]),
+        "admin",
+    );
+    assert_eq!(status, 409, "{answer}");
+    assert!(answer.to_string().contains("last way in"), "{answer}");
+    // The limited one goes without a question.
+    assert_eq!(
+        ask("DELETE", &format!("/$/access/keys/{id}"), "admin").0,
+        204
+    );
+}
+
 #[test]
 fn an_admin_views_a_dataset_as_someone_else() {
     let dir = tripletrail_testdir::tempdir("access-view");

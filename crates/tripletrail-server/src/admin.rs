@@ -508,6 +508,7 @@ fn describe(state: &State, registry: &Registry, name: &str, detail: bool) -> Opt
         "damagedFile": damaged_file(entry),
         "unionDefaultGraph": entry.engine.union_default_graph(),
         "generatedShapes": crate::shapes::shows_generated(state, entry),
+        "onViolation": crate::on_violation::of(state, entry).name(),
         "entailment": match entry.engine.kept_entailment() {
             Some((graph, regime)) => {
                 json!({"regime": tripletrail::regime_name(regime), "graph": graph.as_str()})
@@ -799,6 +800,14 @@ fn scope<'a>(
     let monitor = caller.in_group(crate::auth::MONITOR);
     let policies = state.auth.as_ref().is_some_and(|a| a.policies_on());
     let get = matches!(method, Method::Get | Method::Head);
+    // An admin limited to some datasets is as their `admins`, and may read their logs for a
+    // replica; the rest of the server is not theirs.
+    let own = caller.in_group(crate::auth::ADMIN)
+        && match rest {
+            ["datasets", name, _, ..] => dataset_admin(name),
+            ["replication", name, ..] => get && dataset_admin(name),
+            _ => false,
+        };
     // The dataset list shows what the caller may read; these show a dataset's admins their own.
     let listing = get && matches!(rest, ["backups-list" | "tasks"] | ["tasks", _]);
     let allowed = match (method, rest) {
@@ -806,7 +815,7 @@ fn scope<'a>(
         | (Method::Post, ["backup", name])
         | (Method::Post, ["compact", name])
         | (Method::Post, ["digest", name])
-        | (Method::Post, ["datasets", name, "entailment"]) => dataset_admin(name),
+        | (Method::Post, ["datasets", name, "entailment" | "on-violation"]) => dataset_admin(name),
         // File names and sizes of the store: its admins only, reads included.
         (_, ["datasets", name, "upgrade"]) => dataset_admin(name),
         (Method::Post, ["diff", name]) => {
@@ -821,7 +830,7 @@ fn scope<'a>(
                     .is_some_and(dataset_admin)
         }
         (Method::Post, ["datasets"]) => new_dataset(),
-        _ if limited => {
+        _ if limited && !own => {
             listing
                 || (get && matches!(rest, ["datasets" | "stats"] | ["datasets" | "stats", _]))
                 || (get && matches!(rest, ["limits", _]))
@@ -1188,6 +1197,9 @@ pub(crate) fn route(
         }
         ["datasets", name, "generated-shapes"] if method == Method::Post => {
             generated_shapes(state, name, params)
+        }
+        ["datasets", name, "on-violation"] if method == Method::Post => {
+            crate::on_violation::set(state, &*resolve(state, name)?, params)
         }
         ["backup", name] if method == Method::Post => backup(state, name, params),
         ["compact", name] if method == Method::Post => compact(state, name),
@@ -1651,6 +1663,7 @@ fn add_dataset(state: &State, params: &Params) -> Result<Reply, HttpError> {
     }
     crate::warm_row_rules(state, &entry);
     crate::shapes::follow_validity(state, &entry);
+    crate::on_violation::follow(state, &entry);
     // A dataset on disk is kept across restarts when the server has a --location for the
     // file (#1570); one in memory has nothing to come back to.
     let kept = entry.location.is_some() && state.options.location.is_some();
@@ -2064,6 +2077,7 @@ fn carry_shapes(state: &State, alias: &str, target: &str) {
                 previous.name, next.name
             );
         }
+        crate::on_violation::follow(state, &next);
     }
 }
 

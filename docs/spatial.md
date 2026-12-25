@@ -334,7 +334,10 @@ a `TripleTrail-Warning` header that names both, the log has the same line, and t
 shows it above the results (#1763). A test that the spatial index answers warns when it finds
 nothing and the geometries that the query asks for are in another system: it looks at the first
 200 of them, without the query's other tests (#1928). The header tells what happened before the
-answer began, so for a long, streamed answer it can miss what a later row does. The spatial index answers these tests the same way (see
+answer began, so for a long, streamed answer it can miss what a later row does. `tripletrail query` writes
+the same text to standard error, once for the query, and the Python package gives it as a
+`UserWarning`, from `Engine.query` (also while its rows are read) and from the queries of
+`tripletrail.connect` (#2032). The spatial index answers these tests the same way (see
 [spatial-index.md](spatial-index.md#crss)). `serve --strict-crs` (`TRIPLETRAIL_STRICT_CRS`) makes
 every mix an error again on every dataset, as before 0.4.0; in the library,
 `engine.with_strict_crs(true)` gives an engine that does (#564). The setting is that engine's

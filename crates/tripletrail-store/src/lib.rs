@@ -413,8 +413,11 @@ struct Touched {
 /// Commits larger than this are not kept for [`Store::touched_between`].
 const TOUCHED_QUADS: usize = 1 << 16;
 
-/// How many commits [`Store::touched_between`] can look back over.
+/// How many commits [`Store::touched_between`] can look back over: this many whatever their
+/// size, and up to [`TOUCHED_SMALL_COMMITS`] that changed few quads together (a stream of
+/// small writes between two reads of what is derived from the data, #1732).
 const TOUCHED_COMMITS: usize = 64;
+const TOUCHED_SMALL_COMMITS: usize = 4096;
 
 /// A triple term of the dictionary and the ids of its parts ([`Snapshot::triple_terms`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1345,8 +1348,13 @@ impl Store {
                 triples,
             });
         }
-        while touched.len() > TOUCHED_COMMITS {
-            touched.pop_front();
+        if touched.len() > TOUCHED_COMMITS {
+            let mut kept: usize = touched.iter().map(|t| t.triples.len()).sum();
+            while touched.len() > TOUCHED_COMMITS
+                && (touched.len() > TOUCHED_SMALL_COMMITS || kept > TOUCHED_QUADS)
+            {
+                kept -= touched.pop_front().map_or(0, |t| t.triples.len());
+            }
         }
     }
 

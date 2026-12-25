@@ -52,7 +52,9 @@ with it (see [Ship the command in another image](guide/13-production.md#ship-the
 Every dataset `{ds}` has these endpoints, at the same paths as on Fuseki, so clients written
 for Fuseki or oxigraph-server work unchanged:
 
-- `/{ds}/query`: `GET ?query=`, `POST` form or `application/sparql-query`. Results as JSON
+- `/{ds}/query` and `/{ds}/sparql`: `GET ?query=`, `POST` form or `application/sparql-query`.
+  They take queries only, as on Fuseki: an update is answered 400 as a form and 415 as
+  `application/sparql-update`, and the message names `/{ds}/update`. Results as JSON
   (default), XML, CSV, TSV, a text table (`text/plain`, with the columns measured on the first
   1,000 rows) or GeoParquet by `Accept` (or `?format=json|xml|csv|tsv|text|parquet`; `output=`
   is the same parameter);
@@ -76,7 +78,7 @@ for Fuseki or oxigraph-server work unchanged:
   aggregate, an update sent as a query (`error at 1:22: unknown prefix foo: in
   foo:bar; declare it with PREFIX foo: <…>`). Otherwise it names the token the parser stopped
   at and the keywords it expected there.
-- `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}/sparql` and `/{ds}` take both.
+- `/{ds}/update`: `POST` form or `application/sparql-update`. `/{ds}` takes queries and updates.
   `/{ds}` also takes the Graph Store requests of `/{ds}/data` (below), as on Fuseki, whose Java
   client sends everything there: a `POST` of RDF, `PUT`, `DELETE`, and a `GET` with `?default` or
   `?graph=`. A `GET` of `/{ds}` alone is the service description, unless `Accept` names a format
@@ -129,6 +131,7 @@ for Fuseki or oxigraph-server work unchanged:
   parsed in full before anything is written, so a body with a syntax error is answered with
   400 and changes nothing (`PUT` does not empty the graph). A triple term nested more than 128
   levels deep is such an error, in every format (in Thrift and Protobuf, more than 64). `--max-upload` (bytes) caps its size.
+  It may be gzipped, sent with `Content-Encoding: gzip` (see **Body limits** below).
   An upload of up to 100,000 quads is one transaction: a `PUT` replaces the graph at once
   (readers never see it empty), and the spatial index and cached counts are updated rather
   than rebuilt. So is a `PUT` of up to 1,000,000 quads that replaces a graph holding quads on
@@ -145,7 +148,8 @@ for Fuseki or oxigraph-server work unchanged:
   (Turtle by default, or any RDF format by `Accept`): the languages, result and input
   formats, every extension function and aggregate the engine registers, the built-in SERVICEs
   (`pgr`, `st`, `path`, `window`: each an `sd:Service` of its own that supports SPARQL 1.1
-  Query), and the named graphs. It passes the W3C Service Description tests. It is generated from the engine's registries, so new
+  Query), and the named graphs. SPARQL Update is among the languages of `/{ds}/update` and
+  `/{ds}` only, and not when the dataset is read-only. It passes the W3C Service Description tests. It is generated from the engine's registries, so new
   functions appear without anyone writing them down. A browser (`Accept: text/html`) is sent
   to the UI.
 - `/.well-known/void` (every dataset) and `/{ds}/void`: [VoID](https://www.w3.org/TR/void/)
@@ -575,7 +579,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   long request on a small machine doesn't hold up the others) is the number of worker threads
   that answer requests, and also
   the number of write threads that the requests taking a dataset's writer lock are handed to,
-  where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to `…/sparql` or the
+  where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to the
   dataset with `Content-Type: application/sparql-update`), an RDF Patch, a Graph Store write
   (`…/data`) and a REST API write. Writes to a dataset wait for one another, and a few slow
   ones (with a kept entailment, say) would otherwise hold every worker while reads queue
@@ -863,6 +867,7 @@ admin token is accepted there too. Queries need no token.
 | `POST /$/datasets/{name}/snapshot?location=` | save the dataset as a new dataset directory |
 | `POST /$/datasets/{name}/entailment?entailment=rdfs\|owl-rl\|none` | start keeping the RDFS or OWL 2 RL entailment (entailing once; `entailmentGraph=` as above) or stop. A graph that holds triples (and is not the one kept now) is refused with 409, because entailing replaces its content; give `replace=true` to replace it, as after a restart when it holds the old entailment. Moving it to another graph empties the old one. Stopping leaves the graph as it is, as data that no longer follows writes (`DROP GRAPH` it if it should go). A dataset on disk made or attached through `POST /$/datasets` keeps the setting across restarts ([in `.datasets.json`](#datasets-and-aliases-kept-across-restarts)); for a dataset of the start flags, give `--rdfs` or `--owl-rl` to keep it |
 | `POST /$/datasets/{name}/generated-shapes?generatedShapes=true\|false` | show every class in the data (`true`, the default) or only the classes that a node shape of the dataset's pack, own set or data targets (`false`; #1481): the generated node shapes of the others are hidden from every reader, as if each were named with `tts:hidesGenerated`. A declared class keeps what its generated shape found (geometry, value lists, counts); SPARQL and the data are unchanged. Readers see the change at their next request. Kept in the dataset's shapes folder (`settings.json`), so a restart, a copy, a snapshot and a store backup (`kind=store`) with its restore keep it, as they keep the own shapes (an N-Quads backup holds the data only); `GET /$/datasets/{name}` shows it as `generatedShapes`, and the `TripleTrail-Shapes` header of `…/shapes` adds `generatedShapes=false` |
+| `POST /$/datasets/{name}/on-violation?onViolation=refuse\|flag` | refuse the writes that add a violation of the dataset's shapes, or let them pass (`flag`, the default): see [Refusing writes that break the shapes](#refusing-writes-that-break-the-shapes) (#1660) |
 | `POST /$/backup/{name}` | write `<name>_<date>_<time>.nq.gz` to the backup directory in the background; 202 with a task id. The backup holds exactly what was committed when it started. With `kind=store`, write `<name>_<date>_<time>.store` instead: a copy of the dataset's store (see below) |
 | `GET /$/backups-list` | backup files, each with its kind (`nquads` or `store`), dataset, time and size |
 | `POST /$/backups/{file}/verify` | check a backup in the background; 202 with a task id, whose `quads` is what the backup holds |
@@ -872,6 +877,84 @@ admin token is accepted there too. Queries need no token.
 | `POST /$/datasets/{name}/upgrade[?dry=true]` | rewrite the files of older versions of the dataset's store in a new checkpoint, in the background, while the dataset keeps answering and taking writes, keeping a restore point first: 202 with a task id, whose `store` is what `store info` says afterwards (#516). `dry=true` answers the plan and changes nothing. A plan with a store format step, or a read-only dataset, answers `409`: run `tripletrail store upgrade` with the server stopped. Needs the admin token, or the dataset's admins |
 | `GET /$/tasks`, `GET /$/tasks/{id}` | background tasks and how they ended |
 | `GET /$/stats`, `GET /$/stats/{name}` | requests (Fuseki's keys), queries, updates, uploads, failures, triples, graphs, size on disk, memory-mapped bytes, last write, last swap, result cache hits and misses (`resultCache`), the last count of dead terms (`deadTerms`) and the dictionary's compactions (`compactions`, and what the next one waits for, `compactionWaits`, see [Operations](#operations)) |
+
+### Refusing writes that break the shapes
+
+A dataset's shapes report on its data and don't stop a write. With `onViolation=refuse`
+(#1660) a write that adds a violation is refused as a whole, and nothing of it is written:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  'http://localhost:7878/$/datasets/ds/on-violation?onViolation=refuse'
+```
+
+Setting it needs the right to change the dataset's shapes: its admins or the admin token. The
+setting is kept in the dataset's shapes folder (`settings.json`), like `generatedShapes`, so a
+restart, a copy, a snapshot and a store backup keep it, and after a
+[swap](#releasing-a-new-version-without-downtime) the new dataset has it with the shapes.
+`GET /$/datasets/{name}` shows it as `onViolation`. A dataset in memory needs a server with
+`--location` to keep it in (`409` without).
+
+**What is checked**
+
+- **Shapes:** the dataset's [pack](#shape-packs), the [shapes in its data](#shapes-in-the-data)
+  and its [own set](#a-datasets-own-shapes). Generated shapes never refuse a write: they
+  describe the data as it is. A change of the shapes holds from the next write on. Whoever may
+  write shapes in the data can change what is refused, so limit who writes to that graph.
+- **Data:** the default graph, or all graphs with `unionDefaultGraph`.
+- **Severity:** only `sh:Violation`, the default. A warning or an info never refuses a write.
+- **Only what the write adds:** a violation that was there before is no reason to refuse, so
+  the setting can go on over data with errors, and a write that repairs one of two is accepted.
+  Setting it doesn't validate the data: [validate](#shacl-service) first to know its state.
+- **The whole write:** an update of several operations, a patch or a load is judged by what it
+  leaves, so an operation may break a shape that a later one repairs.
+- A write that changes the shapes in the data is judged by the shapes as they were before it.
+  One that leaves them impossible to read is refused, as no later write could be checked.
+
+**What is refused:** SPARQL Update, [RDF Patch](#endpoints) and the Graph Store Protocol answer
+
+| Status | When |
+|---|---|
+| `422` | the write adds a violation, or leaves the shapes impossible to read |
+| `413` | a load of more than 100,000 triples, which can't be checked in one request. Load it into a new dataset, validate that and swap the alias, or set `onViolation=flag` for the load |
+| `503` | the check took longer than the request's time limit |
+
+The `422` is `application/problem+json`. It lists at most 100 violations; `resultCount` counts
+them all:
+
+```json
+{ "type": "about:blank", "title": "The write breaks the shapes of the dataset", "status": 422,
+  "detail": "Nothing was written: …", "resultCount": 1, "truncated": false,
+  "errors": [ { "focusNode": { "type": "uri", "value": "http://example.com/cat" },
+                "resultPath": "<http://example.com/name>",
+                "shapeIri": "http://example.com/PersonShape-3f9c0a7d51e2b864",
+                "sourceConstraintComponent": { "type": "uri", "value": "http://www.w3.org/ns/shacl#MinCountConstraintComponent" },
+                "messages": [ "A person has a name" ] } ] }
+```
+
+`judgedNode` is the node the write affected, when it is not the focus node itself. With an RDF
+type first in `Accept`, such as `text/turtle`, the answer is a SHACL report instead.
+
+The check reads all the data, whatever the caller may read. A caller who may not read
+everything gets a violation's nodes and values only where the write itself named them or where
+they may read them; otherwise the violation has its shape and message alone. That a write is
+refused still tells something: with a shape that keeps emails unique, a caller who may add a
+person learns that an email is taken, though not by whom.
+
+**What it costs:** a write checks only the nodes it can affect. Shapes with `sh:sparql` can make
+it check many more, and [rules](validation-and-reasoning.md#shacl-af-rules) run before and after
+a write that changes what they read. The answer to setting `refuse` names those shapes as
+`slowShapes`, each with a `reason`: `sparql` or `rules`. Shapes that can't be read are a `409`,
+and the setting stays as it was.
+
+**What else writes**
+
+- The REST and GraphQL APIs, the RDF4J API, pipelines, lifting and the server's own jobs write
+  through the same check, so nothing passes it, but they answer with a plain message instead of
+  the list of violations.
+- A [pipeline](#pipelines) step with `clear: true` fails on such a dataset before it empties the
+  graph, because the data that follows could be refused.
+- `tripletrail load`, `pipeline run` and other commands on the dataset's directory don't check.
 
 ### Dataset profile
 
@@ -2060,7 +2143,8 @@ kind key naming its files (a file, a folder, or a list), relative to the `pipeli
 
 Every step may also have `name` (its number and kind by default), `graph` (the graph it writes or
 exports; an update names its own), `clear: true` (drop `graph` before the step, so running it
-again replaces what it wrote), `variables:` (a map of name to value that this step binds over the
+again replaces what it wrote; refused on a dataset that
+[refuses writes](#refusing-writes-that-break-the-shapes)), `variables:` (a map of name to value that this step binds over the
 parameters, with `${name}` in a value being a parameter's value) and `timeout` (seconds). `parameters:` gives defaults for
 parameters, which `-v name=value` overrides; they bind as for `tripletrail lift`: `?_name` is the
 literal value, `?_name_iri` the IRI, `?_name_number` the number, in lift queries, updates and
@@ -2260,7 +2344,8 @@ tripletrail serve --location /replica --follow kg=http://leader:7878/kg --follow
 
 `--follow NAME=URL` (`TRIPLETRAIL_FOLLOW`, comma-separated) names the dataset the replica
 serves and the leader's dataset URL; `--follow-token` (`TRIPLETRAIL_FOLLOW_TOKEN`) is the
-leader's admin token, or an API key of its `tripletrail:admin` group with `--auth-config`. The
+leader's admin token, or an API key of its `tripletrail:admin` group with `--auth-config` (one
+limited to `datasets` that cover the dataset is enough). The
 replica first copies a base backup of the dataset into `--location` (`NAME.r1`); the dataset
 is served once it is in place, and `/$/ready` answers `503` (listing it under `copying`) until
 then. While the leader cannot be reached or has no such dataset yet (both started together,
@@ -3021,6 +3106,11 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   `datasets.<name>.admins` lists agents or groups that may detach, back up, compact, upgrade
   and swap that dataset, and create a dataset of that name; snapshots to a server path,
   opening a directory of the server and everything server-wide stay with `tripletrail:admin`.
+- A key or user in `tripletrail:admin` with `datasets` of its own administers those datasets only,
+  as if it were in their `admins`. It can also follow them as a replica (`--follow-token`), but
+  not promote one. The access pages, `/$/server`, `/$/metrics`, changes of `/$/limits`,
+  running a request as someone else ("view as") and everything else server-wide need an admin
+  without `datasets`.
 - A key of `datasets` that ends in `*` is a name pattern (#1535): `net*` covers every dataset
   (and alias) whose name starts with `net`. A dataset's own entry wins, then the longest
   pattern that covers it, then the top-level `policies`; a `*` anywhere else stops the server
@@ -3260,7 +3350,8 @@ longer parses keeps the previous configuration and the error goes to standard er
 
 ### The access admin API
 
-Server admins (`tripletrail:admin`) read and change who may do what under `/$/access` (#205),
+Server admins (`tripletrail:admin`, not limited to `datasets`) read and change who may do what
+under `/$/access` (#205),
 the API the access pages use:
 
 - `GET /$/access`: for each dataset, its policies (as JSON: `id`, `agents`, `groups`,
@@ -3323,7 +3414,7 @@ the API the access pages use:
   answer (201, `{"id", "key"}`) shows once. Only its SHA-256 hash goes into the configuration's
   `apiKeys`. An `expires` in the past is a 400. `DELETE /$/access/keys/{id}` revokes the key with
   that id; 409 for a built-in token (`--admin-token`, `--update-token`) or an id that is the start
-  of several hashes. Two more are a 409 (#2103): the last key that gives `tripletrail:admin`, when no
+  of several hashes. Two more are a 409 (#2103): the last key that gives `tripletrail:admin` without a limit to `datasets`, when no
   user with a password and no `--admin-token` gives it either, and the key of the request itself,
   unless `?confirm=self` is there. An admin who signed in through a proxy or an identity provider
   may revoke the last key. The overview shows when each key was last used since the server
@@ -3374,7 +3465,7 @@ A server admin can run a request as someone else, to check what they see ("view 
 header `X-TripleTrail-View-As` names an agent IRI (or `anonymous`) and
 `X-TripleTrail-View-As-Groups` that caller's groups, separated by commas. The request then has
 exactly that caller's access, and none of the admin's own (so `/$/` admin pages answer 403).
-A caller outside `tripletrail:admin` sending the header gets 403.
+A caller outside `tripletrail:admin`, or limited to `datasets`, sending the header gets 403.
 
 Once one dataset has policies, every dataset without any is closed to all but admins: give
 each dataset its policies before opening one to the public.
@@ -3721,6 +3812,10 @@ version.
   and `--max-upload` bytes for a Graph Store upload (no limit by default); larger bodies get
   413. An upload is parsed in full before the graph changes, so a body with an error leaves
   the data as it was.
+- **Gzipped bodies**: any request may send its body gzipped, with `Content-Encoding: gzip`, as
+  Fuseki takes it (#2080). The limits above hold for what it unpacks to. Without
+  `--max-upload`, a gzipped upload may unpack to 1 GiB, or to 100 times its own size if that is
+  more. Another `Content-Encoding` (`deflate`, `br`, `zstd`) answers 415.
 - **Per-dataset limits**: `--limits FILE` (`TRIPLETRAIL_LIMITS`) sets limits per dataset, so
   one busy dataset cannot take the whole server. The JSON file has a `default` entry and one
   per dataset name under `datasets`; a dataset's entry overrides `default`, and what neither
@@ -6643,7 +6738,8 @@ node already stored, give it an IRI, or load its triples in one file.
   `xml`; `ttl`, `nt`, `nq`, `trig`, `rdf`, `jsonld`, `rj`, `trix`, `trdf`, `prdf`) or the extension of `--output` says
   otherwise. `--union-default-graph` queries the union of all graphs, as on the server, and
   `--text-properties IRI` (repeated, or a comma-separated list) indexes more properties for
-  full-text search, as `serve --text-properties` does for a dataset.
+  full-text search, as `serve --text-properties` does for a dataset. What the server says in
+  `TripleTrail-Warning` (geometries in two coordinate systems) goes to standard error.
 - `tripletrail update --update U` runs an update. A dataset folder keeps the changes. With
   `--data`, the dataset after the update is written to `--output` (or as N-Quads to standard
   output). The number of quads before and after goes to standard error.

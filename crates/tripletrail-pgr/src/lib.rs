@@ -24,6 +24,7 @@
 //! and run in the same SERVICE. Each name is read in [`TT`], [`PGR`] and [`RAIL`] alike.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod affected;
 pub mod bound;
 mod constraint;
 mod geometry;
@@ -39,7 +40,7 @@ mod vrp;
 
 pub use network::{
     BuildStats, Constrained, DEFAULT_NETWORK_BUDGET, Extras, FilterReads, Network, NetworkCache,
-    NetworkInfo, predicates_read,
+    NetworkInfo, Renewed, predicates_read,
 };
 pub use request::{OWN_FUNCTIONS, OWN_NAMES, PgrFunction, Request, takes_limit};
 pub use service::{PgrError, PgrService, QueryStats};
