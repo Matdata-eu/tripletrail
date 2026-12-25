@@ -37,10 +37,9 @@ cosign verify ghcr.io/matdata-eu/tripletrail:<tag> \
 docker buildx imagetools inspect ghcr.io/matdata-eu/tripletrail:<tag> --format '{{ json .SBOM }}'
 ```
 
-The Helm chart, `oci://ghcr.io/matdata-eu/charts/tripletrail`, is signed the same way by
-`helm.yml` (`--certificate-identity-regexp
-'^https://github.com/Matdata-eu/tripletrail/.github/workflows/helm.yml@'`), and the release
-binaries by `release.yml` (see [Check a download](guide/01-install.md#check-a-download)).
+The release binaries are signed the same way by `release.yml` (see [Check a
+download](guide/01-install.md#check-a-download)). The Helm chart is not published: [install it
+from a checkout](../deploy/helm/tripletrail/README.md) of a release.
 
 A version tag (`v1.2.3`) publishes `1.2.3`, `1.2` and `latest`. Every merge to `main` publishes `main` and
 `sha-<commit>`: the next release as it stands, for trying new features, not for production. Another image can copy the

@@ -2,26 +2,22 @@
 
 Runs `tripletrail serve` with its datasets on a persistent volume.
 
+The chart is not published in a registry. Install it from a checkout of a release, with the image
+of the same release:
+
 ```sh
-helm install mg deploy/helm/tripletrail --set adminToken.value="$(openssl rand -hex 32)" \
-  --set updateToken.value="$(openssl rand -hex 32)"
+git clone --depth 1 --branch v0.7.0 https://github.com/Matdata-eu/tripletrail
+cd tripletrail
+helm install mg deploy/helm/tripletrail --set image.tag=0.7.0 \
+  --set adminToken.value="$(openssl rand -hex 32)" --set updateToken.value="$(openssl rand -hex 32)"
 helm test mg
 kubectl port-forward svc/mg-tripletrail 7878:7878   # web UI at http://localhost:7878/
 ```
 
-The chart is also published as `oci://ghcr.io/matdata-eu/charts/tripletrail`. It will be
-signed with cosign once the repository is public; the `cosign verify` below is for then:
-
-```sh
-helm install mg oci://ghcr.io/matdata-eu/charts/tripletrail --version 0.7.0 \
-  --set adminToken.value="$(openssl rand -hex 32)" --set updateToken.value="$(openssl rand -hex 32)"
-cosign verify ghcr.io/matdata-eu/charts/tripletrail:0.7.0 \
-  --certificate-identity-regexp '^https://github.com/Matdata-eu/tripletrail/.github/workflows/helm.yml@' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-```
-
-The image is private while the repository is: add a pull secret for ghcr.io
-(`imagePullSecrets: [{name: ghcr}]`).
+For another release, change both versions. Without `image.tag` the chart runs the image `main`,
+the next release as it stands, which is not for production. The image is public, so it needs no
+pull secret; `imagePullSecrets` is there for a private mirror.
+[Its signature](../../../docs/server.md#quick-start) can be checked before you install it.
 
 ## What it creates
 
@@ -126,7 +122,8 @@ takes its writes; the others follow it. When the leader goes away, the member wi
 data takes over within about ten seconds, and no write that was answered `200` is lost.
 
 ```sh
-helm install mg deploy/helm/tripletrail --set failover.enabled=true --set 'datasets={rail}' \
+helm install mg deploy/helm/tripletrail --set image.tag=0.7.0 \
+  --set failover.enabled=true --set 'datasets={rail}' \
   --set adminToken.value="$(openssl rand -hex 32)" --set updateToken.value="$(openssl rand -hex 32)"
 kubectl port-forward svc/mg-tripletrail-leader-rail 7878:7878   # rail's leader
 ```
