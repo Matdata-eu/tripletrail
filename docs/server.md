@@ -1673,7 +1673,8 @@ curl -X POST -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/jso
   stopped before it was done), `before` and `after` (how many results each set gives), and
   `new` and `gone`: results told apart by their
   [finding key](validation-and-reasoning.md#finding-keys) (focus node, path, value, source
-  shape by its stable IRI, constraint component and severity). In the answer, a blank source
+  shape by its stable IRI, constraint component and severity). A listed result also has its `messages`
+  (#2026), each a `text` and, when it has one, a `language`. In the answer, a blank source
   shape is written out, IRIs are as they are and other terms as in N-Triples. The rows by shape
   give a shape without an IRI a `label` too, its node shape and its name or path ("Section › Maximum speed", #1741). With them come `newByShape` (the 20 shapes with the most new results) and
   `newResults` (the first 20), `goneByShape` and `goneResults` (the same for gone results,
@@ -4014,7 +4015,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   per class with its count, largest first, from `/{ds}/search/classes` (the shapes' names,
   counts kept per data version, so no live `COUNT` on a large dataset); a chip lists 50 of its
   instances and narrows the search to it (#1108). Under the graph a legend gives each class
-  drawn (by a node's first class) its colour and count: a click highlights its nodes, *×* hides
+  drawn (by a node's most specific class by `rdfs:subClassOf`, else the first by IRI, as on its
+  describe page, #2037) its colour and count: a click highlights its nodes, *×* hides
   it (`hideClasses`). Clicking a node opens its links: up to 8 per predicate and direction are drawn, the
   rest stay in a group box (`has (9,950 more)`) that shows 50 more at each click. A node's
   small groups come in one query with their labels and classes; its new neighbours are placed
@@ -5971,7 +5973,7 @@ curl http://localhost:7878/kg/api/openapi.json
     single-valued keys of literals, matched as literals of the key's datatype (texts by
     language by their text). A value no record has, or more than one has, rejects its row with
     `errors` (`"no Station has code XYZ"`, `"2 records of Station have label Mechelen"`), in
-    the dry run too; the other rows are then checked as a dry run and not written. A match key the
+    the dry run too, next to what is wrong with its other cells (#2021); the other rows are then checked as a dry run and not written. A match key the
     target does not have, or a match on a key that is no link, is a 400. `/{ds}/search/classes`
     lists a link key's match keys as `match`.
     `geometry` (#1496) makes the records' geometry from columns: `{"lat": …, "lon": …}` (WGS 84

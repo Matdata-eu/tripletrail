@@ -720,8 +720,11 @@ fn node_shapes(graph: &Graph) -> Vec<NamedOrBlankNode> {
         .triples_for_predicate(&sh("property"))
         .filter_map(|t| node_of(t.object))
         .collect();
+    // Nor is a blank node that another shape holds: a member of `sh:or`, the shape of `sh:not`,
+    // `sh:node` or `sh:qualifiedValueShape` (#2018). It has no address of its own.
+    let held = |n: &NamedOrBlankNode| matches!(n, NamedOrBlankNode::BlankNode(b) if graph.triples_for_object(b).next().is_some());
     for n in typed.chain(others) {
-        if !out.contains(&n) && !properties.contains(&n) {
+        if !out.contains(&n) && !properties.contains(&n) && !held(&n) {
             out.push(n);
         }
     }

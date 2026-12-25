@@ -543,6 +543,16 @@ version by name. No change to the store format is planned between this candidate
   (`TimeoutError`, or a `TripleTrailError` with `timedOut`). It was a network error. An answer that
   breaks off for another reason is a `RemoteError` or a `TripleTrailError` (#2040).
 - Python: `RemoteDataset.load` uses `base_iri` for TriG and N-Quads too (#2041).
+- Shapes page: shapes inside another shape, such as the members of `sh:or`, are no longer listed as
+  "(unnamed shape)" (#2018). A shape without a label is named by its IRI, with its class next to it,
+  so that several shapes of one class differ, and a deactivated shape says so in the tree (#2089).
+- Shapes page and `shapes/edit?validate=true`: each validation result has the `sh:message` of its
+  shape, for SPARQL constraints too (#2026).
+- CSV import: a row whose link matches no record also reports what is wrong in its other cells
+  (#2021).
+- Explore: the view moves to a found path and to the nearest results when they are outside it, and
+  keeps what was in view when the map opens (#2036). A node takes its colour and its place in the legend
+  from its most specific class, and its describe page names that class first (#2037).
 
 ## 0.7.0 - 2026-12-23
 

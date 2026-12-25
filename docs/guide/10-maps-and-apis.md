@@ -2746,6 +2746,11 @@ or property, and opens the areas with a match. The arrow keys move through the t
 opens an area or a shape's property shapes, Left closes it, Enter opens what is picked. On a
 phone a list to pick from takes the tree's place.
 
+A shape goes by its label or name, else by the last part of its IRI with the class it targets
+next to it (`PersonShape · Person`), so several shapes of one class can be told apart. One that is
+switched off says *deactivated*. Shapes written inside another one, such as the members of
+`sh:or`, are in the Turtle of the shape that holds them.
+
 A line at the top says whether the classes without a shape are shown, and how many there are:
 "Classes without a shape: shown (12)", or "not shown (12 in the data)" for a dataset that shows
 only the classes with shapes. Its button switches it (`generatedShapes`, above). While they are
@@ -3169,7 +3174,8 @@ property's `profiled`.
 Before you keep a change to what validation checks, see what it would find. `dry=true` with
 `validate=true` validates the data with the shapes as they are and as the change would make
 them, saves nothing, and answers how many results are `new` and `gone`, by shape
-(`newByShape`, `goneByShape`), with the first of them (`newResults`, `goneResults`). Two
+(`newByShape`, `goneByShape`), with the first of them (`newResults`, `goneResults`), each with the
+messages of its shape. Two
 stations, Leuven and Liège, have two-letter codes, which the pattern above reports. This asks
 what allowing two or three capitals would change:
 

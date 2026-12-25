@@ -1182,6 +1182,7 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .shapes-grid .kind-shape { white-space: nowrap; }
 .shapes-grid input[type=text] { min-width: 7em; }
 .shapes-grid input[type=number] { width: 5em; }
+.shapes-off > .shapes-item-row > .shapes-item-title { color: var(--text-2); font-style: italic; }
 .shapes-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shapes-badges { display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
 .shapes-layer { display: inline-block; padding: 0 6px; border-radius: 10px; font-size: 12px; font-weight: normal; background: var(--surface-2); color: var(--text-2); }
