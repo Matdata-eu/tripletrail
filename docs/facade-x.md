@@ -347,7 +347,9 @@ data), `spreadsheet.ignore-columns-with-no-header`, `spreadsheet.evaluate-formul
 false: a formula cell gives its formula, `A2+B2`; true gives the value saved in the file,
 which is what Excel computed, not a new evaluation). Headers are counted from column A and
 data cells from the row's first cell, as SPARQL Anything does, so a header row and data rows
-starting in different columns do not line up. Numbers are `xsd:double` written as Java does
+starting in different columns do not line up: a row whose first cell is empty has its other
+values one column off. `spreadsheet.align-headers=true` (not in SPARQL Anything) counts a row's
+cells from column A too, so that each value is under its own header. Numbers are `xsd:double` written as Java does
 (`1.0`, `1.5E10`); dates are `2020-01-31T00:00:00Z` as plain strings.
 
 `spreadsheet.composite-values=true` makes each cell a container, as SPARQL Anything does:

@@ -596,8 +596,9 @@ fn values_that_do_not_fit_their_columns_type_keep_their_text() {
     let triples = lifted(&base, upload["id"].as_str().unwrap(), query, "urn:x:two");
     let v: Vec<&String> = triples.iter().filter(|t| t.contains("two/v>")).collect();
     assert_eq!(v.len(), 7, "{v:?}");
+    // The `x` among them stays text (#2049).
     let integers = v.iter().filter(|t| t.contains("#integer>")).count();
-    assert_eq!(integers, 2, "{v:?}");
+    assert_eq!(integers, 6, "{v:?}");
 }
 
 /// Ordinary text does not break the draft (review of #293): a character across a byte the
@@ -1135,4 +1136,217 @@ fn a_csv_file_with_coordinates_is_drafted_with_geometries() {
         let upload: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(upload["options"], options);
     }
+}
+
+/// #2046: a key that repeats, or is empty, after the first thousand rows is no key.
+#[test]
+fn rows_that_share_a_key_do_not_become_one_record() {
+    let base = start();
+    let csv: String = (0..1500)
+        .map(|i| match i {
+            1200 => format!("s7,Site {i}\n"),
+            1300 | 1301 => format!(",Site {i}\n"),
+            _ => format!("s{i},Site {i}\n"),
+        })
+        .collect();
+    let csv = format!("id,name\n{csv}");
+    let upload = imported(&base, "/kg/import?name=sites.csv", csv.as_bytes());
+    assert_eq!(upload["kinds"][0]["key"], Value::Null);
+    assert_eq!(upload["warnings"], serde_json::json!([]));
+    let count = |graph: &str| {
+        ask(
+            &base,
+            &format!(
+                "SELECT (COUNT(DISTINCT ?s) AS ?records) (COUNT(?n) AS ?names) {{ GRAPH <{graph}> {{ ?s <https://data.example.org/src/sites/name> ?n }} }}"
+            ),
+        )
+    };
+    assert_eq!(count("urn:g"), "records,names\r\n1500,1500\r\n");
+
+    // Chosen all the same: the answer says what happens, and a row without a key stays apart.
+    let id = upload["id"].as_str().unwrap();
+    let (code, body) = post(
+        &base,
+        &format!("/kg/import/{id}/draft"),
+        br#"{"keys": {"sites": "id"}}"#,
+    );
+    assert_eq!(code, 200, "{body}");
+    let drafted: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        drafted["warnings"],
+        serde_json::json!([
+            "sites: id is no key: 2 rows have a value that another has too, and those with the same value become one record",
+            "sites: id is no key: 2 rows have no value for it, and the IRI comes from the row number",
+        ])
+    );
+    lifted(&base, id, drafted["query"].as_str().unwrap(), "urn:keyed");
+    assert_eq!(count("urn:keyed"), "records,names\r\n1499,1500\r\n");
+    let without = ask(
+        &base,
+        "SELECT ?s { GRAPH <urn:keyed> { ?s <https://data.example.org/src/sites/name> 'Site 1300' } }",
+    );
+    assert_eq!(
+        without,
+        "s\r\nhttps://data.example.org/src/sites/sites/row/1301\r\n"
+    );
+}
+
+/// #2049 and #2050: a column has the type of most of its values, also when one of the first does
+/// not fit; and numbers may be written as `1.5e-04`.
+#[test]
+fn a_missing_value_among_the_first_leaves_the_others_their_type() {
+    let base = start();
+    let csv = "id,pm25,day,conc,code\n\
+        a,NA,2026-03-01,1.5e-04,007\n\
+        b,0.5,unknown,2.0e-04,12\n\
+        c,1,2026-03-03,3.25e+01,13\n";
+    let upload = imported(&base, "/kg/import?name=na.csv", csv.as_bytes());
+    assert_eq!(
+        upload["kinds"][0]["kept"],
+        serde_json::json!([
+            {"column": "pm25", "datatype": "xsd:decimal", "values": 1},
+            {"column": "day", "datatype": "xsd:date", "values": 1},
+        ])
+    );
+    let types = ask(
+        &base,
+        "SELECT ?c ?t (COUNT(*) AS ?n) { GRAPH <urn:g> { ?s ?p ?v FILTER(isLiteral(?v)) \
+         BIND(STRAFTER(STR(?p), 'src/na/') AS ?c) BIND(STRAFTER(STR(DATATYPE(?v)), '#') AS ?t) } } \
+         GROUP BY ?c ?t ORDER BY ?c ?t",
+    );
+    assert_eq!(
+        types.lines().skip(1).collect::<Vec<_>>(),
+        [
+            "code,string,3",
+            "conc,double,3",
+            "day,date,2",
+            "day,string,1",
+            "id,string,3",
+            "pm25,decimal,2",
+            "pm25,string,1",
+        ]
+    );
+}
+
+/// #2048: an array in an array is left out, and one with a repeated value loses the repeat: the
+/// answer says so.
+#[test]
+fn arrays_the_draft_does_not_keep_are_named() {
+    let base = start();
+    let json = r#"[
+        {"id": "st1", "hourly": [4.0, 4.0, 5.5], "bbox": [[4.0, 50.6], [4.1, 50.7]], "tags": ["a", "b"]},
+        {"id": "st2", "hourly": [1.0, 2.0], "bbox": [[3.0, 50.0], [3.1, 50.1]], "tags": []}]"#;
+    let upload = imported(&base, "/kg/import?name=obs.json", json.as_bytes());
+    assert_eq!(
+        upload["warnings"],
+        serde_json::json!([
+            "obs: bbox has arrays inside arrays, which the draft leaves out",
+            "obs: hourly has a value more than once in 1 record: each value is lifted once, and the order is not kept",
+        ])
+    );
+    // The coordinates of GeoJSON are in its geometries.
+    let geojson = r#"{"type": "FeatureCollection", "features": [{"type": "Feature",
+        "geometry": {"type": "LineString", "coordinates": [[4, 50], [4, 51]]},
+        "properties": {"name": "x", "grid": [[1, 2], [3, 4]]}}]}"#;
+    let upload = imported(&base, "/kg/import?name=l.geojson", geojson.as_bytes());
+    assert_eq!(
+        upload["warnings"],
+        serde_json::json!(["l: grid has arrays inside arrays, which the draft leaves out"])
+    );
+}
+
+/// #2047: the elements and attributes of an XML file are drafted whatever their namespace.
+#[test]
+fn xml_names_in_namespaces_are_drafted() {
+    let base = start();
+    let xml = r#"<m:monuments xmlns:m="https://example.org/monuments#" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <m:monument m:id="b" status="listed"><dc:title xml:lang="nl">Belfort</dc:title><dc:title xml:lang="en">Belfry</dc:title><m:built>1240</m:built></m:monument>
+        <m:monument m:id="g" status="listed"><dc:title xml:lang="nl">Gravensteen</dc:title><m:built>1180</m:built></m:monument>
+    </m:monuments>"#;
+    let upload = imported(&base, "/kg/import?name=monuments.xml", xml.as_bytes());
+    assert_eq!(upload["warnings"], serde_json::json!([]));
+    let kinds = upload["kinds"].as_array().unwrap();
+    let names: Vec<&str> = kinds.iter().filter_map(|k| k["name"].as_str()).collect();
+    assert_eq!(names, ["monuments", "monument", "title", "built"]);
+    assert_eq!(kinds[1]["columns"], serde_json::json!(["id", "status"]));
+    let rows = ask(
+        &base,
+        "PREFIX s: <https://data.example.org/src/monuments/> \
+         PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> \
+         SELECT ?m ?status ?title (LANG(?title) AS ?l) ?built { GRAPH <urn:g> { \
+           ?m a s:Monument ; s:status ?status ; s:title/rdf:value ?title ; s:built/rdf:value ?built } } \
+         ORDER BY ?m ?title",
+    );
+    assert_eq!(
+        rows.replace("https://data.example.org/src/monuments/", ""),
+        "m,status,title,l,built\r\n\
+         monument/b,listed,Belfort,nl,1240\r\n\
+         monument/b,listed,Belfry,en,1240\r\n\
+         monument/g,listed,Gravensteen,nl,1180\r\n"
+    );
+
+    // Two names that differ only in their namespace are two properties.
+    let xml = r#"<r xmlns:a="https://a/" xmlns:b="https://b/"><i a:n="1" b:n="2"/><i a:n="3" b:n="4"/></r>"#;
+    let upload = imported(&base, "/kg/import?name=two.xml", xml.as_bytes());
+    assert_eq!(
+        upload["kinds"][1]["columns"],
+        serde_json::json!(["n", "n_"])
+    );
+}
+
+/// #2028: a workbook's sheets are drafted with the names in their first row.
+#[test]
+fn a_workbook_is_drafted_sheet_by_sheet() {
+    let base = start();
+    let xlsx = include_bytes!("../../../docs/guide/data/network.xlsx");
+    let upload = imported(&base, "/kg/import?name=network.xlsx", xlsx);
+    let kinds: Vec<_> = upload["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| (k["name"].clone(), k["columns"].clone(), k["key"].clone()))
+        .collect();
+    assert_eq!(
+        serde_json::json!(kinds),
+        serde_json::json!([
+            ["Stations", ["Code", "Name", "Km"], "Code"],
+            ["Track sections", ["Name", "Length", "From"], null],
+        ])
+    );
+    // The third row has no name, and the second is blank.
+    let values: Vec<String> = triples(&base)
+        .into_iter()
+        .filter(|l| l.starts_with("network/track-sections/"))
+        .map(|l| l.replace("network/", ""))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            "track-sections/1,From,FBMZ",
+            "track-sections/1,Length,51.3",
+            "track-sections/1,Name,L50A",
+            "track-sections/1,rdf:type,TrackSections",
+            "track-sections/3,From,FGSP",
+            "track-sections/3,Length,14.0",
+            "track-sections/3,rdf:type,TrackSections",
+            "track-sections/4,From,FGSP",
+            "track-sections/4,Name,L59",
+            "track-sections/4,rdf:type,TrackSections",
+        ]
+    );
+}
+
+/// A file without records says so, rather than drafting a query that adds nothing in silence.
+#[test]
+fn a_file_without_records_says_so() {
+    let base = start();
+    let (code, body) = post(&base, "/kg/import?name=list.json", b"[[1, 2], [3, 4]]");
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(upload["kinds"], serde_json::json!([]));
+    let warning = upload["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.starts_with("No records were found in list.json"),
+        "{warning}"
+    );
 }
