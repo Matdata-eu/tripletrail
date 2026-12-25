@@ -593,7 +593,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   or that writes kept overtaking, is tried again after 1 s, then 2, 4, … up to every 60 s, with
   a `spatial index build failed` or `not kept` line on standard error, until the index is
   kept (#1082). `/$/ready` answers 200 once every dataset is open and its index built (503
-  before), and `/$/status` gives the state per dataset.
+  before), and `/$/status` gives the state per dataset. An index that a write brings up to
+  date is still built, so writes of geometries don't make a server unready; a bulk load does,
+  until the index is built again.
 - With `--location`, routing networks and their contraction hierarchies are kept in
   `<location>/<dataset>.networks`, so a restart does not rebuild them, and so are the graphs
   of `tt:nearest` (in `vectors/`, see [vector search](vector-search.md#exact-then-approximate)).
