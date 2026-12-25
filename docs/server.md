@@ -6156,7 +6156,9 @@ curl http://localhost:7878/kg/api/openapi.json
   with a violation is written all the same, and flagged (#624): the write's answer has
   `TripleTrail-Violations` with the number of violations (exposed to other origins by CORS),
   and a dry run lists them in `violations`, each with its `key`, `value`, `constraint`
-  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one) and `shape`. When the
+  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one; of several languages,
+  the one for the first of `Accept-Language`, else English, then one without a language, then
+  the first by language tag) and `shape`. When the
   shapes can't be used, such as for a SPARQL constraint with a prefix that nothing declares,
   the record is not checked, and the answer says so in place of an empty list (#1723): one
   item with `constraint` `notChecked` and the reason in `message`. What
