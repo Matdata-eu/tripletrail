@@ -4088,9 +4088,9 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   language, order, groups, keys, hidden, hidden from, deactivated); the Turtle of an own file
   with live checks; the kept versions with rollback. See
   [The shapes editor](#the-shapes-editor).
-- **Import** (`/$/ui/import/{ds}`): drop a file (CSV, JSON, XML, YAML, a spreadsheet, HTML,
+- **Import** (`/$/ui/import/{ds}`): drop a file (CSV, JSON, GeoJSON, XML, YAML, a spreadsheet, HTML,
   Markdown, an archive...), see it as Facade-X triples and the kinds of records in it, change
-  the source namespace and the column each kind's IRIs come from (*Draft again*), edit the
+  the source namespace, the *Coordinate system* of a file with coordinates (#1761) and the column each kind's IRIs come from (*Draft again*), edit the
   drafted `CONSTRUCT`, preview the triples it makes and add them to a named graph. *Save as lift
   query* writes the query into a Workbench workspace (a new one, or one of the caller's) as
   `lift/{file}.rq` reading `lift/{file}`, the file beside it, and a `lift` step into the graph
@@ -4438,13 +4438,18 @@ dataset answers 405.
 - `GET /{ds}/import`: `{"maxBytes", "kept", "schemaTools"}`, the largest file it takes
   (`--max-body`, at most 256 MiB), how many files it keeps, and whether the server runs the
   schema tools (`--schema-tools`).
-- `POST /{ds}/import?name=NAME[&file=ENTRY][&options=…][&namespace=IRI]`: the file as the body. `NAME`
+- `POST /{ds}/import?name=NAME[&file=ENTRY][&options=…][&geometry=guess][&namespace=IRI]`: the file as the body. `NAME`
   (ASCII letters, digits, `.`, `-`, `_`; other names are refused) chooses the format as a file name does; `options` are
   Facade-X options (by default `csv.headers=true` for `.csv` and `.tsv`, with the separator the
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
   a tab, or `%2C` for commas in a `.tsv`, #1733;
-  `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`); options that name
+  `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`, `geo=true` for
+  `.geojson` and for a `.json` that is GeoJSON, #1761); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
+  Without `options`, a CSV file with coordinates also gets `geo.x` and `geo.y`, or `geo.wkt`: of
+  columns named `lat` and `lon`, `wkt` or `geometry`, or `x` and `y` (and the like, also in Dutch
+  and German), when all values in the first 200 rows are numbers in degrees, or WKT. With
+  `options`, `geometry=guess` does the same if they name no `geo.` option.
   Of an archive, `file` names the file in it to read. Without it, a zip or tar with Shapefiles
   is read as its first `.shp`, and another archive gives the names of its files (as one with
   Shapefiles does with the option `archive.matches`, `media-type` or `triplifier`). A `.shp`,
@@ -4453,7 +4458,9 @@ dataset answers 405.
   `null`), `shapefiles` (the `.shp` files in it), `location` (`upload:NAME`), `tree` (the
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
   `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
-  coordinate system that is [not known](facade-x.md#coordinate-systems)), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
+  coordinate system that is [not known](facade-x.md#coordinate-systems)), `coordinates` (the
+  coordinates found in a CSV file, else `null`: `{"options", "columns", "needsCrs"}`, the options
+  that read them, and whether they are no degrees and need `geo.crs` with those), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
   The lift is drafted from the first records of the file: at most 1,000 rows of a table, items
   of an array or elements of one name, fewer when they are large (`sampled` in each of the
@@ -4485,8 +4492,12 @@ From the first records of the file's Facade-X graph it finds the kinds of record
 rows of a table (named after the file), the XML elements of one name, the objects under one
 JSON or YAML key, and the document itself when it has keys. Each kind becomes a class, each
 column, key or attribute a property, and records in records links under the key or element
-name that holds them. A feature's geometry (Shapefile, KML, GPX) becomes `geo:hasGeometry` with
-its `geo:asWKT`, named `{record}/geometry`. All are named in `namespace` (`https://data.example.org/src/{file}/`
+name that holds them. A feature's geometry (Shapefile, KML, GPX, GeoJSON), or that of a CSV row with
+coordinates, becomes `geo:hasGeometry` with its `geo:asWKT`, named `{record}/geometry`. GeoJSON
+features are one kind, named after the file: their `properties` are properties of the feature, and the
+collection is a record (`Collection`) only when it has members other than `name`, `crs` and
+`bbox`. A property that has the name of a member of the feature itself, such as `id`, keeps it,
+and the member becomes `feature_id`. All are named in `namespace` (`https://data.example.org/src/{file}/`
 when none is given; one that ends in neither `/` nor `#` gets a `/`), the odd name
 percent-encoded. Values the file gives only as text (CSV cells, XML attributes) are typed by
 what all those of the column look like: `xsd:integer` (not with a leading zero), `xsd:decimal`,
@@ -4496,11 +4507,11 @@ of the file's values, and a value it does not take keeps its text. `kept` in eac
 `kinds` counts those, as `{"column", "datatype", "values"}`, and so does a comment in the query. A
 record's IRI is `{namespace}{kind}/{key}` from its key column (`fx:entity`): one on every
 record sampled, with a value of its own each, and named as an id is (`id`, `code`, `key`,
-`…id`, `…code`), unless `keys` says otherwise; without one, a row's number, the namespace's
+`…id`, `…code`), unless `keys` says otherwise; without one, the number of the row or of the GeoJSON feature, the namespace's
 `{file}` for the document, or the record's blank node. Every record gets
 `prov:wasDerivedFrom <{namespace}{NAME}>`. `kinds` lists them, each with `name`, `class`,
-`records` (`rows`, `elements`, `objects` or `document`), `sampled`, `columns` (those that can
-name a record), `key` and `kept`. `schema` is the schema the file names, for generating an ontology and
+`records` (`rows`, `elements`, `objects`, `features` or `document`), `sampled`, `columns` (those that can
+name a record), `key`, `geometry` (whether its records have one) and `kept`. `schema` is the schema the file names, for generating an ontology and
 shapes from it: `{"kind": "xsd", "location"}` for `xsi:schemaLocation` or
 `xsi:noNamespaceSchemaLocation`, `{"kind": "json-schema", "location"}` for `"$schema"`,
 `{"kind": "openapi"}` for an OpenAPI or Swagger document, else `null`.

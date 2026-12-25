@@ -42,7 +42,7 @@ impl FxGraph {
 pub struct Sample {
     /// Each container's own triples together, before those of the containers in it.
     pub triples: Vec<Triple>,
-    /// Whether that is the whole graph.
+    /// Whether that is the whole graph, but for the coordinates of geometries that have WKT.
     pub whole: bool,
 }
 
@@ -57,7 +57,6 @@ struct Sampler<'a> {
     quads: &'a [Quad],
     /// Each container's triples, in the default graph.
     by_subject: HashMap<Node<'a>, Vec<usize>>,
-    total: usize,
     roots: Vec<Node<'a>>,
     /// Those of the containers visited, numbered, for the next walk.
     edges: HashMap<Node<'a>, Vec<Edge>>,
@@ -67,13 +66,11 @@ impl<'a> Sampler<'a> {
     fn new(quads: &'a [Quad]) -> Self {
         let mut by_subject: HashMap<Node<'a>, Vec<usize>> = HashMap::new();
         let mut roots = Vec::new();
-        let mut total = 0;
         let root = format!("{FX}Root");
         for (i, q) in quads.iter().enumerate() {
             if !q.graph_name.is_default_graph() {
                 continue;
             }
-            total += 1;
             by_subject.entry(q.subject.as_ref()).or_default().push(i);
             if q.predicate.as_ref() == rdf::TYPE
                 && matches!(&q.object, Term::NamedNode(n) if n.as_str() == root)
@@ -84,7 +81,6 @@ impl<'a> Sampler<'a> {
         Self {
             quads,
             by_subject,
-            total,
             roots,
             edges: HashMap::new(),
         }
@@ -92,14 +88,14 @@ impl<'a> Sampler<'a> {
 
     fn take(&mut self, size: SampleSize) -> Sample {
         let mut items = size.items.max(1);
-        let taken = loop {
+        let (taken, whole) = loop {
             match self.walk(items, size.triples, items == 1) {
                 Some(taken) => break taken,
                 None => items /= 2,
             }
         };
         Sample {
-            whole: taken.len() == self.total,
+            whole,
             triples: taken
                 .into_iter()
                 .map(|i| self.quads[i].clone().into())
@@ -108,9 +104,14 @@ impl<'a> Sampler<'a> {
     }
 
     /// The triples from the roots down, with at most `items` items of a name in a container.
-    /// When they are more than `most`: about that many with `cut`, else `None`.
-    fn walk(&mut self, items: usize, most: usize, cut: bool) -> Option<Vec<usize>> {
+    /// When they are more than `most`: about that many with `cut`, else `None`. And whether
+    /// nothing was left out.
+    ///
+    /// The coordinates of a geometry that has WKT are not walked: those of one long line would
+    /// take the place of the records.
+    fn walk(&mut self, items: usize, most: usize, cut: bool) -> Option<(Vec<usize>, bool)> {
         let mut out = Vec::new();
+        let mut whole = true;
         let mut seen: HashSet<Node<'a>> = HashSet::new();
         let mut stack: Vec<Node<'a>> = self.roots.iter().rev().copied().collect();
         while let Some(node) = stack.pop() {
@@ -118,21 +119,28 @@ impl<'a> Sampler<'a> {
                 continue;
             }
             if out.len() >= most {
-                return cut.then_some(out);
+                return cut.then_some((out, false));
             }
             let first = stack.len();
             let quads = self.quads;
-            for &(i, before) in self.edges(node) {
+            let edges = self.edges(node);
+            let geometry = edges
+                .iter()
+                .any(|&(i, _)| quads[i].predicate.as_str() == crate::geo::AS_WKT);
+            for &(i, before) in edges {
                 if before >= items {
+                    whole = false;
                     continue;
                 }
                 out.push(i);
-                stack.extend(container(&quads[i].object));
+                if !geometry {
+                    stack.extend(container(&quads[i].object));
+                }
             }
             // The first of them comes off the stack first.
             stack[first..].reverse();
         }
-        Some(out)
+        Some((out, whole))
     }
 
     /// The triples of `node`, each once.
@@ -244,6 +252,36 @@ mod tests {
         let (s, _) = sample("t.xml", xml, 10, 1000);
         assert_eq!(s.matches("data/a>").count(), 10, "{s}");
         assert_eq!(s.matches("data/b>").count(), 10, "{s}");
+    }
+
+    /// #1761: long lines leave room for the features.
+    #[test]
+    fn coordinates_that_are_wkt_too_are_left_out() {
+        let line: Vec<String> = (0..500).map(|i| format!("[{i},0]")).collect();
+        let feature = format!(
+            r#"{{"type":"Feature","properties":{{"n":1}},"geometry":{{"type":"LineString","coordinates":[{}]}}}}"#,
+            line.join(",")
+        );
+        let json = format!(
+            r#"{{"type":"FeatureCollection","features":[{}]}}"#,
+            vec![feature; 100].join(",")
+        );
+        let fx = FxService::new(FxConfig::default(), SparqlEvaluator::new)
+            .with_upload("t.geojson", json.into_bytes().into())
+            .unwrap();
+        let graph = fx
+            .graph("x-sparql-anything:location=upload:t.geojson,geo=true")
+            .unwrap();
+        let s = &graph.sample(&[SampleSize {
+            items: 1000,
+            triples: 5000,
+        }])[0];
+        let count = |p: &str| {
+            let with = |t: &&Triple| t.predicate.as_str().ends_with(p);
+            s.triples.iter().filter(with).count()
+        };
+        assert!(s.whole);
+        assert_eq!((count("asWKT"), count("data/n")), (100, 100));
     }
 
     #[test]
