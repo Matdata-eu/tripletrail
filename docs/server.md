@@ -5249,6 +5249,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   instance on it. The narrowing is decided on the whole dataset: a caller who may read only
   some graphs gets a later way's geometry for those instances alone, even where an earlier
   way's geometry is in a graph it cannot read.
+- **Two property shapes of one path** are one property (#2013), such as an own shape with only an
+  `sh:order` beside the generated one. What the own shape says goes first; what it leaves out
+  (`tts:facet`, `sh:datatype`, the unit) comes from the generated one. Two shapes with a different
+  `tts:key` stay two properties, and so does a computed facet (`tts:select`).
 - **A line between two features.** A geometry way with `tts:lineBetween ( A B )` in place of
   `sh:path` (two SHACL paths, each to a geometry literal) gives the straight line from the
   geometry at the end of `A` to the one at the end of `B` (`st:ST_MakeLine`), such as a
