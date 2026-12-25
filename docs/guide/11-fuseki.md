@@ -533,6 +533,9 @@ curl -s http://localhost:7878/ds/query -H 'Accept: application/ld+json' \
 [{"@id":"https://example.org/rail#ANT","https://example.org/rail#code":[{"@value":"ANT"}]}]
 ```
 
+The commands also read gzipped files (`kg.nq.gz`, `network.ttl.gz`), so they read the backups of
+Fuseki and of `tripletrail serve` as they are.
+
 Jena's RDF/JSON (`.rj`, `application/rdf+json`), TriX (`.trix`, `application/trix`), RDF
 Thrift (`.trdf`) and RDF Protobuf (`.prdf`) are read and written too, by these commands, by
 `tripletrail load` and by the server's Graph Store and CONSTRUCT answers; SELECT answers come as

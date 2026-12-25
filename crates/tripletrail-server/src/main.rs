@@ -2485,11 +2485,9 @@ fn load_file_with(
     #[cfg_attr(not(feature = "geoparquet"), allow(unused_variables))] parquet: &ParquetArgs,
     steps: LoadSteps,
 ) -> Result<()> {
-    let extension = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default();
-    if extension.eq_ignore_ascii_case("parquet") {
+    // `kg.nq.gz`, as the server writes its backups, is read as N-Quads (#2063).
+    let (extension, compressed) = tripletrail_server::rdf_formats::extension_of(path);
+    if extension.eq_ignore_ascii_case("parquet") && !compressed {
         #[cfg(feature = "geoparquet")]
         return load_geoparquet(engine, path, graph, parquet);
         #[cfg(not(feature = "geoparquet"))]
@@ -2504,7 +2502,7 @@ fn load_file_with(
     };
     let format = tripletrail_server::rdf_formats::Format::from_extension(extension);
     // A .rete file (#505), by its extension or its magic, is read as N-Quads.
-    let rete = extension.eq_ignore_ascii_case("rete")
+    let rete = (extension.eq_ignore_ascii_case("rete") && !compressed)
         || (format.is_none() && is_rete_file(path).map_err(|e| file_error(path, e))?);
     let started = std::time::Instant::now();
     // Of several files, the error says which one is wrong (#1579).
@@ -2542,10 +2540,12 @@ fn load_file_with(
             let file = std::fs::File::open(path).map_err(|e| file_error(path, e))?;
             let size = file.metadata().map(|m| m.len()).unwrap_or(0);
             let read = std::sync::atomic::AtomicU64::new(0);
+            // The progress counts the bytes of the file, compressed or not.
             let reader = Counted {
                 inner: file,
                 read: &read,
             };
+            let reader = tripletrail_server::rdf_formats::unpacked(reader, compressed);
             with_load_progress(engine, path, size, &read, started, || {
                 engine
                     .load(
@@ -2558,7 +2558,13 @@ fn load_file_with(
         }
         // RDF/JSON and TriX (#831): read whole, and loaded as N-Quads.
         Some(extra) => {
-            let bytes = std::fs::read(path).map_err(|e| file_error(path, e))?;
+            let file = std::fs::File::open(path).map_err(|e| file_error(path, e))?;
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(
+                &mut tripletrail_server::rdf_formats::unpacked(file, compressed),
+                &mut bytes,
+            )
+            .map_err(|e| file_error(path, e))?;
             let (format, nquads) = tripletrail_server::rdf_formats::as_oxigraph(extra, &bytes)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             engine.load(parser(format)?, &nquads[..]).map_err(in_file)?;
