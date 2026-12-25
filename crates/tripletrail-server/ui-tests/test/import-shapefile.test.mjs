@@ -93,3 +93,19 @@ test("a .shp alone says what to upload", async () => {
   assert.match(await error.textContent(), /\.shp, \.shx and \.dbf files .* in one zip/);
   await page.close();
 });
+
+test("coordinates in a system that nothing names give a warning", async () => {
+  const page = await browser.newPage();
+  // As the zip of a shapefile without a .prj answers.
+  const warning = "pipes.shp: coordinates such as 150000 170000 are taken as longitude and latitude, which they cannot be.";
+  await page.route("**/ds/import?name=*", async (route) => {
+    const answer = await route.fetch();
+    await route.fulfill({ response: answer, json: { ...(await answer.json()), warnings: [warning] } });
+  });
+  await page.goto(base + "/$/ui/import/ds");
+  await page.setInputFiles("#imp-file", zip);
+  const shown = page.locator("#imp-warnings");
+  await shown.waitFor();
+  assert.equal(await shown.textContent(), warning);
+  await page.close();
+});
