@@ -2038,7 +2038,7 @@ fn respond<R: Read>(request: Request, response: Response<R>, close: bool) -> std
 fn client_closes(request: &Request) -> bool {
     let old = *request.http_version() == tiny_http::HTTPVersion(1, 0);
     match request_header(request, "Connection").map(str::to_ascii_lowercase) {
-        Some(v) if v.contains("close") || v.contains("upgrade") => true,
+        Some(v) if v.contains("close") => true,
         Some(v) => old && !v.contains("keep-alive"),
         None => old,
     }

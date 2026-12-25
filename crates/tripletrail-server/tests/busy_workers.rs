@@ -165,6 +165,8 @@ fn an_offer_to_upgrade_is_answered_as_any_request() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(text.matches("HTTP/1.1 200 OK").count(), 3, "{text}");
     assert_eq!(text.matches("true").count(), 2, "{text}");
+    // Only the last answer says that the connection closes.
+    assert_eq!(text.matches("Connection: close").count(), 1, "{text}");
 }
 
 /// Reads that hold every worker of a leader do not hold up a write that waits for its replica.
