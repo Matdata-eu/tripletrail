@@ -96,6 +96,9 @@ pub(crate) struct SparqlCheck {
     pub bind_value: bool,
     /// `$this` is projected, so one query can check many focus nodes.
     pub batch: bool,
+    /// The `OFFSET` and `LIMIT` of a query that checks many focus nodes, taken off it: each
+    /// focus node skips and keeps that many of its own solutions, as if it ran alone (#1860).
+    pub slice: Option<(usize, Option<usize>)>,
     /// Runs once over the whole data graph, unbound, when there are more focus nodes than
     /// one batch, and its solutions are kept for the focus nodes among them: for built-in
     /// checks whose query reads every subject anyway (`tt:hasPeriod` reads the periods of all
@@ -115,6 +118,14 @@ pub(crate) struct SparqlCheck {
     pub messages: Vec<Term>,
     /// The `sh:sparql` node of a SPARQL-based constraint (`sh:sourceConstraint`).
     pub constraint: Option<Term>,
+}
+
+/// The variables bound before a constraint's query runs.
+fn bound_variables(
+    constants: &[(spargebra::term::Variable, Term)],
+) -> Vec<spargebra::term::Variable> {
+    let constants = constants.iter().map(|(v, _)| v.clone());
+    constants.chain([var("this"), var("value")]).collect()
 }
 
 pub(crate) const KIND_IRI: u8 = 1;
@@ -1092,8 +1103,11 @@ impl Compiler<'_> {
         let Query::Select { pattern, .. } = &mut query else {
             return Err(bad(format!("{from}: expected a SELECT query")));
         };
-        let batch = sparql::project(pattern, &var("this"));
         constants.push((var("currentShape"), shape.clone()));
+        let bound = bound_variables(&constants);
+        let batch =
+            sparql::project(pattern, &var("this")) && !sparql::limits_bound(pattern, &bound, true);
+        let slice = batch.then(|| sparql::take_slice(pattern)).flatten();
         let constraint = (source == sh::SPARQL_CONSTRAINT_COMPONENT.into()).then(|| from.clone());
         self.shapes.checks.push(SparqlCheck {
             shape: id,
@@ -1101,6 +1115,7 @@ impl Compiler<'_> {
             ask: false,
             bind_value,
             batch,
+            slice,
             whole: false,
             on_store: false,
             ordered_period: None,
@@ -1168,10 +1183,17 @@ impl Compiler<'_> {
             let mut constants = constants;
             constants.push((var("currentShape"), shape.clone()));
             // The parser projects the query's variables (`SELECT *`): projected differently.
+            // A `LIMIT` leaves the answer of an ASK as it is, unless it is 0.
+            let mut pattern = pattern;
+            if matches!(&pattern, GraphPattern::Slice { start: 0, length, .. } if *length != Some(0))
+            {
+                sparql::take_slice(&mut pattern);
+            }
             let pattern = match pattern {
                 GraphPattern::Project { inner, .. } => *inner,
                 other => other,
             };
+            let batch = !sparql::limits_bound(&pattern, &bound_variables(&constants), false);
             let query = Query::Select {
                 dataset: None,
                 pattern: GraphPattern::Distinct {
@@ -1187,7 +1209,8 @@ impl Compiler<'_> {
                 query: ShapeQuery { query, constants },
                 ask: true,
                 bind_value: false,
-                batch: true,
+                batch,
+                slice: None,
                 whole: false,
                 on_store: false,
                 ordered_period: None,
