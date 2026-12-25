@@ -712,7 +712,9 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
   describe page. **Open on the Map page** opens the class's layer alone there with the filters
   that page can say (ticked values, number ranges, words in a text, the map area); what it
   cannot say, such as the name search, is named beside the link: "The Map page can't filter by
-  this, so it shows more: the name search "S0"". In the table, **Open in** has
+  this, so it shows more: the name search "S0"". When the map draws the features under narrower
+  classes only (each road is also a motorway or a local road), it opens the layers of those classes
+  and says so. In the table, **Open in** has
   a **Map** link that opens each result on the Map page.
 - The results come 50 at a time, "1–50 of 120", and **Show 50 more** adds the next ones below.
   The search pages up to its millionth result; narrow it to see past that.
@@ -2173,7 +2175,7 @@ needs nothing more: its `values` already count the features of each colour.
 
 A range facet with `tts:colorClasses` has these counts without `color` too, under the other
 facets' filters as its `min` and `max` are, so a legend can show them before the map is
-coloured (#590). Its `withValue` is how many features have a number, the sum of the classes'
+coloured. Its `withValue` is how many features have a number, the sum of the classes'
 counts; `count` also counts the features whose only value is no number. For a range facet
 without colour classes, `bins=N` (2 to 50) asks for `N` classes of even width from `min` to
 `max`, each with its `count`. The sections' lengths in four bins:
@@ -2248,7 +2250,8 @@ To try the API in a browser, open the **API** tab, in the admin UI
 record of the OpenAPI definition in Swagger UI, and **Try it out** sends a request and shows
 the answer. The requests go out as the page's own do: with your sign-in (the admin UI's token
 and **View as**, or the tools app's key) and, in the tools app, with the dataset's shapes
-profile. Swagger UI links the definition as JSON under its title, the bar above it as YAML
+profile. On a server with tokens, a lock marks each request that takes one, and **Authorize**
+takes another token than the page's. Swagger UI links the definition as JSON under its title, the bar above it as YAML
 and the GraphQL page. In a dark theme Swagger UI is dark too.
 
 <!-- test: run -->
@@ -2323,7 +2326,8 @@ curl -s http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.org%2Frail
 
 A key that holds whole numbers and decimals side by side (`12` and `3.5`) is a number too: `18` is
 stored as a whole number and `3.5` as a decimal, also when they are sent as text, and `"heavy"` is
-refused.
+refused. In the same way a key that holds dates with and without a time takes both `2026-12-24` and
+`2026-12-24T08:00:00Z`, and refuses any other text.
 
 The generated shapes describe the data as it is, so they only decide how values are read. Once
 the dataset has shapes of its own, every write is checked against the record's shape:
@@ -3812,6 +3816,8 @@ renderer for this, the ES module `/$/ui/core/forms.js` (before v0.6.0, `/$/ui/fo
 Shapes you already have, plain SHACL without a `tts:` annotation (like the one in
 [chapter 6](06-validation-and-reasoning.md)), can be the dataset's own shapes as they are. Such
 a constraint shape is no class of its own: its rules join the shape of the class it targets.
+The names of the properties in records, the REST API and GraphQL stay as they were: a rule changes
+none of them.
 This one says every section must say whether it is electrified:
 
 <!-- test: file rules.ttl -->
@@ -4028,7 +4034,8 @@ ex:WorksShape a sh:NodeShape ;
 ```
 
 The map's tiles and counts then take `datetime`, as the OGC API's items do: a day, or a span
-`start/end` with `..` for an open end. On 1 April only the first works are on, from 1 May
+`start/end` with `..` for an open end. (The two treat a feature without any time differently: the
+map leaves it out, and the OGC API keeps it, as its standard asks.) On 1 April only the first works are on, from 1 May
 none, and in July the second (it has no end):
 
 <!-- test: run -->
@@ -4045,6 +4052,20 @@ done
 2026-04-01 "features":1
 2026-05-01 "features":0
 2026-07-01 "features":1
+```
+
+TripleTrail does not guess which property is the time. Without `tts:time`, a client that sends
+`datetime` gets every feature. The collection's description says so, and so does a header of the
+answer, here for the stations:
+
+<!-- test: run -->
+```sh
+curl -s -D - -o /dev/null 'http://localhost:7878/ds/ogc/collections/Station/items?datetime=2026-04-01' | tr -d '\r' | grep Ignored
+```
+
+<!-- test: output -->
+```text
+TripleTrail-Ignored: datetime
 ```
 
 On the Map page, the clock button above the zoom shows the time: two sliders over the span of

@@ -12,7 +12,8 @@ fn start() -> String {
          ex:pn a ex:Station ; rdfs:label \"Paris Nord\" .\n\
          ex:pn3 a ex:Station ; rdfs:label \"Paris Nord Poste 3\" .\n\
          ex:ge a ex:Station ; rdfs:label \"Gent-Sint-Pieters\"@nl, \"Gand-Saint-Pierre\"@fr .\n\
-         ex:koln a ex:Station ; rdfs:label \"Köln Hbf\" .\n",
+         ex:koln a ex:Station ; rdfs:label \"Köln Hbf\" .\n\
+         ex:liege a ex:Station ; rdfs:label \"Lie\u{300}ge-Guillemins\" .\n",
     );
     for i in 0..12 {
         ttl.push_str(&format!(
@@ -121,6 +122,14 @@ fn resources_are_found_by_their_labels() {
     // Case and accents aside, any language.
     assert_eq!(labels(&search(&base, "q=KOLN")), ["Köln Hbf"]);
     assert_eq!(labels(&search(&base, "q=gand")), ["Gand-Saint-Pierre"]);
+    // The accent as a character of its own, in the label (#1769) and in the search.
+    for q in ["q=liege", "q=Li%C3%A8ge", "q=lie%CC%80ge%20gui"] {
+        assert_eq!(
+            labels(&search(&base, q)),
+            ["Lie\u{300}ge-Guillemins"],
+            "{q}"
+        );
+    }
 
     // At most 5 of a class unless a class is asked for.
     let paris = search(&base, "q=paris");
@@ -2480,4 +2489,32 @@ ex:s1 a ex:Signal ; ex:title \"Signal 1\" ; ex:operator ex:anna .
         assert_eq!(status, 200);
         assert!(answer.to_string().contains("Anna Peeters"), "{answer}");
     }
+}
+
+/// #1790: a range on one property is two conditions and one column, in the JSON and the CSV.
+#[test]
+fn two_conditions_on_a_property_show_it_once() {
+    let base = network();
+    let m = json!({ "class": "Section", "show": ["maxSpeed"], "where": [
+        { "key": "maxSpeed", "op": "ge", "value": "1" },
+        { "key": "maxSpeed", "op": "le", "value": "1000" } ] });
+    let (status, found, body) = find(&base, &m, None);
+    assert_eq!(status, 200, "{body}");
+    let keys: Vec<&str> = found["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["maxSpeed"], "{body}");
+    let row = &found["rows"][0];
+    assert!(row["values"]["maxSpeed"].is_number(), "{row}");
+    let csv = ureq::get(&format!("{base}/net/search/results"))
+        .query("m", &m.to_string())
+        .query("f", "csv")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert_eq!(csv.lines().next(), Some("iri,label,maxSpeed"), "{csv}");
 }

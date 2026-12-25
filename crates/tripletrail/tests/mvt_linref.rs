@@ -10,7 +10,8 @@ const PREFIXES: &str = r#"
 PREFIX geo: <http://www.opengis.net/ont/geosparql#>
 PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
 PREFIX st: <http://w3id.org/tripletrail/st#>
-PREFIX rail: <http://w3id.org/tripletrail/rail#>
+PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 PREFIX ex: <http://example.com/>
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 "#;
@@ -491,14 +492,14 @@ fn locate_and_intrinsic() {
     let e = Engine::new().unwrap();
     let line = wkt(&format!("{UTM} LINESTRING(0 0,100 0,100 100)"));
     assert_eq!(
-        value(&e, &format!("rail:locate({line}, 0.75)")).as_deref(),
+        value(&e, &format!("tt:locate({line}, 0.75)")).as_deref(),
         Some(format!("{UTM} POINT(100 50)").as_str())
     );
-    assert_eq!(value(&e, &format!("rail:locate({line}, 1.5)")), None);
+    assert_eq!(value(&e, &format!("tt:locate({line}, 1.5)")), None);
     close(
         &e,
         &format!(
-            "rail:intrinsicAt({line}, {})",
+            "tt:intrinsicAt({line}, {})",
             wkt(&format!("{UTM} POINT(50 10)"))
         ),
         0.25,
@@ -507,18 +508,18 @@ fn locate_and_intrinsic() {
     // Geodesic length on CRS84: a meridian degree is about twice a degree of longitude at
     // 61° N, so the middle of the line is on the first segment.
     let geo_line = wkt("LINESTRING(10 60,10 61,11 61)");
-    let lat = num(&e, &format!("geof:latitude(rail:locate({geo_line}, 0.5))"));
+    let lat = num(&e, &format!("geof:latitude(tt:locate({geo_line}, 0.5))"));
     assert!(lat > 60.7 && lat < 60.8, "{lat}");
     close(
         &e,
-        &format!("rail:intrinsicAt({geo_line}, rail:locate({geo_line}, 0.3))"),
+        &format!("tt:intrinsicAt({geo_line}, tt:locate({geo_line}, 0.3))"),
         0.3,
         1e-9,
     );
     close(
         &e,
         &format!(
-            "geof:metricLength(rail:offsetGeom({geo_line}, 0, 0.5, 0)) / geof:metricLength({geo_line})"
+            "geof:metricLength(tt:offsetGeom({geo_line}, 0, 0.5, 0)) / geof:metricLength({geo_line})"
         ),
         0.5,
         1e-3,
@@ -528,7 +529,7 @@ fn locate_and_intrinsic() {
         value(
             &e,
             &format!(
-                "rail:locate({}, 0.5)",
+                "tt:locate({}, 0.5)",
                 wkt(&format!("{UTM} LINESTRING Z(0 0 10,100 0 20)"))
             )
         )
@@ -542,32 +543,27 @@ fn kilometres() {
     let e = Engine::new().unwrap();
     let line = wkt(&format!("{UTM} LINESTRING(0 0,1000 0)"));
     let table = "\"0:12.300 0.5:12.950 1:13.600\"";
+    close(&e, &format!("tt:kmAt({line}, 0.25, {table})"), 12.625, 1e-9);
     close(
         &e,
-        &format!("rail:kmAt({line}, 0.25, {table})"),
-        12.625,
-        1e-9,
-    );
-    close(
-        &e,
-        &format!("rail:intrinsicAtKm({line}, 13.275, {table})"),
+        &format!("tt:intrinsicAtKm({line}, 13.275, {table})"),
         0.75,
         1e-9,
     );
     assert_eq!(
-        value(&e, &format!("rail:intrinsicAtKm({line}, 14, {table})")),
+        value(&e, &format!("tt:intrinsicAtKm({line}, 14, {table})")),
         None
     );
     // A jump in kilometres and decreasing kilometres.
     let jump = "\"0:10.0 0.5:10.5 0.5:11.0 1:11.5\"";
-    close(&e, &format!("rail:kmAt({line}, 0.5, {jump})"), 11.0, 1e-9);
+    close(&e, &format!("tt:kmAt({line}, 0.5, {jump})"), 11.0, 1e-9);
     assert_eq!(
-        value(&e, &format!("rail:intrinsicAtKm({line}, 10.7, {jump})")),
+        value(&e, &format!("tt:intrinsicAtKm({line}, 10.7, {jump})")),
         None
     );
     close(
         &e,
-        &format!("rail:intrinsicAtKm({line}, 4.25, \"0:5;1:4\")"),
+        &format!("tt:intrinsicAtKm({line}, 4.25, \"0:5;1:4\")"),
         0.75,
         1e-9,
     );
@@ -575,19 +571,14 @@ fn kilometres() {
     let m_line = wkt(&format!(
         "{UTM} LINESTRING M(0 0 12.3,500 0 12.8,1000 0 13.6)"
     ));
-    close(&e, &format!("rail:kmAt({m_line}, 0.5)"), 12.8, 1e-9);
-    close(
-        &e,
-        &format!("rail:intrinsicAtKm({m_line}, 13.2)"),
-        0.75,
-        1e-9,
-    );
+    close(&e, &format!("tt:kmAt({m_line}, 0.5)"), 12.8, 1e-9);
+    close(&e, &format!("tt:intrinsicAtKm({m_line}, 13.2)"), 0.75, 1e-9);
     // Kilometre posts as a separate measured line beside the track.
     let posts = wkt(&format!("{UTM} LINESTRING M(0 3 5,1000 3 6)"));
-    close(&e, &format!("rail:kmAt({line}, 0.3, {posts})"), 5.3, 1e-9);
+    close(&e, &format!("tt:kmAt({line}, 0.3, {posts})"), 5.3, 1e-9);
     // A malformed table is an error.
     assert_eq!(
-        value(&e, &format!("rail:kmAt({line}, 0.3, \"1:4 0:5\")")),
+        value(&e, &format!("tt:kmAt({line}, 0.3, \"1:4 0:5\")")),
         None
     );
 }
@@ -600,7 +591,7 @@ fn geometry_between_kilometres() {
         "{UTM} MULTILINESTRING M((0 0 0,100 0 1),(100 0 1,200 0 2))"
     ));
     assert_eq!(
-        value(&e, &format!("rail:geomBetweenKm({elements}, 0.5, 1.5)")).as_deref(),
+        value(&e, &format!("tt:geomBetweenKm({elements}, 0.5, 1.5)")).as_deref(),
         Some(format!("{UTM} LINESTRING M(50 0 0.5,100 0 1,150 0 1.5)").as_str())
     );
     let plain = wkt(&format!(
@@ -610,7 +601,7 @@ fn geometry_between_kilometres() {
     assert_eq!(
         value(
             &e,
-            &format!("rail:geomBetweenKm({plain}, 10.25, 10.1, {table})")
+            &format!("tt:geomBetweenKm({plain}, 10.25, 10.1, {table})")
         )
         .as_deref(),
         Some(format!("{UTM} LINESTRING(75 0,100 0,200 0,200 25)").as_str())
@@ -620,7 +611,7 @@ fn geometry_between_kilometres() {
     assert_eq!(
         value(
             &e,
-            &format!("rail:geomBetweenKm({gap}, 0.5, 1.5, \"0:0 1:2\")")
+            &format!("tt:geomBetweenKm({gap}, 0.5, 1.5, \"0:0 1:2\")")
         )
         .as_deref(),
         Some(format!("{UTM} MULTILINESTRING((50 0,100 0),(110 0,160 0))").as_str())
@@ -632,23 +623,23 @@ fn offset_geometry() {
     let e = Engine::new().unwrap();
     let line = wkt(&format!("{UTM} LINESTRING(0 0,100 0)"));
     assert_eq!(
-        value(&e, &format!("rail:offsetGeom({line}, 0.25, 0.75, 5)")).as_deref(),
+        value(&e, &format!("tt:offsetGeom({line}, 0.25, 0.75, 5)")).as_deref(),
         Some(format!("{UTM} LINESTRING(25 5,75 5)").as_str())
     );
     assert_eq!(
-        value(&e, &format!("rail:offsetGeom({line}, 0.25, 0.75, -5)")).as_deref(),
+        value(&e, &format!("tt:offsetGeom({line}, 0.25, 0.75, -5)")).as_deref(),
         Some(format!("{UTM} LINESTRING(25 -5,75 -5)").as_str())
     );
     // A position gives the point beside it.
     assert_eq!(
-        value(&e, &format!("rail:offsetGeom({line}, 0.5, 0.5, 5)")).as_deref(),
+        value(&e, &format!("tt:offsetGeom({line}, 0.5, 0.5, 5)")).as_deref(),
         Some(format!("{UTM} POINT(50 5)").as_str())
     );
     // Metres on CRS84.
     let geo_line = wkt("LINESTRING(10 60,10.01 60)");
     close(
         &e,
-        &format!("geof:distance(rail:offsetGeom({geo_line}, 0, 1, 10), {geo_line})"),
+        &format!("geof:distance(tt:offsetGeom({geo_line}, 0, 1, 10), {geo_line})"),
         10.0,
         0.05,
     );
@@ -698,18 +689,18 @@ fn alpha_shape() {
     // Small alpha: the 4 x 4 square of the grid; the far point is left out.
     close(
         &e,
-        &format!("st:ST_Area(rail:alphaShape({mp}, 1))"),
+        &format!("st:ST_Area(pgr:alphaShape({mp}, 1))"),
         16.0,
         1e-9,
     );
     // Large alpha: the convex hull.
     close(
         &e,
-        &format!("st:ST_Area(rail:alphaShape({mp}, 1e6))"),
+        &format!("st:ST_Area(pgr:alphaShape({mp}, 1e6))"),
         num(&e, &format!("st:ST_Area(st:ST_ConvexHull({mp}))")),
         1e-9,
     );
-    assert_eq!(value(&e, &format!("rail:alphaShape({mp}, 0)")), None);
+    assert_eq!(value(&e, &format!("pgr:alphaShape({mp}, 0)")), None);
 }
 
 #[test]
@@ -733,7 +724,7 @@ fn conflate() {
     let service = |params: &str| {
         format!(
             r#"SERVICE <http://w3id.org/tripletrail/st> {{
-                [] st:function rail:conflate ; st:tolerance 10 ; {params}
+                [] st:function tt:conflate ; st:tolerance 10 ; {params}
                    st:source ?s ; st:target ?t ; st:distance ?d ; st:overlap ?o .
                 {{ SELECT ?id ?geom WHERE {{ ?id a ex:Source ; geo:hasGeometry/geo:asWKT ?geom }} }}
                 {{ SELECT ?id ?geom WHERE {{ ?id a ex:Target ; geo:hasGeometry/geo:asWKT ?geom }} }}

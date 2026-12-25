@@ -822,7 +822,8 @@ pub struct StepReport {
     pub results: Option<BTreeMap<&'static str, usize>>,
     pub fail_on: Option<Severity>,
     pub error: Option<String>,
-    /// For lift: what to know about the sources, though they were read.
+    /// What to know about the step though it did its work, such as a lifted file whose coordinate
+    /// system is not known, or a validated graph that does not exist.
     pub warnings: Vec<String>,
     /// For infer: each rule run, in order, to find the slow ones.
     pub rules: Vec<RuleReport>,
@@ -1332,6 +1333,18 @@ impl Run<'_> {
                 fail_on,
                 report,
             } => {
+                // Not an error: an earlier step may have had nothing to put there.
+                if let Some(g) = data
+                    && !self
+                        .engine
+                        .store()
+                        .contains_named_graph(g.as_ref())
+                        .map_err(|e| e.to_string())?
+                {
+                    self.report.warnings.push(format!(
+                        "the dataset has no graph {g}: nothing was validated"
+                    ));
+                }
                 let data = graph_name(data.as_ref());
                 let shapes = self.load_shapes(files)?;
                 let result = self.validate(&shapes, &data, report.as_deref());

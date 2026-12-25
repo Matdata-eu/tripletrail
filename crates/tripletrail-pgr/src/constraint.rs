@@ -1,4 +1,4 @@
-//! `pgr:constraint`: a SPARQL boolean expression over the extra columns of an edge set
+//! `tt:constraint`: a SPARQL boolean expression over the extra columns of an edge set
 //! (`?c_gauge = 1435 && ?c_electrified`). It is compiled once per network and evaluated once
 //! per edge-set row; edges with a row that fails are left out of the search. Errors (an
 //! unbound column, comparing a number with a string, ...) count as false, as in `FILTER`.
@@ -91,7 +91,7 @@ impl Constraint {
              PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> \
              SELECT * WHERE {{ FILTER({source}) }}"
         );
-        let bad = |e: String| PgrError::Request(format!("pgr:constraint: {e}"));
+        let bad = |e: String| PgrError::Request(format!("tt:constraint: {e}"));
         let pattern = match spargebra::SparqlParser::new().parse_query(&query) {
             Ok(spargebra::Query::Select { pattern, .. }) => pattern,
             Ok(_) => unreachable!(),

@@ -22,6 +22,7 @@ mod hull3d;
 mod jena;
 mod letters;
 mod literal;
+mod mixed;
 pub mod mvt;
 mod national;
 mod pipeline;
@@ -45,8 +46,9 @@ pub use tripletrail_routing::cancel;
 
 pub use crs::{
     NO_BD72_GEOMETRY, NO_BD72_GRID, TRANSFORM_VERSION, crs_arg, describe_transform_stamp,
-    frame_box, is_supported as is_supported_crs, metres_per_unit, set_bd72_grid, stamp_is_current,
-    transform, transform_geom, transform_stamp, transform_stamp_for, uses_bd72_grid,
+    frame_box, is_supported as is_supported_crs, is_web_mercator, metres_per_unit, set_bd72_grid,
+    stamp_is_current, transform, transform_geom, transform_stamp, transform_stamp_for,
+    uses_bd72_grid, web_mercator_latitude,
 };
 pub use dggs::H3_LITERAL;
 pub use file_crs::{crs_of_name, crs_of_prj};
@@ -63,6 +65,7 @@ pub use literal::{
     parse_wkt_literal, parse_wkt_literal_uncached, set_cache_enabled, with_geometry_source,
     wkt_literal,
 };
+pub use mixed::{MixedCrs, mixed_crs_notes, noting_mixed_crs};
 pub use postgis_processing::{wkb, wkb_literal};
 pub use predicate::{GeomPredicate, geom_predicate};
 pub use rail::RAIL;
