@@ -110,6 +110,8 @@ test("the admin of some datasets opens the dialog of its own", async () => {
   assert.match(await page.locator("#ds-title").textContent(), /cycling_v1/);
   assert.match(await page.locator("#ds-stats").textContent(), /Triples0/);
   await page.waitForLoadState("networkidle");
+  // With its limits (#2102).
+  assert.doesNotMatch(await page.locator("#ds-dialog").textContent(), /could not be read/);
   assert.equal(await page.locator("#token-dialog[open]").count(), 0);
   await page.context().close();
 });
