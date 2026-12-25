@@ -658,6 +658,22 @@ SELECT ?f WHERE { ?f geo:hasGeometry/geo:asWKT ?w }
 ORDER BY (geof:distance(?w, "POINT(5.7 58.4)"^^geo:wktLiteral)) LIMIT 10
 ```
 
+The nearest one of each of many geometries is such a query in a sub-select under `LATERAL`, which
+runs once for each row before it. An outer variable has its value in the sub-select only when the
+sub-select's own `SELECT` names it:
+
+```sparql
+?occ a ex:Occurrence ; geo:hasGeometry/geo:asWKT ?w .
+LATERAL { SELECT ?w ?s ?d WHERE {
+  ?s a ex:Station ; geo:hasGeometry/geo:asWKT ?sw .
+  BIND(geof:distance(?w, ?sw, uom:metre) AS ?d) } ORDER BY ?d LIMIT 1 }
+```
+
+Without `?w` in that `SELECT` the query answers any station and no distance. When an expression in
+the sub-select uses an outer variable that it neither selects nor binds, the answer has a
+`TripleTrail-Warning` header that names the variable, the log has the same line, and the Query
+page shows it above the results (#1997).
+
 Geometries in another CRS than the query's point are found too, when the distance transforms
 them (`geof:distance`); an `st:ST_Distance` or `st:ST_DistanceSphere` refuses them, and the
 nearest geometries leave them out (#520) rather than sorting them first as errors. The FILTER is
