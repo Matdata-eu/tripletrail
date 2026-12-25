@@ -456,20 +456,23 @@ fn rdf_xml_answers_say_what_they_cannot_write() {
     let get = || {
         ureq::get(&format!("{base}/kg/data?graph=http://e/large"))
             .set("Accept", "application/rdf+xml")
-            .call()
     };
     let whole = |r: ureq::Response| {
         let mut out = Vec::new();
         std::io::Read::read_to_end(&mut r.into_reader(), &mut out).map(|_| out)
     };
-    assert!(whole(get().unwrap()).unwrap().ends_with(b"</rdf:RDF>"));
+    assert!(
+        whole(get().call().unwrap())
+            .unwrap()
+            .ends_with(b"</rdf:RDF>")
+    );
     // A new subject is read last. Oxigraph's store reads in the order of its hashes, where it
     // may be among the first, before anything is sent.
     put(
         "http://e/large",
         &(large + &bad.replace("last", "very-last")),
     );
-    match get() {
+    match get().call() {
         Ok(r) => assert!(whole(r).is_err()),
         refusal => assert_eq!(refused(refusal).0, 406),
     }
