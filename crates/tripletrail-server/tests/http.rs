@@ -100,8 +100,40 @@ fn query_update_and_graph_store() {
             "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH ?g { ?s <http://example.com/p> ?o BIND(<http://example.com/p> AS ?p) } }",
         )])
         .unwrap();
-    assert_eq!(r.content_type(), "text/turtle");
+    // With its charset, for clients that take `text/*` for Latin-1 (#2055).
+    let turtle = Some("text/turtle; charset=utf-8");
+    assert_eq!(r.header("Content-Type"), turtle);
     assert!(body(r).contains("<http://example.com/p> 1"));
+    let r = ureq::get(&format!("{base}/kg/data?default"))
+        .call()
+        .unwrap();
+    assert_eq!(r.header("Content-Type"), turtle);
+
+    // LOAD is the request's fault, and nothing of the request is done (#2067).
+    let insert = "INSERT DATA { <urn:load> <urn:load> 1 } ;";
+    let load = |silent: &str| {
+        ureq::post(&format!("{base}/kg/update")).send_form(&[(
+            "update",
+            &format!("{insert} LOAD {silent} <http://127.0.0.1:1/x.ttl>"),
+        )])
+    };
+    let Err(ureq::Error::Status(400, r)) = load("") else {
+        panic!("LOAD was not refused");
+    };
+    assert!(body(r).contains("send it to the Graph Store"));
+    let there = || {
+        let r = ureq::get(&format!("{base}/kg/query"))
+            .query("query", "ASK { <urn:load> ?p ?o }")
+            .set("Accept", "text/csv")
+            .call();
+        body(r.unwrap()).contains("true")
+    };
+    assert!(!there());
+    assert_eq!(load("SILENT").unwrap().status(), 200);
+    assert!(there());
+    ureq::post(&format!("{base}/kg/update"))
+        .send_form(&[("update", "DELETE WHERE { <urn:load> ?p ?o }")])
+        .unwrap();
 
     // ASK as XML.
     let r = ureq::get(&format!("{base}/kg/query"))

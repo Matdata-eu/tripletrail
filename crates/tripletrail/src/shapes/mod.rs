@@ -492,9 +492,15 @@ fn node_shape<'a>(
         // Its features are on the map as its narrower classes, or as the features whose
         // geometries they are.
         add(graph, tts("hiddenFrom"), Reader::Map.iri().into());
-        // Nor are they a layer or a class to search, when each is another resource's (#1815).
+        // Nor are they a layer, a class to search or a resource of the APIs, when each is
+        // another resource's (#1815, #2065).
         if class.geometry_nodes {
-            for reader in [Reader::OgcFeatures, Reader::Search] {
+            for reader in [
+                Reader::OgcFeatures,
+                Reader::Search,
+                Reader::RestApi,
+                Reader::GraphQl,
+            ] {
                 add(graph, tts("hiddenFrom"), reader.iri().into());
             }
         }

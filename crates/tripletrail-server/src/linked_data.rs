@@ -369,7 +369,7 @@ fn page(
     headers: Vec<(&'static str, String)>,
 ) -> Result<Reply, HttpError> {
     let shapes = (answer.shapes)()?;
-    let lang = crate::first_language(request).unwrap_or_else(|| "en".to_owned());
+    let lang = crate::languages(request).unwrap_or_else(|| "en".to_owned());
     let Some(view) = crate::describe_view::build(
         answer.engine,
         &shapes,
