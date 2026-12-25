@@ -204,6 +204,9 @@ pub fn trsp_avoiding(
         state,
     }) = heap.pop()
     {
+        if crate::cancel::stopped() {
+            break;
+        }
         // Every queued item has its label.
         let Some(label) = labels.get_mut(&(u, state)) else {
             continue;
@@ -252,6 +255,7 @@ pub fn trsp_avoiding(
             }
         }
     }
+    let mut tally = crate::cancel::Tally::default();
     targets
         .iter()
         .map(|t| {
@@ -285,6 +289,7 @@ pub fn trsp_avoiding(
                 end_vid: *t,
                 steps,
             })
+            .filter(|p| tally.path(p))
         })
         .collect()
 }
