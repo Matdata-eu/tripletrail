@@ -822,7 +822,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/role/{name}` | 200 `leader` when the server takes writes to the dataset; 503 `follower` (a read replica), `read-only` or `lease-expired` (a leader past its lease's deadline); open without a token, for load balancers ([promotion](#read-replicas)) |
 | `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. While the datasets open, a request for one that isn't open yet answers 503 with `Retry-After`, not 404. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
 | `GET /$/status` | readiness per dataset |
-| `GET /$/server` | version, uptime, settings, datasets, who may change datasets (`changes`: `auth-config`, the callers its configuration lets, `admin-token`, or `open`, anyone), and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live) |
+| `GET /$/server` | version, uptime, settings, datasets, who may change datasets (`changes`: `auth-config`, the callers its configuration lets, `admin-token`, or `open`, anyone), and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live); with an audit log (Enterprise), `auditLog`: whether it is `required`, whether it is `writable` now, and the entries `lost` since the start |
 | `GET /$/datasets` | datasets and aliases, with Fuseki's `ds.name`, `ds.state`, `ds.services` and ours (mode, location, aliases...), and the `title` and `description` the `--catalog` file gives them (on the name, or the alias that names it), which the Datasets page shows |
 | `GET /$/datasets/{name}` | one of them, with triple and graph counts |
 | `GET /$/datasets/{name}/profile` | what the dataset contains, for generated shapes and the map: see [Dataset profile](#dataset-profile) |
@@ -3514,7 +3514,8 @@ version.
   newline, and the line without `hash` as canonical JSON (keys sorted, no spaces), so a line
   that is removed, changed or moved breaks the chain. `tripletrail audit verify FILE` checks it:
   it prints each problem by line number and exits 1, or prints the number of lines, the
-  starts and the last hash and exits 0. Kept elsewhere from time to time, the last hash also
+  starts and the last hash and exits 0 (3 when entries are missing that could not be written,
+  see below). Kept elsewhere from time to time, the last hash also
   shows lines cut from the end. `tripletrail audit report FILE` sums the log up by agent and
   then dataset: the changes done, refused and failed, the reads, the quads added and removed
   per graph, the bulk loads not counted, how the agent signed in (`auth`) and from which
@@ -3542,9 +3543,28 @@ version.
   from a queue of 10,000 by a thread of their own, so a slow collector never holds a request
   up; when the queue is full or the collector cannot be reached, lines are dropped (for a
   second after a failure, then it is tried again) and counted in
-  `tripletrail_audit_syslog_dropped_total` on `/$/metrics`. The file keeps every line. The log
+  `tripletrail_audit_syslog_dropped_total` on `/$/metrics`; the file has them. The log
   is written whatever the licence says: a lapsed licence never
   leaves a gap.
+
+  While the file cannot be written (its disk is full, say), changes go on by default and their
+  entries are lost. Each one is a line on stderr (`AUDIT LOG NOT WRITTEN`) and counts in
+  `tripletrail_audit_log_failures_total` on `/$/metrics`, `tripletrail_audit_log_writable` is 0
+  until a line can be written again, and `GET /$/server` has
+  `"auditLog": {"required": false, "writable": false, "lost": 29}`. The next line that can be
+  written has `lost`, how many entries are missing before it, and `lostSince`, the time of the
+  first; both are under its `hash`. `audit verify` then prints
+  `line 12: 29 entries are missing before it, between … and …` and exits 3, and `audit report`
+  warns. Entries lost just before the server stops, with no line written after them, are on
+  stderr only.
+
+  With `--audit-required` (`TRIPLETRAIL_AUDIT_REQUIRED`) the server refuses changes with a 503
+  instead, while the log cannot be written; reads go on. It keeps 1 MiB of the log's disk in a
+  file beside it (`FILE.reserve`) and gives that up when the disk is full, so that the changes
+  already let through still get their lines. Changes go on by themselves once there is room
+  for the reserve again (looked for at most once a second); when entries were
+  lost meanwhile (the reserve was used up), a `resume` line comes first and has `lost`. The server does not
+  start when it cannot make the reserve.
 - **Traces**: `--otlp-endpoint http://collector:4318` (or the standard
   `OTEL_EXPORTER_OTLP_ENDPOINT`) sends an OpenTelemetry trace of each request to an OTLP
   collector, over HTTP with JSON: the base URL gets `/v1/traces`, a URL that ends in it is

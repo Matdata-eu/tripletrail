@@ -1260,6 +1260,39 @@ tripletrail audit report audit.jsonl
     default: +1 -0
 ```
 
+### When the audit log cannot be written
+
+If the log's disk fills up, the server goes on taking changes, and their lines are lost. It does
+not hide that: `tripletrail_audit_log_failures_total` on `/$/metrics` counts each one (set an
+alert on it), and the first line written afterwards says how many are missing before it, so that
+`tripletrail audit verify` prints the gap and exits with status 3.
+
+Where no change may be made without its record, start the server with `--audit-required`. It then
+answers changes with a 503 while the log cannot be written; queries go on, and changes do too
+as soon as there is room again:
+
+<!-- test: enterprise serve -->
+```sh
+tripletrail serve --load network.ttl --update-token s3cret --admin-token s3cret \
+  --audit-log audit.jsonl --audit-required
+```
+
+`GET /$/server` says how the log is doing:
+
+<!-- test: enterprise run -->
+```sh
+curl -s -H 'Authorization: Bearer s3cret' 'http://localhost:7878/$/server' | grep -o '"auditLog":{[^}]*}'
+```
+
+<!-- test: enterprise output contains -->
+```text
+"auditLog":{"lost":0,"required":true,"writable":true}
+```
+
+The option keeps 1 MiB of the disk in a file beside the log (`audit.jsonl.reserve`), so that the
+changes under way when the disk fills still get their lines. Give the log a disk of its own
+when you can, so that nothing else fills it.
+
 ## Publish to a data portal
 
 Open data portals such as [data.europa.eu](https://data.europa.eu/) list datasets from a

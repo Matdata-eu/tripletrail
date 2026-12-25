@@ -162,6 +162,11 @@ licence: rotate while the licence is valid, run `tripletrail audit verify` on ea
 and keep its last hash. The check is not copy protection: a copied log counts as running.
 `tripletrail audit verify` and `tripletrail audit report` need no licence.
 
+When the log cannot be written, such as on a full disk, changes go on and the next line says how
+many entries are missing (`lost`); `audit verify` reports it and exits 3. `--audit-required`
+refuses changes instead until the log can be written again (enterprise #255); see
+[operations](server.md#operations).
+
 ## Reviewed access changes
 
 `"review": true` in the auth configuration (#207) makes every change of who may read and write
