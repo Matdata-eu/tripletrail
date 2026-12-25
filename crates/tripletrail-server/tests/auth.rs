@@ -223,11 +223,16 @@ fn keys_decide_who_reads_writes_and_administers() {
     let user = update(&base).set("X-Forwarded-User", "jan");
     assert_eq!(status(user, Some(INSERT)).0, 403);
 
-    // Too many unknown keys from one address: 429 for a while, even for a good key.
+    // Too many unknown keys from one address: 429 for the next ones, never for a good key,
+    // which other callers behind the same address may have.
     for _ in 0..12 {
         let _ = status(query(&base, "kg").set("X-API-Key", "guess"), None);
     }
-    assert_eq!(status(reader(query(&base, "kg")), None).0, 429);
+    let guess = query(&base, "kg").set("X-API-Key", "guess");
+    assert_eq!(status(guess, None).0, 429);
+    assert_eq!(status(reader(query(&base, "kg")), None).0, 200);
+    let admin = ureq::get(&format!("{base}/$/server")).set("X-API-Key", "admin-token");
+    assert_eq!(status(admin, None).0, 200);
 }
 
 /// `Authorization: Basic` for a user name and password.
@@ -360,7 +365,19 @@ fn users_sign_in_with_basic_as_on_fuseki() {
         "{text}"
     );
 
-    // Guessing passwords: 429 for a while, even for the right one.
+    // Unknown keys from the same address do not hold up a password.
+    for _ in 0..12 {
+        let _ = status(query(&base, "kg").set("X-API-Key", "guess"), None);
+    }
+    let guess = query(&base, "kg").set("X-API-Key", "guess");
+    assert_eq!(status(guess, None).0, 429);
+    assert_eq!(
+        status(as_user(query(&base, "kg"), "ann", "ann-pass"), None).0,
+        200
+    );
+
+    // Guessing passwords: 429 for a while, even for the right one, so that no answer tells
+    // which guess was right. A key still works.
     for _ in 0..12 {
         let _ = status(as_user(query(&base, "kg"), "ann", "guess"), None);
     }
@@ -368,6 +385,8 @@ fn users_sign_in_with_basic_as_on_fuseki() {
         status(as_user(query(&base, "kg"), "ann", "ann-pass"), None).0,
         429
     );
+    let reader = query(&base, "kg").set("Authorization", "Bearer reader-key");
+    assert_eq!(status(reader, None).0, 200);
 }
 
 #[test]
@@ -488,23 +507,52 @@ fn headers_without_listed_proxies_come_from_loopback_and_never_grant_server_grou
 
 #[test]
 fn unknown_keys_are_counted_per_client_behind_a_listed_proxy() {
-    let path = temp_file("forwarded", &config(false, r#""127.0.0.1""#));
-    let base = start(&path);
-    for _ in 0..12 {
-        let guess = query(&base, "kg")
-            .set("X-Forwarded-For", "198.51.100.7")
-            .set("X-API-Key", "guess");
-        let _ = status(guess, None);
+    // The proxy is listed for the trusted headers, or for the clients' addresses alone.
+    let addresses_only = r#"{"auth": {"apiKeys": [], "anonymous": true,
+        "trustedProxies": ["127.0.0.0/8"]}}"#;
+    for (name, text) in [
+        ("forwarded", config(false, r#""127.0.0.1""#)),
+        ("addresses", addresses_only.to_owned()),
+    ] {
+        let path = temp_file(name, &text);
+        let base = start(&path);
+        let guess = |client: &str| {
+            let guess = query(&base, "kg")
+                .set("X-Forwarded-For", client)
+                .set("X-API-Key", "guess");
+            status(guess, None).0
+        };
+        for _ in 0..12 {
+            guess("198.51.100.7");
+        }
+        assert_eq!(guess("198.51.100.7"), 429, "{name}");
+        // Another client behind the same proxy has its own count.
+        assert_eq!(guess("198.51.100.8"), 401, "{name}");
     }
-    let blocked = query(&base, "kg")
-        .set("X-Forwarded-For", "198.51.100.7")
-        .set("X-API-Key", "reader-key");
-    assert_eq!(status(blocked, None).0, 429);
-    // Another client behind the same proxy is not locked out.
-    let other = query(&base, "kg")
-        .set("X-Forwarded-For", "198.51.100.8")
-        .set("X-API-Key", "reader-key");
-    assert_eq!(status(other, None).0, 200);
+}
+
+/// `auth.trustedProxies` is about addresses only: a user header that a client sent through
+/// the proxy is not believed.
+#[test]
+fn a_proxy_listed_for_addresses_does_not_vouch_for_users() {
+    let text = config(false, "").replacen(
+        r#""apiKeys""#,
+        r#""trustedProxies": ["127.0.0.1"], "apiKeys""#,
+        1,
+    );
+    let base = start(&temp_file("addresses-only", &text));
+    // The trusted headers have no list of their own here: from loopback they are believed, but
+    // never for the server's own groups, and the other list does not change that.
+    let writer = update(&base)
+        .set("X-Forwarded-User", "mallory")
+        .set("X-Forwarded-Groups", "tripletrail:writer");
+    assert_eq!(status(writer, Some(INSERT)).0, 403);
+
+    let text = r#"{"auth": {"apiKeys": [], "anonymous": false,
+        "trustedProxies": ["127.0.0.1"]}}"#;
+    let base = start(&temp_file("addresses-no-headers", text));
+    let user = query(&base, "kg").set("X-Forwarded-User", "mallory");
+    assert_eq!(status(user, None).0, 401);
 }
 
 /// Key rotation (enterprise #9): a key replaced in the file works without a restart, and the

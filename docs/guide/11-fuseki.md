@@ -121,7 +121,8 @@ https://example.org/rail#BXS,Brussels-South
 ```
 
 Lucene's query syntax works too: `AND`, `NOT`, `+word` and `-word`, `"a phrase"` and a
-trailing `*`. The `lang:` option keeps the literals in one language and matches the other
+trailing `*`. Case and accents don't matter, in the query or the data: `strasse` finds "Straße"
+and `etude` finds "Étude" (see [what is folded](../full-text-search.md#what-is-indexed)). The `lang:` option keeps the literals in one language and matches the other
 forms of its words (`"lang:en"` finds "stations" for `station`), and `highlight:` marks the
 words matched in `?literal`:
 
@@ -516,6 +517,20 @@ tripletrail convert --validate network.nt
 158 quads before, 146 after
 kg.nq: 146 triples
 network.nt: valid, 158 triples
+```
+
+The server answers a CONSTRUCT, a DESCRIBE or a graph of the Graph Store in the format that
+`Accept` or `?format=` names, Turtle without one. JSON-LD for a web developer:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/query -H 'Accept: application/ld+json' \
+  --data-urlencode 'query=CONSTRUCT { ?s ?p ?o } WHERE { VALUES (?s ?p) { (<https://example.org/rail#ANT> <https://example.org/rail#code>) } ?s ?p ?o }'
+```
+
+<!-- test: output -->
+```text
+[{"@id":"https://example.org/rail#ANT","https://example.org/rail#code":[{"@value":"ANT"}]}]
 ```
 
 Jena's RDF/JSON (`.rj`, `application/rdf+json`), TriX (`.trix`, `application/trix`), RDF

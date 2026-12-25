@@ -95,6 +95,8 @@ pub struct Source {
     pub media_type: Option<String>,
     /// Whether the source was read over HTTP.
     pub remote: bool,
+    /// The files of a Shapefile in an archive but its `.shp`, by their names.
+    pub(crate) beside: Vec<(String, Vec<u8>)>,
 }
 
 impl Source {
@@ -106,8 +108,6 @@ impl Source {
     }
 }
 
-/// Reads the source the options name: `content`, else `location`. The `charset` option may
-/// only be UTF-8 for now.
 /// The scheme of a file held in memory: `location=upload:NAME`.
 pub const UPLOAD: &str = "upload:";
 
@@ -127,7 +127,8 @@ impl Uploads {
     }
 }
 
-pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<Source, FxError> {
+/// Refuses a `charset` option other than UTF-8, for the formats that read nothing else.
+pub(crate) fn only_utf8(options: &Options) -> Result<(), FxError> {
     if let Some(charset) = options.get("charset")
         && !charset.eq_ignore_ascii_case("utf-8")
         && !charset.eq_ignore_ascii_case("utf8")
@@ -136,6 +137,11 @@ pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<S
             "charset {charset} (only UTF-8)"
         )));
     }
+    Ok(())
+}
+
+/// Reads the source the options name: `content`, else `location`.
+pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<Source, FxError> {
     if let (Some(archive), Some(location)) = (options.get("from-archive"), options.get("location"))
     {
         let bytes = if let Some(bytes) = uploads.get(archive)? {
@@ -158,11 +164,20 @@ pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<S
                 "from-archive {archive}: not a zip or tar archive (set archive-format)"
             ))
         })?;
+        let (name, entry) = crate::archive::entry(&bytes, kind, location)?;
+        // A Shapefile is read with the files next to it.
+        let beside = if crate::dbf::has_extension(&name, "shp") {
+            crate::archive::beside(&bytes, kind, &name, &crate::dbf::SIBLINGS)?
+        } else {
+            Vec::new()
+        };
+        let path = config.base.join(&name);
         return Ok(Source {
-            bytes: crate::archive::entry(&bytes, kind, location)?,
-            location: Some((location.to_owned(), config.base.join(location))),
+            bytes: entry,
+            location: Some((name, path)),
             media_type: None,
             remote: false,
+            beside,
         });
     }
     match (options.get("content"), options.get("location")) {
@@ -171,6 +186,7 @@ pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<S
             location: None,
             media_type: None,
             remote: false,
+            beside: Vec::new(),
         }),
         (None, Some(location)) if location.starts_with(UPLOAD) => Ok(Source {
             bytes: uploads
@@ -180,6 +196,7 @@ pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<S
             location: Some((location.to_owned(), PathBuf::from(location))),
             media_type: None,
             remote: false,
+            beside: Vec::new(),
         }),
         (None, Some(location)) if crate::remote::is_remote(location) => {
             let fetched = crate::remote::fetch(&config.remote, location, options)?;
@@ -188,6 +205,7 @@ pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<S
                 location: Some((location.to_owned(), PathBuf::from(location))),
                 media_type: fetched.media_type,
                 remote: true,
+                beside: Vec::new(),
             })
         }
         (None, Some(location)) => {
@@ -201,6 +219,7 @@ pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<S
                 location: Some((location.to_owned(), path)),
                 media_type: None,
                 remote: false,
+                beside: Vec::new(),
             })
         }
         (None, None) => Err(FxError::Option("no location or content".into())),

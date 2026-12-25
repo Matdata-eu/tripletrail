@@ -159,15 +159,88 @@ fn tar_names(tar: impl Read, kind: Kind) -> Result<Vec<String>, FxError> {
     Ok(out)
 }
 
-/// The bytes of the entry `name` of an archive.
-pub(crate) fn entry(bytes: &[u8], kind: Kind, name: &str) -> Result<Vec<u8>, FxError> {
-    let missing = || FxError::Option(format!("the archive holds no file {name:?}"));
+/// The entry `name` of an archive, with its name there: `name` as it is, else
+/// percent-decoded, since an IRI can't hold every name (`Water%20pipes.shp`).
+pub(crate) fn entry(bytes: &[u8], kind: Kind, name: &str) -> Result<(String, Vec<u8>), FxError> {
+    if let Some(out) = find(bytes, kind, name)? {
+        return Ok((name.to_owned(), out));
+    }
+    if let Some(decoded) = percent_decoded(name)
+        && let Some(out) = find(bytes, kind, &decoded)?
+    {
+        return Ok((decoded, out));
+    }
+    Err(FxError::Option(format!(
+        "the archive holds no file {name:?}"
+    )))
+}
+
+/// `name` without its percent-encoding, when it has any and is text without it.
+fn percent_decoded(name: &str) -> Option<String> {
+    let mut parts = name.split('%');
+    let mut out = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        let (hex, rest) = part.split_at_checked(2)?;
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        out.push(u8::from_str_radix(hex, 16).ok()?);
+        out.extend_from_slice(rest.as_bytes());
+    }
+    let out = String::from_utf8(out).ok()?;
+    (out != name).then_some(out)
+}
+
+/// The entries named as `name` but for their extension, one for each of `extensions` (in any
+/// case) that there is.
+pub(crate) fn beside(
+    bytes: &[u8],
+    kind: Kind,
+    name: &str,
+    extensions: &[&str],
+) -> Result<Vec<(String, Vec<u8>)>, FxError> {
+    let stem = |n: &str| n.rsplit_once('.').map(|(stem, _)| stem.to_owned());
+    let has = crate::dbf::has_extension;
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    for other in names(bytes, kind)? {
+        if stem(&other) == stem(name)
+            && let Some(ext) = extensions.iter().find(|e| has(&other, e))
+            && !out.iter().any(|(n, _)| has(n, ext))
+            && let Some(entry) = find(bytes, kind, &other)?
+        {
+            out.push((other, entry));
+        }
+    }
+    Ok(out)
+}
+
+/// The Shapefiles in the archive `archive` (a file name, whose extension says its kind), by
+/// their `.shp` files, in archive order. None for what is no archive or can't be read.
+pub fn shapefiles(archive: &str, bytes: &[u8]) -> Vec<String> {
+    let Ok(Some(kind)) = Kind::from_name(archive) else {
+        return Vec::new();
+    };
+    let mut names = names(bytes, kind).unwrap_or_default();
+    names.retain(|n| {
+        // macOS adds a `__MACOSX/._NAME` for each file it zips.
+        let file = n.rsplit('/').next().unwrap_or(n);
+        crate::dbf::has_extension(file, "shp") && !file.starts_with("._")
+    });
+    names
+}
+
+/// The bytes of the entry `name` of an archive, if it has one.
+fn find(bytes: &[u8], kind: Kind, name: &str) -> Result<Option<Vec<u8>>, FxError> {
     let mut out = Vec::new();
     match kind {
         Kind::Zip => {
             let mut archive =
                 zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| error(kind, e))?;
-            let file = archive.by_name(name).map_err(|_| missing())?;
+            let file = match archive.by_name(name) {
+                Ok(file) => file,
+                Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+                Err(e) => return Err(error(kind, format!("{name}: {e}"))),
+            };
             read_capped(file, &mut out, kind, name)?;
         }
         Kind::Tar | Kind::TarGz | Kind::TarBz2 => {
@@ -182,11 +255,11 @@ pub(crate) fn entry(bytes: &[u8], kind: Kind, name: &str) -> Result<Vec<u8>, FxE
                 }
             }
             if !found {
-                return Err(missing());
+                return Ok(None);
             }
         }
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// `archive.matches` as a regular expression matching whole names.

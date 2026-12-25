@@ -5405,8 +5405,11 @@ fn rdf_format(
     default: RdfFormat,
     quads: bool,
 ) -> Result<RdfFormat, HttpError> {
-    let pick =
-        |f: RdfFormat| (quads || !f.supports_datasets() || f == RdfFormat::TriG).then_some(f);
+    // JSON-LD holds one graph as well as a dataset, as TriG does.
+    let pick = |f: RdfFormat| {
+        (quads || !f.supports_datasets() || matches!(f, RdfFormat::TriG | RdfFormat::JsonLd { .. }))
+            .then_some(f)
+    };
     if let Some(f) = params.get("format").or_else(|| params.get("output")) {
         let format = match f.to_ascii_lowercase().as_str() {
             "turtle" | "ttl" => Some(RdfFormat::Turtle),
@@ -5414,6 +5417,7 @@ fn rdf_format(
             "nq" | "nquads" | "n-quads" => Some(RdfFormat::NQuads),
             "trig" => Some(RdfFormat::TriG),
             "xml" | "rdfxml" | "rdf/xml" => Some(RdfFormat::RdfXml),
+            "jsonld" | "json-ld" => RdfFormat::from_extension("jsonld"),
             other => RdfFormat::from_media_type(other),
         };
         return format
@@ -5425,6 +5429,11 @@ fn rdf_format(
         return Ok(default);
     }
     for t in &types {
+        // A client that asks for `application/json` means a SELECT's results: one graph is
+        // answered in the next format it names (#1767).
+        if t == "application/json" && !quads {
+            continue;
+        }
         if let Some(f) = RdfFormat::from_media_type(t).and_then(pick) {
             return Ok(f);
         }

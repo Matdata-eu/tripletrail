@@ -72,6 +72,26 @@ authConfig:
         - { sha256: "<hash>", agent: "urn:ops", groups: ["tripletrail:admin"] }
 ```
 
+Behind an ingress, every request comes from the ingress controller's address. List that in
+`trustedProxies`, so that failed sign-ins and the limits of anonymous callers are counted per
+client and not for all of them together:
+
+```yaml
+ingress:
+  enabled: true
+authConfig:
+  enabled: true
+  config:
+    auth:
+      anonymous: true
+      trustedProxies: ["10.244.0.0/16"]     # the range the ingress controller's pods run in
+      apiKeys:
+        - { sha256: "<hash>", agent: "urn:ops", groups: ["tripletrail:admin"] }
+```
+
+`kubectl get pods -A -o wide` shows the controller's address. See [behind a reverse
+proxy](../../../docs/server.md#behind-a-reverse-proxy).
+
 `open: true` (`TRIPLETRAIL_OPEN`) installs without either: anyone who reaches the server may
 then change data and manage datasets wherever a token is missing, so it is only for a test.
 Tokens given through `env` or `extraEnv` instead of the two values do not count for the check.

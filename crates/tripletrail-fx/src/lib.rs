@@ -28,6 +28,7 @@ mod archive;
 mod correlate;
 mod csv;
 pub mod database;
+mod dbf;
 mod features;
 mod functions;
 mod geo;
@@ -36,6 +37,7 @@ mod json;
 mod markdown;
 pub mod options;
 pub mod remote;
+mod sample;
 pub mod sources;
 mod spreadsheet;
 mod tree;
@@ -44,6 +46,7 @@ mod xlsx_extras;
 mod xml;
 mod yaml;
 
+pub use archive::shapefiles;
 pub use correlate::correlate;
 pub use database::{
     Condition, DatabaseCall, Databases, OneOf, Op, Query as DatabaseQuery, Rows, Select,
@@ -51,6 +54,7 @@ pub use database::{
 };
 pub use functions::{Function, functions};
 pub use options::{Options, SCHEME};
+pub use sample::{FxGraph, Sample, SampleSize};
 
 use oxigraph::model::{NamedNode, Quad, Term, Variable};
 use oxigraph::sparql::{
@@ -59,8 +63,9 @@ use oxigraph::sparql::{
 };
 use oxiri::Iri;
 use spargebra::algebra::GraphPattern;
+use spargebra::term::TriplePattern;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tree::{Common, Sink};
 
 /// Facade-X terms: `fx:Root`, `fx:anySlot`, the functions.
@@ -171,6 +176,35 @@ pub struct FxService {
     backend: Arc<dyn Backend>,
     /// Files held in memory, read as `location=upload:NAME` ([`FxService::with_upload`]).
     uploads: sources::Uploads,
+    warnings: Warnings,
+}
+
+/// What the readers of the sources read so far should know, though they were read: a coordinate
+/// system that is not known, coordinates that cannot be longitudes and latitudes. Each is kept
+/// once, and [`MAX_WARNINGS`] at most, since nobody may ask for them.
+#[derive(Clone, Default)]
+struct Warnings(Arc<Mutex<Vec<String>>>);
+
+const MAX_WARNINGS: usize = 100;
+
+impl Warnings {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Adds those of the source `name`.
+    fn add(&self, name: &str, warnings: Vec<String>) {
+        if warnings.is_empty() {
+            return;
+        }
+        let mut all = self.lock();
+        for warning in warnings {
+            let warning = format!("{name}: {warning}");
+            if all.len() < MAX_WARNINGS && !all.contains(&warning) {
+                all.push(warning);
+            }
+        }
+    }
 }
 
 /// Evaluates a SERVICE pattern (as a SELECT `query`) on the quads built for it. `fx` is the
@@ -226,7 +260,15 @@ impl FxService {
             config: Arc::new(config),
             backend: Arc::new(backend),
             uploads: sources::Uploads::default(),
+            warnings: Warnings::default(),
         }
+    }
+
+    /// What was found in the sources read since the last call, by this service and its clones,
+    /// that their reader should know, though they were read: a coordinate system that is not
+    /// known, or coordinates that cannot be longitudes and latitudes where nothing names one.
+    pub fn take_warnings(&self) -> Vec<String> {
+        std::mem::take(&mut *self.warnings.lock())
     }
 
     /// The same service, also reading `bytes` as `location=upload:NAME` (and as
@@ -247,6 +289,7 @@ impl FxService {
         uploads.insert(format!("{}{name}", sources::UPLOAD), bytes);
         Ok(Self {
             uploads: sources::Uploads(Arc::new(uploads)),
+            warnings: Warnings::default(),
             ..self.clone()
         })
     }
@@ -475,6 +518,24 @@ impl FxService {
         }
     }
 
+    /// The graph that `SERVICE <iri> { ?s ?p ?o }` matches, without the store a query of it
+    /// is run on.
+    pub fn graph(&self, iri: &str) -> Result<FxGraph, FxError> {
+        let any = |name| Variable::new_unchecked(name);
+        let pattern = GraphPattern::Bgp {
+            patterns: vec![TriplePattern {
+                subject: any("s").into(),
+                predicate: any("p").into(),
+                object: any("o").into(),
+            }],
+        };
+        let call = options::prepare(iri, &pattern)?;
+        if self.config.fixed_limits {
+            fixed_limits(&call.options)?;
+        }
+        Ok(FxGraph(self.triplify(&call.options, &call.needs, None)?))
+    }
+
     /// The options every format shares, with the root: `root`, else the location's IRI, else
     /// one made from the content.
     fn common(
@@ -597,6 +658,10 @@ impl FxService {
             }
             (format, _) => format?,
         };
+        // The text of a Shapefile's attributes can be in any encoding.
+        if !matches!(format, Format::Shapefile) {
+            sources::only_utf8(options)?;
+        }
         let common = self.common(options, location)?;
         if let Format::Spreadsheet = format {
             return spreadsheet::triplify(bytes, options, &common, needs);
@@ -610,25 +675,33 @@ impl FxService {
             Format::Kml => features::kml(bytes, options, &mut sink)?,
             Format::Gpx => features::gpx(bytes, options, &mut sink)?,
             Format::Shapefile => match &source.location {
-                // The reader opens the .shx and .dbf next to the .shp itself.
+                Some((name, _)) if options.get("from-archive").is_some() => {
+                    let files = dbf::Files::Memory {
+                        name,
+                        shp: bytes,
+                        beside: &source.beside,
+                    };
+                    features::shapefile(&files, options, &mut sink)?
+                }
+                // The reader opens the files next to the .shp itself.
                 Some((location, path))
-                    if options.get("from-archive").is_none()
-                        && !source.remote
-                        && !location.starts_with(sources::UPLOAD) =>
+                    if !source.remote && !location.starts_with(sources::UPLOAD) =>
                 {
-                    // The .shx and .dbf next to it are read under the same rules: a link
-                    // there to a file outside the allowed directories is denied.
-                    for ext in ["shx", "dbf"] {
+                    // They are read under the same rules: a link there to a file outside the
+                    // allowed directories is denied.
+                    for ext in dbf::SIBLINGS {
                         let sibling = path.with_extension(ext);
                         if sibling.symlink_metadata().is_ok() {
                             sources::resolve(&self.config, &sibling.to_string_lossy())?;
                         }
                     }
-                    features::shapefile(path, options, &mut sink)?
+                    features::shapefile(&dbf::Files::Disk(path), options, &mut sink)?
                 }
                 _ => {
                     return Err(FxError::Unsupported(
-                        "a Shapefile from content, a URL or an archive (give its .shp file)".into(),
+                        "a .shp file from a URL or content, without the .shx and .dbf files that \
+                         belong to it (put them in one zip, and read that with from-archive)"
+                            .into(),
                     ));
                 }
             },
@@ -645,6 +718,10 @@ impl FxService {
                 }
             }
         }
+        let name = location.map_or("content", |(l, _)| {
+            l.strip_prefix(sources::UPLOAD).unwrap_or(l)
+        });
+        self.warnings.add(name, std::mem::take(&mut sink.warnings));
         Ok(sink.quads)
     }
 }

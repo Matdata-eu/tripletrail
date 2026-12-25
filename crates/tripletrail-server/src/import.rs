@@ -3,12 +3,12 @@
 //! by the requests that name it. Writers only, as running a mapping writes the dataset.
 //!
 //! - `GET /{ds}/import`: `{maxBytes}`, the largest file it takes.
-//! - `POST /{ds}/import?name=FILE[&options=…][&namespace=IRI]` with the file as the body: keeps
+//! - `POST /{ds}/import?name=FILE[&file=ENTRY][&options=…][&namespace=IRI]` with the file as the body: keeps
 //!   it for an hour and answers `{id, name, bytes, options, location, tree, triples, truncated,
-//!   namespace, kinds, schema, query}`: the first triples of its Facade-X graph and a CONSTRUCT
-//!   that lifts it in its own vocabulary under `namespace` (#275, see `import_draft`).
+//!   namespace, whole, kinds, warnings, schema, query}`: the first records of its Facade-X graph and a
+//!   CONSTRUCT that lifts it in its own vocabulary under `namespace` (#275, see `import_draft`).
 //! - `POST /{ds}/import/{id}/draft` with `{namespace, keys: {KIND: COLUMN or null}}`: the draft
-//!   again, `{namespace, kinds, query}`, with other IRIs or key columns.
+//!   again, `{namespace, whole, kinds, query}`, with other IRIs or key columns.
 //! - `POST /{ds}/import/{id}/preview` with a CONSTRUCT as the body: its triples, as a query.
 //! - `POST /{ds}/import/{id}/run?graph=IRI` with a CONSTRUCT as the body: adds its triples to
 //!   the named graph, as `INSERT { GRAPH <graph> { … } } WHERE { … }`, and answers
@@ -22,6 +22,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tiny_http::{Method, Request};
 use tripletrail::Engine;
+use tripletrail::fx::{FxGraph, Sample, SampleSize};
 use tripletrail::oxigraph::model::Term;
 use tripletrail::oxigraph::sparql::QueryResults;
 
@@ -31,10 +32,17 @@ const LIFE: Duration = Duration::from_secs(3600);
 const MAX_UPLOADS: usize = 16;
 /// The most bytes all uploads take together; the least recently used go first.
 const MAX_TOTAL: usize = 256 << 20;
-/// Triples of the Facade-X graph read to show and to draft the query from.
-const TREE_TRIPLES: usize = 2000;
-/// Triples of those shown in the answer.
-const SHOWN: usize = 300;
+/// What the query is drafted from: the first records, whole, whatever the file's length
+/// (#1758).
+const DRAFTED: SampleSize = SampleSize {
+    items: 1000,
+    triples: 50_000,
+};
+/// What the answer shows of the file, about.
+const SHOWN: SampleSize = SampleSize {
+    items: 300,
+    triples: 300,
+};
 
 struct Upload {
     /// The dataset it was sent to (`Entry::id`).
@@ -42,6 +50,8 @@ struct Upload {
     name: String,
     /// The Facade-X options it is read with (`csv.headers=true`, …), joined with commas.
     options: String,
+    /// The file read in it, when it is an archive: a Shapefile's `.shp`, or the one asked for.
+    entry: Option<String>,
     bytes: Arc<[u8]>,
     used: Mutex<Instant>,
 }
@@ -49,12 +59,25 @@ struct Upload {
 impl Upload {
     /// `upload:NAME` with its options, as the SERVICE IRI names it.
     fn service(&self) -> String {
-        let mut iri = format!("x-sparql-anything:location=upload:{}", self.name);
+        let mut iri = match &self.entry {
+            Some(entry) => format!(
+                "x-sparql-anything:from-archive=upload:{},location={}",
+                self.name,
+                encoded(entry)
+            ),
+            None => format!("x-sparql-anything:location=upload:{}", self.name),
+        };
         if !self.options.is_empty() {
             iri.push(',');
             iri.push_str(&self.options);
         }
         iri
+    }
+
+    /// The name of the file that is read, without the folders it is in.
+    fn file(&self) -> &str {
+        let entry = self.entry.as_deref().and_then(|e| e.rsplit('/').next());
+        entry.unwrap_or(&self.name)
     }
 
     fn idle(&self) -> Duration {
@@ -64,6 +87,21 @@ impl Upload {
             .elapsed()
     }
 }
+
+/// The name of a file in an archive as an option in a SERVICE IRI can hold it.
+fn encoded(entry: &str) -> String {
+    entry.bytes().fold(String::new(), |mut out, b| {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+        out
+    })
+}
+
+/// Facade-X options that say what an archive is read as: its Shapefile is then not looked for.
+const ARCHIVE_KEYS: [&str; 3] = ["archive.matches", "media-type", "triplifier"];
 
 /// Facade-X options that choose the source, which an upload's options may not set.
 const SOURCE_KEYS: [&str; 7] = [
@@ -141,7 +179,7 @@ pub(crate) fn route(
                     .map_err(|e| HttpError::bad_request(format!("The body: {e}")))?;
             let namespace = match body.get("namespace").and_then(|n| n.as_str()) {
                 Some(n) => checked_namespace(n)?,
-                None => crate::import_draft::default_namespace(&upload.name),
+                None => crate::import_draft::default_namespace(upload.file()),
             };
             let mut keys = std::collections::HashMap::new();
             if let Some(given) = body.get("keys").and_then(|k| k.as_object()) {
@@ -153,16 +191,19 @@ pub(crate) fn route(
                 .with_upload(&upload.name, Arc::clone(&upload.bytes))
                 .map_err(|e| HttpError::bad_request(e.to_string()))?;
             let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let triples = tree(&reading, &upload)?;
+            let graph = read(&reading, &upload)?;
+            let [sample, _] = samples(&graph)?;
             let d = crate::import_draft::draft(
-                &upload.name,
+                upload.file(),
                 &upload.service(),
                 &namespace,
                 &keys,
-                &triples,
+                &sample,
+                &graph,
             );
             let body = serde_json::json!({
                 "namespace": namespace,
+                "whole": sample.whole,
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
                 "query": d.query,
             });
@@ -224,10 +265,33 @@ pub(crate) fn route(
                     "options: {key} names another source; the upload is the source"
                 )));
             }
+            let lower = name.to_ascii_lowercase();
+            if [".shp", ".shx", ".dbf"].iter().any(|e| lower.ends_with(e)) {
+                return Err(HttpError(
+                    422,
+                    format!(
+                        "{name} is one of the files of a Shapefile: put its .shp, .shx and .dbf \
+                         files (and its .cpg, if it has one) in one zip, and upload that"
+                    ),
+                ));
+            }
+            // A zipped Shapefile is read, where another archive gives the names in it.
+            let shapefiles = if options
+                .split(',')
+                .any(|o| ARCHIVE_KEYS.contains(&o.split('=').next().unwrap_or(o).trim()))
+            {
+                Vec::new()
+            } else {
+                tripletrail::fx::shapefiles(name, &bytes)
+            };
             let upload = Upload {
                 dataset: entry.id,
                 name: name.to_owned(),
                 options,
+                entry: params
+                    .get("file")
+                    .map(str::to_owned)
+                    .or_else(|| shapefiles.first().cloned()),
                 bytes,
                 used: Mutex::new(Instant::now()),
             };
@@ -235,17 +299,19 @@ pub(crate) fn route(
                 .with_upload(&upload.name, Arc::clone(&upload.bytes))
                 .map_err(|e| HttpError::bad_request(e.to_string()))?;
             let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let triples = tree(&reading, &upload)?;
+            let graph = read(&reading, &upload)?;
+            let [sample, shown] = samples(&graph)?;
             let namespace = match params.get("namespace") {
                 Some(n) => checked_namespace(n)?,
-                None => crate::import_draft::default_namespace(&upload.name),
+                None => crate::import_draft::default_namespace(upload.file()),
             };
             let d = crate::import_draft::draft(
-                &upload.name,
+                upload.file(),
                 &upload.service(),
                 &namespace,
                 &std::collections::HashMap::new(),
-                &triples,
+                &sample,
+                &graph,
             );
             let id = random_id()?;
             let body = serde_json::json!({
@@ -253,16 +319,17 @@ pub(crate) fn route(
                 "name": upload.name,
                 "bytes": upload.bytes.len(),
                 "options": upload.options,
+                "file": upload.entry,
+                "shapefiles": shapefiles,
                 "location": format!("upload:{}", upload.name),
-                "tree": triples
-                    .iter()
-                    .take(SHOWN)
-                    .map(|t| format!("{} {} {} .\n", t.0, t.1, t.2))
-                    .collect::<String>(),
-                "triples": triples.len().min(SHOWN),
-                "truncated": triples.len() > SHOWN,
+                "tree": shown.triples.iter().map(|t| format!("{t} .\n")).collect::<String>(),
+                "triples": shown.triples.len(),
+                "truncated": !shown.whole,
                 "namespace": namespace,
+                "whole": sample.whole,
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
+                // Such as a coordinate system that is not known (#1757).
+                "warnings": reading.take_fx_warnings(),
                 "schema": schema(&upload.bytes),
                 // The file is itself a schema the schema tools read (#276).
                 "schemaTool": schema_tool(&upload.name, &upload.bytes).map(|t| t.name()),
@@ -303,7 +370,7 @@ pub(crate) fn route(
                 Some(n) => tripletrail::oxigraph::model::NamedNode::new(n)
                     .map_err(|e| HttpError::bad_request(format!("namespace: {e}")))?
                     .into_string(),
-                None => crate::import_draft::default_namespace(&upload.name),
+                None => crate::import_draft::default_namespace(upload.file()),
             };
             let write = body.get("write").and_then(|w| w.as_bool()).unwrap_or(false);
             // The tool reads a file: the upload, under its own name, in a folder of its own.
@@ -577,26 +644,19 @@ fn random_id() -> Result<String, HttpError> {
     }))
 }
 
-/// The first triples of the upload's Facade-X graph.
-fn tree(engine: &Engine, upload: &Upload) -> Result<Vec<(Term, Term, Term)>, HttpError> {
-    let q = format!(
-        "SELECT ?s ?p ?o WHERE {{ SERVICE <{}> {{ ?s ?p ?o }} }} LIMIT {TREE_TRIPLES}",
-        upload.service()
-    );
-    let QueryResults::Solutions(solutions) = engine
-        .query(&q)
-        .map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))?
-    else {
-        unreachable!("a SELECT")
-    };
-    let mut out = Vec::new();
-    for row in solutions {
-        let row = row.map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))?;
-        if let (Some(s), Some(p), Some(o)) = (row.get("s"), row.get("p"), row.get("o")) {
-            out.push((s.clone(), p.clone(), o.clone()));
-        }
-    }
-    Ok(out)
+/// The upload's Facade-X graph.
+fn read(engine: &Engine, upload: &Upload) -> Result<FxGraph, HttpError> {
+    engine
+        .fx_graph(&upload.service())
+        .map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))
+}
+
+/// What the query is drafted from, and what is shown.
+fn samples(graph: &FxGraph) -> Result<[Sample; 2], HttpError> {
+    graph
+        .sample(&[DRAFTED, SHOWN])
+        .try_into()
+        .map_err(|_| HttpError(500, "A sample is missing".to_owned()))
 }
 
 /// The namespace the caller gives: an absolute IRI that a SPARQL `PREFIX` can hold.

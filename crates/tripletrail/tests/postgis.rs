@@ -121,6 +121,15 @@ fn constructors_and_editors() {
                 Some("<http://www.opengis.net/def/crs/EPSG/0/25833> POLYGON((0 0,0 1,2 1,2 0,0 0))"),
             ),
             ("st:ST_Point(1, 2)".to_owned(), Some("POINT(1 2)")),
+            // The third argument is the SRID; only `ST_MakePoint` takes a height there.
+            (
+                "st:ST_Point(172000, 173000, 31370)".to_owned(),
+                Some("<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(172000 173000)"),
+            ),
+            ("st:ST_Point(1, 2, 4326)".to_owned(), Some("POINT(1 2)")),
+            ("st:ST_Point(1, 2, 0)".to_owned(), Some("POINT(1 2)")),
+            ("st:ST_Point(1, 2, 3, 4)".to_owned(), None),
+            ("st:ST_MakePoint(1, 2, 31370)".to_owned(), Some("POINT Z(1 2 31370)")),
             (
                 r#"st:ST_GeomFromGeoJSON("{\"type\":\"Point\",\"coordinates\":[1,2]}")"#.to_owned(),
                 Some("POINT(1 2)"),

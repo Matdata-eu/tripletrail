@@ -11,6 +11,19 @@ Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `relea
 the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
 
+### Fixed
+
+- The CSV that the Map page's **Overview** downloads gives each feature's IRI as `id`. Before, it
+  had the id of the OGC API, with `#`, `?` and `%` percent-encoded, and with `--base-iri` only the
+  local part (#1635).
+- The key of the map's **Colour by** and its **Overview** show a true/false property as "yes" and
+  "no", as its filters do, and a text "true" stays as it is in all three. A facet of
+  `/{ds}/tiles/facets` whose values are all booleans has `boolean: true` (#1636).
+- With automatic failover, a REST, batch, GraphQL or OGC API Features write can no longer land on
+  a server that has just stopped being the leader (#1656). It is refused, as a SPARQL update is.
+  Before, a write that arrived at the very moment of the hand-over could stay in that server's
+  copy only.
+
 ## 1.0.0-rc.1 - 2026-12-24
 
 The first release candidate of 1.0: 0.7.0 with fixes and speed, and no new features. Please try it
@@ -44,6 +57,35 @@ version by name. No change to the store format is planned between this candidate
 - A compaction that gave up no longer reports success (#1618): its task in `/$/tasks` ends with
   `"success": false`, and its `message` says why. It changed nothing; ask again later. See
   [the server](docs/server.md#operations), also for datasets that are written to all the time.
+- **`st:ST_Point(x, y, srid)` gives a 2D point in that SRID**, as PostGIS does. The third argument
+  was read as a height before, so the point had a Z and no reference system. For a height, use
+  `st:ST_MakePoint(x, y, z)`, which is unchanged, or `st:ST_PointZ(x, y, z, srid)`. ([#1746](https://github.com/Matdata-eu/tripletrail/issues/1746))
+- A known API key or token now works also while its address is sending too many unknown ones:
+  after ten in a minute, only the next unknown ones get 429. Wrong passwords are counted apart
+  from unknown keys. See [authentication](docs/server.md#authentication).
+- `auth.trustedProxies` lists reverse proxies whose `X-Forwarded-For` names the client, without
+  trusting them to sign users in. List your ingress there, so that failed sign-ins and the limits
+  of anonymous callers are counted per client. See
+  [behind a reverse proxy](docs/server.md#behind-a-reverse-proxy).
+- A read replica says in its log when it lets more people read a dataset than its leader does. A
+  replica takes over the data, not the leader's `--auth-config`, policies and `--limits`: the
+  [reference](docs/server.md#read-replicas) and the guide now say so, with an example.
+- The Rust function `tripletrail::text::fold` is gone. `tripletrail::text::folded` takes its place;
+  it folds a whole text at once, as an accent can be a character of its own (#1769).
+- What is asked in metres of a geometry in Web Mercator (EPSG:3857) is now measured on the ground,
+  as for CRS84: `geof:distance`, `geof:metricLength`, `geof:metricArea`, `geof:metricPerimeter`,
+  `geof:metricSize`, their forms with a unit, `geof:buffer`, `st:ST_DistanceSphere`,
+  `st:ST_DWithinSphere` and `st:ST_LengthSpheroid`. Before, they gave the units of the projection
+  as metres: 59% too much for a distance in Belgium, and another answer with the two geometries
+  the other way round (#1795).
+- Loading a shapefile whose text can't be decoded is now an error that names the `charset`
+  option, which gives the encoding (`charset=ISO-8859-1`). Before, the file loaded with `�` for
+  every such character (#1754). See [Shapefiles](docs/facade-x.md#shapefiles).
+- A shapefile's `.prj` and a GeoJSON file's `crs` now give the coordinate system of the lifted
+  geometries, where `geo.crs` does not. Before, projected coordinates were silently taken as
+  longitudes and latitudes. A system that is not recognised is never guessed: `tripletrail lift`,
+  a pipeline and the Import page then warn, as they do for coordinates that cannot be longitudes
+  and latitudes. A lift that relied on the old answer keeps it with `geo.crs=CRS84` (#1757).
 
 ### Performance
 
@@ -71,6 +113,9 @@ version by name. No change to the store format is planned between this candidate
   graph no longer runs a query over the area's features once the map is warmed up: the filters are
   tested in the map's facet index, as its facets do (#1619). Since 0.7.0 such a list could take
   several times longer, once that query passed its share of the query memory.
+- A spatial filter on a geometry that a `BIND` computes, such as
+  `BIND(geof:buffer(?river, 500, uom:metre) AS ?area) FILTER(geof:sfWithin(?point, ?area))`, computes
+  each buffer once and searches the spatial index with it, instead of testing every pair (#1796).
 
 ### Fixed
 
@@ -112,6 +157,48 @@ version by name. No change to the store format is planned between this candidate
 - An online compaction waits for a build of the spatial index and for the end of a write, as it
   does for queries. Before, a build in the background could panic when the compaction replaced
   the data under it (#1611).
+- A path or a blank node from a feature to a computed property of its geometry, as
+  `?f geo:hasGeometry/geo:hasMetricLength ?l` or `?f geo:hasGeometry [ geo:hasMetricArea ?a ]`,
+  gives each feature its own value. It gave every feature the values of all geometries; the form
+  with a variable for the geometry was right (#1743).
+- `st:ST_GeomFromText(wkt, srid)` keeps the SRID, as `st:ST_GeometryFromText` does. It was
+  ignored: the geometry was read as longitude and latitude, so a distance query copied from PostGIS
+  found nothing. It also keeps Z and M now, and an SRID of 0 means none in every `*FromText`
+  function (#1744).
+- The Import page drafts a query with every column for a long file too. It looked at the first
+  2,000 triples, which for a table of 2,000 rows are only the links to its rows, so the draft
+  lost columns and then came out empty. It now looks at the first 1,000 records, whole. ([#1758](https://github.com/Matdata-eu/tripletrail/issues/1758))
+- The query the Import page drafts keeps every value. One that did not fit the type guessed for
+  its column, such as `unknown` among numbers, was left out without a word. It now keeps its
+  text, and the page and the query say how many do. The type is also chosen from the whole
+  column rather than from the first records. ([#1759](https://github.com/Matdata-eu/tripletrail/issues/1759))
+- Full-text search finds text whose accents are stored as characters of their own (decomposed
+  text, as macOS file names and many export tools write it), and folds more letters: `å`, `ø`,
+  `ł`, `ß` (`ss`), `æ` (`ae`), `œ` (`oe`) and Greek accents, so `strasse` finds "Straße" and
+  `μαρμαρο` finds "μάρμαρο". The label search of the map, the Search page and the REST API do the
+  same. The index is made in memory, so there is nothing to rebuild (#1769).
+- CONSTRUCT, DESCRIBE and a Graph Store GET of one graph answer JSON-LD (`Accept:
+  application/ld+json` or `format=jsonld`), as the documentation said. They answered 406 (#1767).
+- Python: `validate` on a dataset of a server (`tripletrail.connect`) no longer fails with a
+  `TypeError` when a result has a `sh:message` (#1725).
+- Shapefiles keep their accents, heights and whole numbers:
+  - Text is decoded with the encoding that the `.cpg` file or the `.dbf` names, or the new
+    `charset` option. Before, it was always read as UTF-8, and other text came out with `�`
+    (#1754).
+  - Geometries with heights are written with them, as `POINT Z(…)`; they were dropped (#1752).
+  - Numeric fields without decimals give `xsd:integer`, with all their digits, instead of
+    `xsd:double` (#1756). A query that matches the double literal itself needs a change.
+- The Import page reads a zipped shapefile, as it says it does: its drafted query has the
+  attributes and the geometry, and with several shapefiles in the zip you choose one. Before, it
+  only listed the names of the files. A `.shp` alone gets a message that says what to upload.
+  Lift queries read a shapefile in an archive too, with `from-archive`. The drafts of KML and GPX
+  files now have their geometries as well (#1760).
+- `st:ST_Snap` adds a vertex where a segment comes within the tolerance of a vertex of the other
+  geometry, as PostGIS does, so a valve in the middle of a pipe's segment gets connected. Before,
+  the line came back unchanged. A vertex no longer moves to the other geometry's segments, which
+  PostGIS doesn't do either (#1750).
+- The describe page of a resource whose geometry is in a projected system, such as Belgian Lambert
+  72, has its **Open in map** and **Open in OpenStreetMap** too (#1749).
 - `/$/datasets/{name}/validate` and `…/infer` answer `404` with the graph's name when the shapes
   graph or the data graph does not exist (#1709). They answered that the data conforms, or that
   nothing is inferred, so a misspelt name looked like valid data. See

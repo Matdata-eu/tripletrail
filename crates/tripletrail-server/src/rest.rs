@@ -38,12 +38,13 @@ use crate::ogc::{
 use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tripletrail::oxigraph::model::{
     Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
 };
 use tripletrail::shapes::{Reader, common_datatype, datatypes_of};
+use tripletrail::text::folded;
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 const TTS: &str = "http://w3id.org/tripletrail/shapes#";
@@ -1054,22 +1055,33 @@ fn fields_of(
     fields
 }
 
-/// A regular expression that finds `text` regardless of case and of the accents of Latin
-/// letters, as the full-text index folds them: `Köln` → `k[oòóôõöøōŏő]ln`.
+/// A regular expression that finds `text` regardless of case and accents, as the full-text
+/// index folds them ([`folded`]): `Köln` → `k[oòóô…]ln`, with room for a combining accent after
+/// each letter, and `ss` finding `ß`.
 fn accent_free(text: &str) -> String {
-    use tripletrail::text::fold;
-    let mut out = String::new();
-    for c in text.chars().flat_map(char::to_lowercase) {
-        let base = fold(c);
-        let alike: Vec<char> = std::iter::once(base)
-            .chain(
-                ('\u{c0}'..='\u{17f}')
-                    .filter(|a| a.is_lowercase() && *a != base && fold(*a) == base),
-            )
-            .collect();
-        if alike.len() > 1 {
-            out.push('[');
-            out.extend(alike);
+    /// Combining accents, any number of them.
+    const ACCENTS: &str = "[\u{300}-\u{36f}]*";
+    /// The accented letters that fold to a letter, or to two (`ß`).
+    static ALIKE: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let alike = ALIKE.get_or_init(|| {
+        let mut alike: HashMap<String, String> = HashMap::new();
+        for c in ('\u{c0}'..='\u{24f}')
+            .chain('\u{370}'..='\u{3ff}')
+            .chain('\u{1e00}'..='\u{1fff}')
+            .filter(|c| c.is_lowercase())
+        {
+            let base = folded(&c.to_string());
+            if !base.chars().eq([c]) {
+                alike.entry(base).or_default().push(c);
+            }
+        }
+        alike
+    });
+    let one = |c: char| {
+        let mut out = String::new();
+        if let Some(letters) = alike.get(c.encode_utf8(&mut [0; 4]) as &str) {
+            out.extend(['[', c]);
+            out.push_str(letters);
             out.push(']');
         } else {
             // Only the meta characters: in the regex engine `\<` and `\>` are word boundaries.
@@ -1077,6 +1089,24 @@ fn accent_free(text: &str) -> String {
                 out.push('\\');
             }
             out.push(c);
+        }
+        if c.is_alphabetic() {
+            out.push_str(ACCENTS);
+        }
+        out
+    };
+    let mut out = String::new();
+    let text = folded(text);
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        let two = rest.peek().map(|next| format!("{c}{next}"));
+        match two.as_ref().and_then(|two| Some((two, alike.get(two)?))) {
+            Some((two, letters)) => {
+                let plain: String = two.chars().map(one).collect();
+                out.push_str(&format!("(?:{plain}|[{letters}]{ACCENTS})"));
+                rest.next();
+            }
+            None => out.push_str(&one(c)),
         }
     }
     out
@@ -2554,9 +2584,37 @@ mod tests {
         assert_eq!(camel("opName"), "opName");
         assert_eq!(schema_name("operational-point"), "OperationalPoint");
         assert_eq!(super::accent_free("<->"), "<->");
-        let pattern = super::accent_free("Köln (Hbf)");
-        assert!(pattern.starts_with("[kķ][oòóôõö"), "{pattern}");
-        assert!(pattern.ends_with(" \\([hĥħ]bf\\)"), "{pattern}");
+    }
+
+    /// `q` finds a label whatever the case and accents of either (#1769).
+    #[test]
+    fn a_label_is_found_without_its_accents() {
+        let finds = |q: &str, label: &str| {
+            regex::RegexBuilder::new(&super::accent_free(q))
+                .case_insensitive(true)
+                .size_limit(1_000_000)
+                .build()
+                .unwrap()
+                .is_match(label)
+        };
+        for (q, label) in [
+            ("koln (h", "Köln (Hbf)"),
+            ("KÖLN", "Koln"),
+            ("liege", "Lie\u{300}ge"),
+            ("lie\u{300}ge", "Liège"),
+            ("strasse", "Große Straße"),
+            ("Straße", "STRASSE"),
+            ("aero", "Ærøskøbing"),
+            ("ærø", "Aeroskobing"),
+            ("angstrom", "Ångström"),
+            ("μαρμαρο", "μάρμαρο"),
+        ] {
+            assert!(finds(q, label), "{q} in {label}");
+        }
+        assert!(!finds("koln", "Kln"));
+        assert!(!finds("a.b", "axb"));
+        // A whole sentence stays well under the evaluator's limit for a pattern.
+        assert!(finds(&"é".repeat(200), &"e".repeat(200)));
     }
 
     /// A page reads its records' keys with a few patterns whatever their number (#883): one

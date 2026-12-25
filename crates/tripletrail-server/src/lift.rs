@@ -73,6 +73,9 @@ pub struct LiftFile {
 pub struct LiftReport {
     pub files: Vec<LiftFile>,
     pub seconds: f64,
+    /// What to know about the sources, though they were read: a file's coordinate system that
+    /// is not known, for one.
+    pub warnings: Vec<String>,
 }
 
 impl LiftReport {
@@ -303,8 +306,12 @@ pub fn lift(engine: &Engine, args: LiftArgs) -> Result<LiftReport> {
     let report = LiftReport {
         files: done.into_inner().map_err(|_| "lift report lock poisoned")?,
         seconds: started.elapsed().as_secs_f64(),
+        warnings: engine.take_fx_warnings(),
     };
     if !quiet {
+        for warning in &report.warnings {
+            eprintln!("warning: {warning}");
+        }
         let failed = report.failed();
         let mappings = files.iter().filter(|(f, _)| is_mapping(f)).count();
         eprintln!(
