@@ -2,7 +2,7 @@
 //! referencing along M, 3-D measures, trajectories), bounding-box operators and further
 //! coordinate editors, under their `st:ST_*` names.
 
-use crate::functions::{Func, GEOF, ST, boolean, double, func, geom, integer, num, same_space};
+use crate::functions::{Func, GEOF, ST, boolean, double, func, geom, integer, num, one_space};
 use crate::literal::{Crs, Geom, Zm, geom_literal};
 use crate::postgis::{crs_of_srid, envelope, int, out, polygon, string};
 use crate::postgis_processing::{
@@ -878,7 +878,7 @@ fn length3(g: &Geom, rings: bool) -> f64 {
 
 fn pair(a: &Term, b: &Term) -> Option<(Arc<Geom>, Arc<Geom>)> {
     let (a, b) = (geom(a)?, geom(b)?);
-    same_space(&a, &b).then_some((a, b))
+    one_space(&a, &b).then_some((a, b))
 }
 
 // --- Trajectories --------------------------------------------------------------------------

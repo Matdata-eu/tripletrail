@@ -6,3 +6,9 @@ rules:
       # The npm publish step updates npm itself: trusted publishing (OIDC, no token)
       # needs npm 11.5 or later, newer than the one Node 24 ships with.
       - release.yml
+  cache-poisoning:
+    ignore:
+      # Raised because ci.yml runs on pushes to the release branches (#1897), which the rule
+      # takes for a release. ci.yml publishes nothing (release.yml does), and only main saves
+      # the build cache.
+      - ci.yml

@@ -1111,3 +1111,41 @@ fn bound_after_a_pgr_service_reads_its_rows() {
     assert_eq!(seqs("FILTER(BOUND(?rule))"), ["2 heightRule"]);
     assert_eq!(seqs("FILTER(!BOUND(?rule))"), ["1 -", "2 -", "3 -"]);
 }
+
+/// `tt:alternativeRoutes` (#946) takes only the roads the vehicle, or the shapes, allow.
+#[test]
+fn alternative_routes_for_a_vehicle_and_under_shapes() {
+    let e = road_engine();
+    e.load_into(
+        graph_iri("strong"),
+        RdfFormat::Turtle,
+        r#"@prefix ex: <http://example.com/> .
+        @prefix osm: <https://wiki.openstreetmap.org/wiki/Key:> .
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        ex:Strong a sh:NodeShape ; sh:targetClass ex:Road ;
+            sh:property [ sh:path osm:maxweight ; sh:minInclusive 30 ] ."#
+            .as_bytes(),
+    )
+    .unwrap();
+    let find = |params: &str| -> Vec<String> {
+        let q = format!(
+            r#"SELECT ?edges WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] pgr:function tt:alternativeRoutes ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+               pgr:K 3 ; tt:max_stretch 3 ; {params}
+               pgr:path_seq ?step ; pgr:path_id ?path ; pgr:route_list ?edges .
+            {ROAD_EDGES} }} FILTER(?step = 1) }} ORDER BY ?path"#
+        );
+        rows(&e, &q)
+            .unwrap_or_else(|err| panic!("{err}\n{q}"))
+            .into_iter()
+            .filter_map(|r| Some(r[0].as_ref()?.replace("http://example.com/", "")))
+            .collect()
+    };
+    let (bridge, detour, long) = ("s1 s2 s3", "s1 s4 s5 s3", "s6 s7");
+    assert_eq!(find(""), [bridge, detour, long]);
+    assert_eq!(find(&vehicle("car")), [bridge, detour, long]);
+    // Too high for the bridge; too heavy for s4 as well.
+    assert_eq!(find(&vehicle("tall")), [detour, long]);
+    assert_eq!(find(&vehicle("heavy")), [long]);
+    assert_eq!(find("pgr:shapes ex:strong ;"), [bridge, long]);
+}

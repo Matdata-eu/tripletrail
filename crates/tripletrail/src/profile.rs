@@ -16,8 +16,8 @@
 use crate::{Engine, Error, ReadableGraphs, RowRules};
 use oxigraph::model::vocab::{rdf, rdfs};
 use oxigraph::model::{
-    GraphNameRef, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, Quad,
-    Term, TermRef,
+    GraphName, GraphNameRef, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode,
+    NamedOrBlankNodeRef, Quad, Term, TermRef,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -49,6 +49,9 @@ pub const MAX_HOPS: usize = 4;
 pub const MAX_LISTED_VALUES: usize = 20;
 /// Objects of one property whose classes are looked up, per class.
 pub(crate) const CLASS_LOOKUPS: usize = 200;
+/// Types read of one of those objects. Under a kept OWL 2 RL entailment a node has its class's
+/// superclasses and `owl:Thing` as types too.
+const MAX_TYPES: usize = 64;
 /// Nodes visited per instance while searching for geometry paths.
 const PATH_NODES: usize = 200;
 /// Objects followed per property and node while searching for geometry paths.
@@ -118,6 +121,26 @@ pub struct ClassProfile {
     /// type, and every such other type has fewer instances: an umbrella over narrower classes
     /// (RINF's `era:InfrastructureElement` over operational points, tracks and sections).
     pub umbrella: bool,
+    /// A class of GeoSPARQL or Simple Features (`geo:Geometry`, `sf:Point`…) whose every
+    /// instance is the geometry of another resource: the object of `geo:hasGeometry`
+    /// or a property like it (#1815). Its instances are parts of features, not features.
+    pub geometry_nodes: bool,
+}
+
+/// GeoSPARQL's properties from a feature to its geometry (`defaultGeometry` is 1.0's name).
+const GEOMETRY_LINKS: [&str; 5] = [
+    "hasGeometry",
+    "hasDefaultGeometry",
+    "defaultGeometry",
+    "hasCentroid",
+    "hasBoundingBox",
+];
+
+/// Whether `class` is one of GeoSPARQL's or Simple Features' own (`geo:Geometry`, `sf:Point`…).
+pub(crate) fn is_geometry_class(class: &NamedNode) -> bool {
+    [GEO, "http://www.opengis.net/ont/sf#"]
+        .iter()
+        .any(|ns| class.as_str().starts_with(ns))
 }
 
 #[derive(Clone, Debug)]
@@ -148,6 +171,9 @@ pub struct PropertyProfile {
     /// Every distinct value, when there are at most [`MAX_LISTED_VALUES`], each is used twice
     /// on average and no literal is longer than 256 bytes (a code list).
     pub distinct_values: Option<Vec<Term>>,
+    /// Every value read is in the graph of the kept entailment ([`Engine::set_entailment`]) and
+    /// in no other: the property follows from others (#1773).
+    pub inferred: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -413,6 +439,7 @@ impl Engine {
             readable,
             types: HashMap::new(),
             counts: classes_in.iter().cloned().collect(),
+            entailed: self.kept_entailment().map(|(graph, _)| graph),
         };
         let mut classes = Vec::new();
         for (class, instances) in classes_in.iter().take(options.max_classes) {
@@ -547,6 +574,8 @@ struct Profiler<'a> {
     types: HashMap<Term, Vec<NamedNode>>,
     /// Instances per class in the graphs read.
     counts: HashMap<NamedNode, u64>,
+    /// The graph that keeps the entailment, if any.
+    entailed: Option<NamedNode>,
 }
 
 #[derive(Default)]
@@ -649,11 +678,20 @@ impl Profiler<'_> {
     }
 
     /// The `(predicate, object)` pairs of a node, each once (a triple in several graphs).
-    fn outgoing(&self, node: &NamedOrBlankNode) -> Result<Links, Error> {
+    /// The predicates with a triple outside the graph of the kept entailment join `asserted`.
+    fn outgoing(
+        &self,
+        node: &NamedOrBlankNode,
+        asserted: &mut HashSet<NamedNode>,
+    ) -> Result<Links, Error> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for q in self.quads(Some(node.as_ref()), None, None) {
             let q = q?;
+            let kept = matches!((&q.graph_name, &self.entailed), (GraphName::NamedNode(g), Some(e)) if g == e);
+            if !kept && !asserted.contains(&q.predicate) {
+                asserted.insert(q.predicate.clone());
+            }
             if seen.insert((q.predicate.clone(), q.object.clone())) {
                 out.push((q.predicate, q.object));
                 if out.len() >= MAX_LINKS_PER_NODE {
@@ -703,7 +741,7 @@ impl Profiler<'_> {
         let mut types = Vec::new();
         for q in self
             .quads(Some(subject.as_ref()), Some(rdf::TYPE), None)
-            .take(8)
+            .take(MAX_TYPES)
         {
             if let Term::NamedNode(c) = q?.object
                 && !types.contains(&c)
@@ -736,12 +774,13 @@ impl Profiler<'_> {
             }
         }
         let mut props: BTreeMap<NamedNode, PropertyCounts> = BTreeMap::new();
+        let mut asserted: HashSet<NamedNode> = HashSet::new();
         let mut paths: BTreeMap<(Vec<NamedNode>, NamedNode), PathCounts> = BTreeMap::new();
         for (i, s) in sample.iter().enumerate() {
             if i % 32 == 0 {
                 self.check()?;
             }
-            let pairs = self.outgoing(s)?;
+            let pairs = self.outgoing(s, &mut asserted)?;
             let mut per_instance: HashMap<&NamedNode, u64> = HashMap::new();
             for (p, o) in &pairs {
                 *per_instance.entry(p).or_default() += 1;
@@ -832,6 +871,7 @@ impl Profiler<'_> {
                 languages: ranked(c.languages),
                 classes: ranked(c.classes),
                 distinct_values,
+                inferred: !asserted.contains(&property),
                 property,
             });
         }
@@ -888,6 +928,7 @@ impl Profiler<'_> {
         let umbrella = self.umbrella(class, instances, &properties)?;
         Ok(ClassProfile {
             umbrella,
+            geometry_nodes: self.geometry_nodes(class)?,
             class: class.clone(),
             label: self.label_of(class)?,
             superclasses,
@@ -1094,6 +1135,93 @@ impl Profiler<'_> {
         Ok(true)
     }
 
+    /// Whether every instance of `class` is another resource's geometry
+    /// ([`ClassProfile::geometry_nodes`]). The first instance that is not ends the read.
+    fn geometry_nodes(&self, class: &NamedNode) -> Result<bool, Error> {
+        if !is_geometry_class(class) {
+            return Ok(false);
+        }
+        let links = GEOMETRY_LINKS.map(|local| NamedNode::new_unchecked(format!("{GEO}{local}")));
+        let taken;
+        let snapshot = match (self.view, self.store) {
+            (Some(view), _) => view,
+            (None, Dataset::TripleTrail(store)) => {
+                taken = store.snapshot();
+                &taken
+            }
+            (None, Dataset::Oxigraph(_)) => return self.geometry_nodes_by_term(class, &links),
+        };
+        let id = |node: &NamedNode| snapshot.term_id(TermRef::from(node.as_ref()));
+        let graphs: Option<HashSet<TermId>> = self.readable.map(|r| {
+            let named = r.named.iter().filter_map(id);
+            named.chain(r.default_graph.then_some(TermId(0))).collect()
+        });
+        let readable =
+            |q: &[TermId; 4]| graphs.as_ref().is_none_or(|graphs| graphs.contains(&q[3]));
+        // The instances and the values of each link, all in id order, are read side by side: a
+        // million geometries take a scan rather than a lookup each.
+        let mut held: Vec<_> = links
+            .iter()
+            .filter_map(id)
+            .map(|link| {
+                snapshot
+                    .quad_ids_sorted(None, Some(link), None, GraphSelector::All, 2)
+                    .filter(|q| readable(q) && q[0] != q[2])
+                    .map(|q| q[2])
+                    .peekable()
+            })
+            .collect();
+        let (Some(rdf_type), Some(class)) = (snapshot.term_id(rdf::TYPE.into()), id(class)) else {
+            return Ok(false);
+        };
+        let instances = snapshot
+            .quad_ids_sorted(None, Some(rdf_type), Some(class), GraphSelector::All, 0)
+            .filter(readable);
+        let mut read = 0u64;
+        for [node, ..] in instances {
+            read += 1;
+            if read.is_multiple_of(4096) {
+                self.check()?;
+            }
+            let is_held = held.iter_mut().any(|values| {
+                while values.next_if(|v| *v < node).is_some() {}
+                values.peek() == Some(&node)
+            });
+            if !is_held {
+                return Ok(false);
+            }
+        }
+        Ok(read > 0)
+    }
+
+    /// As [`Profiler::geometry_nodes`], for a store without ids to read.
+    fn geometry_nodes_by_term(
+        &self,
+        class: &NamedNode,
+        links: &[NamedNode],
+    ) -> Result<bool, Error> {
+        let mut read = 0u64;
+        for q in self.quads(None, Some(rdf::TYPE), Some(TermRef::from(class.as_ref()))) {
+            let node = q?.subject;
+            read += 1;
+            if read.is_multiple_of(4096) {
+                self.check()?;
+            }
+            let mut held = false;
+            for q in self.quads(None, None, Some(TermRef::from(node.as_ref()))) {
+                let q = q?;
+                if links.contains(&q.predicate) && q.subject != node {
+                    held = true;
+                    break;
+                }
+            }
+            if !held {
+                return Ok(false);
+            }
+        }
+        Ok(read > 0)
+    }
+
     /// The paths from `start` (whose outgoing pairs are `first`) to geometry literals, each
     /// path once, with the datatype and type of the first geometry found by it.
     fn geometry_paths(
@@ -1137,7 +1265,7 @@ impl Profiler<'_> {
                 }
             }
             for (here, node) in next {
-                let pairs = self.outgoing(&node)?;
+                let pairs = self.outgoing(&node, &mut HashSet::new())?;
                 frontier.push((here, pairs));
             }
         }

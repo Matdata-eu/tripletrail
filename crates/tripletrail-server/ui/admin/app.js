@@ -50,7 +50,7 @@
   function stats(target, items) {
     target.replaceChildren(...items.map(([label, value, extra, hint]) =>
       el("div", {}, el("dt", {}, label), el("dd", {}, el("strong", {}, value), extra ? el("span", { class: "muted small" }, extra) : null),
-        hint ? el("p", { class: "stat-hint muted small" }, hint) : null)));
+        hint ? el("dd", { class: "stat-hint muted small" }, hint) : null)));
   }
   function kv(target, items) {
     target.replaceChildren(...items.filter(([, v]) => v != null && v !== "").flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));

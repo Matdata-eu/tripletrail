@@ -1656,19 +1656,13 @@ impl Engine {
         })
     }
 
-    /// Samples of the Facade-X graph that `SERVICE <iri>` reads, one of each size: whole
-    /// records, from the root down. The source is read once.
-    pub fn sample_fx(
-        &self,
-        iri: &str,
-        sizes: &[tripletrail_fx::SampleSize],
-    ) -> Result<Vec<tripletrail_fx::Sample>, Error> {
+    /// The Facade-X graph that `SERVICE <iri>` reads, without a query.
+    pub fn fx_graph(&self, iri: &str) -> Result<tripletrail_fx::FxGraph, Error> {
         let fx = self
             .fx
             .as_ref()
             .ok_or_else(|| Error::Request("This engine reads no Facade-X sources".to_owned()))?;
-        fx.sample(iri, sizes)
-            .map_err(|e| Error::Request(e.to_string()))
+        fx.graph(iri).map_err(|e| Error::Request(e.to_string()))
     }
 
     /// The same engine, reading `GRAPH <iri>` as `SERVICE <service>` for each `(iri, service)`

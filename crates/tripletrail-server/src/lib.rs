@@ -2687,7 +2687,8 @@ fn send_reply(
         headers.extend(header(
             "Access-Control-Expose-Headers",
             "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations, \
-             TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, ETag, Location, \
+             TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, \
+             TripleTrail-Warning, ETag, Location, \
              Content-Crs",
         ));
         if *request.method() == Method::Options {
@@ -5244,7 +5245,10 @@ fn shacl_service(
         .transpose()?;
     let body = read_body(request, state.options.max_body)?;
     let mut shapes = Graph::new();
-    for triple in RdfParser::from_format(format).for_slice(body.as_bytes()) {
+    for triple in RdfParser::from_format(format)
+        .for_slice(body.as_bytes())
+        .with_document_loader(tripletrail::store::no_remote_context)
+    {
         let triple = triple.map_err(|e| HttpError::bad_request(format!("The shapes: {e}")))?;
         shapes.insert(&tripletrail::oxigraph::model::Triple::from(triple));
     }
@@ -5652,10 +5656,14 @@ fn run_query(
     // A caller who reads only some graphs (#203) is not told whether the cache answered: a
     // miss after a hit would tell that a write happened, in graphs it may not read too.
     let limited = options.readable.is_some();
+    let mixed = Arc::new(tripletrail::geo::MixedCrs::default());
+    let noting = Some(Arc::clone(&mixed));
     let prepare = || {
-        engine
-            .query_with_cache_status(query, options)
-            .map_err(HttpError::from)
+        tripletrail::geo::noting_mixed_crs(noting.clone(), || {
+            engine
+                .query_with_cache_status(query, options)
+                .map_err(HttpError::from)
+        })
     };
     #[cfg(feature = "otel")]
     let (results, cache) = otel::step("sparql.prepare", prepare)?;
@@ -5839,6 +5847,7 @@ fn run_query(
             }
         })
     };
+    let evaluate = || tripletrail::geo::noting_mixed_crs(noting.clone(), evaluate);
     #[cfg(feature = "otel")]
     let (content_type, body, length) = otel::step("sparql.evaluate", evaluate)?;
     #[cfg(not(feature = "otel"))]
@@ -5854,6 +5863,11 @@ fn run_query(
             "X-Result-Incomplete",
             format!("max-rows={}", budget.max.unwrap_or_default()),
         ));
+    }
+    // What was evaluated before answering, which is all of an empty or a small answer.
+    if let Some(warning) = mixed.warning() {
+        eprintln!("query: {warning}");
+        headers.push(("TripleTrail-Warning", warning));
     }
     Ok(Reply {
         status: 200,
@@ -6150,7 +6164,11 @@ fn graph_store_rows(
                         .with_base_iri(n.as_str())
                         .map_err(|e| HttpError::bad_request(e.to_string()))?;
                 }
-                for quad in parser.with_default_graph(graph.clone()).for_slice(&part) {
+                for quad in parser
+                    .with_default_graph(graph.clone())
+                    .for_slice(&part)
+                    .with_document_loader(tripletrail::store::no_remote_context)
+                {
                     let quad = quad.map_err(|e| HttpError::bad_request(e.to_string()))?;
                     if quad.graph_name != graph {
                         return Err(HttpError(
@@ -6392,7 +6410,11 @@ pub(crate) fn graph_store(
             for (format, part) in &parts {
                 // Each part's blank nodes are its own, as on Fuseki (#840); a large body is
                 // scoped the same way by `Engine::load` below.
-                for quad in parser(*format)?.rename_blank_nodes().for_slice(part) {
+                for quad in parser(*format)?
+                    .rename_blank_nodes()
+                    .for_slice(part)
+                    .with_document_loader(tripletrail::store::no_remote_context)
+                {
                     let quad = quad.map_err(|e| HttpError::bad_request(e.to_string()))?;
                     // With write access to some graphs only (#201), a quad body may not name
                     // another graph than the target.
