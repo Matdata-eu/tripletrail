@@ -45,6 +45,8 @@ admin token when a change needs it.
 
 In the web UI, the key button at the top right then takes your API key. Every page shows what
 that key may read: without one, the **Datasets** page lists the datasets that are open to anyone.
+On a server closed to callers without a key (`"anonymous": false`), the web UI opens too and asks
+for your key first.
 
 An auth configuration file gives each person or program a key of its own. The file stores
 only a key's SHA-256 hash, which `tripletrail hash-key` prints:

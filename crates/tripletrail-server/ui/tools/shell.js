@@ -121,6 +121,7 @@ $("#theme-btn").addEventListener("click", () => {
   toast("Theme: " + next);
 });
 media.addEventListener("change", applyTheme);
+Kit.skipLink();
 
 // ---------- the datasets the caller may read ----------
 let datasets = null;

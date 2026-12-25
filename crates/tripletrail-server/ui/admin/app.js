@@ -61,7 +61,21 @@
   const credential = KEYS ? "an API key" : "the admin token";
   // The kit's client with the admin token; a 401 asks for the token.
   const authorization = () => { const token = store.get(TOKEN_KEY); return token ? { Authorization: "Bearer " + token } : {}; };
-  const api = Kit.client({ headers: authorization, unauthorized: () => openToken(`That needs ${credential}.`) });
+  const ask = Kit.client({ headers: authorization, unauthorized: () => openToken(`That needs ${credential}.`) });
+  // Every page starts from the list of datasets. A server closed to callers without a key
+  // (`anonymous: false`) refuses it, and the page is drawn again once there is one (#2062).
+  let closed = false;
+  const api = async (method, path, options) => {
+    const list = method === "GET" && path === "/$/datasets";
+    try {
+      const answer = await ask(method, path, options);
+      if (list) closed = false;
+      return answer;
+    } catch (e) {
+      if (list) closed = e.status === 401;
+      throw e;
+    }
+  };
   // For what a page only shows: a refusal opens no dialog, as the caller asked for no change (#1806).
   const look = Kit.client({ headers: authorization });
   /** What a page can do without: null when the caller may not read it. */
@@ -161,7 +175,9 @@
   $("#token-clear").addEventListener("click", () => { store.set(TOKEN_KEY, null); tokenState(); $("#token-dialog").close(); loadDefaults(); showAgain(); });
   /** The pages that show what the caller may read, read again as another caller. */
   function showAgain() {
-    if (page === "datasets") renderDatasets();
+    document.dispatchEvent(new Event("tripletrail-key"));
+    if (closed) route();
+    else if (page === "datasets") renderDatasets();
     else if (page === "tasks") renderTasks();
     else if (page === "server") renderServer();
   }
@@ -1232,6 +1248,7 @@
   });
 
   applyTheme();
+  Kit.skipLink();
   tokenState();
   ssoLoaded = loadSso().catch(() => null);
   pollReady();
