@@ -14,7 +14,9 @@
 //! geometry paths, map colour and zoom, facet kinds, describe groups, keys).
 
 use crate::DatasetProfile;
-use crate::profile::{CLASS_LOOKUPS, ClassProfile, MAX_LINKS_PER_NODE, PropertyProfile};
+use crate::profile::{
+    CLASS_LOOKUPS, ClassProfile, MAX_LINKS_PER_NODE, PropertyProfile, is_geometry_class,
+};
 use oxigraph::model::vocab::{rdf, rdfs, xsd};
 use oxigraph::model::{
     BlankNode, Graph, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef,
@@ -375,7 +377,9 @@ pub fn generate(profile: &DatasetProfile) -> Graph {
     let mut colours = PALETTE.iter().cycle();
     // SHACL's own classes (the shapes in the data) are never records (#1499).
     for class in profile.classes.iter().filter(|c| !is_shacl_class(&c.class)) {
-        // An umbrella class's features are drawn as those of its narrower classes.
+        // An umbrella class's features are drawn as those of its narrower classes. The
+        // instances of GeoSPARQL's and Simple Features' classes (`geo:Geometry`, `sf:Point`…)
+        // are the geometries of features, which the map draws as those features.
         let off_map = is_geometry_class(&class.class) || class.umbrella;
         node_shape(
             &mut graph,
@@ -412,17 +416,6 @@ fn is_vocabulary_class(class: &NamedNode) -> bool {
 
 /// The readers that show an ontology's own classes: the rest leave them out (#1499).
 const VOCABULARY_READERS: [Reader; 3] = [Reader::Search, Reader::Describe, Reader::Validation];
-
-/// GeoSPARQL's and Simple Features' classes (`geo:Geometry`, `sf:Point`…): their instances
-/// are the geometries of features, which the map draws as those features.
-fn is_geometry_class(class: &NamedNode) -> bool {
-    [
-        "http://www.opengis.net/ont/geosparql#",
-        "http://www.opengis.net/ont/sf#",
-    ]
-    .iter()
-    .any(|ns| class.as_str().starts_with(ns))
-}
 
 fn node_shape<'a>(
     graph: &mut Graph,
@@ -474,6 +467,12 @@ fn node_shape<'a>(
         // Its features are on the map as its narrower classes, or as the features whose
         // geometries they are.
         add(graph, tts("hiddenFrom"), Reader::Map.iri().into());
+        // Nor are they a layer or a class to search, when each is another resource's (#1815).
+        if class.geometry_nodes {
+            for reader in [Reader::OgcFeatures, Reader::Search] {
+                add(graph, tts("hiddenFrom"), reader.iri().into());
+            }
+        }
     } else {
         if let Some(colour) = colours.next() {
             add(
