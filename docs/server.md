@@ -555,7 +555,10 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (`…/data`) and a REST API write. Writes to a dataset wait for one another, and a few slow
   ones (with a kept entailment, say) would otherwise hold every worker while reads queue
   behind them. However many writes wait, they hold no more than `--threads` threads; other
-  requests, POSTs that only read included, run on the workers. Each of those threads holds the
+  requests, POSTs that only read included, run on the workers. Neither do slow reads hold up
+  the writes: when every worker is busy, writes still go to their threads, and `/$/ping`,
+  `/$/ready`, `/$/role/{name}` and the replicas' requests (`/$/replication/…`) are answered on
+  threads of their own. Each of those threads holds the
   update it is waiting with in memory, a few times the size of its text.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
@@ -2315,8 +2318,8 @@ waiting: each answers at once, its `TripleTrail-Replicas` saying how many replic
 0), so a replica that is down costs one timeout, not one per write. Once N replicas hold the last
 write that answered that way, writes wait for them again. The leader logs both changes
 (availability over safety while a replica is down). A write waits for its replicas on a thread
-of its own, not on one of the `--threads` workers, so writers waiting never hold up the replicas'
-reads of the log. On one machine, a single-triple write with one synchronous replica took
+of its own, not on one of the `--threads` workers, and the replicas' reads of the log do not
+wait for a worker either, so neither waiting writers nor slow queries hold them up. On one machine, a single-triple write with one synchronous replica took
 1.9 ms (p50) instead of 0.7 ms.
 
 `GET /$/replication/{name}` (admin) shows the leader's view under `sync`: `syncReplicas` (N),
