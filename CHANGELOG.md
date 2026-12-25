@@ -561,6 +561,8 @@ version by name. No change to the store format is planned between this candidate
   two edges of 6.3 carried 12 instead of 12.6 (#2025).
 - `pgr_edgeDisjointPaths` with `pgr:directed false` no longer gives two paths over the same edge
   when the edges have a reverse cost (#2034).
+- A search, a filter or a save on the Records page in the moment its grid is drawn again no longer
+  gives an error in the browser's console (#2147).
 
 ## 0.7.0 - 2026-12-23
 
