@@ -388,6 +388,7 @@ impl PgrService {
         if built {
             self.cache.fit(network);
         }
+        shapes::tell(filtered.unused_rules.as_deref());
         Ok(Some((filtered, built)))
     }
 

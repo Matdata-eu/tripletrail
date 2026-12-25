@@ -68,7 +68,10 @@ fn warned(base: &str, select: &str) -> (Option<String>, String) {
         .query("query", &query)
         .set("Accept", "text/csv")
         .call()
-        .unwrap();
+        .unwrap_or_else(|e| match e {
+            ureq::Error::Status(code, r) => panic!("{code}: {}", r.into_string().unwrap()),
+            e => panic!("{e}"),
+        });
     let warning = answer.header("TripleTrail-Warning").map(str::to_owned);
     (warning, answer.into_string().unwrap())
 }
@@ -262,4 +265,47 @@ fn the_closest_edge_in_degrees_gives_a_warning() {
         warned(&base, &metres),
         (None, "edge\r\neast\r\n".to_owned())
     );
+}
+
+/// Compatibility rules that no edge has a value for give a warning, each time (#2029).
+#[test]
+fn rules_that_compare_nothing_give_a_warning() {
+    let base = serve(false);
+    ureq::post(&format!("{base}/ds/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(
+            "PREFIX ex: <http://example.com/> PREFIX compat: <http://w3id.org/tripletrail/compat#>
+             INSERT DATA { ex:track ex:gauge 1435 . ex:tram ex:gauge 1000 .
+               GRAPH ex:rules { ex:gaugeRule a compat:Rule ; compat:vehiclePath ex:gauge ;
+                 compat:edgePath ex:gauge ;
+                 compat:constraint <http://www.w3.org/ns/shacl#hasValue> } }",
+        )
+        .unwrap();
+    let route = |focus: &str| {
+        warned(
+            &base,
+            &format!(
+                r#"SELECT (COUNT(?edge) AS ?edges) {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+                  [] <http://w3id.org/tripletrail/fn#function> <http://w3id.org/tripletrail/fn#route> ;
+                     <http://w3id.org/tripletrail/pgr#start_vid> 1 ;
+                     <http://w3id.org/tripletrail/pgr#end_vid> 2 ;
+                     <http://w3id.org/tripletrail/fn#vehicle> <http://example.com/tram> ;
+                     <http://w3id.org/tripletrail/fn#rules> <http://example.com/rules> ; {focus}
+                     <http://w3id.org/tripletrail/pgr#edge> ?edge .
+                  {{ SELECT ?id ?source ?target ?cost ?c_track {{ VALUES (?id ?source ?target ?cost ?c_track) {{
+                      (<http://example.com/section> 1 2 1 <http://example.com/track>) }} }} }} }} }}"#
+            ),
+        )
+    };
+    for _ in 0..2 {
+        let (warning, rows) = route("");
+        let warning = warning.expect("a warning");
+        assert!(
+            warning.contains("<http://example.com/gauge> of ?id"),
+            "{warning}"
+        );
+        assert_eq!(rows, "edges\r\n1\r\n");
+    }
+    let focus = "<http://w3id.org/tripletrail/fn#focus> \"c_track\" ;";
+    assert_eq!(route(focus), (None, "edges\r\n0\r\n".to_owned()));
 }

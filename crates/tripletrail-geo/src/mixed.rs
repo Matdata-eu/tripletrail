@@ -1,13 +1,14 @@
 //! Geometries in two coordinate systems that a function refused (#1763). The PostGIS-style
 //! `st:` functions give no value for them, as PostGIS stops with an error: a FILTER then drops
 //! the row, and the answer looks as if nothing was near. A query run in [`noting_mixed_crs`]
-//! can say so. The same goes for a nearest edge measured in degrees.
+//! can say so. The same goes for a nearest edge measured in degrees, and for compatibility rules
+//! that no edge has a value for.
 
 use crate::Crs;
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
-/// What a query's user should know of its coordinate systems. Read without a lock once it is
+/// What a query's user should know of its answer, most of it of coordinate systems. Read without a lock once it is
 /// known, as a join of two systems refuses every pair (#1928).
 #[derive(Debug, Default)]
 pub struct MixedCrs {
@@ -15,6 +16,8 @@ pub struct MixedCrs {
     refused: OnceLock<(Crs, Crs)>,
     /// The system in degrees in which `pgr_findCloseEdges` measured.
     degrees: OnceLock<Crs>,
+    /// That no edge of a network has a value for the compatibility rules (#2029).
+    unused_rules: OnceLock<String>,
 }
 
 impl MixedCrs {
@@ -28,9 +31,16 @@ impl MixedCrs {
         self.degrees.get_or_init(|| crs.clone());
     }
 
+    /// Notes that compatibility rules had nothing to compare: `text` says which, for the user.
+    pub fn note_unused_rules(&self, text: &str) {
+        self.unused_rules.get_or_init(|| one_line(text));
+    }
+
     /// Whether there is anything to tell.
     pub fn any(&self) -> bool {
-        self.refused.get().is_some() || self.degrees.get().is_some()
+        self.refused.get().is_some()
+            || self.degrees.get().is_some()
+            || self.unused_rules.get().is_some()
     }
 
     /// What to tell the user, on one line of ASCII; `None` when there is nothing.
@@ -51,11 +61,19 @@ impl MixedCrs {
             name(a),
             name(b)
         ));
-        match (refused, degrees) {
-            (Some(a), Some(b)) => Some(format!("{a} {b}")),
-            (a, b) => a.or(b),
-        }
+        let all: Vec<String> = [refused, degrees, self.unused_rules.get().cloned()]
+            .into_iter()
+            .flatten()
+            .collect();
+        (!all.is_empty()).then(|| all.join(" "))
     }
+}
+
+/// `text` without the characters a header can't hold.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .collect()
 }
 
 /// `EPSG:31370`, `CRS84`, or the IRI without the characters a header can't hold.
