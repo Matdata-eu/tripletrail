@@ -40,13 +40,13 @@ use crate::View;
 use crate::admin::Entry;
 use crate::ogc::percent_decode;
 use crate::{HttpError, Params, Reply, State};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Number, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tripletrail::oxigraph::model::vocab::{rdf, xsd};
 use tripletrail::oxigraph::model::{
-    BlankNode, Graph, GraphName, GraphNameRef, Literal, NamedNode, NamedOrBlankNode,
+    BlankNode, Graph, GraphName, GraphNameRef, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode,
     NamedOrBlankNodeRef, Quad, Term, TermRef, Triple,
 };
 use tripletrail::shacl::{DataGraph, Edited, Path, Shapes, StoreGraph, Triple3, Union, Validator};
@@ -1413,6 +1413,10 @@ fn term(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Term, S
             .map(Into::into)
             .map_err(|e| format!("{iri} is not an absolute IRI: {e}"));
     }
+    let number = |n: &Number, d: NamedNodeRef<'_>| {
+        crate::json_number::lexical(n, d)
+            .ok_or_else(|| format!("{n} is too large or too small for a number of {d}"))
+    };
     let lexical = match value {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
@@ -1430,6 +1434,10 @@ fn term(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Term, S
             }
             if let Some(t) = map.get("@type").and_then(Value::as_str) {
                 let t = NamedNode::new(t).map_err(|e| format!("@type is not an IRI: {e}"))?;
+                let text = match &map["@value"] {
+                    Value::Number(n) => number(n, t.as_ref())?,
+                    _ => text,
+                };
                 return checked(Literal::new_typed_literal(text, t));
             }
             text
@@ -1441,14 +1449,22 @@ fn term(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Term, S
     if let Some(literal) = field
         .several
         .iter()
-        .map(|d| Literal::new_typed_literal(lexical.as_str(), d.clone()))
+        .filter_map(|d| {
+            let text = match value {
+                // 1.0 beside whole numbers is a decimal, 1e2 a whole number.
+                Value::Number(n) if *d == xsd::INTEGER && n.as_str().contains('.') => return None,
+                Value::Number(n) => number(n, d.as_ref()).ok()?,
+                _ => lexical.clone(),
+            };
+            Some(Literal::new_typed_literal(text, d.clone()))
+        })
         .find(|l| tripletrail::shacl::has_datatype(l, l.datatype().as_str()))
     {
         return Ok(literal.into());
     }
     let datatype = match (&field.datatype, value) {
         (Some(d), _) => d.clone(),
-        (None, Value::Number(n)) if n.is_i64() || n.is_u64() => xsd::INTEGER.into_owned(),
+        (None, Value::Number(n)) if !n.is_f64() => xsd::INTEGER.into_owned(),
         (None, Value::Number(_)) => xsd::DOUBLE.into_owned(),
         (None, Value::Bool(_)) => xsd::BOOLEAN.into_owned(),
         (None, _) => xsd::STRING.into_owned(),
@@ -1475,6 +1491,10 @@ fn term(field: &Field, value: &Value, extra: &mut Vec<Triple>) -> Result<Term, S
         };
         return Err(format!("{lexical} is not {forms}"));
     }
+    let lexical = match value {
+        Value::Number(n) => number(n, datatype.as_ref())?,
+        _ => lexical,
+    };
     checked(Literal::new_typed_literal(lexical, datatype))
 }
 

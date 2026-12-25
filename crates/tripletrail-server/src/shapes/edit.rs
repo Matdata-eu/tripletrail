@@ -1428,11 +1428,16 @@ fn object(c: &Change) -> Result<Option<Term>, HttpError> {
                 .into(),
             None => Literal::new_simple_literal(s).into(),
         }),
-        (Value::Number(n), Kind::Number) => Some(if n.is_i64() || n.is_u64() {
-            Literal::new_typed_literal(n.to_string(), xsd::INTEGER).into()
-        } else {
-            Literal::new_typed_literal(n.to_string(), xsd::DECIMAL).into()
-        }),
+        (Value::Number(n), Kind::Number) => {
+            let dt = if n.is_f64() {
+                xsd::DECIMAL
+            } else {
+                xsd::INTEGER
+            };
+            let text = crate::json_number::lexical(n, dt)
+                .ok_or_else(|| bad(format!("{name}: {n} is too large or too small")))?;
+            Some(Literal::new_typed_literal(text, dt).into())
+        }
         (Value::String(s), Kind::Number) => {
             s.parse::<f64>()
                 .map_err(|_| bad(format!("{name} is a number, not {s}")))?;
