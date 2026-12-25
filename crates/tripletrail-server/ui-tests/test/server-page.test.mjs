@@ -82,7 +82,7 @@ test("the Server page shows memory, disk, requests and a row per dataset, each e
   await page.locator("#server-updated").filter({ hasText: "Updated" }).waitFor();
 
   await assert.doesNotReject(tile(page, "Memory in use").locator("dd strong").filter({ hasText: /\d+(\.\d)? (KiB|MiB|GiB)/ }).waitFor());
-  assert.match(await tile(page, "Memory in use").locator("dd").innerText(), /of 512 MiB/);
+  assert.match(await tile(page, "Memory in use").locator("dd").first().innerText(), /of 512 MiB/);
   assert.match(await tile(page, "Free disk").locator("strong").innerText(), /\d+(\.\d)? (MiB|GiB|TiB)/);
   assert.equal(await tile(page, "Requests / min").locator("strong").innerText(), "measuring…");
   // Every figure has its one-line explanation.

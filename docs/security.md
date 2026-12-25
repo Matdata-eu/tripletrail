@@ -155,6 +155,8 @@ TripleTrail cannot do these for you:
     limits are counted per client: see [behind a reverse
     proxy](server.md#behind-a-reverse-proxy).
   - The proxy strips user and group headers that clients send.
+- **Replicas:** the same `--auth-config`, policy files and `--limits` as the leader. A replica
+  copies the data and [enforces only its own configuration](server.md#read-replicas).
 - **Least privilege:**
   - A `--fx-connection` role with `SELECT` on what callers may see, and nothing more.
   - `--service-allow` with only the endpoints you need.

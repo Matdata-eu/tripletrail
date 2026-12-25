@@ -7,12 +7,13 @@ const F = require("../tools/search-facets.js");
 const from = { key: "from", kind: "reference" };
 const line = { key: "line", kind: "text" };
 const speed = { key: "maxSpeed", kind: "number" };
+const year = { key: "year", kind: "year" };
 const opened = { key: "opened", kind: "date" };
 const elec = { key: "electrified", kind: "boolean" };
 const geom = { key: "geometry", kind: "geometry" };
 
 test("each kind of property gets its kind of facet", () => {
-  assert.deepStrictEqual([from, line, speed, opened, elec, geom].map(F.facetKind), ["values", "values", "range", "range", "values", null]);
+  assert.deepStrictEqual([from, line, speed, year, opened, elec, geom].map(F.facetKind), ["values", "values", "range", "range", "range", "values", null]);
 });
 
 test("ticks become an `is`, an `any` group of them, or `missing`, in the place of the facet's condition", () => {

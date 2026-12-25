@@ -1702,7 +1702,7 @@ window.TripleTrailShapes = (function () {
       el("span", { class: "small muted" }, "Export"),
       el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-svg", onclick: () => exportSvg() }, "SVG"),
       el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-png", onclick: () => exportPng() }, "PNG"),
-      el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-mermaid", onclick: () => showMermaid(m) }, "Mermaid"));
+      el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-mermaid", onclick: () => { state.dmermaid = true; showMermaid(m); } }, "Mermaid"));
     const picked = m.shapes.find((s) => s.iri === state.dpick);
     const wrap = el("div", { class: "shapes-dgm-wrap" }, diagramSvg(m, pos, b, zoom));
     if (canModel()) dropOn(wrap);
@@ -1711,7 +1711,7 @@ window.TripleTrailShapes = (function () {
       el("div", { class: "shapes-dgm-main" }, toolbar,
         el("div", { id: "shapes-dgm-note", role: "status", class: "small muted" }, state.dnote || ""),
         wrap,
-        el("div", { id: "shapes-dgm-out" }),
+        el("div", { id: "shapes-dgm-out" }, state.dmermaid ? mermaidText(m) : null),
         canModel() ? actions() : null),
       state.dform ? diagramForm(m) : picked ? diagramPicked(m, picked) : null);
   }
@@ -1723,6 +1723,7 @@ window.TripleTrailShapes = (function () {
     const pos = Dgm.layout(m, { kept: keptPositions(), withAttributes: state.dfilter.attributes });
     state.dpos = pos;
     wrap.replaceChildren(diagramSvg(m, pos, Dgm.bounds(pos), state.dzoom ?? 1));
+    showMermaid(m);
   }
   /** The diagram itself: boxes, links and superclass arrows. */
   function diagramSvg(m, pos, b, zoom) {
@@ -2103,13 +2104,17 @@ window.TripleTrailShapes = (function () {
     img.onerror = () => ui.fail(new Error("The diagram could not be drawn as a PNG"));
     img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text);
   }
+  /** The Mermaid text under the drawing, when it is open: of the diagram as it now is (#1837). */
   function showMermaid(m) {
+    fill(page().querySelector("#shapes-dgm-out"), state.dmermaid ? mermaidText(m) : null);
+  }
+  function mermaidText(m) {
     const text = Dgm.mermaid(m);
-    fill(page().querySelector("#shapes-dgm-out"), el("details", { open: true, class: "shapes-file" },
+    return el("details", { open: true, class: "shapes-file", ontoggle: (e) => { if (e.target.isConnected) state.dmermaid = e.target.open; } },
       el("summary", {}, "Mermaid classDiagram ", ui.copyButton(text), " ",
         el("button", { type: "button", class: "btn small keep-on", onclick: () => download(fileName("mmd"), text) }, "Download")),
       el("pre", { class: "small", id: "shapes-dgm-mermaid-text" }, text),
-      el("p", { class: "muted small" }, "The same as ", el("code", {}, "GET …/shapes/diagram?format=mermaid"), ", with the draft's changes and the filters above.")));
+      el("p", { class: "muted small" }, "The same as ", el("code", {}, "GET …/shapes/diagram?format=mermaid"), ", with the draft's changes and the filters above."));
   }
 
   // ---------- Changes (#1228): the draft reviewed, then made live ----------

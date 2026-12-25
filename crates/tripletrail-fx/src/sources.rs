@@ -106,8 +106,6 @@ impl Source {
     }
 }
 
-/// Reads the source the options name: `content`, else `location`. The `charset` option may
-/// only be UTF-8 for now.
 /// The scheme of a file held in memory: `location=upload:NAME`.
 pub const UPLOAD: &str = "upload:";
 
@@ -127,7 +125,8 @@ impl Uploads {
     }
 }
 
-pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<Source, FxError> {
+/// Refuses a `charset` option other than UTF-8, for the formats that read nothing else.
+pub(crate) fn only_utf8(options: &Options) -> Result<(), FxError> {
     if let Some(charset) = options.get("charset")
         && !charset.eq_ignore_ascii_case("utf-8")
         && !charset.eq_ignore_ascii_case("utf8")
@@ -136,6 +135,11 @@ pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<S
             "charset {charset} (only UTF-8)"
         )));
     }
+    Ok(())
+}
+
+/// Reads the source the options name: `content`, else `location`.
+pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<Source, FxError> {
     if let (Some(archive), Some(location)) = (options.get("from-archive"), options.get("location"))
     {
         let bytes = if let Some(bytes) = uploads.get(archive)? {
@@ -639,6 +643,11 @@ fn one_byte(name: &str, value: &str) -> Result<u8, FxError> {
     match value {
         "\\t" => Ok(b'\t'),
         v if v.len() == 1 => Ok(v.as_bytes()[0]),
+        // `%09`, `%2C`, `%7C`: a tab, a comma and a bar cannot be written as they are in the
+        // IRI of a SERVICE or in its list of options (#1733).
+        v if v.len() == 3 && v.starts_with('%') && percent_decode(v).len() == 1 => {
+            Ok(percent_decode(v).as_bytes()[0])
+        }
         v => Err(FxError::Option(format!(
             "{name} must be one ASCII character, not {v:?}"
         ))),

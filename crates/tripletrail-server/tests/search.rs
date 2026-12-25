@@ -12,7 +12,8 @@ fn start() -> String {
          ex:pn a ex:Station ; rdfs:label \"Paris Nord\" .\n\
          ex:pn3 a ex:Station ; rdfs:label \"Paris Nord Poste 3\" .\n\
          ex:ge a ex:Station ; rdfs:label \"Gent-Sint-Pieters\"@nl, \"Gand-Saint-Pierre\"@fr .\n\
-         ex:koln a ex:Station ; rdfs:label \"Köln Hbf\" .\n",
+         ex:koln a ex:Station ; rdfs:label \"Köln Hbf\" .\n\
+         ex:liege a ex:Station ; rdfs:label \"Lie\u{300}ge-Guillemins\" .\n",
     );
     for i in 0..12 {
         ttl.push_str(&format!(
@@ -121,6 +122,14 @@ fn resources_are_found_by_their_labels() {
     // Case and accents aside, any language.
     assert_eq!(labels(&search(&base, "q=KOLN")), ["Köln Hbf"]);
     assert_eq!(labels(&search(&base, "q=gand")), ["Gand-Saint-Pierre"]);
+    // The accent as a character of its own, in the label (#1769) and in the search.
+    for q in ["q=liege", "q=Li%C3%A8ge", "q=lie%CC%80ge%20gui"] {
+        assert_eq!(
+            labels(&search(&base, q)),
+            ["Lie\u{300}ge-Guillemins"],
+            "{q}"
+        );
+    }
 
     // At most 5 of a class unless a class is asked for.
     let paris = search(&base, "q=paris");
@@ -548,6 +557,86 @@ fn builder_results_are_limited_and_counted() {
     let (_, answer, _) = find(&base, &model, Some("12"));
     assert_eq!(answer["rows"].as_array().unwrap().len(), 12);
     assert_eq!(answer["more"], false);
+}
+
+/// #1777: a year compares as a number, a month as a date, and a comparison that no value of a
+/// key can meet is refused.
+#[test]
+fn years_and_months_are_no_text() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            ex:p1 a ex:Painting ; ex:year "1650"^^xsd:gYear ; ex:seen "2026-04"^^xsd:gYearMonth ; ex:note "a" ; ex:sold true .
+            ex:p2 a ex:Painting ; ex:year "1920"^^xsd:gYear ; ex:seen "2026-06"^^xsd:gYearMonth ; ex:note "b" ; ex:sold false .
+            ex:p3 a ex:Painting ; ex:year "1700Z"^^xsd:gYear ; ex:mixed 5 .
+            ex:p4 a ex:Painting ; ex:year "-0044"^^xsd:gYear ; ex:mixed "five" .
+            "#
+            .as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let (_, _, classes) = get(&format!("{base}/net/search/classes"), &[]);
+    let classes: Value = serde_json::from_str(&classes).unwrap();
+    let kind = |key: &str| {
+        classes["classes"][0]["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["key"] == key)
+            .unwrap()["kind"]
+            .clone()
+    };
+    assert_eq!(kind("year"), "year");
+    assert_eq!(kind("seen"), "date");
+    let of = |key: &str, op: &str, value: &str| {
+        let m = json!({"class": "Painting", "where": [{"key": key, "op": op, "value": value}]});
+        find(&base, &m, None)
+    };
+    let count = |key: &str, op: &str, value: &str| {
+        let (code, answer, body) = of(key, op, value);
+        assert_eq!(code, 200, "{key} {op} {value}: {body}");
+        answer["count"].as_u64().unwrap()
+    };
+    assert_eq!(count("year", "gt", "1900"), 1);
+    assert_eq!(count("year", "between", "1600..1700"), 2);
+    assert_eq!(count("year", "eq", "1700"), 1);
+    assert_eq!(count("year", "ne", "1700"), 3);
+    assert_eq!(count("year", "lt", "0"), 1);
+    assert_eq!(count("seen", "after", "2026-05"), 1);
+    assert_eq!(count("seen", "before", "2026-05"), 1);
+    // The number among a key's mixed values is found; a text, a date or a boolean is no number.
+    assert_eq!(count("mixed", "ge", "5"), 1);
+    for (key, says) in [("note", "contains"), ("seen", "before"), ("sold", "true")] {
+        for (op, value) in [("gt", "1900"), ("eq", "5"), ("between", "1..2")] {
+            let (code, _, body) = of(key, op, value);
+            assert_eq!(code, 422, "{key} {op}: {body}");
+            assert!(body.contains(says), "{body}");
+        }
+    }
+    // The bars of the year facet.
+    let m = json!({"class": "Painting", "where": [{"key": "year", "op": "gt", "value": 0}]});
+    let bars = suggest(&base, &m, &[("key", "year"), ("buckets", "3")]);
+    assert_eq!(bars["kind"], "year");
+    assert_eq!(
+        (&bars["min"], &bars["max"]),
+        (&json!(1650.0), &json!(1920.0))
+    );
+    let counts: Vec<_> = bars["buckets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["count"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, [2, 0, 1]);
 }
 
 #[test]
