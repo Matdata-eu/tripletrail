@@ -535,6 +535,11 @@ pub struct Request {
     /// `tt:vehicle` and `tt:rules`: a vehicle and a named graph of compatibility rules,
     /// compiled into shapes like those of `tt:shapes`.
     pub vehicle: Option<Term>,
+    /// The sub-select or `VALUES` block giving vehicles' values in the query (#942):
+    /// `?v_property ?v_value`, and `?vehicle` when they are of several.
+    pub vehicle_values: Option<GraphPattern>,
+    /// The vehicle's values read from it (see [`Request::give`]).
+    pub given: Vec<(NamedNode, Term)>,
     pub rules: Option<NamedNode>,
     /// `tt:data_graph`: the graph shapes validate against (default: the default graph).
     pub data_graph: Option<NamedNode>,
@@ -784,10 +789,13 @@ impl Request {
         let mut point_rows = None;
         let mut orders = None;
         let mut vehicles = None;
+        let mut vehicle_values = None;
         for sub in subselects {
-            let vars = projected(&sub);
+            let vars = crate::bound::projected(&sub);
             let has = |name: &str| vars.iter().any(|v| v.as_str() == name);
-            let slot = if has("demand") || has("order_unit") {
+            let slot = if crate::bound::is_vehicle_values(&sub) {
+                (&mut vehicle_values, "vehicle values")
+            } else if has("demand") || has("order_unit") {
                 (&mut orders, "orders")
             } else if has("fraction") {
                 if !(has("pid") && has("edge")) {
@@ -825,7 +833,7 @@ impl Request {
                 (&mut restrictions, "restriction")
             } else {
                 return Err(PgrError::Request(
-                    "a sub-select must project ?source/?target (edges), ?pid ?edge ?fraction (points), ?path or ?edge (restrictions), ?start_vid ?end_vid ?agg_cost (a cost matrix), ?id ?x ?y (coordinates), ?demand or ?order_unit (orders), ?capacity (vehicles), ?edge ?t_from ?t_to (periods), ?coarse_edge ?fine_edge (a mapping), ?fine_id ?fine_source ?fine_target (fine edges) or ?id ?geom (edge geometries)"
+                    "a sub-select must project ?source/?target (edges), ?pid ?edge ?fraction (points), ?path or ?edge (restrictions), ?start_vid ?end_vid ?agg_cost (a cost matrix), ?id ?x ?y (coordinates), ?demand or ?order_unit (orders), ?capacity (vehicles), ?v_property ?v_value (a vehicle's values), ?edge ?t_from ?t_to (periods), ?coarse_edge ?fine_edge (a mapping), ?fine_id ?fine_source ?fine_target (fine edges) or ?id ?geom (edge geometries)"
                         .into(),
                 ));
             };
@@ -1151,6 +1159,20 @@ impl Request {
                 "tt:criteria is only for tt:paretoRoutes".into(),
             ));
         }
+        if let Some(values) = &vehicle_values
+            && vehicle.is_none()
+        {
+            let several = crate::bound::projected(values)
+                .iter()
+                .any(|v| v.as_str() == "vehicle");
+            if several || outputs.iter().any(|(name, _)| name == "vehicle") {
+                return Err(PgrError::Request(
+                    "tt:vehicle names one of the vehicles whose values the query gives, or is a variable for a run of each"
+                        .into(),
+                ));
+            }
+        }
+        let has_vehicle = vehicle.is_some() || vehicle_values.is_some();
         if function == PgrFunction::AlternativeRoutes {
             if contracted {
                 return Err(PgrError::Request(format!(
@@ -1178,14 +1200,14 @@ impl Request {
             )));
         }
         if function == PgrFunction::CompatibilityShapes {
-            if vehicle.is_none() || rules.is_none() || shape_nodes.len() > 1 {
+            if !has_vehicle || rules.is_none() || shape_nodes.len() > 1 {
                 return Err(PgrError::Request(
                     "tt:compatibilityShapes takes tt:vehicle, tt:rules and at most one tt:shape"
                         .into(),
                 ));
             }
         } else if function == PgrFunction::ShaclRules {
-            if shapes.is_none() || vehicle.is_some() || !shape_nodes.is_empty() {
+            if shapes.is_none() || has_vehicle || !shape_nodes.is_empty() {
                 return Err(PgrError::Request(
                     "tt:shaclRules takes tt:shapes (and optionally tt:data_graph)".into(),
                 ));
@@ -1194,14 +1216,14 @@ impl Request {
             if function == PgrFunction::CompatibilityReport
                 && constraint.is_none()
                 && shapes.is_none()
-                && vehicle.is_none()
+                && !has_vehicle
             {
                 return Err(PgrError::Request(
                     "tt:compatibilityReport checks tt:vehicle with tt:rules, tt:shapes or tt:constraint"
                         .into(),
                 ));
             }
-            if (shapes.is_some() || vehicle.is_some())
+            if (shapes.is_some() || has_vehicle)
                 && function != PgrFunction::CompatibilityReport
                 && (function.is_graph_analysis() || function.is_flow() || function.without_edges())
             {
@@ -1209,9 +1231,9 @@ impl Request {
                     "tt:shapes and tt:vehicle apply to the path and distance functions".into(),
                 ));
             }
-            if vehicle.is_some() != rules.is_some() {
+            if has_vehicle != rules.is_some() {
                 return Err(PgrError::Request(
-                    "tt:vehicle and tt:rules go together".into(),
+                    "tt:vehicle (or a vehicle's values as ?v_property ?v_value) and tt:rules go together".into(),
                 ));
             }
             if !shape_nodes.is_empty() && shapes.is_none() {
@@ -1219,7 +1241,7 @@ impl Request {
                     "tt:shape names shapes in the tt:shapes graph".into(),
                 ));
             }
-            if (focus.is_some() || data_graph.is_some()) && shapes.is_none() && vehicle.is_none() {
+            if (focus.is_some() || data_graph.is_some()) && shapes.is_none() && !has_vehicle {
                 return Err(PgrError::Request(
                     "tt:focus and tt:data_graph go with tt:shapes or tt:vehicle".into(),
                 ));
@@ -1232,6 +1254,8 @@ impl Request {
             shape_nodes,
             focus,
             vehicle,
+            vehicle_values,
+            given: Vec::new(),
             rules,
             data_graph,
             departure,
@@ -1385,6 +1409,44 @@ fn boolean(value: &str) -> Option<bool> {
     }
 }
 
+impl Request {
+    /// Takes the rows of `vehicle_values` as the vehicle's values (#942). A row without a
+    /// property or a value gives nothing. Without a name, the vehicle is a new node.
+    pub(crate) fn give(
+        &mut self,
+        variables: &[Variable],
+        rows: Vec<Vec<Option<Term>>>,
+    ) -> Result<(), PgrError> {
+        let position = |name: &str| variables.iter().position(|v| v.as_str() == name);
+        let (Some(property), Some(value)) = (position("v_property"), position("v_value")) else {
+            unreachable!("checked by Request::parse")
+        };
+        let of = position("vehicle");
+        if matches!(self.vehicle, Some(Term::Literal(_))) {
+            return Err(PgrError::Request("tt:vehicle is an IRI".into()));
+        }
+        let vehicle = self
+            .vehicle
+            .get_or_insert_with(|| oxigraph::model::BlankNode::default().into());
+        self.given.clear();
+        for row in rows {
+            if of.is_some_and(|i| row[i].as_ref() != Some(&*vehicle)) {
+                continue;
+            }
+            let (Some(p), Some(v)) = (&row[property], &row[value]) else {
+                continue;
+            };
+            let Term::NamedNode(p) = p else {
+                return Err(PgrError::Request(format!(
+                    "?v_property is a property's IRI, not {p}"
+                )));
+            };
+            self.given.push((p.clone(), v.clone()));
+        }
+        Ok(())
+    }
+}
+
 /// The error of a boolean parameter with another value (#1718), which would otherwise be taken
 /// as false: `pgr:directed "yes"` would send a route against a one-way street.
 fn not_boolean(name: &str, value: &str) -> PgrError {
@@ -1423,20 +1485,16 @@ fn collect(
             subselects.push(pattern.clone());
             Ok(())
         }
+        GraphPattern::Values { variables, .. } if crate::bound::is_vehicle_values(pattern) => {
+            subselects.push(GraphPattern::Project {
+                variables: variables.clone(),
+                inner: Box::new(pattern.clone()),
+            });
+            Ok(())
+        }
         other => Err(PgrError::Request(format!(
             "unsupported pattern in pgr SERVICE: {other}"
         ))),
-    }
-}
-
-fn projected(pattern: &GraphPattern) -> Vec<Variable> {
-    match pattern {
-        GraphPattern::Project { variables, .. } => variables.clone(),
-        GraphPattern::Distinct { inner }
-        | GraphPattern::Reduced { inner }
-        | GraphPattern::Slice { inner, .. }
-        | GraphPattern::OrderBy { inner, .. } => projected(inner),
-        _ => Vec::new(),
     }
 }
 

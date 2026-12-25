@@ -131,6 +131,24 @@ fn eliminate(graph: &Graph) -> (Vec<u32>, Vec<Vec<u32>>) {
 }
 
 impl Cch {
+    /// Roughly how many bytes it takes.
+    pub fn approx_bytes(&self) -> usize {
+        let m = &self.metric;
+        let words = [
+            &self.rank,
+            &self.order,
+            &self.first,
+            &self.head,
+            &self.tail,
+            &self.parent,
+            &m.up_via,
+            &m.down_via,
+            &m.up_edge,
+            &m.down_edge,
+        ];
+        4 * words.iter().map(|v| v.len()).sum::<usize>() + 8 * (m.up.len() + m.down.len())
+    }
+
     /// Orders the vertices, adds the shortcuts and customizes for the graph's weights.
     pub fn build(graph: &Graph) -> Self {
         let n = graph.num_vertices();

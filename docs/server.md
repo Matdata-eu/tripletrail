@@ -409,8 +409,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   admin calls need no token, with one warning naming what is open. Without it, such a server
   refuses to start; see [running it in production](#running-it-in-production).
 - `--network-cache-mb` (2048 by default, 0 for no limit) caps the memory of routing networks
-  built from inline edge sub-selects; past it the least recently used are dropped. Named
-  networks (`tt:network`) are always kept.
+  built from inline edge sub-selects, and of the filtered graphs of every network
+  (`tt:constraint`, `tt:shapes`, `tt:vehicle`); past it the least recently used are dropped.
+  Named networks (`tt:network`) are always kept; their filtered graphs are not.
 - `--result-cache-mb` (256 by default, 0 turns it off) keeps the results of repeated `SELECT`
   and `ASK` queries per dataset, answered again without evaluating until the next write. The
   `X-Cache` response header says `HIT`, `MISS` (evaluated, kept if it fits in a quarter of

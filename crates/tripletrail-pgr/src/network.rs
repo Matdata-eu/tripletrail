@@ -74,7 +74,7 @@ pub struct Network {
     /// Vertex coordinates from `?x1 ?y1 ?x2 ?y2`, or else from the ends of the geometries.
     vertex_xy: OnceLock<Vec<Option<(f64, f64)>>>,
     /// Graphs without the edges a filter (`tt:constraint`, `tt:shapes`, `tt:vehicle`)
-    /// rejects, by filter key, with what they read in the store; newest last.
+    /// rejects, by filter key, with what they read in the store; the last used last.
     constrained: Mutex<Vec<(String, FilterReads, Arc<Constrained>)>>,
     /// Vertex and edge ids in pgRouting's id order, built on first use (see [`Network::id_order`]).
     id_order: OnceLock<(Vec<u32>, Vec<u32>)>,
@@ -134,6 +134,13 @@ impl Constrained {
     /// Whether the hierarchy has been customized for this graph yet.
     pub fn is_customized(&self) -> bool {
         self.hierarchy.get().is_some()
+    }
+
+    /// Roughly how many bytes it takes.
+    fn approx_bytes(&self) -> usize {
+        self.graph.approx_bytes()
+            + self.disabled.len()
+            + self.hierarchy.get().map_or(0, Cch::approx_bytes)
     }
 }
 
@@ -813,13 +820,12 @@ impl Network {
         key: &str,
         build: impl FnOnce(&Self) -> Result<(Vec<bool>, FilterReads), PgrError>,
     ) -> Result<(Arc<Constrained>, bool), PgrError> {
-        if let Some((_, _, c)) = self
-            .constrained
-            .lock_unpoisoned()
-            .iter()
-            .find(|(k, _, _)| k == key)
         {
-            return Ok((Arc::clone(c), false));
+            let mut cache = self.constrained.lock_unpoisoned();
+            if let Some(i) = cache.iter().position(|(k, _, _)| k == key) {
+                cache[i..].rotate_left(1);
+                return Ok((Arc::clone(&cache[cache.len() - 1].2), false));
+            }
         }
         let start = Instant::now();
         let (disabled, reads) = build(self)?;
@@ -836,6 +842,23 @@ impl Network {
         }
         cache.push((key.to_owned(), reads, Arc::clone(&c)));
         Ok((c, true))
+    }
+
+    /// Roughly how many bytes the filtered graphs take.
+    fn filter_bytes(&self) -> usize {
+        let filters = self.constrained.lock_unpoisoned();
+        filters.iter().map(|(_, _, c)| c.approx_bytes()).sum()
+    }
+
+    /// Drops the filtered graphs used longest ago, but `keep` of them, until `bytes` are freed;
+    /// how many were.
+    fn drop_filters(&self, bytes: usize, keep: usize) -> usize {
+        let mut filters = self.constrained.lock_unpoisoned();
+        let mut freed = 0;
+        while freed < bytes && filters.len() > keep {
+            freed += filters.remove(0).2.approx_bytes();
+        }
+        freed
     }
 
     /// Drops the filtered graphs a write of quads with `predicates` may change.
@@ -944,6 +967,13 @@ struct Cached {
     bytes: usize,
     /// When the network was last used, as a tick of [`NetworkCache::clock`].
     used: AtomicU64,
+}
+
+impl Cached {
+    /// Roughly how many bytes the network and its filtered graphs take.
+    fn total(&self) -> usize {
+        self.bytes + self.network.filter_bytes()
+    }
 }
 
 /// Roughly how many bytes a term takes in memory.
@@ -1176,13 +1206,14 @@ impl NetworkCache {
         self.budget.load(Ordering::Relaxed)
     }
 
-    /// Roughly how many bytes the cached networks built from inline sub-selects take.
+    /// Roughly how many bytes the cached networks built from inline sub-selects take, with
+    /// their filtered graphs.
     pub fn unpinned_bytes(&self) -> usize {
         self.entries
             .lock_unpoisoned()
             .values()
             .filter(|c| !c.pinned)
-            .map(|c| c.bytes)
+            .map(Cached::total)
             .sum()
     }
 
@@ -1190,7 +1221,7 @@ impl NetworkCache {
     /// ones kept for their contraction hierarchy (counted once if also cached).
     pub fn bytes(&self) -> usize {
         let entries = self.entries.lock_unpoisoned();
-        let cached: usize = entries.values().map(|c| c.bytes).sum();
+        let cached: usize = entries.values().map(Cached::total).sum();
         let stale: usize = self
             .previous
             .lock_unpoisoned()
@@ -1210,14 +1241,32 @@ impl NetworkCache {
         self.len() == 0
     }
 
-    /// Drops the least recently used unpinned networks, except `keep`, until those left fit
-    /// in the budget.
+    /// Makes room for a filtered graph just added to `network`.
+    pub(crate) fn fit(&self, network: &Network) {
+        let mut entries = self.entries.lock_unpoisoned();
+        let key = entries
+            .iter()
+            .find(|(_, c)| std::ptr::eq(&*c.network, network))
+            .map(|(k, _)| k.clone());
+        if key.is_some() {
+            self.evict(&mut entries, key.as_ref());
+        }
+    }
+
+    /// Drops the least recently used unpinned networks, except `keep`, until those left and
+    /// the filtered graphs of all fit in the budget; then filtered graphs, except the last
+    /// used of `keep`.
     fn evict(&self, entries: &mut HashMap<CacheKey, Cached>, keep: Option<&CacheKey>) {
         let budget = self.budget.load(Ordering::Relaxed);
         let mut total: usize = entries
             .values()
-            .filter(|c| !c.pinned)
-            .map(|c| c.bytes)
+            .map(|c| {
+                if c.pinned {
+                    c.network.filter_bytes()
+                } else {
+                    c.total()
+                }
+            })
             .sum();
         if total <= budget {
             return;
@@ -1225,7 +1274,7 @@ impl NetworkCache {
         let mut order: Vec<(u64, CacheKey, usize)> = entries
             .iter()
             .filter(|(k, c)| !c.pinned && Some(*k) != keep)
-            .map(|(k, c)| (c.used.load(Ordering::Relaxed), k.clone(), c.bytes))
+            .map(|(k, c)| (c.used.load(Ordering::Relaxed), k.clone(), c.total()))
             .collect();
         order.sort_unstable_by_key(|(used, _, _)| *used);
         for (_, key, bytes) in order {
@@ -1238,6 +1287,12 @@ impl NetworkCache {
                     let _ = std::fs::remove_file(&p.path);
                 }
             }
+        }
+        let mut left: Vec<(&CacheKey, &Cached)> = entries.iter().collect();
+        left.sort_unstable_by_key(|(_, c)| c.used.load(Ordering::Relaxed));
+        for (key, c) in left {
+            let least = usize::from(Some(key) == keep);
+            total -= total.min(c.network.drop_filters(total.saturating_sub(budget), least));
         }
     }
 

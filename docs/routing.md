@@ -497,6 +497,24 @@ sh:hasValue` one record passes every field, with `sh:in` every record does; `com
 sub-rules pick the records that apply (a speed at least the vehicle's) and are checked only
 together with a field. Each sub-rule's edge path starts at the record.
 
+#### A vehicle given in the query
+
+The vehicle need not be in the store. A sub-select or `VALUES` block that gives `?v_property`
+and `?v_value` holds its values, one per row, and nothing is written:
+
+```sparql
+[] tt:function tt:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ; tt:rules ex:roadRules ;
+   pgr:seq ?seq ; pgr:edge ?edge .
+VALUES (?v_property ?v_value) { (ex:weight 30) (ex:height 4.0) }
+{ SELECT ?id ?source ?target ?cost WHERE { ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost } }
+```
+
+With `tt:vehicle` too, a property given in the query replaces that vehicle's values in the
+store, and its other properties are read from the store. A third column, `?vehicle`, says whose
+value each row is, for several vehicles; `tt:vehicle` then names one of them, or is a variable
+for a run of each (`tt:vehicle ?v`). A row without a property or a value is left out. This
+goes for every function that takes `tt:vehicle`.
+
 Rail works the same way:
 [`profiles/rinf-compatibility.ttl`](../profiles/rinf-compatibility.ttl) holds the RINF rules
 (gauge, gauging profile, energy supply, contact wire heights, current, ETCS level, class B
@@ -614,10 +632,24 @@ and SHACL-SPARQL, below. The filter says whether an edge conforms; `tt:compatibi
 says why. Shapes are compiled once and each distinct focus node is checked once, with
 direct lookups in the store, on several threads. The filtered graph is cached with the
 network like a constraint's (with `tt:engine "ch"`, the hierarchy is customized for it), by
-shapes graph, or by rules graph and vehicle; it is dropped when a write touches a predicate
-the shapes or rules read, or the SHACL and compat vocabularies (and on any write when the
-shapes use SPARQL, rules or `sh:targetWhere`, which can read anything). `tt:constraint`, `tt:shapes` and
-`tt:vehicle` can be combined.
+shapes graph, or by rules graph and the values of the vehicle that the rules compare: vehicles
+with the same values share it, stored or given in the query. A network keeps the 8 filtered
+graphs used last, and their memory counts in `--network-cache-mb`. `tt:constraint`,
+`tt:shapes` and `tt:vehicle` can be combined.
+
+What a write does to a filtered graph depends on the predicates it touches, in whichever graph:
+
+- One that the edge sub-select reads drops the network, and its filtered graphs with it.
+- One that the shapes or rules read of the edges, any predicate used in the shapes or rules
+  graph, and the SHACL and compat vocabularies drop the filtered graph.
+- A vehicle's own properties drop nothing, unless an edge path or the rules graph uses them
+  too: a vehicle whose values changed gets another filtered graph, and the other vehicles keep
+  theirs. (With `tt:shapes` as well, they do drop it.)
+- Any other predicate drops nothing, except when the shapes use SPARQL, rules or
+  `sh:targetWhere`, which can read anything: then every write does.
+
+With `--store oxigraph`, which does not say what an update changed, every update drops them all.
+
 On a generated road grid of 319,200 edges (every seventh with a weight limit, length limit
 or bridge), validating every edge against a truck's three rules takes 1.0 s on the TripleTrail
 store (3.2 µs per edge, on 4 threads; 2.0 s on Oxigraph's store), and a later query with the

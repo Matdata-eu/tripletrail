@@ -394,10 +394,48 @@ seq,section,km
 4,,27
 ```
 
-The last row is the end of the route, where there is no edge. `tt:compatibilityReport` with
-the same start and end says why: it takes the route the vehicle would take if every track
-allowed it, and checks it step by step. The failing step has a row for each rule it breaks,
-with the track's value and the vehicle's:
+The last row is the end of the route, where there is no edge.
+
+A vehicle that is not in the data, such as one a user has just put together, can be given in
+the query: rows of `?v_property` and `?v_value` take the place of `tt:vehicle`, and nothing is
+stored. This one is broad gauge, so it takes the direct section to Market:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:    <https://example.org/rail#>
+PREFIX era:   <http://data.europa.eu/949/>
+PREFIX gauge: <http://data.europa.eu/949/concepts/nominal-track-gauges/>
+PREFIX pgr:   <http://w3id.org/tripletrail/pgr#>
+PREFIX tt:    <http://w3id.org/tripletrail/fn#>
+SELECT ?seq ?section ?km WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:route ;
+       pgr:start_vid ex:Harbour ; pgr:end_vid ex:Market ; pgr:directed false ;
+       tt:rules ex:rinf ; tt:focus "c_track" ;
+       pgr:seq ?seq ; pgr:edge ?edge ; pgr:agg_cost ?km .
+    VALUES (?v_property ?v_value) { (era:wheelSetGauge gauge:1668) }
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+ORDER BY ?seq
+```
+
+<!-- test: output -->
+```text
+seq,section,km
+1,HarbourMarket,0
+2,,15
+```
+
+`tt:compatibilityReport` with the vehicle type and the start and end of the first route says
+why it went round: it takes the route the vehicle would take if every track allowed it, and
+checks it step by step. The failing step has a row for each rule it breaks, with the track's
+value and the vehicle's:
 
 <!-- test: query era -->
 ```sparql

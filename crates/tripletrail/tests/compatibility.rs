@@ -5,7 +5,7 @@
 use std::time::Duration;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
-use tripletrail::oxigraph::model::{NamedNode, Term};
+use tripletrail::oxigraph::model::{GraphName, Literal, NamedNode, Quad, Term};
 use tripletrail::oxigraph::sparql::QueryResults;
 
 const PREFIXES: &str = r#"
@@ -490,6 +490,217 @@ fn compatibility_filters_are_cached_and_invalidated() {
     ))
     .unwrap();
     assert_eq!(drive(&e, &vehicle("tall")), ["s1", "s2", "s3"]);
+}
+
+/// The rows of a vehicle given in the query (#942).
+fn given(rows: &str) -> String {
+    format!(
+        "tt:rules ex:roadRules . VALUES (?v_property ?v_value) {{ {rows} }} [] pgr:directed true ;"
+    )
+}
+
+const HEAVY: &str = "(ex:weight 30) (ex:height 4.0) (ex:length 10)";
+
+/// A vehicle that is only in the query (#942), as `VALUES` or a sub-select.
+#[test]
+fn a_vehicle_given_in_the_query() {
+    let e = road_engine();
+    for engine in ["dijkstra", "ch"] {
+        let route = |rows: &str| drive(&e, &format!("{} tt:engine \"{engine}\" ;", given(rows)));
+        assert_eq!(route(HEAVY), ["s6", "s7"], "{engine}");
+        assert_eq!(
+            route("(ex:weight 10) (ex:height 4.0)"),
+            ["s1", "s4", "s5", "s3"],
+            "{engine}"
+        );
+        assert_eq!(route("(ex:height 1.6)"), ["s1", "s2", "s3"], "{engine}");
+    }
+    // Calculated values: a train's weight is the sum of its parts.
+    let select = "tt:rules ex:roadRules .
+        { SELECT ?v_property (SUM(?w) AS ?v_value) WHERE {
+            VALUES (?v_property ?part) { (ex:weight ex:car) (ex:weight ex:tall) }
+            ?part ex:weight ?w } GROUP BY ?v_property } [] pgr:directed true ;";
+    assert_eq!(drive(&e, select), ["s1", "s2", "s3"]);
+    // The report names the values given.
+    let mut failing: Vec<String> = report(&e, &given(HEAVY), ROAD_EDGES)
+        .unwrap()
+        .iter()
+        .map(|r| r.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    failing.sort();
+    assert_eq!(failing, ["s2 heightRule", "s4 weightRule"]);
+}
+
+/// For a vehicle that is stored too, a property given in the query replaces its stored values;
+/// the others are read from the store (#942).
+#[test]
+fn a_given_value_replaces_the_stored_one() {
+    let e = road_engine();
+    let with = |v: &str, rows: &str| format!("tt:vehicle ex:{v} ; {}", given(rows));
+    // Tall, and now light: over s4, still not under the bridge.
+    assert_eq!(
+        drive(&e, &with("heavy", "(ex:weight 10)")),
+        ["s1", "s4", "s5", "s3"]
+    );
+    // Lowered too.
+    assert_eq!(
+        drive(&e, &with("heavy", "(ex:weight 10) (ex:height 3)")),
+        ["s1", "s2", "s3"]
+    );
+    // The stored vehicle is as it was.
+    assert_eq!(drive(&e, &vehicle("heavy")), ["s6", "s7"]);
+}
+
+/// Several vehicles in one query (#942): `?vehicle` says whose value a row is, and
+/// `tt:vehicle` which of them to route: one, or one run for each. No row comes twice.
+#[test]
+fn several_vehicles_given_in_the_query() {
+    let e = road_engine();
+    let rows_of = |vehicle: &str, extra: &str| {
+        let q = format!(
+            r#"SELECT ?v ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{ {extra}
+            [] tt:function tt:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+               tt:vehicle {vehicle} ; tt:rules ex:roadRules ; pgr:seq ?seq ; pgr:edge ?edge .
+            VALUES (?vehicle ?v_property ?v_value) {{
+                (ex:van ex:weight 3) (ex:van ex:height 2.5)
+                (ex:crane ex:weight 48) (ex:crane ex:height 4.0) }}
+            {ROAD_EDGES} }} }} ORDER BY ?v ?seq"#
+        );
+        rows(&e, &q).map(|r| {
+            r.iter()
+                .filter_map(|r| {
+                    let v = r[0].clone().unwrap_or_default();
+                    Some(format!("{v} {}", r[1].as_ref()?).trim().to_owned())
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(rows_of("ex:crane", "").unwrap(), ["s6", "s7"]);
+    assert_eq!(
+        rows_of("?v", "").unwrap(),
+        ["crane s6", "crane s7", "van s1", "van s2", "van s3"]
+    );
+    // Named by a VALUES block of its own: those, and a stored one among them.
+    assert_eq!(
+        rows_of("?v", "VALUES ?v { ex:van ex:heavy }").unwrap(),
+        ["heavy s6", "heavy s7", "van s1", "van s2", "van s3"]
+    );
+    // The parameter's variable may be ?vehicle itself.
+    let q = format!(
+        r#"SELECT ?vehicle (COUNT(?edge) AS ?n) WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] tt:function tt:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+           tt:vehicle ?vehicle ; tt:rules ex:roadRules ; pgr:edge ?edge .
+        VALUES (?vehicle ?v_property ?v_value) {{
+            (ex:van ex:weight 3) (ex:van ex:height 2.5) (ex:crane ex:weight 48) (ex:crane ex:height 4.0) }}
+        {ROAD_EDGES} }} }} GROUP BY ?vehicle ORDER BY ?vehicle"#
+    );
+    let counts: Vec<_> = rows(&e, &q)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.into_iter().map(Option::unwrap).collect::<Vec<_>>())
+        .collect();
+    assert_eq!(counts, [["crane", "2"], ["van", "3"]]);
+}
+
+#[test]
+fn errors_of_a_vehicle_given_in_the_query() {
+    let e = road_engine();
+    let fails = |params: &str, says: &str| {
+        let err = report(&e, params, ROAD_EDGES).unwrap_err();
+        assert!(err.contains(says), "{params}: {err}");
+    };
+    // Values no rule compares would route without a check.
+    fails(&given("(ex:colour 3)"), "nothing would be checked");
+    fails(&given(""), "nothing would be checked");
+    fails(&given("(\"weight\" 3)"), "?v_property");
+    fails(
+        "tt:constraint \"1 = 1\" . VALUES (?v_property ?v_value) { (ex:weight 3) } [] pgr:directed true ;",
+        "tt:rules",
+    );
+    // Rows of named vehicles, and none named.
+    fails(
+        "tt:rules ex:roadRules . VALUES (?vehicle ?v_property ?v_value) { (ex:van ex:weight 3) }
+         [] pgr:directed true ;",
+        "tt:vehicle",
+    );
+}
+
+/// The filtered network is kept by the vehicle's values (#942), so vehicles with the same
+/// values share it, and a write to another vehicle leaves it.
+#[test]
+fn filters_are_kept_by_the_vehicles_values() {
+    let e = road_engine();
+    let built = |params: &str| {
+        drive(&e, params);
+        e.last_routing_stats().constraint > Duration::ZERO
+    };
+    assert!(built(&given(HEAVY)));
+    assert!(!built(&given(HEAVY)));
+    // In another order, and under a name.
+    assert!(!built(&given(
+        "(ex:length 10) (ex:height 4.0) (ex:weight 30)"
+    )));
+    assert!(!built(&format!("tt:vehicle ex:mine ; {}", given(HEAVY))));
+    // Next to shapes too.
+    let shape = b"@prefix ex: <http://example.com/> . @prefix sh: <http://www.w3.org/ns/shacl#> .
+        ex:HasStart a sh:NodeShape ; sh:property [ sh:path ex:from ; sh:minCount 1 ] .";
+    e.load_into(graph_iri("starts"), RdfFormat::Turtle, shape.as_slice())
+        .unwrap();
+    let both = format!(
+        "tt:shapes ex:starts ; tt:shape ex:HasStart ; {}",
+        given(HEAVY)
+    );
+    assert!(built(&both));
+    assert!(!built(&both));
+    // A stored vehicle, and another with the same values.
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{ ex:twin ex:weight 30 ; ex:height 4.0 ; ex:length 10 }}"
+    ))
+    .unwrap();
+    built(&vehicle("heavy"));
+    assert!(!built(&vehicle("twin")));
+    // A write to another vehicle keeps it: no edge has an ex:weight.
+    // (Loaded, as the Oxigraph store does not say what an update changed.)
+    e.load_quads([Quad::new(
+        graph_iri("twin"),
+        graph_iri("weight"),
+        Literal::from(40),
+        GraphName::DefaultGraph,
+    )])
+    .unwrap();
+    assert!(!built(&vehicle("heavy")));
+    assert!(built(&vehicle("twin")));
+    // What the rules read of the edges still drops it.
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{ ex:s7 osm:maxheight 3 }}"
+    ))
+    .unwrap();
+    assert!(built(&vehicle("heavy")));
+}
+
+/// The filters used last are kept, and their memory counts in the network cache's (#942).
+#[test]
+fn filters_in_use_are_kept_and_counted() {
+    let e = road_engine();
+    let built = |weight: usize| {
+        drive(&e, &given(&format!("(ex:weight {weight})")));
+        e.last_routing_stats().constraint > Duration::ZERO
+    };
+    assert!(built(1));
+    let one = e.networks().bytes();
+    for w in 2..20 {
+        assert!(built(w));
+        // Used again after each other one, so never the oldest.
+        assert!(!built(1), "after {w}");
+    }
+    assert!(!built(19));
+    assert!(e.networks().bytes() > one);
+    // Over the budget, only the filter in use stays.
+    e.networks().set_budget(1);
+    built(30);
+    assert!(!built(30));
+    assert!(built(1));
+    assert!(built(30));
 }
 
 #[test]
