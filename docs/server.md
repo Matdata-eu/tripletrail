@@ -1394,7 +1394,8 @@ two requests:
     default graph (with `--union-default-graph`, all graphs). One graph is validated where it
     is, without a copy. Several graphs are validated as one: their union is made in a copy
     (by term id, sharing the store's quads, when the default graph is among them; otherwise
-    as a copy of their quads). An unknown graph answers `404`.
+    as a copy of their quads). An unknown graph answers `404`. The generated shapes are made from
+    the graphs that are validated (#2027), so a value in another graph is not missing to them.
   - `inferred=true` adds the graph that keeps the dataset's RDFS or OWL 2 RL entailment
     (`POST /$/datasets/{name}/entailment`, `--rdfs`, `--owl-rl`: see [Admin API](#admin-api)), so targets reach subclasses' instances; without one kept, `400`.
     SHACL rules (`sh:rule`) run during validation either way.
