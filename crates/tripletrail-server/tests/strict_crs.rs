@@ -213,9 +213,14 @@ ex:t2 a ex:Tunnel ; geo:hasGeometry [ geo:asWKT "<http://www.opengis.net/def/crs
         assert_eq!(rows.lines().count(), 1, "{body}: {rows}");
         assert_eq!(warning.is_some(), expected, "{body}: {warning:?}");
     }
-    for (graph, expected) in [("Bridge", false), ("Tunnel", true)] {
+    for (from, expected) in [
+        ("FROM <urn:Bridge>", false),
+        ("FROM <urn:Tunnel>", true),
+        ("FROM <urn:Bridge> FROM <urn:empty>", false),
+        ("FROM <urn:Bridge> FROM <urn:Tunnel>", true),
+    ] {
         let body = near("?f geo:hasGeometry/geo:asWKT ?w .");
-        let (warning, _) = warned(&base, &format!("SELECT ?f FROM <urn:{graph}> {{ {body} }}"));
-        assert_eq!(warning.is_some(), expected, "FROM {graph}: {warning:?}");
+        let (warning, _) = warned(&base, &format!("SELECT ?f {from} {{ {body} }}"));
+        assert_eq!(warning.is_some(), expected, "{from}: {warning:?}");
     }
 }

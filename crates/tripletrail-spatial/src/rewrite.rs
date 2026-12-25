@@ -805,6 +805,9 @@ fn searches(
 /// The rows read to see in which coordinate systems a pattern's geometries are.
 const SYSTEMS_SAMPLE: usize = 200;
 
+/// The most graphs of a `FROM` read for that.
+const SYSTEMS_GRAPHS: usize = 16;
+
 /// What of `p` says where its variables come from: its triples, `VALUES`, unions and short
 /// paths. Tests, optional parts and what takes long to compute are left out, so it may match
 /// more than `p` does.
@@ -2418,6 +2421,8 @@ struct Rewriter<'a> {
     scoped: usize,
     /// The names of the `GRAPH`s around, outermost first.
     graphs: Vec<spargebra::term::NamedNodePattern>,
+    /// The graphs a dataset (`FROM`, `USING`) merges into the default graph, if there is one.
+    from: Option<Vec<spargebra::term::NamedNode>>,
     fresh: usize,
     estimator: Estimator<'a>,
     /// The rows of the join sides evaluated by [`Self::side_values`], by geometry variable:
@@ -2521,6 +2526,7 @@ impl<'a> Rewriter<'a> {
             stats: RewriteStats::default(),
             scoped: 0,
             graphs: Vec::new(),
+            from: None,
             fresh: 0,
             estimator: Estimator::new(ctx),
             side_rows: HashMap::new(),
@@ -3842,11 +3848,28 @@ impl<'a> Rewriter<'a> {
             if !in_scope(&pattern).contains(var) {
                 continue;
             }
-            for name in self.graphs.iter().rev() {
-                pattern = GraphPattern::Graph {
-                    name: name.clone(),
-                    inner: Box::new(pattern),
+            let named = |name: spargebra::term::NamedNodePattern, p| GraphPattern::Graph {
+                name,
+                inner: Box::new(p),
+            };
+            // What a dataset merges is read graph by graph: enough for a sample.
+            if self.graphs.is_empty()
+                && let Some(from) = &self.from
+            {
+                let each = from.iter().take(SYSTEMS_GRAPHS);
+                let Some(all) = each
+                    .map(|g| named(g.clone().into(), pattern.clone()))
+                    .reduce(|a, b| GraphPattern::Union {
+                        left: Box::new(a),
+                        right: Box::new(b),
+                    })
+                else {
+                    continue;
                 };
+                pattern = all;
+            }
+            for name in self.graphs.iter().rev() {
+                pattern = named(name.clone(), pattern);
             }
             let sample = GraphPattern::Slice {
                 inner: Box::new(GraphPattern::Project {
@@ -4940,6 +4963,7 @@ pub fn rewrite_query(query: Query, ctx: &dyn SpatialContext) -> (Query, RewriteS
     r.mentions = mentions(&query);
     let walk = |r: &mut Rewriter<'_>, dataset: &Option<spargebra::algebra::QueryDataset>, p| {
         r.scoped = usize::from(dataset.is_some());
+        r.from = dataset.as_ref().map(|d| d.default.clone());
         r.walk(p)
     };
     let query = match query {
@@ -5007,6 +5031,7 @@ pub fn rewrite_update(
                 pattern,
             } if i == 0 => {
                 r.scoped = usize::from(using.is_some());
+                r.from = using.as_ref().map(|d| d.default.clone());
                 GraphUpdateOperation::DeleteInsert {
                     pattern: Box::new(r.walk(*pattern)),
                     delete,
