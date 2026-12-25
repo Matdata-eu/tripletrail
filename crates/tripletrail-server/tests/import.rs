@@ -527,6 +527,79 @@ fn a_long_file_gets_the_draft_of_its_first_records() {
     }
 }
 
+/// #1759: every cell that is not empty gives a value. The type comes from the whole file when
+/// one fits, and what does not fit the type keeps its text, and is counted.
+#[test]
+fn values_that_do_not_fit_their_columns_type_keep_their_text() {
+    let base = start();
+    let csv: String = (1..=2500)
+        .map(|i| {
+            let depth = match i {
+                1400 => "unknown".to_owned(),
+                1450 => String::new(),
+                _ => (i % 5 + 1).to_string(),
+            };
+            let length = if i == 1400 {
+                "2.5".to_owned()
+            } else {
+                i.to_string()
+            };
+            let laid = if i == 3 { "2024-02-30" } else { "2024-02-03" };
+            let code = if i > 1000 {
+                format!("K{i}")
+            } else {
+                i.to_string()
+            };
+            format!("V{i},{depth},{length},{laid},{code}\n")
+        })
+        .collect();
+    let csv = format!("id,depth,length,laid,code\n{csv}");
+    let (code, body) = post(&base, "/kg/import?name=mix.csv", csv.as_bytes());
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        upload["kinds"][0]["kept"],
+        serde_json::json!([
+            {"column": "depth", "datatype": "xsd:integer", "values": 1},
+            {"column": "laid", "datatype": "xsd:date", "values": 1},
+        ])
+    );
+    let query = upload["query"].as_str().unwrap();
+    assert!(
+        query.contains("# depth: 1 value is no xsd:integer and stays text"),
+        "{query}"
+    );
+    lifted(&base, upload["id"].as_str().unwrap(), query, "urn:x:mix");
+    let types = |column: &str| {
+        ask(
+            &base,
+            &format!(
+                "SELECT ?t (COUNT(*) AS ?n) {{ GRAPH <urn:x:mix> {{ ?s <https://data.example.org/src/mix/{column}> ?v BIND(STRAFTER(STR(DATATYPE(?v)), '#') AS ?t) }} }} GROUP BY ?t ORDER BY ?t"
+            ),
+        )
+        .replace("\r\n", " ")
+    };
+    // The empty cell gives none.
+    assert_eq!(types("depth"), "t,n integer,2498 string,1 ");
+    // One type for the whole column, though the first thousand look like integers.
+    assert_eq!(types("length"), "t,n decimal,2500 ");
+    assert_eq!(types("laid"), "t,n date,2499 string,1 ");
+    // Numbers in the first thousand, but mostly text in the file.
+    assert_eq!(types("code"), "t,n string,2500 ");
+
+    // In a list, and under the same key in two kinds of record.
+    let json = r#"{"a":[{"v":["1","2"]},{"v":["3","x"]},{"v":["4"]}],"b":[{"v":"1"},{"v":"2"}]}"#;
+    let (code, body) = post(&base, "/kg/import?name=two.json", json.as_bytes());
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    let query = upload["query"].as_str().unwrap();
+    let triples = lifted(&base, upload["id"].as_str().unwrap(), query, "urn:x:two");
+    let v: Vec<&String> = triples.iter().filter(|t| t.contains("two/v>")).collect();
+    assert_eq!(v.len(), 7, "{v:?}");
+    let integers = v.iter().filter(|t| t.contains("#integer>")).count();
+    assert_eq!(integers, 2, "{v:?}");
+}
+
 /// Ordinary text does not break the draft (review of #293): a character across a byte the
 /// draft looks at, a key that holds a newline and the end of a comment, a name that would
 /// leave the query's IRIs.
@@ -660,4 +733,150 @@ fn the_store_refuses_an_import_past_the_grants_at_commit() {
     // Into its own graph, the same run commits.
     let (code, body) = send(&format!("/kg/import/{id}/run?graph=urn:wip"), make);
     assert_eq!(code, 200, "{body}");
+}
+
+/// #1733: a CSV file separated by semicolons gets a property per column, and the query it
+/// drafts reads it so; the separator can be given.
+#[test]
+fn a_semicolon_file_has_its_columns() {
+    let base = start();
+    let csv = "Code;Naam;Km\nS1;Ulberg;1,5\nS2;Lunby;2,25\n";
+    let (code, body) = post(&base, "/kg/import?name=semi.csv", csv.as_bytes());
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(upload["options"], "csv.headers=true,csv.delimiter=;");
+    assert_eq!(
+        upload["kinds"][0]["columns"],
+        serde_json::json!(["Code", "Naam", "Km"]),
+        "{body}"
+    );
+    let query = upload["query"].as_str().unwrap();
+    assert!(query.contains("csv.delimiter=;"), "{query}");
+    let lines = lifted(&base, upload["id"].as_str().unwrap(), query, "urn:g");
+    let of = |end: &str| lines.iter().filter(|l| l.contains(end)).count();
+    assert_eq!(
+        (of("/Code>"), of("/Naam>"), of("/Km>")),
+        (2, 2, 2),
+        "{lines:?}"
+    );
+    // Said to be of tabs, or of commas: read so.
+    for (options, text, columns) in [
+        (
+            "csv.headers=true,csv.delimiter=%2509",
+            "a\tb;c;d\n1\t2\n",
+            2,
+        ),
+        ("csv.headers=true,csv.delimiter=%252C", "a,b;c;d\n1,2\n", 2),
+    ] {
+        let path = format!("/kg/import?name=other.csv&options={options}");
+        let (code, body) = post(&base, &path, text.as_bytes());
+        assert_eq!(code, 201, "{body}");
+        let upload: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            upload["kinds"][0]["columns"].as_array().unwrap().len(),
+            columns,
+            "{body}"
+        );
+    }
+}
+
+/// A zip of the Shapefiles `tracks` and `platforms`.
+const SHAPEFILES: &[u8] = include_bytes!("../../../docs/guide/data/tracks.zip");
+
+#[test]
+fn a_zipped_shapefile_is_drafted_with_its_geometry() {
+    let base = start();
+    let (code, body) = post(&base, "/kg/import?name=gis.zip", SHAPEFILES);
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(upload["file"], "tracks.shp");
+    assert_eq!(
+        upload["shapefiles"],
+        serde_json::json!(["tracks.shp", "platforms.shp"])
+    );
+    assert_eq!(upload["namespace"], "https://data.example.org/src/tracks/");
+    assert_eq!(upload["kinds"][0]["sampled"], 2);
+    assert_eq!(upload["kinds"][0]["key"], "code");
+    let query = upload["query"].as_str().unwrap();
+    assert!(
+        query.contains("<x-sparql-anything:from-archive=upload:gis.zip,location=tracks.shp>"),
+        "{query}"
+    );
+    let id = upload["id"].as_str().unwrap();
+    let run = format!("/kg/import/{id}/run?graph=urn:tracks");
+    let (code, body) = post(&base, &run, query.as_bytes());
+    assert_eq!(code, 200, "{body}");
+    let rows = ask(
+        &base,
+        "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+         PREFIX src: <https://data.example.org/src/tracks/>
+         SELECT ?t ?name ?length ?g ?wkt { GRAPH <urn:tracks> {
+           ?t a src:Tracks ; src:name ?name ; src:length_m ?length ; geo:hasGeometry ?g .
+           ?g geo:asWKT ?wkt } } ORDER BY ?t",
+    );
+    let track = "https://data.example.org/src/tracks/tracks/T125";
+    assert_eq!(rows.lines().count(), 3, "{rows}");
+    assert!(
+        rows.contains(&format!(
+            "{track},Liège – Namur,60000,{track}/geometry,\"LINESTRING(5.5667 50.6244, 4.8622 50.4689)\""
+        )),
+        "{rows}"
+    );
+
+    // The other Shapefile, by its name, and drafted again.
+    let path = "/kg/import?name=gis.zip&file=platforms.shp";
+    let (code, body) = post(&base, path, SHAPEFILES);
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(upload["file"], "platforms.shp");
+    let id = upload["id"].as_str().unwrap();
+    let (code, body) = post(&base, &format!("/kg/import/{id}/draft"), b"{}");
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("src:Platforms"), "{body}");
+    assert!(body.contains("geo:asWKT ?platforms_wkt"), "{body}");
+
+    // The names in the zip, when the options ask for them.
+    let path = "/kg/import?name=gis.zip&options=archive.matches%3D.*prj";
+    let (code, body) = post(&base, path, SHAPEFILES);
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert!(upload["file"].is_null(), "{body}");
+    assert!(
+        upload["tree"].as_str().unwrap().contains("\"tracks.prj\""),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_part_of_a_shapefile_says_what_to_upload() {
+    let base = start();
+    for name in ["pipe.shp", "PIPE.SHP", "pipe.dbf", "pipe.shx"] {
+        let (code, body) = post(&base, &format!("/kg/import?name={name}"), b"x");
+        assert_eq!(code, 422, "{body}");
+        assert!(body.contains(".shp, .shx and .dbf"), "{body}");
+        assert!(body.contains("in one zip"), "{body}");
+    }
+}
+
+#[test]
+fn a_file_without_a_known_coordinate_system_gives_a_warning() {
+    let base = start();
+    let file = br#"{"type":"Feature","geometry":{"type":"Point","coordinates":[150000,170000]}}"#;
+    let ask = |options: &str| {
+        let path = format!("/kg/import?name=p.geojson&options={options}");
+        let (code, body) = post(&base, &path, file);
+        assert_eq!(code, 201, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()["warnings"].clone()
+    };
+    let warnings = ask("geo%3Dtrue");
+    assert_eq!(warnings.as_array().unwrap().len(), 1, "{warnings}");
+    let text = warnings[0].as_str().unwrap();
+    assert!(
+        text.starts_with("p.geojson: ") && text.contains("geo.crs=EPSG:"),
+        "{text}"
+    );
+    assert_eq!(
+        ask("geo%3Dtrue,geo.crs%3DEPSG:31370"),
+        serde_json::json!([])
+    );
 }

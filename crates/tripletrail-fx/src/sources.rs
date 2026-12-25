@@ -95,6 +95,8 @@ pub struct Source {
     pub media_type: Option<String>,
     /// Whether the source was read over HTTP.
     pub remote: bool,
+    /// The files of a Shapefile in an archive but its `.shp`, by their names.
+    pub(crate) beside: Vec<(String, Vec<u8>)>,
 }
 
 impl Source {
@@ -162,11 +164,20 @@ pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<S
                 "from-archive {archive}: not a zip or tar archive (set archive-format)"
             ))
         })?;
+        let (name, entry) = crate::archive::entry(&bytes, kind, location)?;
+        // A Shapefile is read with the files next to it.
+        let beside = if crate::dbf::has_extension(&name, "shp") {
+            crate::archive::beside(&bytes, kind, &name, &crate::dbf::SIBLINGS)?
+        } else {
+            Vec::new()
+        };
+        let path = config.base.join(&name);
         return Ok(Source {
-            bytes: crate::archive::entry(&bytes, kind, location)?,
-            location: Some((location.to_owned(), config.base.join(location))),
+            bytes: entry,
+            location: Some((name, path)),
             media_type: None,
             remote: false,
+            beside,
         });
     }
     match (options.get("content"), options.get("location")) {
@@ -175,6 +186,7 @@ pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<S
             location: None,
             media_type: None,
             remote: false,
+            beside: Vec::new(),
         }),
         (None, Some(location)) if location.starts_with(UPLOAD) => Ok(Source {
             bytes: uploads
@@ -184,6 +196,7 @@ pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<S
             location: Some((location.to_owned(), PathBuf::from(location))),
             media_type: None,
             remote: false,
+            beside: Vec::new(),
         }),
         (None, Some(location)) if crate::remote::is_remote(location) => {
             let fetched = crate::remote::fetch(&config.remote, location, options)?;
@@ -192,6 +205,7 @@ pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<S
                 location: Some((location.to_owned(), PathBuf::from(location))),
                 media_type: fetched.media_type,
                 remote: true,
+                beside: Vec::new(),
             })
         }
         (None, Some(location)) => {
@@ -205,6 +219,7 @@ pub fn read(config: &FxConfig, uploads: &Uploads, options: &Options) -> Result<S
                 location: Some((location.to_owned(), path)),
                 media_type: None,
                 remote: false,
+                beside: Vec::new(),
             })
         }
         (None, None) => Err(FxError::Option("no location or content".into())),
@@ -643,6 +658,11 @@ fn one_byte(name: &str, value: &str) -> Result<u8, FxError> {
     match value {
         "\\t" => Ok(b'\t'),
         v if v.len() == 1 => Ok(v.as_bytes()[0]),
+        // `%09`, `%2C`, `%7C`: a tab, a comma and a bar cannot be written as they are in the
+        // IRI of a SERVICE or in its list of options (#1733).
+        v if v.len() == 3 && v.starts_with('%') && percent_decode(v).len() == 1 => {
+            Ok(percent_decode(v).as_bytes()[0])
+        }
         v => Err(FxError::Option(format!(
             "{name} must be one ASCII character, not {v:?}"
         ))),

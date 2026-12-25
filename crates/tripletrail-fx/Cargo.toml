@@ -9,6 +9,8 @@ license.workspace = true
 
 [dependencies]
 oxigraph.workspace = true
+# The CRS that a .prj file or a GeoJSON `crs` names.
+tripletrail-geo.workspace = true
 spargebra.workspace = true
 oxiri.workspace = true
 serde_json.workspace = true

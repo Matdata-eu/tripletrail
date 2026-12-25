@@ -3,7 +3,7 @@
 //! it corresponds to; a unit or CRS may be given as an IRI or as a string, as Jena accepts.
 
 use crate::crs::{self, crs_arg};
-use crate::functions::{Func, FunctionTable, GEOF, func, geom, num};
+use crate::functions::{Func, FunctionTable, GEOF, aligned, func, geom, num, planar_distance};
 use crate::literal::{
     Crs, GEOJSON_LITERAL, GML_LITERAL, KML_LITERAL, WKT_LITERAL, geom_literal, wkt_literal,
 };
@@ -273,9 +273,14 @@ pub(crate) fn add_functions(table: &mut FunctionTable) {
         func(move |args| {
             let [a, b, unit] = args else { return None };
             let unit = iri_text(unit)?;
-            // Jena's own distance on geographic geometries; planar ones as geof:distance.
+            // Jena's own distance on geographic geometries; planar ones in metres.
             let metres = match jena_great_circle(a, b) {
                 Some(d) => d,
+                // Jena's is planar in Web Mercator too, where `geof:distance` is not (#1795).
+                None if !geom(a)?.crs.is_geographic() => {
+                    let (a, b) = (geom(a)?, geom(b)?);
+                    planar_distance(&a, &*aligned(&a, &b)?)?
+                }
                 None => {
                     let metre: Term = NamedNode::new_unchecked(format!("{UOM}metre")).into();
                     let Term::Literal(d) = distance(&[a.clone(), b.clone(), metre])? else {

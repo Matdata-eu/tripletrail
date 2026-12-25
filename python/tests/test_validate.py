@@ -80,3 +80,16 @@ def test_shape_counts():
     assert len(cells) == 2
     stats = [t for t in report.triples() if t.predicate.value == "http://w3id.org/tripletrail/shacl#shapeStatistics"]
     assert len(stats) == 4 and all(isinstance(t.object, ox.NamedNode) for t in stats)
+
+
+@pytest.mark.parametrize("store", ["oxigraph", "tripletrail"])
+def test_a_graph_that_does_not_exist(store):
+    e = Engine(store=store)
+    shapes = ox.NamedNode("http://example.com/shapes")
+    nope = ox.NamedNode("http://example.com/nope")
+    e.load(DATA, ox.RdfFormat.TURTLE)
+    e.load(SHAPES, ox.RdfFormat.TURTLE, to_graph=shapes)
+    with pytest.raises(ValueError, match="No graph <http://example.com/nope>"):
+        e.validate(nope)
+    with pytest.raises(ValueError, match="No graph <http://example.com/nope>"):
+        e.validate(shapes, data_graph=nope)

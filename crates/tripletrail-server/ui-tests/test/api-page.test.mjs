@@ -25,29 +25,35 @@ let server;
 let browser;
 let base;
 
-before(async () => {
+/** Starts a server on the sample network with these options too: its process and address. */
+async function serve(...options) {
   assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
-  server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", join(data, "network.ttl")], {
+  const child = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", join(data, "network.ttl"), ...options], {
     stdio: ["ignore", "pipe", "pipe"],
   });
-  base = await new Promise((resolve, reject) => {
+  const at = await new Promise((resolve, reject) => {
     let seen = "";
     const look = (chunk) => {
       seen += chunk;
       const m = seen.match(/listening on (https?:\/\/[^/\s]+)\//);
       if (m) resolve(m[1]);
     };
-    server.stdout.on("data", look);
-    server.stderr.on("data", look);
-    server.on("exit", (code) => reject(new Error(`tripletrail exited (${code}): ${seen}`)));
+    child.stdout.on("data", look);
+    child.stderr.on("data", look);
+    child.on("exit", (code) => reject(new Error(`tripletrail exited (${code}): ${seen}`)));
   });
   let ready = false;
   for (let i = 0; i < 1200 && !ready; i++) {
-    const r = await fetch(base + "/$/ready").catch(() => null);
+    const r = await fetch(at + "/$/ready").catch(() => null);
     ready = !!(r && r.ok && (await r.json()).ready);
     if (!ready) await new Promise((r) => setTimeout(r, 100));
   }
   assert.ok(ready, "the server was not ready after 120 s");
+  return [child, at];
+}
+
+before(async () => {
+  [server, base] = await serve();
   browser = await chromium.launch();
 });
 
@@ -58,10 +64,10 @@ after(async () => {
 
 /** A page that reaches only the test's server; page errors, console errors and failed
  *  requests fail the test. */
-async function open(t, { theme } = {}) {
+async function open(t, { theme, at = base } = {}) {
   const context = await browser.newContext({ viewport: { width: 1400, height: 950 }, colorScheme: theme });
   await context.route("**/*", (route) =>
-    route.request().url().startsWith(base) ? route.continue() : route.abort());
+    route.request().url().startsWith(at) ? route.continue() : route.abort());
   // The admin UI's first-visit tour stays closed.
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
   const page = await context.newPage();
@@ -69,7 +75,7 @@ async function open(t, { theme } = {}) {
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource|AJAXError/.test(m.text())) errors.push(m.text()); });
   page.on("response", (r) => {
-    if (r.status() >= 400 && r.url().startsWith(base)) errors.push(`${r.status()} ${new URL(r.url()).pathname}`);
+    if (r.status() >= 400 && r.url().startsWith(at)) errors.push(`${r.status()} ${new URL(r.url()).pathname}`);
   });
   t.after(async () => {
     await context.close();
@@ -110,4 +116,23 @@ test("the tools app's API tab, and Swagger UI's dark theme only while it is show
   await page.click("#tools-tabs >> text=Search");
   await page.waitForURL(base + "/~/ds/search");
   assert.equal(await page.evaluate(() => document.documentElement.classList.contains("dark-mode")), false);
+});
+
+test("a token entered under Authorize goes out with a write (#1734)", async (t) => {
+  const [child, at] = await serve("--update-token", "u1");
+  t.after(() => child.kill());
+  const page = await open(t, { at });
+  await page.goto(at + "/$/ui/api/ds");
+  await page.locator(".swagger-ui .auth-wrapper .authorize").click();
+  await page.locator(".swagger-ui .modal-ux input").fill("u1");
+  await page.locator(".swagger-ui .modal-ux button.authorize").click();
+  await page.locator(".swagger-ui .modal-ux button.btn-done").click();
+  const batch = page.locator("#operations-Datasets-batch");
+  await batch.locator(".opblock-summary-control").click();
+  await batch.locator(".try-out__btn").click();
+  await batch.locator("textarea").fill('{"operations": [{"method": "POST", "dataset": "Station", "record": {"id": "https://example.org/rail#new"}}]}');
+  const sent = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/api/batch"));
+  await batch.locator(".execute").click();
+  assert.equal((await sent).headers().authorization, "Bearer u1");
+  await batch.locator(".live-responses-table .response-col_status").first().waitFor();
 });

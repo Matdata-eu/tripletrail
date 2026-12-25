@@ -166,6 +166,32 @@ pub struct ShapeCount {
     pub validation_time: Option<std::time::Duration>,
 }
 
+/// What a run of [`crate::Validator::report`] checked, so that data which conforms because
+/// nothing was checked can be told from data that is right (#1726).
+#[derive(Debug, Clone, Default)]
+pub struct Checked {
+    /// Shapes in the shapes graph, those without a target included.
+    pub shapes: usize,
+    /// The shapes with a target that are not deactivated, by the name [`crate::Shape::iri`]
+    /// gives them, each with how many focus nodes its targets selected.
+    pub targeted: Vec<(NamedNode, usize)>,
+}
+
+impl Checked {
+    /// Focus nodes checked: one that several shapes target counts for each.
+    pub fn focus_nodes(&self) -> usize {
+        self.targeted.iter().map(|(_, n)| n).sum()
+    }
+
+    /// The targeted shapes whose targets selected nothing.
+    pub fn unmatched(&self) -> impl Iterator<Item = &NamedNode> {
+        self.targeted
+            .iter()
+            .filter(|(_, n)| *n == 0)
+            .map(|(shape, _)| shape)
+    }
+}
+
 /// A 64-bit hash of a term, the same in every run: sets of nodes keep hashes, not terms, so
 /// that counting the focus nodes of a large graph costs 8 bytes a node (two different
 /// nodes count as one with a probability of about n²/2⁶⁵, under one in a million below

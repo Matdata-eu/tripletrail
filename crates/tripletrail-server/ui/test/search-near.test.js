@@ -34,5 +34,5 @@ test("wrong: only the errors about the other class", () => {
 });
 
 test("the Map page's link names what it cannot filter by", () => {
-  assert.deepEqual(mapQuery({ where: [], nearSaid: "within 50 m of a crossing" }, "Station", [], []).left, ["within 50 m of a crossing"]);
+  assert.deepEqual(mapQuery({ where: [], nearSaid: "within 50 m of a crossing" }, [{ id: "Station", facets: [] }], []).left, ["within 50 m of a crossing"]);
 });

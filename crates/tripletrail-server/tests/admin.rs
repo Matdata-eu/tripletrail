@@ -336,11 +336,13 @@ fn a_swap_that_releases_can_remove_the_old_files() {
     assert!(v2.exists());
     assert_eq!(s.count("net"), 6);
 
-    // In memory: detached, and there is nothing to remove.
+    // In memory: detached, with its folder of shapes, and there is nothing else to remove. The
+    // folder goes last, so the server writes no more in `dir` once it is gone (#1957).
     for name in ["mem_v1", "mem_v2"] {
         s.admin("POST", "/$/datasets")
             .query("name", name)
             .query("dbType", "mem")
+            .query("generatedShapes", "false")
             .call()
             .unwrap();
     }
@@ -357,7 +359,9 @@ fn a_swap_that_releases_can_remove_the_old_files() {
         .call()
         .unwrap();
     assert_eq!(r.status(), 200);
-    assert!(gone(Path::new("/nonexistent/mem_v1"), "mem_v1"));
+    let shapes = dir.join("data/.shapes");
+    assert!(gone(&shapes.join("mem_v1"), "mem_v1"));
+    assert!(shapes.join("mem_v2").exists());
     assert_eq!(s.get_json("/$/datasets/mem")["target"], "mem_v2");
     assert!(v2.exists());
 }
@@ -407,10 +411,17 @@ fn a_long_query_finishes_on_the_version_it_started_on() {
     let answer = running.join().unwrap();
     // 4^5 rows on v1, the version it started on (v2 has 5 triples: 5^5).
     assert!(answer.contains("\"1024\""), "{answer}");
-    for _ in 0..200 {
-        if !s.get_json("/$/datasets").to_string().contains("\"/v1\"") {
-            break;
-        }
+    // The release takes v1 off the list first and saves the list after that: only then has the
+    // server written its last file in `dir`, which it would otherwise make again (#1957).
+    let kept = || {
+        let file = std::fs::read_to_string(dir.join("data/.datasets.json")).unwrap();
+        let file: Value = serde_json::from_str(&file).unwrap();
+        let datasets = file["datasets"].as_array().unwrap().iter();
+        datasets.map(|d| d["name"].clone()).collect::<Vec<_>>()
+    };
+    let until = Instant::now() + Duration::from_secs(30);
+    while kept() != ["v2"] {
+        assert!(Instant::now() < until, "v1 is still kept: {:?}", kept());
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(!s.get_json("/$/datasets").to_string().contains("\"/v1\""));
@@ -527,6 +538,7 @@ fn create_backup_restore_snapshot_and_stats() {
     assert!(all["datasets"]["/frozen"]["mappedBytes"].as_u64().unwrap() > 0);
     let server = s.get_json("/$/server");
     assert_eq!(server["adminToken"], true);
+    assert_eq!(server["changes"], "admin-token");
     assert_eq!(server["version"], env!("CARGO_PKG_VERSION"));
 }
 

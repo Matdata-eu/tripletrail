@@ -122,7 +122,8 @@ fn helpers() -> usize {
 /// query starts late and finds less, or nothing, to do, so concurrent queries share the pool
 /// and start no threads of their own. With `--query-threads 1`, `work` runs once, here.
 ///
-/// The helpers keep the caller's query memory limit (#189) and CRS setting (#564).
+/// The helpers keep the caller's query memory limit (#189), its CRS setting (#564) and where it
+/// notes mixed CRSs (#1763).
 pub fn workers<T: Send>(most: usize, work: impl Fn() -> T + Sync) -> Vec<T> {
     let helpers = helpers().min(most.saturating_sub(1));
     if helpers == 0 {
@@ -132,13 +133,17 @@ pub fn workers<T: Send>(most: usize, work: impl Fn() -> T + Sync) -> Vec<T> {
     let pool = pool().expect("a pool");
     let ids = crate::bgp::query_ids();
     let strict = tripletrail_geo::strict_crs();
+    let notes = tripletrail_geo::mixed_crs_notes();
+    let notes = &notes;
     let done: Vec<Mutex<Option<T>>> = (0..helpers).map(|_| Mutex::new(None)).collect();
     let (work, done_ref) = (&work, &done);
     let mine = pool.in_place_scope(|scope| {
         for slot in done_ref {
             scope.spawn(move |_| {
                 let out = tripletrail_geo::with_strict_crs(strict, || {
-                    crate::bgp::with_query_ids(ids, work)
+                    tripletrail_geo::noting_mixed_crs(notes.clone(), || {
+                        crate::bgp::with_query_ids(ids, work)
+                    })
                 });
                 *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
             });
