@@ -75,7 +75,8 @@ values come from the data (#785), bound in one of three ways:
   ?s … }`), also inside `OPTIONAL` and in the `WHERE` of an `INSERT`/`DELETE` (the update's
   first operation): the engine evaluates that pattern first and hands the service its distinct
   rows of the variables the two share, up to 10,000 rows. A variable the `SERVICE` shares with
-  the pattern but does not route on, such as a label, counts toward those rows too;
+  the pattern but does not route on, such as a label, counts toward those rows too. The
+  queries of SHACL rules and constraints do the same, in `validate` as in `infer`;
 - by a `VALUES` block inside the `SERVICE` pattern;
 - by a sub-select inside the `SERVICE` pattern that projects the variable (`{ SELECT ?s WHERE {
   ?s a ex:Station } }`), with no limit on the number of values.
