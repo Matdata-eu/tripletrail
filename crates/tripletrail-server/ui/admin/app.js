@@ -135,7 +135,7 @@
     const signedIn = sso && sso.signedIn;
     const b = $("#token-btn");
     b.classList.toggle("on", has || !!signedIn);
-    b.title = signedIn ? "Signed in as " + signedIn.agent : serverInfo && !serverInfo.adminToken ? "No admin token is configured on this server" : has ? (KEYS ? "API key saved" : "Admin token saved") : KEYS ? "API key" : "Admin token";
+    b.title = signedIn ? "Signed in as " + signedIn.agent : serverInfo && serverInfo.changes === "open" ? "No admin token is configured on this server" : has ? (KEYS ? "API key saved" : "Admin token saved") : KEYS ? "API key" : "Admin token";
     b.setAttribute("aria-label", b.title);
   }
   $("#token-btn").addEventListener("click", () => openToken());
@@ -986,7 +986,8 @@
         ["Memory limit", info.memoryLimit ? fmtBytes(info.memoryLimit) : "none (--memory-limit)"],
         ["Worker threads", info.threads ? fmtNum(info.threads) : null],
         ["Slow query log", info.slowQueryMs != null ? "queries over " + fmtNum(info.slowQueryMs) + " ms" : "off"],
-        ["Admin token", info.adminToken ? "required for changes" : "not configured: anyone who reaches the server can change datasets"],
+        ["Changing datasets", { "auth-config": "needs the group tripletrail:admin, or being an admin of the dataset (--auth-config)",
+          "admin-token": "needs the admin token (--admin-token)" }[info.changes] || "open: anyone who reaches the server can change datasets (no --admin-token)"],
         ["Dataset location", info.location], ["Backups", info.backupDir], ["MatGUI", new URL(MATGUI, location.href).href],
       ]);
       $("#server-updated").textContent = "Updated " + new Date().toLocaleTimeString();
