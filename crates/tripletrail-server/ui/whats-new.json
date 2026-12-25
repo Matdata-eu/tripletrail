@@ -1,5 +1,12 @@
 [
   {
+    "version": "0.7.2",
+    "date": "2026-12-25",
+    "fixed": [
+      "GeoSPARQL functions of two geometries in different coordinate systems do a bounded amount of work. Updating is recommended for servers that others can query."
+    ]
+  },
+  {
     "version": "0.7.1",
     "date": "2026-12-24",
     "fixed": [
