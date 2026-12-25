@@ -111,7 +111,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:7878/ds \
 
 <!-- test: output -->
 ```text
-/ds/sparql takes queries only: send updates to /ds/update
+/ds/sparql takes queries only: send updates to /ds/update, or to /ds, which takes both
 400
 200
 ```

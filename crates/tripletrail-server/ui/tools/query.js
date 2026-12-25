@@ -122,6 +122,16 @@ function sendUpdatesToUpdate(tab) {
       ? { ...config, endpoint: endpoint.replace(/\/sparql$/, "/update") } : config;
   };
 }
+/** MatGUI has one address for the queries it saves in a dataset, to read and write them: the
+ *  dataset's own, `/{ds}`, which takes both, where its settings name this server's `/sparql`. */
+function saveQueriesInDataset() {
+  const config = yasgui.persistentConfig;
+  const kept = config.getWorkspaces;
+  const own = (endpoint) => datasets.some((d) => endpointOf(d.name) === endpoint);
+  config.getWorkspaces = function () {
+    return kept.call(this).map((w) => (own(w.endpoint) ? { ...w, endpoint: w.endpoint.replace(/\/sparql$/, "") } : w));
+  };
+}
 
 // A Workbench workspace is queried as "workspace:<id>" (from the Workbench's Open in MatGUI).
 const WS = "workspace:";
@@ -172,6 +182,7 @@ async function render(shared, name) {
       quickStartOnFirstVisit: false,
       endpointCatalogueOptions: { getData: () => datasets.map((d) => ({ endpoint: endpointOf(d.name) })) },
     });
+    saveQueriesInDataset();
     ui.applyTheme();
     yasgui.on("queryBefore", (_, tab) => { sendUpdatesToUpdate(tab); showWarnings(tab); });
     yasgui.on("tabSelect", () => setTimeout(() => { sendUpdatesToUpdate(yasgui.getTab()); syncSelectFromTab(); }));

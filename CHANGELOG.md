@@ -24,7 +24,9 @@ version by name. No change to the store format is planned between this candidate
 - **Behaviour that changes.** Check your scripts and monitoring for these:
   - **`/{dataset}/sparql` takes queries only**, as on Fuseki. A client that sends updates there gets
     `400` (a form) or `415` (`application/sparql-update`): have it send them to `/{dataset}/update`.
-    `/{dataset}` still takes both, for a client that has one address for queries and updates.
+    `/{dataset}` still takes both, for a client that has one address for queries and updates. A
+    MatGUI of your own that saves queries in a dataset is one: give its workspace the address
+    `/{dataset}`.
   - In the REST API, GraphQL and Search, a property of your own shapes without `tts:key` has its
     local name as written: `hasOperator` and `isOpen`, where they were `operator` and `open` (#1735).
     See **Changed** below; `tts:key` keeps an old key.
@@ -72,9 +74,9 @@ version by name. No change to the store format is planned between this candidate
 
 - **`/{dataset}/sparql` takes queries only, as on Fuseki.** Updates go to `/{dataset}/update` or
   `/{dataset}`; one sent to `/sparql` is refused with `400` or `415` and a message that names the
-  address to use. The web UI's Query page sends updates to `/update` by itself, and the Python and
-  JavaScript clients did already. The Service Description of `/sparql` and `/query` no longer lists
-  SPARQL Update. Workspaces are unchanged. See
+  address to use. The web UI's Query page does so by itself, also for the queries it saves in a
+  dataset, and the Python and JavaScript clients did already. The Service Description of `/sparql`
+  and `/query` no longer lists SPARQL Update. Workspaces are unchanged. See
   [which addresses write](docs/guide/11-fuseki.md#the-same-requests).
 - **Change in behaviour:** on Linux, a query stops when its client closes the connection, on every
   service (SPARQL, explain, RDF4J, REST, GraphQL, search, MCP), as map and OGC API requests already
