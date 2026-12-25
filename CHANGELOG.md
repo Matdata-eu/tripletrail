@@ -11,6 +11,10 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
 [`changelog.d/`](changelog.d/README.md): while `Cargo.toml` names a released version,
 `.github/scripts/release-notes.sh --check` refuses entries left there.
 
+## 0.7.2 - 2026-12-25
+
+One fix: GeoSPARQL functions of two geometries in different coordinate systems now do a bounded amount of work. Updating is recommended for servers that others can query. The store format is unchanged: 0.7.2 opens 0.7.1 datasets as they are.
+
 ### Fixed
 
 - A GeoSPARQL function of two geometries in different coordinate systems does a bounded amount of work
