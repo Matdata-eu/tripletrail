@@ -92,10 +92,16 @@ version by name. No change to the store format is planned between this candidate
   go to the first of several datasets that opens (#1580).
 - The Helm chart of a release installs that release's image. Without `image.tag` it installed the
   image `main`, the next release as it stands (#1631).
+- `pgr_findCloseEdges` refuses a point in another coordinate system than the edges, with an error
+  that names both systems and says how to transform the point. It compared their bare numbers,
+  so it found nothing, or a wrong edge
+  ([#1924](https://github.com/Matdata-eu/tripletrail/issues/1924)).
 - The GraphQL page's first examples leave out the keys the first records have no value for, such
   as a geometry that is a blank node, and the schema describes what `hasGeometry` holds (#1582).
 - On a phone, the row of tabs is scrolled to the page you are on, in the admin UI and in the
   tools app (#1583).
+- The web UI shows its "What's new" dot for a final release to a browser that has seen a release
+  candidate of it (#1626).
 - A read replica gets past a transaction of any length. One whose log was longer than 1 GiB kept
   it asking its leader for the same bytes again and again, without an error, until it copied a
   new base. It now collects a long transaction in a file (`NAME.replica-log`) and applies it from

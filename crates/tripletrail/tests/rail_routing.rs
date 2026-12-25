@@ -566,6 +566,36 @@ fn topology_from_geometries() {
             ["t6", "0.16666666666666666", "l", "0.25"]
         ]
     );
+
+    // A point in another coordinate system than the tracks stops the query (#1924), given as
+    // `pgr:point` or by a sub-select.
+    let lambert =
+        r#""<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(0.5 0.25)"^^geo:wktLiteral"#;
+    let rows_of =
+        format!("{{ SELECT ?pid ?geom WHERE {{ VALUES (?pid ?geom) {{ (1 {lambert}) }} }} }}");
+    for (point, select) in [
+        (format!("pgr:point {lambert} ;"), ""),
+        (String::new(), rows_of.as_str()),
+    ] {
+        let query = format!(
+            r#"PREFIX ex: <http://example.com/> PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+            PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+            SELECT ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+              [] pgr:function pgr:pgr_findCloseEdges ; {point} pgr:tolerance 0.4 ; pgr:edge_id ?edge .
+              {{ SELECT ?id ?geom WHERE {{ ?id a ex:Track ; ex:wkt ?geom }} }} {select} }} }}"#
+        );
+        let message = match e.query(&query) {
+            Err(error) => error.to_string(),
+            Ok(QueryResults::Solutions(mut s)) => {
+                s.find_map(Result::err).expect("an error").to_string()
+            }
+            Ok(_) => unreachable!("a SELECT"),
+        };
+        assert!(
+            message.contains("a point is in EPSG:31370 and the edges are in CRS84"),
+            "{message}"
+        );
+    }
 }
 
 #[test]
