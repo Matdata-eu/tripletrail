@@ -874,7 +874,7 @@ fn term_json(term: &Term) -> Value {
         Term::Literal(l) => {
             let mut value = json!({ "type": "literal", "value": l.value() });
             if let Some(language) = l.language() {
-                value["xml:lang"] = json!(language);
+                value["xml:lang"] = json!(tripletrail::language::format_language_tag(language));
                 if let Some(direction) = l.direction() {
                     value["its:dir"] = json!(match direction {
                         tripletrail::oxigraph::model::BaseDirection::Ltr => "ltr",

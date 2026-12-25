@@ -95,6 +95,21 @@ fn result_json(r: &tripletrail::shacl::ValidationResult<'_>, shape: &str) -> Val
     if let Some(value) = &r.value {
         one["value"] = json!(text_of(value));
     }
+    // What the shape's author wrote (#2026).
+    let messages: Vec<Value> = r
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            tripletrail::oxigraph::model::Term::Literal(l) => Some(match l.language() {
+                Some(language) => json!({ "text": l.value(), "language": language }),
+                None => json!({ "text": l.value() }),
+            }),
+            _ => None,
+        })
+        .collect();
+    if !messages.is_empty() {
+        one["messages"] = json!(messages);
+    }
     one
 }
 
@@ -430,49 +445,6 @@ pub(crate) fn edit_and_validate(
         && none("profiles")
         && none("groups")
         && value["set"].as_object().is_none_or(Map::is_empty);
-    let view = View::default();
-    let (mut before, mut after, changed) = if current {
-        let now = super::projected(state, entry, Reader::Validation, &view)?;
-        (Graph::new(), now, json!([]))
-    } else {
-        // The whole set as the edit makes it, written nowhere.
-        let mut dry = Params(
-            params
-                .0
-                .iter()
-                .filter(|(k, _)| k != "dry" && k != "all")
-                .cloned()
-                .collect(),
-        );
-        dry.0.push(("dry".to_owned(), "true".to_owned()));
-        dry.0.push(("all".to_owned(), "true".to_owned()));
-        let edited = super::edit::edit(state, entry, folder, &dry, &value, None)?;
-        let files: Vec<SetFile> = edited["files"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(name, text)| SetFile {
-                name: name.clone(),
-                text: text.as_str().unwrap_or_default().to_owned(),
-            })
-            .collect();
-        (
-            super::projected(state, entry, Reader::Validation, &view)?,
-            super::projected_with(state, entry, Reader::Validation, &view, &files)?,
-            edited["changed"].clone(),
-        )
-    };
-    if let Some(shape) = params.get("shape") {
-        let shape =
-            NamedNode::new(shape).map_err(|e| HttpError::bad_request(format!("shape: {e}")))?;
-        if before.triples_for_subject(&shape).next().is_none()
-            && after.triples_for_subject(&shape).next().is_none()
-        {
-            return Err(HttpError(404, format!("No node shape {shape}")));
-        }
-        before = only(&before, &shape);
-        after = only(&after, &shape);
-    }
     let mut graphs: Vec<GraphName> = Vec::new();
     for g in params.all("graph") {
         let g = match g {
@@ -511,6 +483,51 @@ pub(crate) fn edit_and_validate(
                 "inferred is true or false, not {other:?}"
             )));
         }
+    }
+    let view = View::default();
+    let (mut before, mut after, changed) = if current {
+        let _generated = super::GeneratedFrom::scope(entry, &graphs)?;
+        let now = super::projected(state, entry, Reader::Validation, &view)?;
+        (Graph::new(), now, json!([]))
+    } else {
+        // The whole set as the edit makes it, written nowhere.
+        let mut dry = Params(
+            params
+                .0
+                .iter()
+                .filter(|(k, _)| k != "dry" && k != "all")
+                .cloned()
+                .collect(),
+        );
+        dry.0.push(("dry".to_owned(), "true".to_owned()));
+        dry.0.push(("all".to_owned(), "true".to_owned()));
+        let edited = super::edit::edit(state, entry, folder, &dry, &value, None)?;
+        let files: Vec<SetFile> = edited["files"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, text)| SetFile {
+                name: name.clone(),
+                text: text.as_str().unwrap_or_default().to_owned(),
+            })
+            .collect();
+        let _generated = super::GeneratedFrom::scope(entry, &graphs)?;
+        (
+            super::projected(state, entry, Reader::Validation, &view)?,
+            super::projected_with(state, entry, Reader::Validation, &view, &files)?,
+            edited["changed"].clone(),
+        )
+    };
+    if let Some(shape) = params.get("shape") {
+        let shape =
+            NamedNode::new(shape).map_err(|e| HttpError::bad_request(format!("shape: {e}")))?;
+        if before.triples_for_subject(&shape).next().is_none()
+            && after.triples_for_subject(&shape).next().is_none()
+        {
+            return Err(HttpError(404, format!("No node shape {shape}")));
+        }
+        before = only(&before, &shape);
+        after = only(&after, &shape);
     }
     let asked = params
         .get("timeout")

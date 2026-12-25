@@ -2,6 +2,7 @@
 // MIT OR Apache-2.0, Copyright (c) Oxigraph contributors. Classes registered in the `tripletrail`
 // module instead of `pyoxigraph`; see python/src/ox/README.md.
 
+use tripletrail::language::WriteFormatted as _;
 use crate::ox::model::{PyQuad, PyTriple};
 use oxigraph::io::{
     JsonLdProfile, JsonLdProfileSet, RdfFormat, RdfParseError, RdfParser, RdfSerializer,
@@ -161,7 +162,7 @@ pub fn serialize<'py>(
             for i in input.try_iter()? {
                 let i = i?;
                 if let Ok(triple) = i.extract::<PyRef<'_, PyTriple>>() {
-                    serializer.serialize_triple(&*triple)
+                    serializer.write_triple(&*triple)
                 } else {
                     let quad = i.extract::<PyRef<'_, PyQuad>>()?;
                     let quad = QuadRef::from(&*quad);
@@ -170,7 +171,7 @@ pub fn serialize<'py>(
                             "The {format} format does not support named graphs"
                         )));
                     }
-                    serializer.serialize_quad(quad)
+                    serializer.write_quad(quad)
                 }?;
             }
             Ok(serializer.finish()?)

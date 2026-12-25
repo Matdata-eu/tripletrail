@@ -10,6 +10,7 @@
 //! comparison of two different literals (`=` compares values) gives `None`, and the query is
 //! evaluated as usual.
 
+use crate::language::format_language_tag;
 use oxigraph::sparql::Variable;
 use spargebra::algebra::PropertyPathExpression;
 use spargebra::algebra::{Expression, Function, GraphPattern};
@@ -98,8 +99,8 @@ pub(crate) fn optional_path(
 }
 
 /// The predicates of an alternative of predicates and their inverses (`ex:a|^ex:b|ex:c`), each
-/// with whether it is followed backwards: the evaluator's union of their pairs without
-/// duplicates.
+/// with whether it is followed backwards: the evaluator's union of their pairs, a pair by two
+/// of them twice (#2071).
 pub(crate) fn alternative_path(
     path: &PropertyPathExpression,
 ) -> Option<Vec<(&spargebra::term::NamedNode, bool)>> {
@@ -794,7 +795,7 @@ impl Eval<'_> {
         {
             return None;
         }
-        // Two constant ends match once, however many triples join them: the evaluator's.
+        // Two constant ends have no column for a row per triple: the evaluator's.
         if ![subject, object]
             .iter()
             .any(|t| matches!(t, TermPattern::Variable(_)))
@@ -852,7 +853,7 @@ impl Eval<'_> {
     }
 
     /// `subject (p|^q|…) object`: the pairs each predicate's triples give (backwards for an
-    /// inverse), without duplicates, as the evaluator gives them.
+    /// inverse), a pair that two of them give twice (#2071), as the evaluator gives them.
     fn alternative(
         &self,
         subject: &TermPattern,
@@ -867,10 +868,6 @@ impl Eval<'_> {
             return None;
         }
         let mut all: Option<Table> = None;
-        // Each alternative's rows are distinct; rows of two alternatives can only be equal
-        // when every column's range of ids overlaps (terms of different kinds never do).
-        let mut ranges: Vec<Vec<(TermId, TermId)>> = Vec::new();
-        let mut overlap = false;
         for &(predicate, reverse) in alternatives {
             let (s, o) = if reverse {
                 (object, subject)
@@ -886,54 +883,12 @@ impl Eval<'_> {
                 }],
                 seed,
             )?;
-            // Each variable's range, in the order of the variables' names: the tables of a
-            // predicate and of an inverse hold the ends in different columns.
-            let mut names: Vec<(&Variable, usize)> =
-                t.vars.iter().enumerate().map(|(c, v)| (v, c)).collect();
-            names.sort();
-            let r: Vec<(TermId, TermId)> = names
-                .iter()
-                .map(|&(_, c)| {
-                    (0..t.len())
-                        .map(|r| t.row(r)[c])
-                        .fold((TermId(u64::MAX), TermId(0)), |(lo, hi), id| {
-                            (lo.min(id), hi.max(id))
-                        })
-                })
-                .collect();
-            overlap |= t.len() > 0
-                && ranges
-                    .iter()
-                    .any(|q| q.iter().zip(&r).all(|(&(a, b), &(c, d))| a <= d && c <= b));
-            if t.len() > 0 {
-                ranges.push(r);
-            }
             all = Some(match all {
                 None => t,
                 Some(a) => union(a, t)?,
             });
         }
-        let t = all?;
-        if !overlap {
-            return Some(t);
-        }
-        let width = t.width();
-        let mut seen = std::collections::HashSet::with_capacity(t.len());
-        let mut ids = Vec::with_capacity(t.ids.len());
-        let mut ones = 0;
-        for r in 0..t.len() {
-            if seen.insert(t.row(r)) {
-                ids.extend_from_slice(t.row(r));
-                ones += 1;
-            }
-        }
-        debug_assert_eq!(ids.len(), ones * width);
-        Some(Table {
-            vars: t.vars.clone(),
-            ids,
-            maybe: t.maybe.clone(),
-            ones,
-        })
+        all
     }
 
     /// `GRAPH name { inner }`: `inner` in the graph `name`, or for a variable in each graph
@@ -2868,7 +2823,13 @@ impl<'a> Eval<'a> {
         if !is_simple(tag) {
             return None;
         }
-        let tag = tag.value().to_owned();
+        // `LANG` gives the tag as RFC 5646 has it (#2073), and the store has it in lower case. Text
+        // in another case is no answer of `LANG`: no tag has a NUL.
+        let tag = if format_language_tag(tag.value()) == tag.value() {
+            tag.value().to_ascii_lowercase()
+        } else {
+            "\0".to_owned()
+        };
         let c = t.col(v);
         let cache = Decoded::new(self.snapshot);
         // The stored language strings of the kernel's rows (a chunk of a filter): their tags
@@ -3082,7 +3043,7 @@ impl<'a> Decoded<'a> {
         }
     }
 
-    /// `LANG(?v)`: `Some(None)` an error (unbound, not a literal).
+    /// `LANG(?v)` with the tag as it is stored, in lower case: `Some(None)` an error (unbound, not a literal).
     fn language(&self, id: Option<TermId>) -> Option<Option<String>> {
         let Some(id) = id.filter(|id| *id != UNBOUND) else {
             return Some(None);

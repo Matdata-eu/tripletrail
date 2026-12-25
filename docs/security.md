@@ -108,7 +108,7 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
 - **No files or URLs:**
   - Facade-X on a server reads no files and no URLs (`location=` is refused). The one
     exception is the Import page, whose queries read only the file just uploaded.
-  - SPARQL `LOAD` is not supported.
+  - SPARQL `LOAD` is not run: a 400, and `LOAD SILENT` does nothing.
 - **Bounded queries:** a query built from data, such as a `SERVICE ?endpoint` bound by a
   triple, still only reaches allowed endpoints.
 

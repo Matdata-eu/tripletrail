@@ -468,16 +468,32 @@ pub(crate) fn graph_table(request: &Request, network: &Network) -> Result<Vec<Ro
                         .into(),
                 ));
             };
+            // With `pgr:directed false` an edge has its capacity both ways, unless it gives
+            // one for each (#2024).
+            let capacities: Vec<(f64, f64)> = view
+                .row_index
+                .iter()
+                .map(|&i| {
+                    let (cap, rcap) = capacities[i];
+                    if request.directed || (cap >= 0.0 && rcap >= 0.0) {
+                        (cap, rcap)
+                    } else {
+                        // The one that is given (a negative one means none).
+                        (cap.max(rcap), cap.max(rcap))
+                    }
+                })
+                .collect();
+            let units = Units::new(&view, &capacities)?;
             // Arcs: (row, forward), each with its capacity and cost.
             let mut arcs = Vec::new();
             let mut which = Vec::new();
             for (i, r) in view.rows.iter().enumerate() {
-                let (cap, rcap) = capacities[view.row_index[i]];
+                let (cap, rcap) = capacities[i];
                 if cap >= 0.0 {
                     arcs.push(FlowArc {
                         tail: r.source,
                         head: r.target,
-                        capacity: cap as i64,
+                        capacity: units.count(cap),
                         cost: r.cost,
                     });
                     which.push((i, true));
@@ -486,7 +502,7 @@ pub(crate) fn graph_table(request: &Request, network: &Network) -> Result<Vec<Ro
                     arcs.push(FlowArc {
                         tail: r.target,
                         head: r.source,
-                        capacity: rcap as i64,
+                        capacity: units.count(rcap),
                         cost: r.reverse_cost.filter(|c| *c >= 0.0).unwrap_or(r.cost),
                     });
                     which.push((i, false));
@@ -515,8 +531,8 @@ pub(crate) fn graph_table(request: &Request, network: &Network) -> Result<Vec<Ro
                 }
             };
             match request.function {
-                F::MaxFlow => return Ok(vec![vec![int(total)]]),
-                F::MaxFlowMinCostCost => return Ok(vec![vec![float(cost)]]),
+                F::MaxFlow => return Ok(vec![vec![units.amount(total)]]),
+                F::MaxFlowMinCostCost => return Ok(vec![vec![float(cost / units.scale)]]),
                 _ => {}
             }
             // Flow both ways along one row cancels out.
@@ -539,11 +555,16 @@ pub(crate) fn graph_table(request: &Request, network: &Network) -> Result<Vec<Ro
                     view.e(row.id),
                     view.v(a.tail),
                     view.v(a.head),
-                    int(flows[k]),
-                    int(a.capacity - flows[k]),
+                    units.amount(flows[k]),
+                    // What is left of a capacity without a limit has none either.
+                    if a.capacity == units.unbounded {
+                        float(f64::INFINITY)
+                    } else {
+                        units.amount(a.capacity - flows[k])
+                    },
                 ];
                 if request.function == F::MaxFlowMinCost {
-                    let c = flows[k] as f64 * a.cost;
+                    let c = flows[k] as f64 / units.scale * a.cost;
                     agg += c;
                     out.extend([float(c), float(agg)]);
                 }
@@ -781,6 +802,98 @@ pub(crate) fn graph_table(request: &Request, network: &Network) -> Result<Vec<Ro
         f => unreachable!("{f:?} is not a table function over a network"),
     }
     Ok(rows.into_vec())
+}
+
+/// How the flow functions count capacities: in whole units of the last decimal that one of
+/// them has, so that 6.3 + 6.3 is 12.6 (#2025).
+struct Units {
+    decimals: usize,
+    /// Units in 1.
+    scale: f64,
+    /// More units than all capacities that are not infinite have together: what an infinite one
+    /// counts as.
+    unbounded: i128,
+}
+
+impl Units {
+    fn new(view: &View, capacities: &[(f64, f64)]) -> Result<Self, PgrError> {
+        let finite = || {
+            capacities
+                .iter()
+                .flat_map(|c| [c.0, c.1])
+                .filter(|c| c.is_finite() && *c > 0.0)
+        };
+        // The shortest decimal that reads back as the same number, written out.
+        let decimals = finite()
+            .map(|c| c.to_string().split_once('.').map_or(0, |(_, d)| d.len()))
+            .max()
+            .unwrap_or(0);
+        // 128 bits hold 38 digits: this leaves room to add up what every edge can carry.
+        let digits = finite().sum::<f64>().max(1.0).log10() + decimals as f64;
+        if digits > 30.0 {
+            // The edge with the most decimals, or without any the largest.
+            let widest = |c: &f64| {
+                (
+                    c.to_string().split_once('.').map_or(0, |(_, d)| d.len()),
+                    *c,
+                )
+            };
+            let worst = (0..capacities.len())
+                .flat_map(|i| {
+                    [
+                        (i, "capacity", capacities[i].0),
+                        (i, "reverse_capacity", capacities[i].1),
+                    ]
+                })
+                .filter(|(_, _, c)| c.is_finite())
+                .max_by(|a, b| {
+                    let (a, b) = (widest(&a.2), widest(&b.2));
+                    a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+                });
+            let Some((row, column, value)) = worst else {
+                unreachable!("some capacity is finite")
+            };
+            return Err(PgrError::Request(format!(
+                "?{column} of edge {} is {value:e}: the capacities of one network cannot be this far apart; round them in the edge query",
+                view.edges[view.rows[row].id as usize]
+            )));
+        }
+        let mut units = Self {
+            decimals,
+            scale: 10f64.powi(decimals as i32),
+            unbounded: 1,
+        };
+        units.unbounded = finite().map(|c| units.count(c)).sum::<i128>() + 1;
+        Ok(units)
+    }
+
+    /// A capacity in units, exactly.
+    fn count(&self, capacity: f64) -> i128 {
+        if capacity.is_infinite() {
+            return self.unbounded;
+        }
+        let text = capacity.to_string();
+        let (whole, decimals) = text.split_once('.').unwrap_or((&text, ""));
+        format!("{whole}{decimals:0<width$}", width = self.decimals)
+            .parse()
+            .unwrap_or(0)
+    }
+
+    /// An amount of units as a number: whole when all capacities are.
+    fn amount(&self, units: i128) -> Option<Term> {
+        if units >= self.unbounded {
+            return float(f64::INFINITY);
+        }
+        match i64::try_from(units) {
+            Ok(units) if self.decimals == 0 => int(units),
+            _ => {
+                // By its digits, so that it is the number nearest to the exact amount.
+                let text = format!("{units:0>width$}", width = self.decimals + 1);
+                let (whole, decimals) = text.split_at(text.len() - self.decimals);
+                float(format!("{whole}.{decimals}0").parse().unwrap_or(f64::NAN))
+            }
+        }
+    }
 }
 
 /// The first row (in the view) of every edge id.

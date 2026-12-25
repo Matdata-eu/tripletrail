@@ -1,6 +1,7 @@
 //! A [N-Quads](https://www.w3.org/TR/n-quads/) streaming parser implemented by [`NQuadsParser`]
 //! and a serializer implemented by [`NQuadsSerializer`].
 
+use crate::language::format_term;
 use crate::MIN_PARALLEL_CHUNK_SIZE;
 use crate::chunker::{get_ntriples_file_chunks, get_ntriples_slice_chunks};
 use crate::line_formats::NQuadsRecognizer;
@@ -742,6 +743,12 @@ impl LowLevelNQuadsSerializer {
         q: impl Into<QuadRef<'a>>,
         mut writer: impl Write,
     ) -> io::Result<()> {
-        writeln!(writer, "{} .", q.into())
+        let q = q.into();
+        // tripletrail: with the case of RFC 5646 (#2073).
+        if let Some(object) = format_term(q.object) {
+            let q = QuadRef::new(q.subject, q.predicate, &object, q.graph_name);
+            return writeln!(writer, "{q} .");
+        }
+        writeln!(writer, "{q} .")
     }
 }

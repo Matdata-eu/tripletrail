@@ -291,21 +291,33 @@ fn all_numeric(datatypes: &[NamedNode]) -> bool {
             .all(|d| crate::idtree::is_numeric_datatype(d.as_ref()))
 }
 
-/// Whether `datatypes` are those of dates, of dates with a time, or of both (#1839).
+/// Whether `datatypes` are those of dates: with or without a time (#1839), or known only to the
+/// month or the year (#2056).
 fn all_dates(datatypes: &[NamedNode]) -> bool {
     !datatypes.is_empty()
-        && datatypes
-            .iter()
-            .all(|d| [xsd::DATE, xsd::DATE_TIME, xsd::DATE_TIME_STAMP].contains(&d.as_ref()))
+        && datatypes.iter().all(|d| {
+            [
+                xsd::DATE,
+                xsd::DATE_TIME,
+                xsd::DATE_TIME_STAMP,
+                xsd::G_YEAR,
+                xsd::G_YEAR_MONTH,
+            ]
+            .contains(&d.as_ref())
+        })
 }
 
 /// Orders the datatypes of numbers from the narrowest a number is read as: whole numbers,
-/// decimals, then floating point; and those of dates: a date, then one with a time.
+/// decimals, then floating point; and those of dates: a year, a month, a date, then one with a
+/// time.
 fn width(datatype: &NamedNode) -> (u8, String) {
     let width = match datatype.as_ref() {
-        xsd::INTEGER | xsd::DATE => 0,
-        xsd::DATE_TIME => 2,
-        xsd::DECIMAL => 2,
+        xsd::INTEGER | xsd::G_YEAR => 0,
+        // `_`, the other whole numbers: 1.
+        xsd::G_YEAR_MONTH => 1,
+        xsd::DECIMAL | xsd::DATE => 2,
+        xsd::DATE_TIME_STAMP => 3,
+        xsd::DATE_TIME => 4,
         xsd::DOUBLE => 3,
         xsd::FLOAT => 4,
         _ => 1,
@@ -314,7 +326,7 @@ fn width(datatype: &NamedNode) -> (u8, String) {
 }
 
 /// The datatypes a property shape gives its values: its `sh:datatype`, or those of a list of
-/// numeric ones (#1715) or of dates and times (#1839), the narrowest first. Empty for none, and
+/// numeric ones (#1715) or of dates (#1839, #2056), the narrowest first. Empty for none, and
 /// for a list of others.
 pub fn datatypes_of(shapes: &Graph, property: NamedOrBlankNodeRef<'_>) -> Vec<NamedNode> {
     let mut cell = match shapes.object_for_subject_predicate(property, &sh("datatype")) {
@@ -343,8 +355,8 @@ pub fn datatypes_of(shapes: &Graph, property: NamedOrBlankNodeRef<'_>) -> Vec<Na
 }
 
 /// The one datatype that says what kind of values `datatypes` ([`datatypes_of`]) are: the
-/// only one, or for several numeric ones the type that holds them all, and for dates with and
-/// without a time `xsd:dateTime`.
+/// only one, or for several numeric ones the type that holds them all, and for dates of several
+/// precisions `xsd:dateTime`.
 pub fn common_datatype(datatypes: &[NamedNode]) -> Option<NamedNode> {
     let widest = match datatypes {
         [] => return None,
@@ -480,9 +492,15 @@ fn node_shape<'a>(
         // Its features are on the map as its narrower classes, or as the features whose
         // geometries they are.
         add(graph, tts("hiddenFrom"), Reader::Map.iri().into());
-        // Nor are they a layer or a class to search, when each is another resource's (#1815).
+        // Nor are they a layer, a class to search or a resource of the APIs, when each is
+        // another resource's (#1815, #2065).
         if class.geometry_nodes {
-            for reader in [Reader::OgcFeatures, Reader::Search] {
+            for reader in [
+                Reader::OgcFeatures,
+                Reader::Search,
+                Reader::RestApi,
+                Reader::GraphQl,
+            ] {
                 add(graph, tts("hiddenFrom"), reader.iri().into());
             }
         }
@@ -528,12 +546,13 @@ fn node_shape<'a>(
     }
     // Every instance read: the cardinalities seen hold for the class.
     let whole = class.sampled == class.instances;
-    let mut property_keys = HashSet::new();
-    let properties = class
+    let properties: Vec<&PropertyProfile> = class
         .properties
         .iter()
-        .filter(|p| p.property.as_ref() != rdf::TYPE);
-    for (order, property) in properties.enumerate() {
+        .filter(|p| p.property.as_ref() != rdf::TYPE)
+        .collect();
+    let named = property_names(&properties);
+    for (order, (property, named)) in properties.into_iter().zip(named).enumerate() {
         let shape = property_shape(&node, &property.property);
         add(graph, sh("property"), shape.clone().into());
         property_shape_of(
@@ -543,8 +562,60 @@ fn node_shape<'a>(
             classes,
             order,
             whole.then_some(class.sampled),
-            &mut property_keys,
+            named,
         );
+    }
+}
+
+/// The key and the name of each of a class's `properties`, no two the same. The properties whose
+/// values a kept entailment only infers come after the others, so that a super-property with the
+/// same local name (`dct:creator` of `ex:creator`) takes neither from a property of the data
+/// (#2057). A name that is taken gets the vocabulary's prefix: `creator (dct, derived)`.
+fn property_names(properties: &[&PropertyProfile]) -> Vec<(String, String)> {
+    let mut out = vec![(String::new(), String::new()); properties.len()];
+    let (mut keys, mut names) = (HashSet::new(), HashSet::new());
+    for inferred in [false, true] {
+        for (p, out) in properties.iter().zip(&mut out) {
+            if p.inferred != inferred {
+                continue;
+            }
+            let iri = p.property.as_str();
+            let key = key(local_name(iri), &mut keys);
+            let plain = p.label.as_deref().unwrap_or(local_name(iri));
+            let mut name = plain.to_owned();
+            if names.contains(&name) {
+                let of = vocabulary(iri);
+                let derived = if inferred { ", derived" } else { "" };
+                name = format!("{plain} ({of}{derived})");
+            }
+            if !names.insert(name.clone()) {
+                name = format!("{plain} ({key})");
+                names.insert(name.clone());
+            }
+            *out = (key, name);
+        }
+    }
+    out
+}
+
+/// A short name of the vocabulary that `iri` is of: the usual prefix of the best known ones,
+/// else the last part of the namespace.
+fn vocabulary(iri: &str) -> &str {
+    let namespace = iri.strip_suffix(local_name(iri)).unwrap_or(iri);
+    match namespace {
+        "http://purl.org/dc/terms/" => "dct",
+        "http://purl.org/dc/elements/1.1/" => "dc",
+        "http://xmlns.com/foaf/0.1/" => "foaf",
+        "http://www.w3.org/2000/01/rdf-schema#" => "rdfs",
+        "http://www.w3.org/2004/02/skos/core#" => "skos",
+        "http://www.w3.org/2002/07/owl#" => "owl",
+        "http://www.w3.org/ns/prov#" => "prov",
+        "http://www.w3.org/ns/dcat#" => "dcat",
+        "http://www.w3.org/ns/org#" => "org",
+        "http://www.w3.org/ns/locn#" => "locn",
+        "http://www.opengis.net/ont/geosparql#" => "geo",
+        "http://schema.org/" | "https://schema.org/" => "schema",
+        other => local_name(other),
     }
 }
 
@@ -629,20 +700,15 @@ fn property_shape_of(
     classes: &HashMap<&NamedNode, &ClassProfile>,
     order: usize,
     whole: Option<u64>,
-    keys: &mut HashSet<String>,
+    (key, name): (String, String),
 ) {
     let add = |graph: &mut Graph, p: NamedNode, o: Term| {
         graph.insert(&Triple::new(shape.clone(), p, o));
     };
-    let name = property
-        .label
-        .clone()
-        .unwrap_or_else(|| local_name(property.property.as_str()).to_owned());
     add(graph, rdf::TYPE.into_owned(), sh("PropertyShape").into());
     add(graph, sh("path"), property.property.clone().into());
     add(graph, sh("name"), Literal::new_simple_literal(name).into());
     add(graph, sh("order"), integer(order as u64).into());
-    let key = key(local_name(property.property.as_str()), keys);
     add(graph, tts("key"), Literal::new_simple_literal(key).into());
     let (iris, blanks, literals) = (property.iris, property.blank_nodes, property.literals);
     let kind = match (iris > 0, blanks > 0, literals > 0) {
@@ -663,7 +729,7 @@ fn property_shape_of(
         } else if all_numeric(&datatypes) || all_dates(&datatypes) {
             // Whole numbers and decimals side by side, as Turtle's `12` and `3.5` are: still
             // numbers (#1715), as SHACL 1.2's list of datatypes. Dates beside dates with a time
-            // are still dates (#1839).
+            // are still dates (#1839), and so are years beside them (#2056).
             datatypes.sort_by_key(width);
             let head = list(graph, datatypes.into_iter().map(Term::from));
             add(graph, sh("datatype"), head);
@@ -1126,7 +1192,8 @@ mod tests {
             <urn:whole> sh:datatype ( xsd:int xsd:integer ) .
             <urn:floating> sh:datatype ( xsd:float xsd:integer ) .
             <urn:dates> sh:datatype ( xsd:dateTime xsd:date ) .
-            <urn:years> sh:datatype ( xsd:gYear xsd:date ) .
+            <urn:years> sh:datatype ( xsd:date xsd:gYearMonth xsd:gYear ) .
+            <urn:times> sh:datatype ( xsd:time xsd:date ) .
             <urn:text> sh:datatype ( xsd:string xsd:integer ) .
             <urn:none> sh:minCount 1 .";
         let mut graph = Graph::new();
@@ -1146,7 +1213,8 @@ mod tests {
         assert_eq!(of("urn:whole"), (is(xsd::INTEGER), is(xsd::INTEGER)));
         assert_eq!(of("urn:floating"), (is(xsd::INTEGER), is(xsd::DOUBLE)));
         assert_eq!(of("urn:dates"), (is(xsd::DATE), is(xsd::DATE_TIME)));
-        assert_eq!(of("urn:years"), (None, None));
+        assert_eq!(of("urn:years"), (is(xsd::G_YEAR), is(xsd::DATE_TIME)));
+        assert_eq!(of("urn:times"), (None, None));
         assert_eq!(of("urn:text"), (None, None));
         assert_eq!(of("urn:none"), (None, None));
     }

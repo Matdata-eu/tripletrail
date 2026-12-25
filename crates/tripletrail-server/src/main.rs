@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tripletrail::Engine;
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
 use tripletrail::oxigraph::model::{NamedNode, NamedNodeRef};
 use tripletrail::oxigraph::store::Store;
@@ -1059,7 +1060,8 @@ enum AuditCommand {
     /// Checks the hash chain of an audit log: exits 0 and prints the number of lines and the
     /// last hash when no line was removed, changed or moved, and 1 with each problem otherwise.
     /// Keep the last hash somewhere else (a ticket, another system) to also show lines
-    /// removed from the end.
+    /// removed from the end. Exits 3 when the chain is whole but the server could not write
+    /// some entries (a full disk): each such place is printed, with how many are missing.
     Verify { file: PathBuf },
     /// Reports who did what, from an audit log.
     ///
@@ -2001,6 +2003,13 @@ struct ServeAccessArgs {
         requires = "audit_log"
     )]
     audit_syslog: Option<String>,
+    /// Refuse changes (503) while the audit log cannot be written, such as on a full disk, so
+    /// that none is made without its line; reads go on. 1 MiB of the disk is kept beside the
+    /// log (FILE.reserve) for the lines of changes under way. Without this, changes go on, and
+    /// the next line that can be written says how many are missing.
+    #[cfg(feature = "enterprise")]
+    #[arg(long, env = "TRIPLETRAIL_AUDIT_REQUIRED", requires = "audit_log")]
+    audit_required: bool,
     /// Per-dataset limits: a JSON file with `default` and `datasets` (by name) entries of
     /// maxConcurrent, maxQueued, queueTimeout, timeout, maxTimeout, maxRows, maxUpload,
     /// queryMemory, and the quotas maxDisk and maxMemory (writes that add data get 507 while over one), and
@@ -2670,7 +2679,7 @@ fn validate(
                 results += 1;
             }
             if error.is_none()
-                && let Err(e) = writer.serialize_triple(&t)
+                && let Err(e) = writer.write_triple(&t)
             {
                 error = Some(e);
             }
@@ -2799,7 +2808,7 @@ fn entail(
         .store()
         .quads_for_pattern(None, None, None, Some(into.as_ref().into()))
     {
-        writer.serialize_triple(&tripletrail::oxigraph::model::Triple::from(q?))?;
+        writer.write_triple(&tripletrail::oxigraph::model::Triple::from(q?))?;
     }
     writer.finish()?;
     Ok(())
@@ -2948,7 +2957,7 @@ fn infer(
         let mut writer =
             RdfSerializer::from_format(format).for_writer(std::io::BufWriter::new(out));
         for t in inferred.iter() {
-            writer.serialize_triple(t)?;
+            writer.write_triple(t)?;
         }
         writer.finish()?;
     }
@@ -3256,6 +3265,8 @@ fn serve(args: ServeArgs) -> Result<()> {
                 audit_reads,
                 #[cfg(feature = "enterprise")]
                 audit_syslog,
+                #[cfg(feature = "enterprise")]
+                audit_required,
                 limits,
                 tls_cert,
                 tls_key,
@@ -3851,6 +3862,8 @@ fn serve(args: ServeArgs) -> Result<()> {
             audit_reads,
             #[cfg(feature = "enterprise")]
             audit_syslog,
+            #[cfg(feature = "enterprise")]
+            audit_required,
         },
     )?;
     // Secure by default (#401, decision record 0004): reachable from other machines and open
@@ -4432,6 +4445,9 @@ fn run() -> Result<()> {
             for (line, problem) in &report.problems {
                 println!("line {line}: {problem}");
             }
+            for gap in &report.gaps {
+                println!("{gap}");
+            }
             println!(
                 "{} lines, {} starts{}; last hash {}",
                 report.lines,
@@ -4445,6 +4461,12 @@ fn run() -> Result<()> {
             );
             if report.problems.is_empty() {
                 println!("The chain is whole.");
+                if !report.gaps.is_empty() {
+                    let lost: u64 = report.gaps.iter().map(|g| g.lost).sum();
+                    println!("The log is not complete: {lost} entries could not be written.");
+                    // Apart from 1, a log that was changed.
+                    std::process::exit(3)
+                }
                 Ok(())
             } else {
                 std::process::exit(1)
@@ -5865,6 +5887,14 @@ fn audit_report_text(report: &serde_json::Value) -> String {
             "WARNING: the chain is not whole ({} problems): lines were changed, removed or \
              moved; run `tripletrail audit verify`",
             n(&report["chainProblems"])
+        );
+    }
+    if n(&report["lost"]) > 0 {
+        let _ = writeln!(
+            out,
+            "WARNING: {} entries could not be written to this log and are not counted here; \
+             `tripletrail audit verify` says when",
+            n(&report["lost"])
         );
     }
     for agent in report["agents"].as_array().into_iter().flatten() {

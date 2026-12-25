@@ -18,6 +18,8 @@ tripletrail-store.workspace = true
 tripletrail-fx.workspace = true
 spargebra.workspace = true
 spareval.workspace = true
+# The case of language tags in answers (`language`).
+oxttl.workspace = true
 # Regular expressions of REGEX filters evaluated on ids (the evaluator's own crate).
 regex.workspace = true
 oxiri.workspace = true

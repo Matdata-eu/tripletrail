@@ -1,8 +1,8 @@
 //! The Import page's drafted lift (#275): the file in its own vocabulary, mechanically. The
 //! draft is made from the first records of the file's Facade-X graph:
 //!
-//! - one class per kind of record: the rows of a table (named after the file), the elements
-//!   of one name in XML, the objects under one key in JSON or YAML, and the document itself
+//! - one class per kind of record: the rows of a table (named after the file, or after the
+//!   sheet in a workbook of several), the elements of one name in XML, in any namespace, the objects under one key in JSON or YAML, and the document itself
 //!   when it has keys of its own;
 //! - one property per column, key or attribute, with values typed from what they look like
 //!   (`xsd:integer`, `xsd:decimal`, `xsd:double`, `xsd:boolean`, `xsd:date`,
@@ -11,21 +11,22 @@
 //!   coordinates, as `geo:hasGeometry` and `geo:asWKT`. A GeoJSON feature's `properties` are its
 //!   own, and the collection around the features is no record (#1761);
 //! - links from a record to the records in it, under the key or element name that holds them;
-//! - IRIs from a key column (`fx:entity`), chosen by the caller or found (unique, on every
-//!   record, named like an id), else from a row's position, else blank nodes;
+//! - IRIs from a key column (`fx:entity`), chosen by the caller or found (unique in the whole
+//!   file, on every record, named like an id), else from a row's position, else blank nodes;
 //! - `prov:wasDerivedFrom` the file on every record.
 //!
 //! Everything is minted in the caller's source namespace. Nothing is interpreted and nothing
 //! dropped but empty values: that is the uplift's work (#283). A value that does not fit its
-//! column's type keeps its text, and the answer and the query say how many do (#1759).
+//! column's type keeps its text, and the answer and the query say how many do (#1759). What the
+//! draft cannot keep is in its [`Draft::warnings`].
 
 use oxsdatatypes::{Boolean, Date, DateTime, Decimal, Double, Integer};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::str::FromStr;
 use tripletrail::fx::{FxGraph, Sample};
 use tripletrail::oxigraph::model::{
-    LiteralRef, NamedNodeRef, NamedOrBlankNodeRef, TermRef, TripleRef,
+    LiteralRef, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, TermRef, TripleRef,
 };
 
 const FX: &str = "http://sparql.xyz/facade-x/ns/";
@@ -33,6 +34,15 @@ const XYZ: &str = "http://sparql.xyz/facade-x/data/";
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const GEO: &str = "http://www.opengis.net/ont/geosparql#";
 const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
+/// Namespaces of what a reader says about a file, where all others are of the file's own names:
+/// Facade-X and RDF, GeoSPARQL's geometries, and the elements of an HTML page.
+const READERS: [&str; 5] = [
+    FX,
+    RDF,
+    "http://www.opengis.net/ont/",
+    "http://www.w3.org/1999/xhtml",
+    "https://html.spec.whatwg.org/",
+];
 
 /// Kinds of records a draft maps at most.
 const MAX_KINDS: usize = 20;
@@ -46,8 +56,10 @@ enum How {
     Element(String),
     /// Objects under a key (`array`: in a list under it): `?p xyz:KEY ?n`.
     Field { key: String, array: bool },
-    /// The rows in the document's slots: `?root a fx:Root ; rdf:_1 ?n`.
-    Row,
+    /// The rows in the document's slots: `?root a fx:Root ; rdf:_1 ?n`; in a workbook with
+    /// several sheets, those of the sheet whose graph has an IRI that ends with this: the
+    /// file's name and the sheet's.
+    Row(Option<String>),
     /// The document itself, when it has keys.
     Root,
 }
@@ -115,6 +127,17 @@ struct Kind {
     key: Option<usize>,
     /// Its one record is the document (the root element of XML).
     document: bool,
+    /// Some of its rows have no cells, and are no records.
+    blank_rows: bool,
+    /// Its keys over [`MAX_KEYS`].
+    more_columns: HashSet<String>,
+}
+
+impl Kind {
+    /// Nothing of it is lifted.
+    fn is_empty(&self) -> bool {
+        self.columns.is_empty() && self.links.is_empty() && !self.text && self.geometry.is_none()
+    }
 }
 
 /// Where the WKT of a record's geometry is.
@@ -162,6 +185,8 @@ impl KindInfo {
 pub(crate) struct Draft {
     pub query: String,
     pub kinds: Vec<KindInfo>,
+    /// What the lift does not keep, a sentence each.
+    pub warnings: Vec<String>,
 }
 
 /// `https://data.example.org/src/{stem}/`, the source namespace a file gets when none is given.
@@ -178,8 +203,8 @@ pub(crate) fn stem(file: &str) -> &str {
 }
 
 /// The drafted CONSTRUCT for `sample` of the file `file`, read through `service`, with IRIs in
-/// `namespace`; `graph` is all of the file, for the types of its values. `keys` names the key column of kinds by their name (`None`: no key column,
-/// absent: found).
+/// `namespace`; `graph` is all of the file, for the types of its values and its keys. `keys`
+/// names the key column of kinds by their name (`None`: no key column, absent: found).
 pub(crate) fn draft(
     file: &str,
     service: &str,
@@ -192,17 +217,24 @@ pub(crate) fn draft(
     if !namespace.ends_with(['/', '#']) {
         namespace.push('/');
     }
-    let mut kinds = kinds_of(file, sample);
-    choose_types(&mut kinds, graph);
-    for kind in &mut kinds {
-        kind.key = match keys.get(&kind.name) {
-            Some(Some(column)) => kind
-                .columns
-                .iter()
-                .position(|c| !c.many && &c.name == column),
-            Some(None) => None,
-            None => found_key(kind),
-        };
+    let mut warnings = Vec::new();
+    let mut kinds = kinds_of(file, sample, graph.roots(), &mut warnings);
+    let nodes = Nodes::new(file, graph.triples(), graph.roots());
+    for (n, _) in nodes.infos.iter().filter(|(_, info)| info.blank) {
+        if let Some(how @ How::Row(_)) = nodes.how(*n)
+            && let Some(kind) = kinds.iter_mut().find(|kind| kind.how == how)
+        {
+            kind.blank_rows = true;
+        }
+    }
+    choose_types(&mut kinds, graph, &nodes);
+    choose_keys(&mut kinds, keys, graph, &nodes, &mut warnings);
+    lost_in_arrays(&kinds, graph, &nodes, &mut warnings);
+    if kinds.iter().all(Kind::is_empty) {
+        warnings.push(format!(
+            "No records were found in {}: the draft adds nothing. Write the query yourself, from the file's triples",
+            comment(file)
+        ));
     }
     let query = write_query(file, service, &namespace, &kinds, sample.whole);
     let kinds = kinds
@@ -215,7 +247,7 @@ pub(crate) fn draft(
                 _ if k.features => "features",
                 How::Element(_) => "elements",
                 How::Field { .. } => "objects",
-                How::Row => "rows",
+                How::Row(_) => "rows",
                 How::Root => "document",
             },
             sampled: k.members,
@@ -237,7 +269,11 @@ pub(crate) fn draft(
             geometry: k.geometry.is_some(),
         })
         .collect();
-    Draft { query, kinds }
+    Draft {
+        query,
+        kinds,
+        warnings,
+    }
 }
 
 type Node<'a> = NamedOrBlankNodeRef<'a>;
@@ -248,8 +284,9 @@ fn is_slot(p: NamedNodeRef<'_>) -> bool {
         .is_some_and(|r| r.starts_with('_'))
 }
 
-fn xyz_key(p: NamedNodeRef<'_>) -> Option<&str> {
-    p.as_str().starts_with(XYZ).then_some(p.as_str())
+/// The IRI of a key, an attribute or an element of the file; `None` for the reader's own.
+fn file_name(p: NamedNodeRef<'_>) -> Option<&str> {
+    (!READERS.iter().any(|r| p.as_str().starts_with(r))).then_some(p.as_str())
 }
 
 fn node(t: TermRef<'_>) -> Option<Node<'_>> {
@@ -264,8 +301,12 @@ fn node(t: TermRef<'_>) -> Option<Node<'_>> {
     }
 }
 
+/// The name in the IRI of a key, without its namespace.
 fn decoded(iri: &str) -> String {
-    let local = iri.strip_prefix(XYZ).unwrap_or(iri);
+    let local = iri.strip_prefix(XYZ).unwrap_or_else(|| {
+        let local = iri.trim_end_matches(['/', '#']);
+        local.rsplit(['/', '#']).next().unwrap_or(local)
+    });
     crate::ogc::percent_decode(local).unwrap_or_else(|| local.to_owned())
 }
 
@@ -277,6 +318,8 @@ struct Info<'a> {
     keys: bool,
     /// It has triples, and all of them are slots.
     slots_only: bool,
+    /// It has no triples: a blank row between others.
+    blank: bool,
     /// The first triple that leads to it.
     parent: Option<(Node<'a>, NamedNodeRef<'a>)>,
 }
@@ -284,11 +327,19 @@ struct Info<'a> {
 /// The containers of a graph.
 struct Nodes<'a> {
     root: Option<Node<'a>>,
+    /// The roots of a workbook's sheets, when it has several, with the end of the IRI of the
+    /// sheet's graph, from the file's name on.
+    sheets: HashMap<Node<'a>, &'a str>,
     infos: HashMap<Node<'a>, Info<'a>>,
 }
 
 impl<'a> Nodes<'a> {
-    fn new(triples: impl Iterator<Item = TripleRef<'a>>) -> Self {
+    /// Of the file `file`, whose sheets have the roots `roots`.
+    fn new(
+        file: &str,
+        triples: impl Iterator<Item = TripleRef<'a>>,
+        roots: &'a [(NamedOrBlankNode, String)],
+    ) -> Self {
         let mut root = None;
         let mut infos: HashMap<Node<'a>, Info<'a>> = HashMap::new();
         let (rdf_type, root_class) = (format!("{RDF}type"), format!("{FX}Root"));
@@ -300,13 +351,13 @@ impl<'a> Nodes<'a> {
                 info.slots_only = true;
             } else {
                 others.insert(t.subject);
-                info.keys |= xyz_key(t.predicate).is_some();
+                info.keys |= file_name(t.predicate).is_some();
                 if let TermRef::NamedNode(class) = t.object
                     && t.predicate.as_str() == rdf_type
                 {
                     if class.as_str() == root_class {
                         root = root.or(Some(t.subject));
-                    } else if class.as_str().starts_with(XYZ) {
+                    } else if file_name(class).is_some() {
                         info.element = info.element.or(Some(class.as_str()));
                     }
                     continue;
@@ -317,17 +368,32 @@ impl<'a> Nodes<'a> {
                 info.parent = info.parent.or(Some((t.subject, t.predicate)));
             }
         }
+        for (n, info) in &mut infos {
+            info.blank = !info.slots_only && !others.contains(n);
+        }
         for n in others {
             if let Some(info) = infos.get_mut(&n) {
                 info.slots_only = false;
             }
         }
-        Self { root, infos }
+        let sheets = roots
+            .iter()
+            .map(|(n, graph)| (n.as_ref(), &graph[graph.rfind(file).unwrap_or(0)..]))
+            .collect();
+        Self {
+            root,
+            sheets,
+            infos,
+        }
+    }
+
+    fn is_root(&self, n: Node<'a>) -> bool {
+        Some(n) == self.root || self.sheets.contains_key(&n)
     }
 
     /// A list: no type, no keys, only slots (a JSON array). Not a record.
     fn is_list(&self, n: Node<'a>) -> bool {
-        Some(n) != self.root && self.infos.get(&n).is_some_and(|i| i.slots_only)
+        !self.is_root(n) && self.infos.get(&n).is_some_and(|i| i.slots_only)
     }
 
     /// How a record is found; `None` for what is no record.
@@ -336,26 +402,27 @@ impl<'a> Nodes<'a> {
         if let Some(t) = info.element {
             return Some(How::Element(t.to_owned()));
         }
-        if Some(n) == self.root {
+        if self.is_root(n) {
             return info.keys.then_some(How::Root);
         }
         if self.is_list(n) {
             return None;
         }
         let (parent, p) = info.parent?;
-        if let Some(key) = xyz_key(p) {
+        if let Some(key) = file_name(p) {
             return Some(How::Field {
                 key: key.to_owned(),
                 array: false,
             });
         }
         if is_slot(p) {
-            if Some(parent) == self.root {
-                return Some(How::Row);
+            if self.is_root(parent) {
+                let sheet = self.sheets.get(&parent);
+                return Some(How::Row(sheet.map(|s| (*s).to_owned())));
             }
             if self.is_list(parent) {
                 let (_, p) = self.infos.get(&parent)?.parent?;
-                return xyz_key(p).map(|key| How::Field {
+                return file_name(p).map(|key| How::Field {
                     key: key.to_owned(),
                     array: true,
                 });
@@ -372,8 +439,14 @@ fn own_edges<'m, 'a>(edges: &'m Edges<'a>, n: Node<'a>) -> &'m [(NamedNodeRef<'a
     edges.get(&n).map_or(&[], Vec::as_slice)
 }
 
-/// Finds the kinds of records in the sample, the document's first.
-fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
+/// Finds the kinds of records in the sample, the document's first; `roots` are the sheets of a
+/// workbook.
+fn kinds_of(
+    file: &str,
+    sample: &Sample,
+    roots: &[(NamedOrBlankNode, String)],
+    warnings: &mut Vec<String>,
+) -> Vec<Kind> {
     let mut out_edges: Edges<'_> = HashMap::new();
     let mut order: Vec<Node<'_>> = Vec::new();
     for t in &sample.triples {
@@ -384,12 +457,14 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
         }
         e.push((t.predicate, t.object));
     }
-    let nodes = Nodes::new(sample.triples.iter().map(|t| t.as_ref()));
+    let nodes = Nodes::new(file, sample.triples.iter().map(|t| t.as_ref()), roots);
     let geojson = GeoJson::find(&out_edges, &nodes);
     let mut kinds: Vec<Kind> = Vec::new();
     let mut members: Vec<Vec<Node<'_>>> = Vec::new();
     let mut kind_of: HashMap<Node<'_>, usize> = HashMap::new();
     let mut by_how: HashMap<How, usize> = HashMap::new();
+    // What is over the limits.
+    let mut more_kinds: HashSet<How> = HashSet::new();
     for n in order.iter().copied() {
         if geojson.hidden.contains(&n) {
             continue;
@@ -399,6 +474,7 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
             Some(&i) => i,
             None => {
                 if kinds.len() >= MAX_KINDS {
+                    more_kinds.insert(how);
                     continue;
                 }
                 let base = match &how {
@@ -407,7 +483,11 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
                     _ if geojson.collections.contains(&n) => "collection".to_owned(),
                     How::Element(t) => decoded(t),
                     How::Field { key, .. } => decoded(key),
-                    How::Row | How::Root => stem(file).to_owned(),
+                    How::Row(Some(sheet)) => {
+                        let name = sheet.strip_prefix(file).unwrap_or(sheet);
+                        crate::ogc::percent_decode(name).unwrap_or_else(|| name.to_owned())
+                    }
+                    How::Row(None) | How::Root => stem(file).to_owned(),
                 };
                 let mut name = if base.trim().is_empty() {
                     "record".to_owned()
@@ -429,6 +509,8 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
                     features: false,
                     key: None,
                     document: false,
+                    blank_rows: false,
+                    more_columns: HashSet::new(),
                 });
                 members.push(Vec::new());
                 by_how.insert(how, kinds.len() - 1);
@@ -473,7 +555,7 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
                 .iter()
                 .map(|&(p, o)| (Some(properties.clone()), p, o));
             for (under, p, o) in own.chain(properties) {
-                if let Some(key) = xyz_key(p) {
+                if let Some(key) = file_name(p) {
                     match o {
                         TermRef::Literal(l) => {
                             add_value(&mut kinds[k], &under, key, false, l, wkt);
@@ -568,6 +650,30 @@ fn kinds_of(file: &str, sample: &Sample) -> Vec<Kind> {
                 column.name.insert_str(0, "feature_");
             }
         }
+        // Keys of one name in two namespaces.
+        let mut names: HashMap<String, String> = HashMap::new();
+        for column in &mut kind.columns {
+            while names
+                .get(&column.name)
+                .is_some_and(|iri| *iri != column.iri)
+            {
+                column.name.push('_');
+            }
+            names.insert(column.name.clone(), column.iri.clone());
+        }
+        if !kind.more_columns.is_empty() {
+            warnings.push(format!(
+                "{}: the draft has its first {MAX_KEYS} columns, and leaves out {} more",
+                comment(&kind.name),
+                kind.more_columns.len()
+            ));
+        }
+    }
+    if !more_kinds.is_empty() {
+        warnings.push(format!(
+            "The draft has the first {MAX_KINDS} kinds of records, and leaves out {} more",
+            more_kinds.len()
+        ));
     }
     kinds
 }
@@ -656,6 +762,7 @@ fn add_value(
         Some(i) => &mut kind.columns[i],
         None => {
             if kind.columns.len() >= MAX_KEYS {
+                kind.more_columns.insert(key.to_owned());
                 return;
             }
             kind.columns.push(Column {
@@ -695,41 +802,273 @@ fn add_link(kind: &mut Kind, name: String, via: Via, target: usize) {
     }
 }
 
-/// A column that names each record: on every record sampled, a value of its own each, and
-/// named as an id is (`id`, `code`, `key`, `…_id`, `…Code`); `id` itself first.
-fn found_key(kind: &Kind) -> Option<usize> {
-    if kind.members < 2 || matches!(kind.how, How::Root) {
-        return None;
+/// How well a column's name says that it names the records: `id` itself first.
+fn key_score(name: &str) -> Option<u8> {
+    let lower = name.to_ascii_lowercase();
+    match lower.as_str() {
+        "id" | "@id" => Some(0),
+        "code" | "key" | "identifier" | "uri" | "iri" => Some(1),
+        _ if lower.ends_with("id") || lower.ends_with("code") || lower.ends_with("key") => Some(2),
+        _ => None,
     }
-    let unique = |c: &Column| -> bool {
-        // Features often have numbers for ids, and no other name.
-        if kind.features {
-            return c.values.len() == kind.members && !c.values.contains("");
-        }
-        let Some(texts) = &c.texts else {
-            return false;
-        };
-        let set: HashSet<&String> = texts.iter().collect();
-        set.len() == texts.len() && !texts.iter().any(String::is_empty)
-    };
-    let score = |name: &str| -> Option<u8> {
-        let lower = name.to_ascii_lowercase();
-        match lower.as_str() {
-            "id" | "@id" => Some(0),
-            "code" | "key" | "identifier" | "uri" | "iri" => Some(1),
-            _ if lower.ends_with("id") || lower.ends_with("code") || lower.ends_with("key") => {
-                Some(2)
-            }
-            _ => None,
-        }
-    };
-    kind.columns
+}
+
+/// Gives each kind its key column: the caller's choice, else the one that names each record. That
+/// one is on every record of the whole file, not only of the sample, with a value of its own each
+/// (#2046), and named as an id is (`id`, `code`, `key`, `…_id`, `…Code`).
+fn choose_keys(
+    kinds: &mut [Kind],
+    chosen: &HashMap<String, Option<String>>,
+    graph: &FxGraph,
+    nodes: &Nodes<'_>,
+    warnings: &mut Vec<String>,
+) {
+    // The columns that may be it, the best first.
+    let candidates: Vec<Vec<usize>> = kinds
         .iter()
-        .enumerate()
-        .filter(|(_, c)| !c.many && c.present == kind.members && unique(c))
-        .filter_map(|(i, c)| score(&c.name).map(|s| (s, i)))
-        .min()
-        .map(|(_, i)| i)
+        .map(|kind| {
+            let single = |c: &Column| !c.many;
+            match chosen.get(&kind.name) {
+                Some(None) => Vec::new(),
+                Some(Some(name)) => kind
+                    .columns
+                    .iter()
+                    .position(|c| single(c) && &c.name == name)
+                    .into_iter()
+                    .collect(),
+                None if kind.members < 2 || kind.how == How::Root => Vec::new(),
+                None => {
+                    let mut found: Vec<(u8, usize)> = kind
+                        .columns
+                        .iter()
+                        .enumerate()
+                        // Features often have numbers for ids, and no other name.
+                        .filter(|(_, c)| {
+                            single(c)
+                                && c.present == kind.members
+                                && (kind.features || c.texts.is_some())
+                        })
+                        .filter_map(|(i, c)| key_score(&c.name).map(|s| (s, i)))
+                        .collect();
+                    found.sort_unstable();
+                    found.into_iter().map(|(_, i)| i).collect()
+                }
+            }
+        })
+        .collect();
+    let wanted = Wanted::new(
+        candidates
+            .iter()
+            .enumerate()
+            .flat_map(|(k, columns)| columns.iter().map(move |&c| (k, c))),
+        kinds,
+    );
+    if wanted.is_empty() {
+        return;
+    }
+    let mut records = vec![0usize; kinds.len()];
+    for (n, info) in &nodes.infos {
+        if let Some(how) = nodes.how(*n)
+            && let Some(k) = kinds.iter().position(|kind| kind.how == how)
+        {
+            let row = matches!(how, How::Row(_));
+            records[k] += usize::from(!(row && info.blank));
+        }
+    }
+    let mut values: HashMap<(usize, usize), HashMap<&str, usize>> = HashMap::new();
+    wanted.each(kinds, graph, nodes, |column, l| {
+        if !l.value().is_empty() {
+            *values
+                .entry(column)
+                .or_default()
+                .entry(l.value())
+                .or_default() += 1;
+        }
+    });
+    for (k, columns) in candidates.iter().enumerate() {
+        for &c in columns {
+            let values = values.remove(&(k, c)).unwrap_or_default();
+            let shared: usize = values.values().filter(|&&n| n > 1).sum();
+            let without = records[k].saturating_sub(values.values().sum());
+            let picked = chosen.contains_key(&kinds[k].name);
+            if !picked && (shared > 0 || without > 0) {
+                continue;
+            }
+            kinds[k].key = Some(c);
+            let what = |n: usize| match (&kinds[k].how, n) {
+                (How::Row(_), 1) => "1 row has".to_owned(),
+                (How::Row(_), n) => format!("{n} rows have"),
+                (_, 1) => "1 record has".to_owned(),
+                (_, n) => format!("{n} records have"),
+            };
+            let of = format!(
+                "{}: {}",
+                comment(&kinds[k].name),
+                comment(&kinds[k].columns[c].name)
+            );
+            if shared > 0 {
+                warnings.push(format!(
+                    "{of} is no key: {} a value that another has too, and those with the same value become one record",
+                    what(shared)
+                ));
+            }
+            if without > 0 {
+                warnings.push(format!(
+                    "{of} is no key: {} no value for it, and {}",
+                    what(without),
+                    match kinds[k].how {
+                        How::Row(_) => "the IRI comes from the row number",
+                        _ => "no IRI",
+                    }
+                ));
+            }
+            break;
+        }
+    }
+}
+
+/// Says which arrays the draft does not keep as they are (#2048): it lifts an array as the values
+/// of one property, so an array in an array is left out, and one with a value twice loses the
+/// repeat and the order.
+fn lost_in_arrays(kinds: &[Kind], graph: &FxGraph, nodes: &Nodes<'_>, warnings: &mut Vec<String>) {
+    // The key of a list, and the kind that has it, if the draft has that.
+    let place = |record: Node<'_>, key: &str| -> Option<(usize, String)> {
+        let how = nodes.how(record)?;
+        let k = kinds.iter().position(|kind| {
+            kind.how == how
+                || (kind.features
+                    && matches!(&how, How::Field { key, array: false } if key.strip_prefix(XYZ) == Some("properties")))
+        })?;
+        // The geometry has them.
+        let wkt = kinds[k].geometry == Some(Geometry::Own)
+            && key.strip_prefix(XYZ) == Some("coordinates");
+        (!wkt).then(|| (k, decoded(key)))
+    };
+    let mut nested: BTreeSet<(usize, String)> = BTreeSet::new();
+    let mut repeats: BTreeMap<(usize, String), usize> = BTreeMap::new();
+    let mut lists: HashMap<Node<'_>, (HashSet<TermRef<'_>>, bool)> = HashMap::new();
+    for t in graph.triples() {
+        if is_slot(t.predicate)
+            && nodes.is_list(t.subject)
+            && matches!(t.object, TermRef::Literal(_))
+        {
+            let (seen, repeated) = lists.entry(t.subject).or_default();
+            *repeated |= !seen.insert(t.object);
+        }
+    }
+    for (n, info) in nodes.infos.iter().filter(|(n, _)| nodes.is_list(**n)) {
+        let Some((parent, p)) = info.parent else {
+            continue;
+        };
+        if let Some(key) = file_name(p) {
+            if lists.get(n).is_some_and(|(_, repeated)| *repeated)
+                && let Some(at) = place(parent, key)
+            {
+                *repeats.entry(at).or_default() += 1;
+            }
+        } else if nodes.is_list(parent) {
+            // Up to the key that holds the outermost.
+            let mut up = parent;
+            while let Some((next, p)) = nodes.infos.get(&up).and_then(|i| i.parent) {
+                if let Some(key) = file_name(p) {
+                    nested.extend(place(next, key));
+                    break;
+                }
+                if !nodes.is_list(next) {
+                    break;
+                }
+                up = next;
+            }
+        }
+    }
+    for (k, key) in nested {
+        warnings.push(format!(
+            "{}: {} has arrays inside arrays, which the draft leaves out",
+            comment(&kinds[k].name),
+            comment(&key)
+        ));
+    }
+    for ((k, key), n) in repeats {
+        warnings.push(format!(
+            "{}: {} has a value more than once in {n} {}: each value is lifted once, and the order is not kept",
+            comment(&kinds[k].name),
+            comment(&key),
+            if n == 1 { "record" } else { "records" }
+        ));
+    }
+}
+
+/// Columns whose values in the whole file are looked at.
+struct Wanted {
+    /// By their key: of one value, and of a list.
+    columns: [HashMap<String, Vec<(usize, usize)>>; 2],
+}
+
+impl Wanted {
+    /// Of kinds and their columns, by their numbers.
+    fn new(columns: impl Iterator<Item = (usize, usize)>, kinds: &[Kind]) -> Self {
+        let mut wanted = Self {
+            columns: Default::default(),
+        };
+        for (k, c) in columns {
+            let column = &kinds[k].columns[c];
+            wanted.columns[usize::from(column.array)]
+                .entry(column.iri.clone())
+                .or_default()
+                .push((k, c));
+        }
+        wanted
+    }
+
+    fn is_empty(&self) -> bool {
+        self.columns.iter().all(HashMap::is_empty)
+    }
+
+    /// Calls `f` with each value of the columns in the file.
+    fn each<'a>(
+        &self,
+        kinds: &[Kind],
+        graph: &'a FxGraph,
+        nodes: &Nodes<'a>,
+        mut f: impl FnMut((usize, usize), LiteralRef<'a>),
+    ) {
+        // The kinds of the record looked at last: its values mostly come together.
+        let mut last: Option<(Node<'_>, Option<How>)> = None;
+        for t in graph.triples() {
+            let TermRef::Literal(l) = t.object else {
+                continue;
+            };
+            let (record, key, array) = if let Some(key) = file_name(t.predicate) {
+                (t.subject, key, false)
+            } else if is_slot(t.predicate)
+                && nodes.is_list(t.subject)
+                && let Some((record, p)) = nodes.infos.get(&t.subject).and_then(|i| i.parent)
+                && let Some(key) = file_name(p)
+            {
+                (record, key, true)
+            } else {
+                continue;
+            };
+            let Some(columns) = self.columns[usize::from(array)].get(key) else {
+                continue;
+            };
+            if last.as_ref().is_none_or(|(n, _)| *n != record) {
+                last = Some((record, nodes.how(record)));
+            }
+            let how = last.as_ref().and_then(|(_, how)| how.as_ref());
+            for &(k, c) in columns {
+                let of_kind = match &kinds[k].columns[c].under {
+                    None => how == Some(&kinds[k].how),
+                    Some(under) => {
+                        matches!(how, Some(How::Field { key, array: false }) if key == under)
+                    }
+                };
+                if of_kind {
+                    f((k, c), l);
+                }
+            }
+        }
+    }
 }
 
 /// A plain string, which is all that CSV and XML have.
@@ -755,6 +1094,8 @@ struct Tally {
     values: usize,
     look: [usize; TYPES.len()],
     fit: [usize; TYPES.len()],
+    /// Some are codes of digits, which a number would change.
+    codes: bool,
 }
 
 impl Tally {
@@ -764,98 +1105,59 @@ impl Tally {
         }
         // As the draft's FILTER: only empty values are left out.
         self.values += 1;
-        for (i, datatype) in TYPES.iter().enumerate() {
-            // Blank ones say nothing about the type, and no type takes them.
-            let blank = text.trim().is_empty();
-            self.look[i] += usize::from(blank || looks_like(text.trim(), datatype));
-            self.fit[i] += usize::from(!blank && casts(text, datatype));
+        let trimmed = text.trim();
+        // Blank ones say nothing about the type, and no type takes them.
+        if trimmed.is_empty() {
+            return;
         }
+        self.codes |= trimmed.len() > 1
+            && trimmed.starts_with('0')
+            && trimmed.bytes().all(|b| b.is_ascii_digit());
+        for (i, datatype) in TYPES.iter().enumerate() {
+            self.look[i] += usize::from(looks_like(trimmed, datatype));
+            self.fit[i] += usize::from(casts(text, datatype));
+        }
+    }
+
+    /// The type that the most values look like, the first of those, when it takes most of them
+    /// (#2049). The others keep their text.
+    fn cast(&self) -> Option<Cast> {
+        let most = *self.look.iter().max()?;
+        let i = self.look.iter().position(|&n| n == most)?;
+        let number = matches!(TYPES[i], "integer" | "decimal" | "double");
+        (self.fit[i] * 2 > self.values && !(number && self.codes)).then(|| Cast {
+            datatype: TYPES[i],
+            kept: self.values - self.fit[i],
+        })
     }
 }
 
-/// Gives each column with only text a datatype: the one all its values in the file look like,
-/// else the one those in the sample do, when it takes most of those in the file.
-fn choose_types(kinds: &mut [Kind], graph: &FxGraph) {
-    // The columns by their key, and by whether they are lists.
-    let mut wanted: HashMap<(String, bool), Vec<(usize, usize)>> = HashMap::new();
-    let mut sampled: HashMap<(usize, usize), &'static str> = HashMap::new();
-    for (k, kind) in kinds.iter().enumerate() {
-        for (c, column) in kind.columns.iter().enumerate() {
-            if let Some(datatype) = column.texts.as_deref().and_then(sniffed) {
-                sampled.insert((k, c), datatype);
-                let key = (column.iri.clone(), column.array);
-                wanted.entry(key).or_default().push((k, c));
-            }
-        }
-    }
+/// Gives each column with only text the datatype that most of its values in the file look like.
+fn choose_types(kinds: &mut [Kind], graph: &FxGraph, nodes: &Nodes<'_>) {
+    let typed = |c: &Column| {
+        let mut texts = c.texts.iter().flatten();
+        texts.any(|t| TYPES.iter().any(|datatype| looks_like(t.trim(), datatype)))
+    };
+    let wanted = Wanted::new(
+        kinds.iter().enumerate().flat_map(|(k, kind)| {
+            let columns = kind.columns.iter().enumerate();
+            columns.filter(|(_, c)| typed(c)).map(move |(c, _)| (k, c))
+        }),
+        kinds,
+    );
     if wanted.is_empty() {
         return;
     }
-    let nodes = Nodes::new(graph.triples());
     let mut tallies: HashMap<(usize, usize), Tally> = HashMap::new();
-    // The kinds of the record looked at last: its values mostly come together.
-    let mut last: Option<(Node<'_>, Option<How>)> = None;
-    for t in graph.triples() {
-        let TermRef::Literal(l) = t.object else {
-            continue;
-        };
-        let (record, key, array) = if let Some(key) = xyz_key(t.predicate) {
-            (t.subject, key, false)
-        } else if is_slot(t.predicate)
-            && nodes.is_list(t.subject)
-            && let Some((record, p)) = nodes.infos.get(&t.subject).and_then(|i| i.parent)
-            && let Some(key) = xyz_key(p)
-        {
-            (record, key, true)
-        } else {
-            continue;
-        };
-        let Some(columns) = wanted.get(&(key.to_owned(), array)) else {
-            continue;
-        };
-        if last.as_ref().is_none_or(|(n, _)| *n != record) {
-            last = Some((record, nodes.how(record)));
+    wanted.each(kinds, graph, nodes, |column, l| {
+        // Values the file itself types are not cast.
+        if is_plain(l) {
+            tallies.entry(column).or_default().add(l.value());
         }
-        let how = last.as_ref().and_then(|(_, how)| how.as_ref());
-        for &(k, c) in columns {
-            let of_kind = match &kinds[k].columns[c].under {
-                None => how == Some(&kinds[k].how),
-                Some(under) => {
-                    matches!(how, Some(How::Field { key, array: false }) if key == under)
-                }
-            };
-            // Values the file itself types are not cast.
-            if of_kind && is_plain(l) {
-                tallies.entry((k, c)).or_default().add(l.value());
-            }
-        }
+    });
+    for ((k, c), tally) in tallies {
+        kinds[k].columns[c].cast = tally.cast();
     }
-    for ((k, c), of_sample) in sampled {
-        let tally = tallies.remove(&(k, c)).unwrap_or_default();
-        let all = (0..TYPES.len()).find(|&i| tally.look[i] == tally.values);
-        let i = all.or_else(|| TYPES.iter().position(|t| *t == of_sample));
-        kinds[k].columns[c].cast = i
-            .filter(|&i| tally.fit[i] * 2 > tally.values)
-            .map(|i| Cast {
-                datatype: TYPES[i],
-                kept: tally.values - tally.fit[i],
-            });
-    }
-}
-
-/// The datatype the values look like, when the file gives them all as text.
-fn sniffed(texts: &[String]) -> Option<&'static str> {
-    let values: Vec<&str> = texts
-        .iter()
-        .map(|t| t.trim())
-        .filter(|t| !t.is_empty())
-        .collect();
-    if values.is_empty() {
-        return None;
-    }
-    TYPES
-        .into_iter()
-        .find(|t| values.iter().all(|v| looks_like(v, t)))
 }
 
 fn looks_like(s: &str, datatype: &str) -> bool {
@@ -875,7 +1177,8 @@ fn looks_like(s: &str, datatype: &str) -> bool {
     let double = |s: &str| {
         let lower = s.to_ascii_lowercase();
         match lower.split_once('e') {
-            Some((m, e)) => decimal(m) && integer(e.strip_prefix('+').unwrap_or(e)),
+            // "1.5e-04", as C, Python and R write it (#2050).
+            Some((m, e)) => decimal(m) && digits(e.strip_prefix(['+', '-']).unwrap_or(e)),
             None => decimal(s),
         }
     };
@@ -1062,13 +1365,19 @@ fn find(kind: &Kind, node: &str, aux: &str, out: &mut String) {
                 slot_filter(&format!("{aux}_slot"))
             );
         }
-        How::Row => {
+        How::Row(_) => {
             let _ = writeln!(out, "      ?{aux}_root a fx:Root ; ?{aux}_slot ?{node} .");
             let _ = writeln!(
                 out,
                 "      FILTER(isBlank(?{node}) && {})",
                 slot_filter(&format!("{aux}_slot"))
             );
+            if kind.blank_rows {
+                let _ = writeln!(
+                    out,
+                    "      FILTER EXISTS {{ ?{node} ?{aux}_any ?{aux}_cell }}"
+                );
+            }
         }
         How::Root => {
             let _ = writeln!(out, "      ?{node} a fx:Root .");
@@ -1081,19 +1390,26 @@ fn name(kind: &Kind, node: &str, aux: &str, subject: &str, out: &mut String) {
     let path = sparql_string(&format!("{}/", path_part(&kind.name)));
     match (kind.key, &kind.how) {
         (Some(i), _) => {
+            // A row without a key gets its number, apart from the keys.
+            let row = match &kind.how {
+                How::Row(_) => format!(
+                    "fx:entity(STR(src:), {path}, \"row/\", STRAFTER(STR(?{aux}_slot), STR(rdf:_))), "
+                ),
+                _ => String::new(),
+            };
             let _ = writeln!(
                 out,
-                "      OPTIONAL {{ ?{node} {} ?{aux}_key }}",
+                "      OPTIONAL {{ ?{node} {} ?{aux}_key FILTER(STR(?{aux}_key) != \"\") }}",
                 key_path(&kind.columns[i].under, &kind.columns[i].iri)
             );
             let _ = writeln!(
                 out,
-                "      BIND(COALESCE(fx:entity(STR(src:), {path}, ?{aux}_key), ?{node}) AS ?{subject})"
+                "      BIND(COALESCE(fx:entity(STR(src:), {path}, ?{aux}_key), {row}?{node}) AS ?{subject})"
             );
         }
         // A feature's place in the file.
-        (None, How::Row) | (None, How::Field { array: true, .. })
-            if kind.features || kind.how == How::Row =>
+        (None, How::Row(_)) | (None, How::Field { array: true, .. })
+            if kind.features || matches!(kind.how, How::Row(_)) =>
         {
             let _ = writeln!(
                 out,
@@ -1137,7 +1453,14 @@ fn value(column: &Column, node: &str, raw: &str, value: &str, out: &mut String) 
             );
         }
         None => {
-            let _ = write!(out, "{reach} BIND(?{raw} AS ?{value})");
+            // An empty cell in a column of numbers.
+            let empty = column.values.contains("");
+            let filter = if empty {
+                format!(" FILTER(STR(?{raw}) != \"\")")
+            } else {
+                String::new()
+            };
+            let _ = write!(out, "{reach}{filter} BIND(?{raw} AS ?{value})");
         }
     }
 }
@@ -1153,8 +1476,7 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
         .map(|k| var(&mut taken, &[&path_part(&k.name).replace('-', "_")]))
         .collect();
     for (k, kind) in kinds.iter().enumerate() {
-        if kind.columns.is_empty() && kind.links.is_empty() && !kind.text && kind.geometry.is_none()
-        {
+        if kind.is_empty() {
             continue;
         }
         let subject = &subjects[k];
@@ -1165,6 +1487,7 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
             "  ?{subject} a {} ;\n    prov:wasDerivedFrom <{source}>",
             term(namespace, &pascal(&kind.name))
         );
+        let first = branches.len();
         // The main branch: the record and its single values.
         let mut main = String::new();
         let _ = writeln!(
@@ -1175,7 +1498,7 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
                 _ if kind.features => "features",
                 How::Element(_) => "elements",
                 How::Field { .. } => "objects under a key",
-                How::Row => "rows",
+                How::Row(_) => "rows",
                 How::Root => "the document",
             }
         );
@@ -1296,6 +1619,15 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
         template.push_str(" .\n");
         branches.push(main);
         branches.extend(extra);
+        if let How::Row(Some(sheet)) = &kind.how {
+            // The rows of this sheet only: each sheet is a graph, `<file><sheet>`.
+            for branch in &mut branches[first..] {
+                *branch = format!(
+                    "      GRAPH ?{aux}_sheet {{\n{branch}      }}\n      FILTER(STRENDS(STR(?{aux}_sheet), {}))\n",
+                    sparql_string(sheet)
+                );
+            }
+        }
     }
     let mut q = String::new();
     let _ = write!(
@@ -1338,16 +1670,25 @@ mod tests {
 
     #[test]
     fn values_are_typed_from_what_they_look_like() {
-        let t = |v: &[&str]| sniffed(&v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        let t = |v: &[&str]| {
+            let mut tally = Tally::default();
+            v.iter().for_each(|v| tally.add(v));
+            tally.cast().map(|c| c.datatype)
+        };
         assert_eq!(t(&["1", "-20", ""]), Some("integer"));
         assert_eq!(t(&["1", "2.5", ".5"]), Some("decimal"));
         assert_eq!(t(&["1e3", "2.5"]), Some("double"));
+        assert_eq!(t(&["1.5e-04", "3.25e+01"]), Some("double"));
         assert_eq!(t(&["007", "12"]), None);
+        assert_eq!(t(&["007", "12", "13", "14"]), None);
         assert_eq!(t(&["true", "false"]), Some("boolean"));
         assert_eq!(t(&["1835-05-05"]), Some("date"));
         assert_eq!(t(&["1835-05-05T10:00:00Z"]), Some("dateTime"));
         assert_eq!(t(&["", " "]), None);
         assert_eq!(t(&["BE1", "2"]), None);
+        // By most of them.
+        assert_eq!(t(&["1", "2", "2.5", "NA"]), Some("decimal"));
+        assert_eq!(t(&["NA", "2026-03-01", "2026-03-02"]), Some("date"));
     }
 
     #[test]

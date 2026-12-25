@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{RdfFormat, RdfSerializer};
 use tripletrail::oxigraph::model::vocab::{rdf, xsd};
 use tripletrail::oxigraph::model::{Graph, Literal, NamedNode, NamedOrBlankNode, TermRef, Triple};
@@ -1282,6 +1283,54 @@ impl Drop for KeptProfile {
     }
 }
 
+thread_local! {
+    /// Set by [`GeneratedFrom`]: the graphs that the shapes are generated from.
+    static GENERATED_FROM: std::cell::RefCell<Option<View>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While it lives, the shapes this thread reads are generated from the graphs that are
+/// validated with them (#2027): from every graph, a property whose values are in another one
+/// gets an `sh:minCount` that the validated data breaks. The shapes that were written, also
+/// those in the data, are read as ever.
+pub(crate) struct GeneratedFrom;
+
+impl GeneratedFrom {
+    /// For a validation of `graphs` (none: the default graph). `None`, and nothing changes, when
+    /// that is all the data there is.
+    pub(crate) fn scope(
+        entry: &Entry,
+        graphs: &[tripletrail::oxigraph::model::GraphName],
+    ) -> Result<Option<Self>, HttpError> {
+        use tripletrail::oxigraph::model::GraphName;
+        if (graphs.is_empty() && entry.engine.union_default_graph())
+            || entry.engine.store().named_graphs()?.is_empty()
+        {
+            return Ok(None);
+        }
+        let chosen = tripletrail::ReadableGraphs {
+            default_graph: graphs.is_empty() || graphs.contains(&GraphName::DefaultGraph),
+            named: graphs
+                .iter()
+                .filter_map(|g| match g {
+                    GraphName::NamedNode(n) => Some(n.clone()),
+                    _ => None,
+                })
+                .collect(),
+        };
+        GENERATED_FROM.set(Some(View {
+            graphs: Some(chosen),
+            ..View::default()
+        }));
+        Ok(Some(Self))
+    }
+}
+
+impl Drop for GeneratedFrom {
+    fn drop(&mut self) {
+        GENERATED_FROM.set(None);
+    }
+}
+
 /// The shapes the data holds as `view` may read them (#1482), or `None` when it holds none.
 fn data_shapes(
     entry: &Entry,
@@ -1305,7 +1354,10 @@ fn active(
     let profiles = profiles(params)?;
     let profile = match preview.is_none() && KEPT_PROFILE.get() {
         true => crate::profile::kept_or_compute(state, entry, params, view)?,
-        false => crate::profile::compute(state, entry, params, view)?,
+        false => match GENERATED_FROM.with_borrow(Clone::clone) {
+            Some(chosen) => crate::profile::compute(state, entry, params, &chosen)?,
+            None => crate::profile::compute(state, entry, params, view)?,
+        },
     };
     let generated = shapes::generate(&profile);
     let folder = folder(state, entry).ok();
@@ -1561,7 +1613,7 @@ pub(crate) fn reply(
     } else {
         let mut writer = RdfSerializer::from_format(format).for_writer(Vec::new());
         for triple in graph.iter() {
-            writer.serialize_triple(triple)?;
+            writer.write_triple(triple)?;
         }
         writer.finish()?
     };

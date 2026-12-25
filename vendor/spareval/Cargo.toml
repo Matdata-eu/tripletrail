@@ -44,6 +44,7 @@ sep-0006 = ["sparopt/sep-0006"]
 sparql-12 = [
     "sparopt/sparql-12",
     "sparesults/sparql-12",
+    "oxttl/rdf-12",
 ]
 
 [lib]
@@ -70,6 +71,10 @@ version = "0.2.11"
 [dependencies.oxrdf]
 version = "=0.3.6"
 features = ["oxsdatatypes"]
+
+[dependencies.oxttl]
+version = "=0.2.6"
+path = "../oxttl"
 
 [dependencies.oxsdatatypes]
 version = "=0.2.5"

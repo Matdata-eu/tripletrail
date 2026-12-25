@@ -733,6 +733,21 @@ impl Request {
                             PgrError::Request(format!("{} must be numeric", written(&name)))
                         })
                     };
+                    // Of the parameters that count something: 2.9 paths is a mistake, not 2.
+                    let whole = || match number()? {
+                        n if n.fract() == 0.0 || n.is_infinite() => Ok(n),
+                        _ => Err(PgrError::Request(format!(
+                            "{} takes a whole number, not {value}",
+                            written(&name)
+                        ))),
+                    };
+                    let not_negative = || match number()? {
+                        n if n >= 0.0 => Ok(n),
+                        _ => Err(PgrError::Request(format!(
+                            "{} must be at least 0, not {value}",
+                            written(&name)
+                        ))),
+                    };
                     let flag = || boolean(value).ok_or_else(|| not_boolean(&name, value));
                     match name.as_str() {
                         "unknown" => {
@@ -749,32 +764,32 @@ impl Request {
                         "strict" => strict = flag()?,
                         "U_turn_on_edge" | "u_turn_on_edge" => u_turn_on_edge = flag()?,
                         "directed" => directed = flag()?,
-                        "heuristic" => heuristic = number()? as i64,
+                        "heuristic" => heuristic = whole()? as i64,
                         "factor" => factor = number()?,
-                        "distance" | "max_cost" => distance = Some(number()?),
+                        "distance" | "max_cost" => distance = Some(not_negative()?),
                         "wait" => wait = flag()?,
-                        "tolerance" => tolerance = Some(number()?),
+                        "tolerance" => tolerance = Some(not_negative()?),
                         "concavity" => concavity = number()?,
-                        "max_depth" => max_depth = Some(number()?),
-                        "K" | "k" => k = Some(number()?),
+                        "max_depth" => max_depth = Some(whole()?),
+                        "K" | "k" => k = Some(whole()?),
                         "max_shared" => max_shared = Some(number()?),
                         "max_stretch" => max_stretch = Some(number()?),
                         "group_by" => group_by = Some(value.trim_start_matches('?').to_owned()),
                         "heap_paths" => heap_paths = flag()?,
                         "stop_on_first" => stop_on_first = flag()?,
                         "focus" => focus = Some(value.trim_start_matches('?').to_owned()),
-                        "cap" => cap = number()?,
+                        "cap" => cap = whole()?,
                         "global" => global = flag()?,
-                        "max_paths" => max_paths = number()?,
+                        "max_paths" => max_paths = whole()?,
                         "criteria" | "criterion" => criteria.extend(
                             value
                                 .split(|c: char| c.is_whitespace() || c == ',')
                                 .filter(|c| !c.is_empty())
                                 .map(|c| c.trim_start_matches('?').to_owned()),
                         ),
-                        "methods" | "contraction_order" => methods.push(number()? as i64),
-                        "cycles" | "max_cycles" => cycles = Some(number()?),
-                        "initial_sol" => initial_sol = number()?,
+                        "methods" | "contraction_order" => methods.push(whole()? as i64),
+                        "cycles" | "max_cycles" => cycles = Some(whole()?),
+                        "initial_sol" => initial_sol = whole()?,
                         "engine" => {
                             contracted = match value {
                                 "ch" | "cch" => true,

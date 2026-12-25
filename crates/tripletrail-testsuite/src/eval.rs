@@ -366,18 +366,12 @@ fn rdf(files: &Files, test: &Test, action: &str, token: CancellationToken) -> Re
                 .result
                 .as_deref()
                 .ok_or("the test has no expected result")?;
-            use tripletrail::oxigraph::io::{RdfFormat, RdfSerializer};
-            let format = if action.ends_with(".nq") {
-                RdfFormat::NQuads
-            } else {
-                RdfFormat::NTriples
-            };
-            let mut writer = RdfSerializer::from_format(format).for_writer(Vec::new());
-            for quad in dump(&engine)?.iter() {
-                writer.serialize_quad(quad).map_err(|e| e.to_string())?;
-            }
-            let out = writer.finish().map_err(|e| e.to_string())?;
-            let actual = String::from_utf8(out).map_err(|e| e.to_string())?;
+            // The writer of the canonical form, which keeps language tags in lower case as the
+            // standard asks; the ordinary formats write them as `en-GB` (#2073).
+            let actual: String = dump(&engine)?
+                .iter()
+                .map(|quad| tripletrail::canon::canonical_line(&quad.into_owned()))
+                .collect();
             let expected = files.read_to_string(result)?;
             // The store gives the statements back in its own order, with its own blank node
             // labels: compare the lines as sets, labels left out.
