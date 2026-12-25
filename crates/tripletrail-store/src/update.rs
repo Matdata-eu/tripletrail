@@ -13,7 +13,7 @@ use oxigraph::model::{
 };
 use oxigraph::sparql::{QueryEvaluationError, QueryResults, QuerySolution, SparqlEvaluator};
 use rustc_hash::FxHashMap;
-use spargebra::algebra::{GraphPattern, GraphTarget};
+use spargebra::algebra::{GraphPattern, GraphTarget, QueryDataset};
 use spargebra::term::Variable;
 use spargebra::term::{
     GraphNamePattern, GroundQuadPattern, GroundTerm, GroundTermPattern, GroundTriple,
@@ -114,17 +114,18 @@ impl Store {
         evaluator: impl Fn() -> SparqlEvaluator + Sync,
         union_default_graph: bool,
     ) -> Result<Changes, UpdateError> {
-        self.update_prepared(update, evaluator, union_default_graph, None)
+        self.update_prepared(update, |_| evaluator(), union_default_graph, None)
     }
 
     /// As [`Store::update_with`]; `prepare` rewrites the `WHERE` pattern of each
     /// `DELETE`/`INSERT` operation before it is evaluated, given the variables its templates
     /// read and a way to evaluate patterns as that operation's `WHERE` is evaluated (on the
-    /// data as the earlier operations left it, with its dataset and base IRI).
+    /// data as the earlier operations left it, with its dataset and base IRI). `evaluator` gets
+    /// the dataset of the operation (`USING`, `WITH`) whose `WHERE` it is for.
     pub fn update_prepared(
         &self,
         update: &Update,
-        evaluator: impl Fn() -> SparqlEvaluator + Sync,
+        evaluator: impl Fn(Option<&QueryDataset>) -> SparqlEvaluator + Sync,
         union_default_graph: bool,
         prepare: Option<&PrepareWhere<'_>>,
     ) -> Result<Changes, UpdateError> {
@@ -136,7 +137,7 @@ impl Store {
     pub fn update_guarded(
         &self,
         update: &Update,
-        evaluator: impl Fn() -> SparqlEvaluator + Sync,
+        evaluator: impl Fn(Option<&QueryDataset>) -> SparqlEvaluator + Sync,
         union_default_graph: bool,
         prepare: Option<&PrepareWhere<'_>>,
         guard: Option<RowGuard<'_>>,
@@ -152,7 +153,7 @@ impl Store {
         &self,
         t: &mut Transaction<'_>,
         update: &Update,
-        evaluator: impl Fn() -> SparqlEvaluator + Sync,
+        evaluator: impl Fn(Option<&QueryDataset>) -> SparqlEvaluator + Sync,
         union_default_graph: bool,
         rows: Option<&std::sync::Arc<crate::RowFilter>>,
     ) -> Result<(), UpdateError> {
@@ -191,7 +192,7 @@ impl Store {
 fn apply_all(
     t: &mut Transaction<'_>,
     update: &Update,
-    evaluator: &(impl Fn() -> SparqlEvaluator + Sync),
+    evaluator: &(impl Fn(Option<&QueryDataset>) -> SparqlEvaluator + Sync),
     union_default_graph: bool,
     prepare: Option<&PrepareWhere<'_>>,
     rows: Option<&std::sync::Arc<crate::RowFilter>>,
@@ -328,7 +329,7 @@ fn apply(
     t: &mut Transaction<'_>,
     op: &GraphUpdateOperation,
     update: &Update,
-    evaluator: &(impl Fn() -> SparqlEvaluator + Sync),
+    evaluator: &(impl Fn(Option<&QueryDataset>) -> SparqlEvaluator + Sync),
     union_default_graph: bool,
     prepare: Option<&PrepareWhere<'_>>,
     rows: Option<&std::sync::Arc<crate::RowFilter>>,
@@ -427,7 +428,7 @@ fn apply(
                             },
                             base_iri: update.base_iri.clone(),
                         };
-                        let mut prepared = evaluator().for_query(query);
+                        let mut prepared = evaluator(using.as_ref()).for_query(query);
                         read_stored_default_graph(prepared.dataset_mut());
                         if union {
                             prepared.dataset_mut().set_default_graph_as_union();
@@ -479,7 +480,7 @@ fn apply(
                             },
                             base_iri: update.base_iri.clone(),
                         };
-                        let mut prepared = evaluator().for_query(query);
+                        let mut prepared = evaluator(using.as_ref()).for_query(query);
                         read_stored_default_graph(prepared.dataset_mut());
                         if union {
                             prepared.dataset_mut().set_default_graph_as_union();

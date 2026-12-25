@@ -5,7 +5,7 @@ use crate::request::{EdgeSource, PgrFunction, Request, written};
 use crate::tables::{self, Row, View};
 use crate::{PGR, PGR_SERVICE, RAIL, TT, bound, geometry, local_name, shapes, time, topology};
 use geo::Coord;
-use oxigraph::model::{Literal, NamedNode, Term};
+use oxigraph::model::{GraphName, Literal, NamedNode, Term};
 use oxigraph::sparql::{
     CancellationToken, PreparedSparqlQuery, QueryDataset, QueryEvaluationError, QueryResults,
     QuerySolution, QuerySolutionIter, ServiceHandler, SparqlEvaluator, Variable,
@@ -155,9 +155,11 @@ pub struct PgrService {
     stats: Arc<Mutex<QueryStats>>,
     /// Stops the algorithms once the query's timeout has passed.
     cancellation: Option<CancellationToken>,
-    /// The graphs every sub-select reads, for a caller limited to some graphs (#203): the
-    /// calling query's dataset. Networks built on it are cached apart.
+    /// The graphs every sub-select reads: the calling query's dataset (#2033), narrowed for a
+    /// caller limited to some graphs (#203). Networks built on it are cached apart.
     dataset: Option<QueryDataset>,
+    /// Whether `dataset` is a caller's limit: what reads the store directly is then refused.
+    limited: bool,
     /// What a caller under row rules sees (#202): every sub-select reads only those rows,
     /// and networks built on them are cached apart.
     rows: Option<RowView>,
@@ -180,6 +182,7 @@ impl PgrService {
             stats: Arc::default(),
             cancellation: None,
             dataset: None,
+            limited: false,
             rows: None,
             union: false,
         }
@@ -206,6 +209,20 @@ impl PgrService {
     #[must_use]
     pub fn with_dataset(&self, dataset: QueryDataset) -> Self {
         Self {
+            dataset: Some(dataset),
+            limited: true,
+            ..self.clone()
+        }
+    }
+
+    /// The same service, its sub-selects reading `dataset`, that of the calling query (`FROM`,
+    /// `USING`; #2033). The shape filters read its default graph too, which must then be one
+    /// graph or all of them unless the call names a `tt:data_graph`. Not a limit: a network's
+    /// `tt:edgeQuery` may also stand outside `dataset`, in the store's default graph.
+    #[must_use]
+    pub fn with_query_dataset(&self, dataset: QueryDataset) -> Self {
+        Self {
+            union: dataset.default_graph_graphs().is_none(),
             dataset: Some(dataset),
             ..self.clone()
         }
@@ -249,7 +266,7 @@ impl PgrService {
                 "{what} is not available under row-level access rules"
             )));
         }
-        if self.dataset.is_some() && !self.union {
+        if self.limited {
             return Err(PgrError::Request(format!(
                 "{what} is not available with access to only some graphs"
             )));
@@ -361,17 +378,19 @@ impl PgrService {
             .map(Some)
     }
 
-    /// The literal `subject` has as `predicate` in the store, if any.
+    /// The literal `subject` has as `predicate` in `dataset` (`None`: the store's default
+    /// graph), if any.
     fn stored_text(
         &self,
         subject: &NamedNode,
         predicate: &str,
+        dataset: Option<&QueryDataset>,
     ) -> Result<Option<Literal>, PgrError> {
         let lookup = format!("SELECT ?q WHERE {{ {subject} <{predicate}> ?q }} LIMIT 1");
         let mut prepared = SparqlEvaluator::new()
             .parse_query(&lookup)
             .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
-        if let Some(d) = &self.dataset {
+        if let Some(d) = dataset {
             *prepared.dataset_mut() = d.clone();
         }
         let results = self
@@ -396,10 +415,13 @@ impl PgrService {
     /// network stored before #1934.
     fn named_edge_query(&self, iri: &NamedNode) -> Result<GraphPattern, PgrError> {
         let mut found = None;
-        for ns in [TT, PGR] {
-            found = self.stored_text(iri, &format!("{ns}edgeQuery"))?;
-            if found.is_some() {
-                break;
+        // For a query with `FROM`, the definition may also stand in the default graph.
+        let outside = (!self.limited && self.dataset.is_some()).then_some(None);
+        for dataset in std::iter::once(self.dataset.as_ref()).chain(outside) {
+            for ns in [TT, PGR] {
+                if found.is_none() {
+                    found = self.stored_text(iri, &format!("{ns}edgeQuery"), dataset)?;
+                }
             }
         }
         let Some(q) = found else {
@@ -2241,7 +2263,7 @@ impl ServiceHandler for PgrService {
             _ => None,
         };
         let (variables, solutions) = match limited {
-            Some(request) => self.answer_request(&request)?,
+            Some(request) => self.answer_request(&self.on_data_graph(request)?)?,
             None => self.answer_bound(pattern)?,
         };
         Ok(QuerySolutionIter::new(
@@ -2369,7 +2391,38 @@ impl PgrService {
         &self,
         pattern: &GraphPattern,
     ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
-        self.answer_request(&Request::parse(pattern)?)
+        self.answer_request(&self.on_data_graph(Request::parse(pattern)?)?)
+    }
+
+    /// `request` with the default graph of the calling query's dataset as its
+    /// `tt:data_graph`, when it checks shapes and names none (#2033).
+    fn on_data_graph(&self, mut request: Request) -> Result<Request, PgrError> {
+        let checks = request.shapes.is_some()
+            || request.vehicle.is_some()
+            || request.vehicle_values.is_some()
+            || matches!(
+                request.function,
+                PgrFunction::CompatibilityShapes | PgrFunction::ShaclRules
+            );
+        if self.limited || !checks || request.data_graph.is_some() {
+            return Ok(request);
+        }
+        match self
+            .dataset
+            .as_ref()
+            .and_then(QueryDataset::default_graph_graphs)
+        {
+            None | Some([GraphName::DefaultGraph]) => {}
+            Some([GraphName::NamedNode(g)]) => request.data_graph = Some(g.clone()),
+            Some(_) => {
+                return Err(PgrError::Request(
+                    "shapes are checked on one graph: with several graphs in FROM or USING, or \
+                     none, name it with tt:data_graph"
+                        .into(),
+                ));
+            }
+        }
+        Ok(request)
     }
 
     fn answer_request(

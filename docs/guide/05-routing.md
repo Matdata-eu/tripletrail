@@ -422,6 +422,45 @@ HarbourMarket,"Nominal track gauge: the vehicle needs 1435, the edge has 1668"
 A rule with its own `sh:message` gives that instead. See [compatibility](../routing.md#compatibility-shacl) for
 how rules are written and what the profile covers.
 
+## A planned network next to the one in use
+
+A planned network can stand in a named graph next to the one in use. `FROM` says which of them
+a query reads, and the routing functions follow it. Here the plan replaces the way over Leuven
+by one direct section:
+
+<!-- test: file planned.trig -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+
+ex:P1 a ex:Section ; ex:from ex:BXN ; ex:to ex:LV ; ex:lengthKm 28 .
+ex:P2 a ex:Section ; ex:from ex:LV ; ex:to ex:LG ; ex:lengthKm 70 .
+GRAPH ex:plan2040 { ex:P9 a ex:Section ; ex:from ex:BXN ; ex:to ex:LG ; ex:lengthKm 90 . }
+```
+
+<!-- test: run -->
+```sh
+tripletrail query --data planned.trig --format csv \
+  --query 'PREFIX ex: <https://example.org/rail#>
+           PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+           PREFIX tt: <http://w3id.org/tripletrail/fn#>
+           SELECT ?edge ?km FROM ex:plan2040 WHERE {
+             SERVICE <http://w3id.org/tripletrail/pgr> {
+               [] tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:BXN ; pgr:end_vid ex:LG ;
+                  pgr:edge ?edge ; pgr:cost ?km .
+               { SELECT ?id ?source ?target ?cost WHERE {
+                   ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost } } }
+             FILTER(BOUND(?edge)) }'
+```
+
+<!-- test: output contains -->
+```text
+edge,km
+https://example.org/rail#P9,90
+```
+
+Without `FROM` the route takes `P1` and `P2`, the sections of the default graph. In an update,
+`USING` and `WITH` say the same.
+
 ## How far can you get
 
 `pgr_drivingDistance` gives every station reachable within a cost, here 30 km of
