@@ -176,16 +176,16 @@ impl Compiled {
     }
 
     /// The message of a validation result: its own `sh:message`, or that of its first
-    /// `sh:detail` that has one, as a string. A compiled rule's reads without the edge's
+    /// `sh:detail` that has one, as a string: of several languages, the English one. A compiled rule's reads without the edge's
     /// value; [`Compiled::message`] gives it with.
     pub fn message_of(result: &ValidationResult<'_>) -> Option<String> {
         result
-            .messages
-            .iter()
-            .find_map(|m| match m {
-                Term::Literal(l) => Some(l.value().to_owned()),
-                _ => None,
+            .message_by(|lang| match lang {
+                Some(l) if l == "en" || l.starts_with("en-") => 0,
+                None => 1,
+                Some(_) => 2,
             })
+            .map(str::to_owned)
             .or_else(|| result.details.iter().find_map(Self::message_of))
     }
 }
