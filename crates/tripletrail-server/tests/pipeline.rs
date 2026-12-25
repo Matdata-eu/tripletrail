@@ -223,12 +223,9 @@ fn a_gate_on_a_graph_that_is_not_there_warns() {
     let (ok, report, stderr) = tripletrail(&dir, &["gate.yaml"]);
     assert!(ok, "{report:#}");
     let warning = "the dataset has no graph <http://e/typo>: nothing was validated";
-    assert_eq!(report["steps"][1]["warning"], warning);
-    assert!(report["steps"][2]["warning"].is_null(), "{report:#}");
-    assert!(
-        stderr.contains(&format!("(warning: {warning})")),
-        "{stderr}"
-    );
+    assert_eq!(report["steps"][1]["warnings"], serde_json::json!([warning]));
+    assert!(report["steps"][2]["warnings"].is_null(), "{report:#}");
+    assert!(stderr.contains(&format!("warning: {warning}")), "{stderr}");
 }
 
 #[test]

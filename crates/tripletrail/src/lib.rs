@@ -1665,6 +1665,15 @@ impl Engine {
         fx.graph(iri).map_err(|e| Error::Request(e.to_string()))
     }
 
+    /// What was found in the Facade-X sources read since the last call that their reader should
+    /// know, though they were read (see [`FxService::take_warnings`]).
+    pub fn take_fx_warnings(&self) -> Vec<String> {
+        self.fx
+            .as_ref()
+            .map(FxService::take_warnings)
+            .unwrap_or_default()
+    }
+
     /// The same engine, reading `GRAPH <iri>` as `SERVICE <service>` for each `(iri, service)`
     /// of `graphs` (named virtual graphs, #216): a query names a Facade-X source as a graph,
     /// without writing the SERVICE. Not for callers with access to only some graphs, who may

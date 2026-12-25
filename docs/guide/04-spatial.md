@@ -110,7 +110,9 @@ Brussels-North,4072
 
 The point may be in another coordinate system than the stations. `geof:distance` transforms the
 second geometry into the first's system and measures there, so the Atomium given in Belgian
-Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. The `st:` functions refuse two systems instead,
+Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. Only Web Mercator
+(EPSG:3857), the system of web maps, has no true metres to measure in: a distance in metres from
+a geometry in it is taken on the ground. The `st:` functions refuse two systems instead,
 as PostGIS does (the row is left out, and the Query page shows a warning that names the two
 systems), and `tripletrail serve --strict-crs` makes the `geof:` ones refuse them too:
 
@@ -229,10 +231,7 @@ every pair, so the same query stays fast on millions of geometries. It does so t
 or the point comes from a `BIND` of a constant or a `VALUES` block of one row
 (`VALUES ?max { 2500 } FILTER(geof:distance(?p, ?q, uom:metre) < ?max)`). A distance changed
 before it is compared, such as `geof:distance(...) / 1000 AS ?km` then `?km < 30`, is not
-recognised: compare the distance itself. A geometry computed in a `BIND`, such as
-`BIND(geof:buffer(?track, 500, uom:metre) AS ?area)`, is computed once per track and then searches
-the index too, in a filter such as `geof:sfWithin(?p, ?area)`. Write the call in a `BIND`, not in
-the filter.
+recognised: compare the distance itself.
 
 The index is built the first time a query needs it (or at start, on a server) and saved with
 the dataset each time its writes are written into a new checkpoint. A server that starts again
