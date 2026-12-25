@@ -1640,7 +1640,7 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .records-cell-editor .form-datetime > * { width: auto; }
 /* A list of values is wider than a narrow cell: over the cells beside it. */
 .records .tabulator .tabulator-row .tabulator-cell:has(.records-cell-editor > select) { overflow: visible; z-index: 5; }
-.records .records-cell-editor > select { min-width: 150px; background: var(--surface); outline: 2px solid var(--brand); }
+.records .tabulator .tabulator-row .tabulator-cell .records-cell-editor > select { min-width: 150px; background: var(--surface); outline: 2px solid var(--brand); }
 .records-cell-choices { min-width: 150px; }
 /* A list's lines with the values to add under them: over the rows below. */
 .records .tabulator .tabulator-row .tabulator-cell:has(.records-cell-choices) { overflow: visible; z-index: 5; }
