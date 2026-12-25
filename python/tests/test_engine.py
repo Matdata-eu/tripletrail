@@ -234,3 +234,31 @@ def test_language_tags_are_written_as_rfc_5646():
     assert b'"colour"@en-GB' in ox.serialize(iter(e), format=ox.RdfFormat.N_QUADS)
     results = e.query("SELECT ?l { ?s ?p ?l }").serialize(format=ox.QueryResultsFormat.JSON)
     assert b'"en-GB"' in results
+
+
+def test_results_in_another_thread():
+    # #2039: a panic, which `except Exception` did not catch.
+    from concurrent.futures import ThreadPoolExecutor
+
+    e = Engine()
+    e.update("INSERT DATA { <urn:a> <urn:p> 1, 2 }")
+    select, construct = "SELECT ?o { ?s ?p ?o }", "CONSTRUCT WHERE { ?s ?p ?o }"
+    with ThreadPoolExecutor(1) as pool:
+        for q in (select, construct):
+            assert len(pool.submit(lambda: list(e.query(q))).result()) == 2
+            result = pool.submit(e.query, q).result()
+            for read in (lambda: list(result), lambda: result.serialize(format=ox.RdfFormat.TURTLE if q == construct else ox.QueryResultsFormat.JSON)):
+                with pytest.raises(RuntimeError, match="asyncio.to_thread"):
+                    read()
+            # Its own thread still can.
+            assert len(pool.submit(list, result).result()) == 2
+        # Let go of here, unread: the store can be written, and the pool's thread goes on.
+        del result
+        for _ in range(20):
+            pool.submit(e.query, select).result()
+        e.update("DELETE WHERE { ?s ?p ?o }")
+        assert len(pool.submit(lambda: list(e.query(select))).result()) == 0
+        # A parsed result is not tied to a thread.
+        json = b'{"head":{"vars":["o"]},"results":{"bindings":[{"o":{"type":"literal","value":"x"}}]}}'
+        parsed = pool.submit(ox.parse_query_results, json, ox.QueryResultsFormat.JSON).result()
+        assert [v.value for v in parsed.variables] == ["o"] and len(list(parsed)) == 1

@@ -250,7 +250,7 @@ impl PyDataset {
     }
 }
 
-#[pyclass(unsendable, module = "tripletrail")]
+#[pyclass(module = "tripletrail")]
 pub struct QuadIter {
     inner: std::vec::IntoIter<Quad>,
 }

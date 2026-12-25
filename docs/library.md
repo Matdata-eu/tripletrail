@@ -208,7 +208,9 @@ const { variables, rows, incomplete } = await kg.select("SELECT * { ?s ?p ?o }")
 
 Query options: `defaultGraphs`, `namedGraphs` (the protocol's `default-graph-uri` and
 `named-graph-uri`), `timeout` (seconds), `maxRows`, `partial`, `signal` (an `AbortSignal`).
-A refused request throws `TripleTrailError` with `status` and `body`. `toValue(term)` gives a
+A refused request throws `TripleTrailError` with `status` and `body`, and so does an answer that
+breaks off before its end. The error's `timedOut` is true when the query's timeout passed, before the
+answer began or during it. `toValue(term)` gives a
 number (a `bigint` for an integer beyond 2^53), a boolean or the text of a term, and
 `toValues(result)` does that for every row.
 

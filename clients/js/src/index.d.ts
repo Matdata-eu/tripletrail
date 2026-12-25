@@ -25,6 +25,8 @@ export function toValues(result: SelectResult): Record<string, Value | undefined
 export class TripleTrailError extends Error {
   status: number;
   body: string;
+  /** True when the query's timeout passed, before the answer began or during it. */
+  timedOut: boolean;
 }
 
 export interface ClientOptions {
