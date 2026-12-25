@@ -899,7 +899,9 @@ percent-encoded, so a customised set can override it by IRI) with:
 - per property a property shape: `sh:path`, `sh:name` (the property's label, else its local
   name), `sh:nodeKind`, `sh:datatype` or `sh:class` when the values agree (numbers of several
   datatypes, such as `12` and `3.5` in Turtle, give SHACL 1.2's list, `sh:datatype ( xsd:integer
-  xsd:decimal )`, and every reader takes the property as a number, #1715), `sh:in` for a code
+  xsd:decimal )`, and every reader takes the property as a number, #1715; `xsd:date` beside
+  `xsd:dateTime` gives `sh:datatype ( xsd:date xsd:dateTime )`, and every reader takes the
+  property as a date, #1839), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -1686,7 +1688,8 @@ curl -X POST -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/jso
   `new` and `gone`: results told apart by their
   [finding key](validation-and-reasoning.md#finding-keys) (focus node, path, value, source
   shape by its stable IRI, constraint component and severity). In the answer, a blank source
-  shape is written out, IRIs are as they are and other terms as in N-Triples. With them come `newByShape` (the 20 shapes with the most new results) and
+  shape is written out, IRIs are as they are and other terms as in N-Triples. The rows by shape
+  give a shape without an IRI a `label` too, its node shape and its name or path ("Section › Maximum speed", #1741). With them come `newByShape` (the 20 shapes with the most new results) and
   `newResults` (the first 20), `goneByShape` and `goneResults` (the same for gone results,
   of which the first 10,000 are kept to list), and `ms`. Results are counted as they are found, some 40 bytes
   for each distinct one (about 75 MB for 3 million results on 1 million nodes); past 4 million
@@ -5812,7 +5815,8 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   numbers by their value (#1751), as the OGC API's property filters. A facet lists each number
   once, written the shortest way (`400` for `400.0`). A range takes `{key}.min` and `{key}.max` (either may be left out),
   read as the facet's `sh:datatype` (numbers, or dates and times), and keeps the features with
-  a value within it. `{key}.missing=true` (#591; another value is `400`) keeps the features
+  a value within it. Where a property holds both dates and dates with a time (#1839), the range
+  compares their texts, and a `max` of a day keeps the times of that day. `{key}.missing=true` (#591; another value is `400`) keeps the features
   without a value of the facet, on the facets, the tiles and `/{ds}/tiles/features` alike;
   beside values or a range of the same facet it keeps the features with one of them or with
   none. A filtered collection's tiles are made and kept apart.
@@ -6003,7 +6007,8 @@ curl http://localhost:7878/kg/api/openapi.json
 - **Writes.** Records are written as they are read (a reference as `{"id": …}` or its IRI, a
   language map, JSON numbers, booleans and strings as literals of the key's `sh:datatype` (of a
   list of numeric ones the first that fits, whole numbers before decimals: `18` or `"18"` is an
-  `xsd:integer`, `3.5` an `xsd:decimal`, and `"heavy"` a 422), an
+  `xsd:integer`, `3.5` an `xsd:decimal`, and `"heavy"` a 422; of a list of dates and times
+  likewise, `"2026-12-24"` an `xsd:date` and `"2026-12-24T08:00:00Z"` an `xsd:dateTime`), an
   embedded object without `id` as a new blank node with its keys' values, of the key's
   `sh:class` when it gives no `type`):
   - `POST /{ds}/api/v1/{dataset}` makes a record, its IRI in `id`: 201 with the record and its

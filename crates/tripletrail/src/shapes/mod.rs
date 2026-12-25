@@ -278,11 +278,20 @@ fn all_numeric(datatypes: &[NamedNode]) -> bool {
             .all(|d| crate::idtree::is_numeric_datatype(d.as_ref()))
 }
 
-/// Orders numeric datatypes from the narrowest a number is read as: whole numbers, decimals,
-/// then floating point.
-fn number_width(datatype: &NamedNode) -> (u8, String) {
+/// Whether `datatypes` are those of dates, of dates with a time, or of both (#1839).
+fn all_dates(datatypes: &[NamedNode]) -> bool {
+    !datatypes.is_empty()
+        && datatypes
+            .iter()
+            .all(|d| [xsd::DATE, xsd::DATE_TIME, xsd::DATE_TIME_STAMP].contains(&d.as_ref()))
+}
+
+/// Orders the datatypes of numbers from the narrowest a number is read as: whole numbers,
+/// decimals, then floating point; and those of dates: a date, then one with a time.
+fn width(datatype: &NamedNode) -> (u8, String) {
     let width = match datatype.as_ref() {
-        xsd::INTEGER => 0,
+        xsd::INTEGER | xsd::DATE => 0,
+        xsd::DATE_TIME => 2,
         xsd::DECIMAL => 2,
         xsd::DOUBLE => 3,
         xsd::FLOAT => 4,
@@ -291,8 +300,9 @@ fn number_width(datatype: &NamedNode) -> (u8, String) {
     (width, datatype.as_str().to_owned())
 }
 
-/// The datatypes a property shape gives its values: its `sh:datatype`, or the numeric ones of
-/// a list (#1715), the narrowest first. Empty for none, and for a list of others.
+/// The datatypes a property shape gives its values: its `sh:datatype`, or those of a list of
+/// numeric ones (#1715) or of dates and times (#1839), the narrowest first. Empty for none, and
+/// for a list of others.
 pub fn datatypes_of(shapes: &Graph, property: NamedOrBlankNodeRef<'_>) -> Vec<NamedNode> {
     let mut cell = match shapes.object_for_subject_predicate(property, &sh("datatype")) {
         Some(TermRef::NamedNode(n)) if n != rdf::NIL => return vec![n.into_owned()],
@@ -311,21 +321,23 @@ pub fn datatypes_of(shapes: &Graph, property: NamedOrBlankNodeRef<'_>) -> Vec<Na
             _ => break,
         }
     }
-    if out.len() > 1 && !all_numeric(&out) {
+    if out.len() > 1 && !all_numeric(&out) && !all_dates(&out) {
         return Vec::new();
     }
-    out.sort_by_key(number_width);
+    out.sort_by_key(width);
     out.dedup();
     out
 }
 
 /// The one datatype that says what kind of values `datatypes` ([`datatypes_of`]) are: the
-/// only one, or for several numeric ones the type that holds them all.
+/// only one, or for several numeric ones the type that holds them all, and for dates with and
+/// without a time `xsd:dateTime`.
 pub fn common_datatype(datatypes: &[NamedNode]) -> Option<NamedNode> {
     let widest = match datatypes {
         [] => return None,
         [one] => return Some(one.clone()),
-        many => many.iter().map(|d| number_width(d).0).max()?,
+        many if all_dates(many) => return Some(xsd::DATE_TIME.into_owned()),
+        many => many.iter().map(|d| width(d).0).max()?,
     };
     Some(
         match widest {
@@ -635,10 +647,11 @@ fn property_shape_of(
             property.datatypes.iter().map(|(d, _)| d.clone()).collect();
         if let [one] = datatypes.as_slice() {
             add(graph, sh("datatype"), one.clone().into());
-        } else if all_numeric(&datatypes) {
+        } else if all_numeric(&datatypes) || all_dates(&datatypes) {
             // Whole numbers and decimals side by side, as Turtle's `12` and `3.5` are: still
-            // numbers (#1715), as SHACL 1.2's list of datatypes.
-            datatypes.sort_by_key(number_width);
+            // numbers (#1715), as SHACL 1.2's list of datatypes. Dates beside dates with a time
+            // are still dates (#1839).
+            datatypes.sort_by_key(width);
             let head = list(graph, datatypes.into_iter().map(Term::from));
             add(graph, sh("datatype"), head);
         }
@@ -1099,6 +1112,8 @@ mod tests {
             <urn:mixed> sh:datatype ( xsd:decimal xsd:integer ) .
             <urn:whole> sh:datatype ( xsd:int xsd:integer ) .
             <urn:floating> sh:datatype ( xsd:float xsd:integer ) .
+            <urn:dates> sh:datatype ( xsd:dateTime xsd:date ) .
+            <urn:years> sh:datatype ( xsd:gYear xsd:date ) .
             <urn:text> sh:datatype ( xsd:string xsd:integer ) .
             <urn:none> sh:minCount 1 .";
         let mut graph = Graph::new();
@@ -1117,6 +1132,8 @@ mod tests {
         assert_eq!(of("urn:mixed"), (is(xsd::INTEGER), is(xsd::DECIMAL)));
         assert_eq!(of("urn:whole"), (is(xsd::INTEGER), is(xsd::INTEGER)));
         assert_eq!(of("urn:floating"), (is(xsd::INTEGER), is(xsd::DOUBLE)));
+        assert_eq!(of("urn:dates"), (is(xsd::DATE), is(xsd::DATE_TIME)));
+        assert_eq!(of("urn:years"), (None, None));
         assert_eq!(of("urn:text"), (None, None));
         assert_eq!(of("urn:none"), (None, None));
     }

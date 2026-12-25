@@ -387,6 +387,9 @@ pub(crate) struct Facet {
     pub(crate) text: bool,
     /// `sh:datatype`: what a range's bounds are read as.
     pub(crate) datatype: Option<String>,
+    /// Whether the values are dates with and without a time (#1839), which SPARQL does not
+    /// compare with one another: a range then compares their texts.
+    pub(crate) mixed_dates: bool,
     /// `qudt:hasUnit`, as a symbol (`km/h`): the unit of a range's numbers.
     pub(crate) unit: Option<String>,
     /// `tts:colorClasses`: a range's classes when a map is coloured by it, low to high, each
@@ -1001,6 +1004,12 @@ fn queryables(
     })
 }
 
+/// Whether values of `datatypes` are dates with and without a time side by side (#1839).
+pub(crate) fn mixed_dates(datatypes: &[NamedNode]) -> bool {
+    use tripletrail::oxigraph::model::vocab::xsd;
+    datatypes.len() > 1 && datatypes.iter().any(|d| *d == xsd::DATE)
+}
+
 /// The names of a property shape by language (`None`: without one), the one for a reader whose
 /// language is not known first: without a language, else English (#1736).
 pub(crate) fn names_of(
@@ -1073,7 +1082,12 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
         },
     };
     out.insert("type".into(), kind.into());
-    if let Some(format) = format {
+    if mixed_dates(&datatypes_of(shapes, p)) {
+        out.insert(
+            "anyOf".into(),
+            json!([{ "format": "date" }, { "format": "date-time" }]),
+        );
+    } else if let Some(format) = format {
         out.insert("format".into(), format.into());
     }
     // Its unit (#1262), as OGC API Features Part 5's `x-ogc-unit`: `rd:unit` as written, else
@@ -2234,6 +2248,7 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
                         text: kind == TermRef::from(tts("Facet-Text").as_ref()),
                         datatype: common_datatype(&datatypes_of(shapes, p))
                             .map(|d| d.as_str().to_owned()),
+                        mixed_dates: mixed_dates(&datatypes_of(shapes, p)),
                         unit: match shapes.object_for_subject_predicate(
                             p,
                             &NamedNode::new_unchecked("http://qudt.org/schema/qudt/hasUnit"),
