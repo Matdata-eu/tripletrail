@@ -33,6 +33,7 @@ mod idstring;
 mod idtree;
 mod idvalue;
 pub mod language;
+mod lateral_scope;
 mod measures;
 mod misspelt;
 #[doc(hidden)]
@@ -2440,6 +2441,12 @@ impl Engine {
         // The caller's values in place of their variables (#1522), before the checks and
         // rewrites below read the query: they see the values, and the shortcuts apply.
         bindings::bind_query(&mut query, &std::mem::take(&mut options.substitutions))?;
+        // An outer variable that a sub-select under LATERAL does not see (#1997), for who asks.
+        if let Some(notes) = tripletrail_geo::mixed_crs_notes()
+            && let Some(text) = lateral_scope::warning(&query)
+        {
+            notes.note_query(text);
+        }
         // A misspelt TripleTrail function or property function is refused, naming the
         // nearest one (#723), rather than matching nothing or failing as unsupported.
         misspelt::check(
