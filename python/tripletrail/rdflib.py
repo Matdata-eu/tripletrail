@@ -134,7 +134,7 @@ class TripleTrailStore(Store):
         self._namespace_for_prefix: Dict[str, URIRef] = {}
         super().__init__(configuration, identifier)
 
-    def open(self, configuration: str, create: bool = False) -> Optional[int]:  # noqa: ARG002
+    def open(self, configuration: Any, create: bool = False) -> Optional[int]:  # noqa: ARG002
         if self._store is not None:
             raise ValueError("The open function should be called before any RDF operation")
         self._store = Engine(configuration)
@@ -196,7 +196,7 @@ class TripleTrailStore(Store):
         kwargs: Dict[str, Any] = (
             {"use_default_graph_as_union": True} if context is None else {"default_graph": to_tripletrail(context)}
         )
-        result = self._inner.query("SELECT (COUNT(DISTINCT TRIPLE(?s, ?p, ?o)) AS ?c) WHERE { ?s ?p ?o }", **kwargs)
+        result: Any = self._inner.query("SELECT (COUNT(DISTINCT TRIPLE(?s, ?p, ?o)) AS ?c) WHERE { ?s ?p ?o }", **kwargs)
         return int(next(result)[0].value)
 
     def contexts(self, triple: Optional[_Triple] = None) -> Generator[Graph, None, None]:
@@ -290,7 +290,7 @@ class TripleTrailStore(Store):
         namespace = self._namespace_for_prefix.pop(prefix)
         self._delete_from_namespace(namespace)
 
-    def _delete_from_namespace(self, namespace: str) -> None:
+    def _delete_from_namespace(self, namespace: URIRef) -> None:
         if namespace not in self._prefix_for_namespace:
             return
         prefix = self._prefix_for_namespace.pop(namespace)

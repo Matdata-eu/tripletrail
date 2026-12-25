@@ -326,6 +326,15 @@ jobs:
           maturin build --no-default-features --features geoparquet,postgres -o dist
           pip install dist/*.whl
           pytest tests
+      # The types of the Python package (#2042): its stub is as the compiled module is, and a
+      # program checks strictly. Not in python/, whose tripletrail/ has no compiled module.
+      - name: Types of the Python binding
+        working-directory: ${{ runner.temp }}
+        run: |
+          pip install mypy==2.5.0
+          python -m mypy.stubtest tripletrail
+          python -m mypy --strict -p tripletrail
+          python -m mypy --strict "$GITHUB_WORKSPACE/python/tests/typing/program.py"
       # Last, and also after a failure: a test that leaves its temporary folder behind fails the
       # job, before thousands of them fill a persistent runner's disk.
       - name: No temporary folders left behind

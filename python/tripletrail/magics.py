@@ -17,8 +17,11 @@ with the workspace's shapes as they are); on a dataset, give the shapes graph wi
 IPython is needed only for the magics.
 """
 
+from __future__ import annotations
+
 import html
 import shlex
+from typing import Any
 
 import tripletrail
 from tripletrail import remote
@@ -26,24 +29,24 @@ from tripletrail import remote
 _SHAPES = "urn:x-tripletrail:notebook:shapes"
 
 
-def _table(columns, rows):
+def _table(columns: list[str], rows: list[list[Any]]) -> Any:
     """`rows` (lists of values) as a DataFrame, or as a table that notebooks render."""
     try:
-        import pandas
+        import pandas  # type: ignore[import-untyped, import-not-found, unused-ignore]
     except ImportError:
         return _Table(columns, rows)
     return pandas.DataFrame(rows, columns=columns)
 
 
 class _Table:
-    def __init__(self, columns, rows):
+    def __init__(self, columns: list[str], rows: list[list[Any]]) -> None:
         self.columns = columns
         self.rows = rows
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.rows)
 
-    def _repr_html_(self):
+    def _repr_html_(self) -> str:
         head = "".join(f"<th>{html.escape(str(c))}</th>" for c in self.columns)
         body = "".join(
             "<tr>" + "".join(f"<td>{html.escape(_show(v))}</td>" for v in row) + "</tr>"
@@ -51,19 +54,19 @@ class _Table:
         )
         return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         lines = ["\t".join(map(str, self.columns))]
         lines += ["\t".join(_show(v) for v in row) for row in self.rows]
         return "\n".join(lines)
 
 
-def _show(value):
+def _show(value: Any) -> str:
     if value is None:
         return ""
     return str(value)
 
 
-def results_table(results):
+def results_table(results: Any) -> Any:
     """Query results (or a validation report) as a table: one column per variable, or
     subject / predicate / object for triples, or the report's results."""
     if isinstance(results, tripletrail.QueryBoolean):
@@ -80,11 +83,11 @@ def results_table(results):
                   [[t.subject, t.predicate, t.object] for t in triples])
 
 
-def _parse(line, options):
+def _parse(line: str, options: list[str]) -> tuple[str | None, dict[str, str]]:
     """`[TARGET] [--name value ...]`."""
     words = shlex.split(line)
     target = None
-    values = {}
+    values: dict[str, str] = {}
     i = 0
     while i < len(words):
         w = words[i]
@@ -104,7 +107,7 @@ def _parse(line, options):
     return target, values
 
 
-def _target(shell, name):
+def _target(shell: Any, name: str | None) -> Any:
     if name is None:
         if remote.default is None:
             raise ValueError("name an Engine or a client, or call tripletrail.connect first")
@@ -115,10 +118,10 @@ def _target(shell, name):
         raise ValueError(f"no variable {name}") from None
 
 
-def sparql(shell, line, cell):
+def sparql(shell: Any, line: str, cell: str) -> Any:
     target, options = _parse(line, ["step", "timeout", "out"])
     client = _target(shell, target)
-    kwargs = {}
+    kwargs: dict[str, Any] = {}
     if "timeout" in options:
         kwargs["timeout"] = float(options["timeout"])
     if "step" in options:
@@ -132,7 +135,7 @@ def sparql(shell, line, cell):
     return table
 
 
-def shacl(shell, line, cell):
+def shacl(shell: Any, line: str, cell: str) -> Any:
     target, options = _parse(line, ["data", "shapes", "out"])
     client = _target(shell, target)
     data = tripletrail.NamedNode(options["data"]) if "data" in options else None
@@ -162,11 +165,11 @@ def shacl(shell, line, cell):
     return table
 
 
-def load_ipython_extension(ipython):
-    def sparql_magic(line, cell):
+def load_ipython_extension(ipython: Any) -> None:
+    def sparql_magic(line: str, cell: str) -> Any:
         return sparql(ipython, line, cell)
 
-    def shacl_magic(line, cell):
+    def shacl_magic(line: str, cell: str) -> Any:
         return shacl(ipython, line, cell)
 
     sparql_magic.__doc__ = __doc__

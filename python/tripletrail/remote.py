@@ -7,6 +7,8 @@ with the `Engine` methods that make sense remotely (`query`, `explain`, `load`, 
 `ValidationReport`. Only the standard library is used (`urllib`).
 """
 
+from __future__ import annotations
+
 import http.client
 import json
 import os
@@ -14,6 +16,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import IO, TYPE_CHECKING, Any, Callable, Iterable, Mapping, Union, overload
+from typing import Literal as Literal_
 
 from tripletrail._tripletrail import (
     BlankNode,
@@ -21,9 +25,12 @@ from tripletrail._tripletrail import (
     Literal,
     NamedNode,
     Quad,
+    QueryBoolean,
     QueryResultsFormat,
+    QuerySolutions,
     RdfFormat,
     Triple,
+    Variable,
     parse,
     parse_query_results,
     serialize,
@@ -31,23 +38,45 @@ from tripletrail._tripletrail import (
 
 __all__ = ["connect", "RemoteError", "RemoteDataset", "Workspace", "RemoteValidationReport"]
 
+# Only for type checkers: annotations are not evaluated here.
+if TYPE_CHECKING:
+    _Path = Union[str, os.PathLike[str]]
+    _Input = Union[bytes, str, IO[bytes], IO[str]]
+    _Output = Union[_Path, IO[bytes]]
+    _Graph = Union[NamedNode, DefaultGraph, str]
+    # Of a variable (or its name) to a term.
+    _Substitutions = Union[dict[Variable, Any], dict[str, Any]]
+
 _SH = "http://www.w3.org/ns/shacl#"
 
 #: The client `connect` returned last: the target of the notebook magics when they name none.
-default = None
+default: RemoteDataset | Workspace | None = None
 
 
 class RemoteError(RuntimeError):
     """An answer of the server other than success: `status` and the server's `message`."""
 
-    def __init__(self, status, message, url=None):
+    def __init__(self, status: int, message: str, url: str | None = None) -> None:
         super().__init__(f"{status}: {message}" if message else str(status))
         self.status = status
         self.message = message
         self.url = url
 
 
-def connect(url, workspace=None, *, dataset=None, token=None, create=False, timeout=None):
+@overload
+def connect(
+    url: str, workspace: str, *, dataset: None = None, token: str | None = None, create: bool = False,
+    timeout: float | None = None,
+) -> Workspace: ...
+@overload
+def connect(
+    url: str, workspace: None = None, *, dataset: str, token: str | None = None, create: bool = False,
+    timeout: float | None = None,
+) -> RemoteDataset: ...
+def connect(
+    url: str, workspace: str | None = None, *, dataset: str | None = None, token: str | None = None,
+    create: bool = False, timeout: float | None = None,
+) -> RemoteDataset | Workspace:
     """Connects to the TripleTrail server at `url` (e.g. `http://localhost:7878`).
 
     With `workspace` (its id or name), a `Workspace`; `create=True` makes one by that name when
@@ -61,21 +90,27 @@ def connect(url, workspace=None, *, dataset=None, token=None, create=False, time
     if token is None:
         token = os.environ.get("TRIPLETRAIL_TOKEN")
     http = _Http(url, token, timeout)
+    client: RemoteDataset | Workspace
     if dataset is not None:
         client = RemoteDataset(http, dataset)
     else:
+        assert workspace is not None  # checked above
         client = Workspace._open(http, workspace, create)
     default = client
     return client
 
 
 class _Http:
-    def __init__(self, url, token, timeout):
+    def __init__(self, url: str, token: str | None, timeout: float | None) -> None:
         self.url = url.rstrip("/")
         self.token = token
         self.timeout = timeout
 
-    def request(self, method, path, *, params=None, data=None, headers=None, form=None):
+    def request(
+        self, method: str, path: str, *, params: Mapping[str, Any] | None = None,
+        data: bytes | str | None = None, headers: Mapping[str, str] | None = None,
+        form: dict[str, str] | list[tuple[str, Any]] | None = None,
+    ) -> tuple[bytes, str]:
         url = self.url + path
         if params:
             url += "?" + urllib.parse.urlencode(
@@ -118,14 +153,14 @@ class _Http:
                 raise TimeoutError(message) from None
             raise RemoteError(e.code, message, url) from None
 
-    def json(self, method, path, *, headers=None, **kwargs):
+    def json(self, method: str, path: str, *, headers: Mapping[str, str] | None = None, **kwargs: Any) -> Any:
         headers = dict(headers or {}, Accept="application/json")
         body, _ = self.request(method, path, headers=headers, **kwargs)
         return json.loads(body) if body else None
 
 
 # Terms of SPARQL JSON results.
-def _term(t):
+def _term(t: Any) -> Any:
     if t is None:
         return None
     kind = t["type"]
@@ -145,7 +180,7 @@ def _term(t):
     raise ValueError(f"unknown term type {kind}")
 
 
-def _rdf_format(format, path=None):
+def _rdf_format(format: RdfFormat | str | None, path: str | os.PathLike[str] | None = None) -> RdfFormat:
     if format is None:
         if path is None:
             raise ValueError("give a format")
@@ -162,7 +197,7 @@ def _rdf_format(format, path=None):
     return found
 
 
-def _read_input(input, path):
+def _read_input(input: _Input | None, path: str | os.PathLike[str] | None) -> bytes:
     if path is not None:
         with open(path, "rb") as f:
             return f.read()
@@ -170,13 +205,13 @@ def _read_input(input, path):
         return input.encode()
     if isinstance(input, (bytes, bytearray)):
         return bytes(input)
-    if hasattr(input, "read"):
+    if input is not None and hasattr(input, "read"):
         data = input.read()
         return data.encode() if isinstance(data, str) else data
     raise TypeError("give input (bytes, str or a file object) or path")
 
 
-def _write_output(data, output):
+def _write_output(data: bytes, output: _Output | None) -> bytes | None:
     if output is None:
         return data
     if hasattr(output, "write"):
@@ -187,7 +222,7 @@ def _write_output(data, output):
     return None
 
 
-def _graph_param(graph):
+def _graph_param(graph: NamedNode | DefaultGraph | str | None) -> str | None:
     if graph is None or isinstance(graph, DefaultGraph):
         return None
     if isinstance(graph, NamedNode):
@@ -195,16 +230,24 @@ def _graph_param(graph):
     return str(graph)
 
 
-class QueryTriples(list):
+class QueryTriples(list[Triple]):
     """The triples of a CONSTRUCT or DESCRIBE answered by a server: a list of `Triple`."""
 
-    def serialize(self, output=None, format=None):
+    @overload
+    def serialize(self, output: None = None, format: RdfFormat | str | None = None) -> bytes: ...
+    @overload
+    def serialize(
+        self, output: _Output | None, format: RdfFormat | str | None = None
+    ) -> bytes | None: ...
+    def serialize(
+        self, output: _Output | None = None, format: RdfFormat | str | None = None
+    ) -> bytes | None:
         """Writes the triples (`format`: a `RdfFormat`, N-Triples by default) to `output`, or
         returns them as bytes."""
         format = _rdf_format(format) if format is not None else RdfFormat.N_TRIPLES
         return serialize(list(self), output, format)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<QueryTriples {len(self)} triples>"
 
 
@@ -215,12 +258,12 @@ class RemoteValidationReport:
     `messages`, `shape_iri`, `key`), `shape_counts`, `summary`, `coverage` (workspaces), `triples()` and `serialize()` (the
     W3C report, fetched when first asked for)."""
 
-    def __init__(self, answer, fetch_report):
-        self.conforms = answer["conforms"]
-        self.truncated = answer.get("truncated", False)
-        self.result_count = answer.get("resultCount", len(answer.get("results", [])))
-        self.coverage = answer.get("coverage")
-        self.results = []
+    def __init__(self, answer: dict[str, Any], fetch_report: Callable[[], bytes]) -> None:
+        self.conforms: bool = answer["conforms"]
+        self.truncated: bool = answer.get("truncated", False)
+        self.result_count: int = answer.get("resultCount", len(answer.get("results", [])))
+        self.coverage: dict[str, Any] | None = answer.get("coverage")
+        self.results: list[dict[str, Any]] = []
         for r in answer.get("results", []):
             # The server gives the texts, without their languages (#1711).
             messages = [Literal(m) if isinstance(m, str) else _term(m) for m in r.get("messages", [])]
@@ -238,7 +281,7 @@ class RemoteValidationReport:
                     "key": r.get("key"),
                 }
             )
-        self.shape_counts = [
+        self.shape_counts: list[dict[str, Any]] = [
             {
                 "shape": _term(c["shape"]),
                 "shape_iri": c.get("shapeIri"),
@@ -252,7 +295,7 @@ class RemoteValidationReport:
             for c in answer.get("shapes", [])
         ]
         s = answer.get("summary")
-        self.summary = None if s is None else {
+        self.summary: dict[str, Any] | None = None if s is None else {
             "results": s["results"],
             "failing_focus_nodes": s["failingFocusNodes"],
             "by_severity": {_term(b["severity"]).value: b["results"] for b in s["bySeverity"]},
@@ -272,37 +315,52 @@ class RemoteValidationReport:
             ],
         }
         self._fetch_report = fetch_report
-        self._triples = None
+        self._triples: list[Triple] | None = None
 
-    def __len__(self):
+    def __len__(self) -> int:
         return self.result_count
 
-    def triples(self):
+    def triples(self) -> list[Triple]:
         """The report's triples, as `Triple`s."""
         if self._triples is None:
             data = self._fetch_report()
             self._triples = [q.triple for q in parse(data, RdfFormat.N_TRIPLES)]
         return list(self._triples)
 
-    def serialize(self, output=None, format=None):
+    @overload
+    def serialize(self, output: None = None, format: RdfFormat | str | None = None) -> bytes: ...
+    @overload
+    def serialize(
+        self, output: _Output | None, format: RdfFormat | str | None = None
+    ) -> bytes | None: ...
+    def serialize(
+        self, output: _Output | None = None, format: RdfFormat | str | None = None
+    ) -> bytes | None:
         """Writes the W3C validation report (`format`: a `RdfFormat`, media type or extension;
         Turtle by default) to `output`, or returns it as bytes."""
         format = _rdf_format(format) if format is not None else RdfFormat.TURTLE
         return serialize(self.triples(), output, format, prefixes={"sh": _SH})
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<ValidationReport conforms={self.conforms} results={len(self)}>"
 
 
 class _Client:
-    def __init__(self, http):
+    def __init__(self, http: _Http) -> None:
         self._http = http
 
-    def _sparql_path(self, step=None):
+    def _sparql_path(self, step: int | None = None) -> str:
         raise NotImplementedError
 
-    def query(self, query, *, timeout=None, default_graph=None, named_graphs=None, step=None,
-              substitutions=None):
+    def _explain_path(self) -> str:
+        raise NotImplementedError
+
+    def query(
+        self, query: str, *, timeout: float | None = None,
+        default_graph: _Graph | Iterable[_Graph] | None = None,
+        named_graphs: _Graph | Iterable[_Graph] | None = None, step: int | None = None,
+        substitutions: _Substitutions | None = None,
+    ) -> QuerySolutions | QueryBoolean | QueryTriples:
         """Runs a SPARQL query on the server: `QuerySolutions`, `QueryBoolean` or
         `QueryTriples` (a list of `Triple`), as `Engine.query`. Past `timeout` seconds,
         `TimeoutError`. `default_graph` and `named_graphs` (IRIs) set the dataset of the query
@@ -326,7 +384,7 @@ class _Client:
             return QueryTriples(q.triple for q in parse(body, RdfFormat.N_TRIPLES))
         return parse_query_results(body, QueryResultsFormat.JSON)
 
-    def explain(self, query):
+    def explain(self, query: str) -> str:
         """The plan of a query, with row counts and timings, as JSON text (as `Engine.explain`)."""
         body, _ = self._http.request(
             "POST", self._explain_path(), form=[("query", query)],
@@ -335,9 +393,9 @@ class _Client:
         return body.decode()
 
 
-def _substitutions(substitutions):
+def _substitutions(substitutions: _Substitutions | None) -> list[tuple[str, Any]]:
     """`substitutions` as the SPARQL Protocol's `$name=<term>` parameters (N-Triples terms)."""
-    form = []
+    form: list[tuple[str, Any]] = []
     for variable, value in (substitutions or {}).items():
         name = (variable if isinstance(variable, str) else variable.value).lstrip("?$")
         if isinstance(value, str):
@@ -350,7 +408,7 @@ def _substitutions(substitutions):
     return form
 
 
-def _as_list(value):
+def _as_list(value: Any) -> list[Any]:
     if value is None:
         return []
     if isinstance(value, (list, tuple, set)):
@@ -362,20 +420,23 @@ class RemoteDataset(_Client):
     """A dataset of a TripleTrail (or Fuseki-compatible) server: the SPARQL Protocol and the
     Graph Store Protocol."""
 
-    def __init__(self, http, name):
+    def __init__(self, http: _Http, name: str) -> None:
         super().__init__(http)
         self.name = name
-        self._base = "/" + urllib.parse.quote(name)
+        self._base: str = "/" + urllib.parse.quote(name)
 
-    def _sparql_path(self, step=None):
+    def _sparql_path(self, step: int | None = None) -> str:
         if step is not None:
             raise ValueError("step= is for workspaces")
         return self._base + "/sparql"
 
-    def _explain_path(self):
+    def _explain_path(self) -> str:
         return self._base + "/explain"
 
-    def update(self, update, *, timeout=None, substitutions=None):
+    def update(
+        self, update: str, *, timeout: float | None = None,
+        substitutions: _Substitutions | None = None,
+    ) -> dict[str, int] | None:
         """Runs a SPARQL update on the dataset. `substitutions` binds variables of its
         `DELETE`/`INSERT … WHERE` operations, templates included, as in `query`. Returns what
         it changed, net, as `{"added": n, "removed": m}`, or None when the server does not say
@@ -391,7 +452,11 @@ class RemoteDataset(_Client):
         counts = json.loads(body) if body else {}
         return counts if "added" in counts else None
 
-    def load(self, input=None, format=None, *, path=None, base_iri=None, to_graph=None):
+    def load(
+        self, input: _Input | None = None, format: RdfFormat | str | None = None, *,
+        path: str | os.PathLike[str] | None = None, base_iri: str | None = None,
+        to_graph: _Graph | None = None,
+    ) -> None:
         """Adds RDF (bytes, str, a file object, or `path`) to the dataset, in `to_graph` or the
         default graph (Graph Store Protocol `POST`). `format`: a `RdfFormat`, media type or
         extension (from `path` if omitted)."""
@@ -401,7 +466,7 @@ class RemoteDataset(_Client):
         params = {"graph": graph} if graph else ({} if format.supports_datasets else {"default": ""})
         if base_iri is not None:
             # The server resolves against the graph; base IRIs are for the parser here.
-            quads = parse(data, format, base_iri=base_iri)
+            quads: Any = parse(data, format, base_iri=base_iri)
             if format.supports_datasets:
                 format = RdfFormat.N_QUADS
             else:
@@ -412,12 +477,26 @@ class RemoteDataset(_Client):
             headers={"Content-Type": format.media_type},
         )
 
-    def dump(self, output=None, format=None, *, from_graph=None):
+    @overload
+    def dump(
+        self, output: None = None, format: RdfFormat | str | None = None, *,
+        from_graph: _Graph | None = None,
+    ) -> bytes: ...
+    @overload
+    def dump(
+        self, output: _Output | None, format: RdfFormat | str | None = None, *,
+        from_graph: _Graph | None = None,
+    ) -> bytes | None: ...
+    def dump(
+        self, output: _Output | None = None, format: RdfFormat | str | None = None, *,
+        from_graph: _Graph | None = None,
+    ) -> bytes | None:
         """Writes a graph (`from_graph`, or the default graph with `DefaultGraph()`) or the whole
         dataset to `output`, or returns it as bytes. `format`: N-Triples for a graph and N-Quads
         for the dataset by default."""
         if from_graph is None:
-            params, default = {}, RdfFormat.N_QUADS
+            params: dict[str, str | None] = {}
+            default = RdfFormat.N_QUADS
         elif isinstance(from_graph, DefaultGraph):
             params, default = {"default": ""}, RdfFormat.N_TRIPLES
         else:
@@ -428,7 +507,9 @@ class RemoteDataset(_Client):
         )
         return _write_output(body, output)
 
-    def validate(self, shapes_graph, *, data_graph=None, timeout=None):
+    def validate(
+        self, shapes_graph: _Graph, *, data_graph: _Graph | None = None, timeout: float | None = None,
+    ) -> RemoteValidationReport:
         """Validates `data_graph` (the default graph if omitted) against the shapes of the
         named graph `shapes_graph`, on the server, without writing to the dataset."""
         params = {
@@ -439,14 +520,16 @@ class RemoteDataset(_Client):
         path = "/$/datasets/" + urllib.parse.quote(self.name) + "/validate"
         answer = self._http.json("GET", path, params=dict(params, limit=1_000_000))
 
-        def report():
+        def report() -> bytes:
             return self._http.request(
                 "GET", path, params=params, headers={"Accept": "application/n-triples"}
             )[0]
 
         return RemoteValidationReport(answer, report)
 
-    def infer(self, shapes_graph, *, data_graph=None, timeout=None):
+    def infer(
+        self, shapes_graph: _Graph, *, data_graph: _Graph | None = None, timeout: float | None = None,
+    ) -> list[Triple]:
         """What the SHACL-AF rules of `shapes_graph` infer from `data_graph`, as a list of
         `Triple` (the dataset is not changed)."""
         params = {
@@ -460,7 +543,7 @@ class RemoteDataset(_Client):
         )
         return [q.triple for q in parse(body, RdfFormat.N_TRIPLES)]
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<RemoteDataset {self.name} at {self._http.url}>"
 
 
@@ -471,14 +554,14 @@ class Workspace(_Client):
     by updates, unless it is an overlay of a dataset (`overlay`): then updates change it, and
     never the dataset. What is done here shows in the workbench at `url`."""
 
-    def __init__(self, http, info):
+    def __init__(self, http: _Http, info: dict[str, Any]) -> None:
         super().__init__(http)
-        self.id = info["id"]
-        self.name = info.get("name")
-        self._base = "/$/workspaces/" + self.id
+        self.id: str = info["id"]
+        self.name: str | None = info.get("name")
+        self._base: str = "/$/workspaces/" + self.id
 
     @classmethod
-    def _open(cls, http, workspace, create):
+    def _open(cls, http: _Http, workspace: str, create: bool) -> Workspace:
         listed = http.json("GET", "/$/workspaces")["workspaces"]
         found = [w for w in listed if w["id"] == workspace] or [
             w for w in listed if w.get("name") == workspace
@@ -496,41 +579,46 @@ class Workspace(_Client):
         return cls(http, made)
 
     @property
-    def url(self):
+    def url(self) -> str:
         """The workspace in the workbench."""
         return f"{self._http.url}/$/ui/workbench/{self.id}"
 
-    def _sparql_path(self, step=None):
+    def _sparql_path(self, step: int | None = None) -> str:
         if step is None:
             return self._base + "/sparql"
         return f"{self._base}/pipeline/{int(step)}/sparql"
 
-    def _explain_path(self):
+    def _explain_path(self) -> str:
         return self._base + "/explain"
 
-    def info(self):
+    def info(self) -> dict[str, Any]:
         """The workspace: its files with their sizes and triples, graphs, expiry."""
-        return self._http.json("GET", self._base)
+        info: dict[str, Any] = self._http.json("GET", self._base)
+        return info
 
-    def files(self):
+    def files(self) -> list[str]:
         """The paths of its files."""
         return [f["path"] for f in self.info()["files"]]
 
-    def read_file(self, path):
+    def read_file(self, path: str) -> str:
         """A file's text."""
-        return self._http.request("GET", self._base + "/files/" + _file_path(path))[0].decode()
+        text, _ = self._http.request("GET", self._base + "/files/" + _file_path(path))
+        return text.decode()
 
-    def write_file(self, path, text):
+    def write_file(self, path: str, text: str) -> None:
         """Writes a file (replacing it); an RDF file that does not parse is refused."""
         self._http.request(
             "PUT", self._base + "/files/" + _file_path(path), data=text,
             headers={"Content-Type": "text/plain; charset=utf-8"},
         )
 
-    def delete_file(self, path):
+    def delete_file(self, path: str) -> None:
         self._http.request("DELETE", self._base + "/files/" + _file_path(path))
 
-    def update(self, update, *, timeout=None, substitutions=None):
+    def update(
+        self, update: str, *, timeout: float | None = None,
+        substitutions: _Substitutions | None = None,
+    ) -> None:
         """Runs a SPARQL update on an overlay's store (see `overlay`), with `substitutions` as
         in `RemoteDataset.update`. A plain workspace's store holds what its files hold: put the
         update in updates/ (write_file) and run it as a pipeline step instead."""
@@ -548,7 +636,7 @@ class Workspace(_Client):
                 ) from e
             raise
 
-    def overlay(self, dataset=None):
+    def overlay(self, dataset: str | None = None) -> Any:
         """Makes the workspace an overlay of `dataset`: its store reads the whole dataset as
         it is now, read only, and keeps its own changes (updates, pipeline steps) apart; the
         dataset is never written. Taking a dataset again drops the changes. Without
@@ -560,22 +648,26 @@ class Workspace(_Client):
             headers={"Content-Type": "application/json"},
         )
 
-    def patch(self, format="rdf-patch"):
+    def patch(self, format: str = "rdf-patch") -> str:
         """The overlay's changes: an RDF Patch (`rdf-patch`), or the `added` or `removed`
         quads as N-Quads, for an explicit, reviewed apply to the dataset."""
         return self._http.request(
             "GET", self._base + "/overlay/patch", params={"format": format}
         )[0].decode()
 
-    def drop_changes(self):
+    def drop_changes(self) -> None:
         """Drops the overlay's changes: back to the dataset as taken."""
         self._http.request("DELETE", self._base + "/overlay/changes")
 
-    def detach(self):
+    def detach(self) -> None:
         """Makes an overlay a plain workspace again (its changes go)."""
         self._http.request("DELETE", self._base + "/overlay")
 
-    def load(self, input=None, format=None, *, path=None, file=None, base_iri=None, to_graph=None):
+    def load(
+        self, input: _Input | None = None, format: RdfFormat | str | None = None, *,
+        path: str | os.PathLike[str] | None = None, file: str | None = None,
+        base_iri: str | None = None, to_graph: _Graph | None = None,
+    ) -> None:
         """Adds RDF to the workspace as a file of `data/` (the default graph): `file` names it
         (`data/` + the name of `path`, or `data/loaded.<ext>`, by default). It replaces a file
         of that name."""
@@ -598,12 +690,25 @@ class Workspace(_Client):
             headers={"Content-Type": format.media_type},
         )
 
-    def dump(self, output=None, format=None, *, from_graph=None, step=None):
+    @overload
+    def dump(
+        self, output: None = None, format: RdfFormat | str | None = None, *,
+        from_graph: _Graph | None = None, step: int | None = None,
+    ) -> bytes: ...
+    @overload
+    def dump(
+        self, output: _Output | None, format: RdfFormat | str | None = None, *,
+        from_graph: _Graph | None = None, step: int | None = None,
+    ) -> bytes | None: ...
+    def dump(
+        self, output: _Output | None = None, format: RdfFormat | str | None = None, *,
+        from_graph: _Graph | None = None, step: int | None = None,
+    ) -> bytes | None:
         """Writes the scratch store (or the store after pipeline step `step`) to `output`, or
         returns it as bytes: a graph (`from_graph`, `DefaultGraph()` for the default graph) in
         N-Triples, or all graphs in N-Quads, by default."""
         if from_graph is None:
-            rows = self.query(
+            rows: Any = self.query(
                 "SELECT ?s ?p ?o ?g WHERE { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } }",
                 step=step,
             )
@@ -617,11 +722,11 @@ class Workspace(_Client):
             where = "{ ?s ?p ?o }"
         else:
             where = f"{{ GRAPH <{_graph_param(from_graph)}> {{ ?s ?p ?o }} }}"
-        triples = self.query(f"CONSTRUCT {{ ?s ?p ?o }} WHERE {where}", step=step)
+        triples: Any = self.query(f"CONSTRUCT {{ ?s ?p ?o }} WHERE {where}", step=step)
         format = _rdf_format(format) if format is not None else RdfFormat.N_TRIPLES
         return serialize(list(triples), output, format)
 
-    def validate(self, *, rules=True, timeout=None):
+    def validate(self, *, rules: bool = True, timeout: float | None = None) -> RemoteValidationReport:
         """Validates the data, plus what the rules of `rules/` infer (`rules=False` for the data
         alone), against `shapes/`: a report with the attributes of `ValidationReport`, and
         `coverage` (classes no shape targets, shapes that matched nothing)."""
@@ -633,7 +738,7 @@ class Workspace(_Client):
         path = self._base + "/validate"
         body, _ = self._http.request("POST", path, form=form, headers={"Accept": "application/json"})
 
-        def report():
+        def report() -> bytes:
             return self._http.request(
                 "POST", path, form={k: v for k, v in form.items() if k != "limit"},
                 headers={"Accept": "application/n-triples"},
@@ -641,8 +746,20 @@ class Workspace(_Client):
 
         return RemoteValidationReport(json.loads(body), report)
 
-    def infer(self, *, max_iterations=None, include_existing=False, shapes=False,
-              provenance=False, timeout=None):
+    @overload
+    def infer(
+        self, *, max_iterations: int | None = None, include_existing: bool = False,
+        shapes: bool = False, provenance: Literal_[False] = False, timeout: float | None = None,
+    ) -> list[Triple]: ...
+    @overload
+    def infer(
+        self, *, max_iterations: int | None = None, include_existing: bool = False,
+        shapes: bool = False, provenance: Literal_[True], timeout: float | None = None,
+    ) -> list[tuple[Triple, dict[str, Any]]]: ...
+    def infer(
+        self, *, max_iterations: int | None = None, include_existing: bool = False,
+        shapes: bool = False, provenance: bool = False, timeout: float | None = None,
+    ) -> list[Triple] | list[tuple[Triple, dict[str, Any]]]:
         """What the rules of `rules/` (of `shapes/` with `shapes=True`) infer from the data, as
         a list of `Triple`. With `provenance=True`, a list of `(Triple, origin)` pairs, `origin`
         a dict (`kind`, `rule`, `shape`, `focus`, `pass`, `bindings`, terms as SPARQL JSON)."""
@@ -669,7 +786,7 @@ class Workspace(_Client):
         )
         return [q.triple for q in parse(body, RdfFormat.N_TRIPLES)]
 
-    def tests(self, names=None, *, record=False):
+    def tests(self, names: Iterable[str] | None = None, *, record: bool = False) -> Any:
         """Runs the workspace's tests (all, or those named): for each its `name`, `passed`,
         `missing` and `unexpected`."""
         params = {"record": "true"} if record else None
@@ -677,30 +794,33 @@ class Workspace(_Client):
         return self._http.json("POST", self._base + "/tests", params=params, data=body,
                                headers={"Content-Type": "application/json"})
 
-    def pipeline(self):
+    def pipeline(self) -> Any:
         """The steps of its `pipeline.yaml`, with what their last run did."""
         return self._http.json("GET", self._base + "/pipeline")
 
-    def run_pipeline(self, start=None, to=None, values=None):
+    def run_pipeline(
+        self, start: int | str | None = None, to: int | str | None = None,
+        values: dict[str, Any] | None = None,
+    ) -> Any:
         """Runs steps of its `pipeline.yaml` (from the first not run, failed or changed, to the
         last, by default; a step by number or name), as the workbench's Pipeline tab does."""
         body = {k: v for k, v in {"from": start, "to": to, "values": values}.items() if v is not None}
         return self._http.json("POST", self._base + "/pipeline", data=json.dumps(body),
                                headers={"Content-Type": "application/json"})
 
-    def step_endpoint(self, step):
+    def step_endpoint(self, step: int) -> tuple[str, str]:
         """`(base_url, dataset)` of the store a waiting python step works on, served as a
         Fuseki dataset (`{base_url}/{dataset}/sparql`, `/update`, `/data`): what code written
         as `function(base_url, dataset)` for Fuseki takes. A run of the pipeline stops at a
         python step and waits for its code; `complete_step` then takes what it left."""
         return f"{self._http.url}{self._base}/pipeline", str(int(step))
 
-    def complete_step(self, step):
+    def complete_step(self, step: int) -> Any:
         """Takes what the code of waiting python step `step` left in its store as the step's
         result; the next `run_pipeline` goes on from the step after it."""
         return self._http.json("POST", f"{self._base}/pipeline/{int(step)}/complete")
 
-    def run_step(self, step, function, **kwargs):
+    def run_step(self, step: int, function: Callable[..., Any], **kwargs: Any) -> Any:
         """Runs `function(base_url, dataset, **kwargs)` against the store of waiting python step
         `step` (see `step_endpoint`) and completes the step. Code that sends no token works
         only against a server that asks for none."""
@@ -708,21 +828,22 @@ class Workspace(_Client):
         function(base_url, dataset, **kwargs)
         return self.complete_step(step)
 
-    def history(self):
+    def history(self) -> list[dict[str, Any]]:
         """What clients other than the workbench ran against the workspace (this one too),
         newest first: each run's `op`, `client`, `text`, `status`, `ms` and `summary`. The
         workbench's History tab shows them, and opens a validation's report or an inference's
         triples with their why? (ask `infer(provenance=True)` for that)."""
-        return self._http.json("GET", self._base + "/history")["runs"]
+        runs: list[dict[str, Any]] = self._http.json("GET", self._base + "/history")["runs"]
+        return runs
 
-    def blame(self, subject, predicate, object):
+    def blame(self, subject: Any, predicate: Any, object: Any) -> Any:
         """Which steps of the last pipeline run added or removed the triple, and the file."""
         params = {"subject": str(subject), "predicate": str(predicate), "object": str(object)}
         return self._http.json("GET", self._base + "/pipeline/blame", params=params)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<Workspace {self.name or self.id} at {self._http.url}>"
 
 
-def _file_path(path):
+def _file_path(path: str) -> str:
     return "/".join(urllib.parse.quote(p) for p in str(path).strip("/").split("/"))

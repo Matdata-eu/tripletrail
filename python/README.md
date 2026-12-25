@@ -29,6 +29,10 @@ for row in e.query("""
 e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=600)
 ```
 
+The package has type information (`py.typed`), so mypy and editors know its classes and
+functions. As with pyoxigraph, `query` can return three kinds of result, and a checker wants to
+know which: `assert isinstance(rows, ox.QuerySolutions)`. The values of a row are `Any`.
+
 - `query(q, *, base_iri=None, prefixes=None, use_default_graph_as_union=False,
   default_graph=None, named_graphs=None, substitutions=None, timeout=None)`: as in pyoxigraph,
   `QuerySolutions` (rows indexable by name, `Variable` or position, `row.get(name, default)`;
@@ -315,4 +319,6 @@ cd python
 maturin develop --release                      # with on-disk stores (builds RocksDB)
 maturin develop --release --no-default-features  # in memory only, faster to build
 pytest tests
+# After `pip install mypy`, in a folder without the sources: the stub is as the module is.
+(cd /tmp && python -m mypy.stubtest tripletrail)
 ```

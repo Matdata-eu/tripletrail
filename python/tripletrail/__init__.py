@@ -9,6 +9,8 @@ The module also has pyoxigraph's classes and functions (`NamedNode`, `Literal`, 
 `import pyoxigraph as ox`; `Store` is the `Engine`.
 """
 
+from typing import Any
+
 from tripletrail._tripletrail import (
     BaseDirection,
     BlankNode,
@@ -31,7 +33,7 @@ from tripletrail._tripletrail import (
     ValidationReport,
     Variable,
     __version__,
-    diff,
+    diff as diff,
     parse,
     parse_query_results,
     serialize,
@@ -43,7 +45,7 @@ Store = Engine
 """pyoxigraph's name for the store: the same class as `Engine`."""
 
 
-def load_ipython_extension(ipython):
+def load_ipython_extension(ipython: Any) -> None:
     """`%load_ext tripletrail`: the `%%sparql` and `%%shacl` cell magics (see `tripletrail.magics`)."""
     from tripletrail.magics import load_ipython_extension as load
 
