@@ -5,7 +5,10 @@
 
 #[path = "support/listening.rs"]
 mod listening;
+#[path = "support/ports.rs"]
+mod ports;
 
+use ports::free_port;
 use serde_json::Value;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -806,15 +809,6 @@ fn a_promoted_replica_takes_writes_and_the_other_replicas_follow_it() {
     insert(&standby, "rep", 15, 16);
     wait_for(&late, "rep", 16);
     wait_for(&replica, "rep", 16);
-}
-
-/// A port free a moment ago.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// `tripletrail serve` with `args`, until dropped, on a port of its own (#1067); its base URL.
@@ -1944,4 +1938,18 @@ fn a_replica_says_when_it_lets_more_people_read_than_its_leader() {
     // With the leader's configuration it hides the graph, and has nothing to say.
     let (warnings, named) = follow("same", &["--auth-config", auth]);
     assert_eq!((warnings.len(), named), (0, 0), "{warnings:?}");
+}
+
+/// The ports of members that run at the same time differ (#2181).
+#[test]
+fn no_port_is_given_twice() {
+    let threads: Vec<_> = (0..8)
+        .map(|_| std::thread::spawn(|| (0..100).map(|_| free_port()).collect::<Vec<_>>()))
+        .collect();
+    let ports: Vec<u16> = threads
+        .into_iter()
+        .flat_map(|thread| thread.join().unwrap())
+        .collect();
+    let distinct: std::collections::HashSet<u16> = ports.iter().copied().collect();
+    assert_eq!(distinct.len(), ports.len());
 }
