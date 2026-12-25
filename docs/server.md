@@ -1051,9 +1051,10 @@ An entity of no declared class is valid in the period of each `time:hasTime` of 
 `dcat:startDate` or `schema:startDate` to its `dcat:endDate` or `schema:endDate`, and from its
 `schema:validFrom` to its `schema:validThrough`; one of a declared class only by its
 declaration. An entity with none of these is never valid at a time. With `?x a C` in the same
-group, and `C` declared, only `C`'s declaration is read. The OGC API's `datetime` keeps the
-features `tt:validDuring` keeps, so a collection with `tts:validity` or `tts:time` gives the
-same features for `datetime=2026-11-26` as `tt:validAt "2026-11-26"^^xsd:date` does. The
+group, and `C` declared, only `C`'s declaration is read. For a collection with `tts:validity` or `tts:time`, the map's
+`datetime=2026-11-26` keeps the features that `tt:validAt "2026-11-26"^^xsd:date` does. The OGC
+API's items keep those and the features without a time, as [its standard
+asks](#ogc-api--features). The
 declarations are read again when the pack, the own set or the [shapes in the
 data](#shapes-in-the-data) change; outside the server,
 `Engine::set_validity` takes them (`tripletrail::validity::declarations` reads a shapes graph).
@@ -5303,7 +5304,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   marked with `tts:time`: `tts:Time-Instant` (it holds then), or
   `tts:Time-Start` and `tts:Time-End` (a missing start or end leaves that side open, so work
   without an end still holds). An instant meets the filter when it is in the interval, a
-  start and end when the two overlap; a feature without any time is left out. Values and
+  start and end when the two overlap. A feature without a time (or without one that can be
+  read) is kept too, as Part 1 asks (requirement 26 C). `tt:validAt`, `tt:validDuring` and the
+  map's tiles and facets leave it out: they ask what is valid then, and nothing says that such a
+  feature is. So a map can count fewer features than `numberMatched` does. Values and
   bounds without a timezone are read at the dataset's `--time-offset` (UTC by default; RFC
   3339 asks for one in `datetime`), and a date with a timezone covers its day in that timezone.
   JSON-FG's `time` and the temporal extent read the `tts:time` marks. Generated shapes mark no

@@ -4028,7 +4028,8 @@ ex:WorksShape a sh:NodeShape ;
 ```
 
 The map's tiles and counts then take `datetime`, as the OGC API's items do: a day, or a span
-`start/end` with `..` for an open end. On 1 April only the first works are on, from 1 May
+`start/end` with `..` for an open end. (The two treat a feature without any time differently: the
+map leaves it out, and the OGC API keeps it, as its standard asks.) On 1 April only the first works are on, from 1 May
 none, and in July the second (it has no end):
 
 <!-- test: run -->
