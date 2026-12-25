@@ -3983,7 +3983,7 @@ fn serve(args: ServeArgs) -> Result<()> {
     }
     // Opened after binding, so liveness checks (/$/ping) answer while large datasets open.
     std::thread::spawn(move || {
-        let opened = (|| -> Result<Vec<String>> {
+        let open = || -> Result<Vec<String>> {
             let mut names = Vec::new();
             let mut first = true;
             for name in &datasets {
@@ -4113,7 +4113,11 @@ fn serve(args: ServeArgs) -> Result<()> {
                 handle.alias(alias, target);
             }
             Ok(names)
-        })();
+        };
+        // A panic (already on standard error) ends the process too: without this thread the
+        // datasets would be "still being opened" for ever.
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open))
+            .unwrap_or_else(|_| Err("an internal error, reported above".into()));
         match opened {
             Ok(names) => {
                 handle.set_starting(false);

@@ -914,7 +914,8 @@ percent-encoded, so a customised set can override it by IRI) with:
   datatypes, such as `12` and `3.5` in Turtle, give SHACL 1.2's list, `sh:datatype ( xsd:integer
   xsd:decimal )`, and every reader takes the property as a number, #1715; `xsd:date` beside
   `xsd:dateTime` gives `sh:datatype ( xsd:date xsd:dateTime )`, and every reader takes the
-  property as a date, #1839), `sh:in` for a code
+  property as a date, #1839; so do `xsd:gYear` and `xsd:gYearMonth` beside those or each other,
+  for dates known only to the year or the month, #2056), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -1430,7 +1431,8 @@ two requests:
     default graph (with `--union-default-graph`, all graphs). One graph is validated where it
     is, without a copy. Several graphs are validated as one: their union is made in a copy
     (by term id, sharing the store's quads, when the default graph is among them; otherwise
-    as a copy of their quads). An unknown graph answers `404`.
+    as a copy of their quads). An unknown graph answers `404`. The generated shapes are made from
+    the graphs that are validated (#2027), so a value in another graph is not missing to them.
   - `inferred=true` adds the graph that keeps the dataset's RDFS or OWL 2 RL entailment
     (`POST /$/datasets/{name}/entailment`, `--rdfs`, `--owl-rl`: see [Admin API](#admin-api)), so targets reach subclasses' instances; without one kept, `400`.
     SHACL rules (`sh:rule`) run during validation either way.
@@ -3729,7 +3731,8 @@ version.
     that only remove data (`DELETE DATA`, `DELETE WHERE`, `DELETE` without `INSERT`, `CLEAR`,
     `DROP`) still work, so the dataset can be brought back under. A write is checked before
     it starts: the one that crosses a quota completes. The terms of removed data stay in the
-    dictionary, so deleting data frees less memory than it held.
+    dictionary, so deleting data frees less memory than it held. A full disk under the server
+    is a `507` too: nothing of the write is kept.
 
   A limit isolates worker threads, not cores: to keep other datasets fast during a flood,
   the `maxConcurrent` of the heavy datasets together should stay below the server's cores.
@@ -6206,7 +6209,10 @@ curl http://localhost:7878/kg/api/openapi.json
   or with authentication a policy that may write those graphs; under row-level rules writes go
   through SPARQL only (403).
 - **`/{ds}/api/openapi.json`** (and **`openapi.yaml`**, the same as YAML) is an OpenAPI 3.1 definition made from the same shapes: a path
-  per dataset and per record, with their reads and writes, and a schema per dataset. A list
+  per dataset and per record, with their reads and writes, and three schemas per dataset: a
+  record as it is read (`Station`), the body of a `POST` or `PUT` (`StationInput`: the keys that
+  can be written, none required, a reference as an IRI or `{"id": …}`) and that of a `PATCH`
+  (`StationPatch`, where a key may also be `null`) (#2004). A list
   names every parameter it takes (`f`, `limit`, `offset`, `timeout`, `q` when the dataset
   has a label, `bbox` when it has a geometry, and a key filter per key), its answers in each
   format `f` names (`application/ld+json`, `application/json`, `application/geo+json` for a

@@ -2405,9 +2405,7 @@ impl Store {
             current.compact();
             let index = QuadIndex::from_sorter(sorter, Some(&current), Some(&steps));
             drop(current);
-            self.set_quads(index);
-            steps.since("sort", sorting);
-            self.write_load(writer, &steps)?;
+            self.write_load(index, writer, &steps, sorting)?;
             return Ok(added);
         }
         let mut ids = sorter.into_vec();
@@ -2442,9 +2440,7 @@ impl Store {
             ids.dedup();
             ids.retain(|q| !current.contains(q));
             current.merge_in(&ids);
-            self.set_quads(current);
-            steps.since("sort", sorting);
-            self.write_load(writer, &steps)?;
+            self.write_load(current, writer, &steps, sorting)?;
             self.merge_in_background(writer);
             return Ok(added);
         }
@@ -2452,9 +2448,7 @@ impl Store {
             ids.extend(current.iter());
         }
         let index = QuadIndex::from_quads(ids);
-        self.set_quads(index);
-        steps.since("sort", sorting);
-        self.write_load(writer, &steps)?;
+        self.write_load(index, writer, &steps, sorting)?;
         Ok(added)
     }
 
@@ -2490,22 +2484,37 @@ impl Store {
         Ok(added)
     }
 
-    /// Writes the checkpoint of a bulk load, if the store is on disk, timing its files.
+    /// Puts `index`, the quads after a bulk load, in place, and writes its checkpoint if the
+    /// store is on disk, timing its files. When that fails the store has the quads of before:
+    /// the load is refused, and the next checkpoint must not hold it.
     fn write_load(
         &self,
+        index: QuadIndex,
         writer: &mut Option<persist::Disk>,
         steps: &Arc<steps::Steps>,
+        sorting: std::time::Instant,
     ) -> Result<(), StoreError> {
-        if let Some(disk) = writer.as_mut() {
-            self.inner.load.set(LoadPhase::Writing);
-            let writing = std::time::Instant::now();
-            disk.mark_load()?;
+        let Some(disk) = writer.as_mut() else {
+            self.set_quads(index);
+            steps.since("sort", sorting);
+            return Ok(());
+        };
+        let before = self.inner.d().quads.read_unpoisoned().clone();
+        self.set_quads(index);
+        steps.since("sort", sorting);
+        self.inner.load.set(LoadPhase::Writing);
+        let writing = std::time::Instant::now();
+        let written = disk.mark_load().map_err(StoreError::from).and_then(|()| {
             disk.steps = Some(Arc::clone(steps));
             let written = self.checkpoint_with(disk, true);
             disk.steps = None;
-            written?;
-            steps.since("write", writing);
+            written
+        });
+        if let Err(e) = written {
+            self.set_quads(before);
+            return Err(e);
         }
+        steps.since("write", writing);
         Ok(())
     }
 
@@ -6409,6 +6418,71 @@ impl<'a> QueryableDataset<'a> for Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A write that a full disk refused is not there after a restart, whole or in part, and the
+    /// next one is as if it had never been.
+    #[test]
+    fn a_refused_write_is_not_there_after_a_restart() {
+        let quads = |from: usize, n: usize| -> Vec<Quad> {
+            (from..from + n)
+                .map(|i| {
+                    Quad::new(
+                        NamedNode::new_unchecked(format!("http://e/s{i}")),
+                        NamedNode::new_unchecked("http://e/p"),
+                        NamedNode::new_unchecked(format!("http://e/o{i}")),
+                        GraphName::DefaultGraph,
+                    )
+                })
+                .collect()
+        };
+        let insert = |store: &Store, quads: &[Quad]| {
+            store.transaction(|t| {
+                for q in quads {
+                    t.insert(q.as_ref());
+                }
+                Ok::<_, StoreError>(())
+            })
+        };
+        let full = |r: Result<(), StoreError>| matches!(r, Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::StorageFull);
+        let dir = tripletrail_testdir::tempdir("refused-write");
+        let held = |expected: usize| {
+            let store = Store::open(&dir).unwrap();
+            assert_eq!(store.len(), expected);
+            assert_eq!(store.iter().count(), expected);
+            store
+        };
+        let store = Store::open(&dir).unwrap();
+        insert(&store, &quads(0, 10)).unwrap();
+        // The log has room for some lines of the write, and for part of one.
+        for room in [0, 30, 1_000] {
+            persist::LOG_ROOM.set(Some(room));
+            assert!(full(insert(&store, &quads(100, 50))), "{room}");
+            persist::LOG_ROOM.set(None);
+            assert_eq!(store.len(), 10, "{room}");
+        }
+        // There is space again: writes go on without a restart.
+        insert(&store, &quads(10, 1)).unwrap();
+        // A bulk load is refused before its checkpoint, and is in no later one.
+        persist::LOG_ROOM.set(Some(0));
+        assert!(full(store.bulk_load_quads(quads(1_000, SMALL_LOAD + 1))));
+        persist::LOG_ROOM.set(None);
+        assert_eq!(store.len(), 11);
+        store.rewrite_checkpoint().unwrap();
+        insert(&store, &quads(11, 1)).unwrap();
+        drop(store);
+        let store = held(12);
+
+        // A sync that fails: the store takes no more writes, and forgets that one.
+        persist::FAIL_SYNC.set(true);
+        assert!(full(insert(&store, &quads(200, 5))));
+        assert!(full(insert(&store, &quads(300, 5))));
+        assert!(
+            store.rewrite_checkpoint().is_err(),
+            "a checkpoint would keep it"
+        );
+        drop(store);
+        held(12);
+    }
 
     /// #1563: a large commit folds its list of changes in place. What it returns is still
     /// what the log says, and a store opened from that log holds the same quads.

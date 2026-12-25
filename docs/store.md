@@ -447,8 +447,12 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   - Every commit is in the log and synced before it returns. The sync happens after the
     writer lock is let go (group commit, #709): commits that queued meanwhile append to the
     log too, and one sync covers them all. A commit is visible to readers once applied, up
-    to one sync before it returns. After a failed sync the store refuses writes until it is
-    reopened.
+    to one sync before it returns. A write that fails is not there after a reopen: what the
+    log has of a transaction that could not be written whole (a full disk) is taken out again
+    at once, and the next one is written in its place. After a failed sync, the transactions
+    that were not synced are taken out of the log, and the store refuses writes and
+    checkpoints until it is reopened; until then its readers still see them. A bulk load whose
+    checkpoint cannot be written is undone in memory too.
   - Bulk loads write a new checkpoint instead, except a load of at most 100,000 quads
     into a store that already holds data, which is logged like a transaction: posting a few
     triples to a large dataset does not rewrite it.

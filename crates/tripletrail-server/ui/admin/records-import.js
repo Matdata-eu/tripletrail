@@ -120,7 +120,7 @@
     if (!p) return "";
     const what = p.kind === "reference" ? "link to " + (p.target || "a record")
       : p.kind === "boolean" ? "yes / no"
-        : p.datatypes ? "date, with or without a time" // #1839
+        : p.datatypes ? (p.datatypes.some((d) => /#gYear/.test(d)) ? "date, month or year" : "date, with or without a time") // #1839, #2056
           : KINDS[local(p.datatype)] || (p.kind === "number" ? "number" : p.kind === "iri" ? "IRI" : "text");
     return [what, p.unit, p.required ? "required" : null].filter(Boolean).join(" · ");
   }
