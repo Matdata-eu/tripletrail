@@ -323,6 +323,13 @@ you choose another.
 Edit the query, **Preview** the triples it makes, and **Add to the graph** puts them in the
 named graph you give.
 
+A shapefile goes in as a zip of its files: at least the `.shp`, `.shx` and `.dbf`, and the
+`.cpg` that names the encoding of its text. Each record becomes a feature with its attributes
+and its geometry. When the zip holds more than one shapefile, choose which one to read above
+the triples. Coordinates are taken as longitude and latitude: for a shapefile in another
+coordinate system, add its code to the options in the query's `SERVICE` line, as
+`,geo.crs=EPSG:31370`.
+
 **Save as lift query** keeps the lift repeatable: it writes the query and the file into a
 Workbench workspace (`lift/stations.rq` and `lift/stations.csv`) and adds a `lift` step for
 the graph to its `pipeline.yaml`, so the pipeline lifts the next version of the file the same
@@ -390,6 +397,22 @@ name: `upload:stations.csv` is the same file, and any other location is refused.
 /rail/import/$id/preview` answers the triples without writing them, and `DELETE
 /rail/import/$id` forgets the file before the hour is up. See
 [the import API](../server.md#importing-files).
+
+A zipped shapefile is sent the same way. `tracks.zip` in the sample data holds two, and the
+first is read unless `&file=platforms.shp` names the other:
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/rail/import?name=tracks.zip' --data-binary @tracks.zip > tracks.json
+grep -o '"file":"[^"]*"\|"shapefiles":[^]]*]\|"class":"[^"]*"' tracks.json
+```
+
+<!-- test: output -->
+```text
+"file":"tracks.shp"
+"class":"https://data.example.org/src/tracks/Tracks"
+"shapefiles":["tracks.shp","platforms.shp"]
+```
 
 ## A database's own semantics
 
