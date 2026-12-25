@@ -909,7 +909,8 @@ percent-encoded, so a customised set can override it by IRI) with:
   datatypes, such as `12` and `3.5` in Turtle, give SHACL 1.2's list, `sh:datatype ( xsd:integer
   xsd:decimal )`, and every reader takes the property as a number, #1715; `xsd:date` beside
   `xsd:dateTime` gives `sh:datatype ( xsd:date xsd:dateTime )`, and every reader takes the
-  property as a date, #1839), `sh:in` for a code
+  property as a date, #1839; so do `xsd:gYear` and `xsd:gYearMonth` beside those or each other,
+  for dates known only to the year or the month, #2056), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key

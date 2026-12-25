@@ -1014,7 +1014,10 @@ fn queryables(
 /// Whether values of `datatypes` are dates with and without a time side by side (#1839).
 pub(crate) fn mixed_dates(datatypes: &[NamedNode]) -> bool {
     use tripletrail::oxigraph::model::vocab::xsd;
-    datatypes.len() > 1 && datatypes.iter().any(|d| *d == xsd::DATE)
+    datatypes.len() > 1
+        && datatypes
+            .iter()
+            .any(|d| [xsd::DATE, xsd::G_YEAR, xsd::G_YEAR_MONTH].contains(&d.as_ref()))
 }
 
 /// The names of a property shape by language (`None`: without one), the one for a reader whose
@@ -1095,11 +1098,24 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
         },
     };
     out.insert("type".into(), kind.into());
-    if mixed_dates(&datatypes_of(shapes, p)) {
-        out.insert(
-            "anyOf".into(),
-            json!([{ "format": "date" }, { "format": "date-time" }]),
-        );
+    let datatypes = datatypes_of(shapes, p);
+    if mixed_dates(&datatypes) {
+        // JSON Schema has no format for a month or a year.
+        let mut forms: Vec<Value> = Vec::new();
+        for d in &datatypes {
+            let form = match d.as_str().strip_prefix(XSD) {
+                Some("gYear") => json!({ "pattern": "^-?[0-9]{4,}(Z|[+-][0-9]{2}:[0-9]{2})?$" }),
+                Some("gYearMonth") => {
+                    json!({ "pattern": "^-?[0-9]{4,}-[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})?$" })
+                }
+                Some("date") => json!({ "format": "date" }),
+                _ => json!({ "format": "date-time" }),
+            };
+            if !forms.contains(&form) {
+                forms.push(form);
+            }
+        }
+        out.insert("anyOf".into(), forms.into());
     } else if let Some(format) = format {
         out.insert("format".into(), format.into());
     }

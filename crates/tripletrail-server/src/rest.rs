@@ -146,7 +146,8 @@ struct Field {
 }
 
 impl Field {
-    /// Whether its values are dates, some with a time and some without (#1839).
+    /// Whether its values are dates of several precisions: with and without a time (#1839), or
+    /// years and months too (#2056).
     fn dates_and_times(&self) -> bool {
         crate::ogc::mixed_dates(&self.several)
     }
