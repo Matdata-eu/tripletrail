@@ -18,12 +18,13 @@ pub enum MaxFlowAlgorithm {
     Dinic,
 }
 
-/// One arc of a flow problem.
+/// One arc of a flow problem. Capacities are whole numbers, which every algorithm here ends with;
+/// they are wide enough for a caller to scale decimals to them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FlowArc {
     pub tail: u32,
     pub head: u32,
-    pub capacity: i64,
+    pub capacity: i128,
     /// Cost per unit of flow (minimum-cost flow only).
     pub cost: f64,
 }
@@ -32,7 +33,7 @@ pub struct FlowArc {
 struct Residual {
     offsets: Vec<u32>,
     head: Vec<u32>,
-    cap: Vec<i64>,
+    cap: Vec<i128>,
     cost: Vec<f64>,
     twin: Vec<u32>,
 }
@@ -94,7 +95,7 @@ impl Residual {
     }
 
     #[inline]
-    fn push(&mut self, slot: usize, amount: i64) {
+    fn push(&mut self, slot: usize, amount: i128) {
         self.cap[slot] -= amount;
         let t = self.twin[slot] as usize;
         self.cap[t] += amount;
@@ -119,7 +120,7 @@ impl Residual {
         }
     }
 
-    fn dinic(&mut self, s: u32, t: u32) -> i64 {
+    fn dinic(&mut self, s: u32, t: u32) -> i128 {
         let n = self.n();
         let mut level = vec![NONE; n];
         let mut next = vec![0usize; n];
@@ -179,7 +180,7 @@ impl Residual {
         }
     }
 
-    fn edmonds_karp(&mut self, s: u32, t: u32) -> i64 {
+    fn edmonds_karp(&mut self, s: u32, t: u32) -> i128 {
         let n = self.n();
         let mut via = vec![usize::MAX; n];
         let mut total = 0;
@@ -206,7 +207,7 @@ impl Residual {
             if !found {
                 return total;
             }
-            let mut amount = i64::MAX;
+            let mut amount = i128::MAX;
             let mut v = t;
             while v != s {
                 let a = via[v as usize];
@@ -223,10 +224,10 @@ impl Residual {
         }
     }
 
-    fn push_relabel(&mut self, s: u32, t: u32) -> i64 {
+    fn push_relabel(&mut self, s: u32, t: u32) -> i128 {
         let n = self.n();
         let mut height = vec![0u32; n];
-        let mut excess = vec![0i64; n];
+        let mut excess = vec![0i128; n];
         let mut current: Vec<usize> = (0..n).map(|v| self.offsets[v] as usize).collect();
         let mut active = VecDeque::new();
         height[s as usize] = n as u32;
@@ -295,7 +296,7 @@ fn single_ends(
     let unbounded = arcs
         .iter()
         .map(|a| a.capacity.max(0))
-        .fold(1i64, |s, c| s.saturating_add(c));
+        .fold(1i128, |s, c| s.saturating_add(c));
     let mut n = n;
     let mut end = |ends: &[u32], out: bool, arcs: &mut Vec<FlowArc>| {
         if let [one] = ends {
@@ -327,7 +328,7 @@ pub fn max_flow(
     sources: &[u32],
     sinks: &[u32],
     algorithm: MaxFlowAlgorithm,
-) -> (i64, Vec<i64>) {
+) -> (i128, Vec<i128>) {
     let sinks: Vec<u32> = sinks
         .iter()
         .copied()
@@ -359,7 +360,7 @@ pub fn min_cost_max_flow(
     arcs: &[FlowArc],
     sources: &[u32],
     sinks: &[u32],
-) -> (i64, f64, Vec<i64>) {
+) -> (i128, f64, Vec<i128>) {
     let sinks: Vec<u32> = sinks
         .iter()
         .copied()
@@ -383,12 +384,12 @@ pub fn min_cost_max_flow(
 impl Residual {
     /// Augments along cheapest paths (queue-based Bellman-Ford, so negative residual costs are
     /// fine) until the sink is unreachable.
-    fn successive_shortest_paths(&mut self, s: u32, t: u32) -> (i64, f64) {
+    fn successive_shortest_paths(&mut self, s: u32, t: u32) -> (i128, f64) {
         let n = self.n();
         let mut dist = vec![f64::INFINITY; n];
         let mut via = vec![usize::MAX; n];
         let mut queued = vec![false; n];
-        let (mut flow, mut cost) = (0i64, 0.0);
+        let (mut flow, mut cost) = (0i128, 0.0);
         loop {
             dist.fill(f64::INFINITY);
             via.fill(usize::MAX);
@@ -417,7 +418,7 @@ impl Residual {
             if dist[t as usize].is_infinite() {
                 return (flow, cost);
             }
-            let mut amount = i64::MAX;
+            let mut amount = i128::MAX;
             let mut v = t;
             while v != s {
                 let a = via[v as usize];
@@ -438,7 +439,7 @@ impl Residual {
 
 /// Splits a flow into paths from `s` to `t`: `flows[i]` units on arc `i` of `arcs`
 /// (`(tail, head)`). Flow on cycles is dropped. Each path is a list of arc indices.
-fn decompose(n: usize, arcs: &[(u32, u32)], flows: &mut [i64], s: u32, t: u32) -> Vec<Vec<usize>> {
+fn decompose(n: usize, arcs: &[(u32, u32)], flows: &mut [i128], s: u32, t: u32) -> Vec<Vec<usize>> {
     let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, &(a, _)) in arcs.iter().enumerate() {
         if flows[i] > 0 {
@@ -502,19 +503,24 @@ pub fn edge_disjoint_paths(graph: &Graph, source: u32, target: u32) -> Vec<Path>
         return Vec::new();
     }
     let n = graph.num_vertices();
-    let mut arcs = Vec::with_capacity(graph.num_arcs());
-    let mut info = Vec::with_capacity(graph.num_arcs());
+    // One arc per edge and direction, the cheapest: an undirected edge with a reverse cost has
+    // two arcs each way (#2034).
+    let mut info: Vec<(u32, u32, f64, u32)> = Vec::with_capacity(graph.num_arcs());
     for v in 0..n as u32 {
-        for (w, c, e) in graph.fwd.arcs(v) {
-            arcs.push(FlowArc {
-                tail: v,
-                head: w,
-                capacity: 1,
-                cost: 0.0,
-            });
-            info.push((v, w, c, e));
-        }
+        let from = info.len();
+        info.extend(graph.fwd.arcs(v).map(|(w, c, e)| (v, w, c, e)));
+        info[from..].sort_by(|a, b| (a.1, a.3).cmp(&(b.1, b.3)).then(a.2.total_cmp(&b.2)));
     }
+    info.dedup_by_key(|a| (a.0, a.1, a.3));
+    let arcs: Vec<FlowArc> = info
+        .iter()
+        .map(|&(tail, head, _, _)| FlowArc {
+            tail,
+            head,
+            capacity: 1,
+            cost: 0.0,
+        })
+        .collect();
     let (_, mut flows) = max_flow(n, &arcs, &[source], &[target], MaxFlowAlgorithm::Dinic);
     // Cancel flow on both directions of the same edge.
     let mut by_edge: crate::graph::FxMap<(u32, u32, u32), usize> = Default::default();
@@ -600,13 +606,13 @@ pub fn chinese_postman(graph: &Graph) -> Option<Path> {
     // in-arcs: a minimum-cost flow.
     let mut arcs = Vec::with_capacity(graph.num_arcs() + n);
     let mut info = Vec::with_capacity(graph.num_arcs());
-    let mut need = 0i64;
+    let mut need = 0i128;
     for v in 0..n as u32 {
         for (w, c, e) in graph.fwd.arcs(v) {
             info.push((v, w, c, e));
         }
     }
-    let unbounded = (graph.num_arcs() as i64 + 1) * (n as i64 + 1);
+    let unbounded = (graph.num_arcs() as i128 + 1) * (n as i128 + 1);
     for &(v, w, c, _) in &info {
         arcs.push(FlowArc {
             tail: v,
@@ -617,7 +623,7 @@ pub fn chinese_postman(graph: &Graph) -> Option<Path> {
     }
     let (s, t) = (n as u32, n as u32 + 1);
     for v in 0..n as u32 {
-        let balance = graph.in_degree(v) as i64 - graph.out_degree(v) as i64;
+        let balance = graph.in_degree(v) as i128 - graph.out_degree(v) as i128;
         if balance > 0 {
             arcs.push(FlowArc {
                 tail: s,
@@ -635,7 +641,7 @@ pub fn chinese_postman(graph: &Graph) -> Option<Path> {
             });
         }
     }
-    let mut copies = vec![1i64; info.len()];
+    let mut copies = vec![1i128; info.len()];
     if need > 0 {
         let (mut r, slots) = Residual::new(n + 2, &arcs);
         r.successive_shortest_paths(s, t);
@@ -702,7 +708,7 @@ mod tests {
     use super::*;
     use crate::graph::EdgeRow;
 
-    fn arc(tail: u32, head: u32, capacity: i64, cost: f64) -> FlowArc {
+    fn arc(tail: u32, head: u32, capacity: i128, cost: f64) -> FlowArc {
         FlowArc {
             tail,
             head,
@@ -733,7 +739,7 @@ mod tests {
             let (total, flows) = max_flow(6, &arcs, &[0], &[5], algorithm);
             assert_eq!(total, 23, "{algorithm:?}");
             // Conservation and capacities.
-            let mut balance = [0i64; 6];
+            let mut balance = [0i128; 6];
             for (a, f) in arcs.iter().zip(&flows) {
                 assert!((0..=a.capacity).contains(f));
                 balance[a.tail as usize] -= f;
@@ -793,6 +799,55 @@ mod tests {
         assert_eq!(paths.len(), 2);
         for p in &paths {
             assert_eq!(p.steps.last().unwrap().node, 3);
+        }
+    }
+
+    /// On random networks, with and without a reverse cost, directed and undirected: no edge is
+    /// in two paths, and there are as many paths as edges it takes to separate the ends.
+    #[test]
+    fn disjoint_paths_share_no_edge() {
+        let mut seed = 7u32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % n
+        };
+        for round in 0..400 {
+            let n = 4 + random(3);
+            let rows: Vec<EdgeRow> = (0..4 + random(6))
+                .map(|id| EdgeRow {
+                    id,
+                    source: random(n),
+                    target: random(n),
+                    cost: f64::from(1 + random(9)),
+                    reverse_cost: (random(2) == 0).then(|| f64::from(random(9)) - 1.0),
+                })
+                .collect();
+            let directed = round % 2 == 0;
+            let g = Graph::build(n as usize, &rows, directed);
+            let paths = edge_disjoint_paths(&g, 0, 1);
+            let mut used = std::collections::HashSet::new();
+            for p in &paths {
+                assert_eq!((p.steps[0].node, p.steps.last().unwrap().node), (0, 1));
+                for s in p.steps.iter().filter_map(|s| s.edge) {
+                    assert!(used.insert(s), "{rows:?}, directed {directed}: {paths:?}");
+                }
+            }
+            // The fewest edges to take away so that 1 is out of reach.
+            let cut = (0u32..1 << rows.len())
+                .filter(|gone| {
+                    let left: Vec<EdgeRow> = rows
+                        .iter()
+                        .filter(|r| gone & (1 << r.id) == 0)
+                        .copied()
+                        .collect();
+                    let g = Graph::build(n as usize, &left, directed);
+                    let mut space = crate::search::SearchSpace::new();
+                    crate::search::dijkstra(&g, &mut space, 0, &[1])[0].is_none()
+                })
+                .map(u32::count_ones)
+                .min()
+                .unwrap();
+            assert_eq!(paths.len(), cut as usize, "{rows:?}, directed {directed}");
         }
     }
 
