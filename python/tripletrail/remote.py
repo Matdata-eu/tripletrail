@@ -7,8 +7,10 @@ with the `Engine` methods that make sense remotely (`query`, `explain`, `load`, 
 `ValidationReport`. Only the standard library is used (`urllib`).
 """
 
+import http.client
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -90,9 +92,22 @@ class _Http:
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        # The query timeout that the server was asked to keep.
+        asked = dict(form if form is not None else params or {}).get("timeout")
+        started = time.monotonic()
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return response.read(), response.headers.get("Content-Type", "")
+                try:
+                    return response.read(), response.headers.get("Content-Type", "")
+                except (http.client.HTTPException, ConnectionError) as e:
+                    # The answer had begun, so the server could only break it off (#2040).
+                    if asked is not None and time.monotonic() - started >= float(asked):
+                        raise TimeoutError(
+                            f"the query's timeout of {asked} s passed during the answer"
+                        ) from e
+                    raise RemoteError(
+                        response.status, "the server broke off the answer before its end", url
+                    ) from e
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace").strip()
             try:
@@ -384,10 +399,14 @@ class RemoteDataset(_Client):
         data = _read_input(input, path)
         graph = _graph_param(to_graph)
         params = {"graph": graph} if graph else ({} if format.supports_datasets else {"default": ""})
-        if base_iri is not None and not format.supports_datasets:
+        if base_iri is not None:
             # The server resolves against the graph; base IRIs are for the parser here.
             quads = parse(data, format, base_iri=base_iri)
-            data, format = serialize((q.triple for q in quads), None, RdfFormat.N_TRIPLES), RdfFormat.N_TRIPLES
+            if format.supports_datasets:
+                format = RdfFormat.N_QUADS
+            else:
+                quads, format = (q.triple for q in quads), RdfFormat.N_TRIPLES
+            data = serialize(quads, None, format)
         self._http.request(
             "POST", self._base + "/data", params=params, data=data,
             headers={"Content-Type": format.media_type},

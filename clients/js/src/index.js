@@ -1,13 +1,36 @@
 // TripleTrail client for browsers and Node 18+ (#223): SPARQL queries and updates, the Graph
 // Store Protocol and the admin API, over `fetch`. No dependencies.
 
-/** An answer the server refused: `status` is the HTTP status, `body` its text. */
+/**
+ * An answer the server refused: `status` is the HTTP status, `body` its text. Also an answer that
+ * the server broke off, with the network error as its `cause`. `timedOut` is true when the
+ * query's timeout passed, before the answer began or during it.
+ */
 export class TripleTrailError extends Error {
-  constructor(message, status, body) {
-    super(message);
+  constructor(message, status, body, { timedOut = false, cause } = {}) {
+    super(message, cause === undefined ? undefined : { cause });
     this.name = "TripleTrailError";
     this.status = status;
     this.body = body;
+    this.timedOut = timedOut;
+  }
+}
+
+/**
+ * The text of an answer. Once an answer has begun, the server can only break it off, which
+ * `fetch` reports as a `TypeError` (#2040). `started` is when the request went out, and `timeout`
+ * the query's, in seconds.
+ */
+async function textOf(response, { signal, timeout, started } = {}) {
+  try {
+    return await response.text();
+  } catch (cause) {
+    if (signal?.aborted) throw cause;
+    const timedOut = timeout != null && Date.now() - started >= timeout * 1000;
+    const why = timedOut
+      ? `the query's timeout of ${timeout} s passed during the answer`
+      : "the server broke off the answer before its end";
+    throw new TripleTrailError(why, response.status, "", { timedOut, cause });
   }
 }
 
@@ -207,6 +230,7 @@ export class TripleTrail {
         `${method} ${url.pathname}: ${response.status} ${first}`.trim(),
         response.status,
         text,
+        { timedOut: response.status === 503 && /timeout|cancelled/i.test(text) },
       );
     }
     return response;
@@ -244,11 +268,12 @@ export class TripleTrail {
    * is true when the server cut the answer at its row budget (`partial: true`).
    */
   async select(query, options = {}) {
+    const started = Date.now();
     const response = await this.query(query, {
       ...options,
       accept: "application/sparql-results+json",
     });
-    const json = await response.json();
+    const json = JSON.parse(await textOf(response, { ...options, started }));
     if (!json.results) throw new TripleTrailError("not a SELECT query", response.status, "");
     return {
       variables: json.head?.vars ?? [],
@@ -259,11 +284,12 @@ export class TripleTrail {
 
   /** An `ASK` query. */
   async ask(query, options = {}) {
+    const started = Date.now();
     const response = await this.query(query, {
       ...options,
       accept: "application/sparql-results+json",
     });
-    const json = await response.json();
+    const json = JSON.parse(await textOf(response, { ...options, started }));
     if (typeof json.boolean !== "boolean") {
       throw new TripleTrailError("not an ASK query", response.status, "");
     }
@@ -275,11 +301,12 @@ export class TripleTrail {
    * format, such as `text/turtle` or `application/ld+json`).
    */
   async construct(query, options = {}) {
+    const started = Date.now();
     const response = await this.query(query, {
       ...options,
       accept: options.accept ?? "application/n-triples",
     });
-    return response.text();
+    return textOf(response, { ...options, started });
   }
 
   /**
@@ -341,7 +368,7 @@ export class GraphStore {
       headers: { Accept: accept },
       signal,
     });
-    return response.text();
+    return textOf(response, { signal });
   }
 
   /** Replaces a graph with `data` (RDF text in `contentType`, Turtle by default). */
