@@ -2551,3 +2551,52 @@ fn whole_numbers_beside_decimals_are_numbers() {
         "http://www.w3.org/2001/XMLSchema#integer"
     );
 }
+
+/// #1815: the geometry nodes of features are no OGC collection and no class to search; features
+/// that are themselves typed as a geometry are.
+#[test]
+fn geometry_nodes_are_no_layer_of_their_own() {
+    let lists = |ttl: &str| -> (Vec<String>, Vec<String>) {
+        let engine = Engine::new_tripletrail();
+        let ttl = format!(
+            "@prefix ex: <http://example.org/> .
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+             @prefix sf: <http://www.opengis.net/ont/sf#> .\n{ttl}"
+        );
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let ids = |path: &str, list: &str| -> Vec<String> {
+            let (_, _, body) = get(&format!("{base}/kg/{path}"));
+            let mut ids: Vec<String> = body[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["id"].as_str().unwrap().to_owned())
+                .collect();
+            ids.sort();
+            ids
+        };
+        (
+            ids("ogc/collections", "collections"),
+            ids("search/classes", "classes"),
+        )
+    };
+    let addresses = "ex:a1 a ex:Address ; geo:hasGeometry [ a geo:Geometry ; geo:asWKT \"POINT(4.40 50.80)\"^^geo:wktLiteral ] .
+         ex:a2 a ex:Address ; geo:hasGeometry ex:g2 .
+         ex:g2 a geo:Geometry ; geo:asWKT \"POINT(4.41 50.81)\"^^geo:wktLiteral .\n";
+    let only = vec!["Address".to_owned()];
+    assert_eq!(lists(addresses), (only.clone(), only));
+    let (collections, classes) = lists(
+        "ex:p1 a geo:Geometry ; geo:asWKT \"POINT(4.40 50.80)\"^^geo:wktLiteral .
+         ex:p2 a geo:Geometry ; geo:asWKT \"POINT(4.41 50.81)\"^^geo:wktLiteral .\n",
+    );
+    assert_eq!(collections, ["Geometry"]);
+    assert_eq!(classes, ["Geometry"]);
+}

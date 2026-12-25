@@ -336,3 +336,63 @@ fn an_option_takes_several_files() {
         "{report}{stderr}"
     );
 }
+
+/// #1714: a misspelt graph is an error, not data that conforms.
+#[test]
+fn validate_and_infer_name_a_graph_that_does_not_exist() {
+    let dir = tripletrail_testdir::tempdir("cli-errors-graphs");
+    std::fs::write(dir.join("d.nq"), "<urn:a> <urn:p> <urn:b> <urn:g> .\n").unwrap();
+    std::fs::write(dir.join("empty.ttl"), "").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let load = ["load", "--location", "db", "--dataset", "k", "d.nq"];
+    assert!(run(&load).status.success());
+    let on_disk = |command: &'static str, more: &[&'static str]| {
+        let mut args = vec![command, "--location", "db", "--dataset", "k"];
+        args.extend(more);
+        args
+    };
+    for (more, message) in [
+        (
+            &["--shapes-graph", "urn:typo"][..],
+            "--shapes-graph: the dataset has no graph <urn:typo>",
+        ),
+        (
+            &["--shapes-graph", "urn:g", "--data-graph", "urn:typo"],
+            "--data-graph: the dataset has no graph <urn:typo>",
+        ),
+    ] {
+        for command in ["validate", "infer"] {
+            let stderr = tripletrail(&dir, &on_disk(command, more));
+            assert!(stderr.contains(message), "{command}: {stderr}");
+        }
+    }
+    let lookup = ["--shapes-graph", "urn:g", "--lookup-graph", "urn:typo"];
+    let stderr = tripletrail(&dir, &on_disk("validate", &lookup));
+    assert!(
+        stderr.contains("--lookup-graph: the dataset has no graph <urn:typo>"),
+        "{stderr}"
+    );
+    // Graphs that are there, and empty files.
+    let there = ["--shapes-graph", "urn:g", "--data-graph", "urn:g"];
+    assert!(run(&on_disk("validate", &there)).status.success());
+    let files = ["--data", "empty.ttl", "--shapes", "empty.ttl"];
+    for more in [
+        &[][..],
+        &["--data-graph", "urn:d", "--shapes-graph", "urn:s"],
+    ] {
+        for command in ["validate", "infer"] {
+            let mut args = vec![command];
+            args.extend(files);
+            args.extend(more);
+            let out = run(&args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{args:?}: {stderr}");
+        }
+    }
+}

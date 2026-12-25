@@ -53,7 +53,7 @@ pub use database::{
 };
 pub use functions::{Function, functions};
 pub use options::{Options, SCHEME};
-pub use sample::{Sample, SampleSize};
+pub use sample::{FxGraph, Sample, SampleSize};
 
 use oxigraph::model::{NamedNode, Quad, Term, Variable};
 use oxigraph::sparql::{
@@ -479,9 +479,9 @@ impl FxService {
         }
     }
 
-    /// Samples of the graph that `SERVICE <iri> { ?s ?p ?o }` matches, one of each size: whole
-    /// records, from the root down. The source is read once.
-    pub fn sample(&self, iri: &str, sizes: &[SampleSize]) -> Result<Vec<Sample>, FxError> {
+    /// The graph that `SERVICE <iri> { ?s ?p ?o }` matches, without the store a query of it
+    /// is run on.
+    pub fn graph(&self, iri: &str) -> Result<FxGraph, FxError> {
         let any = |name| Variable::new_unchecked(name);
         let pattern = GraphPattern::Bgp {
             patterns: vec![TriplePattern {
@@ -494,9 +494,7 @@ impl FxService {
         if self.config.fixed_limits {
             fixed_limits(&call.options)?;
         }
-        let quads = self.triplify(&call.options, &call.needs, None)?;
-        let mut sampler = sample::Sampler::new(&quads);
-        Ok(sizes.iter().map(|&size| sampler.take(size)).collect())
+        Ok(FxGraph(self.triplify(&call.options, &call.needs, None)?))
     }
 
     /// The options every format shares, with the root: `root`, else the location's IRI, else

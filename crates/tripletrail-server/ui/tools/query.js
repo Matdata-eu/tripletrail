@@ -88,6 +88,23 @@ function registerUpdateResult() {
   Yasr.registerPlugin("updateResult", UpdateResult);
 }
 
+// What the server says about an answer besides its rows (#1763: geometries in two coordinate
+// systems that an st: function did not compare), above the results until the next run.
+const warned = new WeakSet(); // the editors listened to
+function showWarnings(tab) {
+  const root = () => tab.getYasr()?.rootEl;
+  const clear = () => root()?.querySelectorAll(".query-warning").forEach((e) => e.remove());
+  clear();
+  const editor = tab.getYasqe();
+  if (!editor || warned.has(editor)) return;
+  warned.add(editor);
+  editor.on("queryResponse", (_, response) => {
+    clear();
+    const text = response?.headers?.get?.("TripleTrail-Warning");
+    if (text) root()?.querySelector(".yasr_results")?.before(ui.el("p", { class: "query-warning", role: "status" }, t("query.warning", { text })));
+  });
+}
+
 // A Workbench workspace is queried as "workspace:<id>" (from the Workbench's Open in MatGUI).
 const WS = "workspace:";
 const serviceOf = (name, service) => name.startsWith(WS)
@@ -138,6 +155,7 @@ async function render(shared, name) {
       endpointCatalogueOptions: { getData: () => datasets.map((d) => ({ endpoint: endpointOf(d.name) })) },
     });
     ui.applyTheme();
+    yasgui.on("queryBefore", (_, tab) => showWarnings(tab));
     yasgui.on("tabSelect", () => setTimeout(syncSelectFromTab));
     // A shared link's query is in a tab now: the link loses it, so a reload adds no other.
     if (new URLSearchParams(location.search).has("query")) history.replaceState(null, "", location.pathname + location.hash);

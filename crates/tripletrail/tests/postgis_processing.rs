@@ -345,6 +345,36 @@ fn editors() {
                 ),
                 Some("LINESTRING(1.112 2.123,4.111 3.237)"),
             ),
+            // The double nearest to each decimal (#1798), with an origin too.
+            (
+                format!(
+                    "st:ST_AsText(st:ST_SnapToGrid({}, 0.000001))",
+                    wkt("POINT(4.794709123 50.942883456)")
+                ),
+                Some("POINT(4.794709 50.942883)"),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_SnapToGrid({}, 1, 2, 0.05, 10))",
+                    wkt("POINT(4.16 50.9)")
+                ),
+                Some("POINT(4.15 52)"),
+            ),
+            // A buffer of one part is a polygon (#1797).
+            (
+                format!(
+                    "st:ST_GeometryType(st:ST_Buffer({}, 1))",
+                    wkt("LINESTRING(0 0, 5 0)")
+                ),
+                Some("ST_Polygon"),
+            ),
+            (
+                format!(
+                    "st:ST_GeometryType(st:ST_Buffer({}, 1))",
+                    wkt("MULTIPOINT((0 0), (5 0))")
+                ),
+                Some("ST_MultiPolygon"),
+            ),
             (
                 format!(
                     "st:ST_AsText(st:ST_Snap({}, {}, 0.5))",

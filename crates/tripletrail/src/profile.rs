@@ -121,6 +121,26 @@ pub struct ClassProfile {
     /// type, and every such other type has fewer instances: an umbrella over narrower classes
     /// (RINF's `era:InfrastructureElement` over operational points, tracks and sections).
     pub umbrella: bool,
+    /// A class of GeoSPARQL or Simple Features (`geo:Geometry`, `sf:Point`…) whose every
+    /// instance is the geometry of another resource: the object of `geo:hasGeometry`
+    /// or a property like it (#1815). Its instances are parts of features, not features.
+    pub geometry_nodes: bool,
+}
+
+/// GeoSPARQL's properties from a feature to its geometry (`defaultGeometry` is 1.0's name).
+const GEOMETRY_LINKS: [&str; 5] = [
+    "hasGeometry",
+    "hasDefaultGeometry",
+    "defaultGeometry",
+    "hasCentroid",
+    "hasBoundingBox",
+];
+
+/// Whether `class` is one of GeoSPARQL's or Simple Features' own (`geo:Geometry`, `sf:Point`…).
+pub(crate) fn is_geometry_class(class: &NamedNode) -> bool {
+    [GEO, "http://www.opengis.net/ont/sf#"]
+        .iter()
+        .any(|ns| class.as_str().starts_with(ns))
 }
 
 #[derive(Clone, Debug)]
@@ -908,6 +928,7 @@ impl Profiler<'_> {
         let umbrella = self.umbrella(class, instances, &properties)?;
         Ok(ClassProfile {
             umbrella,
+            geometry_nodes: self.geometry_nodes(class)?,
             class: class.clone(),
             label: self.label_of(class)?,
             superclasses,
@@ -1112,6 +1133,93 @@ impl Profiler<'_> {
             }
         }
         Ok(true)
+    }
+
+    /// Whether every instance of `class` is another resource's geometry
+    /// ([`ClassProfile::geometry_nodes`]). The first instance that is not ends the read.
+    fn geometry_nodes(&self, class: &NamedNode) -> Result<bool, Error> {
+        if !is_geometry_class(class) {
+            return Ok(false);
+        }
+        let links = GEOMETRY_LINKS.map(|local| NamedNode::new_unchecked(format!("{GEO}{local}")));
+        let taken;
+        let snapshot = match (self.view, self.store) {
+            (Some(view), _) => view,
+            (None, Dataset::TripleTrail(store)) => {
+                taken = store.snapshot();
+                &taken
+            }
+            (None, Dataset::Oxigraph(_)) => return self.geometry_nodes_by_term(class, &links),
+        };
+        let id = |node: &NamedNode| snapshot.term_id(TermRef::from(node.as_ref()));
+        let graphs: Option<HashSet<TermId>> = self.readable.map(|r| {
+            let named = r.named.iter().filter_map(id);
+            named.chain(r.default_graph.then_some(TermId(0))).collect()
+        });
+        let readable =
+            |q: &[TermId; 4]| graphs.as_ref().is_none_or(|graphs| graphs.contains(&q[3]));
+        // The instances and the values of each link, all in id order, are read side by side: a
+        // million geometries take a scan rather than a lookup each.
+        let mut held: Vec<_> = links
+            .iter()
+            .filter_map(id)
+            .map(|link| {
+                snapshot
+                    .quad_ids_sorted(None, Some(link), None, GraphSelector::All, 2)
+                    .filter(|q| readable(q) && q[0] != q[2])
+                    .map(|q| q[2])
+                    .peekable()
+            })
+            .collect();
+        let (Some(rdf_type), Some(class)) = (snapshot.term_id(rdf::TYPE.into()), id(class)) else {
+            return Ok(false);
+        };
+        let instances = snapshot
+            .quad_ids_sorted(None, Some(rdf_type), Some(class), GraphSelector::All, 0)
+            .filter(readable);
+        let mut read = 0u64;
+        for [node, ..] in instances {
+            read += 1;
+            if read.is_multiple_of(4096) {
+                self.check()?;
+            }
+            let is_held = held.iter_mut().any(|values| {
+                while values.next_if(|v| *v < node).is_some() {}
+                values.peek() == Some(&node)
+            });
+            if !is_held {
+                return Ok(false);
+            }
+        }
+        Ok(read > 0)
+    }
+
+    /// As [`Profiler::geometry_nodes`], for a store without ids to read.
+    fn geometry_nodes_by_term(
+        &self,
+        class: &NamedNode,
+        links: &[NamedNode],
+    ) -> Result<bool, Error> {
+        let mut read = 0u64;
+        for q in self.quads(None, Some(rdf::TYPE), Some(TermRef::from(class.as_ref()))) {
+            let node = q?.subject;
+            read += 1;
+            if read.is_multiple_of(4096) {
+                self.check()?;
+            }
+            let mut held = false;
+            for q in self.quads(None, None, Some(TermRef::from(node.as_ref()))) {
+                let q = q?;
+                if links.contains(&q.predicate) && q.subject != node {
+                    held = true;
+                    break;
+                }
+            }
+            if !held {
+                return Ok(false);
+            }
+        }
+        Ok(read > 0)
     }
 
     /// The paths from `start` (whose outgoing pairs are `first`) to geometry literals, each

@@ -6,6 +6,7 @@
 
 use crate::View;
 use crate::admin::Entry;
+use crate::api_security::Security;
 use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -690,10 +691,27 @@ impl Collection {
         !self.time.is_empty() || self.validity
     }
 
-    /// The SPARQL over `?f` that keeps the features whose time meets `datetime`, as the
-    /// items' `datetime` (#37): empty when the collection has neither `tts:time` nor
-    /// `tts:validity`.
-    pub(crate) fn time_filter(&self, datetime: &str) -> Result<String, HttpError> {
+    /// The SPARQL over `?f` of the items' `datetime` (#37): the features whose time meets it,
+    /// and those without a time (or with none that can be read), which Part 1 asks to keep
+    /// (requirement 26 C, #1932). Empty when the collection has no time.
+    fn time_or_none(&self, datetime: &str) -> Result<String, HttpError> {
+        let time = self.time_filter(datetime)?;
+        if time.is_empty() {
+            return Ok(time);
+        }
+        let class = self.class.as_str();
+        // Without the features that have a time (a period open at both ends meets every one)
+        // and don't meet `datetime`. Two sets rather than a test per feature: 0.2 s instead of
+        // 2.3 s on 200,000 features.
+        Ok(format!(
+            " MINUS {{ ?f a <{class}> . ?f <{TT_FN}validDuring> \"../..\"^^<{TT_FN}period> . \
+             MINUS {{ ?f a <{class}> .{time} }} }}"
+        ))
+    }
+
+    /// The SPARQL over `?f` that keeps the features whose time meets `datetime`: empty when
+    /// the collection has neither `tts:time` nor `tts:validity`.
+    fn time_filter(&self, datetime: &str) -> Result<String, HttpError> {
         time_filter(self.has_time(), datetime)
     }
 
@@ -729,6 +747,7 @@ pub(crate) fn route(
     view: &View,
     lang: &str,
     may_write: bool,
+    security: Security,
 ) -> Result<Reply, HttpError> {
     let as_html = match params.get("f") {
         Some(f) => f == "html",
@@ -739,7 +758,7 @@ pub(crate) fn route(
         None => fg_first && !html_first,
     };
     let mut reply = answer(
-        state, entry, rest, params, base, timeout, fg, view, lang, may_write,
+        state, entry, rest, params, base, timeout, fg, view, lang, may_write, security,
     )?;
     if as_html {
         reply = html::page(rest, params, base, reply, &state.options.branding)?;
@@ -764,6 +783,7 @@ fn answer(
     view: &View,
     lang: &str,
     may_write: bool,
+    security: Security,
 ) -> Result<Reply, HttpError> {
     let format = params.get("f");
     let json_only = |allowed: &[&str]| -> Result<(), HttpError> {
@@ -814,7 +834,7 @@ fn answer(
             }
             Ok(json(
                 OPENAPI,
-                &openapi(entry, base, &collections, &writable),
+                &openapi(entry, base, &collections, &writable, security),
             ))
         }
         ["collections"] => {
@@ -2923,7 +2943,7 @@ fn items(
         filter.push_str(&format!(" ?f {path} ?q{i} . FILTER({same}{named})"));
     }
     if let Some(datetime) = params.get("datetime") {
-        filter.push_str(&collection.time_filter(datetime)?);
+        filter.push_str(&collection.time_or_none(datetime)?);
     }
     if let Some(area) = crate::area::area_filter(
         entry, view, collection, layers, None, params, false, timeout,
@@ -3945,7 +3965,13 @@ pub(crate) fn percent_decode(s: &str) -> Option<String> {
 /// A minimal OpenAPI 3.0 definition of the API, with a path per collection.
 /// The OpenAPI definition of the OGC API (#367, #659): the reads of every collection, and the
 /// Part 4 writes (#1429) of those in `writable`.
-fn openapi(entry: &Entry, base: &str, collections: &[Collection], writable: &[String]) -> Value {
+fn openapi(
+    entry: &Entry,
+    base: &str,
+    collections: &[Collection],
+    writable: &[String],
+    security: Security,
+) -> Value {
     let param = |name: &str, place: &str, schema: Value, description: &str| {
         let mut p = json!({ "name": name, "in": place, "required": place == "path", "schema": schema, "description": description });
         if place == "query" {
@@ -4152,7 +4178,7 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection], writable: &[St
             }
         }
     }
-    json!({
+    let mut definition = json!({
         "openapi": "3.0.3",
         "info": {
             "title": format!("{} (OGC API – Features)", entry.name),
@@ -4167,7 +4193,9 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection], writable: &[St
         "servers": [{ "url": base }],
         "tags": tags,
         "paths": paths,
-    })
+    });
+    security.describe(&mut definition, &problem);
+    definition
 }
 
 /// The Part 4 operations of a collection the caller may write (#1087, #1429): `POST` on its
