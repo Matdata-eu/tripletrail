@@ -19,4 +19,3 @@ example. Releases publish it to npm: `npm install @matdata/tripletrail-client`, 
 
 Tests: `npm test` (or `node --test`) starts `tripletrail serve` from `target/debug/tripletrail`
 (build it with `cargo build -p tripletrail-server`, or set `TRIPLETRAIL_BIN`) and runs against it.
-The types are checked by `cd types && npm install --no-package-lock && npm test`.

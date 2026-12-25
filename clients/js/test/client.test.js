@@ -5,10 +5,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import {
-  createReadStream, mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync,
-} from "node:fs";
-import { Readable } from "node:stream";
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -161,38 +158,6 @@ test("the Graph Store Protocol reads, replaces, adds and removes graphs", async 
   // The default graph.
   const all = await rail.graphs.get(null, { accept: "text/turtle" });
   assert.match(all, /Bruxelles-Central/);
-});
-
-test("a stream loads a file as it is read", async () => {
-  const rail = new TripleTrail(url, { dataset: "rail", token: WRITER });
-  const file = join(dir, "large.nt");
-  const lines = 50_000;
-  writeFileSync(
-    file,
-    Array.from({ length: lines }, (_, i) => `<urn:s${i}> <urn:p> "${"x".repeat(60)}" .\n`).join(""),
-  );
-  const contentType = "application/n-triples";
-  const count = async (g) =>
-    toValues(await rail.select(`SELECT (COUNT(*) AS ?n) { GRAPH <${g}> { ?s ?p ?o } }`))[0].n;
-  await rail.graphs.put("urn:web", Readable.toWeb(createReadStream(file)), { contentType });
-  assert.equal(await count("urn:web"), lines);
-  await rail.graphs.post("urn:node", createReadStream(file), { contentType });
-  assert.equal(await count("urn:node"), lines);
-  for (const g of ["urn:web", "urn:node"]) await rail.graphs.delete(g);
-});
-
-test("a triple term and a base direction are read as they are", async () => {
-  const rail = new TripleTrail(url, { dataset: "rail" });
-  const result = await rail.select(
-    'SELECT ?t { BIND(TRIPLE(<urn:a>, <urn:b>, "say \\"hi\\""@ar--rtl) AS ?t) }',
-  );
-  const { t } = result.rows[0];
-  assert.equal(t.value.object["its:dir"], "rtl");
-  assert.equal(toValues(result)[0].t, '<<( <urn:a> <urn:b> "say \\"hi\\""@ar--rtl )>>');
-  assert.equal(
-    toValue({ type: "triple", value: { subject: { type: "bnode", value: "b0" }, predicate: { type: "uri", value: "urn:p" }, object: t } }),
-    '<<( _:b0 <urn:p> <<( <urn:a> <urn:b> "say \\"hi\\""@ar--rtl )>> )>>',
-  );
 });
 
 test("the admin API lists, creates and removes datasets", async () => {

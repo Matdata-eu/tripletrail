@@ -1,29 +1,12 @@
 // Types of the TripleTrail JavaScript client (#223).
 
-/** An IRI or a blank node of a SPARQL JSON result. */
-export interface ResourceTerm {
-  type: "uri" | "bnode";
-  value: string;
-}
-
-/** A literal of a SPARQL JSON result: its text, with its datatype or its language. */
-export interface ResultLiteral {
-  type: "literal";
+/** A term of a SPARQL JSON result. */
+export interface Term {
+  type: "uri" | "literal" | "bnode" | "triple";
   value: string;
   datatype?: string;
   "xml:lang"?: string;
-  /** The base direction of text in a language (`"…"@ar--rtl`). */
-  "its:dir"?: "ltr" | "rtl";
 }
-
-/** A triple term (RDF 1.2) of a SPARQL JSON result. */
-export interface TripleTerm {
-  type: "triple";
-  value: { subject: Term; predicate: Term; object: Term };
-}
-
-/** A term of a SPARQL JSON result; `type` tells which. */
-export type Term = ResourceTerm | ResultLiteral | TripleTerm;
 
 export type Row = Record<string, Term>;
 
@@ -36,10 +19,6 @@ export interface SelectResult {
 
 export type Value = string | number | bigint | boolean;
 
-/**
- * A number, `bigint` or boolean for a literal of such a datatype, else the text of the term: for
- * a triple term its N-Triples form, `<<( <urn:s> <urn:p> "o" )>>`.
- */
 export function toValue(term: Term | undefined): Value | undefined;
 export function toValues(result: SelectResult): Record<string, Value | undefined>[];
 
@@ -90,16 +69,10 @@ export interface UpdateOptions {
   signal?: AbortSignal;
 }
 
-/**
- * What a request may send: what `fetch` takes, and in Node a stream (a `Readable`, or
- * `Readable.toWeb(…)`), which is sent as it is read.
- */
-export type Body = NonNullable<RequestInit["body"]> | AsyncIterable<Uint8Array>;
-
 export interface RequestOptions {
   params?: Record<string, string | number | string[] | undefined | null>;
   headers?: Record<string, string>;
-  body?: Body;
+  body?: BodyInit;
   signal?: AbortSignal;
 }
 
@@ -124,8 +97,8 @@ export class TripleTrail {
 
 export class GraphStore {
   get(graph: GraphName, options?: { accept?: string; signal?: AbortSignal }): Promise<string>;
-  put(graph: GraphName, data: Body, options?: { contentType?: string; signal?: AbortSignal }): Promise<void>;
-  post(graph: GraphName, data: Body, options?: { contentType?: string; signal?: AbortSignal }): Promise<void>;
+  put(graph: GraphName, data: BodyInit, options?: { contentType?: string; signal?: AbortSignal }): Promise<void>;
+  post(graph: GraphName, data: BodyInit, options?: { contentType?: string; signal?: AbortSignal }): Promise<void>;
   delete(graph: GraphName, options?: { signal?: AbortSignal }): Promise<void>;
 }
 

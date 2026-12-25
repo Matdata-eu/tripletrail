@@ -483,12 +483,6 @@ version by name. No change to the store format is planned between this candidate
 - The message of a record's violation, in the REST API, a batch, an import and GraphQL, is in the
   language of `Accept-Language` when its shape has messages in several, else in English. It was
   one of them at random (#2007).
-- JavaScript client: `graphs.put` and `graphs.post` take a stream in Node, such as
-  `fs.createReadStream(path)`, so that a large file loads without being read into memory. It threw
-  a `TypeError` (#2009).
-- JavaScript client: the type `Term` tells IRIs and blank nodes, literals (with `its:dir`) and triple
-  terms apart, `toValue` gives a triple term as N-Triples text instead of an object, and the types
-  no longer need the DOM library (#2010).
 - The Import page and the CSV import of Records (also `POST /{ds}/api/import`, as `warnings`) name
   the columns whose numbers have a decimal comma, such as `23,689`, and say that they stay text or
   are refused. The Import page said nothing (#2014).

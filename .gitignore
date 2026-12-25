@@ -8,4 +8,3 @@ __pycache__/
 /THIRD_PARTY_LICENSES.md
 /vendor/*/target
 /vendor/*/Cargo.lock
-/clients/js/types/node_modules
