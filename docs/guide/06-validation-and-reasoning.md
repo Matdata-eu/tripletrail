@@ -810,6 +810,63 @@ tripletrail validate --data tracks.ttl --lookup kinds.ttl --shapes track-shapes.
 On a dataset on disk, `--lookup-graph <graph>` (repeatable) reads named graphs the same way,
 with `--data-graph` the graph to validate.
 
+### Refuse writes that break the shapes
+
+On a server, shapes report on the data and let every write pass. A dataset can also refuse the
+writes that break them. Start a server with the network, on a folder where it can keep the
+dataset's settings, and give the dataset the shapes of this chapter's start:
+
+<!-- test: serve -->
+```sh
+tripletrail serve --load network.ttl --location server-data
+```
+
+<!-- test: run -->
+```sh
+curl -s -X PUT --data-binary @shapes.ttl \
+  'http://localhost:7878/$/datasets/ds/shapes/files/network.ttl' > /dev/null
+curl -s -X POST 'http://localhost:7878/$/datasets/ds/on-violation?onViolation=refuse'
+```
+
+<!-- test: output -->
+```text
+{"dataset":"ds","onViolation":"refuse","slowShapes":[]}
+```
+
+A section without its stations is now refused with status 422, and the answer says what it
+lacks. `Accept: text/turtle` asks for a SHACL report; without it the answer is JSON:
+
+<!-- test: run -->
+```sh
+curl -s -w '%{http_code}\n' -H 'Accept: text/turtle' \
+  --data-urlencode 'update=PREFIX ex: <https://example.org/rail#>
+    INSERT DATA { ex:S50 a ex:Section ; ex:electrified true }' \
+  http://localhost:7878/ds/update
+```
+
+<!-- test: output contains -->
+```text
+sh:conforms false
+https://example.org/rail#S50
+https://example.org/rail#from
+https://example.org/rail#to
+422
+```
+
+A complete section is accepted. Its speed is only worth a warning, and warnings never refuse a
+write:
+
+<!-- test: update -->
+```sparql
+PREFIX ex: <https://example.org/rail#>
+INSERT DATA { ex:S50 a ex:Section ; ex:from ex:MEC ; ex:to ex:BXS ; ex:electrified true ; ex:maxSpeed 320 }
+```
+
+Violations that the data already has don't stop you: only a write that adds one is refused. A
+load of more than 100,000 triples can't be checked this way and gets a 413; the
+[reference](../server.md#refusing-writes-that-break-the-shapes) says how to load it, and what a
+caller sees who may not read all the data. `onViolation=flag` lets every write pass again.
+
 ## Derive facts with SHACL rules
 
 SHACL rules ([SHACL-AF](https://www.w3.org/TR/shacl-af/)) add triples. A SPARQL rule runs a

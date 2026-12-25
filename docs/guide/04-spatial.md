@@ -108,6 +108,44 @@ name,metres
 Brussels-North,4072
 ```
 
+For the nearest one of each of many things, `LATERAL` runs a sub-select once for every row before
+it. Here it finds the nearest other station of each station:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX uom:  <http://www.opengis.net/def/uom/OGC/1.0/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?name ?nearest ?metres WHERE {
+  ?station a ex:Station ; rdfs:label ?name ; geo:hasGeometry/geo:asWKT ?here .
+  LATERAL {
+    SELECT ?station ?here ?nearest ?metres WHERE {
+      ?other a ex:Station ; rdfs:label ?nearest ; geo:hasGeometry/geo:asWKT ?wkt .
+      FILTER(?other != ?station)
+      BIND(ROUND(geof:distance(?wkt, ?here, uom:metre)) AS ?metres)
+    }
+    ORDER BY ?metres
+    LIMIT 1
+  }
+}
+ORDER BY ?name
+LIMIT 3
+```
+
+<!-- test: output -->
+```text
+name,nearest,metres
+Antwerp-Central,Mechelen,22611
+Brussels-Central,Brussels-North,1654
+Brussels-North,Brussels-Central,1654
+```
+
+The sub-select sees only the outer variables that it selects itself, here `?station` and
+`?here`. Without `?here` in its `SELECT` the query still answers, with any station and no
+distance. The Query page then shows a warning that names the variable to add.
+
 The point may be in another coordinate system than the stations. `geof:distance` transforms the
 second geometry into the first's system and measures there, so the Atomium given in Belgian
 Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. National
@@ -613,7 +651,9 @@ Brussels-North,1651
 
 The `st:` functions refuse two systems in one call, as PostGIS does, and `tripletrail serve
 --strict-crs` makes the `geof:` ones refuse them too. A query that mixes systems then drops the
-rows that mix them, so transform one side first (`geof:transform`, `st:ST_Transform`).
+rows that mix them, so transform one side first (`geof:transform`, `st:ST_Transform`). The
+Query page shows a warning above such an answer, `tripletrail query` writes it to standard error,
+and Python gives it as a `UserWarning`.
 
 ### A feature without a default geometry
 

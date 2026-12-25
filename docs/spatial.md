@@ -334,7 +334,10 @@ a `TripleTrail-Warning` header that names both, the log has the same line, and t
 shows it above the results (#1763). A test that the spatial index answers warns when it finds
 nothing and the geometries that the query asks for are in another system: it looks at the first
 200 of them, without the query's other tests (#1928). The header tells what happened before the
-answer began, so for a long, streamed answer it can miss what a later row does. The spatial index answers these tests the same way (see
+answer began, so for a long, streamed answer it can miss what a later row does. `tripletrail query` writes
+the same text to standard error, once for the query, and the Python package gives it as a
+`UserWarning`, from `Engine.query` (also while its rows are read) and from the queries of
+`tripletrail.connect` (#2032). The spatial index answers these tests the same way (see
 [spatial-index.md](spatial-index.md#crss)). `serve --strict-crs` (`TRIPLETRAIL_STRICT_CRS`) makes
 every mix an error again on every dataset, as before 0.4.0; in the library,
 `engine.with_strict_crs(true)` gives an engine that does (#564). The setting is that engine's
@@ -657,6 +660,22 @@ Nearest-neighbour queries (PostGIS's `ORDER BY geom <-> point LIMIT k`) use the 
 SELECT ?f WHERE { ?f geo:hasGeometry/geo:asWKT ?w }
 ORDER BY (geof:distance(?w, "POINT(5.7 58.4)"^^geo:wktLiteral)) LIMIT 10
 ```
+
+The nearest one of each of many geometries is such a query in a sub-select under `LATERAL`, which
+runs once for each row before it. An outer variable has its value in the sub-select only when the
+sub-select's own `SELECT` names it:
+
+```sparql
+?occ a ex:Occurrence ; geo:hasGeometry/geo:asWKT ?w .
+LATERAL { SELECT ?w ?s ?d WHERE {
+  ?s a ex:Station ; geo:hasGeometry/geo:asWKT ?sw .
+  BIND(geof:distance(?w, ?sw, uom:metre) AS ?d) } ORDER BY ?d LIMIT 1 }
+```
+
+Without `?w` in that `SELECT` the query answers any station and no distance. When an expression in
+the sub-select uses an outer variable that it neither selects nor binds, the answer has a
+`TripleTrail-Warning` header that names the variable, the log has the same line, and the Query
+page shows it above the results (#1997).
 
 Geometries in another CRS than the query's point are found too, when the distance transforms
 them (`geof:distance`); an `st:ST_Distance` or `st:ST_DistanceSphere` refuses them, and the

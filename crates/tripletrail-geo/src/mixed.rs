@@ -8,7 +8,8 @@ use crate::Crs;
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
-/// What a query's user should know of its answer, most of it of coordinate systems. Read without a lock once it is
+/// What a query's user should know of its coordinate systems, of the query's text (#1997) and of
+/// the compatibility rules (#2029). Read without a lock once it is
 /// known, as a join of two systems refuses every pair (#1928).
 #[derive(Debug, Default)]
 pub struct MixedCrs {
@@ -18,6 +19,8 @@ pub struct MixedCrs {
     degrees: OnceLock<Crs>,
     /// That no edge of a network has a value for the compatibility rules (#2029).
     unused_rules: OnceLock<String>,
+    /// What the text of the query already shows.
+    query: OnceLock<String>,
 }
 
 impl MixedCrs {
@@ -36,8 +39,19 @@ impl MixedCrs {
         self.unused_rules.get_or_init(|| one_line(text));
     }
 
+    /// Notes what the query's text shows, on one line of ASCII.
+    pub fn note_query(&self, text: String) {
+        self.query.get_or_init(|| text);
+    }
+
     /// Whether there is anything to tell.
     pub fn any(&self) -> bool {
+        self.query.get().is_some() || self.from_rows()
+    }
+
+    /// Whether anything was noted while rows were evaluated: a kept answer would lose that,
+    /// while each run finds what the query's text shows again.
+    pub fn from_rows(&self) -> bool {
         self.refused.get().is_some()
             || self.degrees.get().is_some()
             || self.unused_rules.get().is_some()
@@ -61,11 +75,16 @@ impl MixedCrs {
             name(a),
             name(b)
         ));
-        let all: Vec<String> = [refused, degrees, self.unused_rules.get().cloned()]
-            .into_iter()
-            .flatten()
-            .collect();
-        (!all.is_empty()).then(|| all.join(" "))
+        let notes: Vec<String> = [
+            self.query.get().cloned(),
+            refused,
+            degrees,
+            self.unused_rules.get().cloned(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 }
 

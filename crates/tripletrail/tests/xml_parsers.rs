@@ -2,8 +2,9 @@
 //! quick-xml 0.41, #133): entity references in text, and inputs that took quadratic time or
 //! unbounded memory with quick-xml 0.37 (RUSTSEC-2026-0194, RUSTSEC-2026-0195).
 
-use oxigraph::io::{RdfFormat, RdfParser};
-use oxigraph::model::{Literal, Term, Triple};
+use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
+use oxigraph::model::dataset::CanonicalizationAlgorithm;
+use oxigraph::model::{Graph, Literal, Term, Triple};
 use oxigraph::sparql::results::{
     QueryResultsFormat, QueryResultsParser, ReaderQueryResultsParserOutput,
 };
@@ -162,4 +163,124 @@ fn xml_boolean_results_parse() {
         output,
         ReaderQueryResultsParserOutput::Boolean(true)
     ));
+}
+
+/// The XML literal that `content` is read as, within a document that declares prefixes of its
+/// own.
+fn xml_literal(content: &str) -> String {
+    let input = format!(
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.com/" xmlns:unused="http://example.com/unused#"><rdf:Description rdf:about="http://example.com/s"><ex:p rdf:parseType="Literal">{content}</ex:p></rdf:Description></rdf:RDF>"#
+    );
+    let Term::Literal(literal) = object(&input) else {
+        panic!("not a literal: {input}")
+    };
+    assert_eq!(literal.datatype(), oxigraph::model::vocab::rdf::XML_LITERAL);
+    literal.value().to_owned()
+}
+
+/// #2081: an XML literal declares the namespaces it uses, where it first uses them, and none of
+/// the others that the document declares.
+#[test]
+fn an_xml_literal_declares_only_the_namespaces_it_uses() {
+    for (content, expected) in [
+        ("<b>x</b>", "<b>x</b>"),
+        ("a <br/> it's \"b\"", "a <br></br> it's \"b\""),
+        (
+            "<ex:i>x</ex:i><ex:i/>",
+            r#"<ex:i xmlns:ex="http://example.com/">x</ex:i><ex:i xmlns:ex="http://example.com/"></ex:i>"#,
+        ),
+        // Declared once for the elements within, also for an attribute's prefix.
+        (
+            r#"<ex:a><ex:b ex:c="1"/></ex:a>"#,
+            r#"<ex:a xmlns:ex="http://example.com/"><ex:b ex:c="1"></ex:b></ex:a>"#,
+        ),
+        (
+            r#"<a ex:c="1" b="2" xml:lang="en"/>"#,
+            r#"<a xmlns:ex="http://example.com/" b="2" ex:c="1" xml:lang="en"></a>"#,
+        ),
+        // Declared within the literal: moved to where it is used, dropped where it is not.
+        (
+            r#"<a xmlns:n="http://example.com/n"><n:b/><c/></a>"#,
+            r#"<a><n:b xmlns:n="http://example.com/n"></n:b><c></c></a>"#,
+        ),
+        // A default namespace that is undone further in, and back again.
+        (
+            r#"<a xmlns="http://example.com/n"><b xmlns=""><c/></b><d/></a>"#,
+            r#"<a xmlns="http://example.com/n"><b xmlns=""><c></c></b><d></d></a>"#,
+        ),
+        // The same prefix for another namespace.
+        (
+            r#"<ex:a><ex:b xmlns:ex="http://example.com/n"/><ex:c/></ex:a>"#,
+            r#"<ex:a xmlns:ex="http://example.com/"><ex:b xmlns:ex="http://example.com/n"></ex:b><ex:c></ex:c></ex:a>"#,
+        ),
+    ] {
+        assert_eq!(xml_literal(content), expected, "{content}");
+    }
+}
+
+fn to_rdf_xml(triples: &[Triple]) -> std::io::Result<String> {
+    let mut writer = RdfSerializer::from_format(RdfFormat::RdfXml).for_writer(Vec::new());
+    for triple in triples {
+        writer.serialize_triple(triple)?;
+    }
+    Ok(String::from_utf8(writer.finish()?).unwrap())
+}
+
+fn triples(turtle: &str) -> Vec<Triple> {
+    RdfParser::from_format(RdfFormat::Turtle)
+        .for_reader(turtle.as_bytes())
+        .map(|q| Triple::from(q.unwrap()))
+        .collect()
+}
+
+/// #2086: every blank node label becomes an XML name, a different one for each label.
+#[test]
+fn blank_nodes_survive_rdf_xml() {
+    let input = triples(
+        "@prefix ex: <http://example.com/> .
+         _:03c2 ex:p _:x03c2 . _:x03c2 ex:p _:a.b-c . _:a.b-c ex:p _:0-a . _:0-a ex:q _:03c2 .
+         ex:s ex:t <<( _:1 ex:p _:2 )>> . _:1 a ex:C . _:2 a ex:D .",
+    );
+    let xml = to_rdf_xml(&input).unwrap();
+    let mut before = Graph::from_iter(&input);
+    let mut after = Graph::from_iter(&rdf_xml(&xml).unwrap_or_else(|e| panic!("{e}\n{xml}")));
+    before.canonicalize(CanonicalizationAlgorithm::Unstable);
+    after.canonicalize(CanonicalizationAlgorithm::Unstable);
+    assert_eq!(before, after, "{xml}");
+}
+
+/// #2052: what RDF/XML has no way to write is an error that names it, not a broken file.
+#[test]
+fn rdf_xml_refuses_what_it_cannot_write() {
+    for (turtle, message) in [
+        (
+            "<http://example.com/s> <http://example.com/12> 1 .",
+            "RDF/XML cannot write the predicate <http://example.com/12>: it does not end in an XML name",
+        ),
+        (
+            "<http://example.com/s> <http://example.com/> 1 .",
+            "RDF/XML cannot write the predicate <http://example.com/>: it does not end in an XML name",
+        ),
+        (
+            "<http://example.com/s> <http://www.w3.org/2000/xmlns/a> 1 .",
+            "RDF/XML cannot write the predicate <http://www.w3.org/2000/xmlns/a>: XML reserves its namespace",
+        ),
+        (
+            "<http://example.com/s> <http://example.com/t> <<( <http://example.com/s> <http://example.com/12> 1 )>> .",
+            "RDF/XML cannot write the predicate <http://example.com/12>: it does not end in an XML name",
+        ),
+        (
+            "<http://example.com/s> <http://example.com/p> \"a\\u0001\" .",
+            "RDF/XML cannot write a value of <http://example.com/p>: XML does not allow the character U+0001",
+        ),
+    ] {
+        let error = to_rdf_xml(&triples(turtle)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(error.to_string(), message);
+    }
+    // A class without an XML name is written as a property.
+    let input =
+        triples("<http://example.com/s> a <http://example.com/12> , <http://example.com/C> .");
+    let xml = to_rdf_xml(&input).unwrap();
+    assert_eq!(rdf_xml(&xml).unwrap(), input, "{xml}");
 }

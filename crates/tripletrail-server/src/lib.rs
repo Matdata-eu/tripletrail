@@ -5,9 +5,10 @@
 //!
 //! Every dataset `{ds}` has:
 //!
-//! - `/{ds}/query` (`GET ?query=`, `POST` form or `application/sparql-query`),
+//! - `/{ds}/query` and `/{ds}/sparql` (`GET ?query=`, `POST` form or
+//!   `application/sparql-query`): queries only,
 //! - `/{ds}/update` (`POST` form or `application/sparql-update`),
-//! - `/{ds}/sparql` and `/{ds}`: queries and updates,
+//! - `/{ds}`: queries and updates,
 //! - `/{ds}/data` (`GET`/`HEAD`/`PUT`/`POST`/`DELETE`, `?graph=<iri>` or `?default`; without
 //!   either, the whole dataset), and `/{ds}/get` (read only),
 //! - `/{ds}/explain`: evaluates a query and returns its plan with row counts and timings,
@@ -80,6 +81,7 @@ mod native_terms;
 mod near;
 mod numbers;
 mod ogc;
+mod on_violation;
 #[cfg(feature = "otel")]
 pub mod otel;
 #[cfg(any(
@@ -975,6 +977,7 @@ impl Handle {
         ));
         warm_row_rules(&self.state, &entry);
         crate::shapes::follow_validity(&self.state, &entry);
+        on_violation::follow(&self.state, &entry);
         let mut registry = self.state.registry.write_unpoisoned();
         registry.opening.remove(name);
         registry.datasets.insert(name.to_owned(), entry);
@@ -1593,6 +1596,9 @@ fn disk_full(status: u16, message: String) -> (u16, String) {
 
 impl From<tripletrail::Error> for HttpError {
     fn from(e: tripletrail::Error) -> Self {
+        if let Some(refused) = on_violation::status(&e) {
+            return refused;
+        }
         let message = e.to_string();
         match e {
             tripletrail::Error::Syntax(_) | tripletrail::Error::Request(_) => Self(400, message),
@@ -1644,6 +1650,13 @@ impl From<tripletrail::oxigraph::store::StorageError> for HttpError {
 
 impl From<tripletrail::store::DatasetError> for HttpError {
     fn from(e: tripletrail::store::DatasetError) -> Self {
+        let e = tripletrail::Error::Dataset(e);
+        if let Some(refused) = on_violation::status(&e) {
+            return refused;
+        }
+        let tripletrail::Error::Dataset(e) = e else {
+            return e.into();
+        };
         match e {
             tripletrail::store::DatasetError::Store(tripletrail::store::StoreError::ReadOnly) => {
                 Self(405, "The dataset is read-only".to_owned())
@@ -1721,19 +1734,35 @@ impl Reply {
         }
     }
 
-    /// A body written by `write` on another thread while it is being sent.
+    /// A body written by `write` on another thread while it is being sent. An error before
+    /// anything of the body is ready is the answer's status; a later one cuts the body off, so
+    /// that a client doesn't take it for a whole one (#2052).
     pub(crate) fn stream(
         content_type: &str,
         write: impl FnOnce(&mut dyn Write) -> std::io::Result<()> + Send + 'static,
     ) -> Result<Self, HttpError> {
-        let (reader, mut writer) = std::io::pipe()?;
+        let (mut pipe, writer) = std::io::pipe()?;
+        // Stays an error when `write` panics.
+        let outcome = Arc::new(Mutex::new(Err(std::io::Error::other(
+            "the answer ended before it was complete",
+        ))));
+        let written = outcome.clone();
         run_deep(move || {
-            let mut buffered = std::io::BufWriter::with_capacity(64 * 1024, &mut writer);
-            // An error here (a timeout, the client leaving) ends the body early.
-            if write(&mut buffered).is_ok() {
-                let _ = buffered.flush();
-            }
+            let mut buffered = std::io::BufWriter::with_capacity(64 * 1024, writer);
+            // An error here is a timeout, the client leaving, or data the format can't hold.
+            let result = write(&mut buffered).and_then(|()| buffered.flush());
+            *written.lock_unpoisoned() = result;
+            // Without writing what is left in the buffer after an error. This closes the pipe,
+            // after the outcome is set.
+            drop(buffered.into_parts());
         });
+        let mut first = vec![0; 8 * 1024];
+        let n = pipe.read(&mut first)?;
+        first.truncate(n);
+        if n == 0 {
+            std::mem::replace(&mut *outcome.lock_unpoisoned(), Ok(())).map_err(io_to_http)?;
+        }
+        let reader = std::io::Cursor::new(first).chain(Streamed { pipe, outcome });
         Ok(Self {
             status: 200,
             content_type: Some(content_type.to_owned()),
@@ -1741,6 +1770,22 @@ impl Reply {
             length: None,
             headers: Vec::new(),
         })
+    }
+}
+
+/// The rest of a [`Reply::stream`]: at the end of the pipe, whether that is the whole body.
+struct Streamed {
+    pipe: std::io::PipeReader,
+    outcome: Arc<Mutex<std::io::Result<()>>>,
+}
+
+impl Read for Streamed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.pipe.read(buf)?;
+        if n == 0 && !buf.is_empty() {
+            std::mem::replace(&mut *self.outcome.lock_unpoisoned(), Ok(()))?;
+        }
+        Ok(n)
     }
 }
 
@@ -1928,6 +1973,14 @@ impl Context {
     fn limited_write(&self) -> bool {
         self.writable.is_some() || self.deletable.is_some()
     }
+
+    /// Whether the caller reads the whole dataset, so that what a write says of it tells them
+    /// nothing new.
+    pub(crate) fn reads_all(&self) -> bool {
+        self.readable.is_none()
+            && self.row_rules.is_none()
+            && self.access.as_ref().is_none_or(|a| a.read)
+    }
 }
 
 /// What lets an update through to a store that is not a dataset (see [`Context::update_gate`]).
@@ -2051,7 +2104,6 @@ fn takes_writer_lock(request: &Request) -> bool {
         });
     match service {
         "update" | "patch" | "data" | "api" | "data-shape" => true,
-        "sparql" => sparql_update,
         // A dataset's own address, which takes Graph Store writes too (#2087).
         _ if segments.len() == 1 && !routes::DATASET_SERVICES.contains(&service) => {
             sparql_update
@@ -2848,7 +2900,7 @@ fn send_reply(
             ));
             headers.extend(header(
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type, Accept, X-API-Key, If-Match, Content-Crs, \
+                "Authorization, Content-Type, Content-Encoding, Accept, X-API-Key, If-Match, Content-Crs, \
                  X-TripleTrail-Client",
             ));
         }
@@ -3586,6 +3638,10 @@ fn route(
                     ([_, tree, ..], Some(entry), _) if DATASET_TREES.contains(tree) => {
                         (entry, *tree)
                     }
+                    // `/{ds}/sparql` takes queries only, as on Fuseki: it is `/{ds}/query`.
+                    ([_, "sparql"], Some(entry), _) | (["sparql"], None, Some(entry)) => {
+                        (entry, "query")
+                    }
                     ([_, service], Some(entry), _) if SERVICES.contains(service) => {
                         (entry, *service)
                     }
@@ -3741,6 +3797,7 @@ fn route(
                     shapes: &shapes,
                     ui: state.options.ui || state.options.tools,
                     tools: state.options.tools,
+                    offered: state.options.tools_config.tools_of(&entry.name),
                     brand: &state.options.branding,
                     dataset: &entry.name,
                     basemap: state.options.map_tiles.as_deref().map(|t| {
@@ -4259,6 +4316,7 @@ fn route(
                 context.deletable.as_ref(),
                 row_view(engine, context)?,
                 context.row_rules.as_ref(),
+                &on_violation::Refusal::of(request, context),
             );
         }
         _ => {}
@@ -4320,6 +4378,9 @@ pub(crate) fn protocol(
             }
             Some("application/sparql-query") => {
                 query = Some(read_body(request, state.options.max_body)?)
+            }
+            Some("application/sparql-update") if service == "query" => {
+                return Err(HttpError(415, queries_only(path)));
             }
             Some("application/sparql-update") => {
                 update = Some(read_body(request, state.options.max_body)?)
@@ -4517,12 +4578,16 @@ pub(crate) fn protocol(
             #[cfg(feature = "otel")]
             let counts = otel::step("sparql.update", || {
                 engine.update_counted(&u, &update_options)
-            })?;
+            });
             #[cfg(not(feature = "otel"))]
-            let counts = engine.update_counted(&u, &update_options)?;
-            Ok(update_answer(request, context, counts))
+            let counts = engine.update_counted(&u, &update_options);
+            match counts {
+                Ok(counts) => Ok(update_answer(request, context, counts)),
+                Err(e) => on_violation::Refusal::of(request, context).answer(e),
+            }
         }
         (_, Some(_), Some(_)) => Err(HttpError::bad_request("Both a query and an update")),
+        ("query", None, Some(_)) => Err(HttpError::bad_request(queries_only(path))),
         ("query" | "sparql" | "update", None, None)
             if matches!(method, Method::Get | Method::Head) =>
         {
@@ -4538,7 +4603,7 @@ pub(crate) fn protocol(
                 params,
                 path,
                 &name,
-                read_only,
+                read_only || service == "query",
                 context.readable.as_ref(),
             )
         }
@@ -4551,6 +4616,14 @@ pub(crate) fn protocol(
             }
         ))),
     }
+}
+
+/// Why an update sent to `path`, an address that takes queries only, is refused.
+fn queries_only(path: &str) -> String {
+    let dataset = path.rsplit_once('/').map_or("", |(dataset, _)| dataset);
+    format!(
+        "{path} takes queries only: send updates to {dataset}/update, or to {dataset}, which takes both"
+    )
 }
 
 /// The `$name=<term>` parameters of a SPARQL Protocol request (#1522): values for the
@@ -4614,10 +4687,7 @@ fn update_answer(
     context: &Context,
     counts: Option<tripletrail::UpdateCounts>,
 ) -> Reply {
-    let reads_all = context.readable.is_none()
-        && context.row_rules.is_none()
-        && context.access.as_ref().is_none_or(|a| a.read);
-    let counts = counts.filter(|_| reads_all);
+    let counts = counts.filter(|_| context.reads_all());
     let json = request_header(request, "Accept").is_some_and(|a| {
         a.split(',')
             .any(|t| t.split(';').next().unwrap_or("").trim() == "application/json")
@@ -4779,6 +4849,7 @@ fn dereference(
             shapes: &shapes,
             ui: state.options.ui || state.options.tools,
             tools: state.options.tools,
+            offered: state.options.tools_config.tools_of(&entry.name),
             brand: &state.options.branding,
             dataset: &entry.name,
             basemap: state.options.map_tiles.as_deref().map(|t| {
@@ -5517,7 +5588,8 @@ pub(crate) fn read_body(request: &mut Request, limit: Option<usize>) -> Result<S
 }
 
 /// The request body, or 413 once it is longer than `limit` bytes (checked against
-/// `Content-Length` first, then while reading, for chunked bodies).
+/// `Content-Length` first, then while reading, for chunked bodies). A body sent with
+/// `Content-Encoding: gzip` is unpacked (#2080), and the limit holds for its unpacked size too.
 pub(crate) fn read_bytes(
     request: &mut Request,
     limit: Option<usize>,
@@ -5528,18 +5600,33 @@ pub(crate) fn read_bytes(
             format!("The request body is larger than the limit of {limit} bytes"),
         )
     };
+    let length = request.body_length();
+    let zipped = gzip_encoded(request)? && length != Some(0);
     if let Some(limit) = limit
-        && request.body_length().is_some_and(|n| n > limit)
+        && length.is_some_and(|n| n > limit)
     {
         return Err(too_large(limit));
     }
-    let mut body = Vec::with_capacity(request.body_length().unwrap_or(0).min(1 << 24));
+    let unreadable = |e: std::io::Error| HttpError::bad_request(format!("Unreadable body: {e}"));
+    if zipped {
+        return match gunzip(request.as_reader(), limit) {
+            Ok(Unzipped::Whole(body)) => Ok(body),
+            Ok(Unzipped::Over(limit)) => Err(HttpError(
+                413,
+                format!("The request body unpacks to more than the limit of {limit} bytes"),
+            )),
+            Err(e) => Err(HttpError::bad_request(format!(
+                "Unreadable body: it is sent with Content-Encoding: gzip, but {e}"
+            ))),
+        };
+    }
+    let mut body = Vec::with_capacity(length.unwrap_or(0).min(1 << 24));
     let reader = request.as_reader();
     let result = match limit {
         Some(limit) => reader.take(limit as u64 + 1).read_to_end(&mut body),
         None => reader.read_to_end(&mut body),
     };
-    result.map_err(|e| HttpError::bad_request(format!("Unreadable body: {e}")))?;
+    result.map_err(unreadable)?;
     if let Some(limit) = limit
         && body.len() > limit
     {
@@ -5547,6 +5634,76 @@ pub(crate) fn read_bytes(
     }
     Ok(body)
 }
+
+/// Whether the body is gzipped, by its `Content-Encoding`. Any other encoding is a 415: its
+/// bytes would only fail to parse, with an error that doesn't say why.
+fn gzip_encoded(request: &Request) -> Result<bool, HttpError> {
+    let mut gzip = false;
+    let headers = request.headers().iter();
+    for coding in headers
+        .filter(|h| h.field.equiv("Content-Encoding"))
+        .flat_map(|h| h.value.as_str().split(','))
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("identity"))
+    {
+        let known = coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip");
+        if !known || gzip {
+            return Err(HttpError(
+                415,
+                format!(
+                    "Content-Encoding: {coding} is not supported{}: send the body gzipped \
+                     (Content-Encoding: gzip) or as it is",
+                    if known { " twice" } else { "" }
+                ),
+            ));
+        }
+        gzip = true;
+    }
+    Ok(gzip)
+}
+
+/// What a gzipped body unpacks to, or the limit that it passes.
+enum Unzipped {
+    Whole(Vec<u8>),
+    Over(usize),
+}
+
+/// Unpacks `body` within `limit` bytes, for the packed bytes and the unpacked ones. Without a
+/// limit, a body may still not unpack to more than [`UNZIPPED_MAX`] bytes, or
+/// [`UNZIPPED_RATIO`] times its own size if that is more: a small one must not fill the memory.
+fn gunzip(body: impl Read, limit: Option<usize>) -> std::io::Result<Unzipped> {
+    /// Counts the bytes read.
+    struct Counted<R>(R, usize);
+    impl<R: Read> Read for Counted<R> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(buffer)?;
+            self.1 += n;
+            Ok(n)
+        }
+    }
+    let mut reader = flate2::read::MultiGzDecoder::new(Counted(body, 0));
+    let mut out = Vec::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let n = reader.read(&mut buffer)?;
+        let packed = reader.get_ref().1;
+        let most = limit.unwrap_or_else(|| UNZIPPED_MAX.max(packed.saturating_mul(UNZIPPED_RATIO)));
+        if out.len() + n > most || limit.is_some_and(|l| packed > l.saturating_add(1 << 16)) {
+            return Ok(Unzipped::Over(most));
+        }
+        if n == 0 {
+            return Ok(Unzipped::Whole(out));
+        }
+        out.extend_from_slice(&buffer[..n]);
+    }
+}
+
+/// The bytes that a gzipped body may unpack to when no limit is set (see [`gunzip`]).
+const UNZIPPED_MAX: usize = 1 << 30;
+
+/// How many times its size a gzipped body may unpack to past [`UNZIPPED_MAX`]: RDF text packs
+/// to between a tenth and a fiftieth.
+const UNZIPPED_RATIO: usize = 100;
 
 /// A view of the store without what the caller's row rules hide (#202), when they apply:
 /// compiled within the dataset's query timeout, as a query would be.
@@ -6316,6 +6473,11 @@ impl Read for Pulled {
 fn io_to_http(e: std::io::Error) -> HttpError {
     match e.downcast::<tripletrail::oxigraph::sparql::QueryEvaluationError>() {
         Ok(e) => tripletrail::Error::from(e).into(),
+        // What a serializer refuses: the data has no form in the format asked for.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => HttpError(
+            406,
+            format!("{e}. Ask for another format, such as Turtle or N-Triples"),
+        ),
         Err(e) => e.into(),
     }
 }
@@ -6409,6 +6571,7 @@ fn read_parts<'a>(parts: Vec<FormPart<'a>>, budget: usize) -> Result<Vec<Part<'a
 /// `DELETE` remove only the quads the caller sees of it, and all of it goes through the checks
 /// of updates under row rules ([`Engine::write_graph_rows`]). A graph with nothing visible in
 /// it is absent: `DELETE` answers 404, and a write to it 201.
+#[allow(clippy::too_many_arguments)]
 fn graph_store_rows(
     engine: &Engine,
     request: &mut Request,
@@ -6417,6 +6580,7 @@ fn graph_store_rows(
     target: Option<GraphName>,
     view: tripletrail::store::Snapshot,
     rules: &tripletrail::RowRules,
+    refusal: &on_violation::Refusal,
 ) -> Result<Reply, HttpError> {
     let Some(graph) = target else {
         return Err(HttpError(
@@ -6458,14 +6622,18 @@ fn graph_store_rows(
                 }
             }
             let clear = (*method == Method::Put).then(|| graph.clone());
-            engine.write_graph_rows(rules, clear, quads)?;
+            if let Err(e) = engine.write_graph_rows(rules, clear, quads) {
+                return refusal.answer(e);
+            }
             Ok(Reply::empty(if visible { 204 } else { 201 }))
         }
         Method::Delete => {
             if !visible {
                 return Err(HttpError(404, format!("No graph {graph}")));
             }
-            engine.write_graph_rows(rules, Some(graph), Vec::new())?;
+            if let Err(e) = engine.write_graph_rows(rules, Some(graph), Vec::new()) {
+                return refusal.answer(e);
+            }
             Ok(Reply::empty(204))
         }
         other => Err(HttpError(405, format!("{other} is not allowed here"))),
@@ -6496,6 +6664,7 @@ pub(crate) fn graph_store(
     deletable: Option<&tripletrail::ReadableGraphs>,
     rows: Option<tripletrail::store::Snapshot>,
     row_rules: Option<&tripletrail::RowRules>,
+    refusal: &on_violation::Refusal,
 ) -> Result<Reply, HttpError> {
     let target = target_graph(params)?;
     // Under row rules (#202) a caller reads a view without what they hide; a named graph with
@@ -6586,7 +6755,9 @@ pub(crate) fn graph_store(
                 "Row-level rules limit what you see of this dataset".to_owned(),
             )
         })?;
-        return graph_store_rows(engine, request, method, max_upload, target, view, rules);
+        return graph_store_rows(
+            engine, request, method, max_upload, target, view, rules, refusal,
+        );
     }
     let store = engine.store();
     // With access to some graphs only (#201), the others look empty, and named ones absent.
@@ -6721,17 +6892,13 @@ pub(crate) fn graph_store(
                     (Some(g), true) => tripletrail::Replace::Graph(g.as_ref()),
                     (None, true) => tripletrail::Replace::All,
                 };
-                engine.write_quads(replace, quads)?;
-                return Ok(Reply::empty(shown));
+                return match engine.write_quads(replace, quads) {
+                    Ok(()) => Ok(Reply::empty(shown)),
+                    Err(e) => refusal.answer(e),
+                };
             }
             if checked {
-                return Err(HttpError(
-                    413,
-                    format!(
-                        "This dataset refuses writes that break its shapes, and checks at most \
-                         {small_up_to} triples in one request"
-                    ),
-                ));
+                return Err(on_violation::too_large());
             }
             if replace {
                 match &target {
@@ -6751,19 +6918,21 @@ pub(crate) fn graph_store(
         }
         Method::Delete => match target {
             Some(GraphName::DefaultGraph) => {
-                engine.write_quads(
-                    tripletrail::Replace::Graph(GraphNameRef::DefaultGraph),
-                    Vec::new(),
-                )?;
-                Ok(Reply::empty(204))
+                let emptied = tripletrail::Replace::Graph(GraphNameRef::DefaultGraph);
+                match engine.write_quads(emptied, Vec::new()) {
+                    Ok(()) => Ok(Reply::empty(204)),
+                    Err(e) => refusal.answer(e),
+                }
             }
             Some(GraphName::NamedNode(n)) => {
                 if !store.contains_named_graph(&n)? {
                     return Err(HttpError(404, format!("No graph <{}>", n.as_str())));
                 }
                 if matches!(store, tripletrail::store::Dataset::TripleTrail(_)) {
-                    engine
-                        .write_quads(tripletrail::Replace::Graph(n.as_ref().into()), Vec::new())?;
+                    let emptied = tripletrail::Replace::Graph(n.as_ref().into());
+                    if let Err(e) = engine.write_quads(emptied, Vec::new()) {
+                        return refusal.answer(e);
+                    }
                 } else {
                     store.remove_named_graph(&NamedOrBlankNode::from(n))?;
                     engine.invalidate();
@@ -6871,7 +7040,6 @@ mod tests {
         let form = Some("application/x-www-form-urlencoded");
         for (method, path, kind) in [
             (Method::Post, "/ds/update", form),
-            (Method::Post, "/ds/sparql", update),
             (Method::Post, "/ds", update),
             (Method::Post, "/ds/patch", Some("application/rdf-patch")),
             (Method::Put, "/ds/data?default", Some("text/turtle")),
@@ -6885,6 +7053,7 @@ mod tests {
             (Method::Get, "/ds/data?default", None),
             (Method::Post, "/ds/query", form),
             (Method::Post, "/ds/sparql", form),
+            (Method::Post, "/ds/sparql", update),
             (Method::Post, "/ds/graphql", Some("application/json")),
             (Method::Post, "/ds/shacl", Some("text/turtle")),
             (Method::Post, "/ds/search/similar", form),

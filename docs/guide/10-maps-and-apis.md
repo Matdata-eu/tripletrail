@@ -126,7 +126,9 @@ tripletrail serve --load network.ttl --ui admin,tools --tools-config tools.yaml
 ```
 
 A tool that a dataset does not list is gone from the header and the links, and its page answers
-as one that does not exist; a dataset that is not listed is not in the app at all. That is
+as one that does not exist; a dataset that is not listed is not in the app at all. A dataset's
+describe pages follow it too: without `map` or `explore` they have no **Open in map** or **Explore**
+button. That is
 presentation, not access control: the dataset's own endpoints answer as before. The app reads
 the result from its config:
 
@@ -1169,7 +1171,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
 - **Import CSV…** in the grid's **⋯** menu creates or changes records of the class from a CSV file (`,` or
   `;` between cells, up to 1,000 rows), in three steps. Nothing is written before the last.
   - **File**: drop the file or choose it. The dialog says what it read (rows, columns, the
-    separator, the size) and shows the first rows. **Download an empty CSV for …** gives a file
+    separator, the size, and the encoding when it is not UTF-8 but Windows-1252, as Excel on Windows
+    writes) and shows the first rows. **Download an empty CSV for …** gives a file
     with an `id` column and a column per key, to fill in.
   - **Columns**: each column of the file with its first values, the key it goes to, that key's
     type (with its unit, and whether it is required) and how it was matched. A link column says
@@ -1840,6 +1843,21 @@ curl -s http://localhost:7878/ds/tiles/style.json | grep -oF "/ds/tiles/all/{z}/
 `v` is not a filter: a tile with it has the same bytes as one without, and an application that
 builds its own tile URLs adds its filters after it with `&`. The map's style, facets and
 search answers carry the token in a `TripleTrail-Tile-Version` header too.
+
+Right after a write, a tile may still be drawn from the data before it, for a moment and also
+under the new token. `/ds/tiles/version` says so with `"tilesBehind":true`. A page that asked for
+tiles meanwhile looks again until it is `false`, and then asks for its tiles once more. The Map
+page does this by itself. Without a write under way it is `false`:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/tiles/version | grep -o '"tilesBehind":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"tilesBehind":false
+```
 
 A tile asked with the current token may be kept for an hour without asking again
 (`--tile-max-age`, see the production chapter): an anonymous caller's tile says so to a CDN or

@@ -6,7 +6,9 @@
 use crate::{Result, StoreKind, load_file, open};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tripletrail::Engine;
+use tripletrail::geo::{MixedCrs, noting_mixed_crs};
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
 use tripletrail::oxigraph::model::{BlankNode, NamedOrBlankNode, Term, Triple};
 use tripletrail::oxigraph::model::{GraphName, NamedNode, Quad};
@@ -75,11 +77,61 @@ pub(crate) fn text(arg: &str) -> Result<String> {
     })
 }
 
-fn writer(output: Option<&Path>) -> Result<Box<dyn Write>> {
+/// Where a command writes: a file, or standard output. A file is removed again when the
+/// command fails before [`Output::done`], so that half a result is never taken for one (#2052).
+struct Output<'a> {
+    out: Option<Box<dyn Write>>,
+    /// The file to remove.
+    unfinished: Option<&'a Path>,
+}
+
+fn writer(output: Option<&Path>) -> Result<Output<'_>> {
     Ok(match output {
-        Some(path) => Box::new(std::io::BufWriter::new(std::fs::File::create(path)?)),
-        None => Box::new(std::io::BufWriter::new(std::io::stdout().lock())),
+        Some(path) => {
+            let file =
+                std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            Output {
+                out: Some(Box::new(std::io::BufWriter::new(file))),
+                // Not a device, a pipe or a link.
+                unfinished: std::fs::symlink_metadata(path)
+                    .is_ok_and(|m| m.is_file())
+                    .then_some(path),
+            }
+        }
+        None => Output {
+            out: Some(Box::new(std::io::BufWriter::new(std::io::stdout().lock()))),
+            unfinished: None,
+        },
     })
+}
+
+impl Output<'_> {
+    /// The whole result is written.
+    fn done(mut self) -> Result<()> {
+        self.flush()?;
+        self.unfinished = None;
+        Ok(())
+    }
+}
+
+impl Write for Output<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.out.as_mut().map_or(Ok(0), |o| o.write(buf))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.as_mut().map_or(Ok(()), |o| o.flush())
+    }
+}
+
+impl Drop for Output<'_> {
+    fn drop(&mut self) {
+        // Closed first: Windows does not remove an open file.
+        self.out = None;
+        if let Some(path) = self.unfinished {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// An RDF format by name or file extension (`ttl`, `turtle`, `nt`, `nq`, `trig`, `rdf`, `rj`,
@@ -140,7 +192,25 @@ pub(crate) fn query(
 ) -> Result<()> {
     let query = text(query)?;
     let engine = source.engine()?;
-    let results = engine.query(&query)?;
+    // What the server says in its `TripleTrail-Warning` header (#1763, #2032).
+    let mixed = Arc::new(MixedCrs::default());
+    noting_mixed_crs(Some(Arc::clone(&mixed)), || {
+        write_results(&engine, &query, format, output)
+    })?;
+    if let Some(warning) = mixed.warning() {
+        eprintln!("warning: {warning}");
+    }
+    Ok(())
+}
+
+/// Evaluates `query` and writes its results: rows are evaluated while they are written.
+fn write_results(
+    engine: &Engine,
+    query: &str,
+    format: Option<&str>,
+    output: Option<&Path>,
+) -> Result<()> {
+    let results = engine.query(query)?;
     // The format of the file written to, when no format is given.
     let by_extension = || output.and_then(|p| p.extension()).and_then(|e| e.to_str());
     let mut out = writer(output)?;
@@ -174,8 +244,7 @@ pub(crate) fn query(
             serializer.finish()?;
         }
     }
-    out.flush()?;
-    Ok(())
+    out.done()
 }
 
 /// `tripletrail update`: runs an update on a dataset on disk, where it is kept, or on files in
@@ -280,7 +349,7 @@ fn write_quads(
         written += 1;
     }
     serializer.finish()?;
-    out.flush()?;
+    out.done()?;
     eprintln!("{written} {}", plural(written, "quad"));
     Ok(())
 }
@@ -393,8 +462,8 @@ pub(crate) fn convert(c: &Convert) -> Result<()> {
     if let Some(s) = serializer {
         s.finish()?;
     }
-    if let Some(mut o) = out {
-        o.flush()?;
+    if let Some(out) = out {
+        out.done()?;
     }
     if failed > 0 {
         return Err(format!("{failed} of {} files are not valid", c.inputs.len()).into());

@@ -15,7 +15,7 @@ It needs only rdflib (`pip install tripletrail[rdflib]`). It is adapted from oxr
 """
 
 import shutil
-from typing import Any, Callable, Dict, Generator, Iterable, Iterator, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Generator, Iterable, Iterator, Mapping, Optional, Tuple, Union, cast
 
 from rdflib import Graph
 from rdflib.graph import DATASET_DEFAULT_GRAPH_ID
@@ -134,10 +134,10 @@ class TripleTrailStore(Store):
         self._namespace_for_prefix: Dict[str, URIRef] = {}
         super().__init__(configuration, identifier)
 
-    def open(self, configuration: str, create: bool = False) -> Optional[int]:  # noqa: ARG002
+    def open(self, configuration: Union[str, Tuple[str, str]], create: bool = False) -> Optional[int]:  # noqa: ARG002
         if self._store is not None:
             raise ValueError("The open function should be called before any RDF operation")
-        self._store = Engine(configuration)
+        self._store = Engine(cast(str, configuration))
         return VALID_STORE
 
     def close(self, commit_pending_transaction: bool = False) -> None:  # noqa: ARG002
@@ -197,7 +197,7 @@ class TripleTrailStore(Store):
             {"use_default_graph_as_union": True} if context is None else {"default_graph": to_tripletrail(context)}
         )
         result = self._inner.query("SELECT (COUNT(DISTINCT TRIPLE(?s, ?p, ?o)) AS ?c) WHERE { ?s ?p ?o }", **kwargs)
-        return int(next(result)[0].value)
+        return int(next(cast(QuerySolutions, result))[0].value)
 
     def contexts(self, triple: Optional[_Triple] = None) -> Generator[Graph, None, None]:
         if triple is None:
@@ -290,7 +290,7 @@ class TripleTrailStore(Store):
         namespace = self._namespace_for_prefix.pop(prefix)
         self._delete_from_namespace(namespace)
 
-    def _delete_from_namespace(self, namespace: str) -> None:
+    def _delete_from_namespace(self, namespace: URIRef) -> None:
         if namespace not in self._prefix_for_namespace:
             return
         prefix = self._prefix_for_namespace.pop(namespace)

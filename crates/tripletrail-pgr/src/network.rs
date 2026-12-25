@@ -1,6 +1,7 @@
+use crate::affected::{self, Plan};
 use crate::constraint::Constraint;
 use crate::service::PgrError;
-use oxigraph::model::Term;
+use oxigraph::model::{Term, Variable};
 use oxigraph::sparql::{QueryDataset, QueryResults, SparqlEvaluator};
 use spargebra::algebra::{
     AggregateExpression, Expression, GraphPattern, OrderExpression, PropertyPathExpression,
@@ -12,8 +13,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::sync::LockUnpoisoned;
-use tripletrail_routing::{Cch, Graph, GraphBuilder, InternedGraph};
-use tripletrail_store::{Dataset, RowView};
+use tripletrail_routing::{Cch, FxMap, FxSet, Graph, GraphBuilder, InternedGraph};
+use tripletrail_store::{Dataset, IdRows, RowView, Snapshot, TermId};
 
 /// The state of a built network, as `tt:networkInfo` reports it.
 #[derive(Debug, Clone)]
@@ -52,6 +53,9 @@ pub struct BuildStats {
     /// Customizing the hierarchy of the network this one replaced, when the write that made
     /// it stale left the vertices as they were (only costs or arcs between them changed).
     pub customize: Option<Duration>,
+    /// When only the edges that a write touched were evaluated again: how many (see
+    /// [`Network::renew`]).
+    pub renewed: Option<usize>,
 }
 
 /// A routing graph built from an edge set, keyed by RDF terms.
@@ -67,8 +71,7 @@ pub struct Network {
     /// The extra `?c_*` columns of the edge set, when it projects any.
     pub extras: Option<Extras>,
     /// The `?geom` of every row of `graph.rows`, when the edge set projects `?geom`.
-    pub geoms: Option<Vec<Option<Term>>>,
-    edge_ids: OnceLock<HashMap<String, u32>>,
+    pub geoms: Option<Vec<Option<Arc<Term>>>>,
     /// The first row of every edge id, built on first use.
     edge_rows: OnceLock<Vec<u32>>,
     /// Vertex coordinates from `?x1 ?y1 ?x2 ?y2`, or else from the ends of the geometries.
@@ -79,10 +82,11 @@ pub struct Network {
     /// What single compatibility rules say of every edge, by rule and the vehicle's values,
     /// with what they read in the store; the last used last (#944).
     rule_results: Mutex<Vec<(String, FilterReads, Arc<RuleResults>)>>,
-    /// Vertex and edge ids in pgRouting's id order, built on first use (see [`Network::id_order`]).
-    id_order: OnceLock<(Vec<u32>, Vec<u32>)>,
-    /// Every vertex's position when the vertices are sorted by their text, built on first use.
-    text_ranks: OnceLock<Vec<u32>>,
+    /// What is worked out from the terms alone.
+    names: Arc<Names>,
+    /// What the network was built from, to bring it up to date after a write (see
+    /// [`Network::renew`]); `None` when that can't be done.
+    source: Option<Source>,
     hierarchy: OnceLock<Cch>,
     /// The hierarchy as read from the network's file, not yet checked and customized: that
     /// takes seconds on a large network, so it is done on first use, by the queries that need
@@ -94,6 +98,54 @@ pub struct Network {
     file: Option<Persisted>,
     /// The cache generation the network is current for.
     generation: AtomicU64,
+}
+
+/// What a network's vertex and edge terms give, shared with the networks made from it that
+/// have the same terms. Each is built on first use.
+#[derive(Debug, Default)]
+struct Names {
+    /// The edge ids by their key (see [`Network::edge_id`]).
+    edge_ids: OnceLock<HashMap<String, u32>>,
+    /// Vertex and edge ids in pgRouting's id order (see [`Network::id_order`]).
+    id_order: OnceLock<(Vec<u32>, Vec<u32>)>,
+    /// Every vertex's position when the vertices are sorted by their text.
+    text_ranks: OnceLock<Vec<u32>>,
+}
+
+/// The query and the data a network was built from.
+#[derive(Debug)]
+struct Source {
+    pattern: GraphPattern,
+    /// The parts of the pattern (see [`union_branches`]), each with the way from its data to
+    /// its edges.
+    branches: Vec<(GraphPattern, Plan)>,
+    /// The store's generation whose quads the rows are of.
+    generation: AtomicU64,
+}
+
+impl Source {
+    /// `None` for an edge query whose edges can't be followed from its data.
+    fn new(pattern: &GraphPattern, prefix: &str, generation: u64) -> Option<Self> {
+        let id = Variable::new_unchecked(format!("{prefix}id"));
+        let branches = union_branches(pattern)
+            .into_iter()
+            .map(|b| Plan::new(&b, &id).map(|plan| (b, plan)))
+            .collect::<Option<_>>()?;
+        Some(Self {
+            pattern: pattern.clone(),
+            branches,
+            generation: AtomicU64::new(generation),
+        })
+    }
+}
+
+/// What [`Network::renew`] made of a network after a write.
+#[derive(Debug)]
+pub enum Renewed {
+    /// The write changed none of its edges: it is as good as new.
+    Same,
+    /// The network with the rows of the edges the write touched replaced.
+    Changed(Box<Network>),
 }
 
 /// The file a network is saved to, and what it must match to be reused.
@@ -296,6 +348,8 @@ struct Columns {
     cost: bool,
     capacity: bool,
     geom: bool,
+    /// Whether it has `?x1 ?y1 ?x2 ?y2`.
+    coords: bool,
     /// Names of the extra `?c_*` columns.
     extras: Vec<String>,
 }
@@ -328,25 +382,26 @@ impl Network {
         prefix: &str,
     ) -> Result<Self, PgrError> {
         let start = Instant::now();
+        // One view for all branches, whose generation says which data the network is of.
+        let view = match (store, rows) {
+            (Dataset::TripleTrail(s), None) => Some(s.snapshot()),
+            _ => None,
+        };
+        let read = Read {
+            store,
+            view: view.as_ref(),
+            dataset,
+            rows,
+            prefix,
+        };
         let parts = union_branches(pattern);
         let rows: Vec<(Vec<EdgeRow>, Columns)> = if parts.len() == 1 {
-            vec![edge_rows(
-                store,
-                dataset,
-                rows,
-                evaluator(),
-                &parts[0],
-                prefix,
-            )?]
+            vec![edge_rows(read, evaluator(), &parts[0])?]
         } else {
             std::thread::scope(|scope| {
                 let workers: Vec<_> = parts
                     .iter()
-                    .map(|part| {
-                        scope.spawn(move || {
-                            edge_rows(store, dataset, rows, evaluator(), part, prefix)
-                        })
-                    })
+                    .map(|part| scope.spawn(move || edge_rows(read, evaluator(), part)))
                     .collect();
                 workers
                     .into_iter()
@@ -373,7 +428,7 @@ impl Network {
                 list.push(c);
             }
             if let Some(list) = &mut geoms {
-                list.push(r.geom);
+                list.push(r.geom.map(Arc::new));
             }
             if let Some(x) = &mut extras {
                 x.values.extend(r.extra);
@@ -397,6 +452,7 @@ impl Network {
             vertices: graph.graph.num_vertices(),
             arcs: graph.graph.num_arcs(),
             customize: None,
+            renewed: None,
         };
         Ok(Self {
             graph,
@@ -405,19 +461,329 @@ impl Network {
             capacities,
             extras,
             geoms,
-            edge_ids: OnceLock::new(),
             edge_rows: OnceLock::new(),
             vertex_xy: OnceLock::new(),
             constrained: Mutex::default(),
             rule_results: Mutex::default(),
-            id_order: OnceLock::new(),
-            text_ranks: OnceLock::new(),
+            names: Arc::default(),
+            source: view
+                .and_then(|v| v.generation())
+                .and_then(|generation| Source::new(pattern, prefix, generation)),
             hierarchy: OnceLock::new(),
             saved_hierarchy: Mutex::default(),
             hierarchy_time: OnceLock::new(),
             file: None,
             generation: AtomicU64::new(0),
         })
+    }
+}
+
+/// Up to how many changed quads are followed to their edges; more are a build's work.
+const RENEW_QUADS: usize = 10_000;
+
+/// Up to which part of a network's edges is evaluated again rather than building it anew, and
+/// how many edges are always few enough.
+const RENEW_PART: usize = 10;
+const RENEW_FEW: usize = 100;
+
+impl Network {
+    /// This network brought up to date with the writes since it was built, by evaluating the
+    /// edge query for the edges they touched only (#1732). `None` when a build is needed: the
+    /// changes are not known (a load, a compaction, many writes ago), their edges can't be
+    /// told or are a large part of the network, or the evaluation failed. The parameters are
+    /// those of [`Network::build_prefixed`], for a caller without row rules.
+    pub fn renew(
+        &self,
+        store: &Dataset,
+        dataset: Option<&QueryDataset>,
+        evaluator: &(dyn Fn() -> SparqlEvaluator + Sync),
+        pattern: &GraphPattern,
+        directed: bool,
+        prefix: &str,
+    ) -> Option<Renewed> {
+        let start = Instant::now();
+        let source = self.source.as_ref().filter(|s| s.pattern == *pattern)?;
+        let Dataset::TripleTrail(of) = store else {
+            return None;
+        };
+        let view = of.snapshot();
+        let now = view.generation()?;
+        let since = source.generation.load(Ordering::SeqCst);
+        let mut changed = of.changed_between(since, now)?;
+        let predicates: HashSet<u64> = source
+            .branches
+            .iter()
+            .flat_map(|(_, plan)| plan.predicates())
+            .filter_map(|p| view.term_id(p.into()))
+            .map(|id| id.0)
+            .collect();
+        changed.retain(|c| predicates.contains(&c[1]));
+        if changed.len() > RENEW_QUADS {
+            return None;
+        }
+        let limit = RENEW_FEW.max(self.graph.edges.len() / RENEW_PART);
+        let mut ids = FxSet::default();
+        let mut columns = None;
+        let mut rows = Vec::new();
+        tripletrail_store::table_scope(|| {
+            let read = Read {
+                store,
+                view: Some(&view),
+                dataset,
+                rows: None,
+                prefix,
+            };
+            for (_, plan) in &source.branches {
+                plan.edges(store, &view, dataset, evaluator, &changed, limit, &mut ids)?;
+            }
+            // An id that the store doesn't know (any more) has no rows.
+            let known: Vec<TermId> = ids
+                .iter()
+                .filter_map(|id| view.term_id(id.as_ref()))
+                .collect();
+            if known.is_empty() {
+                return Some(());
+            }
+            let table = |v: &Variable| {
+                let ids = IdRows {
+                    width: 1,
+                    ids: known.clone(),
+                };
+                affected::table_pattern([v], ids)
+            };
+            let id = Variable::new_unchecked(format!("{prefix}id"));
+            for (branch, _) in &source.branches {
+                let part = affected::limited(branch, &id, &table)?;
+                // An error is the build's to report, if it is one there.
+                let (part, c) = edge_rows(read, evaluator(), &part).ok()?;
+                rows.extend(part);
+                columns.get_or_insert(c);
+            }
+            Some(())
+        })?;
+        if ids.is_empty() {
+            source.generation.fetch_max(now, Ordering::SeqCst);
+            return Some(Renewed::Same);
+        }
+        let edge_query = start.elapsed();
+        let t = Instant::now();
+        let mut network = self.replaced(&ids, rows, columns.as_ref(), directed)?;
+        network.stats = BuildStats {
+            edge_query,
+            build: t.elapsed(),
+            rows: network.graph.rows.len(),
+            vertices: network.graph.graph.num_vertices(),
+            arcs: network.graph.graph.num_arcs(),
+            customize: None,
+            renewed: Some(ids.len()),
+        };
+        network.source = Source::new(pattern, prefix, now);
+        Some(Renewed::Changed(Box::new(network)))
+    }
+
+    /// A network with this one's rows, but `rows` for the edges `ids`. `None` when the
+    /// coordinates of its vertices can't be told from this one's.
+    fn replaced(
+        &self,
+        ids: &FxSet<Term>,
+        rows: Vec<EdgeRow>,
+        columns: Option<&Columns>,
+        directed: bool,
+    ) -> Option<Self> {
+        let old = &self.graph;
+        let coords = old.graph.coords();
+        if columns.is_some_and(|c| c.coords)
+            && (coords.is_none()
+                || rows
+                    .iter()
+                    .any(|r| r.source_xy.is_none() || r.target_xy.is_none()))
+        {
+            return None;
+        }
+        // The rows of each edge, in its place among the others or, for a new one, at the end.
+        let mut index: FxMap<&Term, usize> = FxMap::default();
+        let mut parts: Vec<Vec<EdgeRow>> = Vec::new();
+        for id in ids {
+            index.insert(id, parts.len());
+            parts.push(Vec::new());
+        }
+        for r in rows {
+            let part = *index.get(&r.id)?;
+            parts[part].push(r);
+        }
+        let part_of: Vec<Option<usize>> = old.edges.iter().map(|e| index.get(e).copied()).collect();
+        let mut order: Vec<Place> = Vec::with_capacity(old.rows.len() + ids.len());
+        let mut placed = vec![false; parts.len()];
+        let mut place = |part: usize, order: &mut Vec<Place>| {
+            if !std::mem::replace(&mut placed[part], true) {
+                order.extend((0..parts[part].len()).map(|i| Place::New(part, i)));
+            }
+        };
+        for (i, r) in old.rows.iter().enumerate() {
+            match part_of[r.id as usize] {
+                Some(part) => place(part, &mut order),
+                None => order.push(Place::Old(i)),
+            }
+        }
+        for part in 0..parts.len() {
+            place(part, &mut order);
+        }
+        let capacities = self.capacities.as_ref().map(|list| {
+            let new = |p: usize, i: usize| parts[p][i].capacity.unwrap_or((-1.0, -1.0));
+            order.iter().map(|at| at.get(|i| list[i], new)).collect()
+        });
+        let geoms = self.geoms.as_ref().map(|list| {
+            let new = |p: usize, i: usize| parts[p][i].geom.clone().map(Arc::new);
+            order
+                .iter()
+                .map(|at| at.get(|i| list[i].clone(), new))
+                .collect()
+        });
+        let extras = self.extras.as_ref().map(|x| Extras {
+            names: x.names.clone(),
+            values: order
+                .iter()
+                .flat_map(|at| at.get(|i| x.row(i).to_vec(), |p, i| parts[p][i].extra.clone()))
+                .collect(),
+        });
+        let (graph, names) = match self.same_terms(&order, &parts, directed) {
+            Some(graph) => (graph, Arc::clone(&self.names)),
+            None => {
+                let mut builder = GraphBuilder::<Term>::with_capacity(old.edges.len());
+                let xy = |v: u32| coords.map(|c| c[v as usize]);
+                for at in &order {
+                    match *at {
+                        Place::Old(i) => {
+                            let r = old.rows[i];
+                            builder.add(
+                                old.edges[r.id as usize].clone(),
+                                &old.vertices[r.source as usize],
+                                &old.vertices[r.target as usize],
+                                r.cost,
+                                r.reverse_cost,
+                                xy(r.source),
+                                xy(r.target),
+                            );
+                        }
+                        Place::New(p, i) => {
+                            let r = &parts[p][i];
+                            builder.add(
+                                r.id.clone(),
+                                &r.source,
+                                &r.target,
+                                r.cost,
+                                r.reverse_cost,
+                                r.source_xy,
+                                r.target_xy,
+                            );
+                        }
+                    }
+                }
+                (builder.build(directed), Arc::default())
+            }
+        };
+        Some(Self {
+            graph,
+            stats: self.stats,
+            has_cost: self.has_cost,
+            capacities,
+            extras,
+            geoms,
+            edge_rows: OnceLock::new(),
+            vertex_xy: OnceLock::new(),
+            constrained: Mutex::default(),
+            rule_results: Mutex::default(),
+            names,
+            source: None,
+            hierarchy: OnceLock::new(),
+            saved_hierarchy: Mutex::default(),
+            hierarchy_time: OnceLock::new(),
+            file: None,
+            generation: AtomicU64::new(0),
+        })
+    }
+
+    /// The graph of the rows `order` with this network's vertices and edges, when they are
+    /// still the same: none new, none gone.
+    fn same_terms(
+        &self,
+        order: &[Place],
+        parts: &[Vec<EdgeRow>],
+        directed: bool,
+    ) -> Option<InternedGraph<Term>> {
+        let old = &self.graph;
+        let mut coords = old.graph.coords().map(<[_]>::to_vec);
+        let mut edge_of: FxMap<&Term, u32> = parts
+            .iter()
+            .filter_map(|p| Some((&p.first()?.id, u32::MAX)))
+            .collect();
+        for (i, e) in old.edges.iter().enumerate() {
+            if let Some(id) = edge_of.get_mut(e) {
+                *id = i as u32;
+            }
+        }
+        let mut edges = vec![false; old.edges.len()];
+        let mut vertices = vec![false; old.vertices.len()];
+        let mut rows = Vec::with_capacity(order.len());
+        for at in order {
+            let row = match *at {
+                Place::Old(i) => old.rows[i],
+                Place::New(p, i) => {
+                    let r = &parts[p][i];
+                    let id = *edge_of.get(&r.id).filter(|&&id| id != u32::MAX)?;
+                    let (source, target) = (old.vertex_id(&r.source)?, old.vertex_id(&r.target)?);
+                    if let Some(c) = &mut coords {
+                        for (v, xy) in [(source, r.source_xy), (target, r.target_xy)] {
+                            if let Some(xy) = xy {
+                                c[v as usize] = xy;
+                            }
+                        }
+                    }
+                    tripletrail_routing::EdgeRow {
+                        id,
+                        source,
+                        target,
+                        cost: r.cost,
+                        reverse_cost: r.reverse_cost,
+                    }
+                }
+            };
+            edges[row.id as usize] = true;
+            vertices[row.source as usize] = true;
+            vertices[row.target as usize] = true;
+            rows.push(row);
+        }
+        if edges.contains(&false) || vertices.contains(&false) {
+            return None;
+        }
+        let mut graph = Graph::build(old.vertices.len(), &rows, directed);
+        if let Some(c) = coords {
+            graph = graph.with_coords(c);
+        }
+        Some(InternedGraph {
+            graph,
+            vertex_ids: Arc::clone(&old.vertex_ids),
+            vertices: Arc::clone(&old.vertices),
+            edges: Arc::clone(&old.edges),
+            rows,
+        })
+    }
+}
+
+/// Where a row of a renewed network comes from.
+enum Place {
+    /// This row of the network before.
+    Old(usize),
+    /// This part of the evaluated rows, and the row in it.
+    New(usize, usize),
+}
+
+impl Place {
+    fn get<T>(&self, old: impl Fn(usize) -> T, new: impl Fn(usize, usize) -> T) -> T {
+        match *self {
+            Self::Old(i) => old(i),
+            Self::New(p, i) => new(p, i),
+        }
     }
 }
 
@@ -456,14 +822,23 @@ fn union_branches(pattern: &GraphPattern) -> Vec<GraphPattern> {
     vec![pattern.clone()]
 }
 
+/// What an edge sub-select is evaluated on.
+#[derive(Clone, Copy)]
+struct Read<'a> {
+    store: &'a Dataset,
+    /// A view of the store to read; without one, the store as it is.
+    view: Option<&'a Snapshot>,
+    dataset: Option<&'a QueryDataset>,
+    rows: Option<&'a RowView>,
+    /// What the names of the columns start with.
+    prefix: &'a str,
+}
+
 /// Evaluates (part of) an edge sub-select and keeps the rows that make an edge.
 fn edge_rows(
-    store: &Dataset,
-    dataset: Option<&QueryDataset>,
-    rows: Option<&RowView>,
+    read: Read<'_>,
     evaluator: SparqlEvaluator,
     pattern: &GraphPattern,
-    prefix: &str,
 ) -> Result<(Vec<EdgeRow>, Columns), PgrError> {
     let query = spargebra::Query::Select {
         dataset: None,
@@ -471,12 +846,15 @@ fn edge_rows(
         base_iri: None,
     };
     let mut prepared = evaluator.for_query(query);
-    if let Some(d) = dataset {
+    if let Some(d) = read.dataset {
         *prepared.dataset_mut() = d.clone();
     }
-    let QueryResults::Solutions(solutions) = store
-        .execute_in(prepared, rows)
-        .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?
+    let prefix = read.prefix;
+    let QueryResults::Solutions(solutions) = match read.view {
+        Some(view) => read.store.execute_on(prepared, Some(view.clone())),
+        None => read.store.execute_in(prepared, read.rows),
+    }
+    .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?
     else {
         return Err(PgrError::Request("the edge query must be a SELECT".into()));
     };
@@ -513,6 +891,9 @@ fn edge_rows(
         cost: cost.is_some(),
         capacity: capacity.is_some(),
         geom: geom.is_some(),
+        coords: ["x1", "y1", "x2", "y2"]
+            .iter()
+            .all(|c| position(c).is_some()),
         extras: extra_columns.iter().map(|c| c.1.clone()).collect(),
     };
     let coords = match (
@@ -712,6 +1093,20 @@ impl Network {
         }
     }
 
+    /// Notes that the commit that made the store's generation `commit` changed nothing that the
+    /// edge query reads.
+    fn passed(&self, commit: u64) {
+        if let Some(s) = &self.source {
+            // Only when it holds what every commit before that one did.
+            let _ = s.generation.compare_exchange(
+                commit.wrapping_sub(1),
+                commit,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
+    }
+
     /// Marks the network current for a new cache generation, in its file too.
     fn set_generation(&self, generation: u64) {
         use std::io::Write;
@@ -783,6 +1178,7 @@ impl Network {
             vertices: graph.graph.num_vertices(),
             arcs: graph.graph.num_arcs(),
             customize: None,
+            renewed: None,
         };
         Some(Self {
             graph,
@@ -791,13 +1187,12 @@ impl Network {
             capacities: None,
             extras,
             geoms: None,
-            edge_ids: OnceLock::new(),
             edge_rows: OnceLock::new(),
             vertex_xy: OnceLock::new(),
             constrained: Mutex::default(),
             rule_results: Mutex::default(),
-            id_order: OnceLock::new(),
-            text_ranks: OnceLock::new(),
+            names: Arc::default(),
+            source: None,
             hierarchy: OnceLock::new(),
             saved_hierarchy: Mutex::new(hierarchy),
             hierarchy_time: OnceLock::new(),
@@ -809,7 +1204,7 @@ impl Network {
     /// The vertex ids and the edge ids sorted in pgRouting's id order (numbers by value, then
     /// other terms by their text). Built on first use.
     pub(crate) fn id_order(&self) -> &(Vec<u32>, Vec<u32>) {
-        self.id_order.get_or_init(|| {
+        self.names.id_order.get_or_init(|| {
             (
                 crate::tables::ranks(&self.graph.vertices),
                 crate::tables::ranks(&self.graph.edges),
@@ -820,7 +1215,8 @@ impl Network {
     /// Every vertex's position when the vertices are sorted by their N-Triples text. Built on
     /// first use.
     pub(crate) fn text_ranks(&self) -> &[u32] {
-        self.text_ranks
+        self.names
+            .text_ranks
             .get_or_init(|| text_ranks(&self.graph.vertices))
     }
 
@@ -862,7 +1258,7 @@ impl Network {
     /// The geometry of edge `e` (of its first row), when the edge set has `?geom`.
     pub fn geom(&self, e: u32) -> Option<&Term> {
         let row = *self.edge_rows().get(e as usize)? as usize;
-        self.geoms.as_ref()?.get(row)?.as_ref()
+        self.geoms.as_ref()?.get(row)?.as_deref()
     }
 
     /// Vertex coordinates: from `?x1 ?y1 ?x2 ?y2` when every vertex has some, else from the
@@ -875,7 +1271,7 @@ impl Network {
             let mut xy = vec![None; self.graph.vertices.len()];
             if let Some(geoms) = &self.geoms {
                 for (r, g) in self.graph.rows.iter().zip(geoms) {
-                    let Some((line, _)) = g.as_ref().and_then(crate::geometry::line) else {
+                    let Some((line, _)) = g.as_deref().and_then(crate::geometry::line) else {
                         continue;
                     };
                     let (a, b) = (line[0], line[line.len() - 1]);
@@ -1030,7 +1426,8 @@ impl Network {
     /// The dense id of an edge, by its key: an IRI without brackets, or a literal's value.
     /// Built on first use (only restrictions need it).
     pub fn edge_id(&self, key: &str) -> Option<u32> {
-        self.edge_ids
+        self.names
+            .edge_ids
             .get_or_init(|| {
                 let mut ids = HashMap::with_capacity(self.graph.edges.len());
                 for (i, e) in self.graph.edges.iter().enumerate() {
@@ -1106,6 +1503,9 @@ type CacheKey = (String, bool);
 #[derive(Debug)]
 struct Cached {
     generation: u64,
+    /// Whether a write changed what the edge query reads: the network is only there to be
+    /// renewed from (see [`Network::renew`]).
+    stale: bool,
     network: Arc<Network>,
     /// The predicates the edge query reads; `None` if it can read any.
     reads: Option<BTreeSet<String>>,
@@ -1152,7 +1552,7 @@ impl Network {
             + self.capacities.as_ref().map_or(0, |c| c.len() * 16)
             + self.geoms.as_ref().map_or(0, |gs| {
                 gs.iter()
-                    .map(|t| t.as_ref().map_or(8, term_bytes))
+                    .map(|t| t.as_deref().map_or(8, term_bytes))
                     .sum::<usize>()
             })
     }
@@ -1475,10 +1875,20 @@ impl NetworkCache {
     /// Drops the cached networks whose edge query reads one of `predicates` (or could read
     /// any predicate), and keeps the others; call after a write that changed only quads with
     /// these predicates.
-    pub fn invalidate_for(&self, predicates: &HashSet<&str>) {
+    ///
+    /// `generation`: the [`tripletrail_store::Store::generation`] the write's commit made, if
+    /// known. A network that the write may change is then kept too when it can be renewed, but
+    /// not used before that.
+    pub fn invalidate_for(&self, predicates: &HashSet<&str>, generation: Option<u64>) {
+        let commit = generation;
         let mut entries = self.entries.lock_unpoisoned();
         for build in self.builds.lock_unpoisoned().values_mut() {
-            build.stale |= !unread(build.reads.as_ref(), predicates);
+            if !unread(build.reads.as_ref(), predicates) {
+                build.stale = build.stale.max(match commit {
+                    Some(_) => Stale::Renewable,
+                    None => Stale::Dropped,
+                });
+            }
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         // Taken before the generation file is written, so a network saved meanwhile sets
@@ -1489,10 +1899,20 @@ impl NetworkCache {
         }
         let mut previous = self.previous.lock_unpoisoned();
         entries.retain(|key, c| {
-            let keep = c.generation + 1 == generation && unread(c.reads.as_ref(), predicates);
+            let current = c.generation + 1 == generation;
+            let same = unread(c.reads.as_ref(), predicates);
+            // A stale network keeps its place, without its file, to be renewed when it is next
+            // asked for.
+            c.stale |= !same;
+            let keep = current && (!c.stale || (commit.is_some() && c.network.source.is_some()));
             if keep {
                 c.generation = generation;
-                c.network.set_generation(generation);
+                if !c.stale {
+                    c.network.set_generation(generation);
+                }
+                if let (true, Some(commit)) = (same, commit) {
+                    c.network.passed(commit);
+                }
                 c.network.forget_filters(predicates);
             } else if c.network.has_hierarchy() {
                 previous.insert(key.clone(), Arc::clone(&c.network));
@@ -1505,6 +1925,7 @@ impl NetworkCache {
         {
             let kept: HashSet<&PathBuf> = entries
                 .values()
+                .filter(|c| !c.stale)
                 .filter_map(|c| c.network.file.as_ref().map(|p| &p.path))
                 .collect();
             if !kept.is_empty() {
@@ -1528,7 +1949,7 @@ impl NetworkCache {
         let (generation, stale) = {
             let mut entries = self.entries.lock_unpoisoned();
             for build in self.builds.lock_unpoisoned().values_mut() {
-                build.stale = true;
+                build.stale = Stale::Dropped;
             }
             let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
             (generation, std::mem::take(&mut *entries))
@@ -1548,7 +1969,8 @@ impl NetworkCache {
         }
     }
 
-    /// The cached network for `key`, or one made by `build`. `reads` are the predicates its
+    /// The cached network for `key`, or one made by `build`, which gets the cached network that
+    /// writes made stale, if there is one to renew (see [`Network::renew`]). `reads` are the predicates its
     /// edge query reads (see [`predicates_read`]), so that writes to other predicates keep it.
     /// A `pinned` network (a named one) is never dropped for the memory budget.
     ///
@@ -1560,21 +1982,26 @@ impl NetworkCache {
         directed: bool,
         reads: Option<BTreeSet<String>>,
         pinned: bool,
-        build: impl FnOnce() -> Result<Network, PgrError>,
+        build: impl FnOnce(Option<&Network>) -> Result<Renewed, PgrError>,
     ) -> Result<(Arc<Network>, bool), PgrError> {
         let tick = self.clock.fetch_add(1, Ordering::Relaxed);
-        let (generation, registered) = {
+        let (generation, registered, stale) = {
             let entries = self.entries.lock_unpoisoned();
             // Read under the lock: a write moves it and the kept networks along together.
             let generation = self.generation.load(Ordering::SeqCst);
-            if let Some(c) = entries.get(&(key.clone(), directed))
-                && c.generation == generation
-            {
+            let cached = entries
+                .get(&(key.clone(), directed))
+                .filter(|c| c.generation == generation);
+            if let Some(c) = cached {
                 c.used.store(tick, Ordering::Relaxed);
-                return Ok((Arc::clone(&c.network), true));
+                if !c.stale {
+                    return Ok((Arc::clone(&c.network), true));
+                }
             }
+            let stale = cached.map(|c| Arc::clone(&c.network));
             // From here on, writes say whether they make the network stale.
-            (generation, Registered::new(self, tick, reads.clone()))
+            let registered = Registered::new(self, tick, reads.clone());
+            (generation, registered, stale)
         };
         let persisted = self.dir.as_ref().map(|dir| {
             use std::hash::{Hash, Hasher};
@@ -1588,17 +2015,34 @@ impl NetworkCache {
                 files: Arc::clone(&self.files),
             }
         });
-        let loaded = persisted.clone().and_then(|p| Network::load(p, generation));
+        let loaded = persisted
+            .clone()
+            .filter(|_| stale.is_none())
+            .and_then(|p| Network::load(p, generation));
         let from_file = loaded.is_some();
         let mut network = match loaded {
             Some(network) => network,
             None => {
-                let mut network = build()?;
-                let old = self
+                let mut network = match (build(stale.as_deref())?, &stale) {
+                    (Renewed::Changed(network), _) => *network,
+                    (Renewed::Same, Some(same)) => {
+                        let mut entries = self.entries.lock_unpoisoned();
+                        if let Some(c) = entries.get_mut(&(key, directed))
+                            && Arc::ptr_eq(&c.network, same)
+                        {
+                            c.stale = registered.stale() != Stale::No;
+                        }
+                        return Ok((Arc::clone(same), true));
+                    }
+                    (Renewed::Same, None) => {
+                        return Err(PgrError::Request("no network to renew".into()));
+                    }
+                };
+                let previous = self
                     .previous
                     .lock_unpoisoned()
                     .remove(&(key.clone(), directed));
-                if let Some(old) = old {
+                if let Some(old) = stale.or(previous) {
                     network.adopt_hierarchy(&old);
                 }
                 network
@@ -1606,16 +2050,21 @@ impl NetworkCache {
         };
         // Under the lock, so an invalidation cannot slip in between the check and the insert.
         let mut entries = self.entries.lock_unpoisoned();
-        if registered.is_stale() {
+        let now = self.generation.load(Ordering::SeqCst);
+        let stale = registered.stale();
+        if stale == Stale::Dropped || (stale == Stale::Renewable && network.source.is_none()) {
             network.generation = AtomicU64::new(generation);
             // Its file is gone, or another network's by now.
             network.file = None;
             return Ok((Arc::new(network), from_file));
         }
-        let now = self.generation.load(Ordering::SeqCst);
         network.generation = AtomicU64::new(now);
         // A write since the file was read has removed it: it is written again.
-        if !from_file || now != generation {
+        if stale == Stale::Renewable || network.stats.renewed.is_some() {
+            // Not saved: a network is written whole, which takes longer than a write should
+            // cost. After a restart it is built again.
+            network.file = None;
+        } else if !from_file || now != generation {
             if persisted.is_some() && self.saved_generation.load(Ordering::SeqCst) != now {
                 // Brought up to date only now (see `files`): a network saved with the
                 // current generation must be read back after a restart.
@@ -1630,6 +2079,7 @@ impl NetworkCache {
             k.clone(),
             Cached {
                 generation: now,
+                stale: stale != Stale::No,
                 network: Arc::clone(&network),
                 reads,
                 pinned,
@@ -1653,7 +2103,17 @@ struct Building {
     /// The predicates its edge query reads; `None` if it can read any.
     reads: Option<BTreeSet<String>>,
     /// Whether a write changed one of them since the build began.
-    stale: bool,
+    stale: Stale,
+}
+
+/// What the writes during a build mean for the network it makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stale {
+    No,
+    /// They changed what it reads: it has to be renewed before it is used again.
+    Renewable,
+    /// What they changed is not known: it is not kept.
+    Dropped,
 }
 
 /// A [`Building`] in [`NetworkCache::builds`], taken out when the build ends or fails.
@@ -1667,19 +2127,19 @@ impl<'a> Registered<'a> {
     fn new(cache: &'a NetworkCache, number: u64, reads: Option<BTreeSet<String>>) -> Self {
         let build = Building {
             reads,
-            stale: false,
+            stale: Stale::No,
         };
         cache.builds.lock_unpoisoned().insert(number, build);
         Self { cache, number }
     }
 
     /// To be called with the cache's entries locked, so that the answer stays true.
-    fn is_stale(&self) -> bool {
+    fn stale(&self) -> Stale {
         self.cache
             .builds
             .lock_unpoisoned()
             .get(&self.number)
-            .is_none_or(|b| b.stale)
+            .map_or(Stale::Dropped, |b| b.stale)
     }
 }
 
