@@ -1637,7 +1637,7 @@ curl -X PUT -H "Authorization: Bearer $ADMIN" http://localhost:7878/$/datasets/r
   query timeout counts as found).
 - `tripletrail serve --pack DIR` installs the pack in a folder as the datasets open: on the first
   `--dataset`, or `--pack NAME=DIR` on another `--dataset` or `--attach` (repeatable; not a
-  `--follow` replica, which takes its leader's shapes). The folder holds the pack's `.ttl`
+  `--follow` replica, which has [no shapes of its own](#read-replicas) until it is promoted). The folder holds the pack's `.ttl`
   files and, optionally, `pack.json` with its `name`, `version` and `source` (as in a `PUT`);
   without one the pack is named after the folder, version `local`, and one that cannot be
   read is an error. A release already installed (the same
@@ -2382,6 +2382,15 @@ both. The leader's answers say who may read the dataset there (`X-TripleTrail-Re
 `signed-in` for every caller with credentials, or `policies`). When the replica lets more
 people read than that, it says so in its log as it starts to follow, and still serves the copy.
 It compares only these three: that both have policies does not tell that they are the same.
+
+Nor does it copy the leader's [shape pack](#shape-packs) and [own shapes](#a-datasets-own-shapes);
+only [shapes in the data](#shapes-in-the-data) arrive, as data. So the Map, Search, Records and the REST API of a
+replica use the generated shapes. The shapes of a replica can't be changed (`409`): after a
+promotion, put the pack and the own set on the new leader, with `PUT …/shapes/pack` and
+`PUT …/shapes/files`, from files that you keep apart from the leader (its `GET …/shapes/files` lists
+the own set's, and `GET …/shapes/files/{file}` gives one). A replica logs a warning when it
+starts to follow a leader that has a pack or own shapes, and when a dataset without them is
+promoted, by hand or by `--failover`.
 
 `/$/status` and `GET /$/datasets/{name}` show a `replica` object for a followed dataset:
 `state` (`copying`, `following`, `error`, or `stopped` once the dataset served under the name
@@ -4604,7 +4613,9 @@ file) is a YAML file of what the tools app shows (#45). Every key is optional:
 The server does not start when the file has an unknown key or a value that is not as above:
 values are text or checked URLs, never HTML. A dataset the app does not list, or a tool it
 leaves out, answers `/~/{ds}/…` with the same "not found" page as a dataset that does not
-exist, and is not in `/~/config.json`; `/~/{ds}` opens the dataset's first tool. This is
+exist, and is not in `/~/config.json`; `/~/{ds}` opens the dataset's first tool. The dataset's
+describe pages (`/{ds}/describe`) have no **Open in map** or **Explore** button for a tool it leaves out,
+so they can be published without the app: list the dataset with neither `map` nor `explore`. This is
 presentation, not access control: the dataset's own endpoints (`/{ds}/…`) answer as before. The
 admin UI and the describe pages keep the server's branding.
 
@@ -5807,9 +5818,12 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   filter, nor a facet's bare `{key}=value`: a tile asked with it has the bytes of one asked
   without; it is part of the tag. A client that builds its own tile URLs takes the token from
   the style or the endpoint below, and adds its filters after it with `&`.
-  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …}` (`dataVersion` as
-  in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a page that checks
-  it gets `304` until the data changes. It reads the data version only, not the collections, so
+  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …, "tilesBehind": …}`
+  (`dataVersion` as in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a
+  page that checks it gets `304` until the data changes. `tilesBehind` is `true` while a tile may
+  still be drawn from the data before the last write, until the map's indexes are brought up to
+  date (under a second after a small write): a page that asked its tiles meanwhile asks them once
+  more when it is `false` (the `ETag` ends in `-behind` until then). It reads the data version only, not the collections, so
   it stays quick while they are made again after a write. The style's, facets' (`/tiles/facets`
   and `/tiles/facets/{collection}`) and search's answers carry the token in the header
   `TripleTrail-Tile-Version` too (exposed to other origins by CORS). Both are `null` or left out
@@ -5833,7 +5847,7 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   tightening access, or run with `--tile-max-age 0` where that window matters.
 - The web UI's Map page asks `/{ds}/tiles/version` every 30 seconds while it is visible and
   when it shows again, takes the `TripleTrail-Tile-Version` of its style, facets and search
-  answers, and on a new version moves its tiles to it (#869).
+  answers, and on a new version moves its tiles to it (#869), once more when `tilesBehind` ends.
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.

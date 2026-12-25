@@ -808,3 +808,50 @@ fn the_tools_bundle_is_the_app_as_files_under_its_own_path() {
     // A path that is not one stops it.
     assert!(tripletrail_server::write_tools_bundle(dir.path(), "", "tools\"><script>").is_err());
 }
+
+/// A describe page links to the map and to Explore only when `--tools-config` gives the dataset
+/// those tools; the rest of the page stays (#2155).
+#[test]
+fn describe_pages_link_only_to_the_tools_the_dataset_has() {
+    use tripletrail_server::tools_config::ToolsConfig;
+    let buttons = |ui: bool, tools: bool, datasets: Option<&str>, ds: &str| {
+        let branding = tripletrail_server::branding::Branding::default();
+        let tools_config = datasets
+            .map(|d| ToolsConfig::parse(&format!("datasets:\n{d}"), &branding).unwrap())
+            .unwrap_or_default();
+        let options = Options {
+            tools_config,
+            ..Options::default()
+        };
+        let base = start(ui, tools, options);
+        let (status, _, page) = get(
+            &base,
+            &format!("/{ds}/describe?iri=https%3A%2F%2Fdata.example.org%2Fop%2FX"),
+        );
+        assert_eq!(status, 200);
+        for kept in [
+            "data-copy=",
+            "data-share=",
+            "class=\"tab-panel\"",
+            "id=\"mg-live-map\"",
+            "Export</summary>",
+        ] {
+            assert!(page.contains(kept), "{kept}: {page}");
+        }
+        (
+            page.contains(">Open in map</a>"),
+            page.contains(">Explore</a>"),
+        )
+    };
+    // Without a configuration, or without `tools` for the dataset: both.
+    assert_eq!(buttons(false, true, None, "kg"), (true, true));
+    let list = "  - name: kg\n    tools: [search, map]\n  - name: rinf\n";
+    assert_eq!(buttons(false, true, Some(list), "rinf"), (true, true));
+    // The tools of the dataset, also where the admin UI is served.
+    assert_eq!(buttons(false, true, Some(list), "kg"), (true, false));
+    assert_eq!(buttons(true, true, Some(list), "kg"), (true, false));
+    let list = "  - name: kg\n    tools: [explore]\n";
+    assert_eq!(buttons(false, true, Some(list), "kg"), (false, true));
+    // A dataset the app does not list has none.
+    assert_eq!(buttons(false, true, Some(list), "rinf"), (false, false));
+}
