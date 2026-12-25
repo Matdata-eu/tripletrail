@@ -880,3 +880,259 @@ fn a_file_without_a_known_coordinate_system_gives_a_warning() {
         serde_json::json!([])
     );
 }
+
+/// Uploads a file, runs its draft unchanged into `<urn:g>`, and gives the upload's answer.
+fn imported(base: &str, path: &str, file: &[u8]) -> Value {
+    let (code, body) = post(base, path, file);
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    let id = upload["id"].as_str().unwrap();
+    let query = upload["query"].as_str().unwrap();
+    let run = format!("/kg/import/{id}/run?graph=urn:g");
+    let (code, body) = post(base, &run, query.as_bytes());
+    assert_eq!(code, 200, "{body}\n{query}");
+    upload
+}
+
+/// The triples of `<urn:g>` about IRIs, a line each, sorted, without prefixes.
+fn triples(base: &str) -> Vec<String> {
+    let rows = ask(
+        base,
+        "SELECT ?s ?p ?o { GRAPH <urn:g> { ?s ?p ?o FILTER(!STRENDS(STR(?p), 'wasDerivedFrom')) } }",
+    );
+    let mut rows: Vec<String> = rows
+        .lines()
+        .skip(1)
+        .map(|l| {
+            l.trim()
+                .replace("https://data.example.org/src/", "")
+                .replace("http://www.opengis.net/ont/geosparql#", "geo:")
+                .replace("http://www.w3.org/1999/02/22-rdf-syntax-ns#", "rdf:")
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// #1761: a GeoJSON file, imported as it is drafted, has its features with their properties and
+/// geometry, and nothing of the shape of GeoJSON.
+#[test]
+fn a_geojson_file_is_drafted_as_its_features() {
+    let base = start();
+    let file = br#"{"type":"FeatureCollection","name":"valves","features":[
+        {"type":"Feature","properties":{"valve_id":"V1","open":true,"tags":["a","b"],
+          "made":{"year":1990}},"geometry":{"type":"Point","coordinates":[4.69,50.88]}},
+        {"type":"Feature","properties":{"valve_id":"V2","open":false},
+          "geometry":{"type":"LineString","coordinates":[[4.70,50.88],[4.71,50.88]]}},
+        {"type":"Feature","properties":{"valve_id":"V3"},"geometry":null}]}"#;
+    let upload = imported(&base, "/kg/import?name=v.geojson", file);
+    assert_eq!(upload["options"], "geo=true");
+    assert_eq!(upload["warnings"], serde_json::json!([]));
+    let kinds: Vec<&Value> = upload["kinds"].as_array().unwrap().iter().collect();
+    assert_eq!(kinds.len(), 2, "{upload}");
+    assert_eq!(kinds[0]["class"], "https://data.example.org/src/v/V");
+    assert_eq!(kinds[0]["records"], "features");
+    assert_eq!(kinds[0]["key"], "valve_id");
+    assert_eq!(kinds[0]["geometry"], true);
+    assert_eq!(kinds[1]["name"], "made");
+    assert_eq!(kinds[1]["geometry"], false);
+    let all = triples(&base);
+    let with = |start: &str| -> Vec<&str> {
+        let about = all.iter().filter(|t| t.starts_with(start));
+        about.map(|t| &t[start.len()..]).collect()
+    };
+    let mut first = with("v/v/V1,");
+    first.retain(|t| !t.starts_with("v/made,"));
+    assert_eq!(
+        first,
+        [
+            "geo:hasGeometry,v/v/V1/geometry",
+            "rdf:type,v/V",
+            "v/open,true",
+            "v/tags,a",
+            "v/tags,b",
+            "v/valve_id,V1"
+        ],
+        "{all:#?}"
+    );
+    assert!(all.iter().any(|t| t.ends_with(",v/year,1990")), "{all:#?}");
+    assert_eq!(
+        with("v/v/V1/geometry,"),
+        ["geo:asWKT,POINT(4.69 50.88)"],
+        "{all:#?}"
+    );
+    assert_eq!(
+        with("v/v/V2/geometry,"),
+        ["geo:asWKT,\"LINESTRING(4.70 50.88, 4.71 50.88)\""]
+    );
+    assert_eq!(with("v/v/V3,"), ["rdf:type,v/V", "v/valve_id,V3"]);
+    assert!(!all.iter().any(|t| t.contains("Feature")), "{all:#?}");
+    // They are in the OGC API, which is what the map and a GIS read.
+    let (code, body) = status(ureq::get(&format!("{base}/kg/ogc/collections")).call());
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("\"id\":\"V\""), "{body}");
+}
+
+#[test]
+fn geojson_features_are_named_by_their_id_or_place() {
+    let base = start();
+    let feature = |more: &str, x: u32| {
+        format!(
+            r#"{{"type":"Feature",{more}"geometry":{{"type":"Point","coordinates":[{x},50]}}}}"#
+        )
+    };
+    // Numbers, as GDAL writes them, and a property of the same name.
+    let two = [
+        feature(r#""id":7,"properties":{"id":"a","kind":1},"#, 4),
+        feature(r#""id":8,"properties":{"id":"a","kind":1},"#, 5),
+    ]
+    .join(",");
+    // A .json file that is GeoJSON, with a coordinate system and members of its own.
+    let file = format!(
+        r#"{{"type":"FeatureCollection","source":"survey",
+            "crs":{{"type":"name","properties":{{"name":"urn:ogc:def:crs:EPSG::31370"}}}},"features":[{two}]}}"#
+    );
+    let upload = imported(&base, "/kg/import?name=pipes.json", file.as_bytes());
+    assert_eq!(upload["options"], "geo=true");
+    let all = triples(&base);
+    assert!(
+        all.contains(&"pipes/pipes/8,pipes/id,a".to_owned()),
+        "{all:#?}"
+    );
+    assert!(
+        all.contains(&"pipes/collection,rdf:type,pipes/Collection".to_owned()),
+        "{all:#?}"
+    );
+    assert!(
+        all.iter().any(|t| t.ends_with(",pipes/feature_id,8")),
+        "{all:#?}"
+    );
+    assert!(
+        all.iter().any(|t| t.ends_with(",pipes/source,survey")),
+        "{all:#?}"
+    );
+    assert!(
+        all.iter()
+            .any(|t| t
+                .ends_with("geo:asWKT,<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(5 50)")),
+        "{all:#?}"
+    );
+
+    // No id: by their place. A lone feature is the document.
+    let base = start();
+    let file = format!(
+        r#"{{"type":"FeatureCollection","features":[{},{}]}}"#,
+        feature(r#""properties":null,"#, 4),
+        feature(r#""properties":{},"#, 5)
+    );
+    imported(&base, "/kg/import?name=p.geojson", file.as_bytes());
+    let all = triples(&base);
+    assert!(
+        all.contains(&"p/p/2,geo:hasGeometry,p/p/2/geometry".to_owned()),
+        "{all:#?}"
+    );
+    let base = start();
+    let file = feature(r#""properties":{"n":"x"},"#, 4);
+    imported(&base, "/kg/import?name=one.geojson", file.as_bytes());
+    assert_eq!(
+        triples(&base),
+        [
+            "one/one,geo:hasGeometry,one/one/geometry",
+            "one/one,one/n,x",
+            "one/one,rdf:type,one/One",
+            "one/one/geometry,geo:asWKT,POINT(4 50)"
+        ]
+    );
+}
+
+/// #1761: the coordinates of a CSV file become geometries.
+#[test]
+fn a_csv_file_with_coordinates_is_drafted_with_geometries() {
+    let base = start();
+    let file = b"id,name,lat,lon\nS1,Gent,51.03,3.71\nS2,Brugge,51.19,3.21\nS3,Nowhere,,\n";
+    let upload = imported(&base, "/kg/import?name=stops.csv", file);
+    assert_eq!(upload["options"], "csv.headers=true,geo.x=lon,geo.y=lat");
+    assert_eq!(
+        upload["coordinates"],
+        serde_json::json!({"options": "geo.x=lon,geo.y=lat", "columns": ["lon", "lat"], "needsCrs": false})
+    );
+    let all = triples(&base);
+    assert!(
+        all.contains(&"stops/stops/S1/geometry,geo:asWKT,POINT(3.71 51.03)".to_owned()),
+        "{all:#?}"
+    );
+    assert!(
+        all.contains(&"stops/stops/S1,stops/lat,51.03".to_owned()),
+        "{all:#?}"
+    );
+    assert!(
+        !all.iter()
+            .any(|t| t.starts_with("stops/stops/S3/") || t.starts_with("stops/stops/S3,geo:")),
+        "{all:#?}"
+    );
+
+    // WKT is not kept twice.
+    let base = start();
+    let file = b"code;geom\nA;POINT(3.71 51.03)\nB;POINT(3.21 51.19)\n";
+    let upload = imported(&base, "/kg/import?name=w.csv", file);
+    assert_eq!(
+        upload["options"],
+        "csv.headers=true,csv.delimiter=;,geo.wkt=geom"
+    );
+    assert_eq!(upload["kinds"][0]["columns"], serde_json::json!(["code"]));
+    assert_eq!(
+        triples(&base),
+        [
+            "w/w/A,geo:hasGeometry,w/w/A/geometry",
+            "w/w/A,rdf:type,w/W",
+            "w/w/A,w/code,A",
+            "w/w/A/geometry,geo:asWKT,POINT(3.71 51.03)",
+            "w/w/B,geo:hasGeometry,w/w/B/geometry",
+            "w/w/B,rdf:type,w/W",
+            "w/w/B,w/code,B",
+            "w/w/B/geometry,geo:asWKT,POINT(3.21 51.19)"
+        ]
+    );
+
+    // Metres: nothing is guessed, and the answer says what the coordinates need.
+    let base = start();
+    let file = b"id,x,y\nP1,150000,170000\nP2,150100,170100\n";
+    let (code, body) = post(&base, "/kg/import?name=m.csv", file);
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(upload["options"], "csv.headers=true");
+    assert_eq!(upload["coordinates"]["needsCrs"], true);
+    assert_eq!(upload["kinds"][0]["geometry"], false);
+    let path =
+        "/kg/import?name=m.csv&options=csv.headers%3Dtrue,geo.x%3Dx,geo.y%3Dy,geo.crs%3DEPSG:31370";
+    let upload = imported(&base, path, file);
+    assert_eq!(upload["warnings"], serde_json::json!([]));
+    let all = triples(&base);
+    assert!(
+        all.contains(
+            &"m/m/P1/geometry,geo:asWKT,<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)"
+                .to_owned()
+        ),
+        "{all:#?}"
+    );
+    let (code, body) = post(&base, &path.replace("31370", "99999"), file);
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    let warning = upload["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.starts_with("EPSG:99999 is no coordinate system"),
+        "{warning}"
+    );
+
+    // Options as they are given, unless the caller asks for the guess.
+    let path = "/kg/import?name=s.csv&options=csv.headers%3Dtrue";
+    for (more, options) in [
+        ("", "csv.headers=true"),
+        ("&geometry=guess", "csv.headers=true,geo.x=x,geo.y=y"),
+    ] {
+        let (code, body) = post(&base, &format!("{path}{more}"), b"x,y\n4,50\n");
+        assert_eq!(code, 201, "{body}");
+        let upload: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(upload["options"], options);
+    }
+}

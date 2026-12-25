@@ -677,29 +677,38 @@ impl Eval<'_> {
         };
         let parts = tripletrail_store::par::chunks_sized(todo.len(), 8_192, 2_048, |range| {
             let kernel = compile(e, t)?;
-            let mut terms = Vec::new();
-            // Whether each row's term is in `terms` (false: an error).
-            let mut made = Vec::with_capacity(range.len());
-            for (n, &r) in todo[range].iter().enumerate() {
-                if n % 4096 == 0 && (self.cancelled)() {
-                    return None;
-                }
-                match kernel(t.row(r))? {
-                    Ok(term) => {
-                        terms.push(term);
-                        made.push(true);
+            // In batches, so that giving the terms their ids stops at a timeout too (#1959).
+            let mut batches = Vec::new();
+            for rows in todo[range].chunks(TERM_BATCH) {
+                let mut terms = Vec::new();
+                // Whether each row's term is in `terms` (false: an error).
+                let mut made = Vec::with_capacity(rows.len());
+                for (n, &r) in rows.iter().enumerate() {
+                    if n % 4096 == 0 && (self.cancelled)() {
+                        return None;
                     }
-                    Err(()) => made.push(false),
+                    match kernel(t.row(r))? {
+                        Ok(term) => {
+                            terms.push(term);
+                            made.push(true);
+                        }
+                        Err(()) => made.push(false),
+                    }
                 }
+                batches.push((self.snapshot.prepare_ids(terms), made));
             }
-            Some((self.snapshot.prepare_ids(terms), made))
+            Some(batches)
         });
         let mut computed = Vec::with_capacity(todo.len());
         for part in parts {
-            let (terms, made) = part?;
-            let mut ids = self.snapshot.finish_ids(terms).into_iter();
-            for m in made {
-                computed.push(if m { ids.next()? } else { TermId(0) });
+            for (terms, made) in part? {
+                if (self.cancelled)() {
+                    return None;
+                }
+                let mut ids = self.snapshot.finish_ids(terms).into_iter();
+                for m in made {
+                    computed.push(if m { ids.next()? } else { TermId(0) });
+                }
             }
         }
         match at {
@@ -2174,7 +2183,12 @@ impl Eval<'_> {
                         return None;
                     }
                     let mut part = empty_like(&t);
-                    for r in range {
+                    for (n, r) in range.enumerate() {
+                        // Of all pairs of a cross product too: the test can take longer than
+                        // the join (#1959).
+                        if n % 256 == 0 && (self.cancelled)() {
+                            return None;
+                        }
                         let row = t.row(r);
                         let value = match kernel.as_ref().and_then(|k| k(row)) {
                             Some(value) => value,
@@ -4074,6 +4088,9 @@ fn shared_loose(a: &Table, b: &Table) -> Option<(Keys, Keys)> {
 /// Pairs of columns, (in `a`, in `b`).
 type Keys = Vec<(usize, usize)>;
 
+/// The rows whose computed terms are given their ids in one go.
+const TERM_BATCH: usize = 1 << 16;
+
 /// The most graphs `GRAPH ?g { … }` evaluates its pattern in, one by one.
 const MAX_GRAPHS: usize = 256;
 
@@ -4892,8 +4909,9 @@ pub(crate) fn group_counts(
     keys: &[Variable],
     wanted: &[(Option<&Variable>, bool)],
     max_groups: usize,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<Vec<(Vec<TermId>, Vec<u64>)>> {
-    let groups = group_rows(t, keys, max_groups)?;
+    let groups = group_rows(t, keys, max_groups, cancelled)?;
     Some(
         (0..groups.len())
             .map(|g| {
@@ -4910,8 +4928,13 @@ pub(crate) fn group_counts(
 
 /// The rows of `t` (their numbers) per group of the values of `keys`, the groups in the order
 /// they first come (one group without keys), counted on several cores for a large table (#185).
-/// `None` above `max_groups` groups.
-pub(crate) fn group_rows(t: &Table, keys: &[Variable], max_groups: usize) -> Option<Groups> {
+/// `None` above `max_groups` groups, or when the query is cancelled.
+pub(crate) fn group_rows(
+    t: &Table,
+    keys: &[Variable],
+    max_groups: usize,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<Groups> {
     let width = keys.len();
     // Without keys, one group of all rows, also when there are none.
     if keys.is_empty() {
@@ -4932,7 +4955,7 @@ pub(crate) fn group_rows(t: &Table, keys: &[Variable], max_groups: usize) -> Opt
     if t.len() >= tripletrail_store::par::PARALLEL_ROWS
         && tripletrail_store::par::query_threads() > 1
     {
-        let (index, of) = partitioned_groups(t, &key_cols, max_groups)?;
+        let (index, of) = partitioned_groups(t, &key_cols, max_groups, cancelled)?;
         return Some(grouped(index, &of, width));
     }
     // Each chunk numbers its own groups, in the order they first come; its rows get the
@@ -4941,7 +4964,10 @@ pub(crate) fn group_rows(t: &Table, keys: &[Variable], max_groups: usize) -> Opt
         let mut index = GroupIndex::new(width);
         let mut of = Vec::with_capacity(range.len());
         let mut key = Vec::with_capacity(width);
-        for r in range {
+        for (n, r) in range.enumerate() {
+            if n % 65_536 == 0 && cancelled() {
+                return None;
+            }
             key_of(r, &mut key);
             of.push(index.find_or_insert(&key, max_groups)?);
         }
@@ -4995,6 +5021,7 @@ fn partitioned_groups(
     t: &Table,
     key_cols: &[Option<usize>],
     max_groups: usize,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<(GroupIndex, Vec<u32>)> {
     use tripletrail_store::par;
     let width = key_cols.len();
@@ -5025,6 +5052,9 @@ fn partitioned_groups(
                 let mut of: Vec<(u32, u32)> = Vec::new();
                 let mut key = Vec::with_capacity(width);
                 for (r, &h) in hashes.iter().enumerate() {
+                    if r % 65_536 == 0 && cancelled() {
+                        return None;
+                    }
                     if part_of(h) != p {
                         continue;
                     }
@@ -5046,7 +5076,7 @@ fn partitioned_groups(
         .flatten()
         .collect();
     let total: usize = built.iter().map(|(index, ..)| index.len()).sum();
-    if total > max_groups {
+    if total > max_groups || cancelled() {
         return None;
     }
     // Every group by its first row: the order one pass gives them.
