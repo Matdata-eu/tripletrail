@@ -54,7 +54,7 @@ pub use paths::{
 pub use planar::is_planar;
 pub use search::{
     Heuristic, Path, PathStep, ReachedNode, SearchSpace, astar, bd_dijkstra, dijkstra,
-    dijkstra_between, driving_distance,
+    dijkstra_between, dijkstra_nearest, driving_distance,
 };
 pub use spanning::{minimum_spanning_forest, minimum_spanning_forest_arcs};
 pub use timedep::{Period, TimeTable, td_dijkstra};

@@ -22,9 +22,9 @@ use tripletrail_routing::{
     Cch, CchSpace, CostMatrix, EdgeRow, Graph, Heuristic, InternedGraph, Path, Period, Restriction,
     Restrictions, SearchSpace, ShortestTree, TimeTable, astar, bd_dijkstra, bellman_ford,
     binary_bfs, cch_dijkstra, chinese_postman, circuits, connected_components,
-    cut_vertices_and_edges, dag_shortest_paths, dijkstra, dijkstra_between, driving_distance,
-    edge_disjoint_paths, edward_moore, ksp, minimum_spanning_forest, strong_components,
-    td_dijkstra, trsp, trsp_avoiding, turn_restricted_path,
+    cut_vertices_and_edges, dag_shortest_paths, dijkstra, dijkstra_between, dijkstra_nearest,
+    driving_distance, edge_disjoint_paths, edward_moore, ksp, minimum_spanning_forest,
+    strong_components, td_dijkstra, trsp, trsp_avoiding, turn_restricted_path,
 };
 use tripletrail_store::{Dataset, RowView};
 
@@ -1292,24 +1292,38 @@ impl PgrService {
                     }
                 }
                 PgrFunction::DijkstraNear | PgrFunction::DijkstraNearCost => {
-                    // The `cap` cheapest paths from any start to any end (ties by input order).
+                    // The `cap` cheapest paths from any start to any end, or with `global
+                    // false` from each start; cheapest first, ties by input order.
                     let targets: Vec<u32> = ends.iter().map(|e| e.0).collect();
+                    let mut is_target = vec![false; graph.num_vertices()];
+                    for &t in &targets {
+                        is_target[t as usize] = true;
+                    }
+                    let by_cost = |x: &(Path, &Term, &Term), y: &(Path, &Term, &Term)| {
+                        x.0.total_cost().total_cmp(&y.0.total_cost())
+                    };
                     let mut found = Vec::new();
                     for &(s, s_term) in &starts {
-                        for (p, (_, t_term)) in shortest(graph, ch, a, c, s, &targets)
+                        let paths = match ch {
+                            Some(ch) => cch_dijkstra(ch, c, s, &targets),
+                            None => {
+                                dijkstra_nearest(graph, a, s, &targets, &is_target, request.cap)
+                            }
+                        };
+                        let mut near: Vec<_> = paths
                             .into_iter()
                             .zip(&ends)
-                        {
-                            match p {
-                                Some(p) if p.start_vid != p.end_vid => {
-                                    found.push((p, s_term, *t_term))
-                                }
-                                _ => {}
-                            }
-                        }
+                            .filter_map(|(p, &(_, t_term))| Some((p?, s_term, t_term)))
+                            .filter(|(p, ..)| p.start_vid != p.end_vid)
+                            .collect();
+                        near.sort_by(by_cost);
+                        near.truncate(request.cap);
+                        found.append(&mut near);
                     }
-                    found.sort_by(|x, y| x.0.total_cost().total_cmp(&y.0.total_cost()));
-                    found.truncate(request.cap);
+                    found.sort_by(by_cost);
+                    if request.global {
+                        found.truncate(request.cap);
+                    }
                     for (i, (p, s_term, t_term)) in found.iter().enumerate() {
                         if request.function == PgrFunction::DijkstraNearCost {
                             push_cost(&mut rows, s_term, t_term, p.total_cost());

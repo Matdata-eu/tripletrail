@@ -489,6 +489,9 @@ pub struct Request {
     pub contracted: bool,
     /// `cap` of pgr_dijkstraNear: how many of the nearest paths to return.
     pub cap: usize,
+    /// `global` of pgr_dijkstraNear: `cap` counts over all starts together (the default), or
+    /// for each start.
+    pub global: bool,
     /// `methods` of pgr_contraction (1 dead end, 2 linear), in the order written.
     pub methods: Vec<i64>,
     /// `cycles` of pgr_contraction, `max_cycles` of the vehicle routing functions.
@@ -573,6 +576,7 @@ impl Request {
         let mut heap_paths = false;
         let mut stop_on_first = true;
         let mut cap = 1.0;
+        let mut global = true;
         let mut contracted = false;
         let mut methods = Vec::new();
         let mut cycles = None;
@@ -717,6 +721,7 @@ impl Request {
                         "stop_on_first" => stop_on_first = flag()?,
                         "focus" => focus = Some(value.trim_start_matches('?').to_owned()),
                         "cap" => cap = number()?,
+                        "global" => global = flag()?,
                         "max_paths" => max_paths = number()?,
                         "criteria" | "criterion" => criteria.extend(
                             value
@@ -1194,6 +1199,7 @@ impl Request {
             heap_paths,
             stop_on_first,
             cap: cap as usize,
+            global,
             contracted,
             edges,
             restrictions,
@@ -1356,7 +1362,7 @@ fn projected(pattern: &GraphPattern) -> Vec<Variable> {
 }
 
 /// The names of the parameters a routing call takes (`pgr:name value`), any function's.
-pub(crate) const PARAMETERS: [&str; 52] = [
+pub(crate) const PARAMETERS: [&str; 53] = [
     "K",
     "U_turn_on_edge",
     "cap",
@@ -1384,6 +1390,7 @@ pub(crate) const PARAMETERS: [&str; 52] = [
     "forbidden",
     "forbidden_vertices",
     "function",
+    "global",
     "heap_paths",
     "heuristic",
     "initial_sol",

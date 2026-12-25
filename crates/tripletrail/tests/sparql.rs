@@ -565,6 +565,120 @@ fn dijkstra_near_and_cost_variants() {
     );
 }
 
+/// #1719: `global false` gives the nearest of each start, as in pgRouting. The network and the
+/// first two answers are those of pgRouting's documentation (its sample data, and the
+/// combinations example of pgr_dijkstraNearCost, split over two calls).
+#[test]
+fn dijkstra_near_for_each_start() {
+    let e = Engine::new().unwrap();
+    let edges = [
+        (1, 5, 6, 1, 1),
+        (2, 6, 10, -1, 1),
+        (3, 10, 15, -1, 1),
+        (4, 6, 7, 1, 1),
+        (5, 10, 11, 1, -1),
+        (6, 1, 3, 1, 1),
+        (7, 3, 7, 1, 1),
+        (8, 7, 11, 1, 1),
+        (9, 11, 16, 1, 1),
+        (10, 7, 8, 1, 1),
+        (11, 11, 12, 1, -1),
+        (12, 8, 12, 1, -1),
+        (13, 12, 17, 1, -1),
+        (14, 8, 9, 1, 1),
+        (15, 16, 17, 1, 1),
+        (16, 15, 16, 1, 1),
+        (17, 2, 4, 1, 1),
+        (18, 13, 14, 1, 1),
+    ]
+    .map(|(id, s, t, c, r)| {
+        format!("ex:e{id} ex:s ex:v{s} ; ex:t ex:v{t} ; ex:c {c} ; ex:r {r} .")
+    });
+    let data = format!("@prefix ex: <http://example.com/> . {}", edges.join("\n"));
+    e.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let near = |function: &str, args: &str, values: &str, select: &str| -> Vec<Vec<String>> {
+        rows(
+            &e,
+            &format!(
+                "SELECT {select} WHERE {{ {values} SERVICE <http://w3id.org/tripletrail/pgr> {{
+                   [] pgr:function pgr:pgr_{function} ; {args} .
+                   {{ SELECT ?id ?source ?target ?cost ?reverse_cost WHERE {{ ?id ex:s ?source ;
+                        ex:t ?target ; ex:c ?cost ; ex:r ?reverse_cost }} }} }} }}"
+            ),
+        )
+        .into_iter()
+        .map(|r| r.into_iter().map(|v| v.unwrap_or_default()).collect())
+        .collect()
+    };
+    for engine in ["dijkstra", "ch"] {
+        let cost = |more: &str| {
+            near(
+                "dijkstraNearCost",
+                &format!(
+                    "pgr:engine \"{engine}\" ; pgr:start_vid ?s ; pgr:end_vid ?t ; pgr:agg_cost ?c ; {more}"
+                ),
+                "",
+                "?s ?t ?c",
+            )
+        };
+        let from_three = "pgr:start_vid ex:v1, ex:v10, ex:v11 ; pgr:end_vid ex:v15, ex:v16";
+        assert_eq!(
+            cost(&format!("{from_three} ; pgr:global false")),
+            [["v11", "v16", "1"], ["v10", "v16", "2"], ["v1", "v16", "4"]]
+        );
+        let from_two = "pgr:start_vid ex:v15, ex:v16 ; pgr:end_vid ex:v1, ex:v10, ex:v11";
+        assert_eq!(
+            cost(&format!("{from_two} ; pgr:global false")),
+            [["v15", "v10", "1"], ["v16", "v11", "1"]]
+        );
+        // The default, and written out: `cap` rows over all starts.
+        for more in ["", " ; pgr:global true"] {
+            assert_eq!(cost(&format!("{from_three}{more}")), [["v11", "v16", "1"]]);
+        }
+        // `cap` counts for each start: two ends each, cheapest rows first.
+        assert_eq!(
+            cost(&format!("{from_three} ; pgr:cap 2 ; pgr:global false")),
+            [
+                ["v11", "v16", "1"],
+                ["v10", "v16", "2"],
+                ["v11", "v15", "2"],
+                ["v10", "v15", "3"],
+                ["v1", "v16", "4"],
+                ["v1", "v15", "5"]
+            ]
+        );
+    }
+    // A start that is an end is not its own nearest, and one that reaches no end has no row.
+    assert_eq!(
+        near(
+            "dijkstraNearCost",
+            "pgr:start_vid ex:v11, ex:v13 ; pgr:end_vid ex:v11, ex:v16 ; pgr:global false ;
+             pgr:start_vid ?s ; pgr:end_vid ?t",
+            "",
+            "?s ?t"
+        ),
+        [["v11", "v16"]]
+    );
+    // The paths, numbered in the order of the rows, with the starts from the data around it.
+    let paths = near(
+        "dijkstraNear",
+        "pgr:start_vid ?s ; pgr:end_vid ex:v15, ex:v16 ; pgr:global false ; pgr:path_id ?p ;
+         pgr:node ?n",
+        "VALUES ?s { ex:v10 ex:v11 }",
+        "?p ?s ?n",
+    );
+    assert_eq!(
+        paths,
+        [
+            ["1", "v11", "v11"],
+            ["1", "v11", "v16"],
+            ["2", "v10", "v10"],
+            ["2", "v10", "v11"],
+            ["2", "v10", "v16"]
+        ]
+    );
+}
+
 #[test]
 fn all_pairs_and_spanning_tree() {
     let e = engine();

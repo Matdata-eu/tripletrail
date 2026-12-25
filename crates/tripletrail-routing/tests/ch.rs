@@ -241,3 +241,39 @@ fn relabelled_hierarchy_matches_dijkstra() {
         }
     }
 }
+
+/// #1719: the search that stops at the nearest targets finds what the full one does.
+#[test]
+fn nearest_targets_match_the_full_search() {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut space = SearchSpace::new();
+    for round in 0..200 {
+        let n = 2 + rng.below(40) as u32;
+        let m = rng.below(120) as usize;
+        let rows = random_rows(&mut rng, n, m);
+        let g = Graph::build(n as usize, &rows, round % 3 != 0);
+        let targets: Vec<u32> = (0..n).filter(|_| rng.below(3) == 0).collect();
+        let mut is_target = vec![false; n as usize];
+        targets.iter().for_each(|&t| is_target[t as usize] = true);
+        // The costs and targets of the `count` cheapest, ties in the order of the targets.
+        let nearest = |paths: Vec<Option<Path>>, count: usize| {
+            let mut found: Vec<(f64, u32)> = paths
+                .into_iter()
+                .flatten()
+                .filter(|p| p.start_vid != p.end_vid)
+                .inspect(|p| check_path(&rows, round % 3 != 0, p))
+                .map(|p| (p.total_cost(), p.end_vid))
+                .collect();
+            found.sort_by(|a, b| a.0.total_cmp(&b.0));
+            found.truncate(count);
+            found
+        };
+        for s in 0..n {
+            for count in [1, 2, 5, 100] {
+                let expected = nearest(dijkstra(&g, &mut space, s, &targets), count);
+                let near = dijkstra_nearest(&g, &mut space, s, &targets, &is_target, count);
+                assert_eq!(nearest(near, count), expected, "from {s}, {count}");
+            }
+        }
+    }
+}
