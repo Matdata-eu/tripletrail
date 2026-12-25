@@ -384,7 +384,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   of queries and updates the union of all graphs, as Fuseki's `tdb2:unionDefaultGraph`: rules
   without `USING` read every source graph. Inserts without `GRAPH` still go to the real default
   graph, and `FROM` / `USING` keep their own dataset. The `st:`, `window`, `path` and `pgr`
-  services read the union too, including the `pgr:edgeQuery` of a named network stored in a
+  services read the union too, including the `tt:edgeQuery` of a named network stored in a
   named graph (#861). `COPY`, `MOVE` and `ADD DEFAULT TO <g>`
   take the stored default graph, not the union, as Fuseki does. As in Jena,
   `<urn:x-arq:DefaultGraph>` names the stored default graph, with or without the union (#706): in
@@ -410,7 +410,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   refuses to start; see [running it in production](#running-it-in-production).
 - `--network-cache-mb` (2048 by default, 0 for no limit) caps the memory of routing networks
   built from inline edge sub-selects; past it the least recently used are dropped. Named
-  networks (`pgr:network`) are always kept.
+  networks (`tt:network`) are always kept.
 - `--result-cache-mb` (256 by default, 0 turns it off) keeps the results of repeated `SELECT`
   and `ASK` queries per dataset, answered again without evaluating until the next write. The
   `X-Cache` response header says `HIT`, `MISS` (evaluated, kept if it fits in a quarter of
@@ -2990,7 +2990,7 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   called: their sub-selects read the same readable graphs as the query, narrowed by its
   `FROM`; path search follows only the edges of those graphs (a `path:graph` outside them has
   no edges), and a routing network is built from them and cached apart for each set of
-  graphs. `pgr:shapes`, `pgr:vehicle`, `pgr:compatibilityShapes` and `pgr:shaclRules`, which
+  graphs. `tt:shapes`, `tt:vehicle`, `tt:compatibilityShapes` and `tt:shaclRules`, which
   check shapes on the store itself, are refused (#203). An update may call the same services:
   their sub-selects read the graphs of its `WHERE` (the readable named graphs, or its `USING`
   narrowed to them), and the operations of one update that call one must read the same
@@ -3088,8 +3088,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   an index of the visible labels alone, ranked as on a store holding only them (#203; see
   [full-text search](full-text-search.md#access-control)). The built-in services (`st:`, the window service, path search and `pgr`)
   read the same view: their sub-selects, the edges path search follows and the networks routing
-  builds hold only the visible rows, and the networks are cached apart per rules. `pgr:shapes`,
-  `pgr:vehicle`, `pgr:compatibilityShapes` and `pgr:shaclRules`, which read the store
+  builds hold only the visible rows, and the networks are cached apart per rules. `tt:shapes`,
+  `tt:vehicle`, `tt:compatibilityShapes` and `tt:shaclRules`, which read the store
   directly, are refused, as are other services and a service called inside another (400). The
   query cache is not used. Compiling the rules stops with the query's timeout. Such a caller may
   also read RDF descriptions (`describe`, Linked Data; a hidden resource is not found, 404)

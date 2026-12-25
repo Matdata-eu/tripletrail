@@ -460,10 +460,11 @@ for key in writer-secret-2 reader-secret-1; do
   curl -s -H "Authorization: Bearer $key" -H 'Accept: text/csv' http://localhost:7878/ds/query \
     --data-urlencode 'query=PREFIX ex: <https://example.org/rail#>
 PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 SELECT ?seq ?station ?km {
   SERVICE <http://w3id.org/tripletrail/pgr> {
-    [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:MEC ; pgr:end_vid ex:LV ;
+    [] tt:function pgr:pgr_dijkstra ; pgr:start_vid ex:MEC ; pgr:end_vid ex:LV ;
        pgr:directed false ; pgr:seq ?seq ; pgr:node ?node ; pgr:agg_cost ?km .
     { SELECT ?id ?source ?target ?cost {
         ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost } }
