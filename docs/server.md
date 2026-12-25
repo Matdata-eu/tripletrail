@@ -734,6 +734,11 @@ An old target that another alias still points at is refused with a `409` naming 
 nothing changes, as `DELETE` refuses an aliased dataset.
 The old version can no longer be swapped back to, so keep a backup if you may want to roll back.
 
+A released version leaves `GET /$/datasets` at once, before it is idle: its running requests still
+read its directory, and the server may still write a last checkpoint of a writable one. So don't
+remove or move the directory yourself when the name leaves the list. Use `delete-files=true`, or
+`DELETE /$/datasets/{name}`, which answers once the server is done with the directory.
+
 Clients always query `/network/sparql`. The alias is created with
 `POST /$/datasets?name=network&alias-of=network_20261106`, or `--alias network=network_20261106` at start.
 
