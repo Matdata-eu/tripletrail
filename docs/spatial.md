@@ -96,7 +96,8 @@ More PostGIS functions:
   `ST_GeomFromGeoJSON`, `ST_GeomFromGML`, `ST_GeomFromKML`, `ST_AsGeoJSON`, `ST_AsGML`,
   `ST_AsKML`.
 - Processing: `ST_Boundary`, `ST_ConcaveHull`, `ST_MinimumBoundingCircle`, `ST_PointOnSurface`,
-  `ST_BoundingDiagonal`, `ST_LineMerge`, `ST_ShortestLine`, `ST_ClipByBox2D`, `ST_Segmentize`,
+  `ST_BoundingDiagonal`, `ST_LineMerge`, `ST_ShortestLine`, `ST_ClipByBox2D`, `ST_Segmentize`
+  (no value when it would add more than 10 million points),
   `ST_SimplifyVW`, `ST_ChaikinSmoothing`, `ST_ForcePolygonCW`, `ST_ForcePolygonCCW`,
   `ST_Force2D`, `ST_FlipCoordinates`.
 - Editing and affine transforms: `ST_AddPoint`, `ST_RemovePoint`, `ST_SetPoint`, `ST_Translate`,
