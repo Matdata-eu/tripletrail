@@ -393,8 +393,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   `unionDefaultGraph=true` when creating a dataset over the admin API) makes the default graph
   of queries and updates the union of all graphs, as Fuseki's `tdb2:unionDefaultGraph`: rules
   without `USING` read every source graph. Inserts without `GRAPH` still go to the real default
-  graph, and `FROM` / `USING` keep their own dataset. The `st:`, `window`, `path` and `pgr`
-  services read the union too, including the `tt:edgeQuery` of a named network stored in a
+  graph, and `FROM` / `USING` keep their own dataset, also for the `st:`, `window`, `path` and
+  `pgr` services. Without them these services read the union too, including the `tt:edgeQuery` of a named network stored in a
   named graph (#861). `COPY`, `MOVE` and `ADD DEFAULT TO <g>`
   take the stored default graph, not the union, as Fuseki does. `COPY`, `MOVE` or `ADD` of a
   named graph that does not exist (one without triples) answers 400 and changes nothing; with
