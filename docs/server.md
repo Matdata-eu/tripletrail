@@ -242,6 +242,15 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   over `--max-body` (16 MiB by default) are answered with 413. Cancellation is checked at each
   store access, while the spatial rewrite plans the query, in the routing algorithms and in
   long-running geo functions.
+- On Linux, a query also stops when its client closes the connection, whichever path it came by
+  (SPARQL, explain, RDF4J, REST, GraphQL, search, MCP), also while its answer is being sent. So
+  does an update, as long as it has not started to commit: it then writes nothing, and once it
+  commits, it finishes. Connections are looked at four times a second. Behind a reverse proxy
+  the server sees only the proxy's connection: nginx and Caddy close it when their client
+  leaves, but a query whose proxy keeps it open runs on until `--timeout`, so set one. A client
+  that closes only its sending side while it waits is taken for one that left, and gets a 503
+  if it still reads: keep the connection open both ways until the answer is in.
+  On other systems than Linux only `--timeout` stops a query.
 - Once the datasets are open, `serve` builds each one's string ranks (the order of its IRIs
   and strings, which `MIN`, `MAX` and `ORDER BY` on the id executor read; 8 bytes a term, for
   dictionaries of up to 16 million terms; logged as `{ds}: string ranks of N terms in S s`,
@@ -4483,6 +4492,8 @@ dataset answers 405.
   Facade-X options (by default `csv.headers=true` for `.csv` and `.tsv`, with the separator the
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
   a tab, or `%2C` for commas in a `.tsv`, #1733;
+  `spreadsheet.headers=true,spreadsheet.align-headers=true` for `.xlsx`, `.xlsm`, `.xlsb`, `.xls`
+  and `.ods`: the first row of each sheet names its columns, #2028;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`, `geo=true` for
   `.geojson` and for a `.json` that is GeoJSON, #1761); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
@@ -4498,8 +4509,9 @@ dataset answers 405.
   `null`), `shapefiles` (the `.shp` files in it), `location` (`upload:NAME`), `tree` (the
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
   `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
-  coordinate system that is [not known](facade-x.md#coordinate-systems), or the columns of a CSV
-  file with `;` or tabs whose numbers have a decimal comma: they stay text, #2014), `coordinates` (the
+  coordinate system that is [not known](facade-x.md#coordinate-systems), the columns of a CSV
+  file with `;` or tabs whose numbers have a decimal comma: they stay text, #2014, and what the
+  drafted lift does not keep), `coordinates` (the
   coordinates found in a CSV file, else `null`: `{"options", "columns", "needsCrs"}`, the options
   that read them, and whether they are no degrees and need `geo.crs` with those), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
@@ -4508,7 +4520,7 @@ dataset answers 405.
   `kinds`). `whole` is false when the file has more. A comment in the query then says so: a key
   that only a later record has is not in the draft.
 - `POST /{ds}/import/{id}/draft`: `{"namespace": IRI, "keys": {KIND: COLUMN or null}}` as the
-  body; the lift drafted again (`{"namespace", "whole", "kinds", "query"}`), in another namespace or
+  body; the lift drafted again (`{"namespace", "whole", "kinds", "warnings", "query"}`), in another namespace or
   with other key columns (`null`: none). A kind left out of `keys` gets the one found.
 - `POST /{ds}/import/{id}/preview`: a `CONSTRUCT` as the body; answers its triples (Turtle by
   default, any format `/{ds}/query` gives by `Accept`) and writes nothing.
@@ -4530,8 +4542,8 @@ dataset answers 405.
 The drafted lift (#275) is the file in its own vocabulary, mechanically: nothing is
 interpreted, and nothing is dropped but empty values (interpreting it is the uplift's work).
 From the first records of the file's Facade-X graph it finds the kinds of records: the
-rows of a table (named after the file), the XML elements of one name, the objects under one
-JSON or YAML key, and the document itself when it has keys. Each kind becomes a class, each
+rows of a table (named after the file, or in a workbook with several sheets after the sheet),
+the XML elements of one name, in any namespace, the objects under one JSON or YAML key, and the document itself when it has keys. Each kind becomes a class, each
 column, key or attribute a property, and records in records links under the key or element
 name that holds them. A feature's geometry (Shapefile, KML, GPX, GeoJSON), or that of a CSV row with
 coordinates, becomes `geo:hasGeometry` with its `geo:asWKT`, named `{record}/geometry`. GeoJSON
@@ -4541,14 +4553,17 @@ collection is a record (`Collection`) only when it has members other than `name`
 and the member becomes `feature_id`. All are named in `namespace` (`https://data.example.org/src/{file}/`
 when none is given; one that ends in neither `/` nor `#` gets a `/`), the odd name
 percent-encoded. Values the file gives only as text (CSV cells, XML attributes) are typed by
-what all those of the column look like: `xsd:integer` (not with a leading zero), `xsd:decimal`,
-`xsd:double`, `xsd:boolean`, `xsd:date` or `xsd:dateTime`; JSON keeps its own types. When no type
-fits the whole column, it gets the one that fits the first records, if that takes more than half
-of the file's values, and a value it does not take keeps its text. `kept` in each of the
+what those of the column in the whole file look like: `xsd:integer`, `xsd:decimal`,
+`xsd:double`, `xsd:boolean`, `xsd:date` or `xsd:dateTime`; JSON keeps its own types. A column gets
+the type that most of its values look like, if it takes more than half of them, and a value it does
+not take, such as `NA` among numbers, keeps its text (#2049). A column with numbers that start
+with a zero (`007`) holds codes, and stays text. `kept` in each of the
 `kinds` counts those, as `{"column", "datatype", "values"}`, and so does a comment in the query. A
 record's IRI is `{namespace}{kind}/{key}` from its key column (`fx:entity`): one on every
-record sampled, with a value of its own each, and named as an id is (`id`, `code`, `key`,
-`…id`, `…code`), unless `keys` says otherwise; without one, the number of the row or of the GeoJSON feature, the namespace's
+record of the whole file, with a value of its own each, and named as an id is (`id`, `code`, `key`,
+`…id`, `…code`), unless `keys` says otherwise. When a column that `keys` names has values that
+repeat, or records without one, `warnings` says how many (#2046): records with the same value become
+one, and a row without one is `{namespace}{kind}/row/{number}`. Without a key column, the number of the row or of the GeoJSON feature, the namespace's
 `{file}` for the document, or the record's blank node. Every record gets
 `prov:wasDerivedFrom <{namespace}{NAME}>`. `kinds` lists them, each with `name`, `class`,
 `records` (`rows`, `elements`, `objects`, `features` or `document`), `sampled`, `columns` (those that can
@@ -4556,6 +4571,12 @@ name a record), `key`, `geometry` (whether its records have one) and `kept`. `sc
 shapes from it: `{"kind": "xsd", "location"}` for `xsi:schemaLocation` or
 `xsi:noNamespaceSchemaLocation`, `{"kind": "json-schema", "location"}` for `"$schema"`,
 `{"kind": "openapi"}` for an OpenAPI or Swagger document, else `null`.
+
+An array becomes the values of one property, so `warnings` also names the arrays that lose
+something (#2048): those inside an array, which the draft leaves out, and those that hold a value
+more than once, which lose the repeat and the order. It says so too when the file has more than 20
+kinds of records, or a kind more than 60 columns, and when no records were found at all. Rows of a
+sheet without any cell are no records.
 
 The queries may read only the upload: `location=upload:NAME`, or `location=NAME` of its own
 name (so a lift query that names the file runs as it is), and `from-archive` of it. Other
@@ -5508,7 +5529,7 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   proxy, the request stops when the proxy closes its connection to the server, which nginx and
   Caddy do when their client leaves. A client that closes only its sending side and still waits
   for the answer is taken for one that left, as nginx does; browsers, curl and QGIS do not do
-  that. On other systems only the time limit applies. A facet index such a request makes, or
+  that. Queries of the other services stop the same way (see `--timeout`). On other systems only the time limit applies. A facet index such a request makes, or
   waits for while another request makes it, is not stopped with it: it is made for every
   request, within its own time (`--timeout`, or 60 seconds), and the request holds its worker
   thread until it is ready, also after its client left. Before, a slow request ran to its end

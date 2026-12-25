@@ -205,7 +205,8 @@ const { variables, rows, incomplete } = await kg.select("SELECT * { ?s ?p ?o }")
 | `dataset(name)` | the same client for another dataset |
 
 Query options: `bindings`, `defaultGraphs`, `namedGraphs` (the protocol's `default-graph-uri` and
-`named-graph-uri`), `timeout` (seconds), `maxRows`, `partial`, `signal` (an `AbortSignal`).
+`named-graph-uri`), `timeout` (seconds), `maxRows`, `partial`, `signal` (an `AbortSignal`: on
+Linux the server stops the query too).
 An option that a call doesn't have is a `TypeError`.
 `bindings` (#1722), for queries and updates, gives values to variables without writing them into
 the text: `{ code: literal(input), station: iri("https://…") }`. They go out as the server's
