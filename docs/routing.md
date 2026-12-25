@@ -657,9 +657,12 @@ With `pgr:start_vid` and `pgr:end_vid`, or with two or more `pgr:via` vertices, 
 is in route mode (#953): it finds the route `pgr_dijkstra` (or `pgr_dijkstraVia`) finds on
 the network without the rules and without `tt:constraint`, the route the vehicle would take
 if it were allowed everywhere, and checks that route's edges, step by step. Each step gives
-one row with `pgr:seq`, `pgr:edge`, `pgr:agg_cost` and `tt:conforms` (the other columns
-unbound), followed by one row per failing result of its edge, as in edge mode, with the same
-`pgr:seq` and `pgr:agg_cost`. The rows of the vertices where a route or a leg ends are left
+one row with `pgr:seq`, `pgr:edge`, `pgr:agg_cost`, `tt:conforms` and `tt:result` (the other
+columns unbound), followed by one row per failing result of its edge, as in edge mode, with the same
+`pgr:seq` and `pgr:agg_cost`. A step whose edge has one row in the sub-select also gives its
+`tt:focus_node`. Of an edge with several rows (one per track, with `tt:focus "c_track"`), every
+row's node is checked, and the step fails when any of them does, as `tt:route` leaves the edge
+out then. The rows of the vertices where a route or a leg ends are left
 out. With the bridge above, the truck's direct route from `ex:A` to `ex:D` (over `ex:s1`, `ex:s2` and
 `ex:s3`, 1 each) gives
 

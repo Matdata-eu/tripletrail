@@ -435,7 +435,8 @@ seq,section,km
 `tt:compatibilityReport` with the vehicle type and the start and end of the first route says
 why it went round: it takes the route the vehicle would take if every track allowed it, and
 checks it step by step. The failing step has a row for each rule it breaks, with the track's
-value and the vehicle's:
+value and the vehicle's. Of a section with several tracks each one is checked, and the section
+fails when one of them does, as it does for `tt:route`:
 
 <!-- test: query era -->
 ```sparql
