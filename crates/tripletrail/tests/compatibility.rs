@@ -760,7 +760,7 @@ fn a_missing_value_can_come_from_a_fallback() {
         "INSERT DATA {
             ex:s1 ex:district ex:Harbour . ex:s4 ex:district ex:Harbour .
             ex:s5 ex:district ex:Harbour . ex:s3 ex:district ex:Old . ex:s6 ex:district ex:Old .
-            ex:Harbour osm:maxheight 4.2 . ex:Old osm:maxheight 2.5 , 3.0 , 5.0 .
+            ex:Harbour osm:maxheight 4.2 . ex:Old osm:maxheight 2.5 , 3.5 , 5.0 .
             GRAPH ex:roadRules { ex:heightRule compat:whenMissing compat:Fail ;
                 compat:fallbackPath ( ex:district osm:maxheight ) } }",
     );
@@ -792,7 +792,7 @@ fn a_missing_value_can_come_from_a_fallback() {
         [
             "s2 false 3.8 the edge has 3.8",
             "s6 true 2.5 the edge has 2.5",
-            "s6 true 3.0 the edge has 3",
+            "s6 true 3.5 the edge has 3.5",
             "s7 false - the edge has none",
         ]
     );
