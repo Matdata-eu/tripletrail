@@ -14,8 +14,9 @@ helm test mg
 kubectl port-forward svc/mg-tripletrail 7878:7878   # web UI at http://localhost:7878/
 ```
 
-For another release, change both versions. Without `image.tag` the chart runs the image `main`,
-the next release as it stands, which is not for production. The image is public, so it needs no
+For another release, change both versions. From 1.0.0 on, the chart of a release runs that
+release's image, so it needs no `image.tag`. Without it, an older chart, or the one on the `main`
+branch, runs the image `main`: the next release as it stands, which is not for production. The image is public, so it needs no
 pull secret; `imagePullSecrets` is there for a private mirror.
 [Its signature](../../../docs/server.md#quick-start) can be checked before you install it.
 

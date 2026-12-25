@@ -146,6 +146,8 @@ version by name. No change to the store format is planned between this candidate
   an alias of it, answers `503` with `Retry-After` instead of `404`, so a client can tell "not
   yet" from "no such dataset". The paths without a dataset name (`/query`, `/update`) no longer
   go to the first of several datasets that opens (#1580).
+- The Helm chart of a release installs that release's image. Without `image.tag` it installed the
+  image `main`, the next release as it stands (#1631).
 - `pgr_findCloseEdges` refuses a point in another coordinate system than the edges, with an error
   that names both systems and says how to transform the point. It compared their bare numbers,
   so it found nothing, or a wrong edge
