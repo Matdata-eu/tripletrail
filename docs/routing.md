@@ -611,7 +611,9 @@ The search takes the cheapest route with the penalties in it, and the answer kee
 This works with `tt:route` and `pgr_dijkstra`, `pgr_dijkstraVia`, `pgr_KSP` and
 `tt:alternativeRoutes`, also with `tt:engine "ch"`. The last two order their routes by the cost with
 penalties, and `tt:max_shared` and `tt:max_stretch` compare those costs. In
-[`tt:paretoRoutes`](#multi-criteria-routes) `penalty` can be a criterion. The other functions refuse
+[`tt:paretoRoutes`](#multi-criteria-routes) `penalty` can be a criterion, and
+[`tt:routeBlockers`](#why-there-is-no-route-ttrouteblockers) counts only the edges that no price keeps.
+The other functions refuse
 penalties; [`tt:compatibilityReport`](#why-an-edge-is-left-out-ttcompatibilityreport) takes the same
 sub-select without them, and gives the reasons.
 
@@ -815,6 +817,47 @@ same on a network in the RINF vocabulary, with the profile's gauge rule:
 [Which vehicles may go](guide/05-routing.md#which-vehicles-may-go). One end alone, or the ends
 with `pgr:via`, is an error. The route's edges are checked together, as in edge mode, and a `LIMIT`
 passed in keeps the first rows of the route's report.
+
+#### Why there is no route: `tt:routeBlockers`
+
+When a constraint, shapes or rules leave no route, `tt:route` gives no rows. `tt:routeBlockers`
+(#945) takes the same input and names the edges in the way: the left-out edges of the route that
+crosses **the fewest left-out edges**, and of those the cheapest. That is the smallest set to allow
+for a route to exist, also when several of them follow each other, as at a change of gauge. Like
+`tt:alternativeRoutes` it is written in `tt:` only.
+
+```sparql
+[] tt:function tt:routeBlockers ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+   tt:vehicle ex:truck ; tt:rules ex:roadRules ;
+   tt:reason ?reason ; pgr:seq ?seq ; pgr:edge ?edge ; pgr:source ?from ; pgr:target ?to ;
+   tt:rule ?rule ; tt:value ?value ; tt:vehicle_value ?vehicle_value ; tt:message ?message .
+{ SELECT ?id ?source ?target ?cost WHERE { ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost } }
+```
+
+`tt:reason` says which case it is, for each pair of a start and an end:
+
+| `tt:reason` | Rows |
+|---|---|
+| none | no rows: `tt:route` finds a route |
+| `blocked` | for each edge in the way, one row per result that leaves it out |
+| `disconnected` | one row: there is no route even with every edge allowed |
+| `start_not_in_network`, `end_not_in_network` | one row: the edge set has no such vertex |
+
+The other columns are those of
+[`tt:compatibilityReport`](#why-an-edge-is-left-out-ttcompatibilityreport), here only for what leaves
+the edge out: a rule that passes what is unknown, or only adds a [penalty](#penalties-instead-of-leaving-edges-out),
+is not in the way. With them come:
+
+| Column | Value |
+|---|---|
+| `pgr:source`, `pgr:target` | the vertices of the edge in the direction of the route, whichever way the edge set has them |
+| `pgr:seq`, `pgr:agg_cost` | the place of the edge on that route, from 1, and the cost of the route up to it |
+| `pgr:start_vid`, `pgr:end_vid` | the pair the row is about |
+
+It is one search per start on the network that `tt:route` keeps, so asking after an empty answer
+does not build it again. Points, several starts and ends, and a vehicle variable work as in `tt:route`. With penalties, the
+cheapest is the cheapest with the penalties of the edges in it, and `pgr:agg_cost` is without them. When the
+start and the end are the same vertex there is nothing to say, and no row.
 
 Shapes can also be written by hand: `tt:shapes <graph>` validates each edge's focus node
 against the shapes of a named graph, by their targets (`sh:targetClass`, ...), or against

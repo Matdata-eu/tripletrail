@@ -1170,7 +1170,7 @@ fn rules_can_add_to_the_cost() {
             "pgr:pgr_drivingDistance",
             format!("pgr:start_vid ex:A ; pgr:distance 3 ; {}", vehicle("big")),
             "tt:penalty ?p",
-            "is a result column of tt:route",
+            "tt:penalty is a result column of tt:route",
         ),
     ] {
         let error = error(function, &params, columns);
@@ -2176,7 +2176,32 @@ fn compatibility_on_a_large_grid() {
     time(
         "truck, ch, cached",
         "tt:vehicle ex:truck ; tt:rules ex:roadRules ; tt:engine \"ch\" ;",
-    ); // tt:compatibilityReport (#952), edge mode over the whole grid, and with a LIMIT.
+    );
+    // tt:routeBlockers (#945), where a route exists and where every edge is left out.
+    let blockers = |params: &str| {
+        format!(
+            r#"SELECT ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] tt:function tt:routeBlockers ; pgr:start_vid ex:v0_0 ; pgr:end_vid ex:v{m}_{m} ;
+               pgr:directed false ; {params} pgr:edge ?edge .
+            {{ SELECT ?id ?source ?target ?cost ?c_len WHERE {{
+                ?id ex:from ?source ; ex:to ?target ; ex:len ?cost . BIND(?cost AS ?c_len) }} }} }} }}"#,
+            m = n - 1
+        )
+    };
+    for (label, params) in [
+        ("build", ""),
+        ("a route", "tt:vehicle ex:truck ; tt:rules ex:roadRules ;"),
+        ("no edge left, first", "tt:constraint \"?c_len < 1\" ;"),
+        ("no edge left, cached", "tt:constraint \"?c_len < 1\" ;"),
+    ] {
+        let start = std::time::Instant::now();
+        let found = rows(&e, &blockers(params)).unwrap().len();
+        println!(
+            "blockers, {label}: {found} rows, total {:?}",
+            start.elapsed()
+        );
+    }
+    // tt:compatibilityReport (#952), edge mode over the whole grid, and with a LIMIT.
     for limit in ["", "LIMIT 100"] {
         let q = format!(
             r#"SELECT ?edge ?rule ?value WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
@@ -2266,4 +2291,243 @@ fn alternative_routes_for_a_vehicle_and_under_shapes() {
     assert_eq!(find(&vehicle("tall")), [detour, long]);
     assert_eq!(find(&vehicle("heavy")), [long]);
     assert_eq!(find("pgr:shapes ex:strong ;"), [bridge, long]);
+}
+
+/// `tt:routeBlockers` rows from `ends` under `params`, as `seq edge source target agg_cost
+/// rule value vehicle_value result reason` (#945).
+fn blockers(e: &Engine, ends: &str, params: &str) -> Result<Vec<String>, String> {
+    let q = format!(
+        r#"SELECT ?seq ?edge ?source ?target ?agg ?rule ?value ?vv ?result ?reason WHERE {{
+        SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] tt:function tt:routeBlockers ; {ends} {params}
+           pgr:seq ?seq ; pgr:edge ?edge ; pgr:source ?source ; pgr:target ?target ;
+           pgr:agg_cost ?agg ; tt:rule ?rule ; tt:value ?value ; tt:vehicle_value ?vv ;
+           tt:result ?result ; tt:reason ?reason .
+        {{ SELECT ?id ?source ?target ?cost ?reverse_cost ?c_len WHERE {{
+            ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost .
+            BIND(?cost AS ?reverse_cost) BIND(?cost AS ?c_len) }} }} }} }}
+        ORDER BY ?seq ?rule"#
+    );
+    let found = rows(e, &q)?;
+    Ok(found
+        .iter()
+        .map(|r| {
+            let cells: Vec<String> = r
+                .iter()
+                .map(|c| {
+                    let text = c.as_deref().unwrap_or("-");
+                    text.parse::<f64>()
+                        .map_or_else(|_| text.to_owned(), |n| n.to_string())
+                })
+                .collect();
+            cells.join(" ")
+        })
+        .collect())
+}
+
+const A_TO_D: &str = "pgr:start_vid ex:A ; pgr:end_vid ex:D ;";
+
+#[test]
+fn route_blockers_name_the_fewest_edges_to_allow() {
+    let e = road_engine();
+    let blocked = |ends: &str, params: &str| blockers(&e, ends, params).unwrap();
+    let heavy = vehicle("heavy");
+    // The long way round is open.
+    assert!(blocked(A_TO_D, &heavy).is_empty());
+    // Without it, the bridge alone is enough: the other way has a weight limit and is longer.
+    let no_detour = format!(r#"{heavy} tt:constraint "?c_len < 4" ;"#);
+    let bridge = "2 s2 B C 1 heightRule 3.8 4 fail blocked";
+    assert_eq!(blocked(A_TO_D, &no_detour), [bridge]);
+    // The same in the other direction, and with a contraction hierarchy asked for.
+    let back = "pgr:start_vid ex:D ; pgr:end_vid ex:A ;";
+    assert_eq!(
+        blocked(back, &format!(r#"{no_detour} tt:engine "ch" ;"#)),
+        ["2 s2 C B 1 heightRule 3.8 4 fail blocked"]
+    );
+    // Two that follow each other, before three on the way that is shorter.
+    let nothing = r#"tt:constraint "?c_len > 4" ;"#;
+    assert_eq!(
+        blocked(A_TO_D, nothing),
+        [
+            "1 s6 A F 0 - - - fail blocked",
+            "2 s7 F D 4 - - - fail blocked"
+        ]
+    );
+    // An edge that the constraint and two rules leave out has a row for each.
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{ ex:s7 osm:maxheight 3 ; osm:maxweight 20 }}"
+    ))
+    .unwrap();
+    let from_f = "pgr:start_vid ex:F ; pgr:end_vid ex:D ;";
+    assert_eq!(
+        blocked(from_f, &format!(r#"{heavy} tt:constraint "?c_len < 4" ;"#)),
+        [
+            "1 s7 F D 0 - - - fail blocked",
+            "1 s7 F D 0 heightRule 3 4 fail blocked",
+            "1 s7 F D 0 weightRule 20 30 fail blocked",
+        ]
+    );
+}
+
+#[test]
+fn route_blockers_say_when_no_edge_is_to_blame() {
+    let e = road_engine();
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{ ex:s9 a ex:Road ; ex:from ex:X ; ex:to ex:Y ; ex:len 1 }}"
+    ))
+    .unwrap();
+    let heavy = vehicle("heavy");
+    let reason = |start: &str, end: &str, params: &str| {
+        let ends = format!("pgr:start_vid ex:{start} ; pgr:end_vid ex:{end} ;");
+        let found = blockers(&e, &ends, params).unwrap();
+        let [row] = &found[..] else {
+            panic!("{found:?}")
+        };
+        row.clone()
+    };
+    for params in ["", &heavy] {
+        assert_eq!(reason("A", "X", params), "- - - - - - - - - disconnected");
+        assert_eq!(
+            reason("Nowhere", "D", params),
+            "- - - - - - - - - start_not_in_network"
+        );
+        assert_eq!(
+            reason("A", "Nowhere", params),
+            "- - - - - - - - - end_not_in_network"
+        );
+    }
+    // Neither rules nor a constraint, and a route: nothing to say.
+    assert!(blockers(&e, A_TO_D, "").unwrap().is_empty());
+}
+
+#[test]
+fn route_blockers_follow_penalties_and_unknowns() {
+    let e = road_engine();
+    let rules = |choice: &str| {
+        format!(
+            r#"{} tt:constraint "?c_len < 4" . VALUES (?rule ?fail ?unknown) {{ {choice} }} [] "#,
+            vehicle("heavy")
+        )
+    };
+    // The height only adds to the cost: a route exists.
+    let soft = rules("(ex:heightRule 5 UNDEF) (ex:weightRule UNDEF UNDEF)");
+    assert!(blockers(&e, A_TO_D, &soft).unwrap().is_empty());
+    // Without the bridge's road, s4 is in the way, for its weight and not for a height that
+    // only costs more.
+    e.update(&format!(
+        "{PREFIXES} DELETE DATA {{ ex:s2 a ex:Road }} ;
+         INSERT DATA {{ ex:s4 osm:maxheight 3 }}"
+    ))
+    .unwrap();
+    assert_eq!(
+        blockers(&e, A_TO_D, &soft).unwrap(),
+        ["2 s4 B E 1 weightRule 12 30 fail blocked"]
+    );
+    // What is not known blocks only when it fails, here beside the constraint.
+    e.update(&format!(
+        "{PREFIXES} DELETE DATA {{ ex:s4 osm:maxheight 3 ; osm:maxweight 12 }} ;
+         INSERT DATA {{ GRAPH ex:roadRules {{
+             ex:lengthRule compat:whenMissing compat:Unknown }} }}"
+    ))
+    .unwrap();
+    let length = |unknown: &str| {
+        format!(
+            r#"{} tt:unknown "{unknown}" ; tt:constraint "?c_len < 4" . VALUES ?rule {{ ex:lengthRule }} [] "#,
+            vehicle("heavy")
+        )
+    };
+    assert!(blockers(&e, A_TO_D, &length("pass")).unwrap().is_empty());
+    assert_eq!(
+        blockers(&e, A_TO_D, &length("fail")).unwrap(),
+        [
+            "1 s6 A F 0 - - - fail blocked",
+            "1 s6 A F 0 lengthRule - 10 unknown blocked",
+            "2 s7 F D 4 - - - fail blocked",
+            "2 s7 F D 4 lengthRule - 10 unknown blocked",
+        ]
+    );
+}
+
+#[test]
+fn route_blockers_for_several_ends_vehicles_and_points() {
+    let e = road_engine();
+    let q = |inside: &str, outputs: &str| {
+        format!(
+            r#"SELECT {outputs} WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+            {inside} [] tt:function tt:routeBlockers ; tt:rules ex:roadRules ;
+               tt:constraint "?c_len < 4" ; pgr:edge ?edge ; tt:reason ?reason ;
+               tt:conforms ?conforms .
+            {{ SELECT ?id ?source ?target ?cost ?reverse_cost ?c_len WHERE {{
+                ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost .
+                BIND(?cost AS ?reverse_cost) BIND(?cost AS ?c_len) }} }} }} }}
+            ORDER BY {outputs}"#
+        )
+    };
+    let found = |inside: &str, outputs: &str| -> Vec<String> {
+        rows(&e, &q(inside, outputs))
+            .unwrap()
+            .into_iter()
+            .map(|r| r.into_iter().map(|c| c.unwrap_or("-".into())))
+            .map(|r| r.collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    // Each vehicle, and each start with each end. The low one drives under the bridge.
+    assert_eq!(
+        found(
+            "VALUES ?v { ex:low ex:tall ex:long } VALUES ?s { ex:A ex:F }
+             [] tt:vehicle ?v ; pgr:start_vid ?s ; pgr:end_vid ex:D , ex:B ; pgr:end_vid ?t .",
+            "?v ?s ?t ?edge ?reason ?conforms"
+        ),
+        [
+            "long A D s2 blocked false",
+            "long F B s6 blocked false",
+            "long F D s7 blocked false",
+            "low F B s6 blocked false",
+            "low F D s7 blocked false",
+            "tall F B s6 blocked false",
+            "tall F D s7 blocked false",
+        ]
+    );
+    // From a point on s2 to one on s7, in the middle of edges that are both left out.
+    assert_eq!(
+        found(
+            "[] tt:vehicle ex:heavy ; pgr:start_vid ex:p ; pgr:end_vid ex:q ;
+                pgr:source ?source ; pgr:target ?target ; pgr:agg_cost ?agg ; pgr:seq ?seq .
+             { SELECT ?pid ?edge ?fraction WHERE {
+                 VALUES (?pid ?edge ?fraction) { (ex:p ex:s2 0.5) (ex:q ex:s7 0.25) } } }",
+            "?seq ?edge ?source ?target"
+        ),
+        ["1 s2 p C", "3 s7 D q"]
+    );
+}
+
+#[test]
+fn route_blockers_errors() {
+    let e = road_engine();
+    let q = |function: &str, ends: &str| {
+        format!(
+            r#"SELECT * WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] tt:function {function} ; {ends} pgr:edge ?edge . {ROAD_EDGES} }} }}"#
+        )
+    };
+    let refused = |function: &str, ends: &str, why: &str| {
+        let error = rows(&e, &q(function, ends)).unwrap_err();
+        assert!(error.contains(why), "{error}");
+    };
+    refused(
+        "pgr:routeBlockers",
+        A_TO_D,
+        "did you mean tt:routeBlockers?",
+    );
+    refused("tt:routeBlockers", "pgr:start_vid ex:A ;", "pgr:end_vid");
+    refused(
+        "tt:routeBlockers",
+        &format!("{A_TO_D} pgr:reason ?r ;"),
+        "did you mean tt:reason?",
+    );
+    refused(
+        "tt:routeBlockers",
+        &format!("{A_TO_D} pgr:path_id ?p ;"),
+        "tt:reason",
+    );
 }
