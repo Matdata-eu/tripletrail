@@ -685,8 +685,7 @@ fn customisable(start: &Graph, generated: &Graph) -> Graph {
             TermRef::BlankNode(b) => b.into_owned().into(),
             _ => continue,
         };
-        for c in ["in", "minCount", "maxCount"] {
-            let c = NamedNode::new_unchecked(format!("http://www.w3.org/ns/shacl#{c}"));
+        for c in shapes::profiled_predicates() {
             let old: Vec<Triple> = graph
                 .triples_for_subject(&p)
                 // Only what the generator found: a pack's own list or count of the same

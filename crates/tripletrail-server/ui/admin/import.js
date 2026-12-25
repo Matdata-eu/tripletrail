@@ -130,9 +130,46 @@ window.TripleTrailImport = (function () {
       fill(work, el("p", { class: "error" }, e.message), next());
       return;
     }
-    upload.file = f;
-    upload.sample = sample;
+    Object.assign(upload, { file: f, sample, body });
     show();
+  }
+
+  /** What separates a CSV file's cells: the option's value, and its name on the page. */
+  const SEPARATORS = [["%2C", "comma"], [";", "semicolon"], ["%09", "tab"], ["%7C", "vertical bar"]];
+  /** The separator the file is read with: its option, else the one its name says. */
+  const separatorOf = (u) => {
+    const d = u.options.split(",").find((o) => o.startsWith("csv.delimiter="));
+    return d ? d.slice("csv.delimiter=".length) : /\.tsv$/i.test(u.name) ? "%09" : "%2C";
+  };
+
+  /** The separator of a CSV file, which the server found in its header (#1733), to change. */
+  function separator() {
+    if (!/\.(csv|tsv)$/i.test(upload.name)) return null;
+    const now = separatorOf(upload);
+    return el("label", { class: "small" }, "Cells separated by ",
+      el("select", { id: "imp-separator", title: "Another separator reads the file again and drafts a new query", onchange: (e) => reread(e.target.value) },
+        SEPARATORS.map(([v, name]) => el("option", { value: v, selected: v === now }, name))));
+  }
+
+  /** Reads the file again with the cells separated by `value`; the draft is made anew. */
+  async function reread(value) {
+    const was = upload;
+    const options = [...was.options.split(",").filter((o) => o && !o.startsWith("csv.delimiter=")), "csv.delimiter=" + value].join(",");
+    status("Reading…");
+    try {
+      const u = JSON.parse(await send("POST", base() + "?name=" + encodeURIComponent(was.name) + "&options=" + encodeURIComponent(options)
+        + "&namespace=" + encodeURIComponent($("imp-ns").value.trim()), was.body));
+      if (upload !== was) { send("DELETE", base() + "/" + u.id).catch(() => { /* gone already */ }); return; }
+      forget();
+      upload = Object.assign(u, { file: was.file, sample: was.sample, body: was.body });
+      show();
+      $("imp-separator").focus();
+    } catch (e) {
+      if (upload !== was) return;
+      $("imp-separator").value = separatorOf(was);
+      status("");
+      fail(e);
+    }
   }
 
   /** "Next file: NAME" while handed-over files wait, else nothing. */
@@ -147,10 +184,13 @@ window.TripleTrailImport = (function () {
     const u = upload;
     return el("div", { class: "imp-kinds", id: "imp-kinds" }, (u.kinds || []).map((k) =>
       el("label", { title: k.class },
-        el("span", {}, el("strong", {}, k.class.slice(u.namespace.length) || k.name), el("span", { class: "muted small" }, ` ${ui.fmtNum(k.sampled)} ${k.records}`)),
+        el("span", {}, el("strong", {}, k.class.slice(u.namespace.length) || k.name), el("span", { class: "muted small" }, ` ${u.whole || k.records === "document" ? "" : "first "}${ui.fmtNum(k.sampled)} ${k.records}`)),
         el("select", { "data-kind": k.name, "aria-label": "IRIs of " + k.name },
           el("option", { value: "", selected: !k.key }, k.records === "rows" ? "IRIs from the row number" : k.records === "document" ? "One IRI" : "Blank nodes"),
-          k.columns.map((c) => el("option", { value: c, selected: c === k.key }, "IRIs from " + c))))));
+          k.columns.map((c) => el("option", { value: c, selected: c === k.key }, "IRIs from " + c))),
+        // Values that don't fit the type of their column (#1759).
+        (k.kept || []).map((v) => el("span", { class: "muted small imp-kept" },
+          `${v.column}: ${ui.fmtNum(v.values)} ${v.values === 1 ? "value is" : "values are"} no ${v.datatype} and ${v.values === 1 ? "stays" : "stay"} text`)))));
   }
 
   /** The draft again, with the namespace and key columns on the page. */
@@ -212,6 +252,7 @@ window.TripleTrailImport = (function () {
       el("div", { class: "card imp-card" },
         el("div", { class: "toolbar" }, el("h2", {}, u.name),
           el("span", { class: "muted small" }, ui.fmtBytes(u.bytes) + " · " + ui.fmtNum(u.triples) + (u.truncated ? "+" : "") + " triples as Facade-X" + (u.options ? " · " + u.options : "")),
+          separator(),
           el("span", { class: "grow" }),
           el("button", { class: "btn small", type: "button", onclick: () => { forget(); fill($("imp-work")); } }, "Forget the file")),
         u.sample ? el("p", { class: "error", id: "imp-sample" }, `${u.file.name} is ${ui.fmtBytes(u.file.size)}, more than the import keeps in memory: the query is drafted from its first ${ui.fmtBytes(u.bytes)}. Save it as a lift query or download it, and lift the whole file with tripletrail lift or a pipeline.`) : null,

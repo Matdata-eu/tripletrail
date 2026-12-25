@@ -229,6 +229,34 @@ struct DatasetAccess {
     shape_editors: Vec<String>,
 }
 
+/// Who may read all of a dataset, from the widest to the narrowest. A replica has its own
+/// configuration, and says so when it lets more people read than its leader does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Readers {
+    /// Everyone, without credentials.
+    Anyone,
+    /// Everyone with credentials.
+    SignedIn,
+    /// Those the policies name.
+    Policies,
+}
+
+impl Readers {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Anyone => "anyone",
+            Self::SignedIn => "signed-in",
+            Self::Policies => "policies",
+        }
+    }
+
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        [Self::Anyone, Self::SignedIn, Self::Policies]
+            .into_iter()
+            .find(|r| r.name() == name)
+    }
+}
+
 /// What a caller may do with one dataset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Access {
@@ -530,13 +558,19 @@ impl Auth {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let mut groups: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
+        // Each group's keys, password users and policies.
+        let mut groups: BTreeMap<String, (usize, usize, Vec<String>)> = BTreeMap::new();
         for g in [WRITER, ADMIN, MONITOR] {
             groups.entry(g.to_owned()).or_default();
         }
         for k in &keys {
             for g in &k.groups {
                 groups.entry(g.clone()).or_default().0 += 1;
+            }
+        }
+        for u in &config.users {
+            for g in &u.groups {
+                groups.entry(g.clone()).or_default().1 += 1;
             }
         }
         let all_policies = config.default_policies.iter().chain(
@@ -549,8 +583,8 @@ impl Auth {
         for p in all_policies {
             for g in &p.spec().map(|s| s.groups).unwrap_or_default() {
                 let entry = groups.entry(g.clone()).or_default();
-                if !entry.1.contains(&p.id) {
-                    entry.1.push(p.id.clone());
+                if !entry.2.contains(&p.id) {
+                    entry.2.push(p.id.clone());
                 }
             }
         }
@@ -589,10 +623,11 @@ impl Auth {
                 "builtIn": k.label.as_deref() == Some("built-in token"),
                 "lastUsed": last_used.get(&k.sha256).map(|t| crate::admin::rfc3339(*t)),
             })).collect::<Vec<_>>(),
-            "groups": groups.into_iter().map(|(name, (keys, policies))| json!({
+            "groups": groups.into_iter().map(|(name, (keys, users, policies))| json!({
                 "name": name,
                 "server": ([WRITER, ADMIN, MONITOR].contains(&name.as_str())),
                 "keys": keys,
+                "users": users,
                 "policies": (policies.iter().map(|p| p.trim_start_matches('<').trim_end_matches('>')).collect::<Vec<_>>()),
             })).collect::<Vec<_>>(),
         })
@@ -1239,7 +1274,6 @@ impl Auth {
     }
 
     /// Whether a caller without credentials may read (the configuration's `anonymous`).
-    #[cfg(feature = "enterprise")]
     pub(crate) fn anonymous(&self) -> bool {
         self.reload_if_changed();
         self.loaded
@@ -1445,6 +1479,44 @@ impl Auth {
         access.append &= !access.write;
         access.partial_append &= !access.write && !access.append;
         access
+    }
+
+    /// What a caller without credentials may do with a dataset, as [`Self::access`].
+    pub(crate) fn anonymous_access(&self, names: &[&str]) -> Access {
+        if !self.anonymous() {
+            return Access::default();
+        }
+        let anyone = Caller {
+            agent: None,
+            groups: Vec::new(),
+            method: Method::Anonymous,
+            datasets: None,
+        };
+        self.access(&anyone, names)
+    }
+
+    /// Who may read the dataset, for the replicas that follow it (see [`Readers`]).
+    pub(crate) fn readers(&self, names: &[&str]) -> Readers {
+        let anonymous = Caller {
+            agent: None,
+            groups: Vec::new(),
+            method: Method::Anonymous,
+            datasets: None,
+        };
+        let (allowed, policies_on) = {
+            let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
+            (loaded.config.anonymous, loaded.config.policies_on)
+        };
+        if allowed
+            && self.access(&anonymous, names).read
+            && self.row_rules(&anonymous, names).is_none()
+        {
+            Readers::Anyone
+        } else if policies_on {
+            Readers::Policies
+        } else {
+            Readers::SignedIn
+        }
     }
 
     /// The graphs of the dataset that `caller` may read when its access is

@@ -8,7 +8,9 @@ on:
   # Not for documentation alone; the guide's chapters and docs/conformance.md are tested, so
   # they run it. The last pattern that matches a file decides.
   push:
-    branches: [main]
+    # The release branches too (release/1.0.x, not release/upgrade-fixture-…): a run tests what
+    # their merges make together (#1897).
+    branches: [main, "release/[0-9]*"]
     paths:
       - "**"
       - "!*.md"
@@ -25,11 +27,13 @@ on:
   pull_request:
   workflow_dispatch:
 
-# A newer push cancels the run it replaces, on main too: after a merge only the newest main
-# commit is tested, so merges in a row do not queue a full run each.
+# On a pull request, a newer push cancels the run it replaces. On main and the release branches
+# the running run finishes (#1897): with merges faster than a run, none would ever complete.
+# One more run waits, that of the newest commit: GitHub drops the one that waited before it, so
+# merges in a row do not queue a full run each.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -58,12 +62,22 @@ jobs:
   # `deps` runs `audit` and `licenses`. Documentation, workflows other than this one and a
   # release's version bump skip `test`; a skipped job counts as passed for the required checks.
   # A push or a manual run always runs everything.
+  #
+  # A pull request with the label `do-not-merge` waits for something else and changes again
+  # before it merges, so it doesn't take the runners (#1897): `held` skips the same jobs as
+  # `code=false`, and `test` then fails, so it cannot merge untested. held.yml starts this run
+  # again when the label is taken off. The label is read now and not from the event, whose
+  # labels are those of the push, also when the run is started again.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
-      code: ${{ steps.diff.outputs.code }}
+      code: ${{ steps.held.outputs.held == 'true' && 'false' || steps.diff.outputs.code }}
       deps: ${{ steps.diff.outputs.deps }}
+      held: ${{ steps.held.outputs.held }}
     steps:
       # A pull request's merge commit: its first parent is the base, so the diff between them is
       # the pull request's change.
@@ -86,12 +100,25 @@ jobs:
           else
             printf 'code=true\ndeps=true\n' >> "$GITHUB_OUTPUT"
           fi
+      # Only when there is code to test. If the labels cannot be read, the tests run.
+      - id: held
+        if: github.event_name == 'pull_request' && steps.diff.outputs.code == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+        run: |
+          labels=$(gh api "$PULL" --jq '.labels[].name') || labels=
+          if grep -qx 'do-not-merge' <<< "$labels"; then
+            echo "held=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Not tested: the label do-not-merge is on. The tests run when it is taken off."
+          fi
 
   # The required check `test`: passes when `test-main` and `test-oxigraph` passed, or were
   # skipped (a pull request without code, #547). Two jobs side by side, under one required
   # name, so neither waits for the other (#586) and branch protection needs no change.
   # `always()`, not `!cancelled()`: a skipped required check counts as passed, so a cancelled
-  # run would leave `test` green without a test having run. This way it runs and fails.
+  # run would leave `test` green without a test having run. This way it runs and fails. It fails
+  # too when the label `do-not-merge` kept the tests from running (#1897).
   test:
     needs: [changes, test-main, test-oxigraph]
     if: ${{ always() }}
@@ -102,7 +129,12 @@ jobs:
         env:
           MAIN: ${{ needs.test-main.result }}
           OXIGRAPH: ${{ needs.test-oxigraph.result }}
+          HELD: ${{ needs.changes.outputs.held }}
         run: |
+          if [ "$HELD" = true ]; then
+            echo "::error::Not tested: the label do-not-merge is on. Take it off to run the tests."
+            exit 1
+          fi
           echo "test-main: $MAIN, test-oxigraph: $OXIGRAPH"
           for r in "$MAIN" "$OXIGRAPH"; do
             case "$r" in success|skipped) ;; *) exit 1 ;; esac
@@ -258,6 +290,10 @@ jobs:
       # workspace builds it (a patched dependency: `cargo test --all` leaves it out).
       - name: Tests of the vendored SPARQL evaluator
         run: cargo test -p spareval --lib
+      # A project outside the workspace, made from docs/library.md, builds and runs (#1724): Cargo
+      # ignores the workspace's [patch] section there.
+      - name: The project of docs/library.md
+        run: python3 -I .github/scripts/library-project.py
       # A venv keeps the job's packages out of the runner's own Python.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: runner.environment == 'github-hosted'

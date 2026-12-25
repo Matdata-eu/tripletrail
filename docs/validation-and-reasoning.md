@@ -28,6 +28,18 @@ as results, and stop at about 1,000 per focus node and targeted shape. The serve
 (`/$/datasets/NAME/validate`) give them as `details`. SHACL-AF rules of the shapes graph run
 first, in memory.
 
+The value ranges (`sh:minInclusive` and the like) and `sh:lessThan` compare as the query engine's
+`<` does: numbers, strings, booleans, dates, times and durations, and `xsd:gYear`,
+`xsd:gYearMonth`, `xsd:gMonthDay`, `xsd:gMonth` and `xsd:gDay`, each with values of its own type
+(#1765; SPARQL 1.1 defines no order for those five, and some other validators report them). Values
+that can't be compared are a result.
+
+A `LIMIT` or `OFFSET` in the SPARQL of a shape counts the rows of one focus node (#1860), in a
+SPARQL-based constraint, a SPARQL validator and a rule: `ORDER BY ?value LIMIT 1` reports the
+first value of every focus node that has one. A query runs for up to 4,096 focus nodes at once,
+but a rule with a limit, and any query with a limit in a sub-select that returns `$this`, runs once
+per focus node, which is slower on many of them.
+
 The SHACL 1.2 list constraints (#725) check values that are RDF lists: `sh:minListLength` and
 `sh:maxListLength` bound the number of members, `sh:uniqueMembers true` forbids a member twice,
 and `sh:memberShape` checks every member against a node shape. Each gives one result per value
@@ -47,7 +59,16 @@ tripletrail validate --location /data/tripletrail --dataset kg --shapes-graph ht
 The command exits with status 1 when the data does not conform (warnings and infos
 included, as `sh:conforms` is defined; results of SHACL 1.2's `sh:Debug` and `sh:Trace`
 severities leave it conforming); the report goes to standard output as Turtle without
-`--report`.
+`--report`. A graph given with `--shapes-graph`, `--data-graph` or `--lookup-graph` that the
+dataset does not have is an error that names it, for `tripletrail infer` too (#1714); a file
+given with `--shapes` or `--data` may be empty.
+
+The last line on standard error counts what was checked: `conforms in 0.1 s: 3 shapes, 1,618
+focus nodes, 0 results` (the shapes with a target, and the nodes their targets select, a node
+once for each shape). Data also conforms when nothing was checked, so a warning says when the
+shapes files hold no shape, when no shape has a target, or which shapes matched no data, such as
+one that targets a class the data doesn't use (#1726). The exit status stays 0. In Python,
+`engine.validate` raises a `ValueError` for a shapes graph or a data graph that does not exist.
 
 Lookup data (#91), such as the vocabularies, code lists and ontologies that `sh:class`, paths
 and SPARQL constraints read, can be read without being validated: `--lookup FILE` (repeatable;
@@ -169,7 +190,17 @@ RINF shapes without their SPARQL constraints on the RINF data of Norway (1.7 mil
 with the ERA vocabulary and code lists, 408 shapes, 3 million focus node checks) validate in
 1.3 s instead of 3.0 s (the median of five runs, the same report); with their SPARQL
 constraints, which run as queries, in 10.4 s instead of 11.8 s. Data read with Oxigraph's
-store, or with rules' inferred triples, is read by terms as before. From Python,
+store, or with rules' inferred triples, is read by terms as before.
+
+SPARQL-based constraints (`sh:sparql`) and the SPARQL validators of constraint components run on
+the query engine, with the focus nodes bound (#1706), so a constraint takes about as long as its
+query does on its own, in the default graph and in a named one. They run on the validator's own
+SPARQL evaluator, which can be several times slower, when rules inferred triples, with lookup
+graphs or a union default graph, for focus nodes that are blank nodes, for a query with `GRAPH`,
+`SERVICE`, `LIMIT` or `OFFSET`, and once the store was written to after the validation began: a
+validation reads one snapshot. The report is the same either way. One difference: a constraint
+that itself uses a property function of the engine, such as `tt:hasPeriod`, finds matches on the
+engine only. From Python,
 `Engine.validate(shapes_graph, *, data_graph=None, report_graph=None)` returns a report with
 `conforms`, `results` (dicts, ready for `pandas.DataFrame`) and `serialize()`.
 

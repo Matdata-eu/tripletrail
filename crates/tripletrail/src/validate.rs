@@ -5,7 +5,7 @@ use crate::{Engine, Error};
 use oxigraph::model::{GraphNameRef, NamedNode, Triple};
 use oxigraph::sparql::SparqlEvaluator;
 use tripletrail_shacl::{
-    DataGraph, FailingFocusNodes, Inference, Inferred, ReportWriter, ShapeCount, Shapes,
+    Checked, DataGraph, FailingFocusNodes, Inference, Inferred, ReportWriter, ShapeCount, Shapes,
     StoreGraph, Union, ValidationResult, Validator,
 };
 
@@ -21,6 +21,34 @@ struct Ev<'a> {
     /// Built-in checks run on the store itself ([`tripletrail_shacl::Evaluator::select_check`],
     /// #1032): the data graph is its default graph, with nothing inferred or looked up.
     checks: bool,
+    /// SPARQL-based constraints run on the store itself
+    /// ([`tripletrail_shacl::Evaluator::select_constraint`], #1706).
+    constraints: Option<OnStore>,
+}
+
+/// The data graph of a validation as a graph of the store.
+struct OnStore {
+    /// `None` for the default graph.
+    graph: Option<NamedNode>,
+    /// The [`tripletrail_store::Store::generation`] the validation reads: its snapshot.
+    generation: u64,
+}
+
+impl OnStore {
+    /// For the data graph `name`, read as `data`, with nothing inferred or looked up. `None`
+    /// when `engine`'s queries cannot read it alone.
+    fn new(engine: &Engine, name: GraphNameRef<'_>, data: &StoreGraph) -> Option<Self> {
+        let graph = match name {
+            GraphNameRef::DefaultGraph if engine.union_default_graph() => return None,
+            GraphNameRef::DefaultGraph => None,
+            GraphNameRef::NamedNode(n) => Some(n.into_owned()),
+            GraphNameRef::BlankNode(_) => return None,
+        };
+        Some(Self {
+            graph,
+            generation: data.generation()?,
+        })
+    }
 }
 
 impl<'a> Ev<'a> {
@@ -29,6 +57,7 @@ impl<'a> Ev<'a> {
             engine,
             in_store: None,
             checks: false,
+            constraints: None,
         }
     }
 }
@@ -91,6 +120,42 @@ impl tripletrail_shacl::Evaluator for Ev<'_> {
                     _ => Err("expected a SELECT query".into()),
                 }),
         )
+    }
+
+    fn select_constraint(
+        &self,
+        query: &spargebra::Query,
+    ) -> Option<Result<Vec<oxigraph::sparql::QuerySolution>, String>> {
+        let on = self.constraints.as_ref()?;
+        let crate::Dataset::TripleTrail(store) = self.engine.store() else {
+            return None;
+        };
+        // A validation reads one snapshot of the store, and a query the newest: they are the
+        // same as long as nothing is written, up to the end of the query.
+        let same = || store.generation() == on.generation;
+        if !same() {
+            return None;
+        }
+        let options = crate::QueryOptions {
+            readable: on.graph.as_ref().map(|g| crate::ReadableGraphs {
+                default_graph: false,
+                named: vec![g.clone()],
+            }),
+            ..Default::default()
+        };
+        let solutions = self
+            .engine
+            .query_algebra(query.clone(), options)
+            .ok()
+            .and_then(|r| match r {
+                oxigraph::sparql::QueryResults::Solutions(s) => s.collect::<Result<_, _>>().ok(),
+                _ => None,
+            });
+        if self.engine.is_cancelled() {
+            return Some(Err("the validation was cancelled".into()));
+        }
+        // What the engine refuses, the validator's own evaluator answers or explains.
+        solutions.filter(|_| same()).map(Ok)
     }
 
     fn ordered_period(
@@ -244,6 +309,19 @@ impl Engine {
         counts: bool,
         emit: &mut dyn FnMut(ValidationResult<'_>),
     ) -> Result<Vec<ShapeCount>, Error> {
+        self.validate_checked(shapes, data, lookups, counts, emit)
+            .map(|(counts, _)| counts)
+    }
+
+    /// As [`Engine::validate_counted_with`], and what the run checked.
+    fn validate_checked(
+        &self,
+        shapes: &NamedNode,
+        data: GraphNameRef<'_>,
+        lookups: &[NamedNode],
+        counts: bool,
+        emit: &mut dyn FnMut(ValidationResult<'_>),
+    ) -> Result<(Vec<ShapeCount>, Checked), Error> {
         // The shapes read the store through its graphs, not through queries: the union default
         // graph is all graphs only in a copy.
         if data.is_default_graph() && self.union_default_graph() {
@@ -254,9 +332,13 @@ impl Engine {
                         .into(),
                 ));
             }
-            return self
-                .scratch_copy(shapes, data)?
-                .validate_counted(shapes, data, counts, emit);
+            return self.scratch_copy(shapes, data)?.validate_checked(
+                shapes,
+                data,
+                &[],
+                counts,
+                emit,
+            );
         }
         let shapes_graph = StoreGraph::new(self.store(), shapes.as_ref().into());
         let engine = self.with_shape_functions(shapes)?;
@@ -286,7 +368,7 @@ impl Engine {
         counts: bool,
         focus: Option<&oxigraph::model::Term>,
         emit: &mut dyn FnMut(ValidationResult<'_>),
-    ) -> Result<Vec<ShapeCount>, Error> {
+    ) -> Result<(Vec<ShapeCount>, Checked), Error> {
         let compiled = Shapes::compile(shapes_graph).map_err(ShaclError::from)?;
         // The snapshot is read directly, not through `StoreGraph::read`, so the store's
         // dictionary lock is taken at each lookup rather than for the whole run: writes with
@@ -326,6 +408,9 @@ impl Engine {
             && !store.union_default_graph()
             && lookups.is_empty()
             && inferred.is_empty();
+        if lookups.is_empty() && inferred.is_empty() {
+            ev.constraints = OnStore::new(self, data_name, &data);
+        }
         let with_inferred = Union(vec![g, &inferred]);
         let g: &dyn DataGraph = if inferred.is_empty() {
             g
@@ -368,7 +453,7 @@ impl Engine {
         };
         match v.take_error() {
             Some(e) => Err(ShaclError::from(e).into()),
-            None => Ok(counts),
+            None => Ok((counts, v.checked())),
         }
     }
 
@@ -462,6 +547,9 @@ impl Engine {
             ev.checks = data_name.is_default_graph()
                 && inferred.is_empty()
                 && !engine.union_default_graph();
+            if inferred.is_empty() {
+                ev.constraints = OnStore::new(engine, data_name, &data);
+            }
             let with_inferred = Union(vec![g, &inferred]);
             let g: &dyn DataGraph = if inferred.is_empty() {
                 g
@@ -916,21 +1004,37 @@ impl Engine {
         statistics: bool,
         sink: &mut dyn FnMut(Triple),
     ) -> Result<bool, Error> {
+        self.validate_report_checked(shapes, data, lookups, statistics, sink)
+            .map(|(conforms, _)| conforms)
+    }
+
+    /// As [`Engine::validate_report_with`], and what the run checked (#1726): data conforms to
+    /// a graph without shapes, and to shapes whose targets select nothing, so a caller that
+    /// shows only the answer should say so.
+    pub fn validate_report_checked(
+        &self,
+        shapes: &NamedNode,
+        data: GraphNameRef<'_>,
+        lookups: &[NamedNode],
+        statistics: bool,
+        sink: &mut dyn FnMut(Triple),
+    ) -> Result<(bool, Checked), Error> {
         let mut writer = if statistics {
             ReportWriter::new().with_cells()
         } else {
             ReportWriter::new()
         };
-        let counts = self.validate_counted_with(shapes, data, lookups, statistics, &mut |r| {
-            writer.result(&r, sink)
-        })?;
+        let (counts, checked) =
+            self.validate_checked(shapes, data, lookups, statistics, &mut |r| {
+                writer.result(&r, sink)
+            })?;
         if statistics {
             writer.statistics(&counts, sink);
             if let Some(summary) = writer.take_summary() {
                 writer.summary(&summary, sink);
             }
         }
-        Ok(writer.finish(sink))
+        Ok((writer.finish(sink), checked))
     }
 }
 

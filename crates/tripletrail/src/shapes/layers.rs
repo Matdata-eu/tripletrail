@@ -522,11 +522,18 @@ fn meetings(lower: &Graph, upper: &Graph) -> Vec<Meeting> {
     out
 }
 
+/// What a generated property shape says of the values the profile found: its value list, its
+/// counts, and whether all of them are inferred. It describes the data as it is, so no copy in
+/// a set of the dataset's own holds it (see [`keep_profile`]).
+pub fn profiled_predicates() -> [NamedNode; 4] {
+    [sh("in"), sh("minCount"), sh("maxCount"), tts("inferred")]
+}
+
 /// `all` (the layers overlaid on `generated`) with the profile a generated property keeps for
 /// the readers (#1186, #1196): a property shape that a node shape of a higher set puts in place
 /// of a generated one of the same `sh:path`, under the generated node shape's IRI (refining it
 /// with `tts:refines`, or a customised copy of it), takes the generated one's `sh:in`,
-/// `sh:minCount` and `sh:maxCount` where it has none of its own. The shapes editor and
+/// `sh:minCount`, `sh:maxCount` and `tts:inferred` where it has none of its own. The shapes editor and
 /// customising leave those out of what they write, as they only describe the data the profile
 /// was made of; the readers still need them (one value or a list, a choice list), and as the
 /// generated shapes are made again from the data, they hold for it.
@@ -548,8 +555,7 @@ pub fn keep_profile(all: &Graph, generated: &Graph) -> Graph {
         else {
             continue;
         };
-        for name in ["in", "minCount", "maxCount"] {
-            let c = sh(name);
+        for c in profiled_predicates() {
             if all.object_for_subject_predicate(upper, &c).is_some() {
                 continue;
             }

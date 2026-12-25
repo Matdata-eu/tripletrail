@@ -121,11 +121,11 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   first and last order date 489 → 5 ms, the last per customer 309 → 16 ms). Other values (blank
   nodes, language strings, other typed literals, mixed literal kinds) leave the group to the
   evaluator. `GROUP_CONCAT` of a variable (with `DISTINCT` and `SEPARATOR`) joins the
-  group's strings on ids into a simple literal, in order of their text (#11). SPARQL leaves
+  group's values on ids into a simple literal, in order of their text (#11): a literal as it
+  is written, an IRI's text or a blank node's label, as in Fuseki (#1794). SPARQL leaves
   the order open; the evaluator's follows its plan, so it can differ from the evaluator's
-  and from versions before. The text counts against the query's memory; a group with
-  another value (unbound, a number, an IRI), which the evaluator makes an error, is left to
-  it (133k orders, the labels per customer 155 → 60 ms). Under `ORDER BY` of counts with `LIMIT k`,
+  and from versions before. The text counts against the query's memory; a group with an
+  unbound value, which has no answer (as in Fuseki), is left to the evaluator (133k orders, the labels per customer 155 → 60 ms). Under `ORDER BY` of counts with `LIMIT k`,
   only the first k groups are kept, before their other aggregates are computed. A `GROUP BY`
   over `BIND`s with few distinct inputs (`BIND(?q * 2 AS ?k) … GROUP BY ?k`) counts the rows
   per input first and computes the expression once per input, under `--executor ids` too
@@ -918,8 +918,8 @@ limit a block), but cost 10 to 15% of the load time, so the blocks stay 64 MB.
 
 A bulk load records the wall time of each of its steps and the process's peak memory
 (`VmHWM`) at the end of each, and the time a thread was busy with each part of a step.
-`tripletrail load` writes them as `load step` lines when a file is loaded (other commands
-that load files, such as `serve --load`, only when the file took 10 s or more), and
+`tripletrail load` writes them as `load step` lines with `--verbose`, or when the file took 10 s
+or more (as do the other commands that load files, such as `serve --load`), and
 `Store::load_steps()` gives them to code. The parts:
 
 | Part | What a thread does in it |

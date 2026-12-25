@@ -126,6 +126,42 @@ test("the Diagram: boxes, links, filters, the draft, Mermaid, SVG, PNG and movin
   assert.doesNotMatch(page.url(), /mode=diagram/);
 });
 
+test("the Mermaid text stays open when the page draws itself again, with the diagram as it now is (#1837)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds", 1440);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  // The superclasses, which the page draws itself again for, answer after the click.
+  let answer;
+  const held = new Promise((r) => { answer = r; });
+  await page.route("**/shapes/diagram", async (route) => { await held; await route.continue(); });
+  await page.locator("#shapes-mode-diagram").click();
+  await page.locator(".sdg-box").first().waitFor();
+  await page.locator("#shapes-dgm-mermaid").click();
+  const text = page.locator("#shapes-dgm-mermaid-text");
+  const whole = await text.textContent();
+  await page.evaluate(() => { document.querySelector(".shapes-dgm").dataset.old = "1"; });
+  answer();
+  await page.locator(".shapes-dgm:not([data-old])").waitFor();
+  assert.equal(await text.textContent(), whole);
+  // A zoom keeps it, and a filter changes it.
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  assert.equal(await text.textContent(), whole);
+  await page.getByRole("checkbox", { name: "Attributes" }).uncheck();
+  assert.equal(await text.count(), 1);
+  await page.getByRole("checkbox", { name: /^Generated/ }).uncheck();
+  assert.equal(await text.textContent(), "classDiagram\n");
+  await page.getByRole("checkbox", { name: /^Generated/ }).check();
+  assert.equal(await text.textContent(), whole);
+  // Closed, it stays closed.
+  await page.locator("#shapes-dgm-out summary").click({ position: { x: 5, y: 5 } });
+  await text.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  assert.equal(await text.count(), 0);
+});
+
 test("200 node shapes draw in under 2 s, and Fit makes them fit (#1106)", async (t) => {
   const base = await serve();
   const { context, page, errors } = await open(base, "/$/ui/shapes/ds", 1440);

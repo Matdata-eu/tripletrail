@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tripletrail::oxigraph::model::vocab::xsd;
 use tripletrail::oxigraph::model::{NamedNode, Term};
 use tripletrail::shapes::Reader;
 
@@ -155,7 +156,7 @@ pub(crate) fn classes(
 ) -> Result<Reply, HttpError> {
     let until = std::time::Instant::now() + SETS_WAIT;
     let sets = super::sets_kept_or_fresh(state, entry, view, Reader::Search, until)?;
-    let counts = counts(state, entry, view, &sets, COUNT_WAIT);
+    let counts = counts(state, entry, view, &sets, Reader::Search, COUNT_WAIT);
     // Where a record is written (#82): the REST API's dataset of the same class.
     let rest = if writable {
         Some(super::sets_kept_or_fresh(
@@ -221,6 +222,9 @@ pub(crate) fn classes(
                             .iter()
                             .any(|k| k.key == f.key && k.predicate.is_some())),
                     });
+                    if f.inferred {
+                        p["inferred"] = true.into();
+                    }
                     if let Some(t) = target {
                         // The target's keys a CSV import can match its records by (#1495).
                         let by: Vec<&str> = sets
@@ -240,6 +244,15 @@ pub(crate) fn classes(
                     }
                     if let Some(d) = &f.datatype {
                         p["datatype"] = d.as_str().into();
+                    }
+                    // Dates with and without a time (#1839): a form lets the reader write both.
+                    if f.dates_and_times() {
+                        p["datatypes"] = f
+                            .several
+                            .iter()
+                            .map(|d| json!(d.as_str()))
+                            .collect::<Vec<_>>()
+                            .into();
                     }
                     if let Some(d) = f.schema.get("description") {
                         p["description"] = d.clone();
@@ -382,16 +395,16 @@ impl Counting {
 }
 
 /// The fill for the data version, and the last finished fill of an older one, per (grants'
-/// fingerprint, shapes profiles) of one dataset; kept on the dataset's entry (#1445).
+/// fingerprint, reader, shapes profiles) of one dataset; kept on the dataset's entry (#1445).
 pub(crate) type CountCache = HashMap<
-    (Option<u64>, Vec<String>),
+    (Option<u64>, &'static str, Vec<String>),
     (
         crate::ogc::DataVersion,
         Arc<Counting>,
         Option<Arc<Counting>>,
     ),
 >;
-// The records of each class per (grants' fingerprint, shapes profiles), with the data version
+// The records of each class per (grants' fingerprint, reader, shapes profiles), with the data version
 // they were counted for: a fill counts the classes of the request that started it, which a
 // profile chooses (#1367).
 /// Sets of grants whose counts are kept, per dataset.
@@ -410,7 +423,7 @@ pub(crate) fn counts_bytes(cache: &CountCache) -> usize {
     };
     cache
         .iter()
-        .map(|((_, profiles), (_, now, before))| {
+        .map(|((_, _, profiles), (_, now, before))| {
             64 + profiles.iter().map(String::capacity).sum::<usize>()
                 + counting(now)
                 + before.as_deref().map_or(0, counting)
@@ -435,12 +448,13 @@ const COUNT_TIMEOUT: Duration = Duration::from_secs(60);
 /// [`count_classes`]). Requests that come while it counts share that one fill. A class not
 /// counted yet has the count of the last finished fill, else the profile's; one whose count
 /// fails or times out has the profile's. Without a data version (a store with no generation)
-/// every count is the profile's.
+/// every count is the profile's. `reader` is the one `sets` are of.
 fn counts(
     state: &State,
     entry: &Entry,
     view: &View,
     sets: &[ApiSet],
+    reader: Reader,
     wait: Duration,
 ) -> Vec<Option<(u64, bool)>> {
     let Some(version) = crate::ogc::data_version(state, entry) else {
@@ -449,11 +463,11 @@ fn counts(
             .map(|s| s.instances.map(|n| (n, false)))
             .collect();
     };
-    let profiles = crate::shapes::asked_profiles(Reader::Search)
+    let profiles = crate::shapes::asked_profiles(reader)
         .into_iter()
         .map(NamedNode::into_string)
         .collect();
-    let key = (view.fingerprint(), profiles);
+    let key = (view.fingerprint(), reader.name(), profiles);
     let (counting, previous, started) = {
         let mut cache = entry
             .readers
@@ -488,7 +502,6 @@ fn counts(
         let view = view.clone();
         let queries: Vec<(NamedNode, String)> = sets
             .iter()
-            .filter(|s| !s.class.as_str().starts_with(SH))
             .map(|s| (s.class.clone(), s.members("?s")))
             .collect();
         std::thread::spawn(move || {
@@ -540,12 +553,49 @@ fn counts(
         .collect()
 }
 
+/// The number of records of each of `sets`, the REST API's, for its index (#1738): as its lists
+/// give them, which is as the search counts them. The counts are the search's own while every
+/// class has the same members there, so that a large dataset is counted once; shapes that say
+/// otherwise per reader have a fill of their own.
+pub(super) fn rest_counts(
+    state: &State,
+    entry: &Entry,
+    view: &View,
+    sets: &[ApiSet],
+) -> Result<Vec<Option<u64>>, HttpError> {
+    let search = sets_for(state, entry, view, Reader::Search)?;
+    let at: HashMap<&NamedNode, usize> = search
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (&s.class, i))
+        .collect();
+    let shared: Option<Vec<usize>> = sets
+        .iter()
+        .map(|s| {
+            at.get(&s.class)
+                .copied()
+                .filter(|&i| search[i].excludes == s.excludes)
+        })
+        .collect();
+    let number = |count: Option<(u64, bool)>| count.map(|(n, _)| n);
+    Ok(match shared {
+        Some(at) => {
+            let counts = counts(state, entry, view, &search, Reader::Search, COUNT_WAIT);
+            at.into_iter().map(|i| number(counts[i])).collect()
+        }
+        None => counts(state, entry, view, sets, Reader::RestApi, COUNT_WAIT)
+            .into_iter()
+            .map(number)
+            .collect(),
+    })
+}
+
 /// Counts the records of each class for the search's class list (#577), as the map warm-up
 /// does once the dataset is open: waits for the counts until `timeout`.
 pub(crate) fn count_classes(state: &State, entry: &Entry, timeout: Duration) -> Result<(), String> {
     let view = View::default();
     let sets = sets_for(state, entry, &view, Reader::Search).map_err(|e| e.1)?;
-    counts(state, entry, &view, &sets, timeout);
+    counts(state, entry, &view, &sets, Reader::Search, timeout);
     Ok(())
 }
 
@@ -563,6 +613,13 @@ fn kind(sets: &[ApiSet], f: &Field) -> (&'static str, Option<String>) {
     if f.lang() {
         return ("text", None);
     }
+    // Their JSON is a string without a format, but they are no text (#1777): a year compares as
+    // a number, a month as a date does, by its text.
+    match f.datatype.as_ref().map(NamedNode::as_ref) {
+        Some(xsd::G_YEAR) => return ("year", None),
+        Some(xsd::G_YEAR_MONTH) => return ("date", None),
+        _ => {}
+    }
     match (
         f.schema.get("type").and_then(|t| t.as_str()),
         f.schema.get("format").and_then(|t| t.as_str()),
@@ -571,6 +628,8 @@ fn kind(sets: &[ApiSet], f: &Field) -> (&'static str, Option<String>) {
         (Some("boolean"), _) => ("boolean", None),
         (_, Some("date" | "date-time")) => ("date", None),
         (_, Some("uri")) => ("iri", None),
+        // Dates with and without a time have no one format (#1839).
+        _ if f.dates_and_times() => ("date", None),
         _ => ("text", None),
     }
 }
@@ -1063,6 +1122,12 @@ fn condition<'a>(
             (kind(sets, f).0, Some(f), binds(v), binds(&any))
         }
     };
+    // What a number compares with: a year by its number, so that no lexical form or time zone
+    // of an xsd:gYear matters.
+    let n = match kind {
+        "year" => format!("YEAR({v})"),
+        _ => v.to_owned(),
+    };
     let value = w.value.trim();
     // A text to find may be a space; other values are read without their spaces around.
     let exact = matches!(w.op.as_str(), "has" | "matches");
@@ -1093,6 +1158,27 @@ fn condition<'a>(
             None => format!("CONTAINS(LCASE(STR({v})), {})", lower()),
         };
         return Ok((format!("{binds} FILTER({text})"), f));
+    }
+    // A comparison with a number that no value can meet would find nothing without a word
+    // (#1777). A key without a datatype holds values of several, maybe numbers.
+    if matches!(
+        w.op.as_str(),
+        "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "between"
+    ) {
+        let instead = match kind {
+            "number" | "year" => None,
+            "text" if f.is_some_and(|f| f.datatype.is_none()) => None,
+            "text" => Some("holds text: use contains, starts or is"),
+            "date" => Some("holds dates: use before, after or on"),
+            "boolean" => Some("holds yes or no: use true or false"),
+            _ => Some("holds no numbers"),
+        };
+        if let Some(instead) = instead {
+            return Err(bad(format!(
+                "{} compares numbers, and {} {instead}",
+                w.op, w.key
+            )));
+        }
     }
     let filter = match w.op.as_str() {
         "exists" => {
@@ -1128,7 +1214,7 @@ fn condition<'a>(
                 .split_once("..")
                 .and_then(|(a, b)| Some((number(a)?, number(b)?)))
                 .ok_or_else(|| bad(format!("Give {} as two numbers, like 10..20", w.key)))?;
-            format!("{v} >= {a} && {v} <= {b}")
+            format!("{n} >= {a} && {n} <= {b}")
         }
         op => {
             let sign = match op {
@@ -1140,8 +1226,8 @@ fn condition<'a>(
                 "ge" => ">=",
                 _ => return Err(bad(format!("Unknown operator {op}"))),
             };
-            let n = number(value).ok_or_else(|| bad(format!("{} needs a number", w.key)))?;
-            format!("{v} {sign} {n}")
+            let to = number(value).ok_or_else(|| bad(format!("{} needs a number", w.key)))?;
+            format!("{n} {sign} {to}")
         }
     };
     Ok((format!("{binds} FILTER({filter})"), f))
@@ -1230,7 +1316,10 @@ fn condition_patterns<'a>(
             let v = format!("?w{i}");
             let (p, f) = condition(sets, set, w, &v, i)?;
             pattern.push(p);
-            if let Some(field) = f {
+            // A property is one column, however many conditions name it (#1790).
+            if let Some(field) = f
+                && !columns.iter().any(|c: &Column| c.field.key == field.key)
+            {
                 columns.push(Column {
                     var: v,
                     field,
@@ -1612,10 +1701,14 @@ pub(crate) fn values(
         }
     };
     if let Some(n) = buckets {
-        if kind != "number" {
-            return Err(HttpError(422, format!("{key} is not a number")));
+        match (kind, field) {
+            ("number", _) => pattern.push(format!("{binds} FILTER(isNumeric(?v))")),
+            ("year", Some(f)) => pattern.push(format!(
+                "?s {} ?vy . BIND(YEAR(?vy) AS ?v) FILTER(BOUND(?v))",
+                f.path
+            )),
+            _ => return Err(HttpError(422, format!("{key} is not a number"))),
         }
-        pattern.push(format!("{binds} FILTER(isNumeric(?v))"));
         let mut body = if field.is_some() {
             histogram(entry, &pattern, n, timeout, view)?
         } else {

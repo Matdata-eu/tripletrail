@@ -274,3 +274,33 @@ test("a property added on the Diagram goes to the shape's graph, or the page say
   const own = await (await fetch(base + "/$/datasets/ds/shapes/files")).json();
   assert.deepEqual(own.files.map((f) => f.name), ["TwiceShape.ttl"]);
 });
+
+test("the header says where the shapes come from, a shape in the data has its count, and results name shapes without an IRI (#1741, #1742)", async (t) => {
+  const base = await serve();
+  await sparql(base, `PREFIX ex: <https://example.org/rail#>
+    PREFIX sh: <http://www.w3.org/ns/shacl#>
+    INSERT DATA { GRAPH <urn:model> {
+      ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ;
+        sh:property [ sh:path ex:maxSpeed ; sh:name "Maximum speed" ; sh:maxInclusive 1 ] .
+      ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ;
+        sh:property [ sh:path [ sh:inversePath ex:from ] ; sh:minCount 100 ] . } }`);
+  const outline = await (await fetch(base + "/$/datasets/ds/shapes/outline")).json();
+  assert.equal(outline.shapes.find((s) => s.iri === SECTION).instances, 12);
+
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds", 1280);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const head = page.locator(".shapes-head");
+  await head.getByText(/In use:/).waitFor();
+  const said = await head.getByText(/In use:/).textContent();
+  assert.match(said, /^In use: 2 shapes from the data · \d+ generated$/);
+
+  await page.locator("#shapes-mode-changes").click();
+  await page.getByRole("button", { name: "Validate before and after" }).click();
+  const table = page.locator("#shapes-out table", { has: page.locator("caption", { hasText: "Results by shape" }) });
+  await table.waitFor();
+  const names = await table.locator("tbody td:first-child").allTextContents();
+  assert.deepEqual(names.sort(), ["Section › Maximum speed", "Station › ← from"]);
+});

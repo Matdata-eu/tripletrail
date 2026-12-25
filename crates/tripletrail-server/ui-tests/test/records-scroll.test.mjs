@@ -140,6 +140,43 @@ test("the grid loads more as it scrolls; a sort or a filter starts at the top; �
   assert.equal(await page.locator("#records-table .tabulator-tableholder").evaluate((h) => h.scrollTop), 0);
 });
 
+test("a press on ↓ or ↑ counts when the record arrives before the release (#1952)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await open(base, "/$/ui/records/ds?class=Section");
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await rows(page).nth(1).locator("a[data-iri]").first().click();
+  await page.locator("#records-tab-details").waitFor();
+  const position = (n) => page.locator("#records-position", { hasText: new RegExp("^" + n + " of 12$") }).waitFor();
+  await position(2);
+  // Each record is read only once `arrive` is called.
+  let arrive;
+  await page.route("**/ds/describe?**", async (route) => {
+    await new Promise((r) => { arrive = r; });
+    await route.continue();
+  });
+  for (const [button, first, second] of [["#records-next", 3, 4], ["#records-prev", 3, 2]]) {
+    arrive = null;
+    await page.click(button);
+    await position(first);
+    while (!arrive) await page.waitForTimeout(10);
+    const box = await page.locator(button).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    arrive();
+    await page.locator("#records-tab-details").waitFor();
+    arrive = null;
+    await page.mouse.up();
+    await position(second);
+    assert.equal(await page.evaluate(() => document.activeElement.id), button.slice(1), "the focus stays on the button");
+    while (!arrive) await page.waitForTimeout(10);
+    arrive();
+    await page.locator("#records-tab-details").waitFor();
+  }
+});
+
 test("an edit survives more rows loading, and is saved", async (t) => {
   const base = await serve();
   await more(base);
