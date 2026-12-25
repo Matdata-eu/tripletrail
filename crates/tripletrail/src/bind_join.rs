@@ -16,6 +16,9 @@ pub(crate) type Rows = Option<Vec<Vec<Option<oxigraph::model::Term>>>>;
 /// Evaluates a pattern for its distinct rows of the given variables.
 pub(crate) type Run<'a, E> = dyn FnMut(GraphPattern, &[Variable]) -> Result<Rows, E> + 'a;
 
+/// As [`Run`], with the pattern as the `SELECT DISTINCT` of those variables.
+pub(crate) type Select<'a, E> = dyn FnMut(spargebra::Query, &[Variable]) -> Result<Rows, E> + 'a;
+
 /// Whether `SERVICE <iri> { inner }` takes a bind join on the `shared` variables, and with
 /// how many rows per call.
 pub(crate) type Binds<'a> = dyn Fn(&str, &GraphPattern, &[Variable]) -> Option<usize> + 'a;

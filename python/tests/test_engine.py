@@ -222,3 +222,43 @@ def test_other_threads_run_while_a_query_does(form, prepared):
     during = [t for t in times if start <= t <= start + asked]
     # Without the GIL it beats some hundreds of times; with it, only between two queries.
     assert len(during) > 50, f"{len(during)} beats in {asked:.2f} s"
+
+
+def test_results_in_another_thread():
+    # #2039: a panic, which `except Exception` did not catch.
+    from concurrent.futures import ThreadPoolExecutor
+
+    e = Engine()
+    e.update("INSERT DATA { <urn:a> <urn:p> 1, 2 }")
+    select, construct = "SELECT ?o { ?s ?p ?o }", "CONSTRUCT WHERE { ?s ?p ?o }"
+    with ThreadPoolExecutor(1) as pool:
+        for q in (select, construct):
+            assert len(pool.submit(lambda: list(e.query(q))).result()) == 2
+            result = pool.submit(e.query, q).result()
+            for read in (lambda: list(result), lambda: result.serialize(format=ox.RdfFormat.TURTLE if q == construct else ox.QueryResultsFormat.JSON)):
+                with pytest.raises(RuntimeError, match="asyncio.to_thread"):
+                    read()
+            # Its own thread still can.
+            assert len(pool.submit(list, result).result()) == 2
+        # Let go of here, unread: the store can be written, and the pool's thread goes on.
+        del result
+        for _ in range(20):
+            pool.submit(e.query, select).result()
+        e.update("DELETE WHERE { ?s ?p ?o }")
+        assert len(pool.submit(lambda: list(e.query(select))).result()) == 0
+        # A parsed result is not tied to a thread.
+        json = b'{"head":{"vars":["o"]},"results":{"bindings":[{"o":{"type":"literal","value":"x"}}]}}'
+        parsed = pool.submit(ox.parse_query_results, json, ox.QueryResultsFormat.JSON).result()
+        assert [v.value for v in parsed.variables] == ["o"] and len(list(parsed)) == 1
+
+
+def test_language_tags_are_written_as_rfc_5646():
+    # As Jena writes them; the term itself keeps pyoxigraph's lower case (#2073).
+    e = Engine()
+    e.load(b'<http://e/a> <http://e/p> "colour"@en-gb .', format=ox.RdfFormat.N_TRIPLES)
+    rows = list(e.query('SELECT ?l (LANG(?l) AS ?t) { ?s ?p ?l FILTER(LANG(?l) = "en-GB") }'))
+    assert [(r["l"].language, r["t"].value) for r in rows] == [("en-gb", "en-GB")]
+    assert b'"colour"@en-GB' in e.dump(format=ox.RdfFormat.N_QUADS)
+    assert b'"colour"@en-GB' in ox.serialize(iter(e), format=ox.RdfFormat.N_QUADS)
+    results = e.query("SELECT ?l { ?s ?p ?l }").serialize(format=ox.QueryResultsFormat.JSON)
+    assert b'"en-GB"' in results

@@ -241,7 +241,7 @@ function extensions(ds, run, showInDocs) {
     CM.keymap.of([{ key: "Mod-Enter", run: () => { run(); return true; } }, { key: "Shift-Mod-p", run: () => { prettify(); return true; } },
       ...CM.closeBracketsKeymap, ...CM.completionKeymap, ...CM.lintKeymap, ...CM.defaultKeymap, ...CM.historyKeymap, CM.indentWithTab]),
     CM.EditorView.updateListener.of((u) => { if (u.docChanged) store(ds, "query", u.state.doc.toString()); }),
-    CM.EditorView.contentAttributes.of({ "aria-label": "GraphQL query" }),
+    CM.EditorView.contentAttributes.of({ "aria-label": "GraphQL query", tabindex: "0" }),
     CM.EditorView.theme({ "&": { height: "100%" }, ".cm-scroller": { fontFamily: "var(--mono)", fontSize: "13px" } }),
   ];
 }

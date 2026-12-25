@@ -558,6 +558,28 @@ pub(crate) fn render(state: &State) -> Reply {
     }
 
     #[cfg(feature = "enterprise")]
+    if let Some(log) = &state.audit {
+        out.family(
+            "tripletrail_audit_log_failures_total",
+            "counter",
+            "Entries that could not be written to the audit log (--audit-log), since the start: \
+             they are missing from it.",
+        );
+        out.sample("tripletrail_audit_log_failures_total", &[], log.failures());
+        out.family(
+            "tripletrail_audit_log_writable",
+            "gauge",
+            "0 while the audit log cannot be written (with --audit-required, changes are \
+             refused then), else 1.",
+        );
+        out.sample(
+            "tripletrail_audit_log_writable",
+            &[],
+            u8::from(log.problem().is_none()),
+        );
+    }
+
+    #[cfg(feature = "enterprise")]
     if let Some(ship) = state.audit.as_ref().and_then(|a| a.shipper()) {
         out.family(
             "tripletrail_audit_syslog_dropped_total",

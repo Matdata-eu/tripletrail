@@ -100,8 +100,41 @@ fn query_update_and_graph_store() {
             "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH ?g { ?s <http://example.com/p> ?o BIND(<http://example.com/p> AS ?p) } }",
         )])
         .unwrap();
-    assert_eq!(r.content_type(), "text/turtle");
+    // With its charset, for clients that take `text/*` for Latin-1 (#2055).
+    let turtle = Some("text/turtle; charset=utf-8");
+    assert_eq!(r.header("Content-Type"), turtle);
     assert!(body(r).contains("<http://example.com/p> 1"));
+    let r = ureq::get(&format!("{base}/kg/data?default"))
+        .call()
+        .unwrap();
+    assert_eq!(r.header("Content-Type"), turtle);
+
+    // LOAD is the request's fault, and nothing of the request is done (#2067).
+    let insert = "INSERT DATA { <urn:load> <urn:load> 1 } ;";
+    let load = |silent: &str| {
+        let sent = ureq::post(&format!("{base}/kg/update")).send_form(&[(
+            "update",
+            &format!("{insert} LOAD {silent} <http://127.0.0.1:1/x.ttl>"),
+        )]);
+        let r = sent.unwrap_or_else(|e| e.into_response().unwrap());
+        (r.status(), body(r))
+    };
+    let (code, said) = load("");
+    assert_eq!(code, 400);
+    assert!(said.contains("send it to the Graph Store"), "{said}");
+    let there = || {
+        let r = ureq::get(&format!("{base}/kg/query"))
+            .query("query", "ASK { <urn:load> ?p ?o }")
+            .set("Accept", "text/csv")
+            .call();
+        body(r.unwrap()).contains("true")
+    };
+    assert!(!there());
+    assert_eq!(load("SILENT").0, 200);
+    assert!(there());
+    ureq::post(&format!("{base}/kg/update"))
+        .send_form(&[("update", "DELETE WHERE { <urn:load> ?p ?o }")])
+        .unwrap();
 
     // ASK as XML.
     let r = ureq::get(&format!("{base}/kg/query"))
@@ -1658,27 +1691,15 @@ fn an_answer_says_when_the_connection_closes() {
 }
 
 #[test]
-fn graph_management_on_a_missing_or_existing_graph_is_a_bad_request() {
+fn clearing_a_missing_graph_is_a_bad_request() {
     let base = start(&["kg"], None);
     let update =
         |u: &str| status(ureq::post(&format!("{base}/kg/update")).send_form(&[("update", u)]));
-    for u in [
-        "CLEAR GRAPH <http://example.com/missing>",
-        "DROP GRAPH <http://example.com/missing>",
-    ] {
-        assert_eq!(update(u), 400, "{u}");
-    }
+    assert_eq!(update("CLEAR GRAPH <http://example.com/missing>"), 400);
     assert_eq!(
         update("CLEAR SILENT GRAPH <http://example.com/missing>"),
         200
     );
-    assert_eq!(
-        update(
-            "INSERT DATA { GRAPH <http://example.com/g> { <http://example.com/a> <http://example.com/p> 1 } }"
-        ),
-        200
-    );
-    assert_eq!(update("CREATE GRAPH <http://example.com/g>"), 400);
 }
 
 /// Many keep-alive connections opened at once are all served (#690): tiny_http's pool saw

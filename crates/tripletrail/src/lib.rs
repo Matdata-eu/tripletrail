@@ -32,6 +32,7 @@ mod hnsw;
 mod idstring;
 mod idtree;
 mod idvalue;
+pub mod language;
 mod measures;
 mod misspelt;
 #[doc(hidden)]
@@ -2746,6 +2747,30 @@ impl Engine {
     /// Sends the values a remote SERVICE, a Facade-X database source, or a vertex parameter
     /// of the pgr and path services joins on along with it (see [`bind_join::bind_join`]).
     fn bind_join(&self, query: &mut spargebra::Query, options: &QueryOptions) -> Result<(), Error> {
+        self.bind_join_on(query, &mut |select, shared| {
+            let QueryResults::Solutions(solutions) = self.evaluate(select, options.clone())? else {
+                unreachable!("a SELECT query")
+            };
+            let mut rows = Vec::new();
+            for solution in solutions {
+                if rows.len() == bind_join::BIND_JOIN_MAX_ROWS {
+                    return Ok(None);
+                }
+                let solution = solution?;
+                rows.push(shared.iter().map(|v| solution.get(v).cloned()).collect());
+            }
+            Ok(Some(rows))
+        })
+    }
+
+    /// [`Engine::bind_join`] with the pattern around a SERVICE evaluated by `run`, as a
+    /// `SELECT DISTINCT` of the variables given: on the data the query is about, which is not
+    /// the store's when shapes are validated (#2016).
+    fn bind_join_on(
+        &self,
+        query: &mut spargebra::Query,
+        run: &mut bind_join::Select<'_, Error>,
+    ) -> Result<(), Error> {
         let fx = self.fx.as_ref().filter(|fx| fx.has_databases());
         // A Facade-X database source, and a compatibility report (#952), take the LIMIT.
         let takes = |iri: &str, inner: &spargebra::algebra::GraphPattern| {
@@ -2807,8 +2832,8 @@ impl Engine {
                 base_iri,
             } => (dataset.clone(), pattern, base_iri.clone()),
         };
-        let mut run = |outer: spargebra::algebra::GraphPattern,
-                       shared: &[Variable]|
+        let mut select = |outer: spargebra::algebra::GraphPattern,
+                          shared: &[Variable]|
          -> Result<bind_join::Rows, Error> {
             let query = spargebra::Query::Select {
                 dataset: dataset.clone(),
@@ -2820,20 +2845,9 @@ impl Engine {
                 },
                 base_iri: base_iri.clone(),
             };
-            let QueryResults::Solutions(solutions) = self.evaluate(query, options.clone())? else {
-                unreachable!("a SELECT query")
-            };
-            let mut rows = Vec::new();
-            for solution in solutions {
-                if rows.len() == bind_join::BIND_JOIN_MAX_ROWS {
-                    return Ok(None);
-                }
-                let solution = solution?;
-                rows.push(shared.iter().map(|v| solution.get(v).cloned()).collect());
-            }
-            Ok(Some(rows))
+            run(query, shared)
         };
-        bind_join::bind_join(pattern, &binds, &mut run)
+        bind_join::bind_join(pattern, &binds, &mut select)
     }
 
     /// [`Engine::bind_join`] for the `WHERE` of an update's first operation, when it is a
@@ -4282,6 +4296,21 @@ impl Engine {
         mut update: spargebra::Update,
         options: &UpdateOptions,
     ) -> Result<Option<UpdateCounts>, Error> {
+        // The request's fault, before anything is written (#2067). With SILENT it goes on, as
+        // SPARQL has it.
+        if update.operations.iter().any(|o| {
+            matches!(
+                o,
+                spargebra::GraphUpdateOperation::Load { silent: false, .. }
+            )
+        }) {
+            return Err(Error::Request(
+                "LOAD is not supported: nothing is fetched from an address. Fetch the file and \
+                 send it to the Graph Store (POST /{dataset}/data?graph=IRI), or use the Import \
+                 page or tripletrail load"
+                    .into(),
+            ));
+        }
         if let Some((default, named)) = &options.using {
             for operation in &mut update.operations {
                 if let spargebra::GraphUpdateOperation::DeleteInsert { using, .. } = operation {

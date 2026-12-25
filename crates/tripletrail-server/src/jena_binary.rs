@@ -621,7 +621,7 @@ fn thrift_write_term(w: &mut thrift::Writer, id: i16, t: &Term) -> Result<(), St
             w.string(1, l.value());
             match l.language() {
                 Some(lang) => {
-                    w.string(2, lang);
+                    w.string(2, &tripletrail::language::format_language_tag(lang));
                     if let Some(dir) = l.direction() {
                         w.string(5, &dir.to_string());
                     }
@@ -964,6 +964,7 @@ fn proto_write_term(t: &Term) -> Vec<u8> {
             proto::bytes(&mut m, 1, l.value().as_bytes());
             match l.language() {
                 Some(lang) => {
+                    let lang = tripletrail::language::format_language_tag(lang);
                     proto::bytes(&mut m, 2, lang.as_bytes());
                     if let Some(dir) = l.direction() {
                         proto::bytes(&mut m, 5, dir.to_string().as_bytes());

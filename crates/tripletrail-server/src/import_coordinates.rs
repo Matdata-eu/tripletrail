@@ -51,8 +51,8 @@ impl Coordinates {
     }
 }
 
-/// The coordinates in a CSV file whose first row names its columns, separated by `delimiter`.
-pub(crate) fn find(bytes: &[u8], delimiter: u8) -> Option<Coordinates> {
+/// The names of a CSV file's columns, from its first row, and its first rows.
+fn first_rows(bytes: &[u8], delimiter: u8) -> Option<(Vec<String>, Vec<csv::ByteRecord>)> {
     let cut = bytes.len() > BYTES;
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
@@ -76,6 +76,39 @@ pub(crate) fn find(bytes: &[u8], delimiter: u8) -> Option<Coordinates> {
     if cut || rows.len() > ROWS {
         rows.pop();
     }
+    Some((headers, rows))
+}
+
+/// What to say of the columns of a CSV file whose numbers have a decimal comma (#2014).
+pub(crate) fn decimal_commas(bytes: &[u8], delimiter: u8) -> Option<String> {
+    let (headers, rows) = first_rows(bytes, delimiter)?;
+    let found: Vec<(&str, &str)> = headers
+        .iter()
+        .enumerate()
+        .filter_map(|(c, name)| {
+            let cells = rows
+                .iter()
+                .map(|r| std::str::from_utf8(r.get(c).unwrap_or_default()).unwrap_or("?"));
+            Some((
+                name.as_str(),
+                crate::decimal_comma::example(delimiter, cells)?,
+            ))
+        })
+        .collect();
+    let (_, example) = found.first()?;
+    let names: Vec<&str> = found.iter().map(|(name, _)| *name).collect();
+    Some(format!(
+        "Numbers with a decimal comma in {}: they stay text, so they cannot be compared or added \
+         up. Write them with a point in the file ({} for {example}), or convert them in the query, \
+         such as with xsd:decimal(REPLACE(STR(?value), \",\", \".\")).",
+        crate::decimal_comma::listed(&names),
+        example.replace(',', "."),
+    ))
+}
+
+/// The coordinates in a CSV file whose first row names its columns, separated by `delimiter`.
+pub(crate) fn find(bytes: &[u8], delimiter: u8) -> Option<Coordinates> {
+    let (headers, rows) = first_rows(bytes, delimiter)?;
     let column = |names: &[&str]| {
         headers.iter().position(|h| {
             let name: String = h

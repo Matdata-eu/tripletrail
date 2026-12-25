@@ -141,7 +141,7 @@ async function render(shared, args) {
   dropMap();
   root.replaceChildren(
     el("div", { class: "sb-head" },
-      el("div", { class: "sb-tabs", id: "sb-tabs", role: "tablist", "aria-label": "What to find" }),
+      el("div", { class: "sb-tabs", id: "sb-tabs" }),
       el("div", { class: "sb-saved", id: "sb-saved" }),
       el("span", { class: "grow" }),
       previewId() ? el("span", { class: "map-preview", role: "status" }, "Preview of proposed shapes, not saved. ",
@@ -270,7 +270,8 @@ function tabs() {
       onkeydown: (e) => { if (e.key === "Escape") { e.currentTarget.hidden = true; e.currentTarget.previousElementSibling.focus(); } } },
       rest.map((c) => el("button", { type: "button", role: "menuitem", onclick: () => pick(c) },
         c.title, c.count != null ? " " : null, c.count != null ? el("span", { class: "sb-tab-count" }, ui.fmtNum(c.count)) : null)))) : null;
-  bar.replaceChildren(...visible.map(tab), ...(more ? [more] : []));
+  // More is a menu, not a tab, so it stands beside the tab list (#2105).
+  bar.replaceChildren(el("div", { class: "sb-tablist", role: "tablist", "aria-label": "What to find" }, visible.map(tab)), ...(more ? [more] : []));
 }
 
 /** How a condition reads on a chip: "Max speed between 120..250", "From is Brussels-South". */

@@ -4605,8 +4605,8 @@ impl SnapshotReader<'_> {
         self.snapshot
     }
 
-    /// Whether a language string of the dictionary has language tag `tag` (as `LANG` gives
-    /// it, without a base direction), from its key: the term is not decoded. `None` for any
+    /// Whether a language string of the dictionary has language tag `tag` (in lower case,
+    /// without a base direction), from its key: the term is not decoded. `None` for any
     /// other id.
     pub fn language_is(&self, id: TermId, tag: &str) -> Option<bool> {
         if id.kind() != Kind::LangString || !id.is_dictionary() {
@@ -6401,8 +6401,16 @@ impl<'a> QueryableDataset<'a> for Snapshot {
                 Term::Literal(l) => !l.value().is_empty(),
                 _ => true,
             })),
+            // By its length, as a plain string (#2074).
+            Kind::LangString => Ok(match self.term(term)? {
+                Term::Literal(l) => Some(!l.value().is_empty()),
+                _ => None,
+            }),
             Kind::Typed | Kind::Ephemeral => Ok(match self.externalize_expression_term(term)? {
                 ExpressionTerm::StringLiteral(s) => Some(!s.is_empty()),
+                ExpressionTerm::LangStringLiteral { value, .. }
+                | ExpressionTerm::DirLangStringLiteral { value, .. } => Some(!value.is_empty()),
+                ExpressionTerm::BigIntegerLiteral(_) => Some(true),
                 ExpressionTerm::BooleanLiteral(b) => Some(b.into()),
                 ExpressionTerm::IntegerLiteral(i) => Some(i != 0.into()),
                 ExpressionTerm::DecimalLiteral(d) => Some(d != 0.into()),

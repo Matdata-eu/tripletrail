@@ -5,6 +5,7 @@
 //! [`ox`], so code written against `pyoxigraph.Store` switches by changing the import, and
 //! the store builds its terms natively without pyoxigraph installed.
 
+use tripletrail::language::WriteFormatted as _;
 use ox::model::{
     PyBlankNode, PyDefaultGraph, PyGraphName, PyLiteral, PyNamedNode, PyNamedOrBlankNode, PyQuad,
     PyTerm, PyTriple,
@@ -1029,9 +1030,9 @@ impl PyEngine {
             for q in store.quads_for_pattern(None, None, None, graph.as_ref().map(Into::into)) {
                 let q = q.map_err(std::io::Error::other)?;
                 if graph.is_some() {
-                    writer.serialize_triple(tripletrail::oxigraph::model::QuadRef::from(&q))?;
+                    writer.write_triple(tripletrail::oxigraph::model::QuadRef::from(&q))?;
                 } else {
-                    writer.serialize_quad(&q)?;
+                    writer.write_quad(&q)?;
                 }
             }
             writer.finish().map(|_| ())
@@ -1715,7 +1716,7 @@ impl PyValidationReport {
                 .map_err(std::io::Error::other)?
                 .for_writer(w);
             for t in triples {
-                serializer.serialize_triple(t)?;
+                serializer.write_triple(t)?;
             }
             serializer.finish().map(|_| ())
         })

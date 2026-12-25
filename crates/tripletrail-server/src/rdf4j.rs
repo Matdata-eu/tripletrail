@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use tiny_http::{Method, Request};
 use tripletrail::Engine;
 use tripletrail::geo::sync::{LockUnpoisoned, RwLockUnpoisoned};
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use tripletrail::oxigraph::model::{
     BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Quad, Term,
@@ -1406,9 +1407,9 @@ fn statements(
                     continue;
                 }
                 if format.supports_datasets() {
-                    serializer.serialize_quad(&quad)?;
+                    serializer.write_quad(&quad)?;
                 } else {
-                    serializer.serialize_triple(quad.as_ref())?;
+                    serializer.write_triple(quad.as_ref())?;
                 }
             }
         }

@@ -42,6 +42,10 @@ remote endpoints in `SERVICE`.
    and `<boolean>`, is still dropped. Tests: `xml::tests` (run with
    `cargo test --manifest-path vendor/sparesults/Cargo.toml --lib`).
 
+7. **Language tags are written in the form of RFC 5646** (`src/json.rs`, `src/xml.rs`, and TSV in
+   `src/csv.rs`, with `oxttl::language`, #2073): `en-GB`, not `en-gb`. The crate depends on the
+   vendored oxttl for it.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer sparesults: as for oxrdfxml, and run the SPARQL query suites

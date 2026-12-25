@@ -1,6 +1,7 @@
 //! A [N-Triples](https://www.w3.org/TR/n-triples/) streaming parser implemented by [`NTriplesParser`]
 //! and a serializer implemented by [`NTriplesSerializer`].
 
+use crate::language::format_term;
 use crate::MIN_PARALLEL_CHUNK_SIZE;
 use crate::chunker::{get_ntriples_file_chunks, get_ntriples_slice_chunks};
 use crate::line_formats::NQuadsRecognizer;
@@ -736,7 +737,13 @@ impl LowLevelNTriplesSerializer {
         t: impl Into<TripleRef<'a>>,
         mut writer: impl Write,
     ) -> io::Result<()> {
-        writeln!(writer, "{} .", t.into())
+        let t = t.into();
+        // tripletrail: with the case of RFC 5646 (#2073).
+        if let Some(object) = format_term(t.object) {
+            let t = TripleRef::new(t.subject, t.predicate, &object);
+            return writeln!(writer, "{t} .");
+        }
+        writeln!(writer, "{t} .")
     }
 }
 
@@ -744,6 +751,7 @@ impl LowLevelNTriplesSerializer {
 mod tests {
     use super::*;
     use oxrdf::{Literal, NamedNode};
+    use std::io::Read;
 
     #[test]
     fn lenient_parsing() {
@@ -760,6 +768,26 @@ mod tests {
                 Literal::new_language_tagged_literal_unchecked("baz", "toolonglangtag"),
             )]
         )
+    }
+
+    // tripletrail: see `skip_byte_order_mark` (#2079)
+    #[test]
+    fn byte_order_mark() {
+        let text = "\u{FEFF}<http://e/s> <http://e/p> \"\u{FEFF}\" .\n";
+        // Also when the mark comes in parts.
+        let parts = text.as_bytes()[..1]
+            .chain(&text.as_bytes()[1..2])
+            .chain(&text.as_bytes()[2..]);
+        assert_eq!(NTriplesParser::new().for_reader(parts).flatten().count(), 1);
+        assert_eq!(NTriplesParser::new().for_slice(text).flatten().count(), 1);
+        let error = NTriplesParser::new()
+            .for_slice("\u{FEFF}<http://e/s> x")
+            .find_map(Result::err)
+            .unwrap();
+        assert_eq!((error.location().start.line, error.location().start.column), (0, 13));
+        for bad in [format!("\u{FEFF}{text}"), format!("\n{text}")] {
+            assert!(NTriplesParser::new().for_slice(&bad).any(|t| t.is_err()));
+        }
     }
 
     #[cfg(feature = "rdf-12")]

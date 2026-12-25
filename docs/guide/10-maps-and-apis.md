@@ -314,7 +314,7 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   `tts:colorBy` (a number, lowest first) puts it at the top of that list.
 - **Click** a feature to open its describe page beside the map. The page's small map uses the
   base map you picked (none fetches no tiles from elsewhere) and draws the feature in its
-  layer's colour.
+  layer's colour. On a phone the page opens over the lower part of the map. **Escape** closes it.
 - **Search** finds features by the words of their names.
 - **Labels** are in your browser's language when the data has one in it, else in English,
   else without a language. A pack can take text out of every label the map shows with
@@ -1190,7 +1190,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     as they will be written: links by their labels, yes/no, numbers with their unit, and a changed
     value as old → new, and the geometry as the point's latitude and longitude. A cell that cannot
     be written is outlined, with the reason under the row ("maxSpeed: “fast” is not a whole
-    number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). A row that breaks a
+    number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). Columns of numbers with a decimal comma (`23,689`)
+    are named above the rows: only the geometry reads them, so write the others with a point. A row that breaks a
     shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **Needs
     a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
     that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves
@@ -1516,7 +1517,7 @@ curl -s 'http://localhost:7878/ds/ogc/collections?f=json' | grep -o '"id":"[A-Za
 
 Its items are GeoJSON features, with the class's facets: the properties the map shows and
 filters by, an IRI as its label in the reader's language (`lang=nl`, or the browser's
-`Accept-Language`). `bbox` keeps those in an area,
+`Accept-Language`: the first of its languages that the resource has a label in). `bbox` keeps those in an area,
 and `filter` takes a [CQL2](https://docs.ogc.org/is/21-065r2/21-065r2.html) expression over
 the properties:
 
@@ -2703,7 +2704,7 @@ option that a call doesn't have, is an error, so a misspelt name never answers e
 
 Give `token` (sent as `Authorization: Bearer`) or `apiKey` (`X-API-Key`) to a dataset that
 needs one. A refused request throws a `TripleTrailError` with the HTTP `status` and the server's
-message, and `toValue` turns a term into a number, a boolean or text. In Node, `graphs.put` and
+message (`timedOut` is true when the query's timeout passed), and `toValue` turns a term into a number, a boolean or text. In Node, `graphs.put` and
 `graphs.post` take a stream such as `fs.createReadStream("network.ttl")`, so a large file loads
 without being read into memory first. A web page served from another
 origin can call the server only when it was started with `--cors <origin>` (the page's

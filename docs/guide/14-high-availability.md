@@ -106,7 +106,8 @@ holds the lease at a higher epoch, takes no writes, and follows the new leader. 
 leader was promoted exactly where `a`'s log ends, `a` reads on from there. If `a` holds writes
 past that point (it took them but no replica got them, so none was answered `200`), it copies
 the new leader's data instead, and those writes are dropped. From then on, `a` stays a replica,
-also when it restarts with `TRIPLETRAIL_DATASETS: rail` still in its environment.
+also when it restarts with `TRIPLETRAIL_DATASETS: rail` still in its environment. If it is
+elected again later, it leads from its own copy, and still starts with the same command.
 
 ## What a write answers when the cluster can't keep it safe
 
@@ -214,6 +215,7 @@ curl -s -H "TripleTrail-Min-Version: $version" -H 'Accept: text/csv' \
 
 <!-- test: output -->
 ```text
+_askResult
 true
 ```
 

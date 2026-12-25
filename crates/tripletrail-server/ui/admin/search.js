@@ -151,4 +151,6 @@
   document.addEventListener("click", () => setTimeout(follow, 0));
 
   loadDatasets();
+  // Again once the caller gives another key (#2062).
+  document.addEventListener("tripletrail-key", loadDatasets);
 })();

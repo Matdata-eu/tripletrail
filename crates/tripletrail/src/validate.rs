@@ -86,6 +86,26 @@ impl tripletrail_shacl::Evaluator for Ev<'_> {
         crate::plan::plan_query(query)
     }
 
+    /// As [`Engine::bind_join`] does for a query on the store (#2016).
+    fn bind_services(
+        &self,
+        query: &mut spargebra::Query,
+        run: &mut tripletrail_shacl::RunSelect<'_>,
+    ) -> Result<(), String> {
+        self.engine
+            .bind_join_on(query, &mut |select, shared| {
+                let rows = run(select).map_err(crate::Error::Request)?;
+                Ok(
+                    (rows.len() <= crate::bind_join::BIND_JOIN_MAX_ROWS).then(|| {
+                        rows.iter()
+                            .map(|row| shared.iter().map(|v| row.get(v).cloned()).collect())
+                            .collect()
+                    }),
+                )
+            })
+            .map_err(|e| e.to_string())
+    }
+
     fn construct_native(
         &self,
         query: &spargebra::Query,

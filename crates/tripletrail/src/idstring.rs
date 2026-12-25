@@ -22,6 +22,7 @@ use tripletrail_geo::Accessor;
 use tripletrail_store::{Kind, Snapshot, TermId};
 
 use crate::idtree::Table;
+use crate::language::format_language_tag;
 
 /// A term per row: `Some(Ok(term))`, `Some(Err(()))` an error (the cell unbound), `None` when
 /// the ids don't decide it.
@@ -562,7 +563,8 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
             Box::new(move |row| {
                 Some(match a(row)? {
                     Ok(Term::Literal(l)) => {
-                        Ok(Literal::new_simple_literal(l.language().unwrap_or_default()).into())
+                        let tag = l.language().unwrap_or_default();
+                        Ok(Literal::new_simple_literal(format_language_tag(tag)).into())
                     }
                     _ => Err(()),
                 })

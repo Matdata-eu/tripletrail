@@ -616,6 +616,24 @@ fn geometry_between_kilometres() {
         .as_deref(),
         Some(format!("{UTM} MULTILINESTRING((50 0,100 0),(110 0,160 0))").as_str())
     );
+    // A range that goes past the line's end gives the part on the line (#2030).
+    let line = wkt(&format!("{UTM} LINESTRING(0 0,17000 0)"));
+    for (range, expected) in [
+        ("12, 15", Some("LINESTRING(2000 0,5000 0)")),
+        ("15, 99", Some("LINESTRING(5000 0,17000 0)")),
+        ("0, 15", Some("LINESTRING(0 0,5000 0)")),
+        ("0, 99", Some("LINESTRING(0 0,17000 0)")),
+        ("28, 99", None),
+    ] {
+        assert_eq!(
+            value(
+                &e,
+                &format!("tt:geomBetweenKm({line}, {range}, \"0:10 1:27\")")
+            ),
+            expected.map(|g| format!("{UTM} {g}")),
+            "{range}"
+        );
+    }
 }
 
 #[test]

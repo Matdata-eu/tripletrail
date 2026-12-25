@@ -110,9 +110,12 @@ Brussels-North,4072
 
 The point may be in another coordinate system than the stations. `geof:distance` transforms the
 second geometry into the first's system and measures there, so the Atomium given in Belgian
-Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. Only Web Mercator
-(EPSG:3857), the system of web maps, has no true metres to measure in: a distance in metres from
-a geometry in it is taken on the ground. The `st:` functions refuse two systems instead,
+Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. National
+grids and the UTM zones measure true to within a few metres in a kilometre in their own area.
+Mercator, such as the system of web maps (EPSG:3857) and World Mercator (EPSG:3395), and
+equidistant cylindrical (EPSG:4087) have no true metres to measure in: a distance in metres from
+a geometry in one of them is taken on the ground. The other systems of a continent or the world
+are measured in their plane, which can be some percent off: 3 % in EPSG:3034 near Belgium. The `st:` functions refuse two systems instead,
 as PostGIS does (the row is left out, and the Query page shows a warning that names the two
 systems), and `tripletrail serve --strict-crs` makes the `geof:` ones refuse them too:
 
@@ -375,8 +378,8 @@ tripletrail disk-usage --location data --dataset stamped
 
 <!-- test: output contains -->
 ```text
-transformations: this build has version 1, BD72 grid 488fb079
-  lon/lat boxes built with version 1, no BD72 geometry: current
+transformations: this build has version 2, BD72 grid 488fb079
+  lon/lat boxes built with version 2, no BD72 geometry: current
 ```
 
 ## Kilometres along a line
@@ -472,6 +475,28 @@ restriction,metres,quarter
 Five kilometres of the table are 5,188 m on the map. The section's line is 66.5 km long, and its
 table spreads 64 kilometres over it. Kilometre posts are rarely exactly a kilometre apart, which
 is why the table, not the length, decides.
+
+A restriction often covers several sections. `tt:geomBetweenKm` then gives each section its own
+part, and no value where the range does not touch the section. This one, from kilometre 90 to
+120, begins on a section that ends at kilometre 94:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX st:   <http://w3id.org/tripletrail/st#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?part WHERE {
+  ex:S07 geo:hasGeometry/geo:asWKT ?wkt .
+  BIND(st:ST_AsText(st:ST_ReducePrecision(tt:geomBetweenKm(?wkt, 90, 120, "0:30.0 1:94.0"), 0.0001)) AS ?part)
+}
+```
+
+<!-- test: output -->
+```text
+part
+"LINESTRING(5.5135 50.6406,5.5667 50.6245)"
+```
 
 A table can have more anchors, and a jump where the kilometres restart. `tt:offsetGeom` moves a
 piece of line to one side, for a track beside its line. All of them, with jumps and overlaps,

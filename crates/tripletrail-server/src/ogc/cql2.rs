@@ -17,7 +17,10 @@ use crate::HttpError;
 use serde_json::Value;
 
 const XSD_DATE_TIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
+const XSD_G_YEAR: &str = "http://www.w3.org/2001/XMLSchema#gYear";
+const XSD_G_YEAR_MONTH: &str = "http://www.w3.org/2001/XMLSchema#gYearMonth";
 const XSD_DATE: &str = "http://www.w3.org/2001/XMLSchema#date";
+const XSD_YEAR_MONTH_DURATION: &str = "http://www.w3.org/2001/XMLSchema#yearMonthDuration";
 const XSD_DAY_TIME_DURATION: &str = "http://www.w3.org/2001/XMLSchema#dayTimeDuration";
 
 /// An end of a temporal operand: a time, or open (`..`) before all times or after them.
@@ -256,6 +259,9 @@ pub(super) struct Scope<'a> {
     pub(super) features: String,
     /// The forms of the values of the features on a SPARQL path, or `None` when unknown.
     pub(super) forms: &'a mut FormsOf<'a>,
+    /// Whether values of a queryable may be an `xsd:gYear` or an `xsd:gYearMonth`: not when it
+    /// is declared as numbers or dates, which are then compared as they are.
+    pub(super) may_be_years: &'a dyn Fn(&str) -> bool,
 }
 
 /// How [`Scope`] finds the forms of the values on a path.
@@ -304,6 +310,7 @@ pub(super) fn to_sparql(
     }
     let mut compiler = Compiler {
         properties,
+        may_be_years: scope.may_be_years,
         crs,
         next: 0,
     };
@@ -1065,6 +1072,8 @@ fn geojson_wkt(v: &Value) -> Result<String, HttpError> {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Prop,
+    /// A property whose values may be an `xsd:gYear` or an `xsd:gYearMonth`.
+    MaybeYear,
     Str,
     Num,
     Bool,
@@ -1075,6 +1084,7 @@ enum Kind {
 
 struct Compiler<'a> {
     properties: &'a [(String, String)],
+    may_be_years: &'a dyn Fn(&str) -> bool,
     crs: OutCrs,
     next: usize,
 }
@@ -1283,7 +1293,13 @@ impl Compiler<'_> {
                     "The geometry can only be compared with the S_* spatial functions",
                 ));
             }
-            Scalar::Prop(key) => (self.var(atom, key)?, Kind::Prop),
+            Scalar::Prop(key) => (
+                self.var(atom, key)?,
+                match (self.may_be_years)(key) {
+                    true => Kind::MaybeYear,
+                    false => Kind::Prop,
+                },
+            ),
             Scalar::Str(s) => (crate::json_string(s), Kind::Str),
             Scalar::Num(n) => (n.clone(), Kind::Num),
             Scalar::Bool(b) => (b.to_string(), Kind::Bool),
@@ -1341,7 +1357,7 @@ impl Compiler<'_> {
                 let dt = XSD_DATE_TIME;
                 let utc =
                     |e: String| format!("IF(TZ({e}) = \"\", <{dt}>(CONCAT(STR({e}), \"Z\")), {e})");
-                End::At(match last {
+                let end = match last {
                     Some(Last::Inside) => utc(format!(
                         "IF(DATATYPE({v}) = <{XSD_DATE}>, <{dt}>(CONCAT(SUBSTR(STR({v}), 1, 10), \"T23:59:59.999\", SUBSTR(STR({v}), 11))), <{dt}>({v}))"
                     )),
@@ -1353,7 +1369,28 @@ impl Compiler<'_> {
                         utc(format!("<{dt}>({v})"))
                     ),
                     None => utc(format!("<{dt}>({v})")),
-                })
+                };
+                if !(self.may_be_years)(key) {
+                    return Ok(End::At(end));
+                }
+                // A year begins on its first day and ends with its last, and so does a month.
+                let first = format!(
+                    "<{dt}>({})",
+                    first_day(&v, "T00:00:00Z", &format!("STR({v})"))
+                );
+                let after = format!(
+                    "({first} + IF(DATATYPE({v}) = <{XSD_G_YEAR}>, \"P1Y\"^^<{XSD_YEAR_MONTH_DURATION}>, \"P1M\"^^<{XSD_YEAR_MONTH_DURATION}>))"
+                );
+                let of_year = match last {
+                    None => first,
+                    Some(Last::Midnight) => after,
+                    Some(Last::Inside) => {
+                        format!("({after} - \"PT0.001S\"^^<{XSD_DAY_TIME_DURATION}>)")
+                    }
+                };
+                End::At(format!(
+                    "IF(DATATYPE({v}) IN (<{XSD_G_YEAR}>, <{XSD_G_YEAR_MONTH}>), {of_year}, {end})"
+                ))
             }
         })
     }
@@ -1393,21 +1430,41 @@ impl Compiler<'_> {
 
 /// Both sides of a comparison, a property read the way the other side's literal asks: as text
 /// against a string, as a date-time against a timestamp, as its first ten characters
-/// (`YYYY-MM-DD`) against a date.
+/// (`YYYY-MM-DD`) against a date. An `xsd:gYear` is its number against a number, and a year or
+/// a month its first day against a date or a timestamp (#2012).
 fn coerce(a: (String, Kind), b: (String, Kind)) -> (String, String) {
     let read = |(text, kind): (String, Kind), other: Kind| -> String {
-        if kind != Kind::Prop {
-            return text;
-        }
+        let years = match kind {
+            Kind::Prop => false,
+            Kind::MaybeYear => true,
+            _ => return text,
+        };
         match other {
             Kind::Str | Kind::Casei => format!("STR({text})"),
+            Kind::Timestamp if years => {
+                let first = first_day(&text, "T00:00:00Z", &text);
+                format!("<{XSD_DATE_TIME}>({first})")
+            }
             Kind::Timestamp => format!("<{XSD_DATE_TIME}>({text})"),
+            Kind::Date if years => first_day(&text, "", &format!("SUBSTR(STR({text}), 1, 10)")),
             Kind::Date => format!("SUBSTR(STR({text}), 1, 10)"),
-            Kind::Prop | Kind::Num | Kind::Bool => text,
+            Kind::Num if years => {
+                format!("IF(DATATYPE({text}) = <{XSD_G_YEAR}>, YEAR({text}), {text})")
+            }
+            Kind::Prop | Kind::MaybeYear | Kind::Num | Kind::Bool => text,
         }
     };
     let (ka, kb) = (a.1, b.1);
     (read(a, kb), read(b, ka))
+}
+
+/// The first day of the variable `v` as text, with `time` after it, when it is an `xsd:gYear`
+/// or an `xsd:gYearMonth`, else `other`.
+fn first_day(v: &str, time: &str, other: &str) -> String {
+    format!(
+        "IF(DATATYPE({v}) = <{XSD_G_YEAR}>, CONCAT(SUBSTR(STR({v}), 1, 4), \"-01-01{time}\"), \
+         IF(DATATYPE({v}) = <{XSD_G_YEAR_MONTH}>, CONCAT(SUBSTR(STR({v}), 1, 7), \"-01{time}\"), {other}))"
+    )
 }
 
 /// A `LIKE` pattern as an anchored regular expression: `%` any text, `_` one character,
@@ -1538,6 +1595,7 @@ mod tests {
         Scope {
             features: "?f a <http://example.com/C> .".to_owned(),
             forms,
+            may_be_years: &|key| key == "name",
         }
     }
 
