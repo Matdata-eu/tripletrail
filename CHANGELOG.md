@@ -767,6 +767,9 @@ version by name. No change to the store format is planned between this candidate
 - A computed facet of the map (`tts:select`) that took too long while the facet indexes were being made
   has its values once they are ready, without a write or a restart (#2193).
 - A request body that the server leaves unread is dropped in small pieces.
+- The sub-selects of a routing call (`SERVICE <http://w3id.org/tripletrail/pgr>`) stop at the
+  query's timeout and when its client leaves, and keep to the query's memory limit, as those of
+  the other built-in services do.
 
 ## 0.7.0 - 2026-12-23
 
