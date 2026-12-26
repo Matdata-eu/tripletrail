@@ -174,6 +174,8 @@ version the rest of the workspace uses).
    no rows. An error in the pattern of an `EXISTS` ends the query (`CancellationToken::fail`,
    given out by `Refusing`), where it counted as a row, and so does any error of the right side
    of a `MINUS`, where only the limits did.
+29. **A `SERVICE` call that ended with its query did not fail** (`src/eval.rs`): the query ends as
+   cancelled, also with `SILENT`, which stands for a call that failed.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

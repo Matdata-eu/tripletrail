@@ -2285,7 +2285,10 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 .transpose()
                         })),
                         Err(e) => {
-                            if silent {
+                            // tripletrail: a call that ended with its query did not fail.
+                            if let Err(stopped) = eval.dataset.cancellation_token.ensure_alive() {
+                                Box::new(once(Err(stopped)))
+                            } else if silent {
                                 Box::new(once(Ok(from)))
                             } else {
                                 Box::new(once(Err(e)))

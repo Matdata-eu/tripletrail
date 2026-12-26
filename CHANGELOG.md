@@ -1016,6 +1016,9 @@ version by name. No change to the store format is planned between this candidate
   (`--query-memory`, `queryMemory`, else 1 GiB); past it the query answers 503.
 - Long queries are read and planned faster, and reading and planning end at the query's timeout.
   What is inside a `LATERAL` counts toward the size a query may have.
+- A `SERVICE` call to a remote endpoint, and the reading of a source from a URL, end with their
+  query: at its timeout, or when its client leaves. `SERVICE SILENT` does not hide the query's own
+  timeout.
 
 ## 0.7.0 - 2026-12-23
 
