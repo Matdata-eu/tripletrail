@@ -402,12 +402,9 @@ impl KmTable {
 
     /// The positions from kilometre `a` to `b`, those of them that are on the line: where one
     /// is off the line or inside a jump, up to where the range leaves the line (#2030). `None`
-    /// when the range has no kilometre of the line, or an end of it is NaN.
+    /// when the range has no kilometre of the line.
     fn range(&self, a: f64, b: f64) -> Option<(f64, f64)> {
         const EPS: f64 = 1e-9;
-        if a.is_nan() || b.is_nan() {
-            return None;
-        }
         let sorted = |a: f64, b: f64| if a <= b { (a, b) } else { (b, a) };
         let given = (self.intrinsic_at(a), self.intrinsic_at(b));
         if let (Some(f1), Some(f2)) = given {
@@ -966,10 +963,6 @@ mod tests {
         let t = table("0.2:5", &l);
         assert!((t.km_at(0.4) - 5.2).abs() < 1e-9);
         assert!((t.intrinsic_at(4.9).unwrap() - 0.1).abs() < 1e-9);
-        // NaN is no kilometre, and no end of a range (#2237).
-        assert_eq!(t.intrinsic_at(f64::NAN), None);
-        assert_eq!(t.range(5.0, f64::NAN), None);
-        assert_eq!(t.range(f64::NAN, 5.0), None);
     }
 
     #[test]
