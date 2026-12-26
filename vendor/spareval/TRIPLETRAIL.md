@@ -170,7 +170,13 @@ version the rest of the workspace uses).
    function that hears of a comparison or a difference of two dates or times without a value
    because only one has a timezone (`compare`, `temporal_equals` and the subtraction in
    `src/expression.rs`). The values do not change.
-28. **What a custom function may hold** (enterprise #288, `src/eval.rs`):
+29. **What a custom aggregate keeps counts against the memory limit** (`src/lib.rs`,
+   `AggregateFunctionAccumulator::held_bytes`; `src/eval.rs`, `CustomAccumulator`): an
+   accumulator says how much it holds, 0 unless it is written to, and the growth after each
+   value counts as the values of the built-in aggregates do. The triples a `CONSTRUCT`
+   remembers to leave out repeated ones take a quarter of the limit at most
+   (`ConstructIterator::emitted_bytes`).
+30. **What a custom function may hold** (enterprise #288, `src/eval.rs`):
    `custom_function_call_memory` tells a function how much of its query's memory limit is left,
    and `custom_function_call_holds_too_much` ends the query with `MemoryLimit` for it.
 

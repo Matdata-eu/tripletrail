@@ -11,8 +11,10 @@
 
 use crate::{Engine, Error, RowFilter};
 use oxigraph::model::{Graph, GraphName, NamedNode, Term, TermRef};
+use oxigraph::sparql::CancellationToken;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::sync::LockUnpoisoned;
@@ -72,7 +74,7 @@ pub trait RowCompiler: Send + Sync {
         &self,
         snapshot: &Snapshot,
         rules: &RowRules,
-        cancelled: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<RowFilter, Error>;
 
     /// [`RowCompiler::compile`] from the filter of the same rules on an earlier generation
@@ -85,7 +87,7 @@ pub trait RowCompiler: Send + Sync {
         before: &RowFilter,
         resources: &[u64],
         predicates: &[u64],
-        cancelled: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Option<RowFilter>, Error>;
 
     /// What the `sg:visibleIf` rules hide of `resources` (term ids): the verdicts of
@@ -95,7 +97,7 @@ pub trait RowCompiler: Send + Sync {
         snapshot: &Snapshot,
         rules: &RowRules,
         resources: &[u64],
-        cancelled: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<RowFilter, Error>;
 
     /// What the `sg:editableIf` rules keep the caller from changing of `resources`, as hidden
@@ -105,7 +107,7 @@ pub trait RowCompiler: Send + Sync {
         snapshot: &Snapshot,
         rules: &RowRules,
         resources: &[u64],
-        cancelled: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Option<RowFilter>, Error>;
 }
 
@@ -143,7 +145,7 @@ pub(crate) fn judge(
     snapshot: &Snapshot,
     rules: &RowRules,
     resources: &[u64],
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<RowFilter, Error> {
     compiler()?.judge(snapshot, rules, resources, cancelled)
 }
@@ -153,9 +155,22 @@ pub(crate) fn judge_editable(
     snapshot: &Snapshot,
     rules: &RowRules,
     resources: &[u64],
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<RowFilter>, Error> {
     compiler()?.judge_editable(snapshot, rules, resources, cancelled)
+}
+
+/// How long the rules may be computed in the background, in milliseconds.
+static BACKGROUND_LIMIT: AtomicU64 = AtomicU64::new(30 * 60 * 1000);
+
+fn background_limit() -> Duration {
+    Duration::from_millis(BACKGROUND_LIMIT.load(Ordering::Relaxed))
+}
+
+/// Another limit than half an hour for computing row rules in the background, for tests.
+#[doc(hidden)]
+pub fn set_background_row_rules_limit(limit: Duration) {
+    BACKGROUND_LIMIT.store(limit.as_millis() as u64, Ordering::Relaxed);
 }
 
 /// The shapes of a set of policy files (#202), read once when the files are loaded. Each gets
@@ -270,11 +285,23 @@ pub(crate) struct Cache {
     /// The rules whose compute a read started and that is running (at most one per rules):
     /// `true` once a read asked again meanwhile.
     reading: HashMap<CacheKey, bool>,
+    /// The rules whose background compute took longer than [`background_limit`], with when it
+    /// stopped: not tried again for as long, so that it doesn't keep the cores busy for good.
+    gave_up: HashMap<CacheKey, Instant>,
     /// A background compute runs.
     worker: bool,
 }
 
 type CacheKey = (u64, Vec<RowRule>, Option<String>, Option<Vec<GraphName>>);
+
+impl Cache {
+    /// Whether the background compute of `key` took too long a short while ago.
+    fn gave_up(&mut self, key: &CacheKey) -> bool {
+        self.gave_up
+            .retain(|_, at| at.elapsed() < background_limit());
+        self.gave_up.contains_key(key)
+    }
+}
 
 /// Filters kept per generation, at most.
 const CACHED: usize = 256;
@@ -429,6 +456,9 @@ impl Engine {
                 if out.0.generation() >= Some(generation) {
                     return Ok(out);
                 }
+                if cache.gave_up(&key) {
+                    return Ok(out);
+                }
                 // The compute of this caller's rules for the data as it is now starts at once,
                 // on a thread of its own: its staleness is about one compute of its own rules,
                 // however many other rules wait for theirs, and two while writes keep coming:
@@ -531,6 +561,9 @@ impl Engine {
 
     fn queue_row_rules(&self, cache: &mut Cache, rules: RowRules) {
         let key = rules.key();
+        if cache.gave_up(&key) {
+            return;
+        }
         if let Some(again) = cache.queued.get_mut(&key) {
             // Waiting: it will read the store as it is then. Being computed: perhaps on data
             // older than the caller's, so once more after.
@@ -559,6 +592,48 @@ impl Engine {
         }
     }
 
+    /// Runs a compute that no request waits for, for [`background_limit`] at most: a shape whose
+    /// paths lead from every node to most others would keep every core busy for hours, and once
+    /// more after each write. Says in the log why the rules are not ready, and by which shapes.
+    fn in_background(&self, rules: &RowRules, compute: impl FnOnce(&Self) -> Result<(), Error>) {
+        let token = CancellationToken::new();
+        let engine = self.with_cancellation_token(token.clone());
+        let limit = background_limit();
+        let computed = std::thread::scope(|scope| {
+            let (done, over) = std::sync::mpsc::channel::<()>();
+            let token = &token;
+            scope.spawn(move || {
+                if over.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+                    token.cancel();
+                }
+            });
+            // Dropped once it is over, also when it panics.
+            let _done = done;
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute(&engine)))
+        });
+        let why = match computed {
+            Ok(Ok(())) => return,
+            Ok(Err(_)) if token.is_cancelled() => {
+                let mut cache = self.spatial.row_filters.lock_unpoisoned();
+                cache.gave_up.insert(rules.key(), Instant::now());
+                format!(
+                    "they took more than {} seconds, and are tried again after as long. Until \
+                     then, reads under them see the data as it was when they were last computed, \
+                     or compute them within their own timeout. Look for a shape with a path that \
+                     leads from each node to many others",
+                    limit.as_secs()
+                )
+            }
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "panicked".to_owned(),
+        };
+        let shapes: Vec<String> = rules.rules.iter().map(|r| r.shape().to_string()).collect();
+        eprintln!(
+            "tripletrail: the row rules could not be computed (shapes: {}): {why}",
+            shapes.join(", ")
+        );
+    }
+
     /// The compute a read under `rules` started: over the store as it is now, and again while a
     /// read asked during it and the store moved on.
     fn compute_read(&self, rules: &RowRules) {
@@ -568,15 +643,15 @@ impl Engine {
         let key = rules.key();
         loop {
             let snapshot = store.snapshot();
-            let computed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.row_filter_for(&snapshot, rules)
-            }));
-            if let Ok(Err(e)) | Err(e) = computed.map_err(|_| Error::Request("panicked".into())) {
-                eprintln!("tripletrail: the row rules could not be computed: {e}");
-            }
+            self.in_background(rules, |engine| {
+                engine.row_filter_for(&snapshot, rules).map(drop)
+            });
             let mut cache = self.spatial.row_filters.lock_unpoisoned();
+            let gave_up = cache.gave_up(&key);
             match cache.reading.get_mut(&key) {
-                Some(again) if *again && snapshot.generation() < Some(store.generation()) => {
+                Some(again)
+                    if !gave_up && *again && snapshot.generation() < Some(store.generation()) =>
+                {
                     *again = false;
                 }
                 _ => {
@@ -603,18 +678,16 @@ impl Engine {
                 rules
             };
             let snapshot = store.snapshot();
-            let computed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let filter = self.row_filter_for(&snapshot, &rules)?;
+            self.in_background(&rules, |engine| {
+                let filter = engine.row_filter_for(&snapshot, &rules)?;
                 // What the first reads through the filter would work out (#889), here too.
                 snapshot.clone().with_rows(Some(filter)).prepare_rows();
-                Ok::<_, Error>(())
-            }));
-            if let Ok(Err(e)) | Err(e) = computed.map_err(|_| Error::Request("panicked".into())) {
-                eprintln!("tripletrail: the row rules could not be computed: {e}");
-            }
+                Ok(())
+            });
             let mut cache = self.spatial.row_filters.lock_unpoisoned();
             let key = rules.key();
-            let again = cache.queued.get(&key) == Some(&true)
+            let again = !cache.gave_up(&key)
+                && cache.queued.get(&key) == Some(&true)
                 && snapshot.generation() < Some(store.generation());
             if again {
                 cache.queued.insert(key, false);

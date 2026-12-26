@@ -1,5 +1,6 @@
 //! `geo:gmlLiteral` (GML 3.2 simple features) and `geo:kmlLiteral` (KML 2.2) input.
 
+use crate::heights::Read as Heights;
 use crate::literal::{Crs, Geom, crs_from_iri};
 use geo::{
     Coord, Geometry, GeometryCollection, LineString, MultiLineString, MultiPoint, MultiPolygon,
@@ -57,6 +58,12 @@ pub(crate) fn reference_text(r: &quick_xml::events::BytesRef<'_>) -> Option<Stri
     quick_xml::escape::resolve_predefined_entity(r).map(str::to_owned)
 }
 
+/// How deep the elements of a literal may nest. What reads, writes and drops the tree calls
+/// itself for each level.
+const MAX_DEPTH: usize = 128;
+
+/// The root element of `text`; `None` when it is not XML or nests more than [`MAX_DEPTH`]
+/// elements deep.
 fn parse_xml(text: &str) -> Option<Element> {
     let mut reader = Reader::from_str(text);
     let mut stack: Vec<Element> = vec![Element::default()];
@@ -73,6 +80,7 @@ fn parse_xml(text: &str) -> Option<Element> {
     };
     loop {
         match reader.read_event().ok()? {
+            Event::Start(_) if stack.len() > MAX_DEPTH => return None,
             Event::Start(e) => stack.push(start(&e)?),
             Event::Empty(e) => {
                 let el = start(&e)?;
@@ -123,6 +131,7 @@ fn srs(name: &str) -> Option<Crs> {
 
 struct Gml {
     swap: bool,
+    heights: Heights,
 }
 
 impl Gml {
@@ -134,6 +143,13 @@ impl Gml {
         el.attr("srsDimension")
             .and_then(|d| d.parse().ok())
             .unwrap_or(inherited)
+    }
+
+    /// The position of the numbers `n` (two at least), noting its height, the third.
+    fn position(&self, n: &[f64]) -> Coord<f64> {
+        let c = self.coord(n[0], n[1]);
+        self.heights.see(c, n.get(2).copied());
+        c
     }
 
     fn coord(&self, x: f64, y: f64) -> Coord<f64> {
@@ -151,16 +167,16 @@ impl Gml {
             if dim < 2 || n.len() % dim != 0 {
                 return None;
             }
-            return Some(n.chunks(dim).map(|c| self.coord(c[0], c[1])).collect());
+            return Some(n.chunks(dim).map(|c| self.position(c)).collect());
         }
         if let Some(c) = el.child("coordinates") {
-            // GML 2: "x,y x,y".
+            // GML 2: "x,y x,y", or with a height "x,y,z x,y,z".
             return c
                 .text
                 .split_whitespace()
                 .map(|t| {
-                    let mut it = t.split(',').map(|v| v.parse::<f64>().ok());
-                    Some(self.coord(it.next()??, it.next()??))
+                    let n: Vec<f64> = t.split(',').map_while(|v| v.parse().ok()).collect();
+                    (n.len() >= 2).then(|| self.position(&n))
                 })
                 .collect();
         }
@@ -174,7 +190,7 @@ impl Gml {
                     _ => c.child("Point")?.child("pos")?,
                 };
                 let n = Self::numbers(&pos.text)?;
-                (n.len() >= 2).then(|| self.coord(n[0], n[1]))
+                (n.len() >= 2).then(|| self.position(&n))
             })
             .collect()
     }
@@ -327,41 +343,44 @@ pub(crate) fn parse_gml(value: &str) -> Option<Geom> {
     };
     let gml = Gml {
         swap: crs.is_lat_lon(),
+        heights: Heights::default(),
     };
     let geometry = gml.geometry(&root, 2)?;
-    Some(Geom::new(geometry, crs))
+    Some(gml.heights.geom(geometry, crs))
 }
 
 /// Parses a KML 2.2 geometry (`Point`, `LineString`, `LinearRing`, `Polygon`,
 /// `MultiGeometry`). KML coordinates are always longitude, latitude[, altitude] in WGS84.
 pub(crate) fn parse_kml(value: &str) -> Option<Geom> {
-    fn coords(el: &Element) -> Option<Vec<Coord<f64>>> {
+    fn coords(el: &Element, z: &Heights) -> Option<Vec<Coord<f64>>> {
         el.child("coordinates")?
             .text
             .split_whitespace()
             .map(|t| {
                 let mut it = t.split(',').map(|v| v.trim().parse::<f64>().ok());
-                Some(Coord {
+                let c = Coord {
                     x: it.next()??,
                     y: it.next()??,
-                })
+                };
+                z.see(c, it.next().flatten());
+                Some(c)
             })
             .collect()
     }
-    fn ring(boundary: &Element) -> Option<LineString<f64>> {
-        Some(LineString::new(coords(boundary.child("LinearRing")?)?))
+    fn ring(boundary: &Element, z: &Heights) -> Option<LineString<f64>> {
+        Some(LineString::new(coords(boundary.child("LinearRing")?, z)?))
     }
-    fn geometry(el: &Element) -> Option<Geometry<f64>> {
+    fn geometry(el: &Element, z: &Heights) -> Option<Geometry<f64>> {
         Some(match el.name.as_str() {
-            "Point" => match coords(el)?.as_slice() {
+            "Point" => match coords(el, z)?.as_slice() {
                 [c] => Geometry::Point(Point(*c)),
                 _ => return None,
             },
-            "LineString" | "LinearRing" => Geometry::LineString(LineString::new(coords(el)?)),
+            "LineString" | "LinearRing" => Geometry::LineString(LineString::new(coords(el, z)?)),
             "Polygon" => Geometry::Polygon(Polygon::new(
-                ring(el.child("outerBoundaryIs")?)?,
+                ring(el.child("outerBoundaryIs")?, z)?,
                 el.children_named("innerBoundaryIs")
-                    .map(ring)
+                    .map(|b| ring(b, z))
                     .collect::<Option<_>>()?,
             )),
             "MultiGeometry" => {
@@ -374,7 +393,7 @@ pub(crate) fn parse_kml(value: &str) -> Option<Geom> {
                             "Point" | "LineString" | "LinearRing" | "Polygon" | "MultiGeometry"
                         )
                     })
-                    .map(geometry)
+                    .map(|part| geometry(part, z))
                     .collect::<Option<Vec<_>>>()?;
                 homogeneous(parts)
             }
@@ -398,7 +417,9 @@ pub(crate) fn parse_kml(value: &str) -> Option<Geom> {
             )
         })?;
     }
-    Some(Geom::new(geometry(el)?, Crs::Crs84))
+    let heights = Heights::default();
+    let geometry = geometry(el, &heights)?;
+    Some(heights.geom(geometry, Crs::Crs84))
 }
 
 /// A KML MultiGeometry as a multi-geometry of one type when its parts allow it.
@@ -537,5 +558,29 @@ mod tests {
             ),
             "MULTIPOINT((0 0),(1 1))"
         );
+    }
+
+    #[test]
+    fn deep_literals_are_no_geometry() {
+        let gml = |n: usize| {
+            format!(
+                "{}<Point><pos>1 2</pos></Point>{}",
+                "<MultiGeometry><geometryMember>".repeat(n),
+                "</geometryMember></MultiGeometry>".repeat(n)
+            )
+        };
+        let kml = |n: usize| {
+            format!(
+                "{}<Point><coordinates>1,2</coordinates></Point>{}",
+                "<MultiGeometry>".repeat(n),
+                "</MultiGeometry>".repeat(n)
+            )
+        };
+        assert!(parse_gml(&gml(60)).is_some());
+        assert!(parse_kml(&kml(100)).is_some());
+        for n in [130, 200_000] {
+            assert!(parse_gml(&gml(n)).is_none());
+            assert!(parse_kml(&kml(n)).is_none());
+        }
     }
 }
