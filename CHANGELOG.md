@@ -1173,6 +1173,9 @@ version by name. No change to the store format is planned between this candidate
 - After an upgrade, a browser loads the new version's query editor, map and table libraries at once.
   It could keep those of the old version for up to 24 hours, and the Query page then showed the
   result of an update as raw HTML (#2430).
+- A distance or relation between two geometries that a sub-select, an inner group or a `UNION` gives
+  is tested on its rows, or in the join that it makes. Before, it was a second join of all
+  geometries of the dataset.
 
 ## 0.7.0 - 2026-12-23
 

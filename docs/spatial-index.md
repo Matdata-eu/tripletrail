@@ -75,6 +75,10 @@ The tests of a group that do not read a `BIND`'s variable are planned under that
 triples of the group, also when another test reads the variable or when more triples or an
 `OPTIONAL` follow the `BIND`.
 
+A test between two geometries that both come from one sub-select, inner group or `UNION` of the
+group is planned in there, in one join with the tests it already has. Around a sub-select with a
+`LIMIT`, an `OFFSET` or a `GROUP BY`, it is a test of the rows that the sub-select gives.
+
 A join on a geometry that a `BIND` computes with a `geof:` or `st:` function, such as
 `BIND(geof:buffer(?rw, 500, uom:metre) AS ?buf) FILTER(geof:sfWithin(?w, ?buf))`, evaluates the
 side with the `BIND` once, and each computed geometry then searches the index as a constant one
