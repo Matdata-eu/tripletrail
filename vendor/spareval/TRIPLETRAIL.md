@@ -166,6 +166,10 @@ version the rest of the workspace uses).
    no rows. An error in the pattern of an `EXISTS` ends the query (`CancellationToken::fail`,
    given out by `Refusing`), where it counted as a row, and so does any error of the right side
    of a `MINUS`, where only the limits did.
+27. **Undecided times are told** (#2241): `set_undecided_times_handler` (`src/eval.rs`) sets a
+   function that hears of a comparison or a difference of two dates or times without a value
+   because only one has a timezone (`compare`, `temporal_equals` and the subtraction in
+   `src/expression.rs`). The values do not change.
 28. **What a custom aggregate keeps counts against the memory limit** (`src/lib.rs`,
    `AggregateFunctionAccumulator::held_bytes`; `src/eval.rs`, `CustomAccumulator`): an
    accumulator says how much it holds, 0 unless it is written to, and the growth after each
