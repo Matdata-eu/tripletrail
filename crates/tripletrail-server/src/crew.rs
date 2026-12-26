@@ -213,6 +213,8 @@ mod tests {
 
     #[test]
     fn a_crew_has_so_many_stand_ins_and_no_more() {
+        // The clock starts at its first use.
+        now();
         let crew = Arc::<Crew>::default();
         for _ in 0..STAND_INS + 10 {
             let waits = Arc::<Waits>::default();
