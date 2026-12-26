@@ -8,7 +8,7 @@
 
 use crate::cancel::room;
 use crate::postgis_processing::segments;
-use crate::ticking::{fits, tick, tick_now};
+use crate::ticking::{fits, tick, tick_now, within_room};
 use geo::kernels::{Kernel, RobustKernel};
 use geo::orient::{Direction, Orient};
 use geo::{
@@ -307,8 +307,14 @@ pub(crate) fn buffer(g: &Geometry<f64>, r: f64) -> MultiPolygon<f64> {
     // Each part of a buffer has an arc of some twenty edges at every end.
     let few = (NEAR_IN_BUFFER * boxes.len()).clamp(FEW_BYTES / CROSSING_BYTES, MOST_IN_BUFFER);
     let few = few.min(room() / NEAR_BYTES);
-    if r == 0.0 || !r.is_finite() || few_pairs(&boxes, few, |_, _| true) {
+    if r == 0.0 || !r.is_finite() {
         return g.buffer(r);
+    }
+    // Where many of them cross it takes far more memory than in parts.
+    if few_pairs(&boxes, few, |_, _| true)
+        && let Some(whole) = within_room(|| g.buffer(r))
+    {
+        return whole;
     }
     let mut areas = Vec::new();
     let mut parts = Vec::new();
