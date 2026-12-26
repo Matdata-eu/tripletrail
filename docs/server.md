@@ -1132,17 +1132,19 @@ with the part; when two parts have a facet of the same key, the part whose shape
 first gives it, on every start (#503); `import-atlas` writes it for RINF Atlas's running tracks
 and tracks to the section of line) (#248), and, for all readers but
 validation, the property shapes of the superclasses' node shapes added to each node shape that
-has none for that path (or key). A generated property shape is not lent to a node shape that has
-generated ones: those are the properties the class's own instances use, and the superclass's
-are of its other classes (#1773). A superclass's node shape hidden from the reader still lends its
+has none for that path (or key). A generated property shape is not lent: a class's own ones are the
+properties its instances use, and the superclass's are of its other classes (#1773, #2252). A superclass's node shape hidden from the reader still lends its
 property shapes: an abstract `ex:AssetShape` `tts:hiddenFrom tts:Reader-Map` gives no asset
 layer, and the signal layer still has its owner facet. A property shape hidden from the reader
 itself is not lent (`import-atlas --hidden-from` hides the facets as well as the node shape, so
 the map's track facets do not reach the describe pages of sidings). `profile=` (IRIs, repeated or comma-separated) keeps only the node
 shapes `tts:inProfile` one of them, and those in no profile, which are in all. A node shape
 with only `tts:inProfile` (and SHACL) puts its class's shape in the profile and keeps its
-generated geometry, properties and ids (`Station`, as without it) (#1419); one written for the readers, with its own
-`tts:geometry` or facets, replaces the generated shape as any other does.
+generated geometry, properties and ids (`Station`, as without it) (#1419). So does a node shape
+that only says something about its class, such as `tts:labelPath`, `tts:color` or `tts:key`,
+without `sh:property`, `tts:geometry`, `tts:onlyFor` or `tts:refines`: it changes the shape
+below of its class (#2252). One written for the readers, with its own `tts:geometry` or facets,
+replaces the generated shape as any other does.
 
 <a id="profiles-on-the-readers"></a>The readers take `profile=` too (#1367): `/{ds}/search/…`,
 the describe pages (`/{ds}/describe` and the Linked Data pages) and the map's `/{ds}/tiles/…`
