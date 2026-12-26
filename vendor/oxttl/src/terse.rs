@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Iter;
 
 /// tripletrail: how deep lists `( … )` and blank nodes `[ … ]` may nest.
-const MAX_NESTING: usize = 65_536;
+pub(crate) const MAX_NESTING: usize = 65_536;
 
 pub struct TriGRecognizer {
     stack: Vec<TriGState>,

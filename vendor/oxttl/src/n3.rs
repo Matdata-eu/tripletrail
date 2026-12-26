@@ -7,6 +7,7 @@ use crate::toolkit::{
     Lexer, Parser, ReaderIterator, RuleRecognizer, RuleRecognizerError, SliceIterator,
     TokenOrLineJump, TurtleSyntaxError,
 };
+use crate::terse::MAX_NESTING;
 use crate::{MAX_BUFFER_SIZE, MIN_BUFFER_SIZE, TurtleParseError};
 use oxiri::{Iri, IriParseError};
 #[cfg(feature = "rdf-12")]
@@ -892,6 +893,14 @@ impl RuleRecognizer for N3Recognizer {
         let TokenOrLineJump::Token(token) = token else {
             return self;
         };
+        // tripletrail: a limit on the nesting, as in Turtle: each level is kept until it ends,
+        // with about four of these states
+        if self.stack.len() > 4 * MAX_NESTING {
+            return self.error(
+                errors,
+                format!("Lists, blank nodes and formulas nest more than {MAX_NESTING} deep"),
+            );
+        }
         while let Some(rule) = self.stack.pop() {
             match rule {
                 // [1]  n3Doc            ::=  ( ( n3Statement ".") | sparqlDirective) *
