@@ -205,7 +205,10 @@ fn medial_axis(p: &MultiPolygon<f64>) -> Option<MultiLineString<f64>> {
         .into_values()
         .filter(|c| c.len() == 2 && c[0] != c[1])
         .map(|c| LineString::new(vec![c[0], c[1]]))
-        .filter(|line| p.relate(line).is_contains())
+        .filter(|line| {
+            tick_over(p.coords_count());
+            p.relate(line).is_contains()
+        })
         .collect();
     inside.sort_by(|x, y| {
         let (a, b) = (x.0[0], y.0[0]);

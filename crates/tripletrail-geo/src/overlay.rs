@@ -28,8 +28,8 @@ pub(crate) enum Overlay {
 
 /// The memory a crossing takes in the library: 16 million of them took 4 GB.
 const CROSSING_BYTES: usize = 256;
-/// So many crossings are no matter: 64 MB, and less than half a second.
-const FEW: usize = 1 << 18;
+/// Crossings that take no more are no matter: less than half a second.
+const FEW_BYTES: usize = 64 << 20;
 /// The memory an edge takes there.
 const EDGE_BYTES: usize = 160;
 /// Many areas over nearly the same place take the library far longer than their crossings say, so
@@ -172,11 +172,18 @@ fn cross(a: &Line<f64>, b: &Line<f64>) -> bool {
 
 /// Stops the call when the places where `edges` cross don't fit in its memory.
 pub(crate) fn check(edges: &[Line<f64>]) {
+    crossings_fit(edges, EDGE_BYTES, CROSSING_BYTES);
+}
+
+/// [`check`] where an edge takes `edge` bytes and a crossing `crossing`. `true` when there are so
+/// few that they are no matter.
+pub(crate) fn crossings_fit(edges: &[Line<f64>], edge: usize, crossing: usize) -> bool {
     tick_now();
-    fits(edges.len() * EDGE_BYTES);
+    fits(edges.len() * edge);
     let boxes: Vec<Rect<f64>> = edges.iter().map(BoundingRect::bounding_rect).collect();
-    if few_pairs(&boxes, FEW, |i, j| cross(&edges[i], &edges[j])) {
-        return;
+    let few = FEW_BYTES / crossing;
+    if few_pairs(&boxes, few, |i, j| cross(&edges[i], &edges[j])) {
+        return true;
     }
     let tree = tree(&boxes);
     let mut crossings = 0_usize;
@@ -187,11 +194,13 @@ pub(crate) fn check(edges: &[Line<f64>]) {
             if found.data > i && cross(a, &edges[found.data]) {
                 crossings += 1;
                 if crossings.is_multiple_of(1 << 12) {
-                    fits(crossings * CROSSING_BYTES);
+                    fits(crossings * crossing);
                 }
             }
         }
     }
+    fits(crossings * crossing);
+    false
 }
 
 /// The union of any number of polygons. `geo`'s `unary_union` counts how often rings wind around a
@@ -255,7 +264,7 @@ pub(crate) fn buffer(g: &Geometry<f64>, r: f64) -> MultiPolygon<f64> {
     boxes.extend(points.iter().map(|p| wider(p.bounding_rect())));
     fits(boxes.len() * BUFFERED_BYTES);
     // Each part of a buffer has an arc of some twenty edges at every end.
-    if r == 0.0 || !r.is_finite() || few_pairs(&boxes, FEW, |_, _| true) {
+    if r == 0.0 || !r.is_finite() || few_pairs(&boxes, FEW_BYTES / CROSSING_BYTES, |_, _| true) {
         return g.buffer(r);
     }
     let mut areas = Vec::new();

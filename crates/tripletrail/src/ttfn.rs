@@ -1158,23 +1158,30 @@ fn split_parts(s: &str) -> Vec<Range<usize>> {
 }
 
 /// Part `i` of `s`. A query takes the parts of a string one by one, so where they are is kept
-/// for the last strings of each thread.
+/// for the last strings of each thread: they stay there after the query, so only strings that
+/// take up to [`MOST`] bytes each with their parts are kept. A longer one is split on each call.
 fn split_part(s: &str, i: usize) -> Option<&str> {
     const KEPT: usize = 4;
+    const MOST: usize = 256 << 10;
     type Split = (String, Vec<Range<usize>>);
     thread_local! {
         static LAST: std::cell::RefCell<Vec<Split>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let range = LAST.with_borrow_mut(|last| {
-        let at = last.iter().position(|(kept, _)| kept == s);
-        let at = at.unwrap_or_else(|| {
+        if let Some((_, parts)) = last.iter().find(|(kept, _)| kept == s) {
+            return parts.get(i).cloned();
+        }
+        let parts = split_parts(s);
+        let range = parts.get(i).cloned();
+        if s.len() + size_of_val(parts.as_slice()) <= MOST {
             if last.len() == KEPT {
                 last.remove(0);
             }
-            last.push((s.to_owned(), split_parts(s)));
-            last.len() - 1
-        });
-        last[at].1.get(i).cloned()
+            let mut parts = parts;
+            parts.shrink_to_fit();
+            last.push((s.to_owned(), parts));
+        }
+        range
     })?;
     s.get(range)
 }

@@ -49,7 +49,7 @@ mod triangles;
 mod wkt_out;
 /// Cooperative cancellation, shared with the routing algorithms.
 pub use accessor::Accessor;
-pub use ticking::limited;
+pub use ticking::{Limits, limited};
 pub use tripletrail_routing::cancel;
 
 pub use crs::{
@@ -76,5 +76,5 @@ pub use literal::{
 };
 pub use mixed::{MixedCrs, mixed_crs_notes, noting_mixed_crs, undecided_times};
 pub use postgis_processing::{wkb, wkb_literal};
-pub use predicate::{GeomPredicate, geom_predicate, stopping};
+pub use predicate::{GeomPredicate, geom_predicate};
 pub use rail::RAIL;

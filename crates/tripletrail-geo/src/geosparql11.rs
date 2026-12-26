@@ -391,7 +391,8 @@ pub(crate) fn is_simple(g: &Geometry<f64>) -> bool {
                 && m.0.iter().enumerate().all(|(i, a)| {
                     m.0[i + 1..].iter().all(|b| {
                         tick();
-                        let im = a.relate(b);
+                        let (a, b) = (a.clone().into(), b.clone().into());
+                        let im = crate::fast::relate_geometries(&a, &b);
                         // Curves may only meet at boundary points.
                         im.matches("F**F*****").unwrap_or(false)
                     })

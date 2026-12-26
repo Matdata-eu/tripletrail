@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::{
-    Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, ST, cancel::Check, geom_predicate,
-    is_supported_crs, mixed_crs_notes, parse_wkt_literal, stopping, strict_crs,
+    Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, Limits, ST, cancel::Check, geom_predicate,
+    is_supported_crs, mixed_crs_notes, parse_wkt_literal, strict_crs,
 };
 use tripletrail_store::{IdRows, TermId};
 
@@ -624,11 +624,9 @@ enum Shape {
 }
 
 impl Plan {
-    /// Lets the test of a pair end with the query of `ctx`.
-    fn stop_with(&mut self, ctx: &dyn SpatialContext) {
-        if let Some(check) = ctx.cancel_check() {
-            self.pred = stopping(Arc::clone(&self.pred), check);
-        }
+    /// Keeps the test of a pair to the limits of its query.
+    fn keep_to(&mut self, limits: &Limits) {
+        self.pred = limits.on(Arc::clone(&self.pred));
     }
 
     fn shape(&self) -> Option<Shape> {
@@ -2613,8 +2611,14 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
     Some(out)
 }
 
+/// What the tests of pairs made for the query of `ctx` keep to.
+fn limits_of(ctx: &dyn SpatialContext) -> Limits {
+    Limits::new(ctx.cancel_check(), ctx.query_memory())
+}
+
 struct Rewriter<'a> {
     ctx: &'a dyn SpatialContext,
+    limits: Limits,
     loaded: Option<Option<Arc<SpatialIndex>>>,
     stats: RewriteStats,
     /// Inside `GRAPH`, or the query has a dataset: side evaluation on the default graph would
@@ -2720,9 +2724,18 @@ const MIN_REUSE: usize = 4;
 const FEW_RATIO: f64 = 50.0;
 
 impl<'a> Rewriter<'a> {
+    /// What was done, once the whole query is rewritten.
+    fn finish(mut self) -> RewriteStats {
+        if self.limits.over_memory() {
+            self.stats.over_memory = self.stats.over_memory.or(self.ctx.query_memory());
+        }
+        self.stats
+    }
+
     fn new(ctx: &'a dyn SpatialContext) -> Self {
         Self {
             ctx,
+            limits: limits_of(ctx),
             loaded: None,
             stats: RewriteStats::default(),
             scoped: 0,
@@ -4136,7 +4149,7 @@ impl<'a> Rewriter<'a> {
         let mut found = Vec::new();
         plans(&expr, &mut found);
         for plan in &mut found {
-            plan.stop_with(self.ctx);
+            plan.keep_to(&self.limits);
         }
         // Constant tests first: they are cheaper, and their candidates narrow the joins.
         found.sort_by_key(|p| matches!(p.shape(), Some(Shape::Join { .. })));
@@ -5261,7 +5274,7 @@ pub fn rewrite_query(query: Query, ctx: &dyn SpatialContext) -> (Query, RewriteS
             base_iri,
         },
     };
-    (query, r.stats)
+    (query, r.finish())
 }
 
 /// [`rewrite_query`] for the `WHERE` of a SPARQL update's `DELETE`/`INSERT` operations.
@@ -5302,7 +5315,7 @@ pub fn rewrite_update(
             operations,
             base_iri: update.base_iri,
         },
-        r.stats,
+        r.finish(),
     )
 }
 
@@ -5415,7 +5428,8 @@ impl Knn {
             oxigraph::model::vocab::xsd::DOUBLE,
         ));
         let mut plan = distance_plan(&self.distance, &bound, Cmp::LessOrEqual)?;
-        plan.stop_with(ctx);
+        let limits = limits_of(ctx);
+        plan.keep_to(&limits);
         let geom = parse_wkt_literal(&self.constant)?;
         let index = ctx.index()?;
         // Every value of the variable must be in the index or have an error distance there.
@@ -5463,6 +5477,10 @@ impl Knn {
                 // errors would push the nearest geometries out of every answer (#520).
                 None => other_crs += n,
             }
+        }
+        // The evaluator says why.
+        if limits.over_memory() {
+            return None;
         }
         let stats = RewriteStats {
             filters: 1,

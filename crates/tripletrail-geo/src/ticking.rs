@@ -18,6 +18,8 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::num::FpCategory;
 use std::ops::{Add, Div, Mul, Neg, Rem, Sub};
+use std::sync::Arc;
+use std::sync::atomic::{self, AtomicBool};
 
 /// What unwinds out of a stopped call.
 struct Stop;
@@ -44,6 +46,50 @@ pub fn limited<R>(control: cancel::Control, f: impl FnOnce() -> R) -> Option<R> 
         Ok(value) => Some(value),
         Err(e) if e.is::<Stop>() => None,
         Err(e) => std::panic::resume_unwind(e),
+    }
+}
+
+/// The limits of a query for the calls made for it outside the evaluator, on any thread: each
+/// call may hold as much as the query may.
+#[derive(Clone, Default)]
+pub struct Limits {
+    check: Option<cancel::Check>,
+    memory: Option<usize>,
+    over: Arc<AtomicBool>,
+}
+
+impl Limits {
+    /// Calls stop once `check` says so, or when one needs more than `memory` bytes.
+    pub fn new(check: Option<cancel::Check>, memory: Option<usize>) -> Self {
+        Self {
+            check,
+            memory,
+            over: Arc::default(),
+        }
+    }
+
+    /// Whether a call needed more than the memory: its query fails.
+    pub fn over_memory(&self) -> bool {
+        self.over.load(atomic::Ordering::Relaxed)
+    }
+
+    /// The value of `f`, or `None` when it was stopped, or an earlier call for its memory.
+    pub fn run<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        if self.over_memory() {
+            return None;
+        }
+        let check = self.check.clone().unwrap_or_else(|| Arc::new(|| false));
+        let control = cancel::Control::new(check);
+        let Some(memory) = self.memory else {
+            return limited(control, f);
+        };
+        let budget = cancel::Budget::new(memory);
+        let value = limited(control.with_budget(Arc::clone(&budget)), f);
+        if budget.is_over() {
+            self.over.store(true, atomic::Ordering::Relaxed);
+            return None;
+        }
+        value
     }
 }
 

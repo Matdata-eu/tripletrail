@@ -168,25 +168,29 @@ fn snap_coord(c: Coord<f64>, origin: Coord<f64>, size: Coord<f64>) -> Coord<f64>
 /// Segments of every line and ring of a geometry.
 pub(crate) fn segments(g: &Geometry<f64>) -> Vec<Line<f64>> {
     let mut out = Vec::new();
-    let mut add = |l: &LineString<f64>| out.extend(l.lines());
+    each_line(g, &mut |l| out.extend(l.lines()));
+    out
+}
+
+/// Every line and ring of a geometry.
+pub(crate) fn each_line(g: &Geometry<f64>, out: &mut dyn FnMut(&LineString<f64>)) {
     match g {
-        Geometry::Line(l) => out.push(*l),
-        Geometry::LineString(l) => add(l),
-        Geometry::MultiLineString(m) => m.0.iter().for_each(&mut add),
+        Geometry::Line(l) => out(&(*l).into()),
+        Geometry::LineString(l) => out(l),
+        Geometry::MultiLineString(m) => m.0.iter().for_each(out),
         Geometry::Polygon(p) => {
-            add(p.exterior());
-            p.interiors().iter().for_each(&mut add);
+            out(p.exterior());
+            p.interiors().iter().for_each(out);
         }
         Geometry::MultiPolygon(m) => m.0.iter().for_each(|p| {
-            add(p.exterior());
-            p.interiors().iter().for_each(&mut add);
+            out(p.exterior());
+            p.interiors().iter().for_each(&mut *out);
         }),
-        Geometry::Rect(r) => out.extend(r.to_polygon().exterior().lines()),
-        Geometry::Triangle(t) => out.extend(t.to_polygon().exterior().lines()),
-        Geometry::GeometryCollection(c) => c.0.iter().for_each(|g| out.extend(segments(g))),
+        Geometry::Rect(r) => out(r.to_polygon().exterior()),
+        Geometry::Triangle(t) => out(t.to_polygon().exterior()),
+        Geometry::GeometryCollection(c) => c.0.iter().for_each(|g| each_line(g, out)),
         Geometry::Point(_) | Geometry::MultiPoint(_) => {}
     }
-    out
 }
 
 pub(crate) fn lines_of(g: &Geometry<f64>) -> Vec<LineString<f64>> {

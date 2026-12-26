@@ -10,6 +10,7 @@ use crate::functions::{
     GEOF, ST, aligned, distance_in_metres, metric_distance, nothing_near, one_space, plane_distance,
 };
 use crate::literal::Geom;
+use crate::ticking::Limits;
 use geo::{BoundingRect, CoordsIter};
 use oxigraph::model::Term;
 use std::sync::Arc;
@@ -121,21 +122,24 @@ pub(crate) fn patterns(patterns: &[&str], a: &Geom, b: &Geom) -> Option<bool> {
     Some(patterns.iter().any(|p| m.matches(p).unwrap_or(false)))
 }
 
-/// `test`, which has no value once `check` says that its query should stop. A caller asks the
-/// check itself, after a pair without a value.
-pub fn stopping(test: GeomPredicate, check: crate::cancel::Check) -> GeomPredicate {
-    Arc::new(move |a, b, extra| {
-        // Nearly every pair takes far less time than a query may run on for.
-        if a.geometry.coords_count() * b.geometry.coords_count() < SOME_PAIRS {
-            return test(a, b, extra);
-        }
-        let control = crate::cancel::Control::new(Arc::clone(&check));
-        crate::limited(control, || test(a, b, extra)).flatten()
-    })
+impl Limits {
+    /// `test`, which has no value once it, or an earlier one, went past these limits. A caller
+    /// asks them itself, after a pair without a value.
+    pub fn on(&self, test: GeomPredicate) -> GeomPredicate {
+        let limits = self.clone();
+        Arc::new(move |a, b, extra| {
+            // Nearly every pair takes far less than a query may.
+            if a.geometry.coords_count() + b.geometry.coords_count() < SOME_COORDINATES {
+                return test(a, b, extra);
+            }
+            limits.run(|| test(a, b, extra)).flatten()
+        })
+    }
 }
 
-/// So many pairs of vertices are compared in about a millisecond.
-const SOME_PAIRS: usize = 1 << 18;
+/// Each of them compared with each other takes about a millisecond: both geometries together, as
+/// one that crosses itself takes long with any other.
+const SOME_COORDINATES: usize = 1 << 9;
 
 fn num(t: &Term) -> Option<f64> {
     crate::functions::num(t)
