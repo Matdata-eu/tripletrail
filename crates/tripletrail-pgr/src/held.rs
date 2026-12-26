@@ -3,7 +3,9 @@
 
 use oxigraph::model::Term;
 use oxigraph::sparql::CancellationToken;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tripletrail_routing::cancel;
 
 /// The rows of a sub-select take more memory than the query may use.
 #[derive(Debug, Clone, Copy, thiserror::Error)]
@@ -12,6 +14,55 @@ use std::sync::atomic::{AtomicUsize, Ordering};
      select fewer rows or columns"
 )]
 pub struct TooManyRows(usize);
+
+/// Why [`within_limits`] ended its work early.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The query was cancelled: a timeout, or a client that left.
+    Cancelled,
+    /// What it made takes more than this many bytes.
+    Memory(usize),
+}
+
+/// The most memory, in bytes, that what one request makes may take: the lower of the query's
+/// own limit and the process's, or the default of the id joins with neither.
+pub fn memory_limit(token: Option<&CancellationToken>) -> usize {
+    let query = token
+        .map(CancellationToken::memory_limit)
+        .filter(|&bytes| bytes > 0);
+    match (query, tripletrail_store::memory_limit()) {
+        (Some(query), Some(process)) => query.min(process),
+        (Some(limit), None) | (None, Some(limit)) => limit,
+        (None, None) => tripletrail_store::join_memory(),
+    }
+}
+
+/// Runs work outside the query engine, such as an algorithm or a parser, within the limits of
+/// the query with this token: [`cancel::stopped`] says so in `f` once the query is cancelled, or
+/// once `f` holds ([`cancel::hold`]) more than [`memory_limit`]. What a stopped `f` made is
+/// incomplete, so it is dropped.
+pub fn within_limits<T>(
+    token: Option<&CancellationToken>,
+    f: impl FnOnce() -> T,
+) -> Result<T, Ended> {
+    let query = token.cloned();
+    let cancelled = move || query.as_ref().is_some_and(CancellationToken::is_cancelled);
+    if cancelled() {
+        return Err(Ended::Cancelled);
+    }
+    let limit = memory_limit(token);
+    let budget = cancel::Budget::new(limit);
+    let control =
+        cancel::Control::new(Arc::new(cancelled.clone())).with_budget(Arc::clone(&budget));
+    let ran = cancel::scope(Some(control), f);
+    if budget.is_over() {
+        return Err(Ended::Memory(limit));
+    }
+    if cancelled() {
+        return Err(Ended::Cancelled);
+    }
+    Ok(ran)
+}
 
 /// Counts the rows that one call of a service collects, also from several threads.
 pub struct HeldRows {
@@ -32,6 +83,11 @@ impl HeldRows {
             limit: limit.min().unwrap_or(0),
             bytes: AtomicUsize::new(0),
         }
+    }
+
+    /// The bytes counted so far; 0 without a limit.
+    pub fn bytes(&self) -> usize {
+        self.bytes.load(Ordering::Relaxed)
     }
 
     /// Counts one more row of these values, `extra` bytes besides them.
@@ -64,7 +120,7 @@ impl HeldRows {
 }
 
 /// About the bytes of a term's text, which it holds apart.
-fn text_bytes(term: &Term) -> usize {
+pub fn text_bytes(term: &Term) -> usize {
     match term {
         Term::NamedNode(n) => n.as_str().len(),
         Term::BlankNode(b) => b.as_str().len(),

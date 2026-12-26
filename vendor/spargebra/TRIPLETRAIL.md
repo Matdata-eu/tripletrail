@@ -64,5 +64,20 @@ workspace uses).
     has a value. A message of the grammar at the end of the text no longer starts with
     "unexpected end of the text".
 
+13. **Names may not be written out to too much** (`src/parser.rs`, `ParserState::within_limit`,
+    `count_triple`, `count_copies`, `Names`; `SparqlSyntaxErrorKind::TooLong`): a prefix or base
+    address counts in each name made from it, and a subject, predicate, path or graph in each triple
+    it is copied into. Past the limit of `oxttl::written` (a dependency for this alone) the parse
+    ends with an error that says so.
+14. **The variables in scope are kept while a group is read** (`src/parser.rs`,
+    `GroupGraphPatternSub`, `in_scope_variables`, `build_select`): each `BIND` and `LATERAL`, and
+    each variable of a `SELECT`, was checked by going through all those before it again.
+
+15. **The size of a query is limited** (`src/limits.rs`; `src/parser.rs`, `ParserState::chain`,
+    `SparqlSyntaxErrorKind::TooLarge`, `is_too_large`): how deep a text nests is checked before it
+    is parsed, the members of a chain (`a + b + c`, `UNION`, the elements of a group) before a tree
+    is made of them, and the nodes of the algebra at the end. The parser and all that reads its
+    result are recursive, and only some of its callers checked this themselves.
+
 To move to a newer spargebra: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test select_star --test sparql_syntax`.

@@ -75,7 +75,7 @@ pub use statistics::{DatasetStatistics, GraphStatistics, PropertyStatistics};
 pub use validate::InferOptions;
 
 pub use path::{PATH_SERVICE, PathError, PathService};
-pub use st_service::{ST_SERVICE, StError, StService};
+pub use st_service::{ST_SERVICE, ST_SERVICE_FUNCTIONS, StError, StService};
 pub use window::{WINDOW_SERVICE, WindowError, WindowService};
 
 use oxigraph::io::RdfParser;
@@ -1949,6 +1949,7 @@ impl Engine {
             fx: self.fx.clone(),
             #[cfg(feature = "remote-service")]
             remote: self.remote.clone(),
+            cancellation: self.cancellation.clone(),
         };
         let mut evaluator = functions.clone();
         for f in self.udf.iter() {
@@ -2122,6 +2123,7 @@ impl Engine {
         let all = (1_usize << BOTH.len()) - 1;
         let error = match parse(Self::parser_with_base(all, base)?, text) {
             Ok(parsed) => return Ok(parsed),
+            Err(e) if e.is_too_large() => return Err(e.into()),
             Err(e) => e,
         };
         // An IRI may spell a name with escapes.
@@ -2150,10 +2152,7 @@ impl Engine {
         let defined = hints::without_defines(query).map_err(Error::Request)?;
         let query = defined.as_ref().map_or(query, |(rest, _)| rest.as_str());
         let query_text = query;
-        complexity::check_nesting(query)?;
-        let query = Self::parse_as(query, base, |parser, text| parser.parse_query(text))?;
-        complexity::check_query(&query)?;
-        let mut query = query;
+        let mut query = Self::parse_as(query, base, |parser, text| parser.parse_query(text))?;
         if query_text.contains(hints::BLAZEGRAPH) {
             hints::strip_query(&mut query);
         }
@@ -2184,10 +2183,7 @@ impl Engine {
         let defined = hints::without_defines(update).map_err(Error::Request)?;
         let update = defined.as_ref().map_or(update, |(rest, _)| rest.as_str());
         let update_text = update;
-        complexity::check_nesting(update)?;
-        let update = Self::parse_as(update, base, |parser, text| parser.parse_update(text))?;
-        complexity::check_update(&update)?;
-        let mut update = update;
+        let mut update = Self::parse_as(update, base, |parser, text| parser.parse_update(text))?;
         if update_text.contains(hints::BLAZEGRAPH) {
             hints::strip_update(&mut update);
         }
@@ -4229,6 +4225,20 @@ impl Engine {
             return Err(oxigraph::sparql::QueryEvaluationError::Cancelled.into());
         }
         Ok(())
+    }
+
+    /// Runs work outside the query engine, such as reading a body, within this engine's limits:
+    /// [`tripletrail_geo::cancel::stopped`] says so in `f` once the engine's cancellation token
+    /// fires, or once `f` holds more than the query memory. What a stopped `f` made is dropped.
+    pub fn within_limits<T>(&self, f: impl FnOnce() -> T) -> Result<T, Error> {
+        use oxigraph::sparql::QueryEvaluationError;
+        use tripletrail_pgr::held::{Ended, within_limits};
+        within_limits(self.cancellation.as_ref(), f).map_err(|ended| {
+            Error::Query(match ended {
+                Ended::Cancelled => QueryEvaluationError::Cancelled,
+                Ended::Memory(limit) => QueryEvaluationError::MemoryLimit(limit),
+            })
+        })
     }
 
     /// Whether the cancellation token of this engine (a deadline, a client gone) has fired.
@@ -6725,6 +6735,8 @@ struct Services {
     fx: Option<FxService>,
     #[cfg(feature = "remote-service")]
     remote: Option<remote::RemoteService>,
+    /// The calls end with the query.
+    cancellation: Option<CancellationToken>,
 }
 
 /// A SERVICE call that failed.
@@ -6736,6 +6748,23 @@ impl oxigraph::sparql::DefaultServiceHandler for Services {
     type Error = ServiceError;
 
     fn handle(
+        &self,
+        service_name: &NamedNode,
+        pattern: &spargebra::algebra::GraphPattern,
+        base_iri: Option<&oxiri::Iri<String>>,
+    ) -> Result<oxigraph::sparql::QuerySolutionIter<'static>, ServiceError> {
+        use tripletrail_geo::cancel;
+
+        let control = self.cancellation.clone().map(|token| {
+            let stopped: cancel::Check = Arc::new(move || token.is_cancelled());
+            cancel::Control::new(stopped)
+        });
+        cancel::scope(control, || self.call(service_name, pattern, base_iri))
+    }
+}
+
+impl Services {
+    fn call(
         &self,
         service_name: &NamedNode,
         pattern: &spargebra::algebra::GraphPattern,

@@ -95,6 +95,7 @@ mod policy;
 mod policy_edit;
 mod profile;
 mod rdf4j;
+mod rdf_body;
 #[doc(hidden)]
 pub mod rdf_formats;
 mod rdf_patch;
@@ -1101,6 +1102,7 @@ impl Server {
         datasets: impl IntoIterator<Item = (String, Engine)>,
         options: Options,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        rdf_body::watch_parsers();
         // Row-level policies are enforced in the enterprise build whatever the licence says
         // (#818): before the policies are read, so that files with row rules load.
         #[cfg(feature = "enterprise")]
@@ -2193,6 +2195,36 @@ fn finish_expected_body(request: &mut Request) -> bool {
     }
 }
 
+/// The most of an answer that is held for a client of HTTP/1.0.
+const HELD_FOR_HTTP_10: usize = 64 << 20;
+
+/// `reply` with its length, for a client of HTTP/1.0: such a client is told the length of an
+/// answer before the answer, and has no other way to see that one was cut off. So the answer is
+/// held until it is whole, which bounds its size.
+fn with_length(request: &Request, mut reply: Reply) -> Result<Reply, HttpError> {
+    let old = *request.http_version() <= tiny_http::HTTPVersion(1, 0);
+    if !old || reply.length.is_some() || *request.method() == Method::Head {
+        return Ok(reply);
+    }
+    let mut held = Vec::new();
+    std::io::Read::take(&mut reply.body, HELD_FOR_HTTP_10 as u64 + 1)
+        .read_to_end(&mut held)
+        .map_err(io_to_http)?;
+    if held.len() > HELD_FOR_HTTP_10 {
+        return Err(HttpError(
+            503,
+            format!(
+                "The answer is larger than {} MiB, the most for a client of HTTP/1.0: ask over \
+                 HTTP/1.1 (behind nginx: proxy_http_version 1.1)",
+                HELD_FOR_HTTP_10 >> 20
+            ),
+        ));
+    }
+    reply.length = Some(held.len());
+    reply.body = Box::new(std::io::Cursor::new(held));
+    Ok(reply)
+}
+
 /// Sends `response`. When the connection ends after it, because the client said so
 /// (`Connection: close`, or HTTP/1.0 without keep-alive) or `close` (a body left unread), the
 /// answer says `Connection: close` (#558, RFC 9112 §9.6). tiny_http closes such connections
@@ -2505,6 +2537,7 @@ fn handle(state: &Arc<State>, mut request: Request) {
         }
         routed => routed,
     };
+    let routed = routed.and_then(|reply| with_length(&request, reply));
     // What a query stopped with its request failed with is the request's end, not a timeout.
     let routed = routed.map_err(|e| stop.error().unwrap_or(e));
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
@@ -5529,8 +5562,7 @@ fn shacl_service(
     context: &mut Context,
     engine: &Engine,
 ) -> Result<Reply, HttpError> {
-    use tripletrail::oxigraph::io::RdfParser;
-    use tripletrail::oxigraph::model::{Graph, GraphNameRef, NamedNode, Term};
+    use tripletrail::oxigraph::model::{GraphNameRef, NamedNode, Term};
     if *method != Method::Post {
         return Err(HttpError(
             405,
@@ -5566,16 +5598,9 @@ fn shacl_service(
         .map(|t| iri("target", t).map(Term::from))
         .transpose()?;
     let body = read_body(request, state.options.max_body)?;
-    let mut shapes = Graph::new();
-    for triple in RdfParser::from_format(format)
-        .for_slice(body.as_bytes())
-        .with_document_loader(tripletrail::store::no_remote_context)
-    {
-        let triple = triple.map_err(|e| HttpError::bad_request(format!("The shapes: {e}")))?;
-        shapes.insert(&tripletrail::oxigraph::model::Triple::from(triple));
-    }
     let asked = params.get("timeout").map(parse_timeout).transpose()?;
     let (engine, _deadline) = with_deadline(engine, context.limits.timeout(asked));
+    let shapes = engine.within_limits(|| shapes_graph(format, body.as_bytes()))??;
     let data = graph
         .as_ref()
         .map_or(GraphNameRef::DefaultGraph, |g| g.as_ref().into());
@@ -5586,6 +5611,28 @@ fn shacl_service(
         })
         .map_err(crate::reason::shacl_error)?;
     crate::reason::rdf_reply(out, &triples)
+}
+
+/// The memory a triple of a shapes graph takes, besides its texts: the graph has six indexes, and
+/// the compiled shapes come on top.
+const SHAPES_TRIPLE: usize = 1024;
+
+/// The shapes graph of a request, counted against the limits it runs in.
+fn shapes_graph(
+    format: RdfFormat,
+    body: &[u8],
+) -> Result<tripletrail::oxigraph::model::Graph, HttpError> {
+    use tripletrail::oxigraph::model::{Graph, Triple};
+    let mut shapes = Graph::new();
+    for quad in rdf_body::quads(RdfParser::from_format(format), body) {
+        let quad =
+            quad.map_err(|e| e.answer(|e| HttpError::bad_request(format!("The shapes: {e}"))))?;
+        if !tripletrail::geo::cancel::hold(SHAPES_TRIPLE) {
+            break;
+        }
+        shapes.insert(&Triple::from(quad));
+    }
+    Ok(shapes)
 }
 
 /// A `404` naming the graph when the store does not have it: a misspelt name must not read as a
@@ -6582,12 +6629,8 @@ fn graph_store_rows(
             let mut quads = Vec::new();
             for (format, part) in upload_parts(request, &body, max_upload)? {
                 let parser = graph_store_parser(format, params, Some(&graph))?.rename_blank_nodes();
-                for quad in parser
-                    .with_default_graph(graph.clone())
-                    .for_slice(&part)
-                    .with_document_loader(tripletrail::store::no_remote_context)
-                {
-                    let quad = quad.map_err(|e| unreadable(&e))?;
+                for quad in rdf_body::quads(parser.with_default_graph(graph.clone()), &part) {
+                    let quad = quad.map_err(|e| e.answer(|e| unreadable(&e)))?;
                     if quad.graph_name != graph {
                         return Err(HttpError(
                             403,
@@ -6825,12 +6868,8 @@ pub(crate) fn graph_store(
             for (format, part) in &parts {
                 // Each part's blank nodes are its own, as on Fuseki (#840); a large body is
                 // scoped the same way by `Engine::load` below.
-                for quad in parser(*format)?
-                    .rename_blank_nodes()
-                    .for_slice(part)
-                    .with_document_loader(tripletrail::store::no_remote_context)
-                {
-                    let quad = quad.map_err(|e| unreadable(&e))?;
+                for quad in rdf_body::quads(parser(*format)?.rename_blank_nodes(), part) {
+                    let quad = quad.map_err(|e| e.answer(|e| unreadable(&e)))?;
                     // With write access to some graphs only (#201), a quad body may not name
                     // another graph than the target.
                     if writable.is_some() && Some(&quad.graph_name) != target.as_ref() {

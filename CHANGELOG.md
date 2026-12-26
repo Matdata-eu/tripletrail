@@ -987,6 +987,50 @@ version by name. No change to the store format is planned between this candidate
   that number for each row. With 3,000 trips of 20 stops the update did not finish in 50 s (#2231).
 - A server without `--location` or `--workspace-dir` removes its temporary workspace folder when it
   stops, also when it still worked on something in the background (#2365).
+- A query with an `OFFSET` that hits its timeout or its memory limit answers `503`, as without
+  `OFFSET`, and an update with one fails. It gave no rows, or too few, and that answer was kept in the
+  result cache. An error inside `EXISTS`, `NOT EXISTS` or `MINUS` (such as a limit, or a `SERVICE`
+  that fails) now ends the query too.
+- A GraphQL request whose brackets nest more than 200 levels deep answers `400` with a message
+  that names the limit. A GML or KML literal whose elements nest more than 128 deep is not a
+  geometry.
+- Parsing an RDF body keeps to the request's limits: it stops at the timeout and when the client
+  leaves, and the shapes sent to the SHACL service count against the query memory. Each format has a
+  deepest nesting, which the [reference](docs/server.md#endpoints) gives; a
+  body past it is answered 400.
+- Every YAML file that TripleTrail reads (configuration, pipelines, tests, YARRRML mappings) has the
+  limit that Facade-X had: its aliases may make at most 100,000 nodes, and a file past that is
+  refused with a message that names the line. The length of texts counts too.
+- The functions of `SERVICE <http://w3id.org/tripletrail/st>` stop at the query's timeout and when its
+  client leaves, and what they make counts against the query memory (`--query-memory`, `queryMemory`,
+  else 1 GiB). Past the limit the query answers 503. See
+  [set-returning and window functions](docs/spatial.md#set-returning-and-window-functions).
+- `ST_ClusterKMeans` is much faster with many clusters, and so is its `st:max_radius` where it needs
+  many more than `st:k`. It may give another number of clusters than before there.
+- The memory for parsing a query, an update or an RDF document sent to the server is limited by its
+  size: names of more than 256 bytes that prefixes, base addresses and JSON-LD contexts write out
+  in full may take 32 MiB and 16 times the size of the text; past that the answer is `400`. Files
+  that you load yourself are read as before.
+- The start and end values that `VALUES` or a sub-select gives to `SERVICE
+  <http://w3id.org/tripletrail/pgr>` and `SERVICE <http://w3id.org/tripletrail/path>` are kept
+  within the query's memory and timeout, and lists of them that have no variable in common are
+  no longer combined first. What the path service finds counts against the query memory
+  (`--query-memory`, `queryMemory`, else 1 GiB); past it the query answers 503.
+- Long queries are read and planned faster, and reading and planning end at the query's timeout.
+  What is inside a `LATERAL` counts toward the size a query may have.
+- A `SERVICE` call to a remote endpoint, and the reading of a source from a URL, end with their
+  query: at its timeout, or when its client leaves. `SERVICE SILENT` does not hide the query's own
+  timeout.
+- A `lift` step with an RML, R2RML or YARRRML mapping ends at the step's timeout, and when the
+  client leaves, as the other steps do; so do the updates of its `then`, and a mapping's SQL. It
+  also ends once it gives more triples than the dataset may hold, or when what it holds takes more
+  than the memory a query may use.
+- A client of HTTP/1.0 gets an answer of 64 MiB at most, and a 503 that names HTTP/1.1 for a larger
+  one. An answer that the timeout stops is a 503 for such a client, where the connection closed
+  without one. Behind nginx, set `proxy_http_version 1.1`.
+- The limits on how deep a query nests and how large it is hold wherever a query is read: also in
+  shapes, import mappings, the MCP tools, the explanation of an empty answer and the edge queries
+  and constraints of routing.
 
 ## 0.7.0 - 2026-12-23
 

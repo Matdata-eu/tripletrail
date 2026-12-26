@@ -4,6 +4,7 @@ use crate::lexer::{N3Lexer, N3LexerMode, N3LexerOptions, N3Token, resolve_local_
 use crate::toolkit::{Lexer, Parser, RuleRecognizer, RuleRecognizerError, TokenOrLineJump};
 #[cfg(feature = "rdf-12")]
 use crate::MAX_NUMBER_OF_NESTED_TRIPLES;
+use crate::written::Written;
 use crate::{MAX_BUFFER_SIZE, MIN_BUFFER_SIZE};
 use oxiri::Iri;
 #[cfg(feature = "rdf-12")]
@@ -12,6 +13,9 @@ use oxrdf::vocab::{rdf, xsd};
 use oxrdf::{BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Term};
 use std::collections::HashMap;
 use std::collections::hash_map::Iter;
+
+/// tripletrail: how deep lists `( … )` and blank nodes `[ … ]` may nest.
+const MAX_NESTING: usize = 65_536;
 
 pub struct TriGRecognizer {
     stack: Vec<TriGState>,
@@ -29,6 +33,8 @@ pub struct TriGRecognizerContext {
     pub lexer_options: N3LexerOptions,
     pub with_graph_name: bool,
     prefixes: HashMap<String, Iri<String>>,
+    /// tripletrail: what the names are written out to
+    written: Written,
 }
 
 impl TriGRecognizerContext {
@@ -63,6 +69,17 @@ impl RuleRecognizer for TriGRecognizer {
         let TokenOrLineJump::Token(token) = token else {
             return self;
         };
+        // tripletrail: resolved against the base address
+        if let N3Token::IriRef(iri) = &token {
+            context.written.name(iri);
+        }
+        // tripletrail: a limit on the nesting, as each level is kept until it ends
+        if self.cur_subject.len() > MAX_NESTING {
+            return self.error(
+                errors,
+                format!("Lists and blank nodes nest more than {MAX_NESTING} deep"),
+            );
+        }
         if let Some(rule) = self.stack.pop() {
             match rule {
                 // [1] 	trigDoc 	::= 	(directive | block)*
@@ -209,6 +226,7 @@ impl RuleRecognizer for TriGRecognizer {
                         &local,
                         might_be_invalid_iri,
                         &context.prefixes,
+&context.written,
                     ) {
                         Ok(t) => {
                             self.stack
@@ -393,6 +411,7 @@ impl RuleRecognizer for TriGRecognizer {
                         &local,
                         might_be_invalid_iri,
                         &context.prefixes,
+&context.written,
                     ) {
                         Ok(t) => {
                             self.cur_subject.push(t.into());
@@ -451,6 +470,7 @@ impl RuleRecognizer for TriGRecognizer {
                         &local,
                         might_be_invalid_iri,
                         &context.prefixes,
+&context.written,
                     ) {
                         Ok(t) => {
                             self.cur_graph = t.into();
@@ -618,6 +638,7 @@ impl RuleRecognizer for TriGRecognizer {
                         &local,
                         might_be_invalid_iri,
                         &context.prefixes,
+&context.written,
                     ) {
                         Ok(t) => {
                             self.cur_predicate.push(t);
@@ -653,6 +674,7 @@ impl RuleRecognizer for TriGRecognizer {
                         &local,
                         might_be_invalid_iri,
                         &context.prefixes,
+&context.written,
                     ) {
                         Ok(t) => {
                             self.cur_object.push(t.into());
@@ -873,6 +895,7 @@ impl RuleRecognizer for TriGRecognizer {
                         &local,
                         might_be_invalid_iri,
                         &context.prefixes,
+&context.written,
                     ) {
                         Ok(t) => {
                             if !self.lenient && t == rdf::LANG_STRING {
@@ -1005,6 +1028,7 @@ impl RuleRecognizer for TriGRecognizer {
                         &local,
                         might_be_invalid_iri,
                         &context.prefixes,
+&context.written,
                     ) {
                         Ok(reifier) => {
                             results.push(Quad::new(
@@ -1073,6 +1097,7 @@ impl RuleRecognizer for TriGRecognizer {
                         &local,
                         might_be_invalid_iri,
                         &context.prefixes,
+&context.written,
                     ) {
                         Ok(t) => {
                             self.cur_subject.push(t.into());
@@ -1122,6 +1147,7 @@ impl RuleRecognizer for TriGRecognizer {
                         &local,
                         might_be_invalid_iri,
                         &context.prefixes,
+&context.written,
                     ) {
                         Ok(t) => {
                             self.cur_object.push(t.into());
@@ -1242,6 +1268,14 @@ impl RuleRecognizer for TriGRecognizer {
         }
     }
 
+    fn written(context: &TriGRecognizerContext) -> Option<&Written> {
+        Some(&context.written)
+    }
+
+    fn count(written: &Written, output: &Quad) {
+        written.quad(output);
+    }
+
     fn lexer_options(context: &TriGRecognizerContext) -> &N3LexerOptions {
         &context.lexer_options
     }
@@ -1279,6 +1313,7 @@ impl TriGRecognizer {
                 with_graph_name,
                 prefixes,
                 lexer_options: N3LexerOptions { base_iri },
+                written: Written::default(),
             },
         )
     }

@@ -162,8 +162,12 @@ fn choose_transfer_encoding(
             None
         });
 
+    // tripletrail (ent#305): not for a body of unknown length, which is sent in chunks: every
+    // client of HTTP/1.1 reads those.
     if let Some(user_request) = user_request {
-        return user_request;
+        if entity_length.is_some() {
+            return user_request;
+        }
     }
 
     // if we have additional headers, using chunked

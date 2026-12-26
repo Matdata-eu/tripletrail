@@ -34,7 +34,7 @@ use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::RdfSerializer;
 use tripletrail::oxigraph::model::{GraphName, GraphNameRef, NamedNode};
 use tripletrail::oxigraph::sparql::QueryResults;
-use yaml_rust2::{Yaml, YamlLoader};
+use yaml_rust2::Yaml;
 
 use crate::testing::{files_of, inside, rdf_format};
 
@@ -363,8 +363,7 @@ impl Pipeline {
 
     /// Parses the text of a `pipeline.yaml` whose paths are relative to `dir`.
     pub fn parse(text: &str, dir: PathBuf, fallback_name: &str) -> Result<Self, String> {
-        let doc = YamlLoader::load_from_str(text)
-            .map_err(|e| e.to_string())?
+        let doc = tripletrail_fx::load_yaml(text)?
             .into_iter()
             .next()
             .unwrap_or(Yaml::Null);
@@ -1145,7 +1144,7 @@ impl Run<'_> {
             Kind::Load { files } => {
                 for file in self.files(files, RDF)? {
                     let begun = Instant::now();
-                    let result = load(self.engine, &file, &target);
+                    let result = self.load_file(&file, &target);
                     self.report.files.push(FileReport {
                         file: self.show(&file),
                         seconds: begun.elapsed().as_secs_f64(),
@@ -1438,6 +1437,8 @@ impl Run<'_> {
                 quiet: true,
                 // A pipeline reruns its steps: its mappings' targets are its own to replace.
                 overwrite_targets: true,
+                // The updates of `then` may leave fewer.
+                max_triples: self.options.max_quads.filter(|_| then.is_empty()),
                 remote: self.options.remote.clone(),
                 #[cfg(feature = "postgres")]
                 database: std::env::var("TRIPLETRAIL_DATABASE").ok(),
@@ -1468,7 +1469,8 @@ impl Run<'_> {
             return load(self.engine, &temp.0, target);
         }
         // The updates see only what this lift gave, in the default graph of a store of its own.
-        let lifted = Engine::new_tripletrail();
+        let (_, token) = self.engine.with_child_cancellation();
+        let lifted = Engine::new_tripletrail().with_cancellation_token(token);
         load(&lifted, &temp.0, &GraphName::DefaultGraph)?;
         for file in self.files(then, &["ru"])? {
             let name = self.show(&file);
@@ -1790,13 +1792,23 @@ impl Run<'_> {
         result
     }
 
+    /// Loads a file of the pipeline. In a workspace someone else gave it, so that what its names
+    /// are written out to has a limit, as in a request's body.
+    fn load_file(&self, file: &Path, graph: &GraphName) -> Result<(), String> {
+        if self.options.root.is_some() {
+            oxttl::written::limited(|| load(self.engine, file, graph))
+        } else {
+            load(self.engine, file, graph)
+        }
+    }
+
     /// Loads the shapes files of a step into [`SHAPES`].
     fn load_shapes(&mut self, files: &[String]) -> Result<NamedNode, String> {
         let shapes = NamedNode::new_unchecked(SHAPES);
         self.drop_shapes()?;
         for file in self.files(files, RDF)? {
             let begun = Instant::now();
-            let result = load(self.engine, &file, &GraphName::NamedNode(shapes.clone()));
+            let result = self.load_file(&file, &GraphName::NamedNode(shapes.clone()));
             self.report.files.push(FileReport {
                 file: self.show(&file),
                 seconds: begun.elapsed().as_secs_f64(),
