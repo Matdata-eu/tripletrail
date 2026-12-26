@@ -934,3 +934,69 @@ fn sheet_cells_leave_out_rows_of_errors() {
     assert_eq!(rows[0].1[&0], "id");
     assert_eq!(rows[1].1[&0], "7");
 }
+
+/// #2216: with `spreadsheet.typed-dates`, a date, a time of day and a date with a time are what
+/// they are in the sheet, without a time zone, in each format and with the 1904 date system.
+#[test]
+fn dates_and_times_typed_by_what_they_are() {
+    const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
+    let of = |file: &str, options: &str| {
+        let options = format!(",spreadsheet.headers=true{options}");
+        let mut cells: Vec<String> = triplify(&format!("../../spreadsheet-dates/{file}"), &options)
+            .iter()
+            .filter(|q| {
+                q.predicate
+                    .as_str()
+                    .starts_with("http://sparql.xyz/facade-x/data/")
+            })
+            .filter(|q| q.graph_name.is_default_graph())
+            .filter_map(|q| {
+                let oxigraph::model::TermRef::Literal(l) = q.object else {
+                    return None;
+                };
+                let s = q.subject.to_string();
+                Some(format!(
+                    "{} {} {} {}",
+                    s.trim_end_matches('>').rsplit('_').next().unwrap(),
+                    q.predicate.as_str().rsplit('/').next().unwrap(),
+                    l.value(),
+                    l.datatype().as_str().trim_start_matches(XSD)
+                ))
+            })
+            .collect();
+        cells.sort();
+        cells
+    };
+    let typed = ",spreadsheet.align-headers=true,spreadsheet.typed-dates=true";
+    for file in [
+        "tides.xlsx",
+        "tides.xls",
+        "tides.ods",
+        "tides1904.xlsx",
+        "tides1904.xls",
+    ] {
+        assert_eq!(
+            of(file, typed),
+            [
+                "1 Date 2026-12-26 date",
+                "1 Depth 4.5 double",
+                "1 ETA 2026-12-26T13:15:00 dateTime",
+                "1 High%20water 07:30:00 time",
+                "2 Date 2026-12-27 date",
+                "2 Depth 5.0 double",
+                // A column with times keeps the midnight of its dates.
+                "2 ETA 2026-12-27T00:00:00 dateTime",
+                "2 High%20water 20:05:30 time",
+                "3 High%20water 00:00:00 time",
+            ],
+            "{file}"
+        );
+    }
+    // Without it, as SPARQL Anything has them.
+    let plain = of("tides.xlsx", ",spreadsheet.align-headers=true");
+    assert!(
+        plain.contains(&"1 High%20water 1899-12-31T07:30:00Z string".to_owned())
+            && plain.contains(&"1 Date 2026-12-26T00:00:00Z string".to_owned()),
+        "{plain:#?}"
+    );
+}

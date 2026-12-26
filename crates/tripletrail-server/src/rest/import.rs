@@ -414,7 +414,7 @@ fn decimal_commas(
                 "Numbers with a decimal comma in {}: they {what}. Write them with a point in the \
                  file ({} for {example}).",
                 crate::decimal_comma::listed(&names),
-                example.replace(',', "."),
+                crate::decimal_comma::pointed(example).unwrap_or_default(),
             )
         })
         .collect()

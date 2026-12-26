@@ -311,7 +311,9 @@ pub(crate) fn route(
                     .iter()
                     .any(|e| name.to_ascii_lowercase().ends_with(e)) =>
                 {
-                    "spreadsheet.headers=true,spreadsheet.align-headers=true".to_owned()
+                    "spreadsheet.headers=true,spreadsheet.align-headers=true,\
+                     spreadsheet.typed-dates=true"
+                        .to_owned()
                 }
                 None => String::new(),
             };

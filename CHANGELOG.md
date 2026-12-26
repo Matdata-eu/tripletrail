@@ -757,6 +757,13 @@ version by name. No change to the store format is planned between this candidate
 - A read replica logs a warning when its leader has a shape pack or own shapes, which a replica
   does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
   place that a replica takes its leader's shapes; it now says how to put them on the new leader.
+- The Import page keeps the dates and times of a spreadsheet as they are: `07:30` is an `xsd:time`
+  (it was a date in 1899), a day is an `xsd:date`, and a date with a time has no time zone (it was
+  given UTC). In a query of your own, the Facade-X option `spreadsheet.typed-dates=true` does this
+  (#2216).
+- The note of the Import page and of the CSV import of Records on numbers with a decimal comma also
+  names columns with points between thousands, such as `1.234,56`, and, in a file with commas between
+  its cells, those whose numbers can't be thousands, such as `"1,5"` (#2279).
 
 ## 0.7.0 - 2026-12-23
 
