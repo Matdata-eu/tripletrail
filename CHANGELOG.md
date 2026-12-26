@@ -1168,6 +1168,9 @@ version by name. No change to the store format is planned between this candidate
   behind them, so name such an alias exactly or cover the datasets; and a key or user in
   `tripletrail:admin` whose `datasets` names only an alias reads through it, but no longer writes
   or administers, so name the dataset as well.
+- After an upgrade, a browser loads the new version's query editor, map and table libraries at once.
+  It could keep those of the old version for up to 24 hours, and the Query page then showed the
+  result of an update as raw HTML (#2430).
 
 ## 0.7.0 - 2026-12-23
 
