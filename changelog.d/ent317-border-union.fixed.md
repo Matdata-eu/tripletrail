@@ -1,0 +1,1 @@
+- The union of some borders now ends, with the right area. An overlay whose outline does not close gives no value.
