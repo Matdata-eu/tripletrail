@@ -21,6 +21,9 @@ version by name. No change to the store format is planned between this candidate
 ### Upgrading from 0.7.x
 
 - **Store format.** Unchanged: 1.0.0-rc.1 opens 0.7.x datasets as they are, with no upgrade step.
+  To go back, stop the server and start 0.7.x on the same directory: it opens the datasets with
+  everything written since, without `store rollback` or a backup. See
+  [rolling back](docs/guide/13-production.md#4-roll-back).
 - **Behaviour that changes.** Check your scripts and monitoring for these:
   - **`/{dataset}/sparql` takes queries only**, as on Fuseki. A client that sends updates there gets
     `400` (a form) or `415` (`application/sparql-update`): have it send them to `/{dataset}/update`.
