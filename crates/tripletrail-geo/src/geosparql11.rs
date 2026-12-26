@@ -889,7 +889,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             };
             let g = geom(a)?;
             let to = crs::crs_arg(target)?;
-            Some(crate::literal::geom_literal(&crs::transform_geom(&g, &to)?))
+            Some(crate::literal::geom_literal(&crs::transform_for_query(
+                &g, &to, None,
+            )?))
         }),
     );
     add(
@@ -967,7 +969,10 @@ impl AggregateFunctionAccumulator for Accumulator {
         match &self.crs {
             None => self.crs = Some(g.crs.clone()),
             Some(c) if *c == g.crs || (c.is_geographic() && g.crs.is_geographic()) => {}
-            Some(_) => self.failed = true,
+            Some(c) => {
+                crate::mixed::grouped(c, &g.crs);
+                self.failed = true;
+            }
         }
         self.geometries.push(g.geometry.clone());
         if g.zm.is_some() {
@@ -1091,7 +1096,7 @@ fn union_all(all: &Geometry<f64>) -> Geometry<f64> {
         }
     }
     c.iter().for_each(|g| split(g, &mut polygons, &mut others));
-    let area: MultiPolygon<f64> = geo::algorithm::unary_union(&polygons);
+    let area: MultiPolygon<f64> = crate::setops::dissolve(&polygons);
     let others: Vec<Geometry<f64>> = others
         .into_iter()
         .filter(|g| area.0.is_empty() || !area.relate(g).is_covers())

@@ -5,7 +5,7 @@
 //! - `GET /{ds}/search/classes`: the classes to search, with the properties to search them
 //!   by: what the builder offers, and the SPARQL path it writes for each.
 
-use super::{ApiSet, Field, by_time, labels_at, reference, sets_for};
+use super::{ApiSet, Field, by_time, label_path, labels_at, reference, sets_for};
 use crate::admin::Entry;
 use crate::area::{Area, AreaSpec};
 use crate::{HttpError, Params, Reply, State, View};
@@ -196,15 +196,10 @@ pub(crate) fn classes(
                 .iter()
                 .map(|f| {
                     let (mut kind, target) = kind(&sets, f);
-                    // The geometry way's first step: what the map draws. A link to another
-                    // class on the way (a mast's section, whose geometry the mast is drawn
-                    // with) stays a reference: a column, a filter and a facet (#1378).
-                    if target.is_none()
-                        && s.geometry
-                            .as_ref()
-                            .and_then(|g| g.path())
-                            .is_some_and(|g| g.starts_with(&f.path))
-                    {
+                    // The geometry way's first step: what the map draws. A link to other
+                    // records on the way (a mast's section, whose geometry the mast is drawn
+                    // with) stays a link: a column, a filter and a facet (#1378, #2208).
+                    if target.is_none() && is_geometry(entry, s, f, view) {
                         kind = "geometry";
                     }
                     let mut p = json!({
@@ -643,6 +638,43 @@ pub(crate) fn count_classes(state: &State, entry: &Entry, timeout: Duration) -> 
     let sets = sets_for(state, entry, &view, Reader::Search).map_err(|e| e.1)?;
     counts(state, entry, &view, &sets, Reader::Search, timeout);
     Ok(())
+}
+
+/// Whether the values of `f` are the geometries of the records of `set`: it is the first step of
+/// the way to them, and leads to a geometry node or literal, not to records that have one (#2208).
+fn is_geometry(entry: &Entry, set: &ApiSet, f: &Field, view: &View) -> bool {
+    let Some(rest) = set
+        .geometry
+        .as_ref()
+        .and_then(|g| g.path())
+        .and_then(|g| g.strip_prefix(f.path.as_str()))
+    else {
+        return false;
+    };
+    let of_geosparql = matches!(&f.predicate, Some((p, false)) if matches!(
+        p.as_str().strip_prefix(GEO), Some("hasGeometry" | "hasDefaultGeometry")
+    ));
+    // The steps after it: `/<…>`, which no IRI can hold.
+    match rest.matches("/<").count() {
+        _ if of_geosparql => true,
+        0 => true,
+        // The value holds the literal: a geometry node, or a record without such a node. The
+        // classes of a few values tell; without any it is taken for a geometry, as before.
+        1 => {
+            let query = format!(
+                "SELECT ?c WHERE {{ {{ SELECT DISTINCT ?v WHERE {{ {} ?s {} ?v }} LIMIT 20 }} ?v a ?c }}",
+                set.members("?s"),
+                f.path
+            );
+            crate::ogc::run(entry, &query, Some(SETS_WAIT), view).map_or(true, |rows| {
+                rows.iter().all(|r| {
+                    matches!(&r[0], Some(Term::NamedNode(c))
+                        if c.as_str().starts_with(GEO) || c.as_str().starts_with(SF))
+                })
+            })
+        }
+        _ => false,
+    }
 }
 
 /// How the builder offers a property, and the class id a reference points to.
@@ -1162,6 +1194,8 @@ fn of_geometry(
 
 /// GeoSPARQL's functions.
 const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
+const GEO: &str = "http://www.opengis.net/ont/geosparql#";
+const SF: &str = "http://www.opengis.net/ont/sf#";
 
 /// The pattern of one condition on `?s`, with `v` for its value, and the property it shows
 /// (none for `exists`, `missing` and a geometry's type or measure). `i` numbers its other
@@ -1217,7 +1251,7 @@ fn condition<'a>(
     // A reference or an IRI contains a text in its label or its IRI (#1217): what the grid's
     // filter box of that column finds.
     if w.op == "contains" && matches!(kind, "reference" | "iri") {
-        let label = f.and_then(|f| reference(sets, f)?.label.clone());
+        let label = f.and_then(|f| label_path(sets, f));
         let text = match label {
             Some(label) => {
                 return Ok((
@@ -1541,9 +1575,7 @@ fn sparql<'a>(
     // A reference's label path, to show a label instead of its IRI; `results` reads the
     // labels afterwards, so that each label belongs to the IRI shown.
     for c in &mut columns {
-        if let Some(target) = reference(sets, c.field) {
-            c.label = target.label.clone();
-        }
+        c.label = label_path(sets, c.field);
     }
     if let Some(label) = &set.label {
         pattern.push(format!("OPTIONAL {{ ?s {label} ?label }}"));
@@ -1814,17 +1846,14 @@ pub(crate) fn values(
             body.to_string().into_bytes(),
         ));
     }
-    let geometry = set
-        .geometry
-        .as_ref()
-        .and_then(|g| g.path())
-        .is_some_and(|g| field.is_some_and(|f| g.starts_with(&f.path)));
-    // A link to another class on the geometry way lists its values like any reference (#1378).
-    if (geometry && kind != "reference") || kind == "object" {
+    // A link to other records on the geometry way lists its values like any link (#1378, #2208).
+    if kind == "object"
+        || (kind != "reference" && field.is_some_and(|f| is_geometry(entry, set, f, view)))
+    {
         return Err(HttpError(422, format!("{key} has no values to list")));
     }
     pattern.push(binds);
-    let label = field.and_then(|f| reference(&sets, f)?.label.clone());
+    let label = field.and_then(|f| label_path(&sets, f));
     if let Some(q) = params.get("q").map(|q| q.trim()).filter(|q| !q.is_empty()) {
         let text = if let Some(label) = &label {
             pattern.push(format!("OPTIONAL {{ ?v {label} ?vl }}"));
@@ -2209,25 +2238,15 @@ pub(crate) fn results(
             }
             v
         }
-        Some(Term::Literal(l)) => {
+        Some(term @ Term::Literal(l)) => {
             let dt = l.datatype().as_str();
             let number = matches!(
                 dt.strip_prefix("http://www.w3.org/2001/XMLSchema#"),
                 Some("integer" | "decimal" | "double" | "float" | "int" | "long" | "short")
             );
-            if number
-                && let Some(n) = l
-                    .value()
-                    .parse::<f64>()
-                    .ok()
-                    .and_then(serde_json::Number::from_f64)
-            {
-                if dt.ends_with("#integer")
-                    && let Ok(i) = l.value().parse::<i64>()
-                {
-                    return i.into();
-                }
-                return serde_json::Value::Number(n);
+            // With all its digits, as the REST API gives it (#2270).
+            if number && let Some(n @ serde_json::Value::Number(_)) = crate::ogc::value(term) {
+                return n;
             }
             if dt.ends_with("#boolean") {
                 return (l.value() == "true" || l.value() == "1").into();
@@ -2334,6 +2353,9 @@ fn csv_reply(class: &str, columns: &[Value], rows: &[Value], distance: bool) -> 
                 .and_then(|i| i.as_str())
                 .unwrap_or_default()
                 .to_owned(),
+            serde_json::Value::Number(n) => {
+                crate::json_number::plain(n.as_str()).unwrap_or_else(|| n.to_string())
+            }
             other => other.to_string(),
         }
     }

@@ -1856,7 +1856,7 @@ impl Run<'_> {
         let severity = format!("{SH}resultSeverity");
         let result = self
             .engine
-            .validate_report(shapes, graph_ref(data), false, &mut |t| {
+            .validate_report_checked(shapes, graph_ref(data), &[], false, &mut |t| {
                 if t.predicate.as_str() == severity {
                     let s = match &t.object {
                         tripletrail::oxigraph::model::Term::NamedNode(n) => {

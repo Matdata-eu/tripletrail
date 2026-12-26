@@ -6,6 +6,10 @@ written to a folder outside the workspace, where Cargo does not see its [patch] 
 each crate taken from this checkout instead of from the tagged release the page names. The
 program must print what the page says it prints.
 
+A block after `<!-- library-example: NAME -->` is the body of a function that gets an `engine`
+with an empty store in memory and `dir`, an empty folder. They are built as one more program,
+which runs them one after another: an example says with `assert!` what it does.
+
 Usage: .github/scripts/library-project.py
 """
 
@@ -19,13 +23,45 @@ import tomllib
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PAGE = ROOT / "docs" / "library.md"
 EXPECTED = "<urn:station>"
+# Around the examples: each gets an engine and a folder of its own.
+EXAMPLE = '''
+fn {name}(engine: &tripletrail::Engine, dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {{
+{body}
+    Ok(())
+}}
+'''
+CALL = '''    let dir = std::path::Path::new("{name}");
+    std::fs::create_dir(dir)?;
+    {name}(&tripletrail::Engine::new_tripletrail(), dir).map_err(|e| format!("{name}: {{e}}"))?;
+'''
 PACKAGE = '[package]\nname = "library-project"\nversion = "0.1.0"\nedition = "2024"\n\n'
 
 
+def marked(kind):
+    pattern = rf"<!-- {kind}: (\S+) -->\n```\w+\n(.*?)^```$"
+    return re.findall(pattern, PAGE.read_text(), re.S | re.M)
+
+
+def examples():
+    found = marked("library-example")
+    if not found:
+        sys.exit(f"{PAGE}: no library-example block")
+    functions = "".join(EXAMPLE.format(name=name, body=body) for name, body in found)
+    calls = "".join(CALL.format(name=name) for name, _ in found)
+    main = f"fn main() -> Result<(), Box<dyn std::error::Error>> {{\n{calls}    Ok(())\n}}\n"
+    return "#![allow(unused_variables)]\n" + functions + main
+
+
+def run(project, program):
+    command = ["cargo", "run", "--quiet", "--bin", program]
+    done = subprocess.run(command, cwd=project, stdout=subprocess.PIPE, text=True)
+    if done.returncode != 0:
+        sys.exit(f"The program {program} of docs/library.md does not build or run.")
+    return done.stdout.strip()
+
+
 def main():
-    blocks = dict(
-        re.findall(r"<!-- library-project: (\S+) -->\n```\w+\n(.*?)^```$", PAGE.read_text(), re.S | re.M)
-    )
+    blocks = dict(marked("library-project"))
     if set(blocks) != {"Cargo.toml", "src/main.rs"}:
         sys.exit(f"{PAGE}: expected the blocks Cargo.toml and src/main.rs, found {sorted(blocks)}")
     manifest = tomllib.loads(blocks["Cargo.toml"])
@@ -41,17 +77,17 @@ def main():
     cargo_toml = re.sub(r"^(\S+) = \{ git = .*\}$", local, blocks["Cargo.toml"], flags=re.M)
     with tempfile.TemporaryDirectory() as folder:
         project = pathlib.Path(folder)
-        (project / "src").mkdir()
+        (project / "src" / "bin").mkdir(parents=True)
         (project / "Cargo.toml").write_text(PACKAGE + cargo_toml)
         (project / "src" / "main.rs").write_text(blocks["src/main.rs"])
+        (project / "src" / "bin" / "page_examples.rs").write_text(examples())
         # The versions that the workspace is tested with; Cargo drops what the project lacks.
         (project / "Cargo.lock").write_bytes((ROOT / "Cargo.lock").read_bytes())
-        run = subprocess.run(["cargo", "run", "--quiet"], cwd=project, stdout=subprocess.PIPE, text=True)
-    if run.returncode != 0:
-        sys.exit("The project of docs/library.md does not build or run.")
-    if run.stdout.strip() != EXPECTED:
-        sys.exit(f"The program of docs/library.md printed {run.stdout!r}, not {EXPECTED}")
-    print("The project of docs/library.md builds and runs.")
+        printed = run(project, "library-project")
+        run(project, "page_examples")
+    if printed != EXPECTED:
+        sys.exit(f"The program of docs/library.md printed {printed!r}, not {EXPECTED}")
+    print("The project of docs/library.md and its examples build and run.")
 
 
 if __name__ == "__main__":

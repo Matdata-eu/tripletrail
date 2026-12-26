@@ -36,6 +36,25 @@ test("a field's editor follows dash:editor, else its values", () => {
   assert.strictEqual(forms.viewerName({}), "LiteralViewer");
 });
 
+test("a value that is not of the field's datatype is shown as text, to be corrected (#2243)", () => {
+  const got = [];
+  const said = [];
+  const box = (f, value) => forms.editor(f, { el, id: "f", value, set: (v) => got.push(v), misread: (m) => said.push(m) });
+  for (const [datatype, value] of [["decimal", "large"], ["date", "last year"], ["dateTime", "soon"]]) {
+    const input = box({ datatype }, value);
+    assert.strictEqual(input.attrs.type, "text", datatype);
+    assert.strictEqual(input.attrs.value, value);
+  }
+  // A correction is read as any number is, with a comma too; another text is not stored.
+  const change = (value) => box({ datatype: "decimal" }, "large").attrs.onchange({ target: { value, setCustomValidity: () => {} } });
+  change("8,5");
+  assert.deepStrictEqual([got, said.length], [[8.5], 0]);
+  change("larger");
+  assert.deepStrictEqual([got, said.length], [[8.5], 1]);
+  assert.strictEqual(box({ datatype: "date" }, "2026-01-02").attrs.type, "date");
+  assert.strictEqual(box({ datatype: "date" }, "").attrs.type, "date");
+});
+
 test("a number box reads a decimal comma, and says what it takes (#2226)", () => {
   const decimal = { label: "area", datatype: "decimal" };
   for (const [typed, value] of [["22,5", 22.5], [" 22.5 ", 22.5], ["-0,25", -0.25], [".5", 0.5], ["1e3", 1000], ["", ""], ["1,234", 1.234]]) {

@@ -365,7 +365,7 @@ ex:OrderShape a sh:NodeShape ;
       el("td", {}, ui.fmtTime(w.used)),
       el("td", {}, w.expires ? ui.fmtTime(w.expires) : el("span", { class: "muted" }, "kept")),
       el("td", { class: "row-actions" }, el("button", { class: "btn small danger", type: "button", onclick: () => remove(w) }, "Delete"))));
-    root.append(el("div", { class: "card table-wrap" },
+    root.append(el("div", { class: "card table-wrap", tabindex: "0", role: "region", "aria-label": "Workspaces" },
       el("table", { class: "grid" }, el("thead", {}, el("tr", {}, ...["Name", "Kept", "Files", "Triples", "Last used", "Expires", ""].map((h, i) => el("th", { class: i === 2 || i === 3 ? "num" : null }, h)))),
         el("tbody", {}, rows)),
       list.length ? null : el("p", { class: "empty muted" }, "No workspaces yet. Start a new one, or open an example.")));
