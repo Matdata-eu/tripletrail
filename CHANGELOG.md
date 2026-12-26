@@ -757,6 +757,11 @@ version by name. No change to the store format is planned between this candidate
 - A read replica logs a warning when its leader has a shape pack or own shapes, which a replica
   does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
   place that a replica takes its leader's shapes; it now says how to put them on the new leader.
+- A store on disk opens again after a lenient load (`lenient=True` in Python) of IRIs that are not
+  valid, such as one with a space, and after an update that uses them. It ended with "corrupt store
+  file", and the commits after it could not be reached. Stores in that state open now, except
+  where an IRI holds a line break or `<`. An error about a damaged log names the line, and [the
+  documentation](docs/server.md#upgrading-tripletrail) says how to correct it (#2225).
 
 ## 0.7.0 - 2026-12-23
 
