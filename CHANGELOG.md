@@ -1011,6 +1011,10 @@ version by name. No change to the store format is planned between this candidate
   vertices, among them `st:ST_Force3D`, `ST_Reverse`, `ST_Simplify`, `ST_Segmentize`,
   `ST_SnapToGrid`, `ST_EndPoint` and `ST_MakeLine`, keep the heights too. `ST_3DLength` and
   `ST_3DPerimeter` of a collection measure its lines and its polygons (#2346).
+- `st:ST_AsTWKB` without a precision keeps 5 decimals of a geometry in degrees, as PostGIS does. It
+  rounded to whole degrees (#2350).
+- `st:ST_RemoveRepeatedPoints` with a tolerance keeps the first and the last point of a line. It
+  dropped a line shorter than the tolerance, and the last point next to the one before it (#2354).
 
 ## 0.7.0 - 2026-12-23
 

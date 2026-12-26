@@ -1251,7 +1251,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_AsTWKB",
         func(|args| {
             let g = geom(args.first()?)?;
-            let precision = args.get(1).map_or(Some(0), int)?;
+            // PostGIS's default: 5 decimals for degrees, about a metre, and none for metres.
+            let default = if g.crs.is_geographic() { 5 } else { 0 };
+            let precision = args.get(1).map_or(Some(default), int)?;
             (-7..=7).contains(&precision).then_some(())?;
             // TWKB stores coordinates as integers scaled by 10^precision; infinite ones, or
             // ones too large for that, have no encoding.
