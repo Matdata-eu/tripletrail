@@ -564,10 +564,13 @@
       const dry = await call("DELETE", api + "/" + enc(ctx.iri) + "?dry=true", undefined, etag ? { "If-Match": etag } : {});
       if (dry.status !== 200) { status.textContent = "Cannot be deleted: " + (dry.text || dry.status); return; }
       const links = (dry.json && dry.json.referencedBy) || 0;
+      const stays = staysText(dry.json && dry.json.stays);
+      const linked = `${links} link${links === 1 ? "" : "s"} you can see from other resources to this record`;
       const answer = await ui.confirmDialog("Delete " + title,
         // Counted under the caller's view: links they cannot read are not in it.
-        links ? `${links} link${links === 1 ? "" : "s"} you can see from other resources to this record will be left pointing at nothing.`
-          : "No link you can see from another resource points to this record.");
+        (stays ? stays + " " : "")
+          + (!links ? "No link you can see from another resource points to this record."
+            : stays ? `${linked} will stay.` : `${linked} will be left pointing at nothing.`));
       if (!answer.ok) return;
       const r = await call("DELETE", api + "/" + enc(ctx.iri), undefined, etag ? { "If-Match": etag } : {});
       if (r.status === 204) { ui.toast("Deleted", "ok"); ctx.deleted(); return; }
@@ -587,7 +590,18 @@
     if (!ctx.iri) later();
   }
 
-  const api = { open, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
+  /** What a delete leaves of a record (#2212), from its dry run's `stays`; "" when nothing. */
+  function staysText(stays) {
+    if (!stays) return "";
+    const classes = (stays.classes || []).map((c) => c.title);
+    const last = classes.pop();
+    const as = last == null ? "" : `stays in ${classes.length ? classes.join(", ") + " and " : ""}${last}`;
+    const n = stays.values || 0;
+    const values = n ? `${n} value${n === 1 ? "" : "s"} that this form does not show` : "";
+    return `Part of the record is not deleted: it ${as && values ? `${as}, with ${values}` : as || `keeps ${values}`}.`;
+  }
+
+  const api = { open, staysText, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);

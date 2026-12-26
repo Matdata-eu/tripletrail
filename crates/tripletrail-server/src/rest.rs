@@ -2415,6 +2415,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "created": { "type": "boolean" },
             "violations": { "type": "array", "items": { "type": "object" } },
             "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the record it leaves" },
+            "stays": { "type": "object", "description": "With dry=true, for a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values" },
         },
     } } } });
     let forbidden = json!({ "description": "The write changes a graph the caller may not write, or row-level rules limit what the caller sees of the dataset (RFC 9457)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
@@ -2764,6 +2765,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "record": { "type": "object", "description": "The record as written (not for a DELETE)" },
             "violations": { "type": "array", "items": { "type": "object" }, "description": "Shape results of the record as written: flagged, not refused" },
             "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the record it leaves" },
+            "stays": { "type": "object", "description": "With dry=true, for a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values" },
             "message": { "type": "string" },
             "errors": { "type": "array", "items": { "type": "object" }, "description": "What is wrong per key (422)" },
         },
