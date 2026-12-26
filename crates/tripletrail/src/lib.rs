@@ -1530,7 +1530,8 @@ impl Engine {
         Self::from_store(tripletrail_store::Store::new())
     }
 
-    /// An engine on the tripletrail store kept in directory `dir` (created if needed).
+    /// An engine on the tripletrail store kept in directory `dir` (created if needed). `dir`
+    /// is the directory of one dataset: for a server's `--location`, `<location>/<name>`.
     pub fn open_tripletrail(dir: impl AsRef<std::path::Path>) -> Result<Self, Error> {
         let store = tripletrail_store::Store::open(dir).map_err(DatasetError::from)?;
         Ok(Self::from_store(store))
@@ -1539,7 +1540,8 @@ impl Engine {
     /// An engine on the tripletrail store in directory `dir`, opened for reading only: the
     /// checkpoint files are memory-mapped, nothing in `dir` changes, and updates and loads
     /// fail with [`tripletrail_store::StoreError::ReadOnly`]. For datasets that are published once
-    /// and only queried, e.g. a directory written by [`Engine::save`].
+    /// and only queried, e.g. a directory written by [`Engine::save`]. `dir` is the directory of
+    /// one dataset, as for [`Engine::open_tripletrail`]; any other is an error.
     pub fn open_read_only(dir: impl AsRef<std::path::Path>) -> Result<Self, Error> {
         let store = tripletrail_store::Store::open_read_only(dir).map_err(DatasetError::from)?;
         Ok(Self::from_store(store))
