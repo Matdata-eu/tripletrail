@@ -302,8 +302,8 @@ or upload them to a running server with
 The server's **Import** page (`/$/ui/import`) does the same without a command line. The
 quickest way there is **Add data** in a dataset's dialog on the **Datasets** page: drop any
 files on it. RDF files load as they are; a CSV, JSON, XML or other file opens the Import page
-with the file sent and its lift drafted, so three clicks take it from the drop to a named
-graph: the drop, **Add**, and **Add to the graph**. Several files are lifted one after the
+with the file sent and its lift drafted, so three clicks take it from the drop to the
+dataset: the drop, **Add**, and **Add to the dataset**. Several files are lifted one after the
 other (**Next file**).
 
 The page shows the file as Facade-X triples and drafts a `CONSTRUCT` that lifts it in its own
@@ -327,8 +327,15 @@ Numbers with a decimal comma (`23,689`, `1.234,56`) stay text, which cannot be c
 and the page names their columns. In a file with commas between the cells, `"1,234"` may also be a
 thousand, so there it does so only for numbers that can't be, such as `"1,5"`. Write them with a point in the file, or convert
 them in the query: `xsd:decimal(REPLACE(STR(?km), ",", "."))`.
-Edit the query, **Preview** the triples it makes, and **Add to the graph** puts them in the
-named graph you give.
+Edit the query, **Preview** the triples it makes, and choose where they go (**Into**):
+
+- *the whole dataset (default graph)*, which the page offers first while the dataset has no named
+  graphs. **Add to the dataset** puts the records with the data you have, and they are on the
+  **Records**, **Search**, **Explore** and **Map** pages at once.
+- *a graph of its own*, such as `urn:import:stations`. You can replace or remove it later without
+  touching the rest, but those pages read the default graph, so they show no records of it. They
+  say so, with the graph's name. The update `ADD <urn:import:stations> TO DEFAULT` adds them to the
+  default graph; a server started with `--union-default-graph rail` reads all graphs as one.
 
 In a spreadsheet (`.xlsx`, `.xls`, `.ods` and the like), the first row of each sheet names its
 columns. A workbook with several sheets gives a class for each, named after the sheet. Dates and
@@ -360,7 +367,7 @@ shapes, so it uses the dataset's classes and properties, and it runs its query w
 page previews it; **Back to the previous query** undoes that. The service, key and model are
 the Workbench's (AI tab, **Key and model…**). The sample and the shapes go from your browser
 to that service, never through the server, and nothing is written until you **Add to the
-graph**.
+dataset**.
 
 The file is kept in the server's memory for an hour, never on its disk, and the query can read
 only that file. Only someone who may write to the dataset can import (with `--update-token`,
@@ -387,6 +394,8 @@ curl -s -X POST "http://localhost:7878/rail/import/$id/run?graph=urn:import:stat
 ```text
 {"after":18,"before":0,"graph":"urn:import:stations"}
 ```
+
+With `graph=default` instead, the triples go into the default graph.
 
 The upload's answer also has the drafted lift: its `namespace`, the `kinds` of records with
 the class and key column of each, and the `query`:

@@ -10,7 +10,7 @@
 // Conditions hold together ("and"); "or" makes a group of which any may hold. The server turns the
 // model into SPARQL and runs it (/{ds}/search/results), shown as a table that links each row to
 // its describe page; /{ds}/search/sparql gives the query to open on the Query page.
-import { pointed } from "../core/kit.js";
+import { elsewhere, pointed } from "../core/kit.js";
 import * as Facets from "./search-facets.js";
 import * as SearchMap from "./search-map.js";
 import * as AI from "./ai.js";
@@ -739,7 +739,7 @@ function results() {
     el("button", { class: "btn small", type: "button", onclick: () => toggleSaveForm(document.getElementById("sb-save"), false) }, "Cancel"));
   const none = el("p", { class: "muted sb-none" }, sent.where.length || sent.q || sent.area
     ? `No ${c.title} matches. Remove a condition above to see more.`
-    : `There is no ${c.title} to show.`);
+    : elsewhere([c], shown.ds) || `There is no ${c.title} to show.`);
   const body = !rows.length ? none : view === "cards" ? cards(r, rows) : view === "map" ? mapView(rows, c) : table(r, rows, c);
   const shownTo = rows.length;
   const foot = rows.length ? el("div", { class: "sb-foot" },

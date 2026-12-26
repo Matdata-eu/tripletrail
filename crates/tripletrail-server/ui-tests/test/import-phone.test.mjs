@@ -94,7 +94,7 @@ test("a CSV file's separator is shown and can be changed", async (t) => {
   await separator.selectOption({ label: "semicolon" });
   await kind("Naam").waitFor({ state: "attached" });
   await page.click("#imp-run");
-  await page.locator("#imp-out h2", { hasText: "Added to urn:import:semi" }).waitFor();
+  await page.locator("#imp-out h2", { hasText: "Added to the dataset" }).waitFor();
 });
 
 for (const width of [320, 390, 1440]) {
@@ -109,6 +109,8 @@ for (const width of [320, 390, 1440]) {
     await page.locator("#imp-query").waitFor();
     // The AI box is closed at first: open it, so that its question box is measured too.
     await page.locator("#imp-ai summary").click();
+    // As is the graph's, which shows for a graph of its own.
+    await page.selectOption("#imp-into", "graph");
     const r = await page.evaluate(() => ({
       width: document.documentElement.scrollWidth,
       inner: innerWidth,

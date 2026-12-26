@@ -703,6 +703,9 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .tabulator-row.tabulator-selected { background: var(--brand-soft); }
 .tabulator-row .tabulator-cell { border-color: var(--border); }
 .tabulator .tabulator-placeholder span { color: var(--muted) !important; font-size: 13px !important; font-weight: 400 !important; }
+.records .tabulator .records-none { display: inline-block; max-width: min(64ch, calc(100vw - 72px)); white-space: normal; }
+/* The columns are wider than a phone: the message starts where the grid does. */
+@media (max-width: 700px) { .records .tabulator .tabulator-placeholder:has(.records-none) { justify-content: flex-start; padding: 0 10px; } .records .tabulator .tabulator-placeholder-contents:has(.records-none) { padding: 0; text-align: left; } }
 @media (max-width: 900px) {
   .wb { height: auto; }
   .wb-body { grid-template-columns: 1fr; }
