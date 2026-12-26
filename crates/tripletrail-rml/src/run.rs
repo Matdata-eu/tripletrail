@@ -4,12 +4,12 @@
 //! parent's join references, before any triple is made; maps without joins go straight from
 //! records to quads.
 
-use crate::RmlError;
 use crate::jsonpath::Path;
 use crate::mapping::{
     Collection, Encoding, Formulation, Gather, LogicalSource, Mapping, ObjectMap, Part, Quoted,
     SourceRef, TermMap, TermType, Value,
 };
+use crate::{Held, RmlError, go_on, term_bytes};
 use oxigraph::model::vocab::{rdf, xsd};
 use oxigraph::model::{
     BlankNode, GraphName, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, Quad, Term, Triple,
@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tripletrail_fx::sources::{self, CsvOptions, CsvRows};
 use tripletrail_fx::{FxConfig, FxError, Options};
+use tripletrail_geo::cancel;
 
 /// How many collections the Cartesian product strategy of a gather map may make for one
 /// record: each value of each item multiplies them.
@@ -154,9 +155,11 @@ pub fn run(mapping: &Mapping, loader: &dyn Loader) -> Result<Vec<Quad>, RmlError
     let mut quads = Vec::new();
     run_with(mapping, loader, &mut |q| {
         if seen.insert(q.clone()) {
+            cancel::hold(2 * quad_bytes(&q));
             quads.push(q);
         }
     })?;
+    done()?;
     Ok(quads)
 }
 
@@ -193,17 +196,39 @@ pub fn run_targets(mapping: &Mapping, loader: &dyn Loader) -> Result<TargetedQua
     plan.run(&mut |q, targets| {
         if targets.is_empty() {
             if seen[0].insert(q.clone()) {
+                cancel::hold(2 * quad_bytes(&q));
                 out.default.push(q);
             }
         } else {
             for &t in targets {
                 if seen[t + 1].insert(q.clone()) {
+                    cancel::hold(2 * quad_bytes(&q));
                     out.targets[t].push(q.clone());
                 }
             }
         }
     })?;
+    done()?;
     Ok(out)
+}
+
+/// About the bytes a quad takes.
+fn quad_bytes(q: &Quad) -> usize {
+    size_of::<Quad>()
+        + match &q.subject {
+            NamedOrBlankNode::NamedNode(n) => n.as_str().len(),
+            NamedOrBlankNode::BlankNode(b) => b.as_str().len(),
+        }
+        + q.predicate.as_str().len()
+        + term_bytes(&q.object)
+}
+
+/// An error when the last quads were too many to keep.
+fn done() -> Result<(), RmlError> {
+    if cancel::stopped_now() {
+        return Err(RmlError::Stopped);
+    }
+    Ok(())
 }
 
 /// A record of a source: a JSON value, a row of a CSV file, or an object of cells by column
@@ -327,6 +352,9 @@ fn each_csv_row(
     let headers = rows.headers.clone();
     let mut line = 1;
     while let Some(row) = rows.next_row()? {
+        if cancel::stopped() {
+            return Err(FxError::Parse(RmlError::Stopped.to_string()));
+        }
         line += 1;
         let mut cells: Vec<Option<&str>> = Vec::with_capacity(headers.len());
         cells.extend(
@@ -942,6 +970,7 @@ impl<'m> Plan<'m> {
         out: &mut Vec<Term>,
     ) -> Result<(), RmlError> {
         let mut values: Vec<Vec<Term>> = Vec::with_capacity(gather.items.len());
+        let mut held = Held::default();
         for (i, item) in gather.items.iter().enumerate() {
             let mut terms = Vec::new();
             match item {
@@ -971,7 +1000,10 @@ impl<'m> Plan<'m> {
                     let joins = self.gather_joins.borrow();
                     for k in self.keys(record, &child, base)? {
                         if let Some(found) = joins[&key].get(&k) {
-                            terms.extend(found.iter().cloned());
+                            for term in found {
+                                held.add(term_bytes(term))?;
+                                terms.push(term.clone());
+                            }
                         }
                     }
                 }
@@ -1008,6 +1040,10 @@ impl<'m> Plan<'m> {
         };
         let named = !matches!(map.value, Value::Fresh);
         for members in combinations {
+            // They wait for the last record.
+            let mut waiting = Held::default();
+            waiting.add(members.iter().map(term_bytes).sum())?;
+            waiting.keep()?;
             if members.is_empty() {
                 if !gather.allow_empty {
                     continue;
@@ -1090,9 +1126,11 @@ impl<'m> Plan<'m> {
                             if values.is_empty() {
                                 return Ok(());
                             }
-                            let mut next = Vec::with_capacity(texts.len() * values.len());
+                            let mut next = Vec::new();
+                            let mut held = Held::default();
                             for s in &texts {
                                 for (v, _) in &values {
+                                    held.add(size_of::<String>() + s.len() + v.len())?;
                                     let mut s = s.clone();
                                     match (map.term_type, map.encoding) {
                                         (TermType::Iri, Encoding::Iri) => iri_safe(v, &mut s, true),
@@ -1243,9 +1281,11 @@ impl<'m> Plan<'m> {
         for map in maps {
             terms.clear();
             self.terms(map, record, base, &mut terms)?;
-            let mut next = Vec::with_capacity(keys.len() * terms.len());
+            let mut next = Vec::new();
+            let mut held = Held::default();
             for k in &keys {
                 for t in terms.iter().filter_map(join_text) {
+                    held.add((k.len() + 1) * size_of::<String>() + t.len())?;
                     let mut k = k.clone();
                     k.push(t);
                     next.push(k);
@@ -1264,19 +1304,23 @@ impl<'m> Plan<'m> {
         // A gather map as the parent's subject adds collections to `pending`; they are the
         // parent's, not those of the record being mapped, so keep them out of it.
         let saved = std::mem::take(&mut *self.pending.borrow_mut());
+        let mut held = Held::default();
         let result = (|| {
             for record in self.records(&tm.source) {
+                go_on()?;
                 let keys = self.keys(record, maps, base)?;
                 if keys.is_empty() {
                     continue;
                 }
                 subjects.clear();
                 self.terms(&tm.subject, record, base, &mut subjects)?;
+                let bytes = subjects.iter().map(term_bytes).sum::<usize>();
                 for k in keys {
+                    held.add(bytes + k.iter().map(String::len).sum::<usize>())?;
                     index.entry(k).or_default().extend(subjects.iter().cloned());
                 }
             }
-            Ok(())
+            held.keep()
         })();
         *self.pending.borrow_mut() = saved;
         result.map(|()| index)
@@ -1335,6 +1379,7 @@ impl<'m> Plan<'m> {
                 let maps: Vec<&TermMap> = q.conditions.iter().map(|(_, p)| p).collect();
                 let mut index = RecordIndex::new();
                 for (i, record) in self.records(&quoted.source).into_iter().enumerate() {
+                    go_on()?;
                     for k in self.keys(record, &maps, base)? {
                         index.entry(k).or_default().push(i);
                     }
@@ -1352,6 +1397,7 @@ impl<'m> Plan<'m> {
         let mut sides: Vec<Vec<Triple>> = vec![Vec::new(); records];
         self.run_records(m, &mut |record, side, q, _| {
             if let Some(r) = record.filter(|r| *r < records) {
+                cancel::hold(quad_bytes(&q));
                 let t = Triple::new(q.subject, q.predicate, q.object);
                 if side {
                     sides[r].push(t);
@@ -1417,6 +1463,7 @@ impl<'m> Plan<'m> {
         for k in self.keys(record, &child, base)? {
             for &i in joins[&key].get(&k).into_iter().flatten() {
                 for qt in &made[i] {
+                    go_on()?;
                     if !out.iter().any(|o| o.reifier == qt.reifier) {
                         out.push(qt.clone());
                     }
@@ -1510,6 +1557,7 @@ impl<'m> Plan<'m> {
             let base = self.bases[t].as_ref();
             let subject_graphs: Vec<&TermMap> = tm.graphs.iter().collect();
             for (index, record) in self.records(&tm.source).into_iter().enumerate() {
+                go_on()?;
                 current.set(Some(index));
                 terms.clear();
                 sides.clear();
@@ -1625,6 +1673,7 @@ impl<'m> Plan<'m> {
                                     .find(|(end, _)| i < *end)
                                     .map_or(&[][..], |(_, t)| *t);
                                 for (g, gt) in &graphs {
+                                    go_on()?;
                                     emit(s, p, o, g, [subject_targets, pt, ot, gt], &heads, &sides);
                                 }
                             }

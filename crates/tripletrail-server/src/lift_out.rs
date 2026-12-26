@@ -180,6 +180,12 @@ impl Output {
         Ok(())
     }
 
+    /// At least so many lines, each counted once: all of them while they are few enough to be
+    /// looked up in memory.
+    pub(crate) fn at_least(&self) -> usize {
+        self.early_count
+    }
+
     /// Writes the lines to `out` and returns how many there were.
     pub(crate) fn finish(self, out: &mut dyn Write) -> io::Result<usize> {
         let Self {

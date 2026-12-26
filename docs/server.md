@@ -2077,7 +2077,8 @@ kind key naming its files (a file, a folder, or a list), relative to the `pipeli
 Every step may also have `name` (its number and kind by default), `graph` (the graph it writes or
 exports; an update names its own), `clear: true` (drop `graph` before the step, so running it
 again replaces what it wrote), `variables:` (a map of name to value that this step binds over the
-parameters, with `${name}` in a value being a parameter's value) and `timeout` (seconds). `parameters:` gives defaults for
+parameters, with `${name}` in a value being a parameter's value) and `timeout` (seconds, after which the
+step stops and fails, whatever it is at). `parameters:` gives defaults for
 parameters, which `-v name=value` overrides; they bind as for `tripletrail lift`: `?_name` is the
 literal value, `?_name_iri` the IRI, `?_name_number` the number, in lift queries, updates and
 export queries, and `${name}` in a python step's `args` and `kwargs`. `union_default_graph: true`

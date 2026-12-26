@@ -1019,6 +1019,10 @@ version by name. No change to the store format is planned between this candidate
 - A `SERVICE` call to a remote endpoint, and the reading of a source from a URL, end with their
   query: at its timeout, or when its client leaves. `SERVICE SILENT` does not hide the query's own
   timeout.
+- A `lift` step with an RML, R2RML or YARRRML mapping ends at the step's timeout, and when the
+  client leaves, as the other steps do; so do the updates of its `then`, and a mapping's SQL. It
+  also ends once it gives more triples than the dataset may hold, or when what it holds takes more
+  than the memory a query may use.
 
 ## 0.7.0 - 2026-12-23
 
