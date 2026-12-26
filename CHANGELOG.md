@@ -985,6 +985,10 @@ version by name. No change to the store format is planned between this candidate
 - An update (or a query on the evaluator) that joins on a value computed with `BIND`, such as each
   stop of a trip with the next one by sequence number + 1, no longer reads every resource with
   that number for each row. With 3,000 trips of 20 stops the update did not finish in 50 s (#2231).
+- A query with an `OFFSET` that hits its timeout or its memory limit answers `503`, as without
+  `OFFSET`, and an update with one fails. It gave no rows, or too few, and that answer was kept in the
+  result cache. An error inside `EXISTS`, `NOT EXISTS` or `MINUS` (such as a limit, or a `SERVICE`
+  that fails) now ends the query too.
 
 ## 0.7.0 - 2026-12-23
 

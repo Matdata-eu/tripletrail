@@ -169,6 +169,11 @@ version the rest of the workspace uses).
    a key and a variable made by `BIND` looked its triple patterns up for each row (#494), also
    when the variable's value is shared by thousands of rows and the key by a few. It asks
    `sparopt::hash_join_is_cheaper` first.
+28. **An error is not the end of the rows** (#2342, `src/eval.rs`): `OFFSET` skips rows only, and
+   passes the first error on; it skipped a timeout or the memory limit too, and the query then had
+   no rows. An error in the pattern of an `EXISTS` ends the query (`CancellationToken::fail`,
+   given out by `Refusing`), where it counted as a row, and so does any error of the right side
+   of a `MINUS`, where only the limits did.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`
