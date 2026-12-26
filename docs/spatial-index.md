@@ -301,7 +301,7 @@ index looks at the other CRSs' geometries too, in that one tree:
   ETRS89-LAEA far from its centre): a distance test across CRSs searches the entries of each
   CRS in the frame apart, the box grown by the margin in the coordinates the distance is
   measured in and then taken into the frame, so no fixed allowance is needed. In Mercator
-  and equidistant cylindrical,
+  and the other projections of the whole world,
   where metres are measured on the ground, the margin is widened by the projection's scale at
   the latitude it reaches (#1795). Trees of CRSs with
   no transform are searched as before: the box transformed into theirs, when it can be.
