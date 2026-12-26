@@ -1180,6 +1180,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   record (the links you can see: those you may not read are not counted). A record of two classes,
   such as a room that is also a space, goes from both, with its geometry. When it has values that
   the form does not show, those stay, and the dialog says so before you delete.
+  A nested object, such as an address without an IRI of its own, goes with the record; one that
+  another record links to as well stays, and the dialog says that too.
 - The geometry is a WKT box with a map under it. Type the WKT in WGS 84, longitude then
   latitude, and the map follows it; a WKT that cannot be read is named next to the box, and Save
   writes nothing until it can. On the map, **Point**, **Line** and **Polygon** draw a new part

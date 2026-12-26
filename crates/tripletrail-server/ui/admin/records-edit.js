@@ -578,7 +578,7 @@
         // Counted under the caller's view: links they cannot read are not in it.
         (stays ? stays + " " : "")
           + (!links ? "No link you can see from another resource points to this record."
-            : stays ? `${linked} will stay.` : `${linked} will be left pointing at nothing.`));
+            : recordStays(dry.json.stays) ? `${linked} will stay.` : `${linked} will be left pointing at nothing.`));
       if (!answer.ok) return;
       const r = await call("DELETE", api + "/" + enc(ctx.iri), undefined, etag ? { "If-Match": etag } : {});
       if (r.status === 204) { ui.toast("Deleted", "ok"); ctx.deleted(); return; }
@@ -598,6 +598,9 @@
     if (!ctx.iri) later();
   }
 
+  /** Whether a delete leaves the record itself, in another class or with values. */
+  const recordStays = (stays) => !!stays && ((stays.classes || []).length > 0 || stays.values > 0);
+
   /** What a delete leaves of a record (#2212), from its dry run's `stays`; "" when nothing. */
   function staysText(stays) {
     if (!stays) return "";
@@ -606,10 +609,14 @@
     const as = last == null ? "" : `stays in ${classes.length ? classes.join(", ") + " and " : ""}${last}`;
     const n = stays.values || 0;
     const values = n ? `${n} value${n === 1 ? "" : "s"} that this form does not show` : "";
-    return `Part of the record is not deleted: it ${as && values ? `${as}, with ${values}` : as || `keeps ${values}`}.`;
+    const m = stays.nested || 0;
+    return [
+      recordStays(stays) ? `Part of the record is not deleted: it ${as && values ? `${as}, with ${values}` : as || `keeps ${values}`}.` : "",
+      m ? `${m} nested object${m === 1 ? "" : "s"} of the record ${m === 1 ? "is" : "are"} not deleted: something else links to ${m === 1 ? "it" : "them"}, or you may not change all of ${m === 1 ? "it" : "them"}.` : "",
+    ].filter(Boolean).join(" ");
   }
 
-  const api = { open, staysText, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
+  const api = { open, staysText, recordStays, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);

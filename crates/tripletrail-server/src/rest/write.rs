@@ -251,14 +251,14 @@ pub(crate) fn flagged_write(
         });
         if request.method == Method::Delete {
             answer["referencedBy"] = referenced_by(entry, &named, timeout, view)?.into();
-            if let Some(stays) = &plan.stays {
-                answer["stays"] = stays.clone();
-            }
         } else {
             let inferred = inferred_values(entry, set, &named, view)?;
             if !inferred.is_empty() {
                 answer["inferred"] = inferred.into();
             }
+        }
+        if let Some(stays) = &plan.stays {
+            answer["stays"] = stays.clone();
         }
         return Ok(Reply::bytes(
             200,
@@ -342,7 +342,8 @@ pub(crate) struct Plan {
     target: GraphName,
     /// The shape results of the record as it would be (none for a delete).
     pub(crate) violations: Vec<Value>,
-    /// What a delete leaves of the record: the classes it stays in and its number of values.
+    /// What a delete leaves of the record: the classes it stays in and its number of values. Of any
+    /// write, the nested blank nodes that it unlinks from the record and that stay (`nested`).
     pub(crate) stays: Option<Value>,
 }
 
@@ -615,7 +616,8 @@ pub(crate) fn plan(
     // The triples the write takes away (by graph) and adds.
     let mut removed: Vec<(GraphName, Triple)> = Vec::new();
     let mut added: Vec<Triple> = Vec::new();
-    // The embedded blank nodes whose links the write takes away.
+    // The blank nodes whose links the write takes away, embedded or not (#2412): `goes` holds one
+    // that no read shows only for a DELETE, or a key set to null.
     let mut blanks: Vec<BlankNode> = Vec::new();
     let subject_term: Term = named.clone().into();
     let reading = Reading {
@@ -737,10 +739,7 @@ pub(crate) fn plan(
             if !goes.contains(&held_value(&q, *inverse)) {
                 continue;
             }
-            if let (Term::BlankNode(b), false) = (&q.object, inverse)
-                && (field.embed.is_some()
-                    || (op.method == Method::Delete && is_geometry(store, b.as_ref().into())?))
-            {
+            if let (Term::BlankNode(b), false) = (&q.object, inverse) {
                 blanks.push(b.clone());
             }
             removed.push((q.graph_name, Triple::new(q.subject, q.predicate, q.object)));
@@ -787,11 +786,11 @@ pub(crate) fn plan(
             &mut added,
         )?;
     }
-    // An embedded blank node goes with its link when nothing else links to it: its triples,
+    // A nested blank node goes with its link when nothing else links to it: its triples,
     // and those of the blank nodes below it that go too.
     let writable = |g: GraphNameRef<'_>| options.writable.as_ref().is_none_or(|w| w.contains(g));
-    let mut dropped = if blanks.is_empty() {
-        Vec::new()
+    let (mut dropped, nested) = if blanks.is_empty() {
+        (Vec::new(), 0)
     } else {
         orphans(store, &named, &removed, blanks, &|g| {
             readable(g) && writable(g)
@@ -816,6 +815,13 @@ pub(crate) fn plan(
         }
         _ if !exists => added.push(Triple::new(named.clone(), rdf::TYPE, set.class.clone())),
         _ => {}
+    }
+    if nested > 0 {
+        let stays = stays.get_or_insert_with(|| match op.method {
+            Method::Delete => json!({ "classes": [], "values": 0 }),
+            _ => json!({}),
+        });
+        stays["nested"] = nested.into();
     }
     // A record that breaks its shapes is written all the same, with the violations flagged
     // in the answer: the shapes describe the data, they do not stand guard over it.
@@ -926,7 +932,7 @@ fn is_geometry(
 }
 
 /// The quads of the geometry nodes with an IRI that only the links `removed` of the record lead
-/// to (#2212), when the caller `may` change all of them. A blank one goes as other embedded
+/// to (#2212), when the caller `may` change all of them. A blank one goes as other nested
 /// objects do ([`orphans`]).
 fn own_geometries(
     store: &tripletrail::store::Dataset,
@@ -1408,26 +1414,27 @@ pub(crate) fn writer(dataset: u64) -> Arc<Mutex<()>> {
     )
 }
 
-/// The most blank nodes one write looks at below the embedded blank nodes it unlinks.
+/// The most blank nodes one write looks at below the blank nodes it unlinks.
 const MAX_BELOW: usize = 100_000;
 
 /// The quads of the blank nodes that `links` (the record's triples the write removes) leave
 /// unlinked: of `blanks`, and of the blank nodes below them, those that nothing else links
 /// to, in any graph, once those links and the quads of the other unlinked blank nodes are
 /// gone (so a cycle among them goes too). A blank node with a quad in a graph where `may`
-/// says no stays, with the blank nodes it links to.
+/// says no stays, with the blank nodes it links to. Beside the quads, how many of `blanks` stay.
 fn orphans(
     store: &tripletrail::store::Dataset,
     record: &NamedNode,
     links: &[(GraphName, Triple)],
     blanks: Vec<BlankNode>,
     may: &dyn Fn(GraphNameRef<'_>) -> bool,
-) -> Result<Vec<(GraphName, Triple)>, HttpError> {
+) -> Result<(Vec<(GraphName, Triple)>, usize), HttpError> {
     let failed = |e| HttpError::from(tripletrail::Error::from(e));
     let links: HashSet<(&GraphName, &Triple)> = links.iter().map(|(g, t)| (g, t)).collect();
     // The blank nodes below, with their quads out and in.
     let mut out: HashMap<BlankNode, Vec<Quad>> = HashMap::new();
     let mut into: HashMap<BlankNode, Vec<Quad>> = HashMap::new();
+    let unlinked: HashSet<BlankNode> = blanks.iter().cloned().collect();
     let mut next = blanks;
     while let Some(b) = next.pop() {
         if out.contains_key(&b) {
@@ -1437,7 +1444,7 @@ fn orphans(
             return Err(HttpError(
                 413,
                 format!(
-                    "The embedded objects this write unlinks reach more than {MAX_BELOW} blank nodes: change them with SPARQL"
+                    "The nested objects this write unlinks reach more than {MAX_BELOW} blank nodes: change them with SPARQL"
                 ),
             ));
         }
@@ -1494,7 +1501,8 @@ fn orphans(
         })
         .collect();
     dropped.sort_by_cached_key(|(g, t)| (g.to_string(), t.to_string()));
-    Ok(dropped)
+    let stay = unlinked.iter().filter(|b| !going.contains(*b)).count();
+    Ok((dropped, stay))
 }
 
 /// An IRI or blank node as a subject.

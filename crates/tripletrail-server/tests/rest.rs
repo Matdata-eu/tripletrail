@@ -4356,6 +4356,97 @@ fn a_violation_is_told_in_the_readers_language() {
 
 /// #2212: a delete takes the whole record, also from its other classes and with the geometry that
 /// only it had; what it leaves, the dry run tells.
+/// A nested blank node without a type or a shape goes with its record, or with its key (#2412).
+#[test]
+fn a_delete_takes_nested_nodes_without_a_type() {
+    let dir = tripletrail_testdir::tempdir("rest-delete-nested");
+    let engine = Engine::new_tripletrail();
+    let record = |id: &str| {
+        format!(
+            "ex:{id} a ex:Customer ; ex:name \"{id}\" ;\n\
+               ex:address [ a ex:Address ; ex:city \"Delft\" ] ;\n\
+               ex:contact [ ex:phone \"015\" ; ex:at [ ex:hour 9 ] ] ; ex:tags ( \"a\" \"b\" ) .\n"
+        )
+    };
+    let ttl = format!(
+        "@prefix ex: <http://example.com/> .\n{}{}\
+         ex:c3 a ex:Customer ; ex:name \"c3\" ; ex:contact _:both .\n\
+         ex:c4 a ex:Customer ; ex:name \"c4\" ; ex:contact _:both .\n\
+         _:both ex:phone \"016\" .\n",
+        record("c1"),
+        record("c2"),
+    );
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let count = |pattern: &str| -> usize {
+        let r = ureq::get(&format!("{base}/kg/query"))
+            .query(
+                "query",
+                &format!("PREFIX ex: <http://example.com/> SELECT * {{ {pattern} }}"),
+            )
+            .set("Accept", "application/sparql-results+json")
+            .call()
+            .unwrap();
+        let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+        v["results"]["bindings"].as_array().unwrap().len()
+    };
+    let one = |id: &str| format!("{base}/kg/api/v1/Customer/http%3A%2F%2Fexample.com%2F{id}");
+    let dry = |id: &str| format!("{}?dry=true", one(id));
+
+    // A key set to null: its node goes, with the one below it.
+    let null = json!({ "contact": null });
+    let (status, answer) = send("PATCH", &dry("c1"), Some(&null));
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer.get("stays").is_none(), "{answer}");
+    let (status, answer) = send("PATCH", &one("c1"), Some(&null));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(count("?s ex:phone \"015\""), 1, "only c2's is left");
+    assert_eq!(count("?s ex:hour ?h"), 1);
+
+    // The records: nothing of them is left, lists included.
+    for id in ["c1", "c2"] {
+        let (status, answer) = send("DELETE", &dry(id), None);
+        assert_eq!(status, 200, "{answer}");
+        assert!(answer.get("stays").is_none(), "{answer}");
+        assert_eq!(send("DELETE", &one(id), None).0, 204);
+    }
+    assert_eq!(count("?s ?p ?o"), 7, "the triples of c3 and c4");
+
+    // A node that another record links to stays, and the dry run says so.
+    let (status, answer) = send("PATCH", &dry("c3"), Some(&null));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["stays"], json!({ "nested": 1 }), "{answer}");
+    let (status, answer) = send("DELETE", &dry("c3"), None);
+    assert_eq!(status, 200, "{answer}");
+    let stays = json!({ "classes": [], "values": 0, "nested": 1 });
+    assert_eq!(answer["stays"], stays, "{answer}");
+    let (status, answer) = send(
+        "POST",
+        &format!("{base}/kg/api/batch?dry=true"),
+        Some(
+            &json!({ "operations": [{ "method": "DELETE", "dataset": "Customer", "id": "http://example.com/c3" }] }),
+        ),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["results"][0]["stays"], stays, "{answer}");
+    assert_eq!(send("DELETE", &one("c3"), None).0, 204);
+    assert_eq!(count("?s ex:phone \"016\""), 1);
+    assert_eq!(send("DELETE", &one("c4"), None).0, 204);
+    assert_eq!(count("?s ?p ?o"), 0);
+}
+
 #[test]
 fn a_delete_takes_the_whole_record() {
     let dir = tripletrail_testdir::tempdir("rest-delete-whole");
