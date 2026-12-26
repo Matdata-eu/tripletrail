@@ -203,3 +203,6 @@ again, and check the tests.
 27. **`+` keeps its operands in order** (#1340, from sparopt 0.3.10, in `src/algebra.rs`): the
     normalizer ordered them by hash, as for `*`, but `+` is not commutative on every pair of
     types. The rest of 0.3.10 is a comment's formatting.
+28. **`hash_join_is_cheaper`** (#2231, in `src/optimizer.rs`): with estimates from the data, what a
+    chain of triple patterns reads when it is looked up for each row of the other side, against
+    a hash join on the keys. spareval asks it before it looks a chain up per row.
