@@ -75,6 +75,9 @@ version by name. No change to the store format is planned between this candidate
 
 ### Changed
 
+- **Rust projects that take the `tripletrail` crate from Git** need two more lines under
+  `[patch.crates-io]`, for `oxjsonld` and `i_overlay`; without them the build stops. See
+  [Using TripleTrail as a library](docs/library.md#add-it-to-your-project).
 - **An admin limited to some `datasets` administers those datasets only**, as their `admins` do. The
   Access page and everything else server-wide need an admin without that limit, and the last such
   admin key cannot be revoked. See
