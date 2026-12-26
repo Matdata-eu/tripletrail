@@ -613,6 +613,59 @@ fn overlay() {
                 ),
                 Some("GEOMETRYCOLLECTION(LINESTRING(0 0,5 0),LINESTRING(5 0,10 0,10 10))"),
             ),
+            // A polygon by a line; one that doesn't cut it through, or an empty one, leaves it whole.
+            (
+                format!(
+                    "st:ST_NumGeometries(st:ST_Split({}, {}))",
+                    wkt("POLYGON((0 0,10 0,10 10,0 10,0 0),(4 4,6 4,6 6,4 6,4 4))"),
+                    wkt("MULTILINESTRING((-1 5,11 5),(2 -1,2 11))")
+                ),
+                Some("4"),
+            ),
+            (
+                format!(
+                    "st:ST_Area(st:ST_Split({}, {}))",
+                    wkt("POLYGON((0 0,10 0,10 10,0 10,0 0))"),
+                    wkt("LINESTRING(-1 5,5 5)")
+                ),
+                Some("100"),
+            ),
+            (
+                format!(
+                    "st:ST_NumGeometries(st:ST_Split({}, {}))",
+                    wkt("POLYGON((0 0,10 0,10 10,0 10,0 0))"),
+                    wkt("LINESTRING EMPTY")
+                ),
+                Some("1"),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Split({}, {}))",
+                    wkt("POLYGON((0 0,10 0,10 10,0 10,0 0))"),
+                    wkt("POINT(5 5)")
+                ),
+                None,
+            ),
+            // A flat box.
+            (
+                format!(
+                    "st:ST_AsText(st:ST_Envelope({}))",
+                    wkt("LINESTRING(3 1,1 1)")
+                ),
+                Some("LINESTRING(1 1,3 1)"),
+            ),
+            (
+                format!("st:ST_AsText(st:ST_Envelope({}))", wkt("POINT(3 1)")),
+                Some("POINT(3 1)"),
+            ),
+            // Four pieces around a hole.
+            (
+                format!(
+                    "st:ST_NumGeometries(st:ST_Subdivide({}, 5))",
+                    wkt("POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2))")
+                ),
+                Some("4"),
+            ),
             (
                 format!(
                     "st:ST_AsText(st:ST_Node({}))",

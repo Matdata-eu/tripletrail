@@ -293,6 +293,58 @@ fn split_line(l: &LineString<f64>, cuts: &[Coord<f64>], eps: f64) -> Vec<LineStr
     pieces
 }
 
+/// The pieces that `blade` cuts `g` into: lines by anything, polygons by lines only. `None` when
+/// there is nothing to cut that way.
+fn split(g: &Geometry<f64>, blade: &Geometry<f64>, out: &mut Vec<Geometry<f64>>) -> Option<()> {
+    let (lines, areas) = (lines_of(g), polygons_of(g));
+    (!lines.is_empty() || !areas.is_empty()).then_some(())?;
+    if !lines.is_empty() {
+        let cuts: Vec<Coord<f64>> = match blade {
+            Geometry::Point(_) | Geometry::MultiPoint(_) => blade.coords_iter().collect(),
+            other => {
+                let blade = segments(other);
+                (!blade.is_empty()).then_some(())?;
+                let own: Vec<Line<f64>> = lines.iter().flat_map(|l| l.lines()).collect();
+                crossings(&own, &blade)
+            }
+        };
+        let size = g.bounding_rect().map_or(1.0, |r| r.width().max(r.height()));
+        let eps = 1e-9 * size.max(1.0);
+        let pieces = lines.iter().flat_map(|l| split_line(l, &cuts, eps));
+        out.extend(pieces.map(Geometry::LineString));
+    }
+    if !areas.is_empty() {
+        let cuts = lines_of(blade);
+        (!cuts.is_empty() && polygons_of(blade).is_empty()).then_some(())?;
+        for area in areas {
+            out.extend(
+                split_polygon(area, &cuts)
+                    .into_iter()
+                    .map(Geometry::Polygon),
+            );
+        }
+    }
+    Some(())
+}
+
+/// The faces that the rings of a polygon and the lines form inside the polygon.
+fn split_polygon(p: Polygon<f64>, cuts: &[LineString<f64>]) -> Vec<Polygon<f64>> {
+    use geo::{Contains, InteriorPoint, Intersects};
+    let near = |l: &&LineString<f64>| p.bounding_rect().is_some_and(|r| r.intersects(*l));
+    let cuts: Vec<LineString<f64>> = cuts.iter().filter(near).cloned().collect();
+    if cuts.is_empty() {
+        return vec![p];
+    }
+    let rings = std::iter::once(p.exterior()).chain(p.interiors()).cloned();
+    let all = MultiLineString(rings.chain(cuts).collect());
+    let faces = crate::postgis_shapes::polygonize(&all.into());
+    let faces: Vec<Polygon<f64>> = polygons_of(&faces)
+        .into_iter()
+        .filter(|f| f.interior_point().is_some_and(|at| p.contains(&at)))
+        .collect();
+    if faces.is_empty() { vec![p] } else { faces }
+}
+
 /// Points where segments of `a` and `b` cross or touch (shared stretches give their ends).
 fn crossings(a: &[Line<f64>], b: &[Line<f64>]) -> Vec<Coord<f64>> {
     let mut out = Vec::new();
@@ -399,24 +451,64 @@ fn clip_to(g: &Geometry<f64>, r: Rect<f64>, first: bool) -> Vec<Geometry<f64>> {
     out
 }
 
-fn subdivide(g: Geometry<f64>, max: usize, depth: usize, out: &mut Vec<Geometry<f64>>) {
+/// The place to cut a geometry at along one axis, from `lo` to `hi`: the middle, or for a polygon
+/// the corner nearest to it, so that a cut goes along edges where it can. A polygon with most of
+/// its corners in holes is cut at a corner of the largest hole.
+fn cut_place(g: &Geometry<f64>, along: fn(&Coord<f64>) -> f64, lo: f64, hi: f64) -> f64 {
+    use geo::Area;
+    let middle = f64::midpoint(lo, hi);
+    let Geometry::Polygon(p) = g else {
+        return middle;
+    };
+    let area = |r: &&LineString<f64>| Polygon::new((*r).clone(), Vec::new()).unsigned_area();
+    let mut ring = p.exterior();
+    if p.coords_count() >= 2 * ring.0.len()
+        && let Some(hole) = p
+            .interiors()
+            .iter()
+            .max_by(|a, b| area(a).total_cmp(&area(b)))
+    {
+        ring = hole;
+    }
+    let near = |at: f64| (at - middle).abs();
+    ring.0
+        .iter()
+        .map(along)
+        .min_by(|a, b| near(*a).total_cmp(&near(*b)))
+        .filter(|at| lo < *at && *at < hi)
+        .unwrap_or(middle)
+}
+
+fn subdivide(mut g: Geometry<f64>, max: usize, depth: usize, out: &mut Vec<Geometry<f64>>) {
     if g.coords_count() <= max || depth > 50 {
         out.push(g);
         return;
     }
+    // Each member on its own, so that one is not cut because of another.
+    if !matches!(g, Geometry::MultiPoint(_)) {
+        let mut members = parts(&g);
+        if members.len() > 1 {
+            for member in members {
+                subdivide(member, max, depth, out);
+            }
+            return;
+        }
+        let Some(only) = members.pop() else { return };
+        g = only;
+    }
     let Some(r) = g.bounding_rect() else { return };
     let (lo, hi) = (r.min(), r.max());
-    let halves = if r.width() >= r.height() {
-        let mid = (lo.x + hi.x) / 2.0;
+    let halves = if r.width() > r.height() {
+        let x = cut_place(&g, |c| c.x, lo.x, hi.x);
         [
-            Rect::new(lo, Coord { x: mid, y: hi.y }),
-            Rect::new(Coord { x: mid, y: lo.y }, hi),
+            Rect::new(lo, Coord { x, y: hi.y }),
+            Rect::new(Coord { x, y: lo.y }, hi),
         ]
     } else {
-        let mid = (lo.y + hi.y) / 2.0;
+        let y = cut_place(&g, |c| c.y, lo.y, hi.y);
         [
-            Rect::new(lo, Coord { x: hi.x, y: mid }),
-            Rect::new(Coord { x: lo.x, y: mid }, hi),
+            Rect::new(lo, Coord { x: hi.x, y }),
+            Rect::new(Coord { x: lo.x, y }, hi),
         ]
     };
     for (i, h) in halves.into_iter().enumerate() {
@@ -2174,26 +2266,12 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            let lines = lines_of(&a.geometry);
-            (!lines.is_empty() && polygons_of(&a.geometry).is_empty()).then_some(())?;
-            let cuts: Vec<Coord<f64>> = match &b.geometry {
-                Geometry::Point(_) | Geometry::MultiPoint(_) => b.geometry.coords_iter().collect(),
-                other => {
-                    let blade = segments(other);
-                    (!blade.is_empty()).then_some(())?;
-                    let own: Vec<Line<f64>> = lines.iter().flat_map(|l| l.lines()).collect();
-                    crossings(&own, &blade)
-                }
-            };
-            let eps = 1e-9
-                * a.geometry
-                    .bounding_rect()
-                    .map_or(1.0, |r| r.width().max(r.height()).max(1.0));
-            let pieces: Vec<Geometry<f64>> = lines
-                .iter()
-                .flat_map(|l| split_line(l, &cuts, eps))
-                .map(Geometry::LineString)
-                .collect();
+            let mut pieces = Vec::new();
+            if b.geometry.is_empty() {
+                pieces.extend(parts(&a.geometry));
+            } else {
+                split(&a.geometry, &b.geometry, &mut pieces)?;
+            }
             out(
                 Geometry::GeometryCollection(GeometryCollection(pieces)),
                 &a.crs,

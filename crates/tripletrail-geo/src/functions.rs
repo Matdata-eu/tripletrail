@@ -1516,11 +1516,14 @@ pub fn function_table() -> FunctionTable {
     let envelope: Func = func(|args| {
         let [a] = args else { return None };
         let g = geom(a)?;
-        Some(literal_like(
-            &Geometry::Polygon(g.geometry.bounding_rect()?.to_polygon()),
-            &g.crs,
-            a,
-        ))
+        let r = g.geometry.bounding_rect()?;
+        // A flat box is a line, and that of one place a point, as in PostGIS (#2392).
+        let shape = match (r.width() == 0.0, r.height() == 0.0) {
+            (true, true) => Geometry::Point(r.min().into()),
+            (false, false) => Geometry::Polygon(r.to_polygon()),
+            _ => Geometry::LineString(LineString(vec![r.min(), r.max()])),
+        };
+        Some(literal_like(&shape, &g.crs, a))
     });
     add(GEOF, "envelope", Arc::clone(&envelope));
     add(ST, "ST_Envelope", envelope);
