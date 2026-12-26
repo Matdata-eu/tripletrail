@@ -704,8 +704,8 @@ pub fn coverage_clean(parts: &[Geometry<f64>], gap_width: f64) -> Vec<Geometry<f
     let mut taken = MultiPolygon::<f64>(Vec::new());
     for g in parts {
         let mp = MultiPolygon(polygons_of(g));
-        let own = mp.difference(&taken);
-        taken = taken.union(&mp);
+        let own = crate::effort::difference(&mp, &taken);
+        taken = crate::effort::union(&taken, &mp);
         cleaned.push(own);
     }
     if gap_width > 0.0 {

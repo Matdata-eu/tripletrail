@@ -12,7 +12,7 @@ use geo::{BoundingRect, Rect};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
-use tripletrail::geo::{Geom, parse_wkt_literal_uncached};
+use tripletrail::geo::{Geom, cancel, parse_wkt_literal_uncached};
 use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
 
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
@@ -374,50 +374,51 @@ impl Index {
                 None => v > 0.5,
             })
         };
-        let mut out = Vec::new();
-        let mut point;
-        for i in candidates {
-            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-                return Err(HttpError(503, crate::TIMED_OUT.to_owned()));
-            }
-            let Some(r) = boxes[i as usize] else {
-                continue;
-            };
-            // Disjoint: a feature whose box misses the area's meets it with none of its
-            // geometries.
-            if test.disjoint && !meet(&r, &area_box) {
-                out.push(i);
-                continue;
-            }
-            // A feature of one point has no shapes: its box is the point.
-            let geometries: &[Arc<Geom>] = match self.shapes.get(&i) {
-                Some(all) => all,
-                None => {
-                    let at = r.min();
-                    let Some(g) = parse(&format!("POINT({:?} {:?})", at.x, at.y)) else {
-                        return Ok(None);
-                    };
-                    point = [g];
-                    &point
+        crate::area::bounded(deadline, || {
+            let mut out = Vec::new();
+            let mut point;
+            for i in candidates {
+                // [`bounded`] gives the error.
+                if cancel::stopped_now() {
+                    break;
                 }
-            };
-            let mut any = false;
-            for g in geometries {
-                match holds(g) {
-                    Some(true) => {
-                        any = true;
-                        break;
+                let Some(r) = boxes[i as usize] else {
+                    continue;
+                };
+                // Disjoint: a feature whose box misses the area's meets it with none of its
+                // geometries.
+                if test.disjoint && !meet(&r, &area_box) {
+                    out.push(i);
+                    continue;
+                }
+                // A feature of one point has no shapes: its box is the point.
+                let geometries: &[Arc<Geom>] = match self.shapes.get(&i) {
+                    Some(all) => all,
+                    None => {
+                        let at = r.min();
+                        let g = parse(&format!("POINT({:?} {:?})", at.x, at.y))?;
+                        point = [g];
+                        &point
                     }
-                    Some(false) => {}
-                    None => return Ok(None),
+                };
+                let mut any = false;
+                for g in geometries {
+                    match holds(g) {
+                        Some(true) => {
+                            any = true;
+                            break;
+                        }
+                        Some(false) => {}
+                        None => return None,
+                    }
+                }
+                // Disjoint: none of them meets the area (the test is `sfIntersects`).
+                if any != test.disjoint {
+                    out.push(i);
                 }
             }
-            // Disjoint: none of them meets the area (the test is `sfIntersects`).
-            if any != test.disjoint {
-                out.push(i);
-            }
-        }
-        Ok(Some(out))
+            Some(out)
+        })
     }
 
     /// The grid of the boxes (#557), made on the first call: empty without boxes.

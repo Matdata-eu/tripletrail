@@ -11,6 +11,7 @@ mod accessor;
 mod crs;
 mod csg;
 mod dggs;
+mod effort;
 mod fast;
 mod file_crs;
 pub mod formats;
@@ -54,6 +55,7 @@ pub use crs::{
     uses_bd72_grid,
 };
 pub use dggs::H3_LITERAL;
+pub use effort::MOST as MOST_FOR_AN_OPERATION;
 pub use file_crs::{crs_of_name, crs_of_prj};
 pub use functions::{
     Func, FunctionTable, GEOF, ST, function, function_table, line_metres, register, register_with,

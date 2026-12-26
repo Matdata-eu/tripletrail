@@ -2,6 +2,7 @@
 //! affine transforms, measures and CRS handling. Semantics follow PostGIS for `geometry`
 //! (planar, in the units of the CRS) unless a function says otherwise.
 
+use crate::cancel;
 use crate::functions::{
     Func, FunctionTable, GEOF, ST, boolean, double, func, geom, integer, nothing_near, num,
     one_space,
@@ -9,7 +10,7 @@ use crate::functions::{
 use crate::literal::{Crs, crs_from_iri, wkt_literal};
 use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geodesic};
 use geo::{
-    BooleanOps, BoundingRect, ChaikinSmoothing, Closest, ClosestPoint, Coord, CoordsIter, Geometry,
+    BoundingRect, ChaikinSmoothing, Closest, ClosestPoint, Coord, CoordsIter, Geometry,
     GeometryCollection, HausdorffDistance, InteriorPoint, Line, LineString, LinesIter, MapCoords,
     MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw,
     Validation, orient::Direction,
@@ -193,6 +194,9 @@ fn max_distance(a: &Geometry<f64>, b: &Geometry<f64>) -> f64 {
     let (pa, pb) = (points(a), points(b));
     let mut best: f64 = 0.0;
     for p in &pa {
+        if cancel::stopped() {
+            break;
+        }
         for q in &pb {
             best = best.max((p.x - q.x).hypot(p.y - q.y));
         }
@@ -222,11 +226,17 @@ fn shortest_line(a: &Geometry<f64>, b: &Geometry<f64>) -> Option<Line<f64>> {
         }
     };
     for c in points(a) {
+        if cancel::stopped() {
+            break;
+        }
         if let Some(q) = closest_on(b, Point(c)) {
             consider(Point(c), q, false);
         }
     }
     for c in points(b) {
+        if cancel::stopped() {
+            break;
+        }
         if let Some(q) = closest_on(a, Point(c)) {
             consider(Point(c), q, true);
         }
@@ -742,12 +752,20 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             }
             let clip = b.geometry.bounding_rect()?.to_polygon();
             let result = match &g.geometry {
-                Geometry::Polygon(p) => Geometry::MultiPolygon(p.intersection(&clip)),
-                Geometry::MultiPolygon(p) => Geometry::MultiPolygon(p.intersection(&clip)),
-                Geometry::LineString(l) => {
-                    Geometry::MultiLineString(clip.clip(&MultiLineString(vec![l.clone()]), false))
+                Geometry::Polygon(p) => {
+                    Geometry::MultiPolygon(crate::effort::intersection(p, &clip))
                 }
-                Geometry::MultiLineString(l) => Geometry::MultiLineString(clip.clip(l, false)),
+                Geometry::MultiPolygon(p) => {
+                    Geometry::MultiPolygon(crate::effort::intersection(p, &clip))
+                }
+                Geometry::LineString(l) => Geometry::MultiLineString(crate::effort::clip(
+                    &clip,
+                    &MultiLineString(vec![l.clone()]),
+                    false,
+                )),
+                Geometry::MultiLineString(l) => {
+                    Geometry::MultiLineString(crate::effort::clip(&clip, l, false))
+                }
                 _ => return None,
             };
             out(result, &g.crs)
@@ -1098,14 +1116,16 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 [a, b, Term::Literal(p)] => {
                     let (a, b) = (geom(a)?, geom(b)?);
                     one_space(&a, &b).then_some(())?;
-                    use geo::Relate;
-                    return boolean(a.geometry.relate(&b.geometry).matches(p.value()).ok()?);
+                    return boolean(
+                        crate::effort::relate(&a.geometry, &b.geometry)
+                            .matches(p.value())
+                            .ok()?,
+                    );
                 }
                 _ => return None,
             };
             one_space(&a, &b).then_some(())?;
-            use geo::Relate;
-            let m = a.geometry.relate(&b.geometry);
+            let m = crate::effort::relate(&a.geometry, &b.geometry);
             // The DE-9IM string, row by row (Interior, Boundary, Exterior of a).
             let mut s = String::with_capacity(9);
             use geo::coordinate_position::CoordPos::{Inside, OnBoundary, Outside};

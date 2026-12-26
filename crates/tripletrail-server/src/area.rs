@@ -22,7 +22,7 @@ use crate::{HttpError, Params, View};
 use geo::BoundingRect;
 use std::collections::HashSet;
 use std::time::Duration;
-use tripletrail::geo::{Crs, wkt_literal};
+use tripletrail::geo::{Crs, cancel, wkt_literal};
 use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
 
 const GEO: &str = "http://www.opengis.net/ont/geosparql#";
@@ -464,8 +464,6 @@ const MAX_MATCHED: usize = 200_000;
 const MAX_SIDE_BYTES: usize = 256 << 20;
 /// What a geometry read takes besides its terms' text: the terms and its box.
 const PLACED_BYTES: usize = std::mem::size_of::<Placed>();
-/// How many exact tests a [`Join`] makes between looks at its deadline.
-const TESTS_PER_CHECK: u32 = 1024;
 /// How many joins [`Join::matching`] keeps, the last used first.
 const KEPT_JOINS: usize = 32;
 /// The bytes of `VALUES` the kept joins may hold together.
@@ -640,42 +638,37 @@ impl Join {
                     Some(Term::Literal(l)) if l.value() == "true"),
             }
         };
-        let mut matched: Vec<&Term> = Vec::new();
-        let mut done: std::collections::HashSet<&Term> = std::collections::HashSet::new();
-        let mut candidates = Vec::new();
-        // Exact tests since the deadline was last looked at.
-        let mut tested = 0u32;
-        let mut timed_out = None;
-        for (f, w, r) in &mine {
-            if done.contains(f) {
-                continue;
-            }
-            grid.candidates(r, &mut candidates);
-            if candidates.iter().any(|&i| {
-                let (b, bw, br) = &theirs[i];
-                if b == f || !boxes_meet(r, br) {
-                    return false;
+        // `None` for more than [`MAX_MATCHED`].
+        let matched = bounded(deadline, || {
+            let mut matched: Vec<&Term> = Vec::new();
+            let mut done: std::collections::HashSet<&Term> = std::collections::HashSet::new();
+            let mut candidates = Vec::new();
+            for (f, w, r) in &mine {
+                if done.contains(f) {
+                    continue;
                 }
-                tested += 1;
-                if tested >= TESTS_PER_CHECK {
-                    tested = 0;
-                    if let Err(e) = left() {
-                        timed_out = Some(e);
-                        return true;
+                grid.candidates(r, &mut candidates);
+                let holds = candidates.iter().any(|&i| {
+                    let (b, bw, br) = &theirs[i];
+                    // Stopped: [`bounded`] gives the error.
+                    b != f && boxes_meet(r, br) && (cancel::stopped() || holds(w, bw))
+                });
+                if cancel::stopped_now() {
+                    break;
+                }
+                if holds {
+                    done.insert(f);
+                    matched.push(f);
+                    if matched.len() > MAX_MATCHED {
+                        return None;
                     }
                 }
-                holds(w, bw)
-            }) {
-                if let Some(e) = timed_out {
-                    return Err(e);
-                }
-                done.insert(f);
-                matched.push(f);
-                if matched.len() > MAX_MATCHED {
-                    return Ok(None);
-                }
             }
-        }
+            Some(matched)
+        })?;
+        let Some(matched) = matched else {
+            return Ok(None);
+        };
         let mut values = String::from("VALUES ?f {");
         for f in matched {
             values.push(' ');
@@ -684,6 +677,30 @@ impl Join {
         values.push_str(" }");
         Ok(Some(values))
     }
+}
+
+/// Runs the exact tests `f` of large geometries within `deadline` and the query memory: past
+/// either, the `503` a query with the same test gives.
+pub(crate) fn bounded<R>(
+    deadline: Option<std::time::Instant>,
+    f: impl FnOnce() -> R,
+) -> Result<R, HttpError> {
+    use cancel::{Budget, Control};
+    let limit =
+        tripletrail::store::memory_limit().unwrap_or(tripletrail::geo::MOST_FOR_AN_OPERATION);
+    let past = move || deadline.is_some_and(|d| std::time::Instant::now() >= d);
+    let budget = Budget::new(limit);
+    let control =
+        Control::new(std::sync::Arc::new(past)).with_budget(std::sync::Arc::clone(&budget));
+    let answer = cancel::scope(Some(control), f);
+    if budget.is_over() {
+        let error = tripletrail::oxigraph::sparql::QueryEvaluationError::MemoryLimit(limit);
+        return Err(HttpError(503, error.to_string()));
+    }
+    if past() {
+        return Err(HttpError(503, crate::TIMED_OUT.to_owned()));
+    }
+    Ok(answer)
 }
 
 /// The bytes of a term's text.

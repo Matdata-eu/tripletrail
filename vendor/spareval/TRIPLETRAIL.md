@@ -170,6 +170,10 @@ version the rest of the workspace uses).
    function that hears of a comparison or a difference of two dates or times without a value
    because only one has a timezone (`compare`, `temporal_equals` and the subtraction in
    `src/expression.rs`). The values do not change.
+29. **A custom function can keep to the query's memory** (`src/eval.rs`):
+   `custom_function_memory_left` tells a function that is being called how much the query may
+   still hold, and `custom_function_out_of_memory` ends the query with the memory error, whatever
+   the expression around the call does.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

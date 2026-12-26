@@ -6887,6 +6887,35 @@ pub fn custom_function_value_fits(bytes: usize) -> bool {
     })
 }
 
+/// tripletrail: the bytes that the query that is calling a custom function on this thread may
+/// still hold, `usize::MAX` without a memory limit; `None` outside a call. For a function that
+/// can tell what its work takes before it starts.
+pub fn custom_function_memory_left() -> Option<usize> {
+    CALL_TOKEN.with(|t| {
+        let token = t.take();
+        let left = token.as_ref().map(|token| match memory_limit(token) {
+            0 => usize::MAX,
+            limit => limit.saturating_sub(token.held.load(atomic::Ordering::Relaxed)),
+        });
+        t.set(token);
+        left
+    })
+}
+
+/// tripletrail: ends the query that is calling a custom function on this thread with
+/// [`QueryEvaluationError::MemoryLimit`], for work past [`custom_function_memory_left`], or past
+/// the function's own `limit`.
+pub fn custom_function_out_of_memory(limit: Option<usize>) {
+    CALL_TOKEN.with(|t| {
+        let token = t.take();
+        if let Some(token) = &token {
+            let limit = limit.unwrap_or_else(|| memory_limit(token));
+            token.fail(QueryEvaluationError::MemoryLimit(limit));
+        }
+        t.set(token);
+    });
+}
+
 /// Runs a custom function call `f` with [`custom_function_call_cancelled`] reading `token`.
 pub(crate) fn with_custom_function_call<R>(
     token: Option<&CancellationToken>,
