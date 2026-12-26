@@ -769,6 +769,9 @@ version by name. No change to the store format is planned between this candidate
   the Records, Search, Explore and Map pages. When a class has records only in named graphs, those
   pages say which, and the map no longer keeps looking for them (`graph=default` in the import API,
   `graphs` in `/{ds}/search/classes`) (#2209).
+- Deleting a record of two classes, in Records or over the APIs, no longer leaves a record without a
+  name in the other class, or its geometry as a record of its own. When the record has values that
+  the form does not show, they stay, and the dialog and the dry run (`stays`) say so (#2212).
 
 ## 0.7.0 - 2026-12-23
 
