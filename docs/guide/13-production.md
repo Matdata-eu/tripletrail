@@ -11,7 +11,7 @@ encryption at rest. Each section is a starting point; the [server reference](../
   On any address but loopback the server refuses to start while writes or admin calls are
   open: it needs `--auth-config`, or both `--update-token` and `--admin-token`, or `--open`.
 - HTTPS, from a reverse proxy or the server itself.
-- `--timeout` so that no query holds the server for long, and limits per dataset or caller
+- `--timeout` so that no query or SHACL validation holds the server for long, and limits per dataset or caller
   if many people share it.
 - Backups on a schedule, kept somewhere else.
 - The data, backups, write-ahead log archive, temporary files and logs on an encrypted

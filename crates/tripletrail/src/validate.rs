@@ -34,6 +34,10 @@ impl<'a> Ev<'a> {
 }
 
 impl tripletrail_shacl::Evaluator for Ev<'_> {
+    fn is_cancelled(&self) -> bool {
+        self.engine.is_cancelled()
+    }
+
     fn evaluator(&self) -> SparqlEvaluator {
         self.engine.evaluator()
     }
@@ -205,6 +209,12 @@ impl Default for InferOptions {
 }
 
 impl Engine {
+    /// For a [`Validator`] of one's own: its SPARQL runs with this engine's functions, and it
+    /// stops with this engine ([`Engine::with_cancellation_token`]).
+    pub fn shape_evaluator(&self) -> impl tripletrail_shacl::Evaluator + '_ {
+        Ev::new(self)
+    }
+
     /// Validates graph `data` of the store against the shapes of the named graph `shapes`,
     /// giving every [`ValidationResult`] as it is found (see [`Validator::report`]). When the
     /// shapes graph has SHACL-AF rules, they run first, in memory, and validation sees the data

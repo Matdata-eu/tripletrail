@@ -6359,7 +6359,8 @@ the data conforms, in Turtle or the format `Accept` or `format=` asks for.
   SHACL-SPARQL constraints and functions declared in the shapes work as in
   [validation](#validation-and-inference).
 - Shapes that do not parse are a `400`, shapes that do not compile a `422`, another method
-  than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query.
+  than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query: a validation
+  that runs longer stops with a `503`, and one whose client closes the connection stops too.
 - The data is read from one snapshot of the store, taken when the validation starts. Writes
   go on while it runs and it does not see them (it does not hold the store's dictionary lock
   for the run). The same holds for `/$/datasets/{name}/validate`.

@@ -44,6 +44,10 @@ Writes that could be lost, and queries that could hold up or stop the server. Up
 - The RDF4J API binds the values a prepared update gives its variables (`$name=`), alone and in a
   transaction. They were ignored, so a `DELETE` with a bound subject ran for every subject.
 - Every routing function stops at the query's timeout. See [Routing](docs/routing.md#graph-analysis).
+- A SHACL validation keeps to the request's timeout and stops when its client goes away, for every
+  request that validates: the SHACL service, `validate` and `infer`, the preview of a shapes edit,
+  the check of a record that is written, and shapes that filter a route. See [Limits of a
+  validation](docs/validation-and-reasoning.md#limits-of-a-validation) (enterprise #274).
 - On a full disk a write is refused with `507` and a text that says so, and nothing of it is there
   after a restart. A write that failed half way could be completed by the next one, or come back
   when the server started again. The server no longer reports an internal error, stops cleanly, and
