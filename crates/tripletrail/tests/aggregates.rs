@@ -206,6 +206,12 @@ fn union_and_collect_of_one_argument_are_aggregates() {
         mixed[0][2].as_ref().unwrap().starts_with("\"2\""),
         "{mixed:?}"
     );
+    // In HAVING, and with DISTINCT.
+    let large = ask(
+        "?k",
+        "GROUP BY ?k HAVING (st:ST_Area(st:ST_Union(DISTINCT ?g)) > 2)",
+    );
+    assert_eq!(large.len(), 1, "{large:?}");
     // A syntax error is still one.
     assert!(engine.query("SELECT (st:ST_Union( AS ?v) {}").is_err());
 }
