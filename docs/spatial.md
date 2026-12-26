@@ -287,7 +287,10 @@ nearest points in longitude and latitude; on a projected one, the planar distanc
 
 CRS: CRS84 (default) and EPSG:4326 (axis order handled) are geographic; metric functions on them
 are geodesic for points and lengths, and use a local projection for distance between other
-geometries. A `geof:buffer` in metres is made in a transverse Mercator projection centred on the
+geometries. An edge between two longitudes more than 180 degrees apart goes the short way round, over
+the 180 degree meridian, as in PostGIS's `geography`: a polygon from 179.9 to -179.9 is a narrow one,
+and one from -170 to 170 is 20 degrees wide. Distances go over the meridian where that is shorter
+(#2348). A `geof:buffer` in metres is made in a transverse Mercator projection centred on the
 geometry, so its edge lies at the distance `geof:distance` measures, to about 0.1 % for a geometry
 up to 500 km wide (#1797); past 90 degrees of longitude it is a rough one. Its round corners are drawn
 with straight pieces whose ends are at the distance, so a point just inside a rounding can be within

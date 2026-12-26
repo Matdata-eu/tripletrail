@@ -1,0 +1,125 @@
+//! Geometries across, or on both sides of, the 180 degree meridian.
+//!
+//! An edge between two longitudes more than 180 degrees apart goes the short way round, as in
+//! PostGIS's `geography`. An edge over the whole 360 degrees stays as it is: that is how a box
+//! around the world is written.
+
+use geo::{BoundingRect, Coord, GeodesicArea, Geometry, GeometryCollection};
+use geo::{LineString, MapCoords, Orient, Polygon, orient::Direction};
+use std::borrow::Cow;
+
+/// The surface of the WGS 84 ellipsoid in m².
+const EARTH: f64 = 510_065_621_724_088.4;
+
+/// Whether an edge goes over the 180 degree meridian.
+fn is_crossed(l: &LineString<f64>) -> bool {
+    let over = |w: &[Coord<f64>]| {
+        let width = (w[1].x - w[0].x).abs();
+        width > 180.0 && width < 360.0
+    };
+    l.0.windows(2).any(over)
+}
+
+/// `l` with longitudes that go on past 180 degrees where it crosses the meridian.
+fn unwrapped(l: &LineString<f64>) -> LineString<f64> {
+    let mut turns = 0.0;
+    let mut last = f64::NAN;
+    let on = l.0.iter().map(|c| {
+        let step = c.x - last;
+        if step.abs() > 180.0 && step.abs() < 360.0 {
+            turns -= 360.0 * step.signum();
+        }
+        last = c.x;
+        Coord {
+            x: c.x + turns,
+            y: c.y,
+        }
+    });
+    LineString(on.collect())
+}
+
+/// Whether a ring still ends where it starts. One around a pole does not.
+fn is_whole(ring: &LineString<f64>) -> bool {
+    ring.0.first() == ring.0.last()
+}
+
+/// The area in m² that a ring encloses, whichever way it is drawn.
+fn enclosed(ring: &LineString<f64>) -> f64 {
+    let ring = unwrapped(ring);
+    if is_whole(&ring) {
+        let area = Polygon::new(ring, Vec::new()).orient(Direction::Default);
+        return area.geodesic_area_unsigned();
+    }
+    // Around a pole: the smaller side of the ring.
+    let side = Polygon::new(ring, Vec::new()).geodesic_area_unsigned();
+    side.min(EARTH - side)
+}
+
+/// The area in m² of a polygon with an edge over the 180 degree meridian; `None` for others.
+pub(crate) fn area(p: &Polygon<f64>) -> Option<f64> {
+    let mut rings = std::iter::once(p.exterior()).chain(p.interiors());
+    rings.any(is_crossed).then(|| {
+        let holes: f64 = p.interiors().iter().map(enclosed).sum();
+        (enclosed(p.exterior()) - holes).max(0.0)
+    })
+}
+
+/// A polygon or line as `unwrapped` writes its lines, unless it goes around a pole.
+fn whole(g: Geometry<f64>) -> Geometry<f64> {
+    match &g {
+        Geometry::LineString(l) if is_crossed(l) => Geometry::LineString(unwrapped(l)),
+        Geometry::Polygon(p) if is_crossed(p.exterior()) => {
+            let shell = unwrapped(p.exterior());
+            if !is_whole(&shell) {
+                return g;
+            }
+            // A hole goes where its shell is.
+            let reach = shell.bounding_rect();
+            let holes = p.interiors().iter().map(|r| {
+                let hole = unwrapped(r);
+                let west = hole.bounding_rect().map(|h| h.min().x);
+                let shift = match (reach, west) {
+                    (Some(shell), Some(west)) => {
+                        360.0 * ((shell.min().x - west - 1e-9) / 360.0).ceil()
+                    }
+                    _ => 0.0,
+                };
+                moved(&hole, shift)
+            });
+            Geometry::Polygon(Polygon::new(shell, holes.collect()))
+        }
+        _ => g,
+    }
+}
+
+fn moved<G: MapCoords<f64, f64, Output = G>>(g: &G, by: f64) -> G {
+    g.map_coords(|c| Coord {
+        x: c.x + by,
+        y: c.y,
+    })
+}
+
+type Pair<'a> = (Cow<'a, Geometry<f64>>, Cow<'a, Geometry<f64>>);
+
+/// Two geometries on longitudes and latitudes, such that the shortest way between them is the
+/// shortest one in the plane as well. When they are more than 180 degrees apart in it, the way
+/// over the meridian may be shorter: the second is then there three times, 360 degrees apart.
+pub(crate) fn side_by_side<'a>(a: &'a Geometry<f64>, b: &'a Geometry<f64>) -> Pair<'a> {
+    let apart = match (a.bounding_rect(), b.bounding_rect()) {
+        (Some(a), Some(b)) => a.max().x.max(b.max().x) - a.min().x.min(b.min().x),
+        _ => 0.0,
+    };
+    if apart <= 180.0 {
+        return (Cow::Borrowed(a), Cow::Borrowed(b));
+    }
+    let parts = |g| crate::postgis::parts(g).into_iter().map(whole);
+    let copies = parts(b).flat_map(|g| [moved(&g, -360.0), moved(&g, 360.0), g]);
+    let copies = Geometry::GeometryCollection(GeometryCollection(copies.collect()));
+    let a = match a {
+        Geometry::Point(_) => Cow::Borrowed(a),
+        _ => Cow::Owned(Geometry::GeometryCollection(GeometryCollection(
+            parts(a).collect(),
+        ))),
+    };
+    (a, Cow::Owned(copies))
+}

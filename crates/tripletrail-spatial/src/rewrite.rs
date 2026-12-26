@@ -24,6 +24,8 @@ const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 const UOM: &str = "http://www.opengis.net/def/uom/OGC/1.0/";
 /// Fewest metres in a degree of latitude, so margins derived from it never fall short.
 const METRES_PER_DEGREE: f64 = 110_000.0;
+/// Half the equator in metres: how far Mercator reaches on each side of its middle, a little less.
+const HALF_EQUATOR: f64 = 20_037_000.0;
 
 /// A join whose sides cannot be evaluated separately is answered from all pairs of indexed
 /// geometries. Probing the R-tree with each of them (the fixed rules) gives up beyond this many
@@ -508,6 +510,17 @@ impl Margin {
                 (d, d)
             }
         };
+        // What is near over the 180 degree meridian is at the other end of the world (#2348).
+        let round = match self {
+            Margin::Metres(_) if crs.is_geographic() => 180.0,
+            Margin::Metres(_) if tripletrail_geo::is_measured_on_the_ground(crs) => {
+                HALF_EQUATOR / tripletrail_geo::metres_per_unit(crs).unwrap_or(1.0)
+            }
+            _ => f64::INFINITY,
+        };
+        if x0 - dx < -round || x1 + dx > round {
+            return AABB::from_corners([-1e30, y0 - dy], [1e30, y1 + dy]);
+        }
         AABB::from_corners([x0 - dx, y0 - dy], [x1 + dx, y1 + dy])
     }
 
