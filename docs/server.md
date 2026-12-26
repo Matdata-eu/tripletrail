@@ -108,7 +108,8 @@ for Fuseki or oxigraph-server work unchanged:
   returns it; a sub-select that does not select it has its own `?name`. In an update the
   value goes into the `DELETE`/`INSERT` templates and the `WHERE`, before graph access is
   checked, so `GRAPH ?g` in a template with `$g=<…>` writes that graph only if the caller may.
-  RDF4J and GraphDB take the same parameters. A `400` names the parameter when its variable
+  RDF4J and GraphDB take the same parameters; on the [RDF4J API](#rdf4j-rest-api) the value also
+  reaches such a sub-select, as it does there. A `400` names the parameter when its variable
   is not in the query or update (a sub-select's own does not count), when the query binds it
   itself (`BIND … AS ?name`), when it is given twice, or when its value is not one IRI or
   literal (a blank node is refused: its label means nothing to the server). `/{ds}/explain`,
@@ -259,8 +260,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 - `--timeout` (seconds) cancels queries and updates that run longer, with a 503; a request
   can ask for a shorter one with `?timeout=`, never a longer one. Query, update and form bodies
   over `--max-body` (16 MiB by default) are answered with 413. Cancellation is checked at each
-  store access, while the spatial rewrite plans the query, in the routing algorithms and in
-  long-running geo functions.
+  store access, while the spatial rewrite plans the query, in the routing algorithms, in the
+  sub-selects of the built-in services (`pgr`, `st`, `window`, `path`) and in long-running geo
+  functions.
 - On Linux, a query also stops when its client closes the connection, whichever path it came by
   (SPARQL, explain, RDF4J, REST, GraphQL, search, MCP), also while its answer is being sent. So
   does an update, as long as it has not started to commit: it then writes nothing, and once it
@@ -3741,7 +3743,8 @@ version.
 - **Timeouts**: `--timeout` seconds for every query and update; `?timeout=` on a request
   can ask for less, never for more.
 - **Query memory**: `--query-memory` (`TRIPLETRAIL_QUERY_MEMORY`, e.g. `256M`) bounds the
-  memory of one query's intermediate rows. Joins on term ids that would pass it are
+  memory of one query's intermediate rows, also those of the sub-selects in a built-in
+  service. Joins on term ids that would pass it are
   evaluated row by row instead: slower, but in little memory and cancelled at the timeout.
   A side of a spatial join on term ids is the exception: it is joined in parts of its
   features instead (#340), as row by row it would run far past the timeout. Such a join
@@ -3779,7 +3782,12 @@ version.
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
   once it is done with them. A join on ids has the limit to itself, and so has a function of
-  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Without the option,
+  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Texts of 1 KiB
+  or more that a query computes in a `BIND` or `SELECT` expression count in that total too,
+  each different text once, until the query ends. One value (a string, an IRI or a geometry's
+  text) may take a quarter of the limit, at least 16 MiB and at most 256 MiB, and 256 MiB
+  without a limit: a query that computes a longer one fails with 400 ("computes a value longer
+  than the limit"), also when a `COALESCE` would replace it. Without the option,
   id joins take up to 1 GB and the evaluator has no limit, as
   before. On a shared server with many concurrent queries, a lower value caps what each
   query takes before its timeout. Raise it for ETL queries with
@@ -6639,15 +6647,24 @@ Queries and updates are read as RDF4J's server reads them:
 - **Inferred statements.** In a dataset that keeps its entailment (`--rdfs`, `--owl-rl`),
   queries and `statements` include the inferred statements. `infer=false` leaves them out: the
   graph they are kept in (`urn:tripletrail:inferred`) is then not read, not even when the
-  request names it. `FROM <http://www.ontotext.com/explicit>` and
-  `FROM <http://www.ontotext.com/implicit>`, GraphDB's names, read only the asserted or only
-  the inferred statements. `size` and `contexts` count and list both.
+  request names it. `size` counts the asserted statements only, as RDF4J does (#2263), unless
+  `context` names that graph; `contexts` lists it.
+- **Special graphs.** In `FROM` and `default-graph-uri`, GraphDB's
+  `http://www.ontotext.com/explicit` and `http://www.ontotext.com/implicit` read only the asserted
+  or only the inferred statements: of the other graphs that the query names, or of every graph
+  when it names none. `http://www.openrdf.org/schema/sesame#nil` and
+  `http://rdf4j.org/schema/rdf4j#nil` are the default graph alone, without the named graphs. The
+  inferred statements are in none of the graphs you name. GraphDB's other special graphs
+  (`onto:disable-sameAs`, `onto:count` and the like), and any of them in `GRAPH` or `FROM NAMED`,
+  are refused with a `400` that names the graph (#2289).
 - **Prefixes.** `rdf`, `rdfs`, `owl`, `xsd`, `fn`, `sesame` and the repository's namespaces
   may be used without a `PREFIX` declaration.
 - **Requests.** `baseURI`, `$name` bindings, `default-graph-uri` and `named-graph-uri` are
   read. A bound variable keeps GeoSPARQL's relations (`?f geo:sfWithin $area`) and computed
   properties (`geo:hasMetricLength`), as an unbound one does. Updates take `$name` bindings
-  too, alone and in a transaction, where each update has its own; one whose value can't be bound
+  too, alone and in a transaction, where each update has its own. The value goes wherever the
+  query or update names the variable, also in a sub-select that does not select it (#2285); one
+  that binds the variable itself keeps its own. A value that can't be bound
   (a blank node) is refused. A value of a variable that the query or update does not have is
   ignored. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
   refused; write `USING`, `WITH` or `GRAPH` in the update instead.
@@ -6971,7 +6988,8 @@ the data conforms, in Turtle or the format `Accept` or `format=` asks for.
   SHACL-SPARQL constraints and functions declared in the shapes work as in
   [validation](#validation-and-inference).
 - Shapes that do not parse are a `400`, shapes that do not compile a `422`, another method
-  than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query.
+  than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query: a validation
+  that runs longer stops with a `503`, and one whose client closes the connection stops too.
 - The data is read from one snapshot of the store, taken when the validation starts. Writes
   go on while it runs and it does not see them (it does not hold the store's dictionary lock
   for the run). The same holds for `/$/datasets/{name}/validate`.

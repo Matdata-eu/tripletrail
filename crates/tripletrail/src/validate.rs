@@ -74,6 +74,10 @@ impl<'a> Ev<'a> {
 }
 
 impl tripletrail_shacl::Evaluator for Ev<'_> {
+    fn is_cancelled(&self) -> bool {
+        self.engine.is_cancelled()
+    }
+
     fn evaluator(&self) -> SparqlEvaluator {
         match &self.snapshot {
             Some(s) => self.engine.evaluator_on(s),
@@ -317,6 +321,12 @@ impl Engine {
                 .collect(),
         );
         self.with_service_dataset(dataset)
+    }
+
+    /// For a [`Validator`] of one's own: its SPARQL runs with this engine's functions, and it
+    /// stops with this engine ([`Engine::with_cancellation_token`]).
+    pub fn shape_evaluator(&self) -> impl tripletrail_shacl::Evaluator + '_ {
+        Ev::new(self)
     }
 
     /// Validates graph `data` of the store against the shapes of the named graph `shapes`,

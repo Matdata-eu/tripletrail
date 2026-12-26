@@ -3,7 +3,7 @@
 //! its own, without printing the query.
 
 use spargebra::algebra::{AggregateExpression, Expression, GraphPattern, OrderExpression};
-use spargebra::term::{GroundTerm, NamedNodePattern};
+use spargebra::term::{GroundTerm, NamedNode, NamedNodePattern};
 
 /// What [`graph_use`] found.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,12 +30,28 @@ pub(crate) fn graph_use(pattern: &GraphPattern, iri: &str) -> GraphUse {
     walk(Node::Pattern(pattern), iri)
 }
 
+/// The IRIs that `query` names in its `GRAPH` patterns, those of sub-selects and `EXISTS` too.
+pub fn graphs_named(query: &spargebra::Query) -> Vec<NamedNode> {
+    let mut names = Vec::new();
+    let (spargebra::Query::Select { pattern, .. }
+    | spargebra::Query::Construct { pattern, .. }
+    | spargebra::Query::Describe { pattern, .. }
+    | spargebra::Query::Ask { pattern, .. }) = query;
+    walk_with(Node::Pattern(pattern), "", &mut |n| names.push(n.clone()));
+    names
+}
+
 /// Whether `e` has an `EXISTS` anywhere.
 pub(crate) fn has_exists(e: &Expression) -> bool {
     walk(Node::Expression(e), "").exists
 }
 
 fn walk(from: Node<'_>, iri: &str) -> GraphUse {
+    walk_with(from, iri, &mut |_| ())
+}
+
+/// As [`walk`], telling `named` each IRI that a `GRAPH` names.
+fn walk_with(from: Node<'_>, iri: &str, named: &mut dyn FnMut(&NamedNode)) -> GraphUse {
     let mut found = GraphUse::default();
     let mut todo = vec![from];
     while let Some(node) = todo.pop() {
@@ -43,8 +59,9 @@ fn walk(from: Node<'_>, iri: &str) -> GraphUse {
             Node::Pattern(p) => match p {
                 GraphPattern::Graph { name, inner } => {
                     found.graph = true;
-                    if matches!(name, NamedNodePattern::NamedNode(n) if n.as_str() == iri) {
-                        found.names = true;
+                    if let NamedNodePattern::NamedNode(n) = name {
+                        found.names |= n.as_str() == iri;
+                        named(n);
                     }
                     todo.push(Node::Pattern(inner));
                 }

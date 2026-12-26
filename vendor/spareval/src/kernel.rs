@@ -1,6 +1,7 @@
 //! tripletrail (#11): an expression compiled once with the evaluator's own code, for the id
 //! executor, which calls it once per distinct tuple of values.
 
+use crate::CancellationToken;
 use crate::dataset::{ExpressionTerm, QueryableDataset};
 use crate::expression::{
     CustomFunctionRegistry, ExpressionEvaluatorContext, build_bound_evaluator,
@@ -15,7 +16,12 @@ use std::sync::{Arc, LazyLock};
 struct Context<'a, 'v, D> {
     dataset: &'a D,
     variables: &'v [Variable],
+    token: CancellationToken,
 }
+
+/// The bytes of the longest text a kernel computes: past it the kernel gives up, and the
+/// evaluator, which knows the limits of the query, computes the rows.
+const LONGEST_TEXT: usize = 1 << 20;
 
 /// No custom functions: the caller only compiles built-ins.
 static NO_FUNCTIONS: LazyLock<CustomFunctionRegistry> = LazyLock::new(Default::default);
@@ -92,20 +98,28 @@ impl<'a, D: QueryableDataset<'a>> ExpressionEvaluatorContext<'a> for Context<'a,
     fn custom_functions(&mut self) -> &CustomFunctionRegistry {
         &NO_FUNCTIONS
     }
+
+    fn cancellation_token(&mut self) -> Option<CancellationToken> {
+        Some(self.token.clone())
+    }
 }
 
 /// tripletrail (#11): `expression` compiled as the evaluator compiles it over `dataset`, as a
 /// function of the values of `variables` (`None` unbound), to the term it gives (`None` an
-/// error). The caller leaves out what depends on more than the values: `NOW`, `RAND`, `UUID`,
+/// error). `None` around it: a text is too long for a kernel ([`LONGEST_TEXT`]), so the evaluator
+/// is to compute the rows. The caller leaves out what depends on more than the values: `NOW`, `RAND`, `UUID`,
 /// `STRUUID`, `BNODE`, `EXISTS`, a relative `IRI` and custom functions (there are none here).
 /// `None` if it does not compile.
 pub fn expression_kernel<'a, D: QueryableDataset<'a>>(
     dataset: &'a D,
     expression: &spargebra::algebra::Expression,
     variables: &[Variable],
-) -> Option<impl Fn(&Vec<Option<D::InternalTerm>>) -> Option<Term> + 'a> {
-    let eval = build(dataset, expression, variables)?;
-    Some(move |tuple: &Vec<Option<D::InternalTerm>>| eval(tuple).map(Term::from))
+) -> Option<impl Fn(&Vec<Option<D::InternalTerm>>) -> Option<Option<Term>> + 'a> {
+    let (eval, token) = build(dataset, expression, variables)?;
+    Some(move |tuple: &Vec<Option<D::InternalTerm>>| {
+        let value = eval(tuple);
+        (!token.refused_a_value()).then(|| value.map(Term::from))
+    })
 }
 
 /// tripletrail (#11): `expression` as the evaluator computes a `BIND` of it when it can give
@@ -116,48 +130,66 @@ pub fn internal_kernel<'a, D: QueryableDataset<'a>>(
     dataset: &'a D,
     expression: &spargebra::algebra::Expression,
     variables: &[Variable],
-) -> Option<impl Fn(&Vec<Option<D::InternalTerm>>) -> Option<D::InternalTerm> + 'a> {
+) -> Option<impl Fn(&Vec<Option<D::InternalTerm>>) -> Option<Option<D::InternalTerm>> + 'a> {
     let expression = sparopt::algebra::Expression::from_sparql(expression);
-    let eval =
-        try_build_internal_expression_evaluator(&expression, &mut Context { dataset, variables })
-            .ok()??;
-    Some(move |tuple: &Vec<Option<D::InternalTerm>>| eval(tuple))
+    let token = CancellationToken::with_longest_value(LONGEST_TEXT);
+    let mut context = Context {
+        dataset,
+        variables,
+        token: token.clone(),
+    };
+    let eval = try_build_internal_expression_evaluator(&expression, &mut context).ok()??;
+    Some(move |tuple: &Vec<Option<D::InternalTerm>>| {
+        let value = eval(tuple);
+        (!token.refused_a_value()).then_some(value)
+    })
 }
 
 /// tripletrail (#11): `expression` as the evaluator computes a `BIND` of it when
 /// [`internal_kernel`] can't ([`crate::expression::build_bound_evaluator`]: an `IF` or
 /// `COALESCE` gives back the branch it picks as written), as the internal term the evaluator
-/// stores. `None` an error or unbound.
+/// stores. `Some(None)` an error or unbound, `None` as for [`expression_kernel`].
 pub fn bound_kernel<'a, D: QueryableDataset<'a>>(
     dataset: &'a D,
     expression: &spargebra::algebra::Expression,
     variables: &[Variable],
-) -> Option<impl Fn(&Vec<Option<D::InternalTerm>>) -> Option<D::InternalTerm> + 'a> {
+) -> Option<impl Fn(&Vec<Option<D::InternalTerm>>) -> Option<Option<D::InternalTerm>> + 'a> {
     let expression = sparopt::algebra::Expression::from_sparql(expression);
-    let eval = build_bound_evaluator(&expression, &mut Context { dataset, variables }).ok()?;
+    let token = CancellationToken::with_longest_value(LONGEST_TEXT);
+    let mut context = Context {
+        dataset,
+        variables,
+        token: token.clone(),
+    };
+    let eval = build_bound_evaluator(&expression, &mut context).ok()?;
     Some(move |tuple: &Vec<Option<D::InternalTerm>>| {
-        dataset.internalize_expression_term(eval(tuple)?).ok()
+        let value = eval(tuple);
+        (!token.refused_a_value())
+            .then(|| value.and_then(|v| dataset.internalize_expression_term(v).ok()))
     })
 }
 
 /// tripletrail (#11): the effective boolean value of `expression` ([`expression_kernel`]), as
-/// a `FILTER` reads it (`None` an error). A variable is read as the evaluator reads it, from
+/// a `FILTER` reads it (`Some(None)` an error, `None` as for that). A variable is read as the evaluator reads it, from
 /// its term.
 pub fn condition_kernel<'a, D: QueryableDataset<'a>>(
     dataset: &'a D,
     expression: &spargebra::algebra::Expression,
     variables: &[Variable],
-) -> Option<Box<dyn Fn(&Vec<Option<D::InternalTerm>>) -> Option<bool> + 'a>> {
+) -> Option<Box<dyn Fn(&Vec<Option<D::InternalTerm>>) -> Option<Option<bool>> + 'a>> {
     if let spargebra::algebra::Expression::Variable(v) = expression {
         let i = variables.iter().position(|x| x == v);
         return Some(Box::new(move |tuple: &Vec<Option<D::InternalTerm>>| {
-            let t = tuple.get(i?)?.clone()?;
-            crate::dataset::boolean_value_of_term(dataset, t).ok()?
+            Some(i.and_then(|i| {
+                let t = tuple.get(i)?.clone()?;
+                crate::dataset::boolean_value_of_term(dataset, t).ok()?
+            }))
         }));
     }
-    let eval = build(dataset, expression, variables)?;
+    let (eval, token) = build(dataset, expression, variables)?;
     Some(Box::new(move |tuple: &Vec<Option<D::InternalTerm>>| {
-        eval(tuple)?.effective_boolean_value()
+        let value = eval(tuple);
+        (!token.refused_a_value()).then(|| value?.effective_boolean_value())
     }))
 }
 
@@ -165,8 +197,17 @@ fn build<'a, D: QueryableDataset<'a>>(
     dataset: &'a D,
     expression: &spargebra::algebra::Expression,
     variables: &[Variable],
-) -> Option<crate::expression::ExpressionEvaluator<'a, Vec<Option<D::InternalTerm>>, ExpressionTerm>>
-{
+) -> Option<(
+    crate::expression::ExpressionEvaluator<'a, Vec<Option<D::InternalTerm>>, ExpressionTerm>,
+    CancellationToken,
+)> {
     let expression = sparopt::algebra::Expression::from_sparql(expression);
-    build_expression_evaluator(&expression, &mut Context { dataset, variables }).ok()
+    let token = CancellationToken::with_longest_value(LONGEST_TEXT);
+    let mut context = Context {
+        dataset,
+        variables,
+        token: token.clone(),
+    };
+    let eval = build_expression_evaluator(&expression, &mut context).ok()?;
+    Some((eval, token))
 }

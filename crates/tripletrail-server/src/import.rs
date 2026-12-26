@@ -682,6 +682,7 @@ pub(crate) fn route(
                         deletable: context.deletable.clone(),
                         row_rules: context.row_rules.clone(),
                         substitutions: Vec::new(),
+                        substitute_in_sub_selects: false,
                     },
                 )
                 .map_err(|e| caller_error(e.into()))?;
