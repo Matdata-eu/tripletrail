@@ -1023,6 +1023,9 @@ version by name. No change to the store format is planned between this candidate
   client leaves, as the other steps do; so do the updates of its `then`, and a mapping's SQL. It
   also ends once it gives more triples than the dataset may hold, or when what it holds takes more
   than the memory a query may use.
+- A client of HTTP/1.0 gets an answer of 64 MiB at most, and a 503 that names HTTP/1.1 for a larger
+  one. An answer that the timeout stops is a 503 for such a client, where the connection closed
+  without one. Behind nginx, set `proxy_http_version 1.1`.
 
 ## 0.7.0 - 2026-12-23
 
