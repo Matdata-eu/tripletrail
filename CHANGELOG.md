@@ -757,6 +757,10 @@ version by name. No change to the store format is planned between this candidate
 - A read replica logs a warning when its leader has a shape pack or own shapes, which a replica
   does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
   place that a replica takes its leader's shapes; it now says how to put them on the new leader.
+- A dataset directory whose current write-ahead log (`wal-n.log`) is missing no longer opens
+  without its last writes and without a message: it is refused, read-write and read-only, with
+  an error that names the file and says how to go on. `open_read_only` of a directory that holds
+  no store is an error too, not an empty dataset (#2218).
 
 ## 0.7.0 - 2026-12-23
 
