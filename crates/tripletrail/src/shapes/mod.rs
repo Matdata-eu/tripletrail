@@ -31,8 +31,8 @@ mod turtle;
 pub use atlas::{ATLAS, VALIDITY, from_atlas};
 pub use layers::{
     Override, QUALITY_KEY, SetFile, Upgrade, add_quality, add_rollups, check, check_select,
-    files_of, hide_generated, inline_select, keep_profile, lend, load, mark_most_specific, overlay,
-    profiled_predicates, upgrade,
+    files_of, hide_generated, inherit_labels, inline_select, keep_profile, lend, load,
+    mark_most_specific, overlay, profiled_predicates, upgrade,
 };
 pub use turtle::to_turtle;
 
@@ -430,8 +430,17 @@ pub fn generate(profile: &DatasetProfile) -> Graph {
         profile.classes.iter().map(|c| (&c.class, c)).collect();
     let mut node_keys = HashSet::new();
     let mut colours = PALETTE.iter().cycle();
-    // SHACL's own classes (the shapes in the data) are never records (#1499).
-    for class in profile.classes.iter().filter(|c| !is_shacl_class(&c.class)) {
+    let saved_queries = profile
+        .classes
+        .iter()
+        .any(|c| is_saved_query_class(&c.class));
+    // SHACL's own classes (the shapes in the data) are never records (#1499), and neither are
+    // the queries people save on the Query page (#2295).
+    for class in profile.classes.iter().filter(|c| {
+        !is_shacl_class(&c.class)
+            && !is_saved_query_class(&c.class)
+            && !(saved_queries && is_saved_endpoint(c))
+    }) {
         // An umbrella class's features are drawn as those of its narrower classes. The
         // instances of GeoSPARQL's and Simple Features' classes (`geo:Geometry`, `sf:Point`…)
         // are the geometries of features, which the map draws as those features.
@@ -453,6 +462,22 @@ pub fn generate(profile: &DatasetProfile) -> Graph {
 /// shapes held in the data, which get no generated shape of their own (#1499).
 fn is_shacl_class(class: &NamedNode) -> bool {
     class.as_str().starts_with("http://www.w3.org/ns/shacl#")
+}
+
+/// The classes of the queries that MatGUI, the editor of the Query page, saves in a dataset
+/// (workspaces, folders, queries and their versions), which get no generated shape (#2295).
+fn is_saved_query_class(class: &NamedNode) -> bool {
+    class.as_str().starts_with("https://matdata.eu/ns/yasgui#")
+}
+
+/// The `sd:Service` nodes that name the endpoint a saved query is for: only in a dataset with
+/// saved queries, and only when no service there says more than its endpoint.
+fn is_saved_endpoint(class: &ClassProfile) -> bool {
+    const SD: &str = "http://www.w3.org/ns/sparql-service-description#";
+    class.class.as_str().strip_prefix(SD) == Some("Service")
+        && class.properties.iter().all(|p| {
+            p.property == rdf::TYPE || p.property.as_str().strip_prefix(SD) == Some("endpoint")
+        })
 }
 
 /// The classes of OWL, RDF and RDFS, which describe an ontology rather than the data
@@ -1001,6 +1026,7 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
     // The plain constraint shapes that join other node shapes (#658), by the node shape they
     // join, and those that so are not node shapes of their own here.
     let mut joining: HashMap<&NamedOrBlankNode, Vec<&NamedOrBlankNode>> = HashMap::new();
+    let mut stands_for: HashMap<&NamedOrBlankNode, &NamedOrBlankNode> = HashMap::new();
     let mut joined: HashSet<&NamedOrBlankNode> = HashSet::new();
     if reader.is_some_and(|r| r != Reader::Validation) {
         let target = sh("targetClass");
@@ -1033,6 +1059,12 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
                         plain.push(node);
                     }
                 }
+            }
+            // A property's `sh:node` that names it is of the shape it joined (#2207).
+            if let [class] = classes.as_slice()
+                && let [host] = hosts[class].as_slice()
+            {
+                stands_for.insert(node, *host);
             }
             joined.insert(node);
         }
@@ -1196,6 +1228,17 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
             && !all_properties.contains(&subject)
         {
             copy(shapes, &mut out, t.subject, &all_properties, &mut copied);
+        }
+    }
+    let node = sh("node");
+    for (gone, host) in stands_for {
+        let links: Vec<NamedOrBlankNode> = out
+            .subjects_for_predicate_object(&node, gone)
+            .map(NamedOrBlankNodeRef::into_owned)
+            .collect();
+        for link in links {
+            out.remove(TripleRef::new(&link, &node, gone));
+            out.insert(TripleRef::new(&link, &node, host));
         }
     }
     out
