@@ -258,6 +258,23 @@ fn a_graph_is_dropped_before_it_exists() {
     }
 }
 
+/// Separate updates joined into one request declare their prefixes again (#2175).
+#[test]
+fn a_joined_update_declares_its_prefixes_again() {
+    let base = start(Options::default());
+    let before = count(&base);
+    let one = |n| format!("PREFIX ex: <http://joined/> INSERT DATA {{ ex:a ex:b {n} }}");
+    let joined = format!("{} ;\n{} ;\n", one(1), one(2));
+    let (status, _, body) = send(
+        "POST",
+        &format!("{base}/r/update"),
+        "application/sparql-update",
+        joined.as_bytes(),
+    );
+    assert!(status < 300, "{status}: {}", String::from_utf8_lossy(&body));
+    assert_eq!(count(&base), before + 2);
+}
+
 #[test]
 fn files_with_a_byte_order_mark_are_read() {
     let base = start(Options::default());
