@@ -3638,7 +3638,10 @@ version.
   spans are written by TripleTrail itself (no OpenTelemetry SDK); build without the `otel`
   feature to leave them out.
 - **Timeouts**: `--timeout` seconds for every query and update; `?timeout=` on a request
-  can ask for less, never for more.
+  can ask for less, never for more. The time a query's answer takes to send counts too, for a
+  `CONSTRUCT` as for a `SELECT`: an answer cut by the timeout ends without the last chunk of its
+  body, which HTTP clients report as an error. Take a whole graph with `GET /{dataset}/data`,
+  which has no timeout.
 - **Query memory**: `--query-memory` (`TRIPLETRAIL_QUERY_MEMORY`, e.g. `256M`) bounds the
   memory of one query's intermediate rows, also those of the sub-selects in a built-in
   service. Joins on term ids that would pass it are

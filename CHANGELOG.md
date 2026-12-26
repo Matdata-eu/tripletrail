@@ -1175,6 +1175,9 @@ version by name. No change to the store format is planned between this candidate
   result of an update as raw HTML (#2430).
 - `/{dataset}/why-empty` answers `503` when its time runs out, as the query does, not `400`; what
   else a query fails with has the same status on both (#2451).
+- The answer of a query ends at `--timeout`, also when all of its rows were found before and its
+  client takes them slowly. Such answers, those of many `CONSTRUCT` queries among them, were sent
+  until their end.
 
 ## 0.7.0 - 2026-12-23
 
