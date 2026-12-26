@@ -2,8 +2,8 @@
 //!
 //! Off unless [`crate::Engine::with_remote_services`] gives an allowlist: a query may only call
 //! endpoints whose IRI starts with one of its entries. Each call sends the SERVICE pattern as a
-//! `SELECT *` query (POST, `application/sparql-query`), waits at most [`RemoteConfig::timeout`],
-//! reads at most [`RemoteConfig::max_bytes`] of answer, and can be cached for
+//! `SELECT *` query (POST, `application/sparql-query`), waits at most [`RemoteConfig::timeout`]
+//! and no longer than the query it is for runs, reads at most [`RemoteConfig::max_bytes`] of answer, and can be cached for
 //! [`RemoteConfig::cache_ttl`]. `SERVICE SILENT` and `SERVICE ?endpoint` (with the endpoint
 //! bound by a `LATERAL` or a sub-query before it) are evaluated by the query engine around
 //! these calls.
@@ -19,8 +19,10 @@ use spargebra::Query;
 use spargebra::algebra::GraphPattern;
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+use tripletrail_fx::remote::until_stopped;
+use tripletrail_geo::cancel;
 
 /// Which remote endpoints a query may call, and how.
 #[derive(Clone, Debug)]
@@ -65,8 +67,20 @@ type Cache = HashMap<(String, String), (Instant, Answer)>;
 #[derive(Clone)]
 pub struct RemoteService {
     config: Arc<RemoteConfig>,
-    agent: ureq::Agent,
+    /// The agents no call uses, with the connections they keep open. Each call has one of its own
+    /// while it runs, as ending a call shuts its agent down.
+    idle: Arc<Mutex<Vec<ureq::Agent>>>,
     cache: Arc<Mutex<Cache>>,
+}
+
+/// Agents kept for later calls at most.
+const IDLE_AGENTS: usize = 16;
+
+/// What an endpoint answered: the body of an error only in part.
+struct Response {
+    code: u16,
+    media: String,
+    body: Vec<u8>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -75,8 +89,16 @@ pub struct RemoteError(pub String);
 
 impl RemoteService {
     pub fn new(config: RemoteConfig) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(config.timeout))
+        Self {
+            config: Arc::new(config),
+            idle: Arc::default(),
+            cache: Arc::default(),
+        }
+    }
+
+    fn new_agent(&self) -> ureq::Agent {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(self.config.timeout))
             .timeout_connect(Some(CONNECT_TIMEOUT))
             // A redirect could lead off the allowlist (to a host inside the network).
             .max_redirects(0)
@@ -86,12 +108,7 @@ impl RemoteService {
             .proxy(None)
             .user_agent(concat!("tripletrail/", env!("CARGO_PKG_VERSION")))
             .build()
-            .into();
-        Self {
-            config: Arc::new(config),
-            agent,
-            cache: Arc::default(),
-        }
+            .into()
     }
 
     /// Whether `endpoint` is on the allowlist: an entry with the same scheme, host and port
@@ -147,47 +164,25 @@ impl RemoteService {
 
     fn fetch(&self, endpoint: &str, query: &str) -> Result<Answer, RemoteError> {
         let fail = |e: String| RemoteError(format!("SERVICE <{endpoint}>: {e}"));
-        let response = self
-            .agent
-            .post(endpoint)
-            .header("Content-Type", "application/sparql-query")
-            .header(
-                "Accept",
-                "application/sparql-results+json, application/sparql-results+xml;q=0.9, \
-                 text/tab-separated-values;q=0.8",
-            )
-            .send(query)
-            .map_err(|e| fail(e.to_string()))?;
-        let code = response.status().as_u16();
+        let limit = self.config.max_bytes;
+        let agent = lock(&self.idle).pop().unwrap_or_else(|| self.new_agent());
+        let (to, text) = (endpoint.to_owned(), query.to_owned());
+        let response = until_stopped(&agent, move |agent| post(agent, &to, &text, limit))
+            .map_err(|e| fail(e.to_string()))?
+            .ok_or_else(|| fail("the query stopped".to_owned()))?;
+        {
+            let mut idle = lock(&self.idle);
+            if idle.len() < IDLE_AGENTS {
+                idle.push(agent);
+            }
+        }
+        let Response { code, media, body } = response.map_err(fail)?;
         if code >= 400 {
-            let mut text = String::new();
-            let _ = response
-                .into_body()
-                .into_reader()
-                .take(500)
-                .read_to_string(&mut text);
+            let text = String::from_utf8_lossy(&body);
             return Err(fail(format!("HTTP {code}: {}", text.trim())));
         }
-        let media = response
-            .headers()
-            .get("Content-Type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("application/sparql-results+xml")
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
         let format = QueryResultsFormat::from_media_type(&media)
             .ok_or_else(|| fail(format!("unsupported results format {media}")))?;
-        let mut body = Vec::new();
-        let limit = self.config.max_bytes;
-        response
-            .into_body()
-            .into_reader()
-            .take(limit as u64 + 1)
-            .read_to_end(&mut body)
-            .map_err(|e| fail(e.to_string()))?;
         if body.len() > limit {
             return Err(fail(format!("the answer is larger than {limit} bytes")));
         }
@@ -199,6 +194,9 @@ impl RemoteService {
                 let variables: Arc<[Variable]> = solutions.variables().into();
                 let mut rows = Vec::new();
                 for solution in solutions {
+                    if cancel::stopped() {
+                        return Err(fail("the query stopped".to_owned()));
+                    }
                     let solution = solution.map_err(|e| fail(e.to_string()))?;
                     rows.push(variables.iter().map(|v| solution.get(v).cloned()).collect());
                 }
@@ -209,6 +207,53 @@ impl RemoteService {
             }
         }
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Sends `query` to `endpoint` and reads the answer: at most a byte more than `limit`, or the
+/// start of an error's text.
+fn post(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Response, String> {
+    let response = agent
+        .post(endpoint)
+        .header("Content-Type", "application/sparql-query")
+        .header(
+            "Accept",
+            "application/sparql-results+json, application/sparql-results+xml;q=0.9, \
+             text/tab-separated-values;q=0.8",
+        )
+        .send(query)
+        .map_err(|e| e.to_string())?;
+    let code = response.status().as_u16();
+    let media = response
+        .headers()
+        .get("Content-Type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/sparql-results+xml")
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let mut body = Vec::new();
+    let read = |most: u64, body: &mut Vec<u8>| {
+        let reader = response.into_body().into_reader();
+        reader.take(most).read_to_end(body)
+    };
+    if code >= 400 {
+        // The status says enough when its text cannot be read.
+        let _ = read(500, &mut body);
+    } else {
+        read(limit as u64 + 1, &mut body).map_err(|e| e.to_string())?;
+    }
+    Ok(Response { code, media, body })
 }
 
 fn iter((variables, rows): Answer) -> QuerySolutionIter<'static> {
