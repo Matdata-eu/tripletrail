@@ -5,7 +5,7 @@ use geo::algorithm::dimensions::Dimensions;
 use geo::line_measures::{Distance, Euclidean, Geodesic, InterpolateLine, Length};
 use geo::{
     Area, BoundingRect, Buffer, Centroid, Closest, ClosestPoint, ConvexHull, Coord, GeodesicArea,
-    Geometry, HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Relate, Simplify,
+    Geometry, HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Simplify,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, Term};
@@ -298,7 +298,11 @@ pub(crate) fn aligned<'b>(a: &Geom, b: &'b Geom) -> Option<Aligned<'b>> {
         // along it (#521). Densified first, to a hundredth of a degree (about a kilometre,
         // whose chord is within millimetres of the arc), and kept: `b` is most often a
         // query's constant, tested against every candidate.
-        return moved_densified(b, &a.crs).map(Aligned::Shared);
+        return moved(b, &a.crs, true).map(Aligned::Shared);
+    }
+    use geo::CoordsIter;
+    if b.geometry.coords_count() >= MOVED_WORTH && b.surface.is_none() {
+        return moved(b, &a.crs, false).map(Aligned::Shared);
     }
     crate::crs::transform_geom(b, &a.crs).map(Aligned::Moved)
 }
@@ -383,35 +387,43 @@ fn shared_length(edges: &[geo::Line<f64>]) -> f64 {
     shared
 }
 
-/// The geographic geometries densified and transformed lately on this thread, by their CRS,
-/// geometry and target CRS ([`moved_densified`]).
+/// The geometries transformed lately on this thread, by their CRS, geometry and target CRS, and
+/// by whether points were added first ([`moved`]).
 struct Moved {
+    dense: bool,
     from: Crs,
     to: Crs,
     source: geo::Geometry<f64>,
     moved: Arc<Geom>,
 }
 
-/// How many [`Moved`] a thread keeps, and the largest source geometry (in coordinates) kept:
-/// comparing a candidate with them costs a look at each of their coordinates.
+/// How many [`Moved`] a thread keeps, and the largest source geometry (in coordinates) kept.
+/// Comparing a candidate with them costs a look at each of their coordinates, which is much less
+/// than to transform those (#2273).
 const MOVED_KEPT: usize = 4;
-const MOVED_LARGEST: usize = 1024;
+const MOVED_LARGEST: usize = 65_536;
+/// A geometry of fewer coordinates is transformed again rather than kept, when no points are
+/// added to it.
+const MOVED_WORTH: usize = 256;
 
 thread_local! {
     static MOVED: std::cell::RefCell<Vec<Moved>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The geographic `b` densified and transformed into `to`. A query's constant (the box of an
+/// `b` transformed into `to`; `dense` (for a geographic `b`), with points added to it first. A query's constant (the box of an
 /// OGC API `bbox`, of a tile) comes here once for each candidate: it is transformed once on
 /// each thread and kept, with its prepared form, for the next calls (#521).
-fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
+fn moved(b: &Geom, to: &Crs, dense: bool) -> Option<Arc<Geom>> {
     use geo::{BoundingRect, CoordsIter};
-    let small = b.geometry.coords_count() <= MOVED_LARGEST;
-    if small {
+    // With heights it is not kept: their transform is noted for each query.
+    let keep = b.zm.is_none() && b.geometry.coords_count() <= MOVED_LARGEST;
+    if keep {
         let hit = MOVED.with(|m| {
             m.borrow()
                 .iter()
-                .find(|m| m.from == b.crs && m.to == *to && m.source == b.geometry)
+                .find(|m| {
+                    m.dense == dense && m.from == b.crs && m.to == *to && m.source == b.geometry
+                })
                 .map(|m| Arc::clone(&m.moved))
         });
         if hit.is_some() {
@@ -423,8 +435,8 @@ fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
     let on_earth = b.geometry.bounding_rect().is_none_or(|r| {
         r.min().x >= -360.0 && r.max().x <= 360.0 && r.min().y >= -90.0 && r.max().y <= 90.0
     });
-    let dense = Geom {
-        geometry: if on_earth {
+    let ready = Geom {
+        geometry: if dense && on_earth {
             crate::postgis::densify(&b.geometry, densify_step(&b.geometry, DENSIFY_DEGREES)?)
         } else {
             b.geometry.clone()
@@ -434,14 +446,15 @@ fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
         surface: None,
         prepared: Default::default(),
     };
-    let moved = Arc::new(crate::crs::transform_geom(&dense, to)?);
-    if small {
+    let moved = Arc::new(crate::crs::transform_geom(&ready, to)?);
+    if keep {
         MOVED.with(|m| {
             let mut m = m.borrow_mut();
             if m.len() >= MOVED_KEPT {
                 m.remove(0);
             }
             m.push(Moved {
+                dense,
                 from: b.crs.clone(),
                 to: to.clone(),
                 source: b.geometry.clone(),
@@ -1141,7 +1154,7 @@ pub fn function_table() -> FunctionTable {
             };
             let (a, b) = (geom(a)?, geom(b)?);
             let b = aligned(&a, &b)?;
-            boolean(a.geometry.relate(&b.geometry).matches(p.value()).ok()?)
+            boolean(crate::fast::relate(&a, &b).matches(p.value()).ok()?)
         }),
     );
 
@@ -1834,7 +1847,7 @@ mod tests {
         .clone();
         let points = |text: &str| {
             let g = geom(&wkt(text)).unwrap();
-            moved_densified(&g, &zone).map(|g| g.geometry.coords_count())
+            moved(&g, &zone, true).map(|g| g.geometry.coords_count())
         };
         // The input the fuzzer found: past the poles nothing is added (#1966).
         let found = "LINESTRING(0 -31, 6.2e-227 3.8e-227, 3.8e-227 3.8e-227, \

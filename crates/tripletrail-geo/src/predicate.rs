@@ -37,7 +37,8 @@ const SF: [(&str, &str, Rel); 10] = [
     ("", "ST_CoveredBy", |m| m.is_coveredby()),
 ];
 
-fn apart(a: &Geom, b: &Geom) -> bool {
+/// Whether the bounding boxes of two geometries do not meet; false when one is empty.
+pub(crate) fn apart(a: &Geom, b: &Geom) -> bool {
     match (a.geometry.bounding_rect(), b.geometry.bounding_rect()) {
         (Some(ra), Some(rb)) => {
             ra.max().x < rb.min().x
