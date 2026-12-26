@@ -1131,6 +1131,9 @@ version by name. No change to the store format is planned between this candidate
   of SHACL rules, no longer makes writes to the dataset, and the reads after them, wait for it.
 - `geof:asDGGS` and `st:ST_H3Cells` keep to the timeout and the memory of a query for many areas that
   overlap.
+- A `prefix*` pattern in the access configuration, or in the `datasets` of a key or user, counts for
+  an alias by the dataset it points to, as the guide says. An alias with an entry of its own keeps
+  that entry's policies, and its admins need the dataset too.
 
 ## 0.7.0 - 2026-12-23
 
