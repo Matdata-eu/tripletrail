@@ -270,7 +270,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 ```
 
 - `--timeout` (seconds) cancels queries and updates that run longer, with a 503; a request
-  can ask for a shorter one with `?timeout=`, never a longer one. Query, update and form bodies
+  can ask for a shorter one with `?timeout=`, never a longer one. It also bounds what a write of
+  up to 100,000 triples leads to in a
+  [kept entailment](validation-and-reasoning.md#rdfs-entailment). Query, update and form bodies
   over `--max-body` (16 MiB by default) are answered with 413. Cancellation is checked at each
   store access, while the spatial rewrite plans the query, in the routing algorithms, in the
   sub-selects of the built-in services (`pgr`, `st`, `window`, `path`) and in long-running geo
@@ -577,7 +579,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   answer for that long is closed. An upload or a download over a slow line goes on for as long
   as it moves (and as `--timeout` lets its query run). With `0`, neither is bounded: leave that
   to a proxy in front (nginx's `client_body_timeout` and `send_timeout`). A request line and
-  its headers may be 1 MiB together; more is refused with a `431`. On
+  its headers may be 1 MiB together; more is refused with a `431`. A body in chunks
+  (`Transfer-Encoding: chunked`) that is cut or not valid is refused with a `400`, and the
+  connection ends. On
   Linux the server closes an idle connection without an answer; on other systems it may
   answer `408 Request Timeout` first. Clients and proxies that keep connections open
   reconnect, as they do after any server's keep-alive timeout; set their idle timeout below

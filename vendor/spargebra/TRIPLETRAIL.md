@@ -68,11 +68,17 @@ workspace uses).
     `GroupGraphPatternSub`, `in_scope_variables`, `build_select`): each `BIND` and `LATERAL`, and
     each variable of a `SELECT`, was checked by going through all those before it again.
 
-14. **Names may not be written out to too much** (`src/parser.rs`, `ParserState::within_limit`,
+14. **A prologue after every `;` of an update** (#2175; `src/parser.rs`, `Update`,
+    `Update_next`): `PREFIX` and `BASE` may be declared again between the operations, as grammar
+    rule 29 of SPARQL 1.1 has it, and go for the operations after them. An `Update` has one
+    base IRI, that of its first prologue; `IRI(e)` after another `BASE` becomes
+    `IRI(fn:resolve-uri(e, "base"))` (`src/lib.rs`, `RESOLVE_URI`; `ParserState::iri_call`).
+
+15. **Names may not be written out to too much** (`src/parser.rs`, `ParserState::within_limit`,
     `count_triple`, `count_copies`, `Names`; `SparqlSyntaxErrorKind::TooLong`): a prefix or base
-    address counts in each name made from it, and a subject, predicate, path or graph in each triple
-    it is copied into. Past the limit of `oxttl::written` (a dependency for this alone) the parse
-    ends with an error that says so.
+    address counts in each name made from it and in each `IRI(e)` that takes it (14.), and a
+    subject, predicate, path or graph in each triple it is copied into. Past the limit of
+    `oxttl::written` (a dependency for this alone) the parse ends with an error that says so.
 
 To move to a newer spargebra: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test select_star --test sparql_syntax`.

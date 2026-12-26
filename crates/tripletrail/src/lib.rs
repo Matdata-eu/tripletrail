@@ -4773,9 +4773,11 @@ impl Engine {
         let (count, changes) = store
             .transaction_with_changes(|t| {
                 _reading = self.reading();
-                Ok::<_, tripletrail_store::StoreError>(
-                    t.entail_until(into, regime, &|| self.is_cancelled()),
-                )
+                Ok::<_, tripletrail_store::StoreError>(t.entail_until(
+                    into,
+                    regime,
+                    &tripletrail_store::entail::Bounds::new(&|| self.is_cancelled()),
+                ))
             })
             .map_err(DatasetError::from)?;
         self.refresh_changes(&changes);
@@ -7111,6 +7113,19 @@ mod background_index_tests {
         engine.spatial_index_ready()
     }
 
+    /// Whether a thread that builds the index again comes, or ends, within a minute: on a busy
+    /// machine it may take a while (#2161).
+    fn retrying_is(engine: &Engine, expected: bool) -> bool {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while engine.spatial.retrying.load(Ordering::SeqCst) != expected {
+            if std::time::Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
     /// #1082: after the last write of a load, a warm engine's background build that fails is
     /// tried again, so the index comes back without a spatial query asking for it.
     #[test]
@@ -7162,7 +7177,7 @@ mod background_index_tests {
             engine.invalidate();
             std::thread::sleep(Duration::from_millis(30));
         }
-        assert!(engine.spatial.retrying.load(Ordering::SeqCst));
+        assert!(retrying_is(&engine, true), "a failed build is tried again");
         let spatial = Arc::downgrade(&engine.spatial);
         drop(engine);
         let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -7187,10 +7202,10 @@ mod background_index_tests {
             .failing_builds
             .store(usize::MAX, Ordering::SeqCst);
         engine.invalidate();
-        std::thread::sleep(Duration::from_millis(50));
+        assert!(retrying_is(&engine, true), "a failed build is tried again");
         engine.spatial.evictions.fetch_add(1, Ordering::SeqCst);
         engine.spatial.failing_builds.store(0, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(500));
+        assert!(retrying_is(&engine, false), "the retries end");
         assert!(!engine.spatial_index_ready());
     }
 }
