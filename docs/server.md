@@ -367,7 +367,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   the write, with `"stale": true`, and starts the map's warm-up again at once in the
   background; the request after it ends is answered the new counts. One warm-up of a
   dataset runs at a time, whichever started it (#476). Counts with a computed facet that
-  timed out are kept too, with its error, as it would time out again on the same data. So is
+  timed out are kept too, with its error, as it would time out again on the same data, until
+  the collection's facet index is ready: that has its values (#2193). So is
   a new `bbox` alone (#501): each collection keeps its facet index of the data before the write
   until the warm-up has made the new one, and a box is answered from it with `"stale": true`
   (on RINF's eight countries, after a `PUT` of one country's graph: 12 to 37 ms for the
@@ -5630,14 +5631,16 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   2,000,000 features together takes their place; the kept orders count in the dataset's `mapCaches` and go first under memory
   pressure, after the tiles and feature lists (`ogcItemOrders` in the log).
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
-  `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
+  `/{ds}/ogc/conformance` lists the conformance classes, with the two of Part 4 only for a
+  caller who may do every write (#2199). The definition lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
   `timeout`, `f`, and `area`, `rel` and `dist` for the items, #367) and their `400`; the
   `{id}.{key}` filters of an `area=layer:{id}` are the other collection's and are not listed. For a
   caller who may write a collection (the writes `OPTIONS` allows them, see Writes below), it
   also lists that collection's Part 4 operations (#1429): `POST` on the items, `PUT`, `PATCH`
   and `DELETE` on a feature, with their GeoJSON (or merge patch) bodies, `dry`, `timeout`,
-  `If-Match`, `Content-Crs` and answers; a reader's definition has the reads only. Queries run
+  `If-Match`, `Content-Crs` and answers; a reader's definition has the reads only, and that of
+  a caller who may only add has `POST` and `PATCH`. Queries run
   under the dataset's limits and timeout, like any other read.
 - **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457): `type` (`about:blank`),
   `title` (the status's name), `status` and `detail`, such as `No collection Nope` or
@@ -5659,7 +5662,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   feature's) and `DELETE` removes it (204). `OPTIONS` on the items or a feature answers `Allow`
   with the methods the caller may use: the writes only when the caller may write the dataset
   (`--update-token`, or a policy that lets them write a graph), the dataset is not read-only,
-  no row rules apply to the caller and the class is in the REST API; an `OPTIONS` that cannot be
+  no row rules apply to the caller and the class is in the REST API. A caller who may only add
+  (`sg:appendAllGraphs`, `sg:appendGraph`) gets `POST` and `PATCH`, which can add a value, and
+  neither `PUT` nor `DELETE` (#2199). An `OPTIONS` that cannot be
   answered for the caller (a CORS preflight, without credentials) offers the reads. A write is
   a write of the [REST API](#rest-api-json-ld) on the record of the same class: each property is
   the REST key of the same path (one whose path is not one predicate, or its inverse, is
@@ -5863,6 +5868,8 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
 - The web UI's Map page asks `/{ds}/tiles/version` every 30 seconds while it is visible and
   when it shows again, takes the `TripleTrail-Tile-Version` of its style, facets and search
   answers, and on a new version moves its tiles to it (#869), once more when `tilesBehind` ends.
+  Its Refresh button, and the interval of the link's `refresh` (5, 30 or 60 seconds; off without
+  it), also load the counts, the Overview and the open feature again (#2070).
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
@@ -5999,8 +6006,9 @@ contain (generated for other plain and language-tagged strings, such as names):
   query page. A computed facet (`tts:select`) whose query fails, such as one too slow for the
   data, comes with no values and its `error`, and the others still answer. Its queries, and
 every count and tile filtered or coloured by it, get at most 10 seconds (less under a shorter `--timeout`), and a timeout is remembered per caller,
-filter and data version: until the data or the shapes change, the same request answers the
-same error at once. Other failures (a memory limit) are tried again on the next request. Facets are counted
+filter and data version: until the collection's facet index is ready (it is made after a start or a
+change, and holds most computed facets' values), or the data or the shapes change, the same request
+answers the same error at once. Other failures (a memory limit) are tried again on the next request. Facets are counted
   in parallel, a query each (those counted in memory, below, on the request's own thread, #490); values tied at the 50th place come in the store's order. On RINF's DE+FR running
   tracks (234,811, 44 facets) this takes about 0.5 s unfiltered and 0.8 to 1.7 s under a
   filter, and repeats come from the result cache in milliseconds. A facet's own pattern
