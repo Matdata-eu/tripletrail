@@ -244,6 +244,11 @@ vertices at one (x, y) but different Z (a vertical edge or face, points above ea
 also kept in 3-D, since the (x, y)-keyed Z below cannot hold it; this is how `ST_PatchN` of a
 vertical face, the vertical line `ST_Extrude` makes of a point, or a stack of points for
 `ST_3DConvexHull` round-trip.
+The 3-D measures use every height of such a geometry: `ST_3DLength` of a mast is its height, and
+`ST_3DDistance` and `ST_3DIntersects` see a wall as a face. Functions that rewrite or pick
+vertices (`ST_Force3D`, `ST_Reverse`, `ST_Simplify`, `ST_Segmentize`, `ST_RemoveRepeatedPoints`,
+`ST_SnapToGrid`, `ST_PointN`, `ST_MakeLine`, `ST_LocateBetweenElevations` and the like) keep them.
+Two things are not kept in 3-D: a collection with such a member, and a geometry that also has M.
 
 `ST_3DConvexHull` builds the hull incrementally with Shewchuk's exact `orient3d` and `orient2d`
 predicates (the `robust` crate) for every visibility, coplanarity and collinearity test, so it

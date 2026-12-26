@@ -988,7 +988,6 @@ impl AggregateFunctionAccumulator for Accumulator {
         if let Aggregate::Extent3D = self.kind {
             return extent_3d(&self.geometries, &sources, &crs);
         }
-        let sources = crate::literal::one_zm_source(sources);
         if let Aggregate::MakeLine = self.kind {
             let mut coords: Vec<geo::Coord<f64>> = Vec::new();
             for g in &self.geometries {
@@ -1005,6 +1004,11 @@ impl AggregateFunctionAccumulator for Accumulator {
                         coords.push(c);
                     }
                 }
+            }
+            if sources.len() == self.geometries.len()
+                && let Some(vertical) = crate::vertical::joined(sources.iter().map(|g| &**g), &crs)
+            {
+                return Some(vertical);
             }
             (coords.len() >= 2).then_some(())?;
             let line = Geometry::LineString(geo::LineString::new(coords));

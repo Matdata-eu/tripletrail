@@ -5,6 +5,7 @@
 use crate::functions::{Func, ST, boolean, double, func, geom, integer, num, one_space};
 use crate::literal::{Crs, Geom, Zm, geom_literal};
 use crate::postgis::{collect, crs_of_srid, envelope, int, line, out, parts, srid, string};
+use crate::vertical::Part;
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::line_measures::{Distance, Euclidean, InterpolateLine, Length};
 use geo::{
@@ -95,14 +96,17 @@ pub(crate) fn empty_collection() -> Geometry<f64> {
 /// Drops consecutive points closer than `tol` (equal points when `tol` is 0). A ring keeps its
 /// closing point; a multipoint drops points closer than `tol` to one it kept.
 pub(crate) fn remove_repeated(c: &[Coord<f64>], tol: f64, ring: bool) -> Vec<Coord<f64>> {
-    let close = |a: Coord<f64>, b: Coord<f64>| {
+    without_close(c, ring, |a, b| {
         if tol == 0.0 {
             a == b
         } else {
             Euclidean.distance(a, b) <= tol
         }
-    };
-    let mut out: Vec<Coord<f64>> = Vec::with_capacity(c.len());
+    })
+}
+
+fn without_close<T: Copy>(c: &[T], ring: bool, close: impl Fn(T, T) -> bool) -> Vec<T> {
+    let mut out: Vec<T> = Vec::with_capacity(c.len());
     for (i, &p) in c.iter().enumerate() {
         let last = ring && i + 1 == c.len();
         match out.last() {
@@ -1802,6 +1806,22 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             };
             (tol >= 0.0).then_some(())?;
             let g = geom(a)?;
+            let vertical = crate::vertical::rewritten(&g, |line, part| {
+                let mut kept = without_close(line, part == Part::Ring, |a, b| {
+                    a == b || (tol > 0.0 && (a[0] - b[0]).hypot(a[1] - b[1]) <= tol)
+                });
+                // A line keeps both its ends.
+                if part == Part::Line
+                    && let ([only], Some(last)) = (&kept[..], line.last())
+                    && only != last
+                {
+                    kept.push(*last);
+                }
+                kept
+            });
+            if vertical.is_some() {
+                return vertical;
+            }
             out(
                 map_lines(&g.geometry, &|c, ring| remove_repeated(c, tol, ring)),
                 &g.crs,
@@ -1843,7 +1863,11 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 _ => return None,
             };
             let g = geom(a)?;
-            let (snapped, zm) = move_keeping_zm(&g, |c| snap_coord(c, origin, size));
+            let snap = |c| snap_coord(c, origin, size);
+            if let Some(vertical) = crate::vertical::moved(&g, snap) {
+                return Some(vertical);
+            }
+            let (snapped, zm) = move_keeping_zm(&g, snap);
             out_zm(snapped, g.crs.clone(), zm)
         }),
     );

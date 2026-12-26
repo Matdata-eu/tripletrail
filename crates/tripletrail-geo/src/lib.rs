@@ -42,6 +42,7 @@ mod skeleton;
 mod solid;
 pub mod srs;
 pub mod sync;
+mod vertical;
 mod wkt_out;
 /// Cooperative cancellation, shared with the routing algorithms.
 pub use accessor::Accessor;

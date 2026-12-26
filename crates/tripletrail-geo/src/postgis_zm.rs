@@ -3,12 +3,14 @@
 //! coordinate editors, under their `st:ST_*` names.
 
 use crate::functions::{Func, GEOF, ST, boolean, double, func, geom, integer, num, one_space};
-use crate::literal::{Crs, Geom, Zm, geom_literal};
+use crate::literal::{Crs, Geom, geom_literal};
 use crate::postgis::{crs_of_srid, envelope, int, out, polygon, string};
 use crate::postgis_processing::{
     lines_of, make_valid, map_lines, move_keeping_zm, offset_curve, out_zm, polygons_of,
     remove_repeated,
 };
+use crate::solid::{Patch, kept_axes, projection};
+use crate::vertical;
 use geo::line_measures::{Distance, Euclidean, Length};
 use geo::{
     BooleanOps, BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection, Line,
@@ -43,8 +45,7 @@ fn with_zm(
         return out(geometry, &crs);
     }
     let values: Vec<(f64, f64)> = geometry.coords_iter().map(f).collect();
-    let zm = Zm::from_coords(&geometry, z, m, values);
-    out_zm(geometry, crs, Some(zm))
+    Some(vertical::literal(geometry, crs, (z, m), values))
 }
 
 /// Rewrites every coordinate with its Z and M.
@@ -55,16 +56,13 @@ fn transform(
     f: impl Fn(Coord<f64>, (f64, f64)) -> (Coord<f64>, (f64, f64)),
 ) -> Option<Term> {
     let geometry = g.geometry.map_coords(|c| f(c, zm_at(g, c)).0);
-    let values: Vec<(f64, f64)> = g
-        .geometry
-        .coords_iter()
-        .map(|c| f(c, zm_at(g, c)).1)
+    let values: Vec<(f64, f64)> = (g.geometry.coords_iter().zip(vertical::heights(g)))
+        .map(|(c, zm)| f(c, zm).1)
         .collect();
     if !z && !m {
         return out(geometry, &g.crs);
     }
-    let zm = Zm::from_coords(&geometry, z, m, values);
-    out_zm(geometry, g.crs.clone(), Some(zm))
+    Some(vertical::literal(geometry, g.crs.clone(), (z, m), values))
 }
 
 /// A point with optional Z and M.
@@ -340,6 +338,23 @@ fn vertices(g: &Geom, l: &LineString<f64>) -> Vec<(Coord<f64>, f64, f64)> {
         .collect()
 }
 
+/// The vertices of every line with their Z and M.
+fn lines_with_zm(g: &Geom) -> Vec<Vec<(Coord<f64>, f64, f64)>> {
+    let lines = lines_of(&g.geometry);
+    if !matches!(
+        g.geometry,
+        Geometry::LineString(_) | Geometry::MultiLineString(_)
+    ) {
+        return lines.iter().map(|l| vertices(g, l)).collect();
+    }
+    let mut heights = vertical::heights(g).into_iter();
+    let line = |l: &LineString<f64>| {
+        let with = l.0.iter().zip(&mut heights);
+        with.map(|(c, (z, m))| (*c, z, m)).collect()
+    };
+    lines.iter().map(line).collect()
+}
+
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
@@ -429,8 +444,7 @@ fn locate_between(g: &Geom, ordinate: usize, lo: f64, hi: f64, offset: f64) -> O
     let ord = |v: &V| if ordinate == 0 { v.1 } else { v.2 };
     let mut pieces: Vec<Vec<V>> = Vec::new();
     let mut points: Vec<V> = Vec::new();
-    for l in lines_of(&g.geometry) {
-        let v = vertices(g, &l);
+    for v in lines_with_zm(g) {
         let mut current: Vec<V> = Vec::new();
         let at = |a: &V, b: &V, target: f64| -> V {
             let t = (target - ord(a)) / (ord(b) - ord(a));
@@ -456,11 +470,9 @@ fn locate_between(g: &Geom, ordinate: usize, lo: f64, hi: f64, offset: f64) -> O
                         cuts.push(at(q, p, bound));
                     }
                 }
-                cuts.sort_by(|x, y| {
-                    Euclidean
-                        .distance(q.0, x.0)
-                        .total_cmp(&Euclidean.distance(q.0, y.0))
-                });
+                // Along the segment, which may be vertical.
+                let from = |x: &V| (ord(x) - ord(q)).abs();
+                cuts.sort_by(|x, y| from(x).total_cmp(&from(y)));
                 let mut state = q_in;
                 for c in cuts {
                     if state {
@@ -490,7 +502,7 @@ fn locate_between(g: &Geom, ordinate: usize, lo: f64, hi: f64, offset: f64) -> O
     let mut parts: Vec<Geometry<f64>> = Vec::new();
     let mut values: Vec<(f64, f64)> = Vec::new();
     for mut piece in pieces {
-        piece.dedup_by(|a, b| a.0 == b.0);
+        piece.dedup_by(|a, b| a.0 == b.0 && (a.1 == b.1 || a.1.is_nan()));
         if piece.len() == 1 {
             values.push((piece[0].1, piece[0].2));
             parts.push(Geometry::Point(Point(piece[0].0)));
@@ -544,6 +556,10 @@ fn points_of_geom(g: &Geom) -> Vec<(Coord<f64>, f64, f64)> {
             Geometry::GeometryCollection(c) => c.0.iter().for_each(|g| collect(g, out)),
             _ => {}
         }
+    }
+    if let Geometry::MultiPoint(m) = &g.geometry {
+        let with = m.0.iter().zip(vertical::heights(g));
+        return with.map(|(p, (z, m))| (p.0, z, m)).collect();
     }
     let mut cs = Vec::new();
     collect(&g.geometry, &mut cs);
@@ -604,51 +620,128 @@ fn at3(a: P3, b: P3, t: f64) -> P3 {
     ]
 }
 
-/// The parts of a geometry in 3-D (missing Z is 0): points, segments and polygons.
+/// The parts of a geometry in 3-D (missing Z is 0): points, segments and faces.
 #[derive(Default)]
 struct Shape3 {
     points: Vec<P3>,
     segments: Vec<(P3, P3)>,
-    polygons: Vec<(Polygon<f64>, Vec<P3>)>,
+    faces: Vec<Face>,
+    /// The length of the lines, and that of the edges of the faces.
+    length: f64,
+    perimeter: f64,
+}
+
+/// A polygon in 3-D: its plane, and the polygon seen along the axis nearest to its normal, so
+/// that a vertical one is not seen as a line.
+struct Face {
+    normal: P3,
+    origin: P3,
+    axes: (usize, usize),
+    flat: Polygon<f64>,
+}
+
+impl Face {
+    fn new(patch: &Patch) -> Option<Self> {
+        let (normal, origin) = plane(patch.first()?)?;
+        let axes = kept_axes(projection(normal).0);
+        let mut rings = patch.iter().map(|r| {
+            let coords = r.iter().map(|p| Coord {
+                x: p[axes.0],
+                y: p[axes.1],
+            });
+            coords.collect::<LineString<f64>>()
+        });
+        let flat = Polygon::new(rings.next()?, rings.collect());
+        Some(Self {
+            normal,
+            origin,
+            axes,
+            flat,
+        })
+    }
+
+    /// How far `p` is from the plane, on the side the normal points to.
+    fn above(&self, p: P3) -> f64 {
+        dot(sub(p, self.origin), self.normal)
+    }
+
+    /// Whether `p`, a point of the plane, is inside the polygon.
+    fn holds(&self, p: P3) -> bool {
+        self.flat
+            .contains(&Point::new(p[self.axes.0], p[self.axes.1]))
+    }
+
+    /// The projection of `p` on the plane, if it falls inside the polygon.
+    fn below(&self, p: P3) -> Option<P3> {
+        let (d, n) = (self.above(p), self.normal);
+        let q = [p[0] - d * n[0], p[1] - d * n[1], p[2] - d * n[2]];
+        self.holds(q).then_some(q)
+    }
+
+    /// Where a segment meets the polygon's interior, if it does.
+    fn crossed(&self, a: P3, b: P3) -> Option<P3> {
+        let (da, db) = (self.above(a), self.above(b));
+        if da * db > 0.0 || da == db {
+            return None;
+        }
+        let q = at3(a, b, da / (da - db));
+        self.holds(q).then_some(q)
+    }
+}
+
+impl Shape3 {
+    fn line(&mut self, l: &[P3]) -> f64 {
+        if let [only] = l {
+            self.points.push(*only);
+        }
+        self.segments.extend(l.windows(2).map(|w| (w[0], w[1])));
+        l.windows(2).map(|w| norm(sub(w[1], w[0]))).sum()
+    }
+
+    fn polygon(&mut self, patch: &Patch) {
+        self.perimeter += patch.iter().map(|r| self.line(r)).sum::<f64>();
+        self.faces.extend(Face::new(patch));
+    }
+
+    fn add(&mut self, g: &Geometry<f64>, p3: &mut dyn FnMut(Coord<f64>) -> P3) {
+        let mut lift = |l: &LineString<f64>| -> Vec<P3> { l.0.iter().map(|c| p3(*c)).collect() };
+        match g {
+            Geometry::Point(p) => self.points.push(p3(p.0)),
+            Geometry::MultiPoint(m) => self.points.extend(m.0.iter().map(|p| p3(p.0))),
+            Geometry::Line(l) => self.length += self.line(&[p3(l.start), p3(l.end)]),
+            Geometry::LineString(l) => self.length += self.line(&lift(l)),
+            Geometry::MultiLineString(m) => {
+                m.0.iter().for_each(|l| self.length += self.line(&lift(l)));
+            }
+            Geometry::Polygon(p) => {
+                let rings = std::iter::once(p.exterior()).chain(p.interiors());
+                self.polygon(&rings.map(lift).collect());
+            }
+            Geometry::MultiPolygon(m) => {
+                for p in &m.0 {
+                    let rings = std::iter::once(p.exterior()).chain(p.interiors());
+                    self.polygon(&rings.map(&mut lift).collect());
+                }
+            }
+            Geometry::Rect(r) => self.add(&Geometry::Polygon(r.to_polygon()), p3),
+            Geometry::Triangle(t) => self.add(&Geometry::Polygon(t.to_polygon()), p3),
+            Geometry::GeometryCollection(c) => c.0.iter().for_each(|g| self.add(g, p3)),
+        }
+    }
 }
 
 fn shape3(g: &Geom) -> Shape3 {
-    let p3 = |c: Coord<f64>| {
-        let z = zm_at(g, c).0;
-        [c.x, c.y, if z.is_nan() { 0.0 } else { z }]
-    };
     let mut s = Shape3::default();
-    fn walk(geometry: &Geometry<f64>, s: &mut Shape3, p3: &dyn Fn(Coord<f64>) -> P3) {
-        let line = |l: &LineString<f64>, s: &mut Shape3| {
-            if l.0.len() == 1 {
-                s.points.push(p3(l.0[0]));
-            }
-            for w in l.0.windows(2) {
-                s.segments.push((p3(w[0]), p3(w[1])));
-            }
-        };
-        match geometry {
-            Geometry::Point(p) => s.points.push(p3(p.0)),
-            Geometry::MultiPoint(m) => s.points.extend(m.0.iter().map(|p| p3(p.0))),
-            Geometry::Line(l) => s.segments.push((p3(l.start), p3(l.end))),
-            Geometry::LineString(l) => line(l, s),
-            Geometry::MultiLineString(m) => m.0.iter().for_each(|l| line(l, s)),
-            Geometry::Polygon(p) => {
-                line(p.exterior(), s);
-                p.interiors().iter().for_each(|r| line(r, s));
-                s.polygons
-                    .push((p.clone(), p.exterior().0.iter().map(|&c| p3(c)).collect()));
-            }
-            Geometry::MultiPolygon(m) => {
-                m.0.iter()
-                    .for_each(|p| walk(&Geometry::Polygon(p.clone()), s, p3))
-            }
-            Geometry::Rect(r) => walk(&Geometry::Polygon(r.to_polygon()), s, p3),
-            Geometry::Triangle(t) => walk(&Geometry::Polygon(t.to_polygon()), s, p3),
-            Geometry::GeometryCollection(c) => c.0.iter().for_each(|g| walk(g, s, p3)),
-        }
+    // A polyhedral surface or TIN, whose geometry is its footprint only.
+    if let Some(surface) = g.surface.as_deref().filter(|s| s.is_polygonal()) {
+        surface.patches.iter().for_each(|p| s.polygon(p));
+        return s;
     }
-    walk(&g.geometry, &mut s, &p3);
+    let mut heights = vertical::heights(g).into_iter();
+    s.add(&g.geometry, &mut |c| {
+        let z = heights.next().map_or(0.0, |(z, _)| z);
+        [c.x, c.y, if z.is_nan() { 0.0 } else { z }]
+    });
     s
 }
 
@@ -713,27 +806,6 @@ fn plane(ring: &[P3]) -> Option<(P3, P3)> {
     (len > 0.0).then(|| ([n[0] / len, n[1] / len, n[2] / len], ring[0]))
 }
 
-/// The projection of `p` on the polygon's plane, if it falls inside the polygon.
-fn onto_polygon(p: P3, poly: &Polygon<f64>, ring: &[P3]) -> Option<P3> {
-    let (n, o) = plane(ring)?;
-    // Only planes that are not vertical can use the 2-D footprint for the inside test.
-    (n[2].abs() > 1e-12).then_some(())?;
-    let d = dot(sub(p, o), n);
-    let q = [p[0] - d * n[0], p[1] - d * n[1], p[2] - d * n[2]];
-    poly.contains(&Point::new(q[0], q[1])).then_some(q)
-}
-
-/// Where a segment meets a polygon's interior, if it does.
-fn segment_through_polygon(a: P3, b: P3, poly: &Polygon<f64>, ring: &[P3]) -> Option<P3> {
-    let (n, o) = plane(ring)?;
-    let (da, db) = (dot(sub(a, o), n), dot(sub(b, o), n));
-    if da * db > 0.0 || da == db {
-        return None;
-    }
-    let q = at3(a, b, da / (da - db));
-    poly.contains(&Point::new(q[0], q[1])).then_some(q)
-}
-
 /// The closest points of two shapes in 3-D: on `a`, on `b`.
 fn closest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
     let mut best: Option<(f64, P3, P3)> = None;
@@ -750,8 +822,8 @@ fn closest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
         for &(s, t) in &b.segments {
             consider(p, closest_on_segment(p, s, t));
         }
-        for (poly, ring) in &b.polygons {
-            if let Some(q) = onto_polygon(p, poly, ring) {
+        for face in &b.faces {
+            if let Some(q) = face.below(p) {
                 consider(p, q);
             }
         }
@@ -764,29 +836,29 @@ fn closest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
             let (p, q) = segment_segment(s, t, u, v);
             consider(p, q);
         }
-        for (poly, ring) in &b.polygons {
-            if let Some(q) = segment_through_polygon(s, t, poly, ring) {
+        for face in &b.faces {
+            if let Some(q) = face.crossed(s, t) {
                 consider(q, q);
             }
             for e in [s, t] {
-                if let Some(q) = onto_polygon(e, poly, ring) {
+                if let Some(q) = face.below(e) {
                     consider(e, q);
                 }
             }
         }
     }
-    for (poly, ring) in &a.polygons {
+    for face in &a.faces {
         for &q in &b.points {
-            if let Some(p) = onto_polygon(q, poly, ring) {
+            if let Some(p) = face.below(q) {
                 consider(p, q);
             }
         }
         for &(u, v) in &b.segments {
-            if let Some(p) = segment_through_polygon(u, v, poly, ring) {
+            if let Some(p) = face.crossed(u, v) {
                 consider(p, p);
             }
             for e in [u, v] {
-                if let Some(p) = onto_polygon(e, poly, ring) {
+                if let Some(p) = face.below(e) {
                     consider(p, e);
                 }
             }
@@ -865,15 +937,6 @@ fn box_text(s: &str) -> Option<(P3, P3)> {
         [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])],
         [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])],
     ))
-}
-
-fn length3(g: &Geom, rings: bool) -> f64 {
-    let s = shape3(g);
-    let is_poly = !s.polygons.is_empty();
-    if rings != is_poly {
-        return 0.0;
-    }
-    s.segments.iter().map(|&(a, b)| norm(sub(b, a))).sum()
 }
 
 fn pair(a: &Term, b: &Term) -> Option<(Arc<Geom>, Arc<Geom>)> {
@@ -1591,10 +1654,14 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let s = num(size)?;
             (s > 0.0).then_some(())?;
             let scale = 1.0 / s;
-            let (snapped, zm) = move_keeping_zm(&g, |c| Coord {
+            let snap = |c: Coord<f64>| Coord {
                 x: (c.x * scale).round() / scale,
                 y: (c.y * scale).round() / scale,
-            });
+            };
+            if let Some(vertical) = vertical::moved(&g, snap) {
+                return Some(vertical);
+            }
+            let (snapped, zm) = move_keeping_zm(&g, snap);
             // A vertex that making the result valid adds has no Z or M of its own: the result
             // is then written without them rather than with invented ones.
             out_zm(make_valid(&snapped)?, g.crs.clone(), zm)
@@ -1851,7 +1918,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_3DLength",
         func(|args| {
             let [a] = args else { return None };
-            double(length3(&*geom(a)?, false))
+            double(shape3(&*geom(a)?).length)
         }),
     );
     add(
@@ -1859,7 +1926,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_3DPerimeter",
         func(|args| {
             let [a] = args else { return None };
-            double(length3(&*geom(a)?, true))
+            double(shape3(&*geom(a)?).perimeter)
         }),
     );
     add(
