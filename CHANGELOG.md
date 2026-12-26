@@ -1117,6 +1117,10 @@ version by name. No change to the store format is planned between this candidate
   ten seconds and more. A header that names thousands of columns alike is refused with the reason.
 - The Import page's endpoint refuses a file over the largest size it says it takes (256 MiB)
   also when `--max-body` is higher.
+- The area in square metres of a thin polygon in longitude and latitude, such as the overlap of
+  two neighbouring areas, could come out as the area of the whole Earth, and a thin hole could
+  make an area negative. This holds for `geof:metricArea`, `geof:area` and the functions that use
+  them (#2457).
 - A write to a dataset that keeps its RDFS or OWL 2 RL entailment (`--rdfs`, `--owl-rl`) is
   refused when it leads to too many inferred triples: at most 10 million, plus 3 for each quad
   the dataset holds and 10 for each triple the write adds. It gets a `422`. The entailment of a
