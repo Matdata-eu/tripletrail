@@ -170,7 +170,7 @@ version the rest of the workspace uses).
    function that hears of a comparison or a difference of two dates or times without a value
    because only one has a timezone (`compare`, `temporal_equals` and the subtraction in
    `src/expression.rs`). The values do not change.
-28. **What a custom aggregate keeps counts against the memory limit** (`src/lib.rs`,
+29. **What a custom aggregate keeps counts against the memory limit** (`src/lib.rs`,
    `AggregateFunctionAccumulator::held_bytes`; `src/eval.rs`, `CustomAccumulator`): an
    accumulator says how much it holds, 0 unless it is written to, and the growth after each
    value counts as the values of the built-in aggregates do. The triples a `CONSTRUCT`
