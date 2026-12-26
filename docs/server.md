@@ -663,6 +663,10 @@ empty write-ahead log. The same directory opens in two modes.
   disk changes, so several processes can serve the same directory: updates and uploads answer
   405. This is the mode for published releases (a RINF version, a knowledge graph build).
 
+A directory whose current log (`wal-n.log`) is missing does not open in either mode: the writes
+since the last checkpoint were in that file, and the error names it. Put the file back, or restore
+a backup. To go on without those writes, create an empty file with that name.
+
 In both modes the checkpoint files are memory-mapped, not read into the heap. The pages are
 shared with the page cache and with every process that maps the same files, are read on first
 touch, and can be dropped by the kernel under memory pressure.
@@ -4739,7 +4743,10 @@ dataset answers 405.
   default, any format `/{ds}/query` gives by `Accept`) and writes nothing.
 - `POST /{ds}/import/{id}/run?graph=IRI`: adds the triples of the `CONSTRUCT` (without `FROM`)
   to the graph, in one update, and answers `{"after", "before", "graph"}`: the graph's size
-  before and after.
+  before and after. `graph=default` (or `?default`) is the default graph (#2209), which the
+  Records, Search, Explore and Map pages and the REST and OGC APIs read. The upload's answer has
+  `namedGraphs`, whether the dataset has any, and `unionDefaultGraph`, whether its default graph is
+  all of them: the Import page offers the default graph first when both are false.
 - `POST /{ds}/import/{id}/schema`: `{"kind", "namespace", "write"}` as the body, all optional.
   Runs the schema tool of `kind` (from `schemaTool` by default) on the file, as
   `tripletrail schema KIND` does, in a temporary folder, without downloading what a schema
@@ -5261,7 +5268,8 @@ reader's shapes, and a limited caller sees only what it can read.
   `tts:key`), `class` (IRI), `shape` (#1487: the IRI of the node shape its keys come from, the
   one the Records page's **Add a column…** adds a property shape to through
   `POST /$/datasets/{ds}/shapes/edit` with `properties`), `count` of instances with an IRI (#1382: blank nodes are not
-  records; `blankNodes`: true when the class has members but all are blank nodes), `geometry`,
+  records; `blankNodes`: true when the class has members but all are blank nodes; `graphs`, #2209: when the
+  default graph has no records of the class and named graphs do, the IRIs of up to three of those), `geometry`,
   and `properties`, each with `key`, `title` (its property shape's `sh:name`: with names in
   several languages, the one for `lang=…`, or else for the first language of `Accept-Language` that it has one in, #1736),
   `path` (SPARQL), `single`, and `kind`: `text`, `number`, `year`
@@ -6959,7 +6967,15 @@ number of seconds, a month being 1/12 of 365.2425 days, then by datatype and tex
 equal to another number as a double then by its exact value, so large integers keep their order. Both read a date, time or dateTime without a timezone as UTC
 when it meets one with a timezone (#78), as Jena's F&O comparison does, and order values of the
 same instant by their text: XSD leaves `2020-01-01T03:00:00` and `2020-01-01T02:00:00+02:00`
-unordered, which made a sort of such values panic. `NaN` sorts after every other number. A division of decimals or integers, `AVG` and `win:avg` give
+unordered, which made a sort of such values panic. `FILTER` and `BIND` do not: when only one of
+two dates or times has a timezone, `<`, `>`, `=`, `!=` and the like have a value only if they are more
+than 14 hours apart, which no timezone can change, and `-` never has one. An `xsd:time` or a date is compared the same way.
+So `FILTER(?departure > NOW())` leaves out the local times near now, as in Jena. To lose no row,
+give those times their timezone, `ADJUST(?departure, "PT1H"^^xsd:dayTimeDuration) > NOW()` (a value
+that has a timezone keeps its instant), or compare with a value that has none either;
+`--time-offset` is for the temporal functions and does not count here. An answer in which such a
+comparison had no value has a `TripleTrail-Warning` header, which the log repeats and the Query
+page shows (#2241). `NaN` sorts after every other number. A division of decimals or integers, `AVG` and `win:avg` give
 what Jena's `XSDFuncOp.decimalDivide` gives (#8): the exact quotient when it ends (`1 / 8` is
 `0.125`), else 24 digits after the point rounded half to even (`2 / 3` is
 `0.666666666666666666666667`). A product of decimals is exact, as Jena's `BigDecimal` product
