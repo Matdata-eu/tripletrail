@@ -133,9 +133,12 @@ function setTiles(m, urls) {
     const current = m === map && source.tiles === urls;
     if (current && !m.isSourceLoaded("tripletrail")) return;
     m.off("sourcedata", again);
+    m.off("idle", again);
     if (current) source.setTiles(urls);
   };
   m.on("sourcedata", again);
+  // Of a tile that the map had already it says nothing (see `settle`).
+  m.on("idle", again);
 }
 /** Asks the dataset's tile version, every 30 s while the page is visible and when it shows again. */
 function followVersion(ds) {
@@ -460,6 +463,7 @@ async function render(shared, args) {
   inViewOf = { ds: name, collections, layers: pickable };
   map.on("idle", () => inView());
   map.on("sourcedata", (e) => { if (e.sourceId === "tripletrail" && e.tile) newTiles = true; });
+  settle(map);
   // Right-click or long press: a menu for that place (map-context.js, #1216).
   MapContext.attach({ map, ui, tools, busy: () => !!(tools && tools.busy()),
     hasFeatures: (point) => map.queryRenderedFeatures(box(point, 4), { layers: pickable() }).length > 0,
@@ -1279,6 +1283,17 @@ async function fit(ds, animate) {
 const featureNumber = (iri) => MapTools.featureNumber(iri);
 /** A style filter for feature `iri`: by `iri`, or in a generalised layer by its number. */
 const isFeature = (iri) => ["any", ["==", ["get", "iri"], iri], ["==", ["id"], featureNumber(iri)]];
+
+/** Lets map `m` say that it is idle also when the last tile to come was one it had already:
+ *  MapLibre then neither says that the tile came nor draws, so that nothing would follow the
+ *  tiles that came before it. Draws again now and then until all have come. */
+function settle(m) {
+  let timer = 0;
+  m.on("render", () => {
+    if (!newTiles || timer || m.loaded()) return;
+    timer = setTimeout(() => { timer = 0; if (m === map) m.triggerRepaint(); }, 200);
+  });
+}
 
 /** What "Features in view" lists from: the dataset, its collections and the drawn layers. */
 let inViewOf = null;
