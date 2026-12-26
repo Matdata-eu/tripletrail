@@ -119,7 +119,7 @@ const client = ({ headers: extra = () => ({}), unauthorized = () => {} } = {}) =
     if (r.status === 401) unauthorized();
     throw new ApiError(r.status, text.trim() || r.statusText);
   }
-  try { return JSON.parse(text); } catch (e) { return text; }
+  try { return parseJson(text); } catch (e) { return text; }
 };
 
 // ---------- a dataset's shapes profile (#1401) ----------
@@ -205,4 +205,32 @@ function skipLink() {
  *  reads it. Other text is left as it is, "1.234,5" too. */
 const pointed = (text) => String(text ?? "").trim().replace(/^([-+]?\d+),(\d+)$/, "$1.$2");
 
-export { pointed, skipLink, gridRoles, showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };
+/** Whether `text` is a number as a person types it, with a decimal comma too. */
+const isNumber = (text) => /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(pointed(text));
+
+/** The digits and the power of ten of a number's text: the same for the same number. */
+function digitsOf(text) {
+  const [, sign, whole, fraction = "", e = "0"] = /^([-+]?)(\d*)\.?(\d*)(?:e([-+]?\d+))?$/i.exec(text) || [, "", text];
+  const digits = (whole + fraction).replace(/^0+/, "");
+  const kept = digits.replace(/0+$/, "");
+  return kept ? (sign === "-" ? "-" : "") + kept + "e" + (Number(e) - fraction.length + digits.length - kept.length) : "0";
+}
+
+/** The number `text` is, or `text` itself when a number of the browser has not all its digits
+ *  (#2270): an 18-digit serial number stays as it is stored. The REST API takes such a text. */
+function exactNumber(text) {
+  const n = Number(text);
+  return Number.isNaN(n) || (/\d(?:\.?\d){15}/.test(text) && digitsOf(text) !== digitsOf(String(n))) ? text : n;
+}
+
+/** `JSON.parse`, with the numbers that the browser would round given as text (`exactNumber`);
+ *  a GeoJSON geometry keeps numbers. */
+function parseJson(text) {
+  if (!/\d(?:\.?\d){15}/.test(text)) return JSON.parse(text);
+  const exact = text.replace(/"[^"\\]*(?:\\.[^"\\]*)*"|-?\d[\d.]{15,}(?:e[-+]?\d+)?/gi, (t) =>
+    (t[0] === '"' || typeof exactNumber(t) === "number" ? t : '"' + t + '"'));
+  const numbers = (v) => (Array.isArray(v) ? v.map(numbers) : typeof v === "string" ? Number(v) : v);
+  return JSON.parse(exact, (k, v) => ((k === "coordinates" || k === "bbox") && Array.isArray(v) && v.length && !v.some((x) => typeof x === "string" && !isNumber(x)) ? numbers(v) : v));
+}
+
+export { isNumber, exactNumber, parseJson, pointed, skipLink, gridRoles, showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };
