@@ -4743,7 +4743,10 @@ dataset answers 405.
   default, any format `/{ds}/query` gives by `Accept`) and writes nothing.
 - `POST /{ds}/import/{id}/run?graph=IRI`: adds the triples of the `CONSTRUCT` (without `FROM`)
   to the graph, in one update, and answers `{"after", "before", "graph"}`: the graph's size
-  before and after.
+  before and after. `graph=default` (or `?default`) is the default graph (#2209), which the
+  Records, Search, Explore and Map pages and the REST and OGC APIs read. The upload's answer has
+  `namedGraphs`, whether the dataset has any, and `unionDefaultGraph`, whether its default graph is
+  all of them: the Import page offers the default graph first when both are false.
 - `POST /{ds}/import/{id}/schema`: `{"kind", "namespace", "write"}` as the body, all optional.
   Runs the schema tool of `kind` (from `schemaTool` by default) on the file, as
   `tripletrail schema KIND` does, in a temporary folder, without downloading what a schema
@@ -5265,7 +5268,8 @@ reader's shapes, and a limited caller sees only what it can read.
   `tts:key`), `class` (IRI), `shape` (#1487: the IRI of the node shape its keys come from, the
   one the Records page's **Add a column…** adds a property shape to through
   `POST /$/datasets/{ds}/shapes/edit` with `properties`), `count` of instances with an IRI (#1382: blank nodes are not
-  records; `blankNodes`: true when the class has members but all are blank nodes), `geometry`,
+  records; `blankNodes`: true when the class has members but all are blank nodes; `graphs`, #2209: when the
+  default graph has no records of the class and named graphs do, the IRIs of up to three of those), `geometry`,
   and `properties`, each with `key`, `title` (its property shape's `sh:name`: with names in
   several languages, the one for `lang=…`, or else for the first language of `Accept-Language` that it has one in, #1736),
   `path` (SPARQL), `single`, and `kind`: `text`, `number`, `year`

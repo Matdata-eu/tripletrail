@@ -10,7 +10,7 @@
 // Conditions hold together ("and"); "or" makes a group of which any may hold. The server turns the
 // model into SPARQL and runs it (/{ds}/search/results), shown as a table that links each row to
 // its describe page; /{ds}/search/sparql gives the query to open on the Query page.
-import { isNumber, pointed } from "../core/kit.js";
+import { elsewhere, isNumber, pointed } from "../core/kit.js";
 import * as Facets from "./search-facets.js";
 import * as SearchMap from "./search-map.js";
 import * as Sort from "./search-sort.js";
@@ -960,7 +960,7 @@ function results() {
     el("button", { class: "btn small", type: "button", onclick: () => toggleSaveForm(document.getElementById("sb-save"), false) }, "Cancel"));
   const none = el("p", { class: "muted sb-none" }, sent.where.length || sent.q || sent.area || sent.near
     ? `No ${c.title} matches. Remove a condition above to see more.`
-    : `There is no ${c.title} to show.`);
+    : elsewhere([c], shown.ds) || `There is no ${c.title} to show.`);
   // Nothing of the other class to be near is another thing than nothing near it.
   if (!rows.length && sent.near) countNear().then((n) => {
     const other = n === 0 && model.near && classOf(model.near.class);
