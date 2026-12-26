@@ -29,6 +29,20 @@ test("ticks become an `is`, an `any` group of them, or `missing`, in the place o
   assert.deepStrictEqual(m.where[1], { key: "electrified", op: "true" });
 });
 
+test("durations and clock times are filtered from and to, as numbers are (#2266)", () => {
+  const xsd = "http://www.w3.org/2001/XMLSchema#";
+  const at = { key: "at", title: "At", kind: "text", datatype: xsd + "dayTimeDuration" };
+  const opens = { key: "opens", title: "Opens", kind: "text", datatype: xsd + "time" };
+  assert.strictEqual(F.facetKind(at), "range");
+  assert.strictEqual(F.measured(opens), "07:30");
+  assert.strictEqual(F.measured({ key: "name", kind: "text", datatype: xsd + "string" }), null);
+  const m = { class: "Dep", where: [] };
+  F.setRange(m, at, "PT24H", "");
+  F.setRange(m, opens, "07:30", "09:00");
+  assert.deepStrictEqual(m.where, [{ key: "at", op: "ge", value: "PT24H" }, { key: "opens", op: "between", value: "07:30..09:00" }]);
+  assert.deepStrictEqual(F.range(m, opens), { from: "07:30", to: "09:00" });
+});
+
 test("number ranges are between, ge or le; date ranges are from and until (#2215)", () => {
   const m = { class: "Section", where: [] };
   F.setRange(m, speed, "120", "250");

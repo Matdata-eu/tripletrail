@@ -25,12 +25,19 @@ const measuresOf = (types) => [
 /** Whether a property's values compare as numbers: a year (#1777) does too. */
 const numeric = (p) => p.kind === "number" || p.kind === "year";
 
+/** What a duration or a clock time looks like, for a property that holds them (#2266): they compare
+ *  by value, as numbers do. Else null. */
+function measured(p) {
+  const type = p.kind === "text" && /#(time|duration|dayTimeDuration|yearMonthDuration)$/.exec(p.datatype || "");
+  return !type ? null : type[1] === "time" ? "07:30" : type[1] === "yearMonthDuration" ? "P1Y6M" : "PT1H30M";
+}
+
 /** Whether a date property's values may have a time of day. */
 const timed = (p) => p.kind === "date" && [p.datatype, ...(p.datatypes || [])].some((d) => /#dateTime(Stamp)?$/.test(d || ""));
 
 /** How a property is filtered: by ticking its values, by a from/to range, or not at all. */
 function facetKind(p) {
-  if (numeric(p) || p.kind === "date") return "range";
+  if (numeric(p) || measured(p) || p.kind === "date") return "range";
   if (p.kind === "text" || p.kind === "reference" || p.kind === "iri" || p.kind === "boolean") return "values";
   return null;
 }
@@ -51,7 +58,7 @@ function owns(p, w) {
     return tickOf(p, w) != null;
   }
   if (kind === "range" && !Array.isArray(w.any) && w.key === p.key && String(w.value ?? "").trim() !== "") {
-    return numeric(p) ? ["between", "ge", "le"].includes(w.op) : ["from", "until"].includes(w.op);
+    return p.kind !== "date" ? ["between", "ge", "le"].includes(w.op) : ["from", "until"].includes(w.op);
   }
   return false;
 }
@@ -119,7 +126,7 @@ function setRange(model, p, from, to) {
   const f = String(from ?? "").trim();
   const t = String(to ?? "").trim();
   let made;
-  if (numeric(p)) {
+  if (p.kind !== "date") {
     made = f && t ? [{ key: p.key, op: "between", value: f + ".." + t }]
       : f ? [{ key: p.key, op: "ge", value: f }] : t ? [{ key: p.key, op: "le", value: t }] : [];
   } else {
@@ -133,4 +140,4 @@ function shownByFacet(model, c, i) {
   return filters(c).some((p) => owned(model, p).includes(i));
 }
 
-export { MISSING, GEOMETRY, LENGTH, AREA, filters, measuresOf, numeric, timed, facetKind, owns, owned, ticked, setTicked, range, setRange, shownByFacet };
+export { MISSING, GEOMETRY, LENGTH, AREA, filters, measuresOf, numeric, measured, timed, facetKind, owns, owned, ticked, setTicked, range, setRange, shownByFacet };

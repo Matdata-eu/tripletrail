@@ -41,7 +41,7 @@ const el = (...a) => ui.el(...a);
 
 /** How the geometry's operators read, where a property "has no value". */
 const GEOMETRY_OPS = { exists: "is present", missing: "is missing" };
-const opsOf = (p) => p === Facets.GEOMETRY ? OPS.text.map(([k, t]) => [k, GEOMETRY_OPS[k] || t]) : OPS[p.kind] || OPS.other;
+const opsOf = (p) => p === Facets.GEOMETRY ? OPS.text.map(([k, t]) => [k, GEOMETRY_OPS[k] || t]) : Facets.measured(p) ? OPS.number : OPS[p.kind] || OPS.other;
 /** A class by its id, or by its IRI (as the Map page links it). */
 const classOf = (id) => shown.classes.find((c) => c.id === id) || shown.classes.find((c) => c.class === id);
 const propOf = (c, key) => c && (c.properties.find((p) => p.key === key) || Facets.filters(c).find((p) => p.key === key));
@@ -533,9 +533,9 @@ function rangeInputs(p, s = main) {
     s.changed();
   };
   const from = el("input", { type: "text", class: "sb-range", value: r.from, inputmode: Facets.numeric(p) ? "decimal" : null,
-    "aria-label": p.title + " from", placeholder: "from", onchange: set });
+    "aria-label": p.title + " from", placeholder: Facets.measured(p) || "from", onchange: set });
   const to = el("input", { type: "text", class: "sb-range", value: r.to, inputmode: Facets.numeric(p) ? "decimal" : null,
-    "aria-label": p.title + " to", placeholder: "to", onchange: set });
+    "aria-label": p.title + " to", placeholder: Facets.measured(p) || "to", onchange: set });
   return el("div", { class: "sb-range-pair" }, from, el("span", { class: "muted small" }, "–"), to);
 }
 
@@ -728,7 +728,7 @@ function condition(c, w, wordText, at, set, remove, or, changed, alt) {
       value = el("span", { class: "sb-dates", onkeydown: (e) => { if (e.key === "Enter") run(); } },
         dateBoxes(p, w.value, "Value", "sb-value", (v) => { w.value = v; changed(); }));
     } else if (w.op === "between") {
-      value = el("input", { type: "text", class: "sb-value", value: w.value || "", "aria-label": "Value", placeholder: p.kind === "year" ? "1900..1950" : "10..20",
+      value = el("input", { type: "text", class: "sb-value", value: w.value || "", "aria-label": "Value", placeholder: p.kind === "year" ? "1900..1950" : Facets.measured(p) ? Facets.measured(p) + ".." : "10..20",
         oninput: (e) => { w.value = e.target.value; changed(); }, onkeydown: (e) => { if (e.key === "Enter") run(); } });
     } else value = picker(p, w, at, changed, false);
   }
@@ -742,7 +742,7 @@ function picker(p, w, at, changed, ref) {
   const wrap = el("span", { class: "sb-pick" });
   const list = el("div", { class: "top-search-list", role: "listbox", hidden: true });
   const input = el("input", { type: "search", class: "sb-value", value: ref ? (w.label || w.value || "") : (w.value || ""),
-    placeholder: ref ? "type a name" : Facets.numeric(p) ? "number" : "text", "aria-label": "Value", autocomplete: "off",
+    placeholder: ref ? "type a name" : Facets.numeric(p) ? "number" : Facets.measured(p) || "text", "aria-label": "Value", autocomplete: "off",
     inputmode: Facets.numeric(p) ? "decimal" : null });
   let n = 0;
   let timer = null;
