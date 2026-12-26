@@ -6871,6 +6871,37 @@ pub fn custom_function_call_cancelled() -> bool {
     })
 }
 
+/// tripletrail: the bytes that the query which is calling a custom function on this thread may
+/// still hold; the largest number without a limit, and outside a call.
+pub fn custom_function_call_memory() -> usize {
+    CALL_TOKEN.with(|t| {
+        let token = t.take();
+        let left = token.as_ref().map_or(usize::MAX, |token| match memory_limit(token) {
+            0 => usize::MAX,
+            limit => limit.saturating_sub(token.held.load(atomic::Ordering::Relaxed)),
+        });
+        t.set(token);
+        left
+    })
+}
+
+/// tripletrail: ends the query that is calling a custom function on this thread with
+/// [`QueryEvaluationError::MemoryLimit`], since the function needs more than it may hold: the
+/// query's limit, or `most` for one call.
+pub fn custom_function_call_holds_too_much(most: usize) {
+    CALL_TOKEN.with(|t| {
+        let token = t.take();
+        if let Some(token) = &token {
+            let limit = match memory_limit(token) {
+                0 => most,
+                limit => limit.min(most),
+            };
+            token.fail(QueryEvaluationError::MemoryLimit(limit));
+        }
+        t.set(token);
+    });
+}
+
 /// tripletrail: whether the query that is calling a custom function on this thread may have a
 /// value of `bytes`. For a function whose result can be much longer than its arguments, which
 /// asks before it makes the result and gives no value when it may not: the query then ends with

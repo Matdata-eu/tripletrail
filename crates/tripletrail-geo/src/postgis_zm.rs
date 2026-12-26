@@ -12,10 +12,11 @@ use crate::postgis_processing::{
     lines_of, make_valid, map_lines, move_keeping_zm, offset_curve, out_zm, polygons_of,
     remove_repeated,
 };
+use crate::ticking::tick;
 use geo::line_measures::{Distance, Euclidean, Length};
 use geo::{
-    BooleanOps, BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection, Line,
-    LineString, MapCoords, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Rect,
+    BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection, Line, LineString,
+    MapCoords, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Rect,
 };
 use oxigraph::model::Term;
 use std::sync::Arc;
@@ -741,6 +742,7 @@ fn segment_through_polygon(a: P3, b: P3, poly: &Polygon<f64>, ring: &[P3]) -> Op
 fn closest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
     let mut best: Option<(f64, P3, P3)> = None;
     let mut consider = |p: P3, q: P3| {
+        tick();
         let d = norm(sub(p, q));
         if best.is_none_or(|(bd, _, _)| d < bd) {
             best = Some((d, p, q));
@@ -754,6 +756,7 @@ fn closest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
             consider(p, closest_on_segment(p, s, t));
         }
         for (poly, ring) in &b.polygons {
+            tick();
             if let Some(q) = onto_polygon(p, poly, ring) {
                 consider(p, q);
             }
@@ -768,6 +771,7 @@ fn closest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
             consider(p, q);
         }
         for (poly, ring) in &b.polygons {
+            tick();
             if let Some(q) = segment_through_polygon(s, t, poly, ring) {
                 consider(q, q);
             }
@@ -780,11 +784,13 @@ fn closest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
     }
     for (poly, ring) in &a.polygons {
         for &q in &b.points {
+            tick();
             if let Some(p) = onto_polygon(q, poly, ring) {
                 consider(p, q);
             }
         }
         for &(u, v) in &b.segments {
+            tick();
             if let Some(p) = segment_through_polygon(u, v, poly, ring) {
                 consider(p, p);
             }
@@ -812,6 +818,7 @@ fn farthest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
     let mut best: Option<(f64, P3, P3)> = None;
     for &p in &va {
         for &q in &vb {
+            tick();
             let d = norm(sub(p, q));
             if best.is_none_or(|(bd, _, _)| d > bd) {
                 best = Some((d, p, q));
@@ -1105,19 +1112,27 @@ fn wrap_x(g: &Geometry<f64>, wrap: f64, shift: f64) -> Geometry<f64> {
     let mut out: Vec<Geometry<f64>> = Vec::new();
     if !polys.is_empty() {
         let mp = MultiPolygon(polys);
-        let a = mp.intersection(&MultiPolygon(vec![moving.clone()]));
-        let b = mp.intersection(&MultiPolygon(vec![staying.clone()]));
+        let a = crate::overlay::overlay(
+            crate::overlay::Overlay::Intersection,
+            &mp,
+            &MultiPolygon(vec![moving.clone()]),
+        );
+        let b = crate::overlay::overlay(
+            crate::overlay::Overlay::Intersection,
+            &mp,
+            &MultiPolygon(vec![staying.clone()]),
+        );
         let moved = match mv(Geometry::MultiPolygon(a)) {
             Geometry::MultiPolygon(m) => m,
             _ => unreachable!(),
         };
-        let u = moved.union(&b);
+        let u = crate::overlay::overlay(crate::overlay::Overlay::Union, &moved, &b);
         out.extend(u.0.into_iter().map(Geometry::Polygon));
     }
     if !lines.is_empty() {
         let ml = MultiLineString(lines);
-        let a = moving.clip(&ml, false);
-        let b = staying.clip(&ml, false);
+        let a = crate::overlay::clip_lines(&MultiPolygon(vec![moving.clone()]), &ml, false);
+        let b = crate::overlay::clip_lines(&MultiPolygon(vec![staying.clone()]), &ml, false);
         out.extend(b.0.into_iter().map(Geometry::LineString));
         out.extend(a.0.into_iter().map(|l| mv(Geometry::LineString(l))));
     }

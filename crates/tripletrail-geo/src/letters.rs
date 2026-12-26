@@ -8,9 +8,10 @@
 use crate::functions::{Func, ST, func};
 use crate::literal::{Crs, Geom, geom_literal};
 use crate::postgis_processing::from_wkb;
+use crate::ticking::{fits, tick};
 use geo::algorithm::buffer::{Buffer, BufferStyle, LineCap, LineJoin};
 use geo::{
-    BooleanOps, BoundingRect, Coord, Geometry, LineString, MapCoords, MultiLineString,
+    BoundingRect, Coord, CoordsIter, Geometry, LineString, MapCoords, MultiLineString,
     MultiPolygon, Polygon,
 };
 use oxigraph::model::Term;
@@ -184,7 +185,11 @@ fn outline(spec: &str) -> MultiPolygon<f64> {
         .line_join(LineJoin::Miter(1.2));
     let mut shape = MultiLineString(lines).buffer_with_style(style);
     for dot in strokes.iter().filter(|s| s.len() == 1) {
-        shape = shape.union(&MultiPolygon(vec![square(dot[0])]));
+        shape = crate::overlay::overlay(
+            crate::overlay::Overlay::Union,
+            &shape,
+            &MultiPolygon(vec![square(dot[0])]),
+        );
     }
     shape
 }
@@ -238,6 +243,7 @@ pub(crate) fn letters(text: &str, font: Option<&serde_json::Value>) -> Option<Ge
     };
     let (gap, space) = (0.12 * height, 0.4 * height);
     let mut cursor = 0.0;
+    let (mut corners, mut checked) = (0, 0);
     let mut polys: Vec<Polygon<f64>> = Vec::new();
     for c in text.chars() {
         if c.is_whitespace() {
@@ -254,6 +260,13 @@ pub(crate) fn letters(text: &str, font: Option<&serde_json::Value>) -> Option<Ge
             y: p.y,
         });
         polys.extend(crate::postgis_processing::polygons_of(&moved));
+        tick();
+        corners += moved.coords_count();
+        if corners > checked + (1 << 16) {
+            // The polygons, their copies, and their text.
+            fits(corners * 128);
+            checked = corners;
+        }
         cursor += r.width() + gap;
     }
     Some(Geometry::MultiPolygon(MultiPolygon(polys)))
@@ -282,13 +295,14 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use geo::{Area, Validation};
+    use geo::Area;
 
     #[test]
     fn every_glyph_is_a_valid_outline_of_the_right_height() {
         for (c, _) in GLYPHS {
             let g = &FONT[c];
-            assert!(g.is_valid(), "{c}: {:?}", g.validation_errors());
+            let errors = crate::ticking::validation_errors(&Geometry::MultiPolygon(g.clone()));
+            assert!(errors.is_empty(), "{c}: {errors:?}");
             assert!(g.unsigned_area() > 0.0, "{c}");
             let r = g.bounding_rect().unwrap();
             assert!(r.min().y > -40.0 && r.max().y < 106.0, "{c}: {r:?}");

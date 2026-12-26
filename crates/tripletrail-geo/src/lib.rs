@@ -26,6 +26,7 @@ mod literal;
 mod mixed;
 pub mod mvt;
 mod national;
+mod overlay;
 mod pipeline;
 mod postgis;
 mod postgis_3d;
@@ -38,6 +39,7 @@ pub mod rail;
 mod segments;
 mod setops;
 pub mod sets;
+mod simplify;
 mod skeleton;
 mod solid;
 pub mod srs;
@@ -46,6 +48,7 @@ mod ticking;
 mod wkt_out;
 /// Cooperative cancellation, shared with the routing algorithms.
 pub use accessor::Accessor;
+pub use ticking::limited;
 pub use tripletrail_routing::cancel;
 
 pub use crs::{
@@ -72,5 +75,5 @@ pub use literal::{
 };
 pub use mixed::{MixedCrs, mixed_crs_notes, noting_mixed_crs, undecided_times};
 pub use postgis_processing::{wkb, wkb_literal};
-pub use predicate::{GeomPredicate, geom_predicate};
+pub use predicate::{GeomPredicate, geom_predicate, stopping};
 pub use rail::RAIL;

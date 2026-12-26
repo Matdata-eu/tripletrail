@@ -7,10 +7,10 @@
 //! parsed geometry ([`Geom::prepared`]), so a polygon met by many candidates is prepared once.
 
 use crate::literal::Geom;
-use crate::ticking::{Ticking, stoppable, ticking};
+use crate::ticking::{Ticking, tick_over, ticking};
 use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::relate::IntersectionMatrix;
-use geo::{BoundingRect, Coord, Geometry, Intersects, Line, LineString, Point, Relate};
+use geo::{BoundingRect, Coord, CoordsIter, Geometry, Intersects, Line, LineString, Point, Relate};
 use std::str::FromStr;
 use std::sync::LazyLock;
 
@@ -137,7 +137,9 @@ impl Prepared {
             return Position::Exterior;
         }
         let mut inside = false;
-        for [a, b] in self.edges_in(self.band(p.y)) {
+        let edges = self.edges_in(self.band(p.y));
+        tick_over(edges.size_hint().0);
+        for [a, b] in edges {
             let (a, b) = (*a, *b);
             // On the edge: collinear and within its bounding box.
             if p.x >= a.x.min(b.x)
@@ -231,6 +233,7 @@ pub(crate) fn position_on_line(l: &LineString<f64>, p: Coord<f64>) -> Position {
     if n == 0 {
         return Position::Exterior;
     }
+    tick_over(n);
     let closed = n > 1 && l.0[0] == l.0[n - 1];
     if !closed && (p == l.0[0] || p == l.0[n - 1]) {
         return Position::Boundary;
@@ -349,7 +352,6 @@ pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     if let Some(m) = apart_rings(a, b) {
         return m;
     }
-    use geo::CoordsIter;
     let (na, nb) = (a.geometry.coords_count(), b.geometry.coords_count());
     if na.max(nb) >= PREPARE_COORDS {
         return if na >= nb {
@@ -361,14 +363,12 @@ pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     a.geometry.relate(&b.geometry)
 }
 
-/// `a.relate(b)` in the plane, which stops with the scope it runs in: the matrix then says
-/// nothing, and the caller's result is not used.
+/// `a.relate(b)` in the plane, which stops with the call it runs in.
 pub(crate) fn relate_geometries(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMatrix {
-    use geo::CoordsIter;
     if a.coords_count().max(b.coords_count()) < PREPARE_COORDS {
         return a.relate(b);
     }
-    stoppable(|| ticking(a).relate(&ticking(b))).unwrap_or_else(|| matrix("FFFFFFFFF"))
+    ticking(a).relate(&ticking(b))
 }
 
 /// Geometries with at least this many coordinates keep their topology graph for `relate`.
@@ -376,7 +376,13 @@ const PREPARE_COORDS: usize = 256;
 /// Topology graphs kept per thread.
 const GRAPHS_KEPT: usize = 8;
 
-type Graph = geo::PreparedGeometry<'static, Geometry<Ticking>, Ticking>;
+enum Graph {
+    Plain(geo::PreparedGeometry<'static, Geometry<f64>, f64>),
+    /// Of a geometry with at least [`LARGE`] coordinates.
+    Ticking(geo::PreparedGeometry<'static, Geometry<Ticking>, Ticking>),
+}
+
+const LARGE: usize = 1 << 12;
 
 thread_local! {
     /// The topology graphs of the large geometries this thread related last, by address
@@ -388,7 +394,7 @@ thread_local! {
     static GRAPHS: std::cell::RefCell<Vec<(usize, Geometry<f64>, Graph)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// `g.relate(other)` through the graph kept of `g`; stops as [`relate_geometries`] does.
+/// `g.relate(other)` through the graph kept of `g`.
 fn with_graph(g: &Geom, other: &Geometry<f64>) -> IntersectionMatrix {
     let key = std::ptr::from_ref(g) as usize;
     GRAPHS.with_borrow_mut(|graphs| {
@@ -398,9 +404,10 @@ fn with_graph(g: &Geom, other: &Geometry<f64>) -> IntersectionMatrix {
         let at = match at {
             Some(i) => i,
             None => {
-                let Some(graph) = stoppable(|| geo::PreparedGeometry::from(ticking(&g.geometry)))
-                else {
-                    return matrix("FFFFFFFFF");
+                let graph = if g.geometry.coords_count() < LARGE {
+                    Graph::Plain(geo::PreparedGeometry::from(g.geometry.clone()))
+                } else {
+                    Graph::Ticking(geo::PreparedGeometry::from(ticking(&g.geometry)))
                 };
                 if graphs.len() == GRAPHS_KEPT {
                     graphs.remove(0);
@@ -409,7 +416,11 @@ fn with_graph(g: &Geom, other: &Geometry<f64>) -> IntersectionMatrix {
                 graphs.len() - 1
             }
         };
-        stoppable(|| graphs[at].2.relate(&ticking(other))).unwrap_or_else(|| matrix("FFFFFFFFF"))
+        match &graphs[at].2 {
+            Graph::Plain(graph) if other.coords_count() < LARGE => graph.relate(other),
+            Graph::Plain(_) => ticking(&g.geometry).relate(&ticking(other)),
+            Graph::Ticking(graph) => graph.relate(&ticking(other)),
+        }
     })
 }
 
@@ -474,7 +485,6 @@ pub(crate) fn intersects(a: &Geom, b: &Geom) -> bool {
 /// Whether some vertex of `inner` lies outside the polygonal `outer` (false if `outer` is not
 /// a polygon): then `inner` is not within, nor covered by, `outer`.
 pub(crate) fn vertex_outside(inner: &Geom, outer: &Geom) -> bool {
-    use geo::CoordsIter;
     let Some(p) = (match &outer.geometry {
         Geometry::Polygon(_) | Geometry::MultiPolygon(_) | Geometry::Rect(_) => outer.prepared(),
         _ => None,

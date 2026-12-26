@@ -1,49 +1,162 @@
-//! Stops the loops of the `geo` crate, which know nothing of a query's timeout (enterprise #288).
+//! Stops a call that takes too long or holds too much (enterprise #288).
 //!
-//! `geo` computes with any number type, so its long loops run here on [`Ticking`]: an `f64` that
-//! asks [`cancel::stopped`] when it is compared, which every such loop does all the time. Once the
-//! work should stop, the comparison unwinds out of `geo`'s loop to [`stoppable`]. The unwinding is
-//! not a panic: no hook runs and nothing is printed.
+//! [`limited`] runs a call within its query's limits. Every loop in this crate that can grow with
+//! the size of a value, and most of all with its square, calls [`tick`]: once the work should
+//! stop, it unwinds to [`limited`], which then has no value. So no loop hands half a result to the
+//! code around it. The unwinding is not a panic: no hook runs and nothing is printed.
+//!
+//! The loops of the `geo` crate know nothing of this. `geo` computes with any number type, so they
+//! run on [`Ticking`] where they are long: an `f64` that ticks when it is compared, which every
+//! such loop does all the time.
 
 use crate::cancel;
 use geo::kernels::{Kernel, RobustKernel};
-use geo::{Coord, GeoNum, Geometry, MapCoords, Orientation};
+use geo::validation::InvalidGeometry;
+use geo::{Coord, CoordsIter, GeoNum, Geometry, MapCoords, Orientation, Validation};
 use num_traits::{Bounded, Float, FromPrimitive, Num, NumCast, One, Signed, ToPrimitive, Zero};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::num::FpCategory;
 use std::ops::{Add, Div, Mul, Neg, Rem, Sub};
 
-/// What unwinds out of a stopped loop.
+/// What unwinds out of a stopped call.
 struct Stop;
 
-/// The value of `f`, which works on [`Ticking`] numbers; `None` once it stopped.
-pub(crate) fn stoppable<R>(f: impl FnOnce() -> R) -> Option<R> {
-    // Nothing of `f` is seen again after it stopped.
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+thread_local! {
+    /// Whether [`limited`] is there to catch a [`Stop`].
+    static CAUGHT: Cell<bool> = const { Cell::new(false) };
+    /// How many more [`tick`]s before the next one asks.
+    static LEFT: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The value of `f`, which stops with `control`: then `None`.
+pub fn limited<R>(control: cancel::Control, f: impl FnOnce() -> R) -> Option<R> {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAUGHT.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(CAUGHT.with(|c| c.replace(true)));
+    // What `f` leaves behind is what it keeps between calls: whole or not there.
+    let run = std::panic::AssertUnwindSafe(|| cancel::scope(Some(control), f));
+    match std::panic::catch_unwind(run) {
         Ok(value) => Some(value),
         Err(e) if e.is::<Stop>() => None,
         Err(e) => std::panic::resume_unwind(e),
     }
 }
 
-/// `g` with numbers that stop.
-pub(crate) fn ticking(g: &Geometry<f64>) -> Geometry<Ticking> {
-    g.map_coords(|c| Coord {
-        x: Ticking(c.x),
-        y: Ticking(c.y),
-    })
-}
-
-#[inline]
-fn tick() {
-    if cancel::stopped() {
+#[cold]
+fn stop() {
+    if CAUGHT.with(Cell::get) {
         std::panic::resume_unwind(Box::new(Stop));
     }
 }
 
-/// An `f64` that asks whether to stop when it is compared. Only inside [`stoppable`].
+/// Stops the call when it should: for inner loops, as [`cancel::stopped`], with one look at a
+/// counter.
+#[inline]
+pub(crate) fn tick() {
+    let left = LEFT.with(Cell::get);
+    if left == 0 {
+        ask();
+    } else {
+        LEFT.with(|c| c.set(left - 1));
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn ask() {
+    LEFT.with(|c| c.set(1023));
+    tick_now();
+}
+
+/// [`tick`] that asks at once: for loops with long turns.
+pub(crate) fn tick_now() {
+    if cancel::stopped_now() {
+        stop();
+    }
+}
+
+/// [`tick`] before looking through `n` things without one.
+#[inline]
+pub(crate) fn tick_over(n: usize) {
+    if n < 1 << 12 {
+        tick();
+    } else {
+        tick_now();
+    }
+}
+
+/// Stops the call when `list`, which grows, does not fit in its memory.
+#[inline]
+pub(crate) fn grows<T>(list: &[T]) {
+    if list.len().is_multiple_of(1 << 12) && !list.is_empty() {
+        // A list that is full is copied to twice its size.
+        fits(3 * std::mem::size_of_val(list));
+    }
+}
+
+/// Stops the call when it may not hold `bytes` for a while.
+pub(crate) fn fits(bytes: usize) {
+    if !cancel::fits(bytes) {
+        stop();
+    }
+}
+
+/// `g` with numbers that stop.
+#[must_use]
+pub(crate) fn ticking(g: &Geometry<f64>) -> Geometry<Ticking> {
+    g.map_coords(ticking_coord)
+}
+
+pub(crate) fn ticking_coord(c: Coord<f64>) -> Coord<Ticking> {
+    Coord {
+        x: Ticking(c.x),
+        y: Ticking(c.y),
+    }
+}
+
+/// So few coordinates need no [`ticking`].
+const SMALL: usize = 1 << 11;
+
+/// Whether `g` is valid.
+#[expect(clippy::disallowed_methods, reason = "small or ticking")]
+pub(crate) fn is_valid(g: &Geometry<f64>) -> bool {
+    if g.coords_count() <= SMALL {
+        g.is_valid()
+    } else {
+        ticking(g).is_valid()
+    }
+}
+
+/// What is wrong with `g`.
+#[expect(clippy::disallowed_methods, reason = "small or ticking")]
+pub(crate) fn validation_errors(g: &Geometry<f64>) -> Vec<InvalidGeometry> {
+    if g.coords_count() <= SMALL {
+        g.validation_errors()
+    } else {
+        ticking(g).validation_errors()
+    }
+}
+
+/// An `f64` that asks whether to stop when it is compared.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Ticking(pub(crate) f64);
+
+impl From<f32> for Ticking {
+    fn from(v: f32) -> Self {
+        Self(v.into())
+    }
+}
+
+impl From<Ticking> for f64 {
+    fn from(v: Ticking) -> Self {
+        v.0
+    }
+}
 
 impl PartialEq for Ticking {
     #[inline]
@@ -95,7 +208,7 @@ impl GeoNum for Ticking {
 #[derive(Default, Debug)]
 pub(crate) struct TickingKernel;
 
-fn plain(c: Coord<Ticking>) -> Coord<f64> {
+pub(crate) fn plain(c: Coord<Ticking>) -> Coord<f64> {
     Coord { x: c.x.0, y: c.y.0 }
 }
 

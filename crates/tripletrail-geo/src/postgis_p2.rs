@@ -6,9 +6,10 @@ use crate::functions::{Func, ST, boolean, double, func, geom, integer, num};
 use crate::literal::Geom;
 use crate::postgis::{int, out, string};
 use crate::postgis_processing::{polygons_of, segments};
+use crate::ticking::{fits, tick};
 use geo::{
-    BooleanOps, ConvexHull, Coord, CoordsIter, Geometry, GeometryCollection, LineString,
-    MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Relate, TriangulateDelaunay,
+    ConvexHull, Coord, CoordsIter, Geometry, GeometryCollection, LineString, MultiLineString,
+    MultiPoint, MultiPolygon, Orient, Point, Polygon, Relate, TriangulateDelaunay,
     TriangulateDelaunayUnconstrained, Winding, orient::Direction,
 };
 use oxigraph::model::Term;
@@ -143,6 +144,10 @@ fn minkowski(a: &Geometry<f64>, b: &Geometry<f64>) -> Vec<Polygon<f64>> {
     let mut pieces: Vec<Polygon<f64>> = Vec::new();
     for x in &pa {
         for y in &pb {
+            tick();
+            if pieces.len().is_multiple_of(1 << 12) {
+                fits(pieces.len() * 256);
+            }
             let sums: Vec<Point<f64>> = x
                 .iter()
                 .flat_map(|p| y.iter().map(move |q| Point::new(p.x + q.x, p.y + q.y)))
@@ -591,7 +596,7 @@ pub fn coverage_invalid_edges(
 /// same way in each polygon (edges are cut at vertices where three or more polygons meet or
 /// where neighbours change, simplified once, and reassembled).
 pub fn coverage_simplify(parts: &[Geometry<f64>], tolerance: f64) -> Vec<Geometry<f64>> {
-    use geo::Simplify;
+    use crate::simplify::Simplify;
     use std::collections::HashMap;
     // A vertex is a node when it is used by rings of different polygon sets.
     let mut users: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
@@ -630,7 +635,7 @@ pub fn coverage_simplify(parts: &[Geometry<f64>], tolerance: f64) -> Vec<Geometr
             s.reverse();
             return s;
         }
-        let s = LineString::new(run.to_vec()).simplify(tolerance).0;
+        let s = LineString::new(run.to_vec()).simplified(tolerance).0;
         cache.insert(fwd, s.clone());
         s
     };
@@ -653,7 +658,7 @@ pub fn coverage_simplify(parts: &[Geometry<f64>], tolerance: f64) -> Vec<Geometr
                     };
                     let nodes: Vec<usize> = (0..n).filter(|&j| is_node(j)).collect();
                     let simplified: Vec<Coord<f64>> = if nodes.is_empty() {
-                        let s = LineString::new(pts.clone()).simplify(tolerance).0;
+                        let s = LineString::new(pts.clone()).simplified(tolerance).0;
                         if s.len() >= 4 { s } else { pts.clone() }
                     } else {
                         let mut acc: Vec<Coord<f64>> = Vec::new();
@@ -704,8 +709,8 @@ pub fn coverage_clean(parts: &[Geometry<f64>], gap_width: f64) -> Vec<Geometry<f
     let mut taken = MultiPolygon::<f64>(Vec::new());
     for g in parts {
         let mp = MultiPolygon(polygons_of(g));
-        let own = mp.difference(&taken);
-        taken = taken.union(&mp);
+        let own = crate::overlay::overlay(crate::overlay::Overlay::Difference, &mp, &taken);
+        taken = crate::overlay::overlay(crate::overlay::Overlay::Union, &taken, &mp);
         cleaned.push(own);
     }
     if gap_width > 0.0 {
@@ -737,7 +742,8 @@ pub fn coverage_clean(parts: &[Geometry<f64>], gap_width: f64) -> Vec<Geometry<f
                         })
                         .map(|r| {
                             let poly = Polygon::new(r, Vec::new());
-                            let buffered = poly.clip(&ring, false);
+                            let buffered =
+                                crate::overlay::clip_lines(&MultiPolygon(vec![poly]), &ring, false);
                             buffered
                                 .0
                                 .iter()
@@ -752,7 +758,11 @@ pub fn coverage_clean(parts: &[Geometry<f64>], gap_width: f64) -> Vec<Geometry<f
                     .map(|(i, m)| (i, border(m)))
                     .max_by(|a, b| a.1.total_cmp(&b.1))
                 {
-                    cleaned[best] = cleaned[best].union(&MultiPolygon(vec![gap]));
+                    cleaned[best] = crate::overlay::overlay(
+                        crate::overlay::Overlay::Union,
+                        &cleaned[best],
+                        &MultiPolygon(vec![gap]),
+                    );
                 }
             }
         }

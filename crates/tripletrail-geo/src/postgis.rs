@@ -7,12 +7,13 @@ use crate::functions::{
     one_space,
 };
 use crate::literal::{Crs, crs_from_iri, wkt_literal};
+use crate::ticking::{tick, tick_now};
 use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geodesic};
 use geo::{
-    BooleanOps, BoundingRect, ChaikinSmoothing, Closest, ClosestPoint, Coord, CoordsIter, Geometry,
+    BoundingRect, ChaikinSmoothing, Closest, ClosestPoint, Coord, CoordsIter, Geometry,
     GeometryCollection, HausdorffDistance, InteriorPoint, Line, LineString, LinesIter, MapCoords,
     MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw,
-    Validation, orient::Direction,
+    orient::Direction,
 };
 use oxigraph::model::NamedNode;
 use oxigraph::model::{Literal, Term};
@@ -194,6 +195,7 @@ fn max_distance(a: &Geometry<f64>, b: &Geometry<f64>) -> f64 {
     let mut best: f64 = 0.0;
     for p in &pa {
         for q in &pb {
+            tick();
             best = best.max((p.x - q.x).hypot(p.y - q.y));
         }
     }
@@ -222,11 +224,13 @@ fn shortest_line(a: &Geometry<f64>, b: &Geometry<f64>) -> Option<Line<f64>> {
         }
     };
     for c in points(a) {
+        tick_now();
         if let Some(q) = closest_on(b, Point(c)) {
             consider(Point(c), q, false);
         }
     }
     for c in points(b) {
+        tick_now();
         if let Some(q) = closest_on(a, Point(c)) {
             consider(Point(c), q, true);
         }
@@ -475,7 +479,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_IsValid",
         func(|args| {
             let [a] = args else { return None };
-            boolean(geom(a)?.geometry.is_valid())
+            boolean(crate::ticking::is_valid(&geom(a)?.geometry))
         }),
     );
     add(
@@ -483,7 +487,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_IsValidReason",
         func(|args| {
             let [a] = args else { return None };
-            let errors = geom(a)?.geometry.validation_errors();
+            let errors = crate::ticking::validation_errors(&geom(a)?.geometry);
             string(match errors.first() {
                 None => "Valid Geometry".to_owned(),
                 Some(e) => e.to_string(),
@@ -742,12 +746,24 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             }
             let clip = b.geometry.bounding_rect()?.to_polygon();
             let result = match &g.geometry {
-                Geometry::Polygon(p) => Geometry::MultiPolygon(p.intersection(&clip)),
-                Geometry::MultiPolygon(p) => Geometry::MultiPolygon(p.intersection(&clip)),
-                Geometry::LineString(l) => {
-                    Geometry::MultiLineString(clip.clip(&MultiLineString(vec![l.clone()]), false))
-                }
-                Geometry::MultiLineString(l) => Geometry::MultiLineString(clip.clip(l, false)),
+                Geometry::Polygon(p) => Geometry::MultiPolygon(crate::overlay::overlay(
+                    crate::overlay::Overlay::Intersection,
+                    &MultiPolygon(vec![p.clone()]),
+                    &MultiPolygon(vec![clip]),
+                )),
+                Geometry::MultiPolygon(p) => Geometry::MultiPolygon(crate::overlay::overlay(
+                    crate::overlay::Overlay::Intersection,
+                    p,
+                    &MultiPolygon(vec![clip]),
+                )),
+                Geometry::LineString(l) => Geometry::MultiLineString(crate::overlay::clip_lines(
+                    &MultiPolygon(vec![clip]),
+                    &MultiLineString(vec![l.clone()]),
+                    false,
+                )),
+                Geometry::MultiLineString(l) => Geometry::MultiLineString(
+                    crate::overlay::clip_lines(&MultiPolygon(vec![clip]), l, false),
+                ),
                 _ => return None,
             };
             out(result, &g.crs)

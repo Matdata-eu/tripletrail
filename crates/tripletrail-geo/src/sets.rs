@@ -616,9 +616,8 @@ fn location(g: &Geometry<f64>, e: &InvalidGeometry) -> Option<Coord<f64>> {
 /// PostGIS `ST_IsValidDetail`: whether a geometry is valid, and if not, why (the text of
 /// `ST_IsValidReason`) and where (a point, when one can be given).
 pub fn is_valid_detail(g: &Term) -> Option<(bool, Option<String>, Option<Term>)> {
-    use geo::Validation;
     let g = geom(g)?;
-    let errors = g.geometry.validation_errors();
+    let errors = crate::ticking::validation_errors(&g.geometry);
     let Some(e) = errors.first() else {
         return Some((true, None, None));
     };

@@ -10,10 +10,11 @@ use crate::literal::{Crs, Geom, geom_literal};
 use crate::postgis_processing::{
     HEX_BINARY, lines_of, make_valid, points_of, polygons, polygons_of, remove_repeated, to_hex,
 };
+use crate::simplify::Simplify;
 use geo::orient::{Direction, Orient};
 use geo::{
-    Area, BooleanOps, BoundingRect, Coord, Geometry, LineString, MapCoordsInPlace, MultiLineString,
-    MultiPoint, MultiPolygon, Point, Polygon, Rect, Simplify, Validation,
+    Area, BoundingRect, Coord, Geometry, LineString, MapCoordsInPlace, MultiLineString, MultiPoint,
+    MultiPolygon, Point, Polygon, Rect,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, Term};
@@ -223,8 +224,8 @@ fn tile_geometry_moved(
     }
     if tolerance > 0.0 {
         t = match t {
-            Geometry::MultiLineString(m) => Geometry::MultiLineString(m.simplify(tolerance)),
-            Geometry::MultiPolygon(m) => Geometry::MultiPolygon(m.simplify(tolerance)),
+            Geometry::MultiLineString(m) => Geometry::MultiLineString(m.simplified(tolerance)),
+            Geometry::MultiPolygon(m) => Geometry::MultiPolygon(m.simplified(tolerance)),
             other => other,
         };
     }
@@ -233,10 +234,11 @@ fn tile_geometry_moved(
     match t {
         Geometry::MultiPoint(m) => {
             let mut pts: Vec<Point<f64>> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
             for p in m.0 {
                 let inside = (lo..=hi).contains(&p.x()) && (lo..=hi).contains(&p.y());
                 let p = Point(round(p.0));
-                if (inside || !clip) && !pts.contains(&p) {
+                if (inside || !clip) && seen.insert(crate::segments::key(p.0)) {
                     pts.push(p);
                 }
             }
@@ -267,14 +269,19 @@ fn tile_geometry_moved(
             // nothing; else cut to it (#594).
             let m = match m.bounding_rect() {
                 Some(b) if clip && !meets(&b, &window) => return None,
-                Some(b) if clip && !within(&b, &window) => m.intersection(&window.to_polygon()),
+                Some(b) if clip && !within(&b, &window) => crate::overlay::overlay(
+                    crate::overlay::Overlay::Intersection,
+                    &m,
+                    &MultiPolygon(vec![window.to_polygon()]),
+                ),
                 _ => m,
             };
             let mut polys = snap_polygons(&m.0);
             let multi = MultiPolygon(polys.clone());
-            if !multi.is_valid() {
+            let multi = Geometry::MultiPolygon(multi);
+            if !crate::ticking::is_valid(&multi) {
                 polys = snap_polygons(&crate::postgis_processing::polygons_of(&make_valid(
-                    &Geometry::MultiPolygon(multi),
+                    &multi,
                 )?));
             }
             if polys.is_empty() {

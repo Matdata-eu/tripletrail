@@ -4,10 +4,10 @@
 use crate::crs;
 use crate::functions::{Func, GEOF};
 use crate::literal::{Crs, GEOJSON_LITERAL, Geom, parse_wkt_literal, wkt_literal};
+use crate::ticking::{is_valid, tick};
 use geo::{
     BoundingRect, Centroid, ConcaveHull, ConvexHull, Coord, CoordsIter, Geometry, HasDimensions,
     Line, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Relate,
-    Validation,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, NamedNodeRef, Term};
@@ -358,6 +358,7 @@ pub(crate) fn is_simple(g: &Geometry<f64>) -> bool {
         let closed = l.is_closed();
         for i in 0..segs.len() {
             for j in i + 1..segs.len() {
+                tick();
                 let Some(hit) =
                     geo::algorithm::line_intersection::line_intersection(segs[i], segs[j])
                 else {
@@ -389,6 +390,7 @@ pub(crate) fn is_simple(g: &Geometry<f64>) -> bool {
             m.0.iter().all(line_simple)
                 && m.0.iter().enumerate().all(|(i, a)| {
                     m.0[i + 1..].iter().all(|b| {
+                        tick();
                         let im = a.relate(b);
                         // Curves may only meet at boundary points.
                         im.matches("F**F*****").unwrap_or(false)
@@ -396,14 +398,13 @@ pub(crate) fn is_simple(g: &Geometry<f64>) -> bool {
                 })
         }
         Geometry::MultiPoint(m) => {
-            m.0.iter()
-                .enumerate()
-                .all(|(i, p)| m.0[i + 1..].iter().all(|q| p != q))
+            let mut seen = std::collections::HashSet::new();
+            m.0.iter().all(|p| seen.insert(crate::segments::key(p.0)))
         }
         Geometry::Polygon(_)
         | Geometry::MultiPolygon(_)
         | Geometry::Rect(_)
-        | Geometry::Triangle(_) => g.is_valid(),
+        | Geometry::Triangle(_) => is_valid(g),
         Geometry::GeometryCollection(c) => c.iter().all(is_simple),
     }
 }
