@@ -86,6 +86,13 @@ Writes that could be lost, and queries that could hold up or stop the server. Up
   thread that waits for its client gets a stand-in.
 - Request bodies sent in chunks are read more strictly: the lines between the chunks have a limit, a body
   that is cut or not valid is refused with `400`, and the rest of a body that is not read is dropped.
+- A query with an `OFFSET` that hits its timeout or its memory limit answers `503`, as without
+  `OFFSET`, and an update with one fails. It gave no rows, or too few, and that answer was kept in the
+  result cache. An error inside `EXISTS`, `NOT EXISTS` or `MINUS` (such as a limit, or a `SERVICE`
+  that fails) now ends the query too.
+- A GraphQL request whose brackets nest more than 200 levels deep answers `400` with a message
+  that names the limit. A GML or KML literal whose elements nest more than 128 deep is not a
+  geometry.
 
 ## 0.7.1 - 2026-12-24
 

@@ -5917,7 +5917,7 @@ generated shapes unless the dataset has its own), and writes them with mutations
   are read, of a list's records and of the records it refers to (#883): `runningTracks(first:
   1000) { nodes { id label } }` on RINF takes 0.06 s instead of 10 s.
 - **Limits.** A query is at most 16 levels deep and selects at most 10,000 fields (aliases
-  and introspection counted). A request reads at most 500,000 values in all (each object,
+  and introspection counted). One whose brackets nest more than 200 levels deep answers `400`. A request reads at most 500,000 values in all (each object,
   list, text and number, over every root field and level; a record that several places refer
   to counts once per place), and the dataset's query timeout (or `timeout=`) is for the whole
   request, not each read. Past either, the fields not yet read fail with a GraphQL error.
