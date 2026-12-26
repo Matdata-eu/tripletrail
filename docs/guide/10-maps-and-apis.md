@@ -575,8 +575,11 @@ The **filter panel** left of the results has a facet for each property of the cl
   many results it would leave given the other filters. Ticking values keeps the results with any
   of them, and **no value** keeps those without one. A link's facet has a box to find a value by
   name, and **Show more** lists more values.
-- A number or a year has a from and to pair (both ends included), and a date an after and
-  before pair. Above the pair of a number or a year, a small bar chart shows how its values spread among the results the
+- A number, a year, a duration (`PT1H30M`) or a time of day (`07:30`) has a from and to pair, both
+  ends included. A date has a from and until pair that takes in both days, so the same day in both
+  finds that day. When the property holds times as well, each day has a box for a time beside
+  it; leave it empty for the whole day. Times are compared by when they are, also when they are
+  written with different UTC offsets. Above the pair of a number or a year, a small bar chart shows how its values spread among the results the
   other filters leave: click a bar, or drag over several, to set the range to them (an end at
   the lowest or highest value leaves that side open). The bars of the chosen range are
   highlighted. `22,5` is read as 22.5. Text that is no number is flagged at its box, and the results stay.
@@ -997,8 +1000,9 @@ Above the grid are the class's name and count, **Edit cells**, the **⋯** menu 
   property of the class is in the list, not only the grid's columns, each named as the grid heads
   it: the name first (as the name column, *Station*), then the columns, then *Geometry* and nested
   objects. A number takes `=`, `≠`, `>`, `≥`, `<`, `≤` or
-  *between* (`20..60`), a yes-or-no property *is yes* or *is no*, a date *on*, *before* or
-  *after* (`2026-12-21`), text *contains*, *is* (the exact text) or *starts with*, and a
+  *between* (`20..60`), a yes-or-no property *is yes* or *is no*, a date *on*, *from* or
+  *until* (that day included), *before* or *after* (that day not included), as `2026-12-21` or with
+  a time, `2026-12-21T06:00`, text *contains*, *is* (the exact text) or *starts with*, and a
   reference (*from*, *to*) *contains*, which looks in the linked resource's label and IRI. Every
   property, a geometry too, also takes *has a value* and *has no value*: `Geometry has no value`
   lists the stations still to be put on the map. Text is found case aside, except with *is*. A
