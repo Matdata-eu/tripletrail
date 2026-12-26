@@ -879,3 +879,78 @@ fn snapping_keeps_z_and_m() {
         );
     }
 }
+
+/// `ST_AsTWKB` without a precision keeps degrees to about a metre (#2350).
+#[test]
+fn twkb_precision() {
+    let e = Engine::new().unwrap();
+    let brussels = wkt("POINT(4.35 50.85)");
+    let lambert = wkt("<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149000.4 170000.6)");
+    let back = |g: &str, precision: &str| {
+        format!("st:ST_AsText(st:ST_GeomFromTWKB(st:ST_AsTWKB({g}{precision})))")
+    };
+    check(
+        &e,
+        &[
+            (back(&brussels, ""), Some("POINT(4.35 50.85)")),
+            (back(&brussels, ", 0"), Some("POINT(4 51)")),
+            (back(&brussels, ", 1"), Some("POINT(4.4 50.9)")),
+            (back(&lambert, ""), Some("POINT(149000 170001)")),
+        ],
+    );
+}
+
+/// `ST_RemoveRepeatedPoints` keeps both ends of a line, and every line (#2354).
+#[test]
+fn repeated_points_and_the_ends_of_lines() {
+    let e = Engine::new().unwrap();
+    let call = |g: &str, tolerance: &str| {
+        let g = wkt(g);
+        format!("st:ST_AsText(st:ST_RemoveRepeatedPoints({g}{tolerance}))")
+    };
+    check(
+        &e,
+        &[
+            (
+                call("LINESTRING(0 0,1 0)", ", 1.5"),
+                Some("LINESTRING(0 0,1 0)"),
+            ),
+            (
+                call("MULTILINESTRING((0 0,1 0),(5 5,9 9))", ", 1.5"),
+                Some("MULTILINESTRING((0 0,1 0),(5 5,9 9))"),
+            ),
+            (
+                call("LINESTRING(0 0,1 0,2 0,5 0,5.1 0)", ", 0.5"),
+                Some("LINESTRING(0 0,1 0,2 0,5.1 0)"),
+            ),
+            (
+                call("POLYGON((0 0,1 0,1 1,0 1,0 0))", ", 5"),
+                Some("POLYGON((0 0,1 1,0 1,0 0))"),
+            ),
+            (
+                call("LINESTRING(1 1,1 1,2 2,2 2)", ""),
+                Some("LINESTRING(1 1,2 2)"),
+            ),
+        ],
+    );
+    // Whatever the line and the tolerance.
+    let mut seed = 5u64;
+    let mut random = |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % n
+    };
+    for _ in 0..200 {
+        let points: Vec<String> = (0..2 + random(6))
+            .map(|_| format!("{} {}", random(8), random(8)))
+            .collect();
+        let line = wkt(&format!("LINESTRING({})", points.join(",")));
+        let thin = format!("st:ST_RemoveRepeatedPoints({line}, {})", random(12));
+        for end in ["ST_StartPoint", "ST_EndPoint"] {
+            assert_eq!(
+                value(&e, &format!("st:{end}({thin})")),
+                value(&e, &format!("st:{end}({line})")),
+                "{thin}"
+            );
+        }
+    }
+}

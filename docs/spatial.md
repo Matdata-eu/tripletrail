@@ -126,7 +126,7 @@ More PostGIS functions:
   `ST_IsPolygonCW`, `ST_IsPolygonCCW`, `ST_ContainsProperly`, `ST_RelateMatch`,
   `ST_PointInsideCircle`, `ST_Angle`, `ST_LongestLine`, `ST_Length2D`, `ST_Perimeter2D`.
 - More editors: `ST_ForceCollection`, `ST_ForceRHR`, `ST_SwapOrdinates` (x and y),
-  `ST_RemoveRepeatedPoints`, `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
+  `ST_RemoveRepeatedPoints` (a line keeps its first and last point), `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
   collection), `ST_Snap` (vertices, then segments, which get a
   vertex, to the vertices of the other geometry, as GEOS),
   `ST_Affine` (the 2-D part of the 3-D form), `ST_TransScale`, `ST_ShiftLongitude`.
@@ -183,7 +183,8 @@ More PostGIS functions:
   `ST_LineExtend`, `ST_RemoveSmallParts`, `ST_RemoveIrrelevantPointsForView`,
   `ST_QuantizeCoordinates`, `ST_ReducePrecision` (X and Y, keeping Z and M; a vertex added to
   keep the result valid leaves it without them), `ST_WrapX`.
-- More formats and accessors: `ST_AsTWKB`, `ST_GeomFromTWKB`, `ST_PointFromWKB`,
+- More formats and accessors: `ST_AsTWKB` (without a precision: 5 decimals in degrees, about a
+  metre, and none on a projected CRS, as in PostGIS), `ST_GeomFromTWKB`, `ST_PointFromWKB`,
   `ST_LineFromWKB`, `ST_LinestringFromWKB`, `ST_GeogFromWKB`, `ST_GeogFromText`,
   `ST_GeographyFromText`, `ST_NumInteriorRing`, `ST_MemSize`, `ST_Summary`, and `geof:latitude`,
   `geof:longitude`, `geof:metricDistance`, `geof:metricBuffer` (QLever and GeoSPARQL draft

@@ -96,17 +96,14 @@ pub(crate) fn empty_collection() -> Geometry<f64> {
 /// Drops consecutive points closer than `tol` (equal points when `tol` is 0). A ring keeps its
 /// closing point; a multipoint drops points closer than `tol` to one it kept.
 pub(crate) fn remove_repeated(c: &[Coord<f64>], tol: f64, ring: bool) -> Vec<Coord<f64>> {
-    without_close(c, ring, |a, b| {
+    let close = |a: Coord<f64>, b: Coord<f64>| {
         if tol == 0.0 {
             a == b
         } else {
             Euclidean.distance(a, b) <= tol
         }
-    })
-}
-
-fn without_close<T: Copy>(c: &[T], ring: bool, close: impl Fn(T, T) -> bool) -> Vec<T> {
-    let mut out: Vec<T> = Vec::with_capacity(c.len());
+    };
+    let mut out: Vec<Coord<f64>> = Vec::with_capacity(c.len());
     for (i, &p) in c.iter().enumerate() {
         let last = ring && i + 1 == c.len();
         match out.last() {
@@ -119,6 +116,28 @@ fn without_close<T: Copy>(c: &[T], ring: bool, close: impl Fn(T, T) -> bool) -> 
             }
             _ => out.push(p),
         }
+    }
+    out
+}
+
+/// PostGIS `ST_RemoveRepeatedPoints` for a line or ring: without the points that are `close` to
+/// the one before. The first and the last point stay, and at least `least` points.
+fn thinned<T: Copy>(points: &[T], least: usize, close: impl Fn(T, T) -> bool) -> Vec<T> {
+    let mut out: Vec<T> = Vec::with_capacity(points.len());
+    for (i, &p) in points.iter().enumerate() {
+        if let Some(&before) = out.last()
+            && points.len() - i + out.len() > least
+            && close(before, p)
+        {
+            if i + 1 < points.len() {
+                continue;
+            }
+            // The last point takes the place of the one before it.
+            if out.len() > 1 {
+                out.pop();
+            }
+        }
+        out.push(p);
     }
     out
 }
@@ -1806,26 +1825,27 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             };
             (tol >= 0.0).then_some(())?;
             let g = geom(a)?;
-            let vertical = crate::vertical::rewritten(&g, |line, part| {
-                let mut kept = without_close(line, part == Part::Ring, |a, b| {
+            let least = |ring| if ring { 4 } else { 2 };
+            let vertical = crate::vertical::rewritten(&g, |points, part| {
+                let least = if part == Part::Points {
+                    1
+                } else {
+                    least(part == Part::Ring)
+                };
+                thinned(points, least, |a, b| {
                     a == b || (tol > 0.0 && (a[0] - b[0]).hypot(a[1] - b[1]) <= tol)
-                });
-                // A line keeps both its ends.
-                if part == Part::Line
-                    && let ([only], Some(last)) = (&kept[..], line.last())
-                    && only != last
-                {
-                    kept.push(*last);
-                }
-                kept
+                })
             });
             if vertical.is_some() {
                 return vertical;
             }
-            out(
-                map_lines(&g.geometry, &|c, ring| remove_repeated(c, tol, ring)),
-                &g.crs,
-            )
+            if let Geometry::MultiPoint(_) = &g.geometry {
+                let points = map_lines(&g.geometry, &|c, _| remove_repeated(c, tol, false));
+                return out(points, &g.crs);
+            }
+            let close = |a, b| a == b || Euclidean.distance(a, b) <= tol;
+            let thinner = map_lines(&g.geometry, &|c, ring| thinned(c, least(ring), close));
+            out(thinner, &g.crs)
         }),
     );
     add(
