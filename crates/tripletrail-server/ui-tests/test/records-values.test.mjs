@@ -206,7 +206,7 @@ test("a wrong value in a column of numbers is corrected in the form (#2243)", as
   const area = page.locator("#records-edit-area-0");
   await area.waitFor();
   assert.equal(await area.inputValue(), "large");
-  await area.fill("8");
+  await area.fill("8,5"); // as a Dutch or French reader types it
   await area.press("Tab");
   const saved = page.waitForResponse((r) => r.request().method() !== "GET" && r.url().includes("/api/v1/Room/") && !r.url().includes("dry="));
   await page.click("#records-save");
@@ -214,4 +214,5 @@ test("a wrong value in a column of numbers is corrected in the form (#2243)", as
   const found = await (await fetch(base + "/ds/query?query=" + encodeURIComponent(
     "SELECT ?a { <http://example.com/rooms/R1> <http://example.com/rooms/area> ?a }"), { headers: { Accept: "application/sparql-results+json" } })).json();
   assert.equal(found.results.bindings[0].a.datatype, "http://www.w3.org/2001/XMLSchema#decimal");
+  assert.equal(found.results.bindings[0].a.value, "8.5");
 });

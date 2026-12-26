@@ -36,18 +36,46 @@ test("a field's editor follows dash:editor, else its values", () => {
   assert.strictEqual(forms.viewerName({}), "LiteralViewer");
 });
 
-test("a value that is not of the field's datatype is shown in a text box, to be corrected (#2243)", () => {
-  let set;
-  const box = (f, value) => forms.editor(f, { el, id: "f", value, set: (v) => { set = v; } });
+test("a value that is not of the field's datatype is shown as text, to be corrected (#2243)", () => {
+  const got = [];
+  const said = [];
+  const box = (f, value) => forms.editor(f, { el, id: "f", value, set: (v) => got.push(v), misread: (m) => said.push(m) });
   for (const [datatype, value] of [["decimal", "large"], ["date", "last year"], ["dateTime", "soon"]]) {
     const input = box({ datatype }, value);
     assert.strictEqual(input.attrs.type, "text", datatype);
     assert.strictEqual(input.attrs.value, value);
   }
-  box({ datatype: "decimal" }, "large").attrs.onchange({ target: { value: " 12.5 " } });
-  assert.strictEqual(set, 12.5);
-  assert.strictEqual(box({ datatype: "decimal" }, "12").attrs.type, "number");
-  assert.strictEqual(box({ datatype: "decimal" }, 12).attrs.type, "number");
+  // A correction is read as any number is, with a comma too; another text is not stored.
+  const change = (value) => box({ datatype: "decimal" }, "large").attrs.onchange({ target: { value, setCustomValidity: () => {} } });
+  change("8,5");
+  assert.deepStrictEqual([got, said.length], [[8.5], 0]);
+  change("larger");
+  assert.deepStrictEqual([got, said.length], [[8.5], 1]);
   assert.strictEqual(box({ datatype: "date" }, "2026-01-02").attrs.type, "date");
   assert.strictEqual(box({ datatype: "date" }, "").attrs.type, "date");
+});
+
+test("a number box reads a decimal comma, and says what it takes (#2226)", () => {
+  const decimal = { label: "area", datatype: "decimal" };
+  for (const [typed, value] of [["22,5", 22.5], [" 22.5 ", 22.5], ["-0,25", -0.25], [".5", 0.5], ["1e3", 1000], ["", ""], ["1,234", 1.234]]) {
+    assert.deepStrictEqual(forms.readNumber(decimal, typed), { value }, typed);
+  }
+  for (const typed of ["1.234,5", "1,234,5", "22,5 m", "ten", "0x10", "Infinity", "1e999"]) {
+    assert.match(forms.readNumber(decimal, typed).error, /^area takes a number, such as 22\.5 or 22,5: “/, typed);
+  }
+  const whole = { label: "rooms", datatype: "integer", min: 0, max: 9 };
+  assert.deepStrictEqual(forms.readNumber(whole, "3"), { value: 3 });
+  assert.match(forms.readNumber(whole, "2,5").error, /whole number/);
+  assert.strictEqual(forms.readNumber(whole, "-1").error, "rooms takes 0 or more.");
+  assert.strictEqual(forms.readNumber(whole, "10").error, "rooms takes 9 or less.");
+  // The box is no number box, which would drop the comma, and shows the number as read.
+  const got = [];
+  const said = [];
+  const box = forms.editor(decimal, { el, value: 18.5, set: (v) => got.push(v), misread: (m) => said.push(m) });
+  assert.strictEqual(box.attrs.type, "text");
+  const target = { value: "22,5", setCustomValidity: () => {} };
+  box.attrs.onchange({ target });
+  assert.deepStrictEqual([target.value, got, said.length], ["22.5", [22.5], 0]);
+  box.attrs.onchange({ target: { ...target, value: "1.234,5" } });
+  assert.deepStrictEqual([got, said.length], [[22.5], 1]);
 });

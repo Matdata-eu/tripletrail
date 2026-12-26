@@ -58,8 +58,9 @@
     const t = typeof input === "string" ? input.trim() : input;
     if (t === "" || t == null) return null;
     if (p.kind === "number") {
-      if (isNaN(Number(t))) throw new Error(p.key + " takes a number.");
-      return Number(t);
+      const n = Number(String(t).replace(/^([-+]?\d+),(\d+)$/, "$1.$2")); // a decimal comma (#2226)
+      if (isNaN(n)) throw new Error(p.key + " takes a number, such as 22.5 or 22,5.");
+      return n;
     }
     if (p.kind === "boolean") {
       if (t === true || /^(yes|true|1)$/i.test(t)) return true;

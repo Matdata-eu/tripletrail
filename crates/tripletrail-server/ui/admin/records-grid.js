@@ -61,7 +61,11 @@
   function body(p, v) {
     const one = (x) => {
       if (x && typeof x === "object") return x.id;
-      if (p.kind === "number" && typeof x === "string" && x.trim() !== "" && !isNaN(Number(x))) return Number(x);
+      if (p.kind === "number" && typeof x === "string" && x.trim() !== "") {
+        // A decimal comma too (#2226), as the boxes for one number read it.
+        const n = Number(x.trim().replace(/^([-+]?\d+),(\d+)$/, "$1.$2"));
+        return isNaN(n) ? x : n;
+      }
       return x;
     };
     const list = (Array.isArray(v) ? v : v == null ? [] : [v]).map(one).filter((x) => x !== "" && x != null);
@@ -298,7 +302,9 @@
           control = reference(p, now, (v) => { now = v; });
         } else {
           control = Forms.editor({ ...field, multiple: false }, { el, id, value: now == null ? (p.kind === "boolean" ? null : "") : now, name: p.title || p.key, editable: true,
-            set: (v) => { now = v === "" ? null : v; } });
+            set: (v) => { now = v === "" ? null : v; },
+            // Text that is no number changes nothing, and says so.
+            misread: (message) => { if (!done) ui.toast(message + " The cell is left as it was.", "bad"); } });
         }
         const box = el("span", { class: "records-cell-editor" }, control);
         box.addEventListener("keydown", (e) => {
