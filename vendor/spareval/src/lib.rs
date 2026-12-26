@@ -22,7 +22,7 @@ pub use crate::dataset::in_derived_integer_range;
 pub use crate::error::QueryEvaluationError;
 pub use crate::eval::{
     CancellationToken, cmp_terms, cmp_values_as_jena, custom_function_call_cancelled,
-    set_build_memory, set_lookup_joins, set_unknown_function_handler, UnknownFunctionHandler,
+    set_build_memory, set_lookup_joins, set_undecided_times_handler, set_unknown_function_handler, UnknownFunctionHandler,
 };
 use crate::eval::{EvalNodeWithStats, SimpleEvaluator, Timer};
 pub use crate::expression::{cast, regex_replace};

@@ -1,6 +1,7 @@
 #[cfg(feature = "sparql-12")]
 use crate::ExpressionTriple;
 use crate::dataset::{ExpressionTerm, decimal_divide, decimal_multiply, is_big_integer};
+use crate::eval::undecided_times;
 use md5::{Digest, Md5};
 use oxiri::Iri;
 use oxrdf::vocab::{rdf, xsd};
@@ -341,14 +342,23 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                     }
                     #[cfg(feature = "sep-0002")]
                     NumericBinaryOperands::DateTime(v1, v2) => {
+                        if v1.timezone_offset().is_some() != v2.timezone_offset().is_some() {
+                            undecided_times();
+                        }
                         ExpressionTerm::DayTimeDurationLiteral(v1.checked_sub(v2)?)
                     }
                     #[cfg(feature = "sep-0002")]
                     NumericBinaryOperands::Date(v1, v2) => {
+                        if v1.timezone_offset().is_some() != v2.timezone_offset().is_some() {
+                            undecided_times();
+                        }
                         ExpressionTerm::DayTimeDurationLiteral(v1.checked_sub(v2)?)
                     }
                     #[cfg(feature = "sep-0002")]
                     NumericBinaryOperands::Time(v1, v2) => {
+                        if v1.timezone_offset().is_some() != v2.timezone_offset().is_some() {
+                            undecided_times();
+                        }
                         ExpressionTerm::DayTimeDurationLiteral(v1.checked_sub(v2)?)
                     }
                     #[cfg(feature = "sep-0002")]
@@ -2035,6 +2045,9 @@ fn compile_pattern(pattern: &str, flags: Option<&str>) -> Option<Regex> {
 /// and the other has none and they are less than 14 hours apart, the comparison is
 /// indeterminate, so `=` and `!=` are errors (W3C open-world date-2). Upstream's `==` gave false.
 fn temporal_equals(order: Option<Ordering>) -> Option<bool> {
+    if order.is_none() {
+        undecided_times(); // tripletrail (#2241)
+    }
     order.map(|o| o == Ordering::Equal)
 }
 
@@ -2271,7 +2284,33 @@ fn compare(a: &ExpressionTerm, b: &ExpressionTerm, test: fn(Ordering) -> bool) -
     if (nan(a) || nan(b)) && as_double(a).is_some() && as_double(b).is_some() {
         return Some(false);
     }
-    partial_cmp(a, b).map(test)
+    let order = partial_cmp(a, b);
+    // tripletrail (#2241): two values of one temporal type have an order, except when only one of
+    // them has a timezone.
+    if order.is_none() {
+        let (a, b) = (a.value_ref(), b.value_ref());
+        if is_temporal(a.as_ref())
+            && std::mem::discriminant(a.as_ref()) == std::mem::discriminant(b.as_ref())
+        {
+            undecided_times();
+        }
+    }
+    order.map(test)
+}
+
+fn is_temporal(t: &ExpressionTerm) -> bool {
+    match t {
+        ExpressionTerm::DateTimeLiteral(_) => true,
+        #[cfg(feature = "sep-0002")]
+        ExpressionTerm::DateLiteral(_) | ExpressionTerm::TimeLiteral(_) => true,
+        #[cfg(feature = "calendar-ext")]
+        ExpressionTerm::GYearMonthLiteral(_)
+        | ExpressionTerm::GYearLiteral(_)
+        | ExpressionTerm::GMonthDayLiteral(_)
+        | ExpressionTerm::GDayLiteral(_)
+        | ExpressionTerm::GMonthLiteral(_) => true,
+        _ => false,
+    }
 }
 
 /// Comparison for <, >, <= and >= operators

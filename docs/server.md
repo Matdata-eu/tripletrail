@@ -6595,7 +6595,15 @@ number of seconds, a month being 1/12 of 365.2425 days, then by datatype and tex
 equal to another number as a double then by its exact value, so large integers keep their order. Both read a date, time or dateTime without a timezone as UTC
 when it meets one with a timezone (#78), as Jena's F&O comparison does, and order values of the
 same instant by their text: XSD leaves `2020-01-01T03:00:00` and `2020-01-01T02:00:00+02:00`
-unordered, which made a sort of such values panic. `NaN` sorts after every other number. A division of decimals or integers, `AVG` and `win:avg` give
+unordered, which made a sort of such values panic. `FILTER` and `BIND` do not: when only one of
+two dates or times has a timezone, `<`, `>`, `=`, `!=` and the like have a value only if they are more
+than 14 hours apart, which no timezone can change, and `-` never has one. An `xsd:time` or a date is compared the same way.
+So `FILTER(?departure > NOW())` leaves out the local times near now, as in Jena. To lose no row,
+give those times their timezone, `ADJUST(?departure, "PT1H"^^xsd:dayTimeDuration) > NOW()` (a value
+that has a timezone keeps its instant), or compare with a value that has none either;
+`--time-offset` is for the temporal functions and does not count here. An answer in which such a
+comparison had no value has a `TripleTrail-Warning` header, which the log repeats and the Query
+page shows (#2241). `NaN` sorts after every other number. A division of decimals or integers, `AVG` and `win:avg` give
 what Jena's `XSDFuncOp.decimalDivide` gives (#8): the exact quotient when it ends (`1 / 8` is
 `0.125`), else 24 digits after the point rounded half to even (`2 / 3` is
 `0.666666666666666666666667`). A product of decimals is exact, as Jena's `BigDecimal` product
