@@ -243,7 +243,7 @@ pub(crate) fn batch_with(
             .iter()
             .filter_map(|(k, t)| Some((ops[plans[*k].1].as_ref().ok()?.set, t)))
             .collect();
-        let found = violations(state, entry, view, &removed, &added, &records)?;
+        let found = violations(state, entry, view, &removed, &added, &records, timeout)?;
         for ((k, _), v) in focus.iter().zip(found) {
             plans[*k].0.violations = v;
         }
