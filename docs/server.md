@@ -6613,13 +6613,16 @@ The server speaks protocol 12 (RDF4J 4 and 5) under `/rdf4j-server`, and at the 
 | `/repositories/{id}` | SPARQL queries (`GET ?query=`, `POST` form or `application/sparql-query`) |
 | `/repositories/{id}/statements` | `GET` by `subj`, `pred`, `obj`, `context`; `POST` adds (any RDF format, also `application/x-binary-rdf`) or runs `update=`; `PUT` replaces; `DELETE` removes by pattern |
 | `/repositories/{id}/contexts`, `/size` | named graphs, and the number of statements (by `context`) |
+| `/repositories/{id}/rdf-graphs/service` | the Graph Store Protocol with `?graph=` or `?default`, as `/{ds}/data` (#2286); `/rdf-graphs/{name}` is the graph whose IRI is that address |
 | `/repositories/{id}/namespaces[/{prefix}]` | prefixes; kept in `namespaces.json` in the dataset directory |
 | `/repositories/{id}/transactions[/{txn}]` | `POST` begins; `PUT ?action=ADD`, `DELETE`, `UPDATE`, `QUERY`, `GET`, `SIZE`, `PING`, `COMMIT`, `ROLLBACK` |
 
 `context=null` is the default graph. A transaction's changes are kept by the server and
 applied at `COMMIT` as one update, so a commit is all or nothing; reads inside a transaction see
 the committed data, not the transaction's own changes. Transactions idle for an hour are
-dropped, and one whose queued changes pass `--max-upload` is rolled back. Every write in a
+dropped. When a commit fails, or the queued changes pass `--max-upload`, nothing of the
+transaction is written and only a rollback is left, which answers `204` as RDF4J's client expects
+(#2284); other changes to it are a `409`. A `LOAD` in an update is refused when it is added. Every write in a
 transaction (`ADD`, `DELETE`, `UPDATE`, `COMMIT`) needs the update token or write access, as
 on the SPARQL endpoints, and a transaction belongs to the caller who began it.
 
