@@ -5863,6 +5863,8 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
 - The web UI's Map page asks `/{ds}/tiles/version` every 30 seconds while it is visible and
   when it shows again, takes the `TripleTrail-Tile-Version` of its style, facets and search
   answers, and on a new version moves its tiles to it (#869), once more when `tilesBehind` ends.
+  Its Refresh button, and the interval of the link's `refresh` (5, 30 or 60 seconds; off without
+  it), also load the counts, the Overview and the open feature again (#2070).
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.

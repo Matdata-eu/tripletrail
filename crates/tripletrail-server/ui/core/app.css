@@ -444,6 +444,12 @@ progress { width: 100%; height: 6px; accent-color: var(--brand-fill); margin-top
 .map-ctrl-btn { display: flex !important; align-items: center; justify-content: center; color: #333; }
 .map-ctrl-btn .map-icon { width: 18px; height: 18px; }
 .map-basemap-wrap { position: relative; }
+/* When the map's data is from, and its refresh (map-refresh.js, #2070). */
+.map-asof { padding: 1px 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.85); color: #333; font: 11px var(--font); font-variant-numeric: tabular-nums; }
+.map-asof.bad { background: #b3261e; color: #fff; }
+#map-refresh.busy .map-icon { animation: map-refresh 0.9s linear infinite; }
+@keyframes map-refresh { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #map-refresh.busy .map-icon { animation: none; opacity: 0.5; } }
 .map-basemaps { position: absolute; top: 0; right: calc(100% + 6px); z-index: 5; min-width: 200px; padding: 4px; display: flex; flex-direction: column; color: var(--text); box-shadow: var(--shadow); }
 .map-basemaps-head { padding: 4px 8px; }
 .map-basemaps .map-basemap { display: block; width: 100%; height: auto; padding: 6px 8px 6px 26px; border: 0; border-radius: 6px; background: none; font: 13px var(--font); color: inherit; text-align: left; cursor: pointer; position: relative; }

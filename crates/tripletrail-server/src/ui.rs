@@ -23,6 +23,7 @@ const MAP_JS: &str = include_str!("../ui/tools/map.js");
 const MAP_TOOLS_JS: &str = include_str!("../ui/tools/map-tools.js");
 const MAP_OGC_JS: &str = include_str!("../ui/tools/map-ogc.js");
 const MAP_CONTEXT_JS: &str = include_str!("../ui/tools/map-context.js");
+const MAP_REFRESH_JS: &str = include_str!("../ui/tools/map-refresh.js");
 const MAP_SHARE_JS: &str = include_str!("../ui/core/map-share.js");
 const MAP_OVERVIEW_JS: &str = include_str!("../ui/tools/map-overview.js");
 const SEARCH_JS: &str = include_str!("../ui/admin/search.js");
@@ -80,6 +81,7 @@ const MODULES: &[(&str, &str, &str)] = &[
     ("tools", "map-tools.js", MAP_TOOLS_JS),
     ("tools", "map-ogc.js", MAP_OGC_JS),
     ("tools", "map-context.js", MAP_CONTEXT_JS),
+    ("tools", "map-refresh.js", MAP_REFRESH_JS),
     ("tools", "map-overview.js", MAP_OVERVIEW_JS),
     ("tools", "builder.js", BUILDER_JS),
     ("tools", "search-facets.js", SEARCH_FACETS_JS),
@@ -1184,6 +1186,7 @@ mod tests {
             ("map-tools.js", super::MAP_TOOLS_JS),
             ("map-ogc.js", super::MAP_OGC_JS),
             ("map-context.js", super::MAP_CONTEXT_JS),
+            ("map-refresh.js", super::MAP_REFRESH_JS),
             ("map-share.js", super::MAP_SHARE_JS),
             ("map-overview.js", super::MAP_OVERVIEW_JS),
             ("search.js", super::SEARCH_JS),
