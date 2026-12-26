@@ -825,14 +825,7 @@ impl Engine {
                 .run()
         };
         let graph = StoreGraph::new(self.store(), data);
-        // The inferred triples are written to the store as the rules run: the snapshot's
-        // dictionary cannot stay locked meanwhile.
-        let inferred = if in_store {
-            run(&graph)
-        } else {
-            graph.read(run)
-        }
-        .map_err(ShaclError::from)?;
+        let inferred = run(&graph).map_err(ShaclError::from)?;
         if let Some(graph) = into {
             let graph = graph.into_owned();
             self.load_quads(inferred.iter().map(|t| t.clone().in_graph(graph.clone())))?;
@@ -887,13 +880,7 @@ impl Engine {
                 .run_traced()
         };
         let graph = StoreGraph::new(self.store(), data);
-        // As in `infer_with`: the store is written while the rules run.
-        Ok(if in_store {
-            run(&graph)
-        } else {
-            graph.read(run)
-        }
-        .map_err(ShaclError::from)?)
+        Ok(run(&graph).map_err(ShaclError::from)?)
     }
 
     /// [`InferOptions::scratch`]: the rules run on a copy of the data and shapes graphs.
