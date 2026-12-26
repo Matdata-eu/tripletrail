@@ -764,6 +764,8 @@ version by name. No change to the store format is planned between this candidate
   only to a caller who may write the dataset, and not for a read-only dataset. It named them to
   everyone, so a client offered editing that was then refused. For a key that may only add,
   `OPTIONS` and the OpenAPI definition no longer name `PUT` and `DELETE` (#2199).
+- A computed facet of the map (`tts:select`) that took too long while the facet indexes were being made
+  has its values once they are ready, without a write or a restart (#2193).
 
 ## 0.7.0 - 2026-12-23
 
