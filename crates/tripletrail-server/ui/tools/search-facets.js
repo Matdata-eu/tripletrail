@@ -4,6 +4,8 @@
 // is, a chip with its own editor. An ES module, which builder.js imports; `node --test`
 // reads it as a module.
 
+import { pointed } from "../core/kit.js";
+
 /** The tick that stands for "has no value". */
 const MISSING = "\u0000missing";
 
@@ -113,8 +115,9 @@ function range(model, p) {
 /** Writes a range facet: numbers as `between`, `ge` or `le` (ends included); dates as `after`
  *  and `before`. An empty end is open. */
 function setRange(model, p, from, to) {
-  const f = String(from ?? "").trim();
-  const t = String(to ?? "").trim();
+  // A number may have a decimal comma (#2226).
+  const f = pointed(from);
+  const t = pointed(to);
   let made;
   if (numeric(p)) {
     made = f && t ? [{ key: p.key, op: "between", value: f + ".." + t }]
