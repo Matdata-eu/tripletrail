@@ -367,6 +367,7 @@ async function openSmall(node, groups) {
   const rows = await select("SELECT ?dir ?p ?o (SAMPLE(?l) AS ?label) (GROUP_CONCAT(DISTINCT STR(?c); separator=\" \") AS ?cs) (SAMPLE(?w) AS ?wkt) " +
     "WHERE { " + branches.join(" UNION ") + " " + DESCRIBE_O + "} GROUP BY ?dir ?p ?o ORDER BY ?dir ?p ?o");
   await learnSuperclasses(rows.map(classList));
+  const names = await shapeNames(rows.filter((b) => b.o.type === "uri").map((b) => [b.o.value, classList(b)]));
   for (const b of rows) {
     const g = byKey.get(b.dir.value + "|" + b.p.value);
     if (!g) continue;
@@ -374,7 +375,7 @@ async function openSmall(node, groups) {
     if (g.dir === "out") addEdge(node, g.pred, other);
     else addEdge(other, g.pred, node);
     if (!other.described) {
-      describe(other, b.label ? b.label.value : null, classList(b),
+      describe(other, names.get(b.o.value) || (b.label ? b.label.value : null), classList(b),
         b.wkt ? wktType(b.wkt.value) : null, g.pred);
     }
   }
@@ -469,6 +470,33 @@ function prune() {
   for (const [key, g] of state.groups) if (!state.nodes.has(g.node.id)) { state.groups.delete(key); state.openGroups.delete(key); }
 }
 
+/** The paths by which the dataset's shapes name the records of each class (`tts:labelPath`, a
+ *  superclass's too), in SPARQL, but for the usual label properties, which are read anyway (#2253). */
+async function labelPaths(ds = state.ds) {
+  const list = await classesOf(ds).catch(() => []);
+  return new Map(list.filter((c) => c.label && !LABELS.includes(c.label.replace(/^<|>$/g, ""))).map((c) => [c.class, c.label]));
+}
+/** The names that the shapes give the resources of `rows` ([IRI, its classes]), by IRI. */
+async function shapeNames(rows) {
+  const paths = await labelPaths();
+  const names = new Map();
+  if (!paths.size) return names;
+  const byPath = new Map();
+  for (const [iri, classes] of rows) {
+    const c = iriRef(iri) && mostSpecificFirst([...new Set(classes)]).find((x) => paths.has(x));
+    if (!c) continue;
+    if (!byPath.has(paths.get(c))) byPath.set(paths.get(c), new Set());
+    byPath.get(paths.get(c)).add(iriRef(iri));
+  }
+  await Promise.all([...byPath].map(async ([path, iris]) => {
+    // Without an answer the nodes keep the names they have.
+    const found = await select("SELECT ?o (SAMPLE(?l) AS ?label) WHERE { VALUES ?o { " + [...iris].join(" ") + " } ?o " + path +
+      " ?l FILTER(isLiteral(?l)) } GROUP BY ?o").catch(() => []);
+    for (const b of found) if (b.label) names.set(b.o.value, b.label.value);
+  }));
+  return names;
+}
+
 /** Labels and classes of the nodes that have none yet. */
 async function describeNodes() {
   const todo = [...state.nodes.values()].filter((n) => n.iri && !n.described && iriRef(n.iri));
@@ -479,10 +507,11 @@ async function describeNodes() {
     const rows = await select("SELECT ?o (SAMPLE(?l) AS ?label) (GROUP_CONCAT(DISTINCT STR(?c); separator=\" \") AS ?cs) WHERE { VALUES ?o { " +
       part.map((n) => iriRef(n.iri)).join(" ") + " } " + DESCRIBE_O + "} GROUP BY ?o");
     await learnSuperclasses(rows.map(classList));
+    const names = await shapeNames(rows.map((b) => [b.o.value, classList(b)]));
     const byIri = new Map(part.map((n) => [n.iri, n]));
     for (const b of rows) {
       const n = byIri.get(b.o.value);
-      if (n) describe(n, b.label ? b.label.value : null, classList(b), null);
+      if (n) describe(n, names.get(b.o.value) || (b.label ? b.label.value : null), classList(b), null);
     }
     for (const n of part) n.described = true;
   }));
@@ -1343,8 +1372,10 @@ async function namedOnly(c, text, ds) {
   const ref = iriRef(c.class);
   if (!ref) return [];
   const lower = text.toLowerCase();
+  const path = (await labelPaths(ds)).get(c.class);
   const rows = await select("SELECT ?s WHERE { ?s a " + ref + " FILTER(isIRI(?s)) FILTER(CONTAINS(LCASE(STR(?s)), " + JSON.stringify(lower) + "))" +
-    " FILTER NOT EXISTS { VALUES ?lp { " + LABELS.map((l) => "<" + l + ">").join(" ") + " } ?s ?lp ?l } } LIMIT 200", ds);
+    " FILTER NOT EXISTS { VALUES ?lp { " + LABELS.map((l) => "<" + l + ">").join(" ") + " } ?s ?lp ?l }" +
+    (path ? " FILTER NOT EXISTS { ?s " + path + " ?name }" : "") + " } LIMIT 200", ds);
   return rows.map((r) => r.s.value).filter((iri) => shortName(iri).toLowerCase().includes(lower))
     .sort((a, b) => shortName(a).localeCompare(shortName(b))).slice(0, 20);
 }
@@ -1399,8 +1430,10 @@ function pickBox(dataset, pick) {
         for (const iri of unlabelled) if (!found.some((f) => f.iri === iri)) found.push({ iri, label: shortName(iri), note: "no label", group: cls.title });
       } else {
         const ref = iriRef(cls.class);
-        const rows = ref ? await select("SELECT ?s (SAMPLE(?l) AS ?label) WHERE { { SELECT ?s WHERE { ?s a " + ref + " FILTER(isIRI(?s)) } LIMIT " + CLASS_PAGE +
-          " } OPTIONAL { VALUES ?lp { " + LABELS.map((l) => "<" + l + ">").join(" ") + " } ?s ?lp ?l } } GROUP BY ?s", ds) : [];
+        const path = ref && (await labelPaths(ds)).get(cls.class);
+        const rows = ref ? await select("SELECT ?s (COALESCE(" + (path ? "SAMPLE(?name), " : "") + "SAMPLE(?l)) AS ?label) WHERE { { SELECT ?s WHERE { ?s a " + ref + " FILTER(isIRI(?s)) } LIMIT " + CLASS_PAGE +
+          " } OPTIONAL { VALUES ?lp { " + LABELS.map((l) => "<" + l + ">").join(" ") + " } ?s ?lp ?l }" +
+          (path ? " OPTIONAL { ?s " + path + " ?name FILTER(isLiteral(?name)) }" : "") + " } GROUP BY ?s", ds) : [];
         for (const r of rows) found.push({ iri: r.s.value, label: r.label ? r.label.value : shortName(r.s.value), note: shortName(r.s.value), group: cls.title });
         found.sort((a, b) => a.label.localeCompare(b.label));
       }

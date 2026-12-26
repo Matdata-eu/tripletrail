@@ -1129,7 +1129,10 @@ with only `tts:inProfile` (and SHACL) puts its class's shape in the profile and 
 generated geometry, properties and ids (`Station`, as without it) (#1419). So does a node shape
 that only says something about its class, such as `tts:labelPath`, `tts:color` or `tts:key`,
 without `sh:property`, `tts:geometry`, `tts:onlyFor` or `tts:refines`: it changes the shape
-below of its class (#2252). One written for the readers, with its own `tts:geometry` or facets,
+below of its class (#2252). A class whose own shapes give no `tts:labelPath` takes that of the
+nearest superclass that has one in a written shape (#2253): a model that names every object with
+one property of its top class says so once, for the Records grid, Explore, Search, the map's
+search, and the REST and GraphQL labels. One written for the readers, with its own `tts:geometry` or facets,
 replaces the generated shape as any other does.
 
 <a id="profiles-on-the-readers"></a>The readers take `profile=` too (#1367): `/{ds}/search/…`,
@@ -5131,7 +5134,8 @@ data.
 classes the `search` reader's shapes offer (`/$/datasets/{ds}/shapes?reader=search`; every
 class with instances when the dataset has no shapes of its own) with a label holding every word
 of `q`, the last as a prefix so it works while typing, case and accents aside, from the
-[full-text index](full-text-search.md). Labels with the fewest other words come first, then by
+[full-text index](full-text-search.md), which also covers the `tts:labelPath` properties of the
+dataset's own shapes and pack (#2253). Labels with the fewest other words come first, then by
 score.
 
 - `class` limits the search to one class or several (comma-separated), by the REST API's
@@ -6251,7 +6255,8 @@ curl http://localhost:7878/kg/api/openapi.json
   load, and a property shape without a key on a path that has one adds none and changes none
   (#1735, #1753, #1755). With `sh:maxCount 1` a key
   has one value, otherwise a list. Numbers and booleans are JSON's own; an IRI whose
-  `sh:class` is another dataset's class is a reference `{id, type, label}` (the label from that
+  `sh:class` is another dataset's class, or whose `sh:node` is the node shape of one (#2207), is a
+  reference `{id, type, label}` (the label from that
   dataset's `tts:labelPath`; of labels in several languages, the one in the first language of
   `Accept-Language` that it has a label in, by the `q` values (`nl-BE, nl;q=0.9, fr;q=0.8`; the first eight count, #2058), else in English, then one without a language, then any, #1775); `rdf:langString` values are a language map (`{"en": …, "fr": …}`).
   A key whose values have a node shape (its `sh:node`, else the node shape of its

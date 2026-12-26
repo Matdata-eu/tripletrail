@@ -2041,7 +2041,14 @@ window.TripleTrailShapes = (function () {
       e.preventDefault();
       const p = path.value.trim();
       if (!looksIri(p)) { err.textContent = "Give the property as a full IRI, such as https://example.org/ns#aspect."; path.focus(); return; }
-      const [k, v] = values.value.split(" ");
+      let [k, v] = values.value.split(" ");
+      // The records of the target's class, so that a value of another kind does not conform
+      // (#2207); the node shape itself when it has no class, or another shape has that class too.
+      if (k === "node") {
+        const { classes } = m.shapes.find((o) => o.iri === v);
+        const only = classes.find((c) => m.shapes.every((o) => o.iri === v || !o.classes.includes(c)));
+        if (only) [k, v] = ["class", only];
+      }
       const fail = addProperty(s.iri, p, name.value.trim(), { [k]: v });
       if (fail) { err.textContent = fail; path.focus(); }
     };

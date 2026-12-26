@@ -31,8 +31,8 @@ mod turtle;
 pub use atlas::{ATLAS, VALIDITY, from_atlas};
 pub use layers::{
     Override, QUALITY_KEY, SetFile, Upgrade, add_quality, add_rollups, check, check_select,
-    files_of, hide_generated, inline_select, keep_profile, lend, load, mark_most_specific, overlay,
-    profiled_predicates, upgrade,
+    files_of, hide_generated, inherit_labels, inline_select, keep_profile, lend, load,
+    mark_most_specific, overlay, profiled_predicates, upgrade,
 };
 pub use turtle::to_turtle;
 
@@ -996,6 +996,7 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
     // The plain constraint shapes that join other node shapes (#658), by the node shape they
     // join, and those that so are not node shapes of their own here.
     let mut joining: HashMap<&NamedOrBlankNode, Vec<&NamedOrBlankNode>> = HashMap::new();
+    let mut stands_for: HashMap<&NamedOrBlankNode, &NamedOrBlankNode> = HashMap::new();
     let mut joined: HashSet<&NamedOrBlankNode> = HashSet::new();
     if reader.is_some_and(|r| r != Reader::Validation) {
         let target = sh("targetClass");
@@ -1028,6 +1029,12 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
                         plain.push(node);
                     }
                 }
+            }
+            // A property's `sh:node` that names it is of the shape it joined (#2207).
+            if let [class] = classes.as_slice()
+                && let [host] = hosts[class].as_slice()
+            {
+                stands_for.insert(node, *host);
             }
             joined.insert(node);
         }
@@ -1191,6 +1198,17 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
             && !all_properties.contains(&subject)
         {
             copy(shapes, &mut out, t.subject, &all_properties, &mut copied);
+        }
+    }
+    let node = sh("node");
+    for (gone, host) in stands_for {
+        let links: Vec<NamedOrBlankNode> = out
+            .subjects_for_predicate_object(&node, gone)
+            .map(NamedOrBlankNodeRef::into_owned)
+            .collect();
+        for link in links {
+            out.remove(TripleRef::new(&link, &node, gone));
+            out.insert(TripleRef::new(&link, &node, host));
         }
     }
     out

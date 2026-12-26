@@ -3384,7 +3384,9 @@ A profile is made in the same request that puts a shape in it. Readers then take
 to read only that use case's shapes (and those in no profile). Putting a shape in a profile only
 chooses where it shows: a shape file that says no more than `tts:inProfile` about a class keeps
 the class's geometry and properties. So does one that only says something about the class, such
-as its `tts:labelPath` or `tts:color`, and lists no properties itself.
+as its `tts:labelPath` or `tts:color`, and lists no properties itself. A `tts:labelPath` also
+holds for the subclasses, so one shape for the top class of a model is enough to show every
+record by its name instead of its IRI; a subclass with a label path of its own keeps that one.
 
 <!-- test: file profile.json -->
 ```json
