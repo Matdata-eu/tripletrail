@@ -26,6 +26,7 @@ pub(crate) mod kept;
 pub(crate) mod search;
 mod shown;
 mod write;
+pub(crate) mod write_graphs;
 pub(crate) use batch::{batch, batch_with};
 pub(crate) use import::import;
 pub(crate) use write::{
@@ -2949,6 +2950,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                     "dataset": { "type": "string", "description": "The dataset, as in /v1/{dataset}" },
                     "csv": { "type": "string", "description": "The file's text" },
                     "columns": { "type": "object", "description": "Per column header: a key, key@lang for a key of texts by language, id, or null to leave it out", "additionalProperties": { "type": ["string", "null"] } },
+                    "graph": { "type": "string", "format": "uri", "description": "The named graph that the new records go to, when the default graph is the union of all graphs; without it, the default graph" },
                 },
             } } } },
             "responses": {
