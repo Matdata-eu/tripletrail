@@ -954,3 +954,56 @@ fn repeated_points_and_the_ends_of_lines() {
         }
     }
 }
+
+/// One cell for every point (#2206), also for points on a raster, two points and points in a
+/// row; the Hausdorff distance reaches the middle of a segment (#2213).
+#[test]
+fn voronoi_cells_and_hausdorff_distance() {
+    let e = Engine::new().unwrap();
+    let raster = "MULTIPOINT((4.0 50.0),(4.0 50.4),(4.1 50.0),(4.1 50.1),(4.1 50.3),(4.2 50.3),\
+                  (4.3 50.2),(4.4 50.1),(4.4 50.2),(4.5 50.0))";
+    for (points, cells) in [
+        (raster, "10"),
+        ("MULTIPOINT((0 0),(1 1))", "2"),
+        ("MULTIPOINT((4 50),(4.1 50),(4.2 50))", "3"),
+        ("MULTIPOINT((4.3 50.2),(4.4 50.1),(4.5 50.0))", "3"),
+    ] {
+        let call = format!(
+            "st:ST_NumGeometries(st:ST_VoronoiPolygons({}))",
+            wkt(points)
+        );
+        assert_eq!(value(&e, &call).as_deref(), Some(cells), "{points}");
+    }
+    let corners = wkt("MULTIPOINT((4 50),(4.1 50.1),(4 50.1),(4.1 50))");
+    let lines = format!("st:ST_VoronoiLines({corners})");
+    close(&e, &format!("st:ST_NumGeometries({lines})"), 4.0);
+    close(
+        &e,
+        &format!("st:ST_Length(st:ST_SetSRID({lines}, 25831))"),
+        0.4,
+    );
+    let point = wkt("POINT(1 1)");
+    assert_eq!(value(&e, &format!("st:ST_VoronoiPolygons({point})")), None);
+
+    let square = wkt("POLYGON((0 0,100 0,100 50,0 50,0 0))");
+    let more = wkt("POLYGON((0 0,50 0,100 0,100 50,0 50,0 0))");
+    close(
+        &e,
+        &format!("st:ST_HausdorffDistance({square}, {more})"),
+        0.0,
+    );
+    let (a, b) = (
+        wkt("LINESTRING(130 0,0 0,0 150)"),
+        wkt("LINESTRING(10 10,10 150,130 10)"),
+    );
+    close(
+        &e,
+        &format!("st:ST_HausdorffDistance({a}, {b})"),
+        14.142135623730951,
+    );
+    close(&e, &format!("st:ST_HausdorffDistance({a}, {b}, 0.5)"), 70.0);
+    assert_eq!(
+        value(&e, &format!("st:ST_HausdorffDistance({a}, {b}, 0)")),
+        None
+    );
+}

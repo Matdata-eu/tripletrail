@@ -1,0 +1,109 @@
+1:
+  geof:asGeoJSON geof:asGML geof:asKML geof:asWKT geof:boundary geof:boundingCircle
+  geof:centroid geof:convexHull geof:coordinateDimension geof:dimension geof:envelope
+  geof:geometryType geof:getSRID geof:is3D geof:isEmpty geof:isMeasured geof:isSimple
+  geof:latitude geof:longitude geof:maxX geof:maxY geof:maxZ geof:metricArea geof:metricLength
+  geof:metricPerimeter geof:metricSize geof:minX geof:minY geof:minZ geof:numGeometries
+  geof:spatialDimension st:Box2D st:Box3D st:GeometryType st:ST_3DArea st:ST_3DConvexHull
+  st:ST_3DLength st:ST_3DPerimeter st:ST_ApproximateMedialAxis st:ST_Area st:ST_AsBinary
+  st:ST_AsEWKB st:ST_AsEWKT st:ST_AsGeoJSON st:ST_AsGML st:ST_AsHEXEWKB st:ST_AsKML
+  st:ST_AsText st:ST_AsWKB st:ST_Boundary st:ST_BoundingDiagonal st:ST_BuildArea
+  st:ST_Centroid st:ST_CollectionHomogenize st:ST_ConstrainedDelaunayTriangles
+  st:ST_ConvexHull st:ST_CoordDim st:ST_CurveToLine st:ST_Dimension st:ST_EndPoint
+  st:ST_Envelope st:ST_ExteriorRing st:ST_FlipCoordinates st:ST_Force2D st:ST_ForceCollection
+  st:ST_ForceCurve st:ST_ForceLHR st:ST_ForcePolygonCCW st:ST_ForcePolygonCW st:ST_ForceRHR
+  st:ST_GeogFromWKB st:ST_GeometryType st:ST_GeomFromEWKT st:ST_GeomFromGeoJSON
+  st:ST_GeomFromGML st:ST_GeomFromKML st:ST_GeomFromMARC21 st:ST_GeomFromTWKB st:ST_GMLToSQL
+  st:ST_HasArc st:ST_HasM st:ST_HasZ st:ST_IsClosed st:ST_IsCollection st:ST_IsEmpty
+  st:ST_IsPlanar st:ST_IsPolygonCCW st:ST_IsPolygonCW st:ST_IsRing st:ST_IsSimple
+  st:ST_IsSolid st:ST_IsValid st:ST_IsValidReason st:ST_IsValidTrajectory st:ST_Length
+  st:ST_Length2D st:ST_LengthSpheroid st:ST_LineFromMultiPoint st:ST_LineMerge
+  st:ST_LineToCurve st:ST_M st:ST_MakeSolid st:ST_MakeValid st:ST_MemSize
+  st:ST_MinimumBoundingCircle st:ST_MinimumBoundingRadius st:ST_MinimumClearance
+  st:ST_MinimumClearanceLine st:ST_Multi st:ST_NDims st:ST_Node st:ST_Normalize st:ST_NPoints
+  st:ST_NRings st:ST_NumCurves st:ST_NumGeometries st:ST_NumInteriorRing
+  st:ST_NumInteriorRings st:ST_NumPatches st:ST_NumPoints st:ST_Orientation
+  st:ST_OrientedEnvelope st:ST_Perimeter st:ST_Perimeter2D st:ST_PointOnSurface st:ST_Points
+  st:ST_Polygonize st:ST_Reverse st:ST_ShiftLongitude st:ST_SRID st:ST_StartPoint
+  st:ST_StraightSkeleton st:ST_Summary st:ST_SwapOrdinates st:ST_Tesselate
+  st:ST_TriangulatePolygon st:ST_Volume st:ST_X st:ST_XMax st:ST_XMin st:ST_Y st:ST_YMax
+  st:ST_YMin st:ST_Z st:ST_ZMax st:ST_Zmflag st:ST_ZMin tt:camelCase tt:colognePhonetic
+  tt:encodeForIri tt:isInstant tt:isOpenEnd tt:isOpenStart tt:normalizeWhitespace
+  tt:periodDuration tt:periodEnd tt:periodStart tt:snakeCase tt:titleCase tt:trim
+1+:
+  st:ST_Collect st:ST_MakePolygon tt:format tt:iri tt:skolem
+1-2:
+  geof:area geof:concaveHull geof:length geof:perimeter geof:size st:srs st:ST_3DDifference
+  st:ST_3DIntersection st:ST_3DUnion st:ST_AsEncodedPolyline st:ST_AsLatLonText st:ST_AsMARC21
+  st:ST_AsTWKB st:ST_AsX3D st:ST_BdMPolyFromText st:ST_BdPolyFromText st:ST_Box2dFromGeoHash
+  st:ST_ChaikinSmoothing st:ST_ConcaveHull st:ST_Force3D st:ST_Force3DM st:ST_Force3DZ
+  st:ST_ForceSFS st:ST_GeogFromText st:ST_GeographyFromText st:ST_GeoHash
+  st:ST_GeomCollFromText st:ST_GeometryFromText st:ST_GeomFromEWKB st:ST_GeomFromGeoHash
+  st:ST_GeomFromText st:ST_GeomFromWKB st:ST_H3Cells st:ST_IsValidDetail st:ST_Letters
+  st:ST_LineFromEncodedPolyline st:ST_LineFromText st:ST_LineFromWKB st:ST_LinestringFromWKB
+  st:ST_MaximumInscribedCircle st:ST_MLineFromText st:ST_MPointFromText st:ST_MPolyFromText
+  st:ST_PointFromGeoHash st:ST_PointFromText st:ST_PointFromWKB st:ST_PolygonFromText
+  st:ST_RemoveRepeatedPoints st:ST_Subdivide st:ST_UnaryUnion st:ST_WKBToSQL st:ST_WKTToSQL
+1-3:
+  st:ST_AlphaShape st:ST_AsSVG st:ST_DelaunayTriangles st:ST_Force4D st:ST_LargestEmptyCircle
+  st:ST_OptimalAlphaShape st:ST_SetEffectiveArea st:ST_VoronoiLines st:ST_VoronoiPolygons
+  tt:period
+1-4:
+  st:ST_GeometricMedian
+2:
+  geof:difference geof:ehContains geof:ehCoveredBy geof:ehCovers geof:ehDisjoint geof:ehEquals
+  geof:ehInside geof:ehMeet geof:ehOverlap geof:geometryN geof:intersection geof:metricBuffer
+  geof:metricDistance geof:rcc8dc geof:rcc8ec geof:rcc8eq geof:rcc8ntpp geof:rcc8ntppi
+  geof:rcc8po geof:rcc8tpp geof:rcc8tppi geof:sfContains geof:sfCrosses geof:sfDisjoint
+  geof:sfEquals geof:sfIntersects geof:sfOverlaps geof:sfTouches geof:sfWithin
+  geof:symDifference geof:union st:bboxAbove st:bboxBelow st:bboxContains st:bboxDistance
+  st:bboxEquals st:bboxIntersects st:bboxIntersects3D st:bboxLeftOf st:bboxOverAbove
+  st:bboxOverBelow st:bboxOverLeft st:bboxOverRight st:bboxRightOf st:bboxWithin
+  st:cpaDistance st:distanceKnn st:geomEquals st:ST_3DClosestPoint st:ST_3DDistance
+  st:ST_3DIntersects st:ST_3DLineInterpolatePoint st:ST_3DLongestLine st:ST_3DMakeBox
+  st:ST_3DMaxDistance st:ST_3DShortestLine st:ST_Azimuth st:ST_Buffer st:ST_ClipByBox2D
+  st:ST_ClosestPoint st:ST_ClosestPointOfApproach st:ST_CollectionExtract st:ST_Contains
+  st:ST_ContainsProperly st:ST_CoveredBy st:ST_Covers st:ST_Crosses st:ST_CurveN
+  st:ST_Difference st:ST_Disjoint st:ST_Distance st:ST_DistanceCPA st:ST_DistanceSphere
+  st:ST_EnvelopesIntersect st:ST_Equals st:ST_Expand st:ST_FrechetDistance st:ST_GeometryN
+  st:ST_InteriorRingN st:ST_InterpolatePoint st:ST_Intersection st:ST_Intersects
+  st:ST_LineCrossingDirection st:ST_LineInterpolatePoint st:ST_LineLocatePoint
+  st:ST_LongestLine st:ST_MakeBox2D st:ST_MakeLine st:ST_MaxDistance st:ST_MinkowskiSum
+  st:ST_OrderingEquals st:ST_Overlaps st:ST_PatchN st:ST_PointN st:ST_Polygon
+  st:ST_ReducePrecision st:ST_RelateMatch st:ST_RemovePoint st:ST_RotateX st:ST_RotateY
+  st:ST_RotateZ st:ST_Scroll st:ST_Segmentize st:ST_SetSRID st:ST_SharedPaths
+  st:ST_ShortestLine st:ST_Simplify st:ST_SimplifyPreserveTopology st:ST_SimplifyVW
+  st:ST_Split st:ST_SymDifference st:ST_Touches st:ST_Transform st:ST_Union st:ST_Within
+  tt:cosine tt:daysBetween tt:dot tt:formatDate tt:intrinsicAt tt:jaroWinkler tt:l2
+  tt:levenshtein tt:locate tt:monthsBetween tt:periodAfter tt:periodBefore tt:periodContains
+  tt:periodDuring tt:periodEquals tt:periodFinishedBy tt:periodFinishes tt:periodIntersects
+  tt:periodMeets tt:periodMetBy tt:periodOverlappedBy tt:periodOverlaps tt:periodStartedBy
+  tt:periodStarts tt:periodStrictlyContains tt:yearsBetween
+2-3:
+  geof:asDGGS geof:buffer geof:distance geof:transform st:ST_AddPoint st:ST_DistanceSpheroid
+  st:ST_GeneratePoints st:ST_HausdorffDistance st:ST_InverseTransformPipeline st:ST_LineExtend
+  st:ST_LineInterpolatePoints st:ST_LocateAlong st:ST_OffsetCurve st:ST_Point st:ST_Relate
+  st:ST_RemoveIrrelevantPointsForView st:ST_SimplifyPolygonHull st:ST_TransformPipeline
+  tt:intrinsicAtKm tt:kmAt tt:leftPad tt:ngramSimilarity tt:parseDate tt:rightPad
+2-4:
+  st:ST_Angle st:ST_FilterByM st:ST_MakePoint st:ST_Rotate
+2-5:
+  st:ST_AsMVTGeom st:ST_QuantizeCoordinates
+2-3 5:
+  st:ST_SnapToGrid
+3:
+  geof:relate st:ST_3DDFullyWithin st:ST_3DDWithin st:ST_AddMeasure st:ST_CPAWithin
+  st:ST_DFullyWithin st:ST_DWithin st:ST_DWithinSphere st:ST_LineSubstring
+  st:ST_LocateBetweenElevations st:ST_MakePointM st:ST_Project st:ST_RemoveSmallParts
+  st:ST_SetPoint st:ST_Snap st:ST_TileEnvelope st:ST_WrapX
+3-4:
+  st:ST_Hexagon st:ST_LocateBetween st:ST_PointM st:ST_PointZ st:ST_Scale st:ST_Square
+  st:ST_Translate tt:geomBetweenKm
+4:
+  st:ST_Extrude st:ST_PointInsideCircle tt:offsetGeom
+4-5:
+  st:ST_MakeEnvelope st:ST_PointZM
+5:
+  st:ST_TransScale
+7 13:
+  st:ST_Affine

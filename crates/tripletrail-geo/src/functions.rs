@@ -585,9 +585,6 @@ const TANGENT_EXACT: f64 = 50.0;
 /// is found in the plane tangent at the point, and its distance measured on the ellipsoid
 /// (Karney's geodesic), as PostGIS does for `geography` on the spheroid.
 fn point_metric_distance(p: Point<f64>, g: &Geometry<f64>) -> Option<f64> {
-    if let Geometry::Point(q) = g {
-        return Some(Geodesic.distance(p, *q));
-    }
     let plane = Tangent::at(p.0);
     let projected = plane.forward(g);
     match projected.closest_point(&Point::new(0.0, 0.0)) {
@@ -604,10 +601,65 @@ fn point_metric_distance(p: Point<f64>, g: &Geometry<f64>) -> Option<f64> {
     }
 }
 
+/// Whether `g` has no coordinates, also a collection of empty geometries.
+fn blank(g: &Geometry<f64>) -> bool {
+    match g {
+        Geometry::GeometryCollection(c) => c.0.iter().all(blank),
+        g => g.is_empty(),
+    }
+}
+
+/// `g` without its empty parts, which `geo` measures as distance 0 or the largest number;
+/// `None` when there is nothing else (#2276).
+pub(crate) fn full(g: &Geom) -> Option<std::borrow::Cow<'_, Geom>> {
+    fn any_empty(g: &Geometry<f64>) -> bool {
+        match g {
+            Geometry::MultiLineString(m) => m.0.iter().any(|l| l.is_empty()),
+            Geometry::MultiPolygon(m) => m.0.iter().any(|p| p.is_empty()),
+            Geometry::GeometryCollection(c) => c.0.iter().any(|g| blank(g) || any_empty(g)),
+            _ => false,
+        }
+    }
+    fn filled(g: &Geometry<f64>) -> Geometry<f64> {
+        match g {
+            Geometry::MultiLineString(m) => Geometry::MultiLineString(geo::MultiLineString(
+                m.0.iter().filter(|l| !l.is_empty()).cloned().collect(),
+            )),
+            Geometry::MultiPolygon(m) => Geometry::MultiPolygon(geo::MultiPolygon(
+                m.0.iter().filter(|p| !p.is_empty()).cloned().collect(),
+            )),
+            Geometry::GeometryCollection(c) => Geometry::GeometryCollection(
+                geo::GeometryCollection(c.0.iter().filter(|g| !blank(g)).map(filled).collect()),
+            ),
+            other => other.clone(),
+        }
+    }
+    use std::borrow::Cow;
+    if blank(&g.geometry) {
+        None
+    } else if any_empty(&g.geometry) {
+        Some(Cow::Owned(Geom::new(filled(&g.geometry), g.crs.clone())))
+    } else {
+        Some(Cow::Borrowed(g))
+    }
+}
+
+/// The distance in the plane of the coordinates, in their unit; `None`, no value, when either
+/// geometry is empty, as in PostGIS (#2276).
+pub(crate) fn plane_distance(a: &Geom, b: &Geom) -> Option<f64> {
+    Some(Euclidean.distance(&full(a)?.geometry, &full(b)?.geometry))
+}
+
+/// Whether a distance test between `a` and `b` is false because one of them is empty: nothing
+/// is near an empty geometry, as in PostGIS (#2276).
+pub(crate) fn nothing_near(a: &Geom, b: &Geom) -> bool {
+    blank(&a.geometry) || blank(&b.geometry)
+}
+
 /// The distance in the plane of the projected CRS both are in, from the CRS's own unit to
 /// metres; `None` when the unit is not known (#529).
 pub(crate) fn planar_distance(a: &Geom, b: &Geom) -> Option<f64> {
-    Some(Euclidean.distance(&a.geometry, &b.geometry) * crate::crs::metres_or_note(&a.crs)?)
+    Some(plane_distance(a, b)? * crate::crs::metres_or_note(&a.crs)?)
 }
 
 /// The distance in metres between two geometries in one coordinate space.
@@ -615,14 +667,24 @@ pub(crate) fn metric_distance(a: &Geom, b: &Geom) -> Option<f64> {
     if !one_space(a, b) {
         return None;
     }
+    let (a, b) = (&*full(a)?, &*full(b)?);
     if is_measured_on_the_ground(&a.crs) {
         return metric_distance(&on_the_ground(a)?, &on_the_ground(b)?);
     }
     if !a.crs.is_geographic() {
         return planar_distance(a, b);
     }
-    match (&a.geometry, &b.geometry) {
-        (Geometry::Point(p), g) | (g, Geometry::Point(p)) => point_metric_distance(*p, g),
+    if let (Geometry::Point(p), Geometry::Point(q)) = (&a.geometry, &b.geometry) {
+        return Some(Geodesic.distance(*p, *q));
+    }
+    // A point first: the second may come back as a collection.
+    let (a, b) = match &b.geometry {
+        Geometry::Point(_) => (&b.geometry, &a.geometry),
+        other => (&a.geometry, other),
+    };
+    let (a, b) = crate::date_line::side_by_side(a, b);
+    match (&*a, &*b) {
+        (Geometry::Point(p), g) => point_metric_distance(*p, g),
         (a, b)
             if !has_area(a) && !has_area(b) && boundary(a).is_some() && boundary(b).is_some() =>
         {
@@ -993,19 +1055,18 @@ pub fn line_metres(g: &Geometry<f64>) -> f64 {
     }
 }
 
-/// A length in the plane, in the unit of the coordinates.
-fn planar_length(g: &Geometry<f64>) -> f64 {
+/// A length in the plane, in the unit of the coordinates; that of a polygon is its outline's
+/// (`outlines`, as `geof:metricLength` has it) or 0, as in PostGIS (#2276).
+fn planar_length(g: &Geometry<f64>, outlines: bool) -> f64 {
     match g {
         Geometry::Line(l) => Euclidean.length(l),
         Geometry::LineString(l) => Euclidean.length(l),
         Geometry::MultiLineString(l) => Euclidean.length(l),
-        Geometry::Polygon(p) => p
-            .exterior()
-            .0
-            .windows(2)
-            .map(|w| Euclidean.distance(Point(w[0]), Point(w[1])))
-            .sum(),
-        Geometry::GeometryCollection(c) => c.iter().map(planar_length).sum(),
+        Geometry::Polygon(p) if outlines => Euclidean.length(p.exterior()),
+        // From 0, as the sum of nothing is -0.
+        Geometry::GeometryCollection(c) => c
+            .iter()
+            .fold(0.0, |sum, g| sum + planar_length(g, outlines)),
         _ => 0.0,
     }
 }
@@ -1023,14 +1084,14 @@ pub(crate) fn metric_length(g: &Geom) -> Option<f64> {
         }
     }
     if g.crs.is_geographic() {
-        return Some(geodesic(&g.geometry));
+        return Some(geodesic(&g.geometry) + 0.0);
     }
     if is_measured_on_the_ground(&g.crs)
         && let Some(ground) = on_the_ground(g)
     {
-        return Some(geodesic(&ground.geometry));
+        return Some(geodesic(&ground.geometry) + 0.0);
     }
-    match planar_length(&g.geometry) {
+    match planar_length(&g.geometry, true) {
         // A point has no length in any unit.
         0.0 => Some(0.0),
         length => Some(length * crate::crs::metres_or_note(&g.crs)?),
@@ -1166,7 +1227,7 @@ pub fn function_table() -> FunctionTable {
                 "kilometre" => double(distance_in_metres(&a, &b)? / 1000.0),
                 "degree" if a.crs.is_geographic() => {
                     let b = aligned(&a, &b)?;
-                    double(Euclidean.distance(&a.geometry, &b.geometry))
+                    double(plane_distance(&a, &b)?)
                 }
                 _ => None,
             }
@@ -1187,7 +1248,7 @@ pub fn function_table() -> FunctionTable {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            double(Euclidean.distance(&a.geometry, &b.geometry))
+            double(plane_distance(&a, &b)?)
         }),
     );
     add(
@@ -1197,7 +1258,8 @@ pub fn function_table() -> FunctionTable {
             let [a, b, d] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            boolean(Euclidean.distance(&a.geometry, &b.geometry) <= num(d)?)
+            let d = num(d)?;
+            boolean(plane_distance(&a, &b).is_some_and(|x| x <= d))
         }),
     );
     add(
@@ -1205,7 +1267,9 @@ pub fn function_table() -> FunctionTable {
         "ST_DWithinSphere",
         func(|args| {
             let [a, b, d] = args else { return None };
-            boolean(metric_distance(&*geom(a)?, &*geom(b)?)? <= num(d)?)
+            let (a, b, d) = (geom(a)?, geom(b)?, num(d)?);
+            one_space(&a, &b).then_some(())?;
+            boolean(!nothing_near(&a, &b) && metric_distance(&a, &b)? <= d)
         }),
     );
     let metric_len: Func = func(|args| {
@@ -1229,7 +1293,7 @@ pub fn function_table() -> FunctionTable {
         "ST_Length",
         func(|args| {
             let [a] = args else { return None };
-            double(planar_length(&geom(a)?.geometry))
+            double(planar_length(&geom(a)?.geometry, false))
         }),
     );
     let metric_area: Func = func(|args| {
@@ -1444,11 +1508,7 @@ pub fn function_table() -> FunctionTable {
         "ST_AsText",
         func(|args| {
             let [a] = args else { return None };
-            let g = geom(a)?;
-            if let Some(s) = &g.surface {
-                return Some(Literal::from(crate::literal::surface_wkt(s, &g.crs, true)).into());
-            }
-            Some(Literal::from(crate::wkt_out::string(&g.geometry)).into())
+            Some(Literal::from(crate::literal::postgis_text(&*geom(a)?, false)).into())
         }),
     );
 
@@ -1789,7 +1849,10 @@ fn zm_aware(f: Func) -> Func {
 /// holes clockwise.
 pub(crate) fn geodesic_area(g: &Geometry<f64>) -> f64 {
     use geo::orient::{Direction, Orient};
-    let polygon = |p: &geo::Polygon<f64>| p.orient(Direction::Default).geodesic_area_unsigned();
+    let polygon = |p: &geo::Polygon<f64>| {
+        crate::date_line::area(p)
+            .unwrap_or_else(|| p.orient(Direction::Default).geodesic_area_unsigned())
+    };
     match g {
         Geometry::Polygon(p) => polygon(p),
         Geometry::MultiPolygon(m) => m.0.iter().map(polygon).sum(),

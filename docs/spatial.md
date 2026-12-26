@@ -114,8 +114,14 @@ More PostGIS functions:
   `ST_Rotate` (radians, counter-clockwise), `ST_Expand`. The point that `ST_Scale` and `ST_Rotate`
   work about is in the geometry's coordinate system; the system of a point with factors does not
   count.
+- An empty geometry is near nothing, as in PostGIS: the distances to it (`ST_Distance`,
+  `ST_DistanceSphere`, `ST_MaxDistance`, `ST_HausdorffDistance`, `geof:distance`) have no value, and
+  `ST_DWithin`, `ST_DWithinSphere` and `ST_DFullyWithin` are false (#2276). `ST_Length` measures lines
+  and `ST_Perimeter` polygons, also those in a collection; the other of the two is 0.
 - Measures: `ST_Perimeter`, `ST_Azimuth`, `ST_Project` (metres along the geodesic on
-  geographic data), `ST_HausdorffDistance`, `ST_FrechetDistance`, `ST_MaxDistance`,
+  geographic data), `ST_HausdorffDistance` (from each vertex to the nearest point of the other
+  geometry's lines, as in PostGIS; an optional third argument above 0 and up to 1 also measures from
+  points at that part of each segment), `ST_FrechetDistance`, `ST_MaxDistance`,
   `ST_DFullyWithin`, `ST_DistanceSpheroid`, `ST_Relate` (the DE-9IM string, or a pattern test).
 - CRS: `ST_SetSRID`, `ST_Transform` (SRIDs are EPSG codes; 4326 means CRS84 order).
 - Formats: `ST_AsEWKT`, `ST_GeomFromEWKT`, `ST_AsBinary`/`ST_AsWKB`/`ST_AsEWKB` (WKB as
@@ -138,7 +144,8 @@ More PostGIS functions:
 - Validation and processing: `ST_MakeValid` (its rings start at their least vertex, by x then
   y, and its polygons come in that order, so the same input gives the same answer, #911), `ST_SimplifyPreserveTopology` (Douglas-Peucker,
   keeping a part as it is where simplifying would make it invalid), `ST_OrientedEnvelope`,
-  `ST_DelaunayTriangles`, `ST_VoronoiPolygons`, `ST_VoronoiLines`, `ST_OffsetCurve` (mitred
+  `ST_DelaunayTriangles`, `ST_VoronoiPolygons` (one cell for each distinct point, of two points
+  or more), `ST_VoronoiLines`, `ST_OffsetCurve` (mitred
   joins; loops on the inner side of bends tighter than the offset are not removed),
   `ST_LineInterpolatePoints`, `ST_GeneratePoints` (repeatable with a seed),
   `ST_GeometricMedian`.
@@ -148,11 +155,12 @@ More PostGIS functions:
   into one line, in the order the rows come, dropping a vertex repeated where one part ends at
   the start of the next. SPARQL aggregates have no `ORDER BY`; order the rows in a sub-select:
   `SELECT ?loc (st:ST_MakeLine(?seg) AS ?line) WHERE { { SELECT ?loc ?seg WHERE { ... } ORDER
-  BY ?loc ?seq } } GROUP BY ?loc`. In one query `st:ST_MakeLine` is either the aggregate or the
-  two-argument function; `ST_MakeLineAgg` is always the aggregate.
-- More aggregates: `ST_Extent` (the bounding box, as a polygon), `ST_UnionAgg` and
-  `ST_CollectAgg` (`ST_Union` and `ST_Collect` over a group; the plain names are the
-  two-argument functions).
+  BY ?loc ?seq } } GROUP BY ?loc`.
+- More aggregates: `ST_Extent` (the bounding box, as a polygon), `ST_Union(?geom)` (also
+  `ST_UnionAgg`) and `ST_Collect(?geom)` (also `ST_CollectAgg`) (#2242).
+- In one query, each of `st:ST_MakeLine`, `st:ST_Union` and `st:ST_Collect` is either the aggregate
+  of one argument or the function of two geometries. For both in one query, write the aggregate with
+  its `Agg` name.
 
 - Z and M: `ST_MakePoint` with 3 or 4 ordinates, `ST_MakePointM`, `ST_PointZ`, `ST_PointM`,
   `ST_PointZM` (these three take an optional SRID last), `ST_HasZ`, `ST_HasM`,
@@ -290,11 +298,24 @@ Computations are 2-D, but Z and M ordinates are kept: a result vertex takes them
 from the input vertex at the same position, or interpolates them along the input segment it lies
 on, so `geof:transform`/`ST_Transform`, `ST_LineSubstring`, `ST_LineInterpolatePoint`,
 `ST_Reverse`, `ST_Simplify` and the like return `LINESTRING Z (...)` for 3-D input. Z and M are matched by (x, y) position, so two
-vertices at the same position share them. A result with a
-vertex found on no input (a buffer, for example) is 2-D, as are `ST_Centroid`, `ST_Envelope` and
-`ST_Force2D`, as in PostGIS. `nan` ordinates are read (GeoPackage writes an unknown M that way); a
-geometry with a NaN X or Y (`nan`, `+nan` or `-nan`) is invalid: `ST_IsValid` is false for it, and
-other functions have no value.
+vertices at the same position share them. The functions that move a geometry (`ST_Translate`,
+`ST_Scale`, `ST_Rotate`, `ST_Affine`, `ST_FlipCoordinates`, `ST_TransScale`,
+`ST_ShiftLongitude`) keep both; `ST_Translate` and `ST_Scale` take a fourth argument for Z, and
+the 12 numbers of `ST_Affine` include Z. `ST_LineExtend` goes on with the slope of the end
+segments. A
+result with a vertex found on no input is 2-D: the buffers, `ST_OffsetCurve`,
+`ST_StraightSkeleton`, `ST_ApproximateMedialAxis`, `ST_MinkowskiSum`, the Voronoi functions, the
+bounding, inscribed and largest empty circles, `ST_OrientedEnvelope` and `ST_GeneratePoints`, and
+where they find a new point `ST_PointOnSurface` and `ST_GeometricMedian`. So are `ST_Centroid`,
+`ST_Envelope`, `ST_Expand`, `ST_AsMVTGeom` and `ST_Force2D`, as in PostGIS. `nan` ordinates are read (GeoPackage writes an unknown M that way); a
+geometry with a NaN X or Y (`nan`, `+nan` or `-nan`) is invalid: `ST_IsValid` is false for it, and other functions have
+no value.
+
+GeoJSON, GML and KML are read and written with their heights: a third number in each GeoJSON
+position and KML coordinate, and `srsDimension="3"` in GML. These formats have no M, so it is not
+written. A geometry in which some positions have a height and others don't is read as 2-D.
+`ST_AsText` writes every ordinate (`POINT Z (1 2 3)`), and `ST_AsEWKT` writes them as PostGIS does
+(`POINT(1 2 3)`, `POINTM(1 2 3)`), which `ST_GeomFromEWKT` and `ST_GeomFromText` also read.
 
 ### Geometry types
 
@@ -322,7 +343,12 @@ nearest points in longitude and latitude; on a projected one, the planar distanc
 
 CRS: CRS84 (default) and EPSG:4326 (axis order handled) are geographic; metric functions on them
 are geodesic for points and lengths, and use a local projection for distance between other
-geometries. A `geof:buffer` in metres is made in a transverse Mercator projection centred on the
+geometries. An edge between two longitudes more than 180 degrees apart goes the short way round, over
+the 180 degree meridian, as in PostGIS's `geography`: a polygon from 179.9 to -179.9 is a narrow one,
+and one from -170 to 170 is 20 degrees wide. With a point halfway its long edges, such as
+`(-170 -80,0 -80,170 -80,…)`, it is the wide one. A box from -180 to 180 is the whole world. Distances
+go over the meridian where that is shorter (#2348). Relations (`geof:sfWithin` and the others), planar
+measures, and the server's `bbox` and `area` filters take every geometry as it is drawn. A `geof:buffer` in metres is made in a transverse Mercator projection centred on the
 geometry, so its edge lies at the distance `geof:distance` measures, to about 0.1 % for a geometry
 up to 500 km wide (#1797); past 90 degrees of longitude it is a rough one. Its round corners are drawn
 with straight pieces whose ends are at the distance, so a point just inside a rounding can be within
