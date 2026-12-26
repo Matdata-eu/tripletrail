@@ -104,14 +104,15 @@ pub struct Geom {
 }
 
 /// What is derived from a geometry and kept with it, built on first use: the
-/// [`crate::fast::Prepared`] form of a polygonal geometry, its metric area (#703), and where the
-/// stretches of a large one lie (#2400). Equal to any other (it is derived from the geometry), and
+/// [`crate::fast::Prepared`] form of a polygonal geometry, its metric area (#703), where the
+/// stretches of a large one lie (#2400), and its form in another CRS (#2439). Equal to any other (it is derived from the geometry), and
 /// cloned with it.
 #[derive(Default, Clone)]
 pub struct PreparedCell(
     OnceLock<Option<Arc<crate::fast::Prepared>>>,
     OnceLock<f64>,
     OnceLock<Option<Arc<crate::collections::Boxes>>>,
+    OnceLock<Arc<Geom>>,
 );
 
 impl PartialEq for PreparedCell {
@@ -165,6 +166,25 @@ impl Geom {
             .2
             .get_or_init(|| crate::collections::Boxes::new(&self.geometry).map(Arc::new))
             .as_deref()
+    }
+
+    /// This geometry in the CRS `to`, as `transform` gives it: made once and kept with it for
+    /// the first CRS asked for (a dataset seldom has three), so that one tested against many of
+    /// another CRS is transformed once.
+    pub(crate) fn moved(
+        &self,
+        to: &Crs,
+        transform: impl Fn() -> Option<Geom>,
+    ) -> Option<Arc<Geom>> {
+        let kept = &self.prepared.3;
+        if kept.get().is_none() {
+            // Two threads at once may both make it: the first one's is kept.
+            let _ = kept.set(Arc::new(transform()?));
+        }
+        match kept.get() {
+            Some(moved) if moved.crs == *to => Some(Arc::clone(moved)),
+            _ => transform().map(Arc::new),
+        }
     }
 
     /// `geof:metricArea`: the geodesic area on the WGS 84 ellipsoid in m² for geographic

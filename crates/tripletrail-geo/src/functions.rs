@@ -301,8 +301,16 @@ pub(crate) fn aligned<'b>(a: &Geom, b: &'b Geom) -> Option<Aligned<'b>> {
         // query's constant, tested against every candidate.
         return moved_densified(b, &a.crs).map(Aligned::Shared);
     }
-    crate::crs::transform_geom(b, &a.crs).map(Aligned::Moved)
+    // A few points are transformed faster than kept.
+    if geo::CoordsIter::coords_count(&b.geometry) < KEPT_FROM {
+        return crate::crs::transform_geom(b, &a.crs).map(Aligned::Moved);
+    }
+    b.moved(&a.crs, || crate::crs::transform_geom(b, &a.crs))
+        .map(Aligned::Shared)
 }
+
+/// From how many coordinates [`aligned`] keeps a geometry it transformed.
+const KEPT_FROM: usize = 16;
 
 /// A geometry as [`aligned`] gives it: the second one itself, or moved into the first's CRS.
 pub(crate) enum Aligned<'b> {
