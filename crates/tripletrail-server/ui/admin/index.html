@@ -145,7 +145,7 @@
   <section class="page" id="page-tasks" hidden>
     <div class="toolbar"><h1>Tasks</h1><span class="grow"></span><button class="btn" id="tasks-refresh" type="button">Refresh</button></div>
     <p class="page-intro muted" id="tasks-intro">The loads, backups, snapshots and compactions that ran since the server started, and how each went. <a data-docs="guide/13-production" target="_blank" rel="noopener">Running in production, in the guide</a></p>
-    <div class="card table-wrap">
+    <div class="card table-wrap" tabindex="0" role="region" aria-label="Tasks">
       <table class="grid" id="tasks-table">
         <thead><tr><th>Task</th><th>Dataset</th><th>Started</th><th>Finished</th><th class="num">Quads</th><th>Result</th></tr></thead>
         <tbody></tbody>
@@ -154,7 +154,7 @@
     </div>
     <div class="toolbar"><h1>Backups</h1><span class="muted small" id="backup-dir"></span></div>
     <p class="page-intro muted" id="backups-intro">Each dataset's backups, as compressed N-Quads files: restore one as a new dataset. <a data-docs="guide/13-production#backups" target="_blank" rel="noopener">Backups, in the guide</a></p>
-    <div class="card table-wrap">
+    <div class="card table-wrap" tabindex="0" role="region" aria-label="Backups">
       <table class="grid" id="backups-table">
         <thead><tr><th>File</th><th class="num">Size</th><th>Written</th><th></th></tr></thead>
         <tbody></tbody>
@@ -174,7 +174,7 @@
     <div class="card"><dl class="kv" id="server-licence-kv"></dl></div>
     </section>
     <h2 class="server-h">Datasets</h2>
-    <div class="card table-wrap">
+    <div class="card table-wrap" tabindex="0" role="region" aria-label="Datasets">
       <table class="grid" id="server-datasets">
         <thead><tr>
           <th>Dataset</th>
