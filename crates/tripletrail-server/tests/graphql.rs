@@ -678,3 +678,75 @@ fn text_in_place_of_a_record_is_an_error() {
     let errors = answer["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 2, "{answer}");
 }
+
+/// A request that nests too deep is refused before it is parsed, and the server goes on.
+#[test]
+fn a_request_that_nests_too_deep_is_refused() {
+    let base = start();
+    let around = |open: &str, middle: &str, close: &str, n: usize| {
+        format!("{}{middle}{}", open.repeat(n), close.repeat(n))
+    };
+    let status = |r: Result<ureq::Response, ureq::Error>| match r {
+        Ok(r) => (r.status(), r.into_string().unwrap()),
+        Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap()),
+        Err(e) => panic!("no answer: {e}"),
+    };
+    // GET has room for fewer levels in its request line.
+    for (levels, by_get) in [(1_500, true), (200_000, false)] {
+        let lists = around("[", "1", "]", levels);
+        let objects = around("{a:", "1", "}", levels);
+        for query in [
+            format!("{{ stations(filter: {lists}) {{ __typename }} }}"),
+            format!("{{ stations(filter: {objects}) {{ __typename }} }}"),
+            format!("query($v: JSON = {lists}) {{ __typename }}"),
+            format!(
+                "query($v: {}) {{ __typename }}",
+                around("[", "Int", "]", levels)
+            ),
+            format!("{{ __typename @skip(if: {lists}) }}"),
+            format!("{{ __typename @skip(if: {objects}) }}"),
+            around("{a", "", "}", levels),
+            around("{...", "a", "}", levels),
+            "[".repeat(levels),
+            format!("{{ stations(filter: [\"\"\"\"{lists}"),
+        ] {
+            let url = format!("{base}/kg/graphql");
+            let mut answers = vec![
+                status(
+                    ureq::post(&url)
+                        .set("Content-Type", "application/json")
+                        .send_string(&json!({ "query": query }).to_string()),
+                ),
+                status(
+                    ureq::post(&url)
+                        .set("Content-Type", "application/graphql")
+                        .send_string(&query),
+                ),
+            ];
+            if by_get {
+                answers.push(status(ureq::get(&url).query("query", &query).call()));
+            }
+            for (code, text) in answers {
+                assert_eq!(code, 400, "{}: {text}", &query[..30]);
+                assert!(text.contains("more than 200 levels"), "{text}");
+            }
+        }
+    }
+    // At the limit the request is parsed: it is answered, or refused as GraphQL.
+    for query in [
+        format!(
+            "query($v: JSON = {}) {{ __typename }}",
+            around("[", "1", "]", 199)
+        ),
+        format!(
+            "{{ stations(filter: {}) {{ __typename }} }}",
+            around("{a:", "1", "}", 198)
+        ),
+        around("{a", "", "}", 200),
+    ] {
+        post(&base, &query, json!({}));
+    }
+    let answer = post(&base, "{ stations { nodes { id } } }", json!({}));
+    let nodes = answer["data"]["stations"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 12, "{answer}");
+}

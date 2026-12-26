@@ -7,9 +7,11 @@
 //! parsed geometry ([`Geom::prepared`]), so a polygon met by many candidates is prepared once.
 
 use crate::literal::Geom;
+use geo::coordinate_position::CoordPos;
+use geo::dimensions::Dimensions;
 use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::relate::IntersectionMatrix;
-use geo::{BoundingRect, Coord, Geometry, Intersects, Line, LineString, Point, Relate};
+use geo::{BoundingRect, Coord, Geometry, Intersects, Line, LineString, Point};
 use std::str::FromStr;
 use std::sync::LazyLock;
 
@@ -184,34 +186,23 @@ impl Prepared {
         })
     }
 
-    /// How segment `s` meets the edges of the polygon.
-    fn meeting(&self, s: Line<f64>) -> Meeting {
+    /// Calls `f` with the edges in the bands of `s`: every edge that meets `s` is among them,
+    /// some more than once.
+    pub(crate) fn edges_near(&self, s: Line<f64>, mut f: impl FnMut(Line<f64>)) {
         let (lo, hi) = (s.start.y.min(s.end.y), s.start.y.max(s.end.y));
-        let (left, right) = (s.start.x.min(s.end.x), s.start.x.max(s.end.x));
-        if hi < self.min.y || lo > self.max.y || right < self.min.x || left > self.max.x {
-            return Meeting::default();
+        if hi < self.min.y
+            || lo > self.max.y
+            || s.start.x.max(s.end.x) < self.min.x
+            || s.start.x.min(s.end.x) > self.max.x
+        {
+            return;
         }
-        let mut found = Meeting::default();
         let (b0, b1) = self.bands_of(lo, hi);
-        for [a, b] in (b0..=b1).flat_map(|band| self.edges_in(band)) {
-            let edge = Line::new(*a, *b);
-            if !edge.intersects(&s) {
-                continue;
-            }
-            use Orientation::Collinear;
-            let of = |l: Line<f64>, p| RobustKernel::orient2d(l.start, l.end, p);
-            let (a_of_s, b_of_s) = (of(s, *a), of(s, *b));
-            let (s_of_e, e_of_e) = (of(edge, s.start), of(edge, s.end));
-            let ends = [a_of_s, b_of_s, s_of_e, e_of_e];
-            if ends.iter().all(|o| *o == Collinear) {
-                found.along = true;
-            } else if ends.contains(&Collinear) {
-                found.touches = true;
-            } else {
-                found.crosses = true;
+        for band in b0..=b1 {
+            for [a, b] in self.edges_in(band) {
+                f(Line::new(*a, *b));
             }
         }
-        found
     }
 
     /// Whether some edge of the polygon meets some edge of `other`.
@@ -227,22 +218,16 @@ impl Prepared {
             .any(|[a, b]| large.segment_meets_edge(Line::new(*a, *b)))
     }
 
+    /// The corners of the box around the edges.
+    pub(crate) fn corners(&self) -> (Coord<f64>, Coord<f64>) {
+        (self.min, self.max)
+    }
+
     /// One vertex of each ring: if no edges cross, each ring lies wholly on one side.
     fn ring_vertices(&self) -> impl Iterator<Item = Coord<f64>> + '_ {
         // Every edge's start is a vertex; checking all of them is cheap and covers every ring.
         self.edges.iter().map(|e| e[0])
     }
-}
-
-/// How a line meets the edges of a polygon.
-#[derive(Default, Clone, Copy)]
-struct Meeting {
-    /// It goes through an edge, between the ends of both: from the inside to the outside.
-    crosses: bool,
-    /// It meets an edge at an end of one of the two.
-    touches: bool,
-    /// It lies on the same line as an edge that it meets.
-    along: bool,
 }
 
 /// Position of `p` relative to a line string: its boundary is its two end points unless it is
@@ -282,8 +267,22 @@ pub(crate) fn position_on_line(l: &LineString<f64>, p: Coord<f64>) -> Position {
     clippy::expect_used,
     reason = "called only with constant DE-9IM patterns"
 )]
-fn matrix(s: &str) -> IntersectionMatrix {
+pub(crate) fn matrix(s: &str) -> IntersectionMatrix {
     IntersectionMatrix::from_str(s).expect("valid DE-9IM matrix")
+}
+
+/// The matrix as text, row by row: the interior, boundary and exterior of the first geometry.
+pub(crate) fn text(m: &IntersectionMatrix) -> String {
+    let places = [CoordPos::Inside, CoordPos::OnBoundary, CoordPos::Outside];
+    let cells = places.iter().flat_map(|i| places.map(|j| m.get(*i, j)));
+    cells
+        .map(|dimension| match dimension {
+            Dimensions::Empty => 'F',
+            Dimensions::ZeroDimensional => '0',
+            Dimensions::OneDimensional => '1',
+            Dimensions::TwoDimensional => '2',
+        })
+        .collect()
 }
 
 /// DE-9IM matrices of a point (first) against a polygon, a line and a point.
@@ -321,30 +320,13 @@ fn pick(m: &[IntersectionMatrix; 3], p: Position) -> IntersectionMatrix {
     .clone()
 }
 
-/// A dimension as DE-9IM writes it.
-fn letter(d: geo::dimensions::Dimensions) -> char {
-    match d {
-        geo::dimensions::Dimensions::Empty => 'F',
-        geo::dimensions::Dimensions::ZeroDimensional => '0',
-        geo::dimensions::Dimensions::OneDimensional => '1',
-        geo::dimensions::Dimensions::TwoDimensional => '2',
-    }
-}
-
-/// The DE-9IM string of `m`, row by row (interior, boundary, exterior of the first geometry).
-pub(crate) fn letters(m: &IntersectionMatrix) -> String {
-    use geo::coordinate_position::CoordPos::{Inside, OnBoundary, Outside};
-    let positions = [Inside, OnBoundary, Outside];
-    positions
-        .iter()
-        .flat_map(|a| positions.iter().map(|b| letter(m.get(*a, *b))))
-        .collect()
-}
-
 fn transpose(m: IntersectionMatrix) -> IntersectionMatrix {
-    let s: Vec<char> = letters(&m).chars().collect();
-    let t: String = [0, 3, 6, 1, 4, 7, 2, 5, 8].iter().map(|&i| s[i]).collect();
-    matrix(&t)
+    let cells: Vec<char> = text(&m).chars().collect();
+    let turned: String = [0, 3, 6, 1, 4, 7, 2, 5, 8]
+        .map(|i| cells[i])
+        .iter()
+        .collect();
+    matrix(&turned)
 }
 
 /// The DE-9IM matrix of a point against `other`, if a fast path covers `other`.
@@ -364,7 +346,23 @@ fn point_matrix(p: Point<f64>, other: &Geom) -> Option<IntersectionMatrix> {
     })
 }
 
-/// `a.relate(b)`, through a fast path when one side is a point.
+/// Whether `geo`'s `relate` can be wrong for `g`: it mixes up the members of a collection
+/// (#2391), and cuts lines at rounded crossings (#2400).
+fn needs_own_relate(g: &Geometry<f64>) -> bool {
+    matches!(
+        g,
+        Geometry::GeometryCollection(_)
+            | Geometry::Line(_)
+            | Geometry::LineString(_)
+            | Geometry::MultiLineString(_)
+    )
+}
+
+/// A geometry of this many coordinates is not given to `geo`'s `relate`, which reads all of it for
+/// each small one that a join relates with it (#2273).
+const LARGE: usize = 128;
+
+/// The DE-9IM matrix of two geometries.
 pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     if let Geometry::Point(p) = &a.geometry
         && let Some(m) = point_matrix(*p, b)
@@ -376,173 +374,15 @@ pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     {
         return transpose(m);
     }
-    if crate::predicate::apart(a, b) {
-        return disjoint(a, b);
-    }
     if let Some(m) = apart_rings(a, b) {
         return m;
     }
-    if let Some(m) = line_matrix(a, b) {
-        return m;
-    }
-    if let Some(m) = line_matrix(b, a) {
-        return transpose(m);
-    }
-    use geo::CoordsIter;
-    let (na, nb) = (a.geometry.coords_count(), b.geometry.coords_count());
-    if na.max(nb) >= PREPARE_COORDS {
-        if let Some(m) = nearby_parts(a, b) {
-            return m;
-        }
-        if let Some(m) = nearby_parts(b, a) {
-            return transpose(m);
-        }
-        return if na >= nb {
-            with_graph(a, |g| g.relate(&b.geometry))
-        } else {
-            transpose(with_graph(b, |g| g.relate(&a.geometry)))
-        };
+    use geo::{CoordsIter, Relate};
+    let own = |g: &Geom| needs_own_relate(&g.geometry) || g.geometry.coords_count() >= LARGE;
+    if own(a) || own(b) {
+        return crate::collections::relate_geoms(a, b);
     }
     a.geometry.relate(&b.geometry)
-}
-
-/// The DE-9IM matrix of two geometries whose bounding boxes do not meet: each lies in the
-/// exterior of the other.
-fn disjoint(a: &Geom, b: &Geom) -> IntersectionMatrix {
-    use geo::HasDimensions;
-    let (a, b) = (&a.geometry, &b.geometry);
-    let s: String = [
-        'F',
-        'F',
-        letter(a.dimensions()),
-        'F',
-        'F',
-        letter(a.boundary_dimensions()),
-        letter(b.dimensions()),
-        letter(b.boundary_dimensions()),
-        '2',
-    ]
-    .into_iter()
-    .collect();
-    matrix(&s)
-}
-
-/// The DE-9IM matrix of a line string against a polygonal geometry, when the line stays clear
-/// of its edges or goes through one (#2273). A line that only touches the boundary, or runs
-/// along it, gives `None`: the caller computes the relation.
-fn line_matrix(line: &Geom, area: &Geom) -> Option<IntersectionMatrix> {
-    let Geometry::LineString(l) = &line.geometry else {
-        return None;
-    };
-    let (first, last) = (*l.0.first()?, *l.0.last()?);
-    // A line of one place only is a point.
-    l.0.iter().any(|c| *c != first).then_some(())?;
-    let p = polygonal(area)?;
-    let mut crosses = false;
-    let mut touches = false;
-    for s in l.lines() {
-        let m = p.meeting(s);
-        if m.along {
-            return None;
-        }
-        crosses |= m.crosses;
-        touches |= m.touches;
-    }
-    if touches && !crosses {
-        return None;
-    }
-    let ends = [p.position(first), p.position(last)];
-    // A closed line has no boundary.
-    let end = |at: Position| {
-        if first != last && ends.contains(&at) {
-            '0'
-        } else {
-            'F'
-        }
-    };
-    let inside = crosses || ends[0] == Position::Interior;
-    let outside = crosses || ends[0] == Position::Exterior;
-    let s: String = [
-        if inside { '1' } else { 'F' },
-        if crosses { '0' } else { 'F' },
-        if outside { '1' } else { 'F' },
-        end(Position::Interior),
-        end(Position::Boundary),
-        end(Position::Exterior),
-        '2',
-        '1',
-        '2',
-    ]
-    .into_iter()
-    .collect();
-    Some(matrix(&s))
-}
-
-/// The DE-9IM matrix of `a` against a multipolygon, from the parts whose bounding box meets that
-/// of `a` (#2273). The others lie in the exterior of `a`, which changes two cells only. `None`
-/// when no part is left out.
-fn nearby_parts(a: &Geom, b: &Geom) -> Option<IntersectionMatrix> {
-    let Geometry::MultiPolygon(parts) = &b.geometry else {
-        return None;
-    };
-    let r = a.geometry.bounding_rect()?;
-    let near: Vec<geo::Polygon<f64>> = parts
-        .iter()
-        .filter(|p| p.bounding_rect().is_some_and(|q| q.intersects(&r)))
-        .cloned()
-        .collect();
-    if near.len() == parts.0.len() {
-        return None;
-    }
-    let near = Geom::new(
-        Geometry::MultiPolygon(geo::MultiPolygon(near)),
-        b.crs.clone(),
-    );
-    let m = if near.geometry.bounding_rect().is_none() {
-        disjoint(a, b)
-    } else {
-        a.geometry.relate(&near.geometry)
-    };
-    let mut s = letters(&m);
-    s.replace_range(6..8, "21");
-    Some(matrix(&s))
-}
-
-/// Geometries with at least this many coordinates keep their topology graph for `relate`.
-const PREPARE_COORDS: usize = 256;
-/// Topology graphs kept per thread.
-const GRAPHS_KEPT: usize = 8;
-
-type Graph = geo::PreparedGeometry<'static, Geometry<f64>>;
-
-thread_local! {
-    /// The topology graphs of the large geometries this thread related last, by address
-    /// (#703): a spatial join relates one large polygon with many candidates, and `relate`
-    /// would build its graph, with an index of its segments, every time. A graph is not
-    /// `Send`, hence per thread. The address only finds the entry: it is used only if its
-    /// geometry is equal, so a geometry dropped and another allocated at its address is
-    /// never mistaken for it.
-    static GRAPHS: std::cell::RefCell<Vec<(usize, Graph)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-fn with_graph(g: &Geom, f: impl FnOnce(&Graph) -> IntersectionMatrix) -> IntersectionMatrix {
-    let key = std::ptr::from_ref(g) as usize;
-    GRAPHS.with_borrow_mut(|graphs| {
-        let at = graphs
-            .iter()
-            .position(|(k, p)| *k == key && *p.geometry() == g.geometry);
-        let at = match at {
-            Some(i) => i,
-            None => {
-                if graphs.len() == GRAPHS_KEPT {
-                    graphs.remove(0);
-                }
-                graphs.push((key, geo::PreparedGeometry::from(g.geometry.clone())));
-                graphs.len() - 1
-            }
-        };
-        f(&graphs[at].1)
-    })
 }
 
 fn polygonal(g: &Geom) -> Option<&Prepared> {
@@ -694,6 +534,7 @@ fn intersects_fast(a: &Geom, b: &Geom) -> Option<bool> {
 mod tests {
     use super::*;
     use crate::literal::{Crs, Geom};
+    use geo::Relate;
 
     fn g(wkt: &str) -> Geom {
         use std::str::FromStr;
@@ -862,11 +703,9 @@ mod tests {
         }
     }
 
-    /// A large polygon keeps its topology graph between calls (#703): the matrices are those
-    /// of `relate()`, in both orders, from the first call and from the kept graph, and a
-    /// different polygon at the same address is not taken for it.
+    /// The relations of a large polygon are those of `relate()`, in both orders (#703, #2273).
     #[test]
-    fn kept_graphs_agree_with_relate() {
+    fn large_polygons_agree_with_relate() {
         let gon = |n: u32, r: f64, dx: f64| {
             let ring: Vec<String> = (0..=n)
                 .map(|i| {
@@ -905,86 +744,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// Lines, points and polygons on whole coordinates, so that they often touch, against a
-    /// multipolygon with holes: the shortcuts give the matrix that `relate()` gives (#2273), but
-    /// for one cell. Where a line crosses itself on an edge, `relate()` says that it runs along the
-    /// edge there; the shortcut says that they meet in points, as GEOS does.
-    #[test]
-    fn matrices_of_lines_and_parts_agree_with_relate() {
-        let mut state = 7u64;
-        let mut next = |n: u64| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state % n) as i64
-        };
-        let ring = |x: i64, y: i64, n: i64| {
-            let (r, t) = (x + n, y + n);
-            format!(
-                "({x} {y}, {r} {y}, {r} {t}, {} {t}, {x} {}, {x} {y})",
-                x + 1,
-                t - 1
-            )
-        };
-        let parts: Vec<String> = (0..16)
-            .map(|i| {
-                let (x, y) = (i % 4 * 8, i / 4 * 8);
-                format!("({}, {})", ring(x, y, 6), ring(x + 1, y + 1, 3))
-            })
-            .collect();
-        let area = g(&format!("MULTIPOLYGON({})", parts.join(", ")));
-        let (mut by_line, mut by_parts, mut disjoints) = (0, 0, 0);
-        for i in 0..1500 {
-            let (x, y) = (next(38) - 3, next(38) - 3);
-            let (mut px, mut py) = (x, y);
-            let mut points = vec![format!("{x} {y}")];
-            for _ in 0..1 + next(3) {
-                let step = 1 + next(6);
-                (px, py) = match next(4) {
-                    0 => (px + step, py),
-                    1 => (px, py - step),
-                    2 => (px - step, py + step),
-                    _ => (px + step, py + step),
-                };
-                points.push(format!("{px} {py}"));
-            }
-            let wkt = match i % 4 {
-                0 | 1 => format!("LINESTRING({})", points.join(", ")),
-                2 => {
-                    let (r, t) = (px.max(x + 1), y + px.max(x + 1) - x);
-                    format!("LINESTRING({x} {y}, {r} {y}, {r} {t}, {x} {y})")
-                }
-                _ => format!("POLYGON({})", ring(x, y, 2 + next(5))),
-            };
-            let shape = g(&wkt);
-            let full = letters(&shape.geometry.relate(&area.geometry));
-            let mut right = full.clone();
-            if let Some(m) = line_matrix(&shape, &area) {
-                by_line += 1;
-                let m = letters(&m);
-                assert!(
-                    m == full || m == full.replacen("11", "10", 1),
-                    "{wkt}: {m} {full}"
-                );
-                right = m;
-            }
-            if let Some(m) = nearby_parts(&shape, &area) {
-                by_parts += 1;
-                assert_eq!(letters(&m), full, "{wkt}");
-            }
-            if crate::predicate::apart(&shape, &area) {
-                disjoints += 1;
-                assert_eq!(letters(&disjoint(&shape, &area)), full, "{wkt}");
-            }
-            assert_eq!(letters(&relate(&shape, &area)), right, "{wkt}");
-            let back = letters(&transpose(relate(&area, &shape)));
-            assert_eq!(back, right, "{wkt}");
-        }
-        assert!(
-            by_line > 300 && by_parts > 300 && disjoints > 5,
-            "{by_line} {by_parts} {disjoints}"
-        );
     }
 }

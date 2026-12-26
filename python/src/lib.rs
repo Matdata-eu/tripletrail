@@ -11,7 +11,9 @@ use ox::model::{
     PyTerm, PyTriple,
 };
 use pyo3::IntoPyObjectExt;
-use pyo3::exceptions::{PyIOError, PyRuntimeError, PySyntaxError, PyTypeError, PyValueError};
+use pyo3::exceptions::{
+    PyIOError, PyRuntimeError, PySyntaxError, PyTypeError, PyUserWarning, PyValueError,
+};
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use tripletrail::oxigraph::model::{
     BaseDirection, BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Term, Triple,
@@ -186,7 +188,9 @@ fn term_from_py(o: &Bound<'_, PyAny>) -> PyResult<Term> {
         "BlankNode" => Ok(BlankNode::new_unchecked(str_attr(o, "value")?).into()),
         "Literal" => {
             let value = str_attr(o, "value")?;
+            // In lower case, as the terms of the data have it.
             let language: Option<String> = o.getattr("language")?.extract()?;
+            let language = language.map(|l| l.to_ascii_lowercase());
             let direction = match o.getattr("direction") {
                 Ok(d) if !d.is_none() => Some(match d.str()?.to_string().to_lowercase() {
                     d if d.ends_with("rtl") => BaseDirection::Rtl,
@@ -1219,14 +1223,18 @@ impl PyEngine {
             epoch,
             ..Default::default()
         };
-        let file = py
+        let (file, stats) = py
             .detach(move || {
                 let mut file = Vec::new();
                 engine
                     .export_geoparquet(&query, &mut file, &options)
-                    .map(|_| file)
+                    .map(|stats| (file, stats))
             })
             .map_err(to_py_err)?;
+        for warning in stats.warnings {
+            let text = std::ffi::CString::new(warning)?;
+            PyErr::warn(py, &py.get_type::<PyUserWarning>(), &text, 1)?;
+        }
         write_output(py, output, |buffer| {
             buffer.extend(file);
             Ok(())

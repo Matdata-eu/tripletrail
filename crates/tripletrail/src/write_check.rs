@@ -620,7 +620,10 @@ impl Checker {
             StoreGraph::of_snapshot(&before, graph),
             StoreGraph::of_snapshot(&after, graph),
         );
-        let (old_ev, new_ev) = (Ev::on(engine, before), Ev::on(engine, after));
+        let (old_ev, new_ev) = (
+            Ev::on(engine, before).count_results(),
+            Ev::on(engine, after).count_results(),
+        );
         let cancelled = || engine.is_cancelled();
         let run = |old: &dyn DataGraph, new: &dyn DataGraph, changed: &[Triple3]| {
             let added = shapes
@@ -682,11 +685,7 @@ impl Checker {
             }));
             return run(&Union(vec![&old, &was]), &Union(vec![&new, &is]), &changed);
         }
-        if shapes.shapes.uses_sparql() {
-            // Its queries look terms up in the store, which takes the dictionary's lock.
-            return run(&old, &new, &changed);
-        }
-        old.read(|old| new.read(|new| run(old, new, &changed)))
+        run(&old, &new, &changed)
     }
 
     fn validator<'a>(
