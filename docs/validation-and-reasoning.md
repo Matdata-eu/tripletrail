@@ -449,11 +449,10 @@ commit, so a query never sees data without its entailment:
 the inferred graph as they were (enterprise #295). This holds under RDFS and OWL 2 RL:
 - At most 10 million triples may be inferred, plus 3 for each quad the dataset already holds
   (the inferred ones too) and 10 for each triple the write adds. Past that the server answers
-  `422`. A long chain of classes, or of a transitive property, comes there: a chain of 5,000
-  leads to 12.5 million triples.
+  `422`.
 - On a server, the entailment of a write of up to 100,000 triples may take as long as a query
-  may (`--timeout`, or the dataset's timeout), and answers `503` after that. A larger load has
-  the time it needs.
+  may (`--timeout`, or the dataset's timeout), and answers `503` after that. A shorter
+  `?timeout=` doesn't shorten it. A larger load has the time it needs.
 - A `PUT` that replaces data and a body of several files are written as one transaction, of any
   size, so a refusal leaves nothing half done. This holds more memory than a bulk load.
 - Entailing the first time (`--rdfs`, `--owl-rl`, the admin API) has neither limit, and a replica
