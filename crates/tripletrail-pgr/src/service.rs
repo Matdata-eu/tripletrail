@@ -1141,7 +1141,10 @@ impl PgrService {
             ));
         }
         let periods = match request.function {
-            PgrFunction::RouteAt => Some(self.time_table(&network, request)?),
+            PgrFunction::RouteAt => {
+                let rejected = constrained.as_ref().map(|c| c.disabled.as_slice());
+                Some(self.time_table(&network, request, rejected)?)
+            }
             _ => None,
         };
         let vid = |t: &Term| g.vertex_id(t);
@@ -1813,7 +1816,13 @@ impl PgrService {
     /// tt:routeAt's periods: `?edge ?t_from ?t_to [?t_cost] [?t_reverse_cost]` rows. An
     /// unbound `?t_from` or `?t_to` leaves the period open on that side; an unbound,
     /// negative or infinite `?t_cost` closes the edge.
-    fn time_table(&self, network: &Network, request: &Request) -> Result<TimeTable, PgrError> {
+    /// `rejected`: the edges that the request's filter leaves out, by edge id.
+    fn time_table(
+        &self,
+        network: &Network,
+        request: &Request,
+        rejected: Option<&[bool]>,
+    ) -> Result<TimeTable, PgrError> {
         let rows = network.edge_rows();
         let edge_source: Vec<u32> = rows
             .iter()
@@ -1859,7 +1868,12 @@ impl PgrService {
                 },
             ));
         }
-        Ok(TimeTable::new(edge_source, periods))
+        let keep = |e: u32| !rejected.is_some_and(|r| r[e as usize]);
+        Ok(TimeTable::new(edge_source, periods).with_departures(
+            &network.graph.rows,
+            request.directed,
+            keep,
+        ))
     }
 
     /// The fine network of tt:routeHierarchical.
