@@ -117,6 +117,41 @@ test("the start page lists the classes, largest first, with the shapes' names an
   assert.equal(await page.evaluate(() => document.activeElement.getAttribute("role")), "combobox");
 });
 
+test("the label path of a superclass's shape names the resources", async (t) => {
+  // #2253: IRIs that say nothing, and one shape for the top class of the model.
+  const made = await fetch(base + "/$/datasets", { method: "POST", body: new URLSearchParams({ dbName: "grid", dbType: "mem" }) });
+  assert.ok(made.ok, "the grid dataset: " + made.status);
+  const turtle = { "Content-Type": "text/turtle" };
+  const prefixes = `@prefix ex: <${EX}> . @prefix sh: <http://www.w3.org/ns/shacl#> . @prefix tts: <http://w3id.org/tripletrail/shapes#> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix geo: <http://www.opengis.net/ont/geosparql#> .`;
+  const data = await fetch(base + "/grid/data?default", { method: "PUT", headers: turtle, body: `${prefixes}
+    ex:Breaker rdfs:subClassOf ex:Named . ex:Feeder rdfs:subClassOf ex:Named .
+    ex:_b5 a ex:Breaker ; ex:name "Breaker 5" ; ex:feeder ex:_f1 ; geo:hasGeometry [ geo:asWKT "POINT(4 51)"^^geo:wktLiteral ] .
+    ex:_f1 a ex:Feeder ; ex:name "Feeder 0-1" .` });
+  assert.ok(data.ok, "the grid: " + data.status);
+  const shape = await fetch(base + "/$/datasets/grid/shapes/files/own.ttl", { method: "PUT", headers: turtle, body: `${prefixes}
+    ex:NamedShape a sh:NodeShape ; sh:targetClass ex:Named ; tts:labelPath ex:name ; sh:property [ sh:path ex:name ] .` });
+  assert.ok(shape.ok, "the shape: " + shape.status);
+  const page = await open(t);
+  await page.goto(base + "/$/ui/explore/grid");
+  await chips(page).filter({ hasText: "Breaker" }).click();
+  assert.match(await options(page).first().textContent(), /^Breaker 5/);
+  await box(page).fill("break");
+  await options(page).first().waitFor();
+  await options(page).filter({ hasText: "Breaker 5" }).click();
+  await page.locator(".ex-node", { hasText: "Breaker 5" }).waitFor();
+  await page.locator(".ex-node", { hasText: "Feeder 0-1" }).waitFor();
+  // The Records grid and the map's search know the names too.
+  await page.goto(base + "/$/ui/records/grid?class=Breaker");
+  const row = page.locator("#records-grid .tabulator-row").first();
+  await row.waitFor();
+  assert.match(await row.textContent(), /^Breaker 5.*Feeder 0-1/);
+  await page.goto(base + "/$/ui/map/grid");
+  await page.locator(".map-entry").first().waitFor();
+  await page.getByRole("searchbox", { name: "Find a feature by name" }).fill("Breaker 5");
+  await page.locator(".map-found-item", { hasText: "Breaker 5" }).waitFor();
+});
+
 test("typing a name, the arrow keys and Enter start the exploration", async (t) => {
   const page = await open(t);
   await page.goto(base + "/$/ui/explore/ds");

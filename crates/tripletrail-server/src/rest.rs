@@ -796,7 +796,11 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
         ..view.clone()
     };
     let shapes = crate::shapes::projected(state, entry, reader, view)?;
+    if reader == Reader::Search && view.fingerprint().is_none() {
+        crate::ogc::index_text_facets(state, entry);
+    }
     let mut sets = make_sets(&shapes);
+    leave_out_inferred(entry, view, &mut sets);
     file_most_specific(state, entry, view, &shapes, &mut sets)?;
     let sets = Arc::new(sets);
     if let Some(version) = version {
@@ -900,6 +904,35 @@ pub(crate) fn sets_kept_or_fresh(
         (made_for.1 == version.1 && made_for.0 >= version.0).then(|| Arc::clone(sets))
     });
     Ok(made.unwrap_or(kept))
+}
+
+/// Leaves out the classes that only a kept entailment gives instances (#2265): without a union
+/// default graph no query, list or count sees those, and the class would look as if it lost its
+/// records. A class that has a written shape stays.
+fn leave_out_inferred(entry: &Entry, view: &View, sets: &mut Vec<ApiSet>) {
+    let Some((graph, _)) = entry.engine.kept_entailment() else {
+        return;
+    };
+    if entry.engine.union_default_graph() {
+        return;
+    }
+    let has = |pattern: String| {
+        crate::ogc::rows_of(
+            &entry.engine,
+            &format!("SELECT ?s WHERE {{ {pattern} }} LIMIT 1"),
+            view,
+        )
+        .map(|rows| !rows.is_empty())
+    };
+    sets.retain(|s| {
+        let generated = matches!(&s.node, Term::NamedNode(n)
+            if n.as_str().starts_with("urn:tripletrail:shape:"));
+        let class = &s.class;
+        // Kept when a query fails: it is only then listed as before.
+        !generated
+            || has(format!("?s a {class}")).unwrap_or(true)
+            || !has(format!("GRAPH {graph} {{ ?s a {class} }}")).unwrap_or(false)
+    });
 }
 
 /// The classes each dataset of a set with `tts:mostSpecificOnly` leaves out (#448, #534):
@@ -1181,6 +1214,26 @@ fn shape_name(shapes: &Graph, shape: NamedOrBlankNodeRef<'_>) -> Option<String> 
         .map(|l| l.value().to_owned())
 }
 
+/// The class of the records that the values of property shape `p` are by its `sh:node`: the
+/// target class of that node shape, when it has records of its own.
+fn class_of_node(
+    shapes: &Graph,
+    by_class: &HashMap<NamedNode, NamedOrBlankNode>,
+    p: NamedOrBlankNodeRef<'_>,
+) -> Option<NamedNode> {
+    let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
+    let target = sh("targetClass");
+    shapes
+        .objects_for_subject_predicate(p, &sh("node"))
+        .filter_map(subject)
+        .flat_map(|node| shapes.objects_for_subject_predicate(node, &target))
+        .filter_map(|c| match c {
+            TermRef::NamedNode(c) => Some(c.into_owned()),
+            _ => None,
+        })
+        .find(|c| by_class.contains_key(c))
+}
+
 /// The embedded keys of node shapes, by shape and depth.
 type Embeds = HashMap<(NamedOrBlankNode, usize), Option<Arc<Vec<Field>>>>;
 
@@ -1281,7 +1334,15 @@ fn fields_of(
             _ => None,
         };
         let datatypes = datatypes_of(shapes, p);
-        let class = named("class");
+        // A link says its class with `sh:class`, or with the node shape its values have
+        // (`sh:node`), as those drawn in the Shapes page's Diagram did (#2207).
+        let class = named("class").or_else(|| {
+            let kind = named("nodeKind");
+            let resources = kind.is_none_or(|k| k == sh("IRI") || k == sh("BlankNodeOrIRI"));
+            (resources && datatypes.is_empty())
+                .then(|| class_of_node(shapes, by_class, p))
+                .flatten()
+        });
         // The values of an inverse path are resources too: the subjects (#1735).
         let iri = class.is_some()
             || named("nodeKind").is_some_and(|k| k == sh("IRI"))
