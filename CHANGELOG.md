@@ -979,6 +979,9 @@ version by name. No change to the store format is planned between this candidate
 - A GeoParquet export leaves a line of one point or a ring of fewer than four empty and warns with
   its row, instead of writing a file that GeoPandas and QGIS cannot open. It also warns when a
   geometry literal that cannot be read makes the column text (#2283).
+- [docs/library.md](docs/library.md) now covers transactions, threads, stopping a query, errors,
+  panics and backups for a Rust application that embeds the engine, with examples that CI builds and
+  runs. It says that `panic = "abort"` is not supported (#2237).
 
 ## 0.7.0 - 2026-12-23
 
