@@ -5,7 +5,7 @@ use geo::algorithm::dimensions::Dimensions;
 use geo::line_measures::{Distance, Euclidean, Geodesic, InterpolateLine, Length};
 use geo::{
     Area, BoundingRect, Buffer, Centroid, Closest, ClosestPoint, ConvexHull, Coord, GeodesicArea,
-    Geometry, HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Relate, Simplify,
+    Geometry, HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Simplify,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, Term};
@@ -646,10 +646,28 @@ pub(crate) fn full(g: &Geom) -> Option<std::borrow::Cow<'_, Geom>> {
     }
 }
 
+/// Geometries with at least this many pairs of coordinates are measured by loops that stop.
+const MANY_PAIRS: usize = 1 << 18;
+
+/// `geo`'s distance between two geometries, which stops with the scope it runs in: the distance
+/// is then no number.
+pub(crate) fn distance(a: &Geometry<f64>, b: &Geometry<f64>) -> f64 {
+    use geo::CoordsIter;
+    if a.coords_count().saturating_mul(b.coords_count()) < MANY_PAIRS {
+        return Euclidean.distance(a, b);
+    }
+    crate::ticking::stoppable(|| {
+        Euclidean
+            .distance(&crate::ticking::ticking(a), &crate::ticking::ticking(b))
+            .0
+    })
+    .unwrap_or(f64::NAN)
+}
+
 /// The distance in the plane of the coordinates, in their unit; `None`, no value, when either
 /// geometry is empty, as in PostGIS (#2276).
 pub(crate) fn plane_distance(a: &Geom, b: &Geom) -> Option<f64> {
-    Some(Euclidean.distance(&full(a)?.geometry, &full(b)?.geometry))
+    Some(distance(&full(a)?.geometry, &full(b)?.geometry))
 }
 
 /// Whether a distance test between `a` and `b` is false because one of them is empty: nothing
@@ -693,7 +711,7 @@ pub(crate) fn metric_distance(a: &Geom, b: &Geom) -> Option<f64> {
                 x: (ra.min().x.min(rb.min().x) + ra.max().x.max(rb.max().x)) / 2.0,
                 y: (lo + hi) / 2.0,
             });
-            let planar = Euclidean.distance(&plane.forward(a), &plane.forward(b));
+            let planar = distance(&plane.forward(a), &plane.forward(b));
             // The plane is an affine map: geometries that meet in it meet. In a small box it
             // is within a millimetre (`drift` is twice the scale change over the whole span,
             // a point is at most half the span from the middle: a quarter of it); otherwise,
@@ -1196,7 +1214,11 @@ pub fn function_table() -> FunctionTable {
             };
             let (a, b) = (geom(a)?, geom(b)?);
             let b = aligned(&a, &b)?;
-            boolean(a.geometry.relate(&b.geometry).matches(p.value()).ok()?)
+            boolean(
+                crate::fast::relate_geometries(&a.geometry, &b.geometry)
+                    .matches(p.value())
+                    .ok()?,
+            )
         }),
     );
 

@@ -302,7 +302,7 @@ pub fn cluster_dbscan(geoms: &[Term], eps: f64, min_points: usize) -> Vec<Option
             let (Some(a), Some(b)) = (g[i].as_ref(), g[j].as_ref()) else {
                 continue;
             };
-            if Euclidean.distance(&a.geometry, &b.geometry) <= eps {
+            if crate::functions::distance(&a.geometry, &b.geometry) <= eps {
                 neighbours[i].push(j);
                 neighbours[j].push(i);
             }

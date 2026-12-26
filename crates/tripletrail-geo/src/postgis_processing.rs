@@ -1711,7 +1711,11 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            boolean(a.geometry.relate(&b.geometry).matches("T**FF*FF*").ok()?)
+            boolean(
+                crate::fast::relate_geometries(&a.geometry, &b.geometry)
+                    .matches("T**FF*FF*")
+                    .ok()?,
+            )
         }),
     );
     add(

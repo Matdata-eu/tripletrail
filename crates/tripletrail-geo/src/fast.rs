@@ -7,6 +7,7 @@
 //! parsed geometry ([`Geom::prepared`]), so a polygon met by many candidates is prepared once.
 
 use crate::literal::Geom;
+use crate::ticking::{Ticking, stoppable, ticking};
 use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::relate::IntersectionMatrix;
 use geo::{BoundingRect, Coord, Geometry, Intersects, Line, LineString, Point, Relate};
@@ -333,12 +334,22 @@ pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     let (na, nb) = (a.geometry.coords_count(), b.geometry.coords_count());
     if na.max(nb) >= PREPARE_COORDS {
         return if na >= nb {
-            with_graph(a, |g| g.relate(&b.geometry))
+            with_graph(a, &b.geometry)
         } else {
-            transpose(with_graph(b, |g| g.relate(&a.geometry)))
+            transpose(with_graph(b, &a.geometry))
         };
     }
     a.geometry.relate(&b.geometry)
+}
+
+/// `a.relate(b)` in the plane, which stops with the scope it runs in: the matrix then says
+/// nothing, and the caller's result is not used.
+pub(crate) fn relate_geometries(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMatrix {
+    use geo::CoordsIter;
+    if a.coords_count().max(b.coords_count()) < PREPARE_COORDS {
+        return a.relate(b);
+    }
+    stoppable(|| ticking(a).relate(&ticking(b))).unwrap_or_else(|| matrix("FFFFFFFFF"))
 }
 
 /// Geometries with at least this many coordinates keep their topology graph for `relate`.
@@ -346,7 +357,7 @@ const PREPARE_COORDS: usize = 256;
 /// Topology graphs kept per thread.
 const GRAPHS_KEPT: usize = 8;
 
-type Graph = geo::PreparedGeometry<'static, Geometry<f64>>;
+type Graph = geo::PreparedGeometry<'static, Geometry<Ticking>, Ticking>;
 
 thread_local! {
     /// The topology graphs of the large geometries this thread related last, by address
@@ -355,26 +366,31 @@ thread_local! {
     /// `Send`, hence per thread. The address only finds the entry: it is used only if its
     /// geometry is equal, so a geometry dropped and another allocated at its address is
     /// never mistaken for it.
-    static GRAPHS: std::cell::RefCell<Vec<(usize, Graph)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static GRAPHS: std::cell::RefCell<Vec<(usize, Geometry<f64>, Graph)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn with_graph(g: &Geom, f: impl FnOnce(&Graph) -> IntersectionMatrix) -> IntersectionMatrix {
+/// `g.relate(other)` through the graph kept of `g`; stops as [`relate_geometries`] does.
+fn with_graph(g: &Geom, other: &Geometry<f64>) -> IntersectionMatrix {
     let key = std::ptr::from_ref(g) as usize;
     GRAPHS.with_borrow_mut(|graphs| {
         let at = graphs
             .iter()
-            .position(|(k, p)| *k == key && *p.geometry() == g.geometry);
+            .position(|(k, kept, _)| *k == key && *kept == g.geometry);
         let at = match at {
             Some(i) => i,
             None => {
+                let Some(graph) = stoppable(|| geo::PreparedGeometry::from(ticking(&g.geometry)))
+                else {
+                    return matrix("FFFFFFFFF");
+                };
                 if graphs.len() == GRAPHS_KEPT {
                     graphs.remove(0);
                 }
-                graphs.push((key, geo::PreparedGeometry::from(g.geometry.clone())));
+                graphs.push((key, g.geometry.clone(), graph));
                 graphs.len() - 1
             }
         };
-        f(&graphs[at].1)
+        stoppable(|| graphs[at].2.relate(&ticking(other))).unwrap_or_else(|| matrix("FFFFFFFFF"))
     })
 }
 

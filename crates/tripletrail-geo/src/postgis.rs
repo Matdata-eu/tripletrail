@@ -1098,14 +1098,16 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 [a, b, Term::Literal(p)] => {
                     let (a, b) = (geom(a)?, geom(b)?);
                     one_space(&a, &b).then_some(())?;
-                    use geo::Relate;
-                    return boolean(a.geometry.relate(&b.geometry).matches(p.value()).ok()?);
+                    return boolean(
+                        crate::fast::relate_geometries(&a.geometry, &b.geometry)
+                            .matches(p.value())
+                            .ok()?,
+                    );
                 }
                 _ => return None,
             };
             one_space(&a, &b).then_some(())?;
-            use geo::Relate;
-            let m = a.geometry.relate(&b.geometry);
+            let m = crate::fast::relate_geometries(&a.geometry, &b.geometry);
             // The DE-9IM string, row by row (Interior, Boundary, Exterior of a).
             let mut s = String::with_capacity(9);
             use geo::coordinate_position::CoordPos::{Inside, OnBoundary, Outside};
