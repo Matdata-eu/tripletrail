@@ -136,7 +136,11 @@ for Fuseki or oxigraph-server work unchanged:
   fastest way to write millions of triples), `DELETE`. `/{ds}/get` is read only. An upload is
   parsed in full before anything is written, so a body with a syntax error is answered with
   400 and changes nothing (`PUT` does not empty the graph). A triple term nested more than 128
-  levels deep is such an error, in every format (in Thrift and Protobuf, more than 64). `--max-upload` (bytes) caps its size.
+  levels deep is such an error, in every format (in Thrift and Protobuf, more than 64), and so
+  are other values nested deeper than the parser of the format goes: 128 levels in JSON-LD,
+  1,024 elements in RDF/XML, and 65,536 lists or blank nodes in Turtle and TriG.
+  A request that runs longer than its timeout, or whose client leaves, stops while its body is
+  parsed too. `--max-upload` (bytes) caps its size.
   It may be gzipped, sent with `Content-Encoding: gzip` (see **Body limits** below).
   An upload of up to 100,000 quads is one transaction: a `PUT` replaces the graph at once
   (readers never see it empty), and the spatial index and cached counts are updated rather
@@ -7079,6 +7083,7 @@ the data conforms, in Turtle or the format `Accept` or `format=` asks for.
 - Shapes that do not parse are a `400`, shapes that do not compile a `422`, another method
   than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query: a validation
   that runs longer stops with a `503`, and one whose client closes the connection stops too.
+  The time to parse the shapes counts, and the shapes count against the query memory.
 - The data is read from one snapshot of the store, taken when the validation starts. Writes
   go on while it runs and it does not see them (it does not hold the store's dictionary lock
   for the run). The same holds for `/$/datasets/{name}/validate`.

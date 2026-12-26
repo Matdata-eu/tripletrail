@@ -101,6 +101,7 @@ mod policy;
 mod policy_edit;
 mod profile;
 mod rdf4j;
+mod rdf_body;
 #[doc(hidden)]
 pub mod rdf_formats;
 mod rdf_patch;
@@ -1112,6 +1113,7 @@ impl Server {
         datasets: impl IntoIterator<Item = (String, Engine)>,
         options: Options,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        rdf_body::watch_parsers();
         // Row-level policies are enforced in the enterprise build whatever the licence says
         // (#818): before the policies are read, so that files with row rules load.
         #[cfg(feature = "enterprise")]
@@ -5660,8 +5662,7 @@ fn shacl_service(
     context: &mut Context,
     engine: &Engine,
 ) -> Result<Reply, HttpError> {
-    use tripletrail::oxigraph::io::RdfParser;
-    use tripletrail::oxigraph::model::{Graph, GraphNameRef, NamedNode, Term};
+    use tripletrail::oxigraph::model::{GraphNameRef, NamedNode, Term};
     if *method != Method::Post {
         return Err(HttpError(
             405,
@@ -5697,16 +5698,9 @@ fn shacl_service(
         .map(|t| iri("target", t).map(Term::from))
         .transpose()?;
     let body = read_body(request, state.options.max_body)?;
-    let mut shapes = Graph::new();
-    for triple in RdfParser::from_format(format)
-        .for_slice(body.as_bytes())
-        .with_document_loader(tripletrail::store::no_remote_context)
-    {
-        let triple = triple.map_err(|e| HttpError::bad_request(format!("The shapes: {e}")))?;
-        shapes.insert(&tripletrail::oxigraph::model::Triple::from(triple));
-    }
     let asked = params.get("timeout").map(parse_timeout).transpose()?;
     let (engine, _deadline) = with_deadline(engine, context.limits.timeout(asked));
+    let shapes = engine.within_limits(|| shapes_graph(format, body.as_bytes()))??;
     let data = graph
         .as_ref()
         .map_or(GraphNameRef::DefaultGraph, |g| g.as_ref().into());
@@ -5717,6 +5711,28 @@ fn shacl_service(
         })
         .map_err(crate::reason::shacl_error)?;
     crate::reason::rdf_reply(out, &triples)
+}
+
+/// The memory a triple of a shapes graph takes, besides its texts: the graph has six indexes, and
+/// the compiled shapes come on top.
+const SHAPES_TRIPLE: usize = 1024;
+
+/// The shapes graph of a request, counted against the limits it runs in.
+fn shapes_graph(
+    format: RdfFormat,
+    body: &[u8],
+) -> Result<tripletrail::oxigraph::model::Graph, HttpError> {
+    use tripletrail::oxigraph::model::{Graph, Triple};
+    let mut shapes = Graph::new();
+    for quad in rdf_body::quads(RdfParser::from_format(format), body) {
+        let quad =
+            quad.map_err(|e| e.answer(|e| HttpError::bad_request(format!("The shapes: {e}"))))?;
+        if !tripletrail::geo::cancel::hold(SHAPES_TRIPLE) {
+            break;
+        }
+        shapes.insert(&Triple::from(quad));
+    }
+    Ok(shapes)
 }
 
 /// A `404` naming the graph when the store does not have it: a misspelt name must not read as a
@@ -6801,12 +6817,8 @@ fn graph_store_rows(
             let mut quads = Vec::new();
             for (format, part) in upload_parts(request, &body, max_upload)? {
                 let parser = graph_store_parser(format, params, Some(&graph))?.rename_blank_nodes();
-                for quad in parser
-                    .with_default_graph(graph.clone())
-                    .for_slice(&part)
-                    .with_document_loader(tripletrail::store::no_remote_context)
-                {
-                    let quad = quad.map_err(|e| unreadable(&e))?;
+                for quad in rdf_body::quads(parser.with_default_graph(graph.clone()), &part) {
+                    let quad = quad.map_err(|e| e.answer(|e| unreadable(&e)))?;
                     if quad.graph_name != graph {
                         return Err(HttpError(
                             403,
@@ -7053,12 +7065,8 @@ pub(crate) fn graph_store(
             for (format, part) in &parts {
                 // Each part's blank nodes are its own, as on Fuseki (#840); a large body is
                 // scoped the same way by `Engine::load` below.
-                for quad in parser(*format)?
-                    .rename_blank_nodes()
-                    .for_slice(part)
-                    .with_document_loader(tripletrail::store::no_remote_context)
-                {
-                    let quad = quad.map_err(|e| unreadable(&e))?;
+                for quad in rdf_body::quads(parser(*format)?.rename_blank_nodes(), part) {
+                    let quad = quad.map_err(|e| e.answer(|e| unreadable(&e)))?;
                     // With write access to some graphs only (#201), a quad body may not name
                     // another graph than the target.
                     if writable.is_some() && Some(&quad.graph_name) != target.as_ref() {
