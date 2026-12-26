@@ -297,16 +297,21 @@ CRS a distance or buffer asked in metres or kilometres (`geof:distance`, `geof:b
 `st:ST_DistanceSphere`, `st:ST_DWithinSphere`) is converted from the CRS's own unit, which its
 definition gives (`+units` or `+to_meter`: US survey feet for EPSG:2263, say). A CRS whose unit is
 not known (one `geof:transform` cannot convert either, or a unit PROJ does not list) gives no
-value rather than a number in the wrong unit. `st:ST_Distance` and `st:ST_DWithin` stay in the CRS's
+value rather than a number in the wrong unit, and neither do the measures of one geometry
+(`geof:metricLength`, `metricPerimeter`, `metricArea`, `metricSize`, their forms with a unit, the
+`geo:hasMetricLength` family and `st:ST_LengthSpheroid`). That includes longitudes and latitudes on a
+datum other than WGS 84 and ETRS89, such as NAD83 (EPSG:4269) and ED50 (EPSG:4230). The answer then
+has the `TripleTrail-Warning` header (below), which names the CRS. `st:ST_Distance` and `st:ST_DWithin` stay in the CRS's
 unit, as in PostGIS.
 
 The projections of the whole world whose metres hold near the equator only are the exception:
 Mercator in any form, such as Web Mercator (EPSG:3857), World Mercator (EPSG:3395) and PDC Mercator
-(EPSG:3832), and equidistant cylindrical (EPSG:4087, 32662, 4088). A metre on the ground is 1.6 of
-their units in Brussels and 2.9 in Tromsø (from west to east only for the cylindrical ones). What is asked in metres, square metres or kilometres
-of a geometry in it is measured on the ground, as for CRS84: `geof:distance` (whichever geometry
+(EPSG:3832), equidistant cylindrical (EPSG:4087, 32662, 4088), and the equal-area ones, cylindrical
+(EPSG:6933, 3410) and Equal Earth (EPSG:8857). A metre on the ground is 1.6 Mercator units in
+Brussels and 2.9 in Tromsø. What is asked in metres, square metres or kilometres
+of a geometry in one of them is measured on the ground, as for CRS84: `geof:distance` (whichever geometry
 comes first), `geof:metricLength`, `metricPerimeter`, `metricArea` and `metricSize`, their forms
-with a unit, `geof:buffer`, `st:ST_DistanceSphere` and `st:ST_DWithinSphere` (#1795, #2054).
+with a unit, `geof:buffer`, `st:ST_DistanceSphere` and `st:ST_DWithinSphere` (#1795, #2054, #2262).
 `st:ST_Distance`, `ST_DWithin`, `ST_Length`, `ST_Area` and `ST_Buffer` stay in their plane, as in
 PostGIS, and so does Jena's `spatialf:distance`, as in Jena.
 
@@ -326,7 +331,7 @@ metres and square metres. Another unit gives no value, as for `geof:distance` (w
 Mixing CRSs: a `geof:` function of two geometries in different CRSs (a relation, `geof:distance`,
 `geof:intersection` and the other set operations) transforms the second into the first's CRS
 and computes there, as GeoSPARQL 1.1 asks: `geof:distance(?lambert72, ?crs84, uom:metre)` is
-measured in Lambert 72 (on the ground if the first is in Mercator), and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
+measured in Lambert 72 (on the ground if the first is in Mercator or another projection of the whole world), and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
 (#525). A pair that cannot be transformed (a CRS the list below does not have) is still an error,
 which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does; only `ST_AsMVTGeom` moves a geometry into the system of its tile. In a FILTER that leaves the row
 out, so the server says so: an answer for which an `st:` function got two coordinate systems has
@@ -340,6 +345,17 @@ every mix an error again on every dataset, as before 0.4.0; in the library,
 `engine.with_strict_crs(true)` gives an engine that does (#564). The setting is that engine's
 and its clones': other engines in the process, and queries running on them at the same time,
 keep their own.
+
+Functions of many rows take one coordinate system: the aggregates (`geof:aggUnion`,
+`geof:aggBoundingBox`, `st:ST_Extent`, `st:ST_UnionAgg` and the others; the `geof:` ones do not
+transform either) and the cluster and coverage functions of the `st` SERVICE, per partition, give no
+value for rows in two. The same header then names both: transform the geometries first (#2249).
+
+Heights are not transformed: `geof:transform` and `st:ST_Transform` convert X and Y and copy Z. When
+the two CRSs measure heights from different surfaces, such as RD New + NAP height (EPSG:7415) and
+ETRS89 with ellipsoidal heights (EPSG:4937), some 43 m apart in the Netherlands, the same header says
+that the heights were copied (#2282). A two-dimensional CRS, such as EPSG:28992, says nothing
+about its heights, so there is no warning for it.
 
 How to keep a feature in several CRSs (the surveyed original as `geo:hasDefaultGeometry`, CRS84
 copies made from it with `prov:wasDerivedFrom`), and why ETRS89 or a national grid and not

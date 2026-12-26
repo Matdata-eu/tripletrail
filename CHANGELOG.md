@@ -830,6 +830,21 @@ version by name. No change to the store format is planned between this candidate
   without its last writes and without a message: it is refused, read-write and read-only, with
   an error that names the file and says how to go on. `open_read_only` of a directory that holds
   no store is an error too, not an empty dataset (#2218).
+- `geof:metricLength`, `metricArea`, `metricPerimeter`, `metricSize`, their forms with a unit, the
+  `geo:hasMetricLength` family and `st:ST_LengthSpheroid` gave the raw numbers of a coordinate
+  system that TripleTrail does not know as metres, degrees included. They now give no value, as
+  `geof:distance` does, with a warning that names the system. In a system whose unit is not the
+  metre, such as US survey feet, they now convert to metres (#2248).
+- The cluster functions (`st:ST_ClusterDBSCAN`, `st:ST_ClusterWithinWin`, `st:ST_ClusterKMeans` and
+  the others) compared the raw numbers of geometries in two coordinate systems. They now give no
+  value for them, and they and the aggregates (`st:ST_Extent`, `geof:aggUnion`, …) send the
+  warning that names both systems (#2249).
+- Metres asked of a geometry in a world equal-area projection (EPSG:6933, 3410, 8857) are measured
+  on the ground, as in Mercator: they were the units of the projection, 23 % too many in Belgium
+  (#2262).
+- `geof:transform` and `st:ST_Transform` between coordinate systems that measure heights from
+  different surfaces, such as NAP and the ellipsoid, send a warning that the heights were copied and
+  not converted (#2282).
 
 ## 0.7.0 - 2026-12-23
 
