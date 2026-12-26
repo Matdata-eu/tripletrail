@@ -227,3 +227,24 @@ fn a_write_gets_its_replica_while_the_workers_are_busy() {
     handle.stop();
     running.join().unwrap();
 }
+
+/// The body of a request answered without reading it is dropped, and the connection takes the
+/// next request.
+#[test]
+fn the_request_after_an_unread_body_is_answered() {
+    let base = server();
+    let body = " ".repeat(50_000);
+    let mut client = send(
+        &base,
+        &format!(
+            "POST /nothing/query HTTP/1.1\r\nHost: localhost\r\n\
+             Content-Type: application/sparql-query\r\nContent-Length: {}\r\n\r\n{body}\
+             GET /$/ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            body.len()
+        ),
+    );
+    let mut text = String::new();
+    client.read_to_string(&mut text).unwrap();
+    assert!(text.starts_with("HTTP/1.1 4"), "{text}");
+    assert!(text.contains("HTTP/1.1 200 OK"), "{text}");
+}
