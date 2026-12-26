@@ -1050,6 +1050,9 @@ version by name. No change to the store format is planned between this candidate
 - The relations of a geometry collection with members of different kinds, such as `st:ST_Contains`,
   `geof:sfWithin`, `st:ST_Overlaps` and `st:ST_Relate`, are right: the collection counts as the union
   of its members. `ST_Contains` could be true for a polygon that no member contained (#2391).
+- The full-text index is built and updated beside the requests, so other requests are answered in
+  the meantime and a build goes on for the next search. A search that can't wait for it answers
+  503 with `Retry-After` and says that the index is still being built.
 
 ## 0.7.0 - 2026-12-23
 
