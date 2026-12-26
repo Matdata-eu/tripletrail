@@ -88,6 +88,24 @@ async function ask(base, query) {
 
 const file = (name, text, mimeType = "text/plain") => ({ name, mimeType, buffer: Buffer.from(text) });
 
+test("a file with relative IRIs asks for a base address", async (t) => {
+  const { child, address: base } = await start([]);
+  t.after(() => child.kill());
+  const page = await open(t, base);
+  await page.goto(base + "/$/ui/datasets/ds?section=add");
+  await page.locator("#ds-upload").waitFor();
+  await page.setInputFiles("#upload-file", [file("model.rdf", `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:e="https://example.org/"><e:Breaker rdf:ID="_B1"/></rdf:RDF>`, "application/rdf+xml")]);
+  await page.locator("#upload-files select").waitFor();
+  assert.equal(await page.locator("#upload-base").isVisible(), false);
+  await page.click("#upload-btn");
+  await page.locator("#upload-base").waitFor();
+  assert.match(await page.locator("#upload-msg").innerText(), /relative IRIs/);
+  await page.keyboard.type("https://example.org/model");
+  await page.click("#upload-btn");
+  await page.getByText("Loaded model.rdf in").waitFor();
+  assert.deepEqual(await ask(base, "SELECT ?s { ?s a ?c }"), ["s", "https://example.org/model#_B1"]);
+});
+
 test("files go from the drop to a named graph, and the lift into a workspace", async (t) => {
   // A folder of its own for the workspace, removed after: a killed server leaves its
   // temporary one behind.

@@ -35,6 +35,13 @@ itself (#1444); these changes are what it still lacks:
    `oxttl::language`, #2073): `xml:lang="en-GB"`, not `en-gb`. The crate depends on the vendored
    oxttl for it.
 
+7. **An unknown `rdf:parseType` is read as `Literal`** (#2272), as section 7.2.20 of RDF/XML
+   says, with a warning on standard error for each value (10 at most). Upstream leaves the
+   property out without a word.
+
+8. **An XML literal may be empty** (#2251), and **`xml:lang=""` switches the language off**
+   (#2259). Upstream refuses both.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxrdfxml: copy it over `src/`, apply the `tripletrail:` changes again (drop

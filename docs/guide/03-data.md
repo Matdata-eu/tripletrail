@@ -262,6 +262,39 @@ syntax error is refused as a whole, so nothing is half loaded; the error has the
 `tripletrail load` also names the file. A file with an RDF 1.2 triple term nested more than 128
 levels deep (`<<( s p <<( s p … )>> )>>`) is refused too.
 
+### Files with relative names
+
+Some files name things by a part of an address, such as `#_B1`, and count on the reader to
+know the rest. Models of electricity grids (CIM) are often written so. This one has two
+switches and no address of its own:
+
+<!-- test: file grid.rdf -->
+```xml
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="https://example.org/grid#">
+  <ex:Switch rdf:ID="_B1"><ex:feeds rdf:resource="#_B2"/></ex:Switch>
+  <ex:Switch rdf:ID="_B2"/>
+</rdf:RDF>
+```
+
+Give the address with `--base`; without it the command says that the file needs one:
+
+<!-- test: run -->
+```sh
+tripletrail query --data grid.rdf --base https://example.org/model --format csv \
+  --query 'SELECT ?from ?to { ?from <https://example.org/grid#feeds> ?to }'
+```
+
+<!-- test: output contains -->
+```
+from,to
+https://example.org/model#_B1,https://example.org/model#_B2
+```
+
+`load`, `update`, `validate`, `infer`, `entail`, `diff` and `convert` take `--base` too. Over
+HTTP it is `?base=`: `PUT /rail/data?graph=…&base=https://example.org/model`. With the same base, two versions
+of a file in two graphs have the same names, so they can be compared; without one, a named
+graph's own IRI is the base. **Add data** in the web UI asks for the address when a file needs it.
+
 ## Named graphs
 
 A dataset holds a default graph and any number of named graphs, each named by an IRI. They

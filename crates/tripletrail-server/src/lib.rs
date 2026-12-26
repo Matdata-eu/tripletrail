@@ -6509,6 +6509,29 @@ fn read_parts<'a>(parts: Vec<FormPart<'a>>, budget: usize) -> Result<Vec<Part<'a
     Ok(out)
 }
 
+/// A parser of a Graph Store request's body: its relative IRIs are resolved against `?base=`
+/// (#2254), else against the IRI of the graph it goes to, as the protocol says.
+fn graph_store_parser(
+    format: RdfFormat,
+    params: &Params,
+    graph: Option<&GraphName>,
+) -> Result<RdfParser, HttpError> {
+    let parser = RdfParser::from_format(format);
+    let base = match (params.get("base").filter(|b| !b.is_empty()), graph) {
+        (Some(base), _) => base,
+        (None, Some(GraphName::NamedNode(n))) => n.as_str(),
+        _ => return Ok(parser),
+    };
+    parser
+        .with_base_iri(base)
+        .map_err(|e| HttpError::bad_request(format!("The base address <{base}>: {e}")))
+}
+
+/// The answer to a Graph Store request whose body can't be read.
+fn unreadable(error: &impl std::fmt::Display) -> HttpError {
+    HttpError::bad_request(rdf_formats::read_error(error, "?base="))
+}
+
 /// Graph Store Protocol writes under row rules (#202): they name one graph, `PUT` and
 /// `DELETE` remove only the quads the caller sees of it, and all of it goes through the checks
 /// of updates under row rules ([`Engine::write_graph_rows`]). A graph with nothing visible in
@@ -6517,6 +6540,7 @@ fn graph_store_rows(
     engine: &Engine,
     request: &mut Request,
     method: &Method,
+    params: &Params,
     max_upload: Option<usize>,
     target: Option<GraphName>,
     view: tripletrail::store::Snapshot,
@@ -6540,18 +6564,13 @@ fn graph_store_rows(
             let body = read_bytes(request, max_upload)?;
             let mut quads = Vec::new();
             for (format, part) in upload_parts(request, &body, max_upload)? {
-                let mut parser = RdfParser::from_format(format).rename_blank_nodes();
-                if let GraphName::NamedNode(n) = &graph {
-                    parser = parser
-                        .with_base_iri(n.as_str())
-                        .map_err(|e| HttpError::bad_request(e.to_string()))?;
-                }
+                let parser = graph_store_parser(format, params, Some(&graph))?.rename_blank_nodes();
                 for quad in parser
                     .with_default_graph(graph.clone())
                     .for_slice(&part)
                     .with_document_loader(tripletrail::store::no_remote_context)
                 {
-                    let quad = quad.map_err(|e| HttpError::bad_request(e.to_string()))?;
+                    let quad = quad.map_err(|e| unreadable(&e))?;
                     if quad.graph_name != graph {
                         return Err(HttpError(
                             403,
@@ -6690,7 +6709,9 @@ pub(crate) fn graph_store(
                 "Row-level rules limit what you see of this dataset".to_owned(),
             )
         })?;
-        return graph_store_rows(engine, request, method, max_upload, target, view, rules);
+        return graph_store_rows(
+            engine, request, method, params, max_upload, target, view, rules,
+        );
     }
     let store = engine.store();
     // With access to some graphs only (#201), the others look empty, and named ones absent.
@@ -6774,12 +6795,7 @@ pub(crate) fn graph_store(
                 _ => SMALL_UPLOAD,
             };
             let parser = |format: RdfFormat| -> Result<RdfParser, HttpError> {
-                let mut parser = RdfParser::from_format(format);
-                if let Some(GraphName::NamedNode(n)) = &target {
-                    parser = parser
-                        .with_base_iri(n.as_str())
-                        .map_err(|e| HttpError::bad_request(e.to_string()))?;
-                }
+                let parser = graph_store_parser(format, params, target.as_ref())?;
                 Ok(match target.clone() {
                     Some(graph) => parser.with_default_graph(graph),
                     None => parser,
@@ -6797,7 +6813,7 @@ pub(crate) fn graph_store(
                     .for_slice(part)
                     .with_document_loader(tripletrail::store::no_remote_context)
                 {
-                    let quad = quad.map_err(|e| HttpError::bad_request(e.to_string()))?;
+                    let quad = quad.map_err(|e| unreadable(&e))?;
                     // With write access to some graphs only (#201), a quad body may not name
                     // another graph than the target.
                     if writable.is_some() && Some(&quad.graph_name) != target.as_ref() {
