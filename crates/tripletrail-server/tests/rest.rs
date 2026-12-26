@@ -681,8 +681,8 @@ fn a_word_about_a_class_keeps_its_keys() {
 }
 
 /// A server with admin access that keeps the RDFS entailment of `data`, with a union default
-/// graph or without.
-fn serve_entailed(name: &str, data: &str, union: bool) -> String {
+/// graph or without, and its directory, which must outlive it.
+fn serve_entailed(name: &str, data: &str, union: bool) -> (tripletrail_testdir::TestDir, String) {
     let dir = tripletrail_testdir::tempdir(name);
     let engine = Engine::new_tripletrail();
     engine
@@ -710,14 +710,14 @@ fn serve_entailed(name: &str, data: &str, union: bool) -> String {
     .unwrap();
     let base = format!("http://{}", server.address());
     server.spawn();
-    base
+    (dir, base)
 }
 
 /// #2253: a label path on the shape of a superclass names the records of its subclasses, in the
 /// links of the REST API, the search and the map's search; one of the class itself goes first.
 #[test]
 fn a_superclass_says_how_records_are_named() {
-    let base = serve_entailed(
+    let (_dir, base) = serve_entailed(
         "rest-named",
         "@prefix ex: <http://example.org/grid#> .\n\
          @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
@@ -811,7 +811,7 @@ fn a_class_that_is_only_inferred_is_not_listed_empty() {
         classes
     };
     let one = |c: &str, n: u64| (c.to_owned(), n);
-    let base = serve_entailed("rest-inferred", data, false);
+    let (_dir, base) = serve_entailed("rest-inferred", data, false);
     assert_eq!(listed(&base), [one("Signal", 2)]);
     ureq::put(&format!("{base}/$/datasets/kg/shapes/files/own.ttl"))
         .set("Authorization", &format!("Bearer {TOKEN}"))
@@ -822,7 +822,7 @@ fn a_class_that_is_only_inferred_is_not_listed_empty() {
         )
         .unwrap();
     assert_eq!(listed(&base), [one("Object", 0), one("Signal", 2)]);
-    let base = serve_entailed("rest-inferred-union", data, true);
+    let (_union_dir, base) = serve_entailed("rest-inferred-union", data, true);
     assert_eq!(listed(&base), [one("Object", 2), one("Signal", 2)]);
 }
 
@@ -830,7 +830,7 @@ fn a_class_that_is_only_inferred_is_not_listed_empty() {
 #[test]
 fn graphql_answers_on_a_dataset_without_classes() {
     for data in ["", "<urn:a> <urn:p> <urn:b> ."] {
-        let base = serve_entailed("rest-graphql-empty", data, false);
+        let (_dir, base) = serve_entailed("rest-graphql-empty", data, false);
         for query in [
             "{ __typename }",
             "{ __schema { queryType { name } types { name } } }",
