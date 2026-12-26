@@ -3165,8 +3165,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   Protocol; writers read too.
 - A top-level `policies` (as in a sparql-guard configuration) applies to every dataset without
   its own. Once any policies are configured, a dataset without policies is closed: only admins
-  reach it. Policies named under an alias apply to the alias whatever it points to, so a swap
-  does not change who may read.
+  reach it. Policies named under an alias (its own name, not a pattern that covers it) apply to
+  the alias whatever it points to, so a swap does not change who may read.
 - The groups `tripletrail:writer` (write everywhere) and `tripletrail:admin` (everything) still apply.
   `datasets.<name>.admins` lists agents or groups that may detach, back up, compact, upgrade
   and swap that dataset, and create a dataset of that name; snapshots to a server path,
@@ -3177,13 +3177,15 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   running a request as someone else ("view as") and everything else server-wide need an admin
   without `datasets`.
 - A key of `datasets` that ends in `*` is a name pattern (#1535): `net*` covers every dataset
-  (and alias) whose name starts with `net`. A dataset's own entry wins, then the longest
+  whose name starts with `net`, and an alias that points to one of them. A dataset's own entry wins, then the longest
   pattern that covers it, then the top-level `policies`; a `*` anywhere else stops the server
   from starting. A pattern's `policies`, `admins` and `shapeEditors` apply to every dataset it
   covers. A pattern is a plain prefix: `net*` also covers `network-of-someone-else`, so
   prefer `net-*` and give the alias `net` an exact entry with the same admins when other
-  names on the server start with `net`. An alias counts by its own name and by the dataset it
-  points to: its admins need both. So an application on a shared server can build into a
+  names on the server start with `net`. A pattern, here and in the `datasets` of a key or user,
+  counts for an alias by the dataset it points to: an alias `net` of `geo-1` gives the rights
+  that the caller has on `geo-1`. An alias with an entry of its own counts by that entry and by
+  the dataset: its admins need both. So an application on a shared server can build into a
   fresh dataset, swap its alias and drop the old one, and nothing of anyone else's:
 
   ```json

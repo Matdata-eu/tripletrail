@@ -784,11 +784,13 @@ fn scope<'a>(
     // An alias is judged by its own name and by the dataset it points to, so that no alias
     // that a server admin pointed elsewhere leads to another's data (a swap's release of the
     // old target included).
-    let dataset_admin = move |name: &str| {
+    let target_of = move |name: &str| {
         let registry = state.registry.read_unpoisoned();
         let alias = registry.aliases.get(name).map(|a| a.target.as_str());
-        let target = alias.or_else(|| registry.opening(name)).map(str::to_owned);
-        drop(registry);
+        alias.or_else(|| registry.opening(name)).map(str::to_owned)
+    };
+    let dataset_admin = move |name: &str| {
+        let target = target_of(name);
         state.auth.as_ref().is_some_and(|a| {
             a.access(caller, &[name]).admin
                 && target.is_none_or(|t| a.access(caller, &[t.as_str()]).admin)
@@ -854,11 +856,13 @@ fn scope<'a>(
         // A dataset's shape editors propose changes (and refresh the proposals) as its
         // admins do; the review on the forge decides (#145).
         (_, ["datasets", name, "shapes", "proposals"]) if changes => {
+            let target = target_of(name);
+            let names: Vec<&str> = std::iter::once(*name).chain(target.as_deref()).collect();
             dataset_admin(name)
                 || state
                     .auth
                     .as_ref()
-                    .is_some_and(|a| a.edits_shapes(caller, &[name]))
+                    .is_some_and(|a| a.edits_shapes(caller, &names))
         }
         // A dataset's admins keep its shapes.
         (_, ["datasets", name, "shapes", ..]) if changes => dataset_admin(name),
