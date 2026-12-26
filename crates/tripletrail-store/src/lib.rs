@@ -29,6 +29,7 @@ pub mod grant;
 mod id;
 mod index;
 mod labels;
+mod log_text;
 pub mod names;
 pub mod par;
 mod pending;
@@ -93,7 +94,7 @@ pub enum LogRead {
 /// them) until it returns `false`; returns how many bytes those entries take, which is where
 /// the next read starts. An entry cut short at the end is left for the next read.
 pub fn scan_log(bytes: &[u8], f: impl FnMut(LogEntry) -> bool) -> Result<u64, StoreError> {
-    persist::scan_log_bytes(bytes, std::path::Path::new("a write-ahead log"), f)
+    persist::scan_log_bytes(bytes, std::path::Path::new(persist::LOG_PART), f)
 }
 
 /// The changes (added, or removed) of the write-ahead log bytes `log` reads, past the first
@@ -103,7 +104,7 @@ pub fn log_changes(
     log: impl std::io::BufRead,
     skip: u64,
 ) -> impl Iterator<Item = Result<(bool, Quad), StoreError>> {
-    persist::log_changes(log, skip, "a write-ahead log".into())
+    persist::log_changes(log, skip, persist::LOG_PART.into())
 }
 pub use id::{DateTimeValue, Kind, Numeric, TermId};
 pub use ranks::StringRanks;

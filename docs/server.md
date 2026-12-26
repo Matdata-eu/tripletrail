@@ -697,6 +697,11 @@ of a newer one.
   version (its magic number, such as `OXGSSEG5`) is refused with the same message instead of
   "corrupt store file". To go back, `tripletrail store rollback` (below) with the newer binary,
   or restore a store backup taken before the upgrade.
+- **A damaged log:** a dataset whose log has a line that can't be read does not open, and the error
+  names the file, the line and what is wrong with it: `corrupt store file …/wal-3.log, line 812: …`.
+  The log is text, one change a line, so the commits after that line are not lost. Stop the
+  server, copy the dataset's directory, then correct the line in the log, or take it out with the
+  change it held, and start again. A line that starts with `C` ends a commit: leave it.
 - **Backups and replicas:** store backups and bases carry their `FORMAT` file. A restore or
   copy of a newer TripleTrail's backup is refused the same way, before its logs are read, and so
   is a base copied from a leader of a newer format. A replica that already has its copy stops
