@@ -279,7 +279,11 @@ Computations are 2-D, but Z and M ordinates are kept: a result vertex takes them
 from the input vertex at the same position, or interpolates them along the input segment it lies
 on, so `geof:transform`/`ST_Transform`, `ST_LineSubstring`, `ST_LineInterpolatePoint`,
 `ST_Reverse`, `ST_Simplify` and the like return `LINESTRING Z (...)` for 3-D input. Z and M are matched by (x, y) position, so two
-vertices at the same position share them. A
+vertices at the same position share them. The functions that move a geometry (`ST_Translate`,
+`ST_Scale`, `ST_Rotate`, `ST_Affine`, `ST_FlipCoordinates`, `ST_TransScale`,
+`ST_ShiftLongitude`) keep both; `ST_Translate` and `ST_Scale` take a fourth argument for Z, and
+the 12 numbers of `ST_Affine` include Z. `ST_LineExtend` goes on with the slope of the end
+segments. A
 result with a vertex found on no input is 2-D: the buffers, `ST_OffsetCurve`,
 `ST_StraightSkeleton`, `ST_ApproximateMedialAxis`, `ST_MinkowskiSum`, the Voronoi functions, the
 bounding, inscribed and largest empty circles, `ST_OrientedEnvelope` and `ST_GeneratePoints`, and

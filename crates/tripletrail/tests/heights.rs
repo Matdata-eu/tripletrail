@@ -1,5 +1,5 @@
-//! Heights (Z) stay through GeoJSON, GML and KML, and the text forms of PostGIS (#2281). The values
-//! are those of PostGIS and of the formats.
+//! Heights (Z) stay through GeoJSON, GML and KML, the text forms of PostGIS, and the functions
+//! that move a geometry (#2281). The values are those of PostGIS and of the formats.
 
 use tripletrail::Engine;
 use tripletrail::oxigraph::model::Term;
@@ -181,4 +181,56 @@ fn the_text_forms_have_every_ordinate() {
         let read = format!("st:ST_GeomFromEWKT('SRID=28992;{text}')");
         assert_eq!(value(&e, &read), Some(format!("{rd} {wkt}")), "{text}");
     }
+}
+
+#[test]
+fn a_moved_geometry_keeps_its_heights() {
+    let e = Engine::new().unwrap();
+    for (call, expected) in [
+        ("ST_Translate(?g, 1, 1)", "LINESTRING Z(1 1 1,11 1 2)"),
+        ("ST_Translate(?g, 1, 1, 5)", "LINESTRING Z(1 1 6,11 1 7)"),
+        ("ST_Scale(?g, 2, 2)", "LINESTRING Z(0 0 1,20 0 2)"),
+        ("ST_Scale(?g, 2, 2, 3)", "LINESTRING Z(0 0 3,20 0 6)"),
+        ("ST_Rotate(?g, 0)", "LINESTRING Z(0 0 1,10 0 2)"),
+        ("ST_FlipCoordinates(?g)", "LINESTRING Z(0 0 1,0 10 2)"),
+        (
+            "ST_Affine(?g, 1, 0, 0, 1, 5, 6)",
+            "LINESTRING Z(5 6 1,15 6 2)",
+        ),
+        (
+            "ST_Affine(?g, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 3)",
+            "LINESTRING Z(1 0 4,12 0 15)",
+        ),
+        (
+            "ST_TransScale(?g, 1, 1, 2, 2)",
+            "LINESTRING Z(2 2 1,22 2 2)",
+        ),
+        ("ST_ShiftLongitude(?g)", "LINESTRING Z(0 0 1,10 0 2)"),
+        (
+            "ST_LineExtend(?g, 10, 10)",
+            "LINESTRING Z(-10 0 0,0 0 1,10 0 2,20 0 3)",
+        ),
+    ] {
+        let line = r#""LINESTRING Z (0 0 1,10 0 2)"^^geo:wktLiteral"#;
+        let expr = format!("st:{}", call.replace("?g", line));
+        assert_eq!(value(&e, &expr).as_deref(), Some(expected), "{call}");
+    }
+    check(
+        &e,
+        &[
+            (
+                r#"st:ST_Translate("POINT(1 2)"^^geo:wktLiteral, 1, 1, 5)"#,
+                Some("POINT(2 3)"),
+            ),
+            (
+                r#"st:ST_Translate("LINESTRING M (0 0 7,1 0 8)"^^geo:wktLiteral, 1, 1)"#,
+                Some("LINESTRING M(1 1 7,2 1 8)"),
+            ),
+            // A vertical line, in its true 3-D form.
+            (
+                r#"st:ST_Translate("LINESTRING Z (0 0 1,0 0 3)"^^geo:wktLiteral, 1, 1, 1)"#,
+                Some("LINESTRING Z(1 1 2,1 1 4)"),
+            ),
+        ],
+    );
 }

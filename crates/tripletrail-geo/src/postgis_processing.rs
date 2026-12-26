@@ -3,6 +3,7 @@
 //! planar, in the units of the CRS.
 
 use crate::functions::{Func, ST, boolean, double, func, geom, integer, num, one_space};
+use crate::heights::moved;
 use crate::literal::{Crs, Geom, Zm, geom_literal};
 use crate::postgis::{collect, crs_of_srid, envelope, int, line, out, parts, srid, string};
 use geo::line_intersection::{LineIntersection, line_intersection};
@@ -1881,20 +1882,19 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_Affine",
         func(|args| {
             let v: Vec<f64> = args.get(1..)?.iter().map(num).collect::<Option<_>>()?;
-            // 2-D form (a, b, d, e, xoff, yoff) or the 3-D one, whose Z terms are dropped.
-            let (a, b, d, e, xo, yo) = match v.as_slice() {
-                [a, b, d, e, xo, yo] => (*a, *b, *d, *e, *xo, *yo),
-                [a, b, _c, d, e, _f, _g, _h, _i, xo, yo, _zo] => (*a, *b, *d, *e, *xo, *yo),
+            // The 2-D form (a, b, d, e, xoff, yoff), which leaves Z as it is, or the 3-D one.
+            let [a, b, c, d, e, f, g, h, i, xo, yo, zo] = match *v.as_slice() {
+                [a, b, d, e, xo, yo] => [a, b, 0.0, d, e, 0.0, 0.0, 0.0, 1.0, xo, yo, 0.0],
+                [a, b, c, d, e, f, g, h, i, xo, yo, zo] => [a, b, c, d, e, f, g, h, i, xo, yo, zo],
                 _ => return None,
             };
-            let g = geom(args.first()?)?;
-            out(
-                geo::MapCoords::map_coords(&g.geometry, |c| Coord {
-                    x: a * c.x + b * c.y + xo,
-                    y: d * c.x + e * c.y + yo,
-                }),
-                &g.crs,
-            )
+            Some(moved(&*geom(args.first()?)?, |[x, y, z]| {
+                [
+                    a * x + b * y + c * z + xo,
+                    d * x + e * y + f * z + yo,
+                    g * x + h * y + i * z + zo,
+                ]
+            }))
         }),
     );
     add(
@@ -1905,14 +1905,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 return None;
             };
             let (dx, dy, sx, sy) = (num(dx)?, num(dy)?, num(sx)?, num(sy)?);
-            let g = geom(a)?;
-            out(
-                geo::MapCoords::map_coords(&g.geometry, |c| Coord {
-                    x: (c.x + dx) * sx,
-                    y: (c.y + dy) * sy,
-                }),
-                &g.crs,
-            )
+            Some(moved(&*geom(a)?, |[x, y, z]| {
+                [(x + dx) * sx, (y + dy) * sy, z]
+            }))
         }),
     );
     add(
@@ -1920,20 +1915,16 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_ShiftLongitude",
         func(|args| {
             let [a] = args else { return None };
-            let g = geom(a)?;
-            out(
-                geo::MapCoords::map_coords(&g.geometry, |c| Coord {
-                    x: if c.x < 0.0 {
-                        c.x + 360.0
-                    } else if c.x > 180.0 {
-                        c.x - 360.0
-                    } else {
-                        c.x
-                    },
-                    y: c.y,
-                }),
-                &g.crs,
-            )
+            Some(moved(&*geom(a)?, |[x, y, z]| {
+                let x = if x < 0.0 {
+                    x + 360.0
+                } else if x > 180.0 {
+                    x - 360.0
+                } else {
+                    x
+                };
+                [x, y, z]
+            }))
         }),
     );
     // --- Validation ----------------------------------------------------------------------
