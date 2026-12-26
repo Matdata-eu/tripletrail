@@ -1240,7 +1240,8 @@ struct ServeQueryArgs {
     #[arg(long, env = "TRIPLETRAIL_THREADS", default_value_t = default_threads())]
     threads: usize,
     /// Close a connection that sends nothing for this many seconds, between requests or within
-    /// one (0: keep it open until the client closes it). Each open connection holds a thread.
+    /// one, or takes nothing of its answer (0: keep it open until the client closes it). Each
+    /// open connection holds a thread.
     #[arg(long, env = "TRIPLETRAIL_KEEP_ALIVE_TIMEOUT", default_value_t = 60.0)]
     keep_alive_timeout: f64,
     /// Threads of the pool that large joins, OPTIONAL, MINUS and EXISTS on ids run on (0: as
