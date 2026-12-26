@@ -310,6 +310,8 @@ jobs:
           for crate in oxttl oxrdfxml oxjsonld; do
             cargo test --manifest-path "vendor/$crate/Cargo.toml" --all-features --lib
           done
+      - name: Tests of the vendored polygon overlays
+        run: cargo test --manifest-path vendor/i_overlay/Cargo.toml --lib
       # The vendored evaluator's own tests (#148: ORDER BY's order is total), built as the
       # workspace builds it (a patched dependency: `cargo test --all` leaves it out).
       - name: Tests of the vendored SPARQL evaluator

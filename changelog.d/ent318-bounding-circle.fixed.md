@@ -1,0 +1,1 @@
+- `geof:boundingCircle`, `geof:aggBoundingCircle`, `st:ST_MinimumBoundingCircle` and `st:ST_MinimumBoundingRadius` are fast for detailed borders and stop with their query, and the circle is more exact in a coordinate system in metres.
