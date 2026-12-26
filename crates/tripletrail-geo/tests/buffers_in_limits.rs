@@ -1,5 +1,6 @@
 //! The buffers of lines that meet in many places keep to the memory and the timeout of their query
-//! (enterprise #321).
+//! (enterprise #321), and so do these lines cut where they meet, and the areas between them
+//! (enterprise #288).
 
 use oxigraph::model::{Literal, NamedNode, Term};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -63,6 +64,32 @@ fn streets(n: usize) -> Term {
         }
     }
     wkt("MULTILINESTRING", &parts.join(","))
+}
+
+/// `n` lines that nearly all cross each other.
+fn crossing(n: usize) -> Term {
+    let parts: Vec<String> = (0..n)
+        .map(|i| {
+            let y = |k: usize| (i * k % 9973) as f64 / 2000.0;
+            format!("({})", list([(0.0, y(7919)), (5.0, 5.0 - y(7907))]))
+        })
+        .collect();
+    wkt("MULTILINESTRING", &parts.join(","))
+}
+
+/// `n` squares, each over many others.
+fn squares(n: usize) -> Term {
+    let parts: Vec<String> = (0..n)
+        .map(|i| {
+            let (x, y) = (
+                (i * 7919 % 9973) as f64 / 2000.0,
+                (i * 7907 % 9967) as f64 / 2000.0,
+            );
+            let (a, b) = (x + 1.0, y + 1.0);
+            format!("(({}))", list([(x, y), (a, y), (a, b), (x, b), (x, y)]))
+        })
+        .collect();
+    wkt("MULTIPOLYGON", &parts.join(","))
 }
 
 /// A line through groups of `k` segments that all cross.
@@ -171,5 +198,34 @@ fn a_buffer_of_lines_that_meet_keeps_to_its_limits() {
             assert!(took < timeout + soon, "{what}: {took:?}");
             assert!(run.held < 2 * memory, "{what}: {held} MiB of {memory}");
         }
+    }
+
+    lines_that_meet();
+}
+
+/// The parts of lines that meet, and the areas between them.
+fn lines_that_meet() {
+    let soon = Duration::from_secs(if cfg!(debug_assertions) { 15 } else { 2 });
+    let short = Duration::from_millis(1_500);
+    let small = 32 << 20;
+    for name in [
+        "#ST_Node",
+        "#ST_UnaryUnion",
+        "#ST_Polygonize",
+        "#ST_BuildArea",
+    ] {
+        for (what, g) in [("lines", crossing(2_000)), ("squares", squares(2_000))] {
+            // Squares have no lines to cut, and their union is small.
+            if what == "squares" && ["#ST_Node", "#ST_UnaryUnion"].contains(&name) {
+                continue;
+            }
+            let little = run(name, std::slice::from_ref(&g), small, LONG);
+            assert!(little.over && little.value.is_none(), "{name} of {what}");
+            let held = little.held >> 20;
+            assert!(little.held < 2 * small, "{name} of {what}: {held} MiB");
+            let took = run(name, &[g], usize::MAX, short).took;
+            assert!(took < short + soon, "{name} of {what}: {took:?}");
+        }
+        assert!(run(name, &[crossing(100)], small, LONG).value.is_some());
     }
 }
