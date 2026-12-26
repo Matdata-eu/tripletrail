@@ -111,7 +111,6 @@ fn heavy(function: &str) -> Vec<&'static str> {
         "ST_AsMVT" => vec![("st:mvt ?x", POLYGONS)],
         "ST_AsFlatGeobuf" => vec![("st:flatgeobuf ?x", POLYGONS)],
         "ST_AsGeobuf" => vec![("st:geobuf ?x", POLYGONS)],
-        // Not the polygons: one test of a large ring is a single step that cannot stop.
         "ST_IsValidDetail" => vec![("st:valid ?x", LINES)],
         "tt:conflate" => vec![
             (
