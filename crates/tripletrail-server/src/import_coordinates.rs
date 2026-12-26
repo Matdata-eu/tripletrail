@@ -105,7 +105,7 @@ pub(crate) fn stay_text((names, example): &(Vec<String>, String)) -> String {
         "Numbers with a decimal comma in {}: they stay text, so they cannot be compared or added \
          up. Choose the comma as the decimal sign to read {example} as {}.",
         crate::decimal_comma::listed(&names),
-        example.replace(',', "."),
+        crate::decimal_comma::pointed(example).unwrap_or_default(),
     )
 }
 
