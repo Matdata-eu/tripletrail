@@ -390,7 +390,7 @@ thread_local! {
     /// would build its graph, with an index of its segments, every time. A graph is not
     /// `Send`, hence per thread. The address only finds the entry: it is used only if its
     /// geometry is equal, so a geometry dropped and another allocated at its address is
-    /// never mistaken for it.
+    /// never mistaken for it: each entry has a copy of its geometry beside the graph.
     static GRAPHS: std::cell::RefCell<Vec<(usize, Geometry<f64>, Graph)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 

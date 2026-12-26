@@ -3,6 +3,7 @@
 //!
 //! `TRIPLETRAIL_HEAVY=ST_Union,ST_3D* cargo test --release -p tripletrail-geo --test heavy_calls`
 //! makes every call of some functions (`*` for all), one at a time, and checks their memory too.
+//! Run that after a change to a function that loops: the limits of a debug build are wide.
 
 use oxigraph::model::{Literal, NamedNode, Term};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -13,8 +14,8 @@ use std::time::{Duration, Instant};
 use tripletrail_geo::cancel::{Budget, Check, Control};
 use tripletrail_geo::limited;
 
-/// Functions that do not stop yet.
-const NOT_YET: [&str; 14] = [
+/// Functions that this test leaves out.
+const LEFT_OUT: [&str; 14] = [
     "ST_ApproximateMedialAxis",
     "ST_ConstrainedDelaunayTriangles",
     "ST_H3Cells",
@@ -231,7 +232,7 @@ fn every_function_stops_with_its_query() {
         })
         .filter(|(name, _)| wanted(name))
         .collect();
-    functions.retain(|(name, _)| only.is_some() || !NOT_YET.contains(&name.as_str()));
+    functions.retain(|(name, _)| only.is_some() || !LEFT_OUT.contains(&name.as_str()));
     functions.sort_by(|a, b| a.0.cmp(&b.0));
     assert!(!functions.is_empty());
     let calls = calls();
