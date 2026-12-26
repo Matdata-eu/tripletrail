@@ -3,7 +3,7 @@
 
 use crate::{Engine, Error};
 use oxigraph::model::{GraphNameRef, NamedNode, Triple};
-use oxigraph::sparql::SparqlEvaluator;
+use oxigraph::sparql::{QueryDataset, SparqlEvaluator};
 use tripletrail_shacl::{
     Checked, DataGraph, FailingFocusNodes, Inference, Inferred, ReportWriter, ShapeCount, Shapes,
     StoreGraph, Union, ValidationResult, Validator,
@@ -225,6 +225,21 @@ impl Default for InferOptions {
 }
 
 impl Engine {
+    /// This engine for the queries of shapes on graph `data`: the built-in services they call
+    /// read it as the default graph, with the `lookups`, as the rest of the query does (#2306).
+    fn for_data_graph(&self, data: GraphNameRef<'_>, lookups: &[NamedNode]) -> Self {
+        if data.is_default_graph() && lookups.is_empty() {
+            return self.clone();
+        }
+        let mut dataset = QueryDataset::new();
+        dataset.set_default_graph(
+            std::iter::once(data.into_owned())
+                .chain(lookups.iter().map(|l| l.clone().into()))
+                .collect(),
+        );
+        self.with_service_dataset(dataset)
+    }
+
     /// Validates graph `data` of the store against the shapes of the named graph `shapes`,
     /// giving every [`ValidationResult`] as it is found (see [`Validator::report`]). When the
     /// shapes graph has SHACL-AF rules, they run first, in memory, and validation sees the data
@@ -329,7 +344,7 @@ impl Engine {
         // dictionary lock is taken at each lookup rather than for the whole run: writes with
         // new terms go on meanwhile (#942), and the validation does not see them. On a large
         // production knowledge graph this costs about 5% of the run.
-        let data_name = data;
+        let (data_name, lookup_names) = (data, lookups);
         let data = StoreGraph::new(store.store(), data);
         let lookups: Vec<StoreGraph> = lookups
             .iter()
@@ -345,7 +360,8 @@ impl Engine {
         } else {
             &with_lookups
         };
-        let mut ev = Ev::new(self);
+        let engine = self.for_data_graph(data_name, lookup_names);
+        let mut ev = Ev::new(&engine);
         let inferred = if compiled.has_rules() {
             Inference::new(&compiled, g)
                 .with_evaluator(&ev)
@@ -478,6 +494,7 @@ impl Engine {
                 .with_functions_from(shapes.iter().map(|t| t.into_owned()))
                 .map_err(|e| Error::Request(e.to_string()))?;
             let compiled = Shapes::compile(*shapes as &dyn DataGraph).map_err(ShaclError::from)?;
+            let engine = engine.for_data_graph(data_name, &[]);
             sets.push((*shapes, engine, compiled));
         }
         // One snapshot for every set, read without holding the store's dictionary lock for
@@ -686,7 +703,7 @@ impl Engine {
             && data.is_default_graph()
             && matches!(self.store(), crate::Dataset::TripleTrail(_))
             && !self.union_default_graph();
-        let engine = self.with_shape_functions(shapes)?;
+        let engine = self.with_shape_functions(shapes)?.for_data_graph(data, &[]);
         let mut ev = Ev::new(&engine);
         if in_store {
             ev.in_store = Some(std::sync::Mutex::new(0));
@@ -747,7 +764,7 @@ impl Engine {
             && data.is_default_graph()
             && matches!(self.store(), crate::Dataset::TripleTrail(_))
             && !self.union_default_graph();
-        let engine = self.with_shape_functions(shapes)?;
+        let engine = self.with_shape_functions(shapes)?.for_data_graph(data, &[]);
         let mut ev = Ev::new(&engine);
         if in_store {
             ev.in_store = Some(std::sync::Mutex::new(0));

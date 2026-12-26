@@ -764,6 +764,9 @@ version by name. No change to the store format is planned between this candidate
   count against the query memory when a limit is set (`--query-memory`, `queryMemory`,
   `query-memory=`). A call whose rows don't fit fails with a 503 that says so. If a routing query
   on a large network is refused now, raise the limit.
+- Validating or inferring on a named graph runs the routing of a rule or constraint
+  (`SERVICE <http://w3id.org/tripletrail/pgr>` and the other built-in services) on that graph, as
+  the rest of the shapes. It ran on the default graph, so the report could be wrong (#2306).
 
 ## 0.7.0 - 2026-12-23
 
@@ -1358,7 +1361,7 @@ Read this first.
   `pgr:constraint`), one row per failing check with the edge, the rule, the path, the edge's and
   the vehicle's values and a message; it stops at the query's `LIMIT`. `pgr:vehicle` can be a
   variable, one report (or route) per vehicle. See
-  [routing](docs/routing.md#why-an-edge-is-left-out-railcompatibilityreport).
+  [routing](docs/routing.md#why-an-edge-is-left-out-ttcompatibilityreport).
 - `rail:compatibilityReport` route mode (#953): with `pgr:start_vid` and `pgr:end_vid`, or two or more `pgr:via`, it routes without the rules and `pgr:constraint` and checks the route's edges step by step, with the new columns `pgr:seq`, `pgr:agg_cost` and `pgr:conforms`.
 - The routing chapter of the guide works through vehicle compatibility on a small network in the RINF vocabulary: `rail:route` with `pgr:vehicle` detours, and `rail:compatibilityReport` lists the blocking section with the rule and both values (#954).
 - Dataset descriptions on the Datasets page (#1083): the title and description the `--catalog` file gives a dataset (`<rail/void#dataset> dct:description "…"`) show under its name in the web UI's Datasets page and in its dialog, and `/$/datasets` answers them as `title` and `description`. See the guide's [Publish to a data portal](docs/guide/13-production.md#publish-to-a-data-portal).
