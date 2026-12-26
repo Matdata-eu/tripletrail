@@ -59,6 +59,64 @@ fn href(links: &Value, rel: &str) -> Option<String> {
         .map(|l| l["href"].as_str().unwrap().to_owned())
 }
 
+/// The first look after a write shows what it changed (#2280): a class that is new, and not one
+/// whose last feature is gone.
+#[test]
+fn a_class_shows_right_after_the_write_that_makes_it() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             ex:s1 a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(1 1)\"^^geo:wktLiteral ] .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let base = start(engine);
+    let ogc = format!("{base}/kg/ogc/collections");
+    let style = format!("{base}/kg/tiles/style.json");
+    let ids = || -> Vec<String> {
+        get(&ogc).2["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let update = |text: &str| {
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(&format!(
+                "PREFIX ex: <http://example.com/> \
+                 PREFIX geo: <http://www.opengis.net/ont/geosparql#> {text}"
+            ));
+        assert_eq!(r.unwrap().status(), 200);
+    };
+    let add = |class: &str| {
+        update(&format!(
+            "INSERT DATA {{ ex:{class}1 a ex:{class} ; geo:hasGeometry ex:{class}g . \
+             ex:{class}g geo:asWKT \"POINT(2 2)\"^^geo:wktLiteral }}"
+        ));
+    };
+    assert_eq!(ids(), ["Station"]);
+    assert!(get(&style).2.to_string().contains("Station"));
+    // Each kind of request as the first one after a write.
+    add("Bridge");
+    assert_eq!(ids(), ["Bridge", "Station"]);
+    add("Tunnel");
+    assert_eq!(get(&format!("{ogc}/Tunnel")).0, 200);
+    add("Signal");
+    let items = get(&format!("{ogc}/Signal/items"));
+    assert_eq!((items.0, &items.2["numberMatched"]), (200, &1.into()));
+    add("Switch");
+    assert!(get(&style).2.to_string().contains("Switch"));
+    update("DELETE WHERE { ex:Bridge1 ?p ?o . ex:Bridgeg ?q ?w }");
+    assert_eq!(ids(), ["Signal", "Station", "Switch", "Tunnel"]);
+    update("DELETE WHERE { ex:Switch1 ?p ?o . ex:Switchg ?q ?w }");
+    assert!(!get(&style).2.to_string().contains("Switch"));
+}
+
 #[test]
 fn features_from_the_shapes() {
     let mut ttl = String::from(

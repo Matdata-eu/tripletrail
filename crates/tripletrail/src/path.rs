@@ -50,6 +50,7 @@ use spargebra::term::TermPattern;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tripletrail_pgr::bound::Table;
+use tripletrail_pgr::held::HeldRows;
 use tripletrail_store::Dataset;
 
 pub const PATH_SERVICE: &str = "http://w3id.org/tripletrail/path";
@@ -382,8 +383,9 @@ impl ServiceHandler for PathService {
             return self.answer(pattern);
         }
         let mut tables = bindings.values;
+        let held = HeldRows::new(self.cancellation.as_ref());
         for select in &bindings.selects {
-            tables.push(self.select(select)?);
+            tables.push(self.select(select, &held)?);
         }
         let table = tripletrail_pgr::bound::table(tables);
         if table.rows.is_empty() {
@@ -453,8 +455,8 @@ impl ServiceHandler for PathService {
 }
 
 impl PathService {
-    /// A sub-select's rows.
-    fn select(&self, input: &GraphPattern) -> Result<Table, PathError> {
+    /// A sub-select's rows. `held` counts their memory.
+    fn select(&self, input: &GraphPattern, held: &HeldRows) -> Result<Table, PathError> {
         let query = spargebra::Query::Select {
             dataset: None,
             pattern: input.clone(),
@@ -480,7 +482,10 @@ impl PathService {
         let mut rows = Vec::new();
         for s in solutions {
             let s = s.map_err(|e| PathError::Input(Box::new(e)))?;
-            rows.push(s.values().to_vec());
+            let row = s.values().to_vec();
+            held.add_row(&row)
+                .map_err(|e| PathError::Input(Box::new(e)))?;
+            rows.push(row);
         }
         Ok(Table { variables, rows })
     }
@@ -820,6 +825,7 @@ impl PathService {
         };
         let mut next: HashMap<Term, Vec<(Term, Term)>> = HashMap::new();
         let mut seen = HashSet::new();
+        let held = HeldRows::new(self.cancellation.as_ref());
         for s in solutions {
             let s = s.map_err(|e| PathError::Input(Box::new(e)))?;
             let (Some(a), Some(b)) = (s.get(&from), s.get(&to)) else {
@@ -833,6 +839,10 @@ impl PathService {
             if !seen.insert((a.clone(), l.clone(), b.clone())) {
                 continue;
             }
+            // In `seen` and in `next`.
+            let terms = [a, &l, b].map(Some);
+            held.add(terms.into_iter().chain(terms), 0)
+                .map_err(|e| PathError::Input(Box::new(e)))?;
             if edges.direction != Direction::In {
                 next.entry(a.clone())
                     .or_default()

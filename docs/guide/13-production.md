@@ -378,7 +378,8 @@ tripletrail serve --keep-alive-timeout=-1
 - `--query-memory 2G` bounds the memory of one query. `queryMemory` in the limits file sets
   a lower limit for one dataset, and a request may ask for less with `query-memory`. A map
   tile, facet count or OGC API page holds that limit for all of its queries together (1 GiB
-  without either), and the paths and rows of a routing function have the same limit. A query
+  without either), and the paths and rows of a routing function have the same limit. The
+  network that a routing function reads has to fit in the limit you set. A query
   whose joins, sorts and groups together would hold more fails with 503 instead of taking the
   server's memory, and so does a spatial join of two large sides that would not fit even read
   in parts. Long texts that a query computes count too, and one computed value may take a
@@ -1607,7 +1608,8 @@ site could use that.
 Changes (updates, uploads, admin requests) sent by a page of another site are refused,
 whatever the user signed in with. Clients that are not browsers, such as curl or scripts, send
 no `Origin` and work as before. To let the pages of your own application change data, list
-its origin with `--cors https://app.example.org`.
+its origin with `--cors https://app.example.org`. For a SPARQL editor on another site that only
+sends queries, `--cors` without an origin is enough.
 
 <!-- test: serve -->
 ```sh

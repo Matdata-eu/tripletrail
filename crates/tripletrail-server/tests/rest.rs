@@ -521,6 +521,97 @@ fn write(method: &str, url: &str, body: &Value) -> (u16, Option<String>, Value) 
     )
 }
 
+/// The datatype that a written shape declares holds for the readers, whatever a value in the
+/// data is, so that a wrong value can be corrected (#2243).
+#[test]
+fn a_declared_datatype_wins_over_wrong_values() {
+    const SHAPES: [(&str, &str); 3] = [
+        ("plain", "ex:Room"),
+        ("of the superclass", "ex:Space"),
+        ("with a key", "ex:Room ; tts:key \"Room\""),
+    ];
+    for (what, target) in SHAPES {
+        let dir = tripletrail_testdir::tempdir("rest-declared-datatype");
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                 ex:Room rdfs:subClassOf ex:Space .\n\
+                 ex:R1 a ex:Room ; ex:area \"groot\" .\n\
+                 ex:R2 a ex:Room ; ex:area \"klein\" .\n\
+                 ex:R3 a ex:Room ; ex:area 20.5 .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options {
+                threads: 8,
+                admin_token: Some(TOKEN.to_owned()),
+                location: Some(dir.join("data")),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let shape = format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix ex: <http://example.com/> .\n\
+             @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             ex:S a sh:NodeShape ; sh:targetClass {target} ;\n\
+               sh:property [ sh:path ex:area ; sh:datatype xsd:decimal ; sh:minInclusive 0 ] ."
+        );
+        let saved = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Room.ttl"))
+            .set("Authorization", &format!("Bearer {TOKEN}"))
+            .send_string(&shape);
+        assert!(saved.is_ok(), "{saved:?}");
+        let area = || {
+            let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+            let class = classes["classes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["class"] == "http://example.com/Room" || c["id"] == "Room")
+                .unwrap_or_else(|| panic!("{what}: {classes}"))
+                .clone();
+            let properties = class["properties"].as_array().unwrap().clone();
+            let area = properties.into_iter().find(|p| p["key"] == "area");
+            area.unwrap_or_else(|| panic!("{what}: {class}"))
+        };
+        let of = area();
+        assert_eq!(of["kind"], "number", "{what}: {of}");
+        assert_eq!(
+            of["datatype"], "http://www.w3.org/2001/XMLSchema#decimal",
+            "{what}: {of}"
+        );
+        let api = format!("{base}/kg/api/v1/Room");
+        // The wrong value is shown as it is.
+        let record = |r: &str| format!("{api}/http%3A%2F%2Fexample.com%2F{r}");
+        let shown = get(&record("R1")).2["area"].clone();
+        assert!(shown == "groot" || shown == json!(["groot"]), "{shown}");
+        for (r, to) in [("R3", json!(12)), ("R1", json!(8)), ("R2", json!(9.5))] {
+            let (status, flagged, made) = write("PATCH", &record(r), &json!({ "area": to }));
+            assert_eq!((status, flagged), (200, None), "{what}: {made}");
+        }
+        let ask = ureq::get(&format!("{base}/kg/query"))
+            .query(
+                "query",
+                "ASK { ?r <http://example.com/area> ?a \
+                 FILTER(DATATYPE(?a) != <http://www.w3.org/2001/XMLSchema#decimal>) }",
+            )
+            .set("Accept", "application/sparql-results+json")
+            .call()
+            .unwrap();
+        let ask: Value = serde_json::from_str(&ask.into_string().unwrap()).unwrap();
+        assert_eq!(ask["boolean"], false, "{what}");
+    }
+}
+
 #[test]
 fn records_are_written_and_checked_against_the_shapes() {
     let dir = tripletrail_testdir::tempdir("rest-write");
@@ -873,6 +964,152 @@ fn records_in_named_graphs_are_written_where_they_are() {
     );
     assert_eq!(send("POST", &one, Some(&json!({}))).0, 405);
     assert_eq!(send("PATCH", &one, Some(&json!([1]))).0, 400);
+}
+
+/// The classes' descriptions are kept across writes that don't change them (#2245), and never
+/// answer for one that does: after each write, the answers of a server that kept them are those
+/// of one that has just started on the same data.
+#[test]
+fn a_write_after_a_write_sees_what_it_changed() {
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data().as_bytes()).unwrap();
+    let base = start(engine);
+    let api = format!("{base}/kg/api/v1");
+    let id = |name: &str| format!("http%3A%2F%2Fexample.com%2F{name}");
+    let station = |name: &str| format!("{api}/Station/{}", id(name));
+    let as_new = |step: &str| {
+        let dump = ureq::get(&format!("{base}/kg/data"))
+            .set("Accept", "application/n-quads")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::NQuads, dump.as_bytes()).unwrap();
+        let other = start(engine);
+        for path in [
+            "Station?limit=100",
+            "Operator",
+            "Platform?limit=100",
+            "Yard",
+        ] {
+            let kept = raw(&format!("{api}/{path}")).2.replace(&base, "");
+            let made = raw(&format!("{other}/kg/api/v1/{path}"))
+                .2
+                .replace(&other, "");
+            // Without the blank nodes' names, which a load gives anew.
+            let plain = |text: &str| -> Value {
+                let value: Value = serde_json::from_str(text).unwrap();
+                fn strip(v: &mut Value) {
+                    match v {
+                        Value::Object(o) => {
+                            o.retain(|_, v| !v.as_str().is_some_and(|s| s.starts_with("_:")));
+                            o.values_mut().for_each(strip);
+                        }
+                        Value::Array(a) => a.iter_mut().for_each(strip),
+                        _ => {}
+                    }
+                }
+                let mut value = value;
+                strip(&mut value);
+                value
+            };
+            assert_eq!(plain(&kept), plain(&made), "{step}: {path}");
+        }
+    };
+    let patch = |name: &str, body: Value| {
+        let (status, _, answer) = write("PATCH", &station(name), &body);
+        assert_eq!(status, 200, "{body}: {answer}");
+        answer
+    };
+    // Values of the same kind.
+    assert_eq!(patch("s1", json!({ "tracks": 7 }))["tracks"], 7);
+    patch("s1", json!({ "tracks": 8, "country": "NL" }));
+    as_new("values");
+    // A first link to a class the key had none of, then one more value of it.
+    let (status, answer) = send(
+        "PUT",
+        &format!("{api}/Operator/{}", id("o9")),
+        Some(&json!({ "label": "New" })),
+    );
+    assert_eq!(status, 201, "{answer}");
+    patch(
+        "s1",
+        json!({ "hasOperator": { "id": "http://example.com/o9" } }),
+    );
+    as_new("a new record and a link to it");
+    // One value each of a key that had several.
+    for i in 0..12 {
+        let one = json!([{ "id": format!("http://example.com/p{i}a") }]);
+        patch(&format!("s{i}"), json!({ "platform": one }));
+    }
+    as_new("one value each");
+    // The last values of a key.
+    for i in 0..12 {
+        patch(&format!("s{i}"), json!({ "opened": null }));
+    }
+    as_new("no value left");
+    // A new property that a SPARQL update adds is a key for the REST write after it, and a new
+    // class has its records.
+    let update = |text: &str| {
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(text);
+        assert_eq!(r.unwrap().status(), 200);
+    };
+    patch("s2", json!({ "tracks": 9 }));
+    update(
+        "PREFIX ex: <http://example.com/> INSERT DATA { \
+         ex:s2 ex:depth 4 . ex:y1 a ex:Yard ; ex:size 3 }",
+    );
+    assert_eq!(patch("s3", json!({ "depth": 5 }))["depth"], 5);
+    let (status, answer) = send(
+        "PATCH",
+        &format!("{api}/Yard/{}", id("y1")),
+        Some(&json!({ "size": 4 })),
+    );
+    assert_eq!((status, &answer["size"]), (200, &json!(4)), "{answer}");
+    as_new("a SPARQL update between");
+    // The last record of a class: its dataset goes.
+    let (status, _) = send("DELETE", &format!("{api}/Yard/{}", id("y1")), None);
+    assert_eq!(status, 204);
+    assert_eq!(get(&format!("{api}/Yard")).0, 404);
+}
+
+/// A write that only changes a value does not read the whole dataset again (#2245): with
+/// many classes beside it, it takes about as long as with none.
+#[test]
+fn a_write_does_not_take_longer_with_more_classes() {
+    let median = |classes: usize| {
+        let mut ttl = data();
+        for c in 0..classes {
+            for r in 0..20 {
+                ttl.push_str(&format!(
+                    "ex:c{c}r{r} a ex:C{c} ; ex:k{c}a {r} ; ex:k{c}b \"v{r}\" .\n"
+                ));
+            }
+        }
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let base = start(engine);
+        let url = format!("{base}/kg/api/v1/Station/http%3A%2F%2Fexample.com%2Fs1");
+        let mut times: Vec<_> = (0..41)
+            .map(|i| {
+                let started = std::time::Instant::now();
+                let (status, _, answer) = write("PATCH", &url, &json!({ "tracks": 100 + i }));
+                assert_eq!((status, &answer["tracks"]), (200, &json!(100 + i)));
+                started.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        times[times.len() / 2]
+    };
+    let (few, many) = (median(0), median(400));
+    eprintln!("a PATCH: {few:?}, with 400 more classes {many:?}");
+    assert!(
+        many < few * 4 + std::time::Duration::from_millis(5),
+        "{few:?}, {many:?}"
+    );
 }
 
 #[test]
