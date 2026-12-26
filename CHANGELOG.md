@@ -760,6 +760,10 @@ version by name. No change to the store format is planned between this candidate
 - The sub-selects of a routing call (`SERVICE <http://w3id.org/tripletrail/pgr>`) stop at the
   query's timeout and when its client leaves, and keep to the query's memory limit, as those of
   the other built-in services do.
+- The rows that a built-in service (`pgr`, `path`, `window`, `st`) collects from its sub-selects
+  count against the query memory when a limit is set (`--query-memory`, `queryMemory`,
+  `query-memory=`). A call whose rows don't fit fails with a 503 that says so. If a routing query
+  on a large network is refused now, raise the limit.
 
 ## 0.7.0 - 2026-12-23
 
