@@ -350,7 +350,11 @@ data cells from the row's first cell, as SPARQL Anything does, so a header row a
 starting in different columns do not line up: a row whose first cell is empty has its other
 values one column off. `spreadsheet.align-headers=true` (not in SPARQL Anything) counts a row's
 cells from column A too, so that each value is under its own header. Numbers are `xsd:double` written as Java does
-(`1.0`, `1.5E10`); dates are `2020-01-31T00:00:00Z` as plain strings.
+(`1.0`, `1.5E10`); dates are `2020-01-31T00:00:00Z` as plain strings. With
+`spreadsheet.typed-dates=true` (not in SPARQL Anything) they are typed by what the sheet holds,
+without a time zone, as a sheet has none: a time of day is an `xsd:time` (`07:30:00`, which is
+`1899-12-31T07:30:00Z` without the option), a date an `xsd:date`, and a date in a column where some
+date has a time of day an `xsd:dateTime` (`2026-12-26T13:15:00`).
 
 `spreadsheet.composite-values=true` makes each cell a container, as SPARQL Anything does:
 the row links to it (by its header key, or by its slot), it is typed by the cell's kind

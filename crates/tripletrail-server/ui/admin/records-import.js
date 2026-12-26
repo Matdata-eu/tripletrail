@@ -135,7 +135,7 @@
     if (dt) {
       const k = KINDS[dt[1]];
       // #2014: a spreadsheet's `23,689`.
-      why = k === "number" && /^[-+]?\d+,\d+$/.test(e.value) ? `${v} has a decimal comma. Write it with a point: ${e.value.replace(",", ".")}.`
+      why = k === "number" && /^[-+]?(\d+|\d{1,3}(\.\d{3})+),\d+$/.test(e.value) ? `${v} has a decimal comma. Write it with a point: ${e.value.replace(/\./g, "").replace(",", ".")}.`
         : k === "whole number" ? `${v} is not a whole number${p && p.unit ? " of " + p.unit : ""}. It takes one such as 120.`
         : k === "number" ? `${v} is not a number. It takes one such as 12.5.`
           : k === "yes / no" ? `${v} is not yes or no. Write true or false.`

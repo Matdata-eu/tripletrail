@@ -1029,6 +1029,35 @@ fn xml_names_in_namespaces_are_drafted() {
     );
 }
 
+/// #2216: the draft of a sheet has its dates and times as they are in it, without a time zone.
+#[test]
+fn a_workbook_keeps_its_dates_and_times() {
+    let base = start();
+    let xlsx = include_bytes!("../../tripletrail-fx/tests/spreadsheet-dates/tides.xlsx");
+    let upload = imported(&base, "/kg/import?name=tides.xlsx", xlsx);
+    assert_eq!(upload["warnings"], serde_json::json!([]), "{upload}");
+    let rows = ask(
+        &base,
+        "SELECT (STRAFTER(STR(?p), 'tides/') AS ?k) ?o (STRAFTER(STR(DATATYPE(?o)), '#') AS ?t) \
+         { GRAPH <urn:g> { ?s ?p ?o FILTER(isLiteral(?o)) } } ORDER BY ?k ?o",
+    );
+    let rows: Vec<_> = rows.lines().skip(1).map(str::trim).collect();
+    assert_eq!(
+        rows,
+        [
+            "Date,2026-12-26,date",
+            "Date,2026-12-27,date",
+            "Depth,4.5,double",
+            "Depth,5.0,double",
+            "ETA,2026-12-26T13:15:00,dateTime",
+            "ETA,2026-12-27T00:00:00,dateTime",
+            "High%20water,00:00:00,time",
+            "High%20water,07:30:00,time",
+            "High%20water,20:05:30,time",
+        ]
+    );
+}
+
 /// #2028: a workbook's sheets are drafted with the names in their first row.
 #[test]
 fn a_workbook_is_drafted_sheet_by_sheet() {
@@ -1135,8 +1164,45 @@ fn a_csv_file_with_decimal_commas_gives_a_warning() {
             && warning.contains("23.689 for 23,689"),
         "{warning}"
     );
+    // #2279: with points between thousands, whose conversion leaves them out; between commas.
+    for (file, says) in [
+        (
+            "id;name;len\nA1;x;1,5\nA2;z;2,25\nA3;y;1.234,56\n",
+            "(1234.56 for 1.234,56), or convert them in the query, such as with \
+             xsd:decimal(REPLACE(REPLACE(STR(?value), \"[.]\", \"\"), \",\", \".\")).",
+        ),
+        (
+            "id,name,len\nA1,x,\"1,5\"\nA2,z,\"2,25\"\n",
+            "(1.5 for 1,5), or convert them in the query, such as with \
+             xsd:decimal(REPLACE(STR(?value), \",\", \".\")).",
+        ),
+    ] {
+        let base = start();
+        let (code, body) = post(&base, "/kg/import?name=t.csv", file.as_bytes());
+        assert_eq!(code, 201, "{body}");
+        let upload: Value = serde_json::from_str(&body).unwrap();
+        let warning = upload["warnings"][0].as_str().unwrap();
+        assert!(
+            warning.starts_with("Numbers with a decimal comma in len: ") && warning.ends_with(says),
+            "{warning}"
+        );
+    }
+    assert_eq!(
+        ask(
+            &start(),
+            "PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> SELECT (xsd:decimal(REPLACE(REPLACE(STR('1.234,56'), \"[.]\", \"\"), \",\", \".\")) AS ?n) {}"
+        )
+        .lines()
+        .nth(1)
+        .map(str::trim),
+        Some("1234.56")
+    );
     // Between commas it may be a thousand; other text is no number.
-    for file in ["id,n\nA,\"1,234\"\n", "id;n\nA;1,5\nB;n/a\n"] {
+    for file in [
+        "id,n\nA,\"1,234\"\n",
+        "id;n\nA;1,5\nB;n/a\n",
+        "id,n\nA,\"x, y\"\nB,\"1,5\"\n",
+    ] {
         let base = start();
         let (code, body) = post(&base, "/kg/import?name=c.csv", file.as_bytes());
         assert_eq!(code, 201, "{body}");

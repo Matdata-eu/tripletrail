@@ -323,14 +323,18 @@ or the order of an array with repeated values, is named above the triples.
 The cells of a CSV file may be separated by commas, semicolons or tabs: the page finds out from the
 first row, shows it beside the file's name (**Cells separated by**), and drafts the query again when
 you choose another.
-Numbers with a decimal comma stay text, which cannot be compared or added up. For a file with `;` or
-tabs between the cells the page names their columns. Write them with a point in the file, or convert
+Numbers with a decimal comma (`23,689`, `1.234,56`) stay text, which cannot be compared or added up,
+and the page names their columns. In a file with commas between the cells, `"1,234"` may also be a
+thousand, so there it does so only for numbers that can't be, such as `"1,5"`. Write them with a point in the file, or convert
 them in the query: `xsd:decimal(REPLACE(STR(?km), ",", "."))`.
 Edit the query, **Preview** the triples it makes, and **Add to the graph** puts them in the
 named graph you give.
 
 In a spreadsheet (`.xlsx`, `.xls`, `.ods` and the like), the first row of each sheet names its
-columns. A workbook with several sheets gives a class for each, named after the sheet.
+columns. A workbook with several sheets gives a class for each, named after the sheet. Dates and
+times are what they are in the sheet: `07:30` is an `xsd:time`, a column of days has `xsd:date`
+values, and a column with times too has `xsd:dateTime` values. They have no time zone, as a sheet
+has none.
 
 A shapefile goes in as a zip of its files: at least the `.shp`, `.shx` and `.dbf`, the
 `.prj` that names its coordinate system, and the `.cpg` that names the encoding of its text. Each record becomes a feature with its attributes

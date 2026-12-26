@@ -4526,8 +4526,9 @@ dataset answers 405.
   Facade-X options (by default `csv.headers=true` for `.csv` and `.tsv`, with the separator the
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
   a tab, or `%2C` for commas in a `.tsv`, #1733;
-  `spreadsheet.headers=true,spreadsheet.align-headers=true` for `.xlsx`, `.xlsm`, `.xlsb`, `.xls`
-  and `.ods`: the first row of each sheet names its columns, #2028;
+  `spreadsheet.headers=true,spreadsheet.align-headers=true,spreadsheet.typed-dates=true` for
+  `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods`: the first row of each sheet names its columns,
+  #2028, and dates and times keep their type, without a time zone, #2216;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
   Of an archive, `file` names the file in it to read. Without it, a zip or tar with Shapefiles
@@ -4539,7 +4540,8 @@ dataset answers 405.
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
   `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
   coordinate system that is [not known](facade-x.md#coordinate-systems), the columns of a CSV
-  file with `;` or tabs whose numbers have a decimal comma (they stay text, #2014), and what the
+  file whose numbers have a decimal comma, such as `23,689` or `1.234,56` (they stay text, #2014;
+  in a file with commas between its cells only numbers that can't be thousands, #2279), and what the
   drafted lift does not keep), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
   The lift is drafted from the first records of the file: at most 1,000 rows of a table, items
@@ -6115,8 +6117,8 @@ curl http://localhost:7878/kg/api/openapi.json
     answer reports `columns` (each column's key), `created`, `updated`, `rejected`, `flagged`
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
     id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
-    `warnings` names the columns of a `;` separated file whose numbers have a decimal comma
-    (`23,689`): a key of numbers refuses them, a key of text keeps them as text (#2014).
+    `warnings` names the columns whose numbers have a decimal comma (`23,689`, `1.234,56`; in a
+    file separated by commas only numbers that can't be thousands): a key of numbers refuses them, a key of text keeps them as text (#2014).
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
     A column of a link (a key whose values are records of another dataset) takes their IRIs,
     or (#1495) `{"key": "from", "match": "code"}`: each value (each of several, separated by
