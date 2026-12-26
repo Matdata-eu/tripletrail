@@ -1131,6 +1131,9 @@ version by name. No change to the store format is planned between this candidate
   of SHACL rules, no longer makes writes to the dataset, and the reads after them, wait for it.
 - `geof:asDGGS` and `st:ST_H3Cells` keep to the timeout and the memory of a query for many areas that
   overlap.
+- After an upgrade, a browser loads the new version's query editor, map and table libraries at once.
+  It could keep those of the old version for up to 24 hours, and the Query page then showed the
+  result of an update as raw HTML (#2430).
 
 ## 0.7.0 - 2026-12-23
 

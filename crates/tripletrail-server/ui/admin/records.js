@@ -30,7 +30,8 @@
 "use strict";
 
 window.TripleTrailRecords = (function () {
-  const VENDOR = "/$/ui/vendor/";
+  // The page names the address of this version's files (#2430).
+  const vendor = (path) => document.documentElement.dataset.assets + "vendor/" + path;
   /** Rows a grid page holds: one of SIZES, the one picked last kept in the browser (#1217). */
   const SIZES = [25, 50, 100, 500];
   const SIZE_KEY = "tripletrail-records-page-size";
@@ -88,7 +89,7 @@ window.TripleTrailRecords = (function () {
       document.head.insertBefore(l, document.querySelector('link[rel="stylesheet"]'));
     }));
   }
-  const tabulator = () => Promise.all([script(VENDOR + "tabulator/tabulator.min.js"), css(VENDOR + "tabulator/tabulator.min.css")]);
+  const tabulator = () => Promise.all([script(vendor("tabulator/tabulator.min.js")), css(vendor("tabulator/tabulator.min.css"))]);
 
   // ---------- the link ----------
   function writeLink() {
