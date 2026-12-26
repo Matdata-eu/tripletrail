@@ -373,12 +373,12 @@ fn clip_to(g: &Geometry<f64>, r: Rect<f64>, first: bool) -> Vec<Geometry<f64>> {
     let mut out = Vec::new();
     let polys = polygons_of(g);
     if !polys.is_empty() {
-        let m = MultiPolygon(polys).intersection(&rp);
+        let m = crate::effort::intersection(&MultiPolygon(polys), &rp);
         out.extend(m.0.into_iter().map(Geometry::Polygon));
     }
     let lines = lines_of(g);
     if !lines.is_empty() {
-        let m = rp.clip(&MultiLineString(lines), false);
+        let m = crate::effort::clip(&rp, &MultiLineString(lines), false);
         out.extend(m.0.into_iter().map(Geometry::LineString));
     }
     // A point on the line between the halves goes to the second half.
@@ -1715,7 +1715,11 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            boolean(a.geometry.relate(&b.geometry).matches("T**FF*FF*").ok()?)
+            boolean(
+                crate::effort::relate(&a.geometry, &b.geometry)
+                    .matches("T**FF*FF*")
+                    .ok()?,
+            )
         }),
     );
     add(

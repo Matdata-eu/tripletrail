@@ -14,8 +14,8 @@ use crate::postgis_processing::{
 };
 use geo::line_measures::{Distance, Euclidean, Length};
 use geo::{
-    BooleanOps, BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection, Line,
-    LineString, MapCoords, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Rect,
+    BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection, Line, LineString,
+    MapCoords, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Rect,
 };
 use oxigraph::model::Term;
 use std::sync::Arc;
@@ -1121,19 +1121,19 @@ fn wrap_x(g: &Geometry<f64>, wrap: f64, shift: f64) -> Geometry<f64> {
     let mut out: Vec<Geometry<f64>> = Vec::new();
     if !polys.is_empty() {
         let mp = MultiPolygon(polys);
-        let a = mp.intersection(&MultiPolygon(vec![moving.clone()]));
-        let b = mp.intersection(&MultiPolygon(vec![staying.clone()]));
+        let a = crate::effort::intersection(&mp, moving);
+        let b = crate::effort::intersection(&mp, staying);
         let moved = match mv(Geometry::MultiPolygon(a)) {
             Geometry::MultiPolygon(m) => m,
             _ => unreachable!(),
         };
-        let u = moved.union(&b);
+        let u = crate::effort::union(&moved, &b);
         out.extend(u.0.into_iter().map(Geometry::Polygon));
     }
     if !lines.is_empty() {
         let ml = MultiLineString(lines);
-        let a = moving.clip(&ml, false);
-        let b = staying.clip(&ml, false);
+        let a = crate::effort::clip(moving, &ml, false);
+        let b = crate::effort::clip(staying, &ml, false);
         out.extend(b.0.into_iter().map(Geometry::LineString));
         out.extend(a.0.into_iter().map(|l| mv(Geometry::LineString(l))));
     }

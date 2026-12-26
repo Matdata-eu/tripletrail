@@ -10,6 +10,7 @@ use crate::literal::Geom;
 use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::relate::IntersectionMatrix;
 use geo::{BoundingRect, Coord, Geometry, Intersects, Line, LineString, Point, Relate};
+use std::cell::OnceCell;
 use std::str::FromStr;
 use std::sync::LazyLock;
 
@@ -333,12 +334,12 @@ pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     let (na, nb) = (a.geometry.coords_count(), b.geometry.coords_count());
     if na.max(nb) >= PREPARE_COORDS {
         return if na >= nb {
-            with_graph(a, |g| g.relate(&b.geometry))
+            with_graph(a, &b.geometry).unwrap_or_else(crate::effort::apart)
         } else {
-            transpose(with_graph(b, |g| g.relate(&a.geometry)))
+            with_graph(b, &a.geometry).map_or_else(crate::effort::apart, transpose)
         };
     }
-    a.geometry.relate(&b.geometry)
+    crate::effort::relate(&a.geometry, &b.geometry)
 }
 
 /// Geometries with at least this many coordinates keep their topology graph for `relate`.
@@ -346,7 +347,12 @@ const PREPARE_COORDS: usize = 256;
 /// Topology graphs kept per thread.
 const GRAPHS_KEPT: usize = 8;
 
-type Graph = geo::PreparedGeometry<'static, Geometry<f64>>;
+/// The topology graph of a geometry, made when it is first needed, and how often its segments cross.
+struct Graph {
+    geometry: Geometry<f64>,
+    crossings: OnceCell<usize>,
+    graph: OnceCell<geo::PreparedGeometry<'static, Geometry<f64>>>,
+}
 
 thread_local! {
     /// The topology graphs of the large geometries this thread related last, by address
@@ -358,23 +364,34 @@ thread_local! {
     static GRAPHS: std::cell::RefCell<Vec<(usize, Graph)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn with_graph(g: &Geom, f: impl FnOnce(&Graph) -> IntersectionMatrix) -> IntersectionMatrix {
+/// `g.relate(other)`, unless it takes more than the query may hold ([`crate::effort`]).
+fn with_graph(g: &Geom, other: &Geometry<f64>) -> Option<IntersectionMatrix> {
     let key = std::ptr::from_ref(g) as usize;
     GRAPHS.with_borrow_mut(|graphs| {
         let at = graphs
             .iter()
-            .position(|(k, p)| *k == key && *p.geometry() == g.geometry);
+            .position(|(k, p)| *k == key && p.geometry == g.geometry);
         let at = match at {
             Some(i) => i,
             None => {
                 if graphs.len() == GRAPHS_KEPT {
                     graphs.remove(0);
                 }
-                graphs.push((key, geo::PreparedGeometry::from(g.geometry.clone())));
+                let graph = Graph {
+                    geometry: g.geometry.clone(),
+                    crossings: OnceCell::new(),
+                    graph: OnceCell::new(),
+                };
+                graphs.push((key, graph));
                 graphs.len() - 1
             }
         };
-        f(&graphs[at].1)
+        let kept = &graphs[at].1;
+        crate::effort::may_relate(&kept.geometry, other, Some(&kept.crossings)).then(|| {
+            kept.graph
+                .get_or_init(|| kept.geometry.clone().into())
+                .relate(other)
+        })
     })
 }
 

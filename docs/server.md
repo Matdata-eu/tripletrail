@@ -3681,7 +3681,10 @@ version.
   each different text once, until the query ends. One value (a string, an IRI or a geometry's
   text) may take a quarter of the limit, at least 16 MiB and at most 256 MiB, and 256 MiB
   without a limit: a query that computes a longer one fails with 400 ("computes a value longer
-  than the limit"), also when a `COALESCE` would replace it. Without the option,
+  than the limit"), also when a `COALESCE` would replace it. One operation on two large geometries
+  (a relation, an overlay such as `geof:intersection`, a buffer) is refused before it starts, with
+  the 503 above, when their segments cross so often that it would pass the limit, or 1 GiB.
+  Without the option,
   id joins take up to 1 GB and the evaluator has no limit, as
   before. On a shared server with many concurrent queries, a lower value caps what each
   query takes before its timeout. Raise it for ETL queries with

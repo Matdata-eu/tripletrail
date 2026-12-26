@@ -6,11 +6,12 @@
 //! outside the second, and a union or symmetric difference of inputs of different dimensions is
 //! a collection of the higher-dimensional input and the parts of the other outside it.
 
+use crate::cancel;
 use crate::fast::{Position, Prepared, position_on_line};
 use crate::literal::Geom;
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::orient::Direction;
-use geo::{BooleanOps, Coord, Geometry, GeometryCollection, LineString};
+use geo::{Coord, Geometry, GeometryCollection, LineString};
 use geo::{MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,10 +235,11 @@ fn point_in_areas(prepared: Option<&Prepared>, p: Point<f64>) -> bool {
 }
 
 fn point_on_lines(lines: &MultiLineString<f64>, p: Point<f64>) -> bool {
-    lines
-        .0
-        .iter()
-        .any(|l| position_on_line(l, p.0) != Position::Exterior)
+    !cancel::stopped()
+        && lines
+            .0
+            .iter()
+            .any(|l| position_on_line(l, p.0) != Position::Exterior)
 }
 
 /// The parts of `a` along `b`'s segments (`inside`), or off them: each segment of `a` is cut
@@ -258,7 +260,7 @@ fn line_overlaps(
     for l in &a.0 {
         for s in l.lines() {
             let len2 = (s.end.x - s.start.x).powi(2) + (s.end.y - s.start.y).powi(2);
-            if len2 == 0.0 {
+            if len2 == 0.0 || cancel::stopped() {
                 continue;
             }
             let along = |c: Coord<f64>| {
@@ -323,10 +325,16 @@ fn line_overlaps(
     out
 }
 
+/// What a crossing point takes, also in the text of the result.
+const CROSSING: usize = 100;
+
 /// Crossing points of two sets of lines, without the points on their shared segments.
 fn crossings(a: &MultiLineString<f64>, b: &MultiLineString<f64>) -> Vec<Point<f64>> {
     let mut out = Vec::new();
     for s in a.0.iter().flat_map(|l| l.lines()) {
+        if cancel::stopped() || !crate::effort::fits(out.len() * CROSSING) {
+            break;
+        }
         for t in b.0.iter().flat_map(|l| l.lines()) {
             if let Some(LineIntersection::SinglePoint { intersection, .. }) =
                 line_intersection(s, t)
@@ -339,9 +347,10 @@ fn crossings(a: &MultiLineString<f64>, b: &MultiLineString<f64>) -> Vec<Point<f6
 }
 
 fn on_segments(lines: &[LineString<f64>], p: Point<f64>) -> bool {
-    lines
-        .iter()
-        .any(|l| position_on_line(l, p.0) != Position::Exterior)
+    !cancel::stopped()
+        && lines
+            .iter()
+            .any(|l| position_on_line(l, p.0) != Position::Exterior)
 }
 
 /// The lines inside the polygon `area`, and those outside it, clipping only the lines that
@@ -352,7 +361,10 @@ fn clip(
     lines: &MultiLineString<f64>,
 ) -> (Vec<LineString<f64>>, Vec<LineString<f64>>) {
     let Some(p) = area.prepared() else {
-        return (m.clip(lines, false).0, m.clip(lines, true).0);
+        return (
+            crate::effort::clip(m, lines, false).0,
+            crate::effort::clip(m, lines, true).0,
+        );
     };
     let (mut inside, mut outside, mut crossing) = (Vec::new(), Vec::new(), Vec::new());
     for l in &lines.0 {
@@ -366,8 +378,8 @@ fn clip(
     }
     if !crossing.is_empty() {
         let crossing = MultiLineString(crossing);
-        inside.extend(m.clip(&crossing, false).0);
-        outside.extend(m.clip(&crossing, true).0);
+        inside.extend(crate::effort::clip(m, &crossing, false).0);
+        outside.extend(crate::effort::clip(m, &crossing, true).0);
     }
     (inside, outside)
 }
@@ -395,10 +407,10 @@ pub(crate) fn set_operation(op: SetOp, ga: &Geom, gb: &Geom) -> Option<Geometry<
     match (op, &pa, &pb) {
         (_, Areas(x), Areas(y)) => {
             let m = match op {
-                Intersection => x.intersection(y),
-                Union => x.union(y),
-                Difference => x.difference(y),
-                SymDifference => x.xor(y),
+                Intersection => crate::effort::intersection(x, y),
+                Union => crate::effort::union(x, y),
+                Difference => crate::effort::difference(x, y),
+                SymDifference => crate::effort::xor(x, y),
             };
             return Some(tidy_areas(m, x, y));
         }
@@ -468,14 +480,18 @@ pub(crate) fn set_operation(op: SetOp, ga: &Geom, gb: &Geom) -> Option<Geometry<
         // Points against points.
         (_, Points(x), Points(y)) => {
             let (in_y, not_y): (Vec<Point<f64>>, Vec<Point<f64>>) =
-                x.iter().partition(|p| y.contains(p));
+                x.iter().partition(|p| !cancel::stopped() && y.contains(p));
             out.points = match op {
                 Intersection => in_y,
                 Difference => not_y,
                 Union => x.iter().chain(y).copied().collect(),
                 SymDifference => not_y
                     .into_iter()
-                    .chain(y.iter().filter(|p| !x.contains(p)).copied())
+                    .chain(
+                        y.iter()
+                            .filter(|p| !cancel::stopped() && !x.contains(p))
+                            .copied(),
+                    )
                     .collect(),
             };
         }

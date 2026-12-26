@@ -176,6 +176,10 @@ version the rest of the workspace uses).
    of a `MINUS`, where only the limits did.
 29. **A `SERVICE` call that ended with its query did not fail** (`src/eval.rs`): the query ends as
    cancelled, also with `SILENT`, which stands for a call that failed.
+30. **A custom function can keep to the query's memory** (`src/eval.rs`):
+   `custom_function_memory_left` tells a function that is being called how much the query may
+   still hold, and `custom_function_out_of_memory` ends the query with the memory error, whatever
+   the expression around the call does.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

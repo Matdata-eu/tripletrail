@@ -4,8 +4,8 @@ use crate::literal::{Crs, Geom, parse_wkt_literal, wkt_literal};
 use geo::algorithm::dimensions::Dimensions;
 use geo::line_measures::{Distance, Euclidean, Geodesic, InterpolateLine, Length};
 use geo::{
-    Area, BoundingRect, Buffer, Centroid, Closest, ClosestPoint, ConvexHull, Coord, GeodesicArea,
-    Geometry, HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Relate, Simplify,
+    Area, BoundingRect, Centroid, Closest, ClosestPoint, ConvexHull, Coord, GeodesicArea, Geometry,
+    HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Simplify,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, Term};
@@ -167,7 +167,7 @@ impl LocalMercator {
 /// The parts of a plane buffer. Each part of a widening one holds a circle of radius `r`:
 /// smaller ones are slivers that rounding leaves along nearly straight lines.
 fn buffer_parts(g: &Geometry<f64>, r: f64) -> geo::MultiPolygon<f64> {
-    let mut parts = g.buffer(r);
+    let mut parts = crate::effort::buffer(g, r);
     if r > 0.0 {
         parts.0.retain(|p| p.unsigned_area() > r * r);
     }
@@ -649,7 +649,10 @@ pub(crate) fn full(g: &Geom) -> Option<std::borrow::Cow<'_, Geom>> {
 /// The distance in the plane of the coordinates, in their unit; `None`, no value, when either
 /// geometry is empty, as in PostGIS (#2276).
 pub(crate) fn plane_distance(a: &Geom, b: &Geom) -> Option<f64> {
-    Some(Euclidean.distance(&full(a)?.geometry, &full(b)?.geometry))
+    Some(crate::effort::distance(
+        &full(a)?.geometry,
+        &full(b)?.geometry,
+    ))
 }
 
 /// Whether a distance test between `a` and `b` is false because one of them is empty: nothing
@@ -693,7 +696,7 @@ pub(crate) fn metric_distance(a: &Geom, b: &Geom) -> Option<f64> {
                 x: (ra.min().x.min(rb.min().x) + ra.max().x.max(rb.max().x)) / 2.0,
                 y: (lo + hi) / 2.0,
             });
-            let planar = Euclidean.distance(&plane.forward(a), &plane.forward(b));
+            let planar = crate::effort::distance(&plane.forward(a), &plane.forward(b));
             // The plane is an affine map: geometries that meet in it meet. In a small box it
             // is within a millimetre (`drift` is twice the scale change over the whole span,
             // a point is at most half the span from the middle: a quarter of it); otherwise,
@@ -1196,7 +1199,11 @@ pub fn function_table() -> FunctionTable {
             };
             let (a, b) = (geom(a)?, geom(b)?);
             let b = aligned(&a, &b)?;
-            boolean(a.geometry.relate(&b.geometry).matches(p.value()).ok()?)
+            boolean(
+                crate::effort::relate(&a.geometry, &b.geometry)
+                    .matches(p.value())
+                    .ok()?,
+            )
         }),
     );
 

@@ -1,7 +1,7 @@
 use crate::cost::{self, Estimator};
 use crate::index::{IndexedPredicates, Search, SpatialIndex};
 use crate::sweep;
-use geo::BoundingRect;
+use geo::{BoundingRect, CoordsIter};
 use oxigraph::model::{Literal, NamedNode, Term};
 use oxigraph::sparql::Variable;
 use rstar::AABB;
@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::{
-    Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, ST, geom_predicate, is_supported_crs,
+    Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, ST, cancel, geom_predicate, is_supported_crs,
     mixed_crs_notes, parse_wkt_literal, strict_crs,
 };
 use tripletrail_store::{IdRows, TermId};
@@ -253,6 +253,10 @@ pub trait SpatialContext: Sync {
     /// Checked between candidate tests, so it must be cheap.
     fn cancelled(&self) -> bool {
         false
+    }
+    /// [`SpatialContext::cancelled`] for a test that takes long on its own, on any thread.
+    fn stop_check(&self) -> Option<cancel::Check> {
+        None
     }
     /// How many objects of `predicate` are not geometry literals, if known (cached by the
     /// store side; `None`, the default, if not). The nearest-neighbour path takes geometries
@@ -609,6 +613,30 @@ struct Plan {
     /// The FILTER conjunct this plan tests, dropped from the FILTER when the candidates the
     /// plan puts in a `VALUES` block were all tested exactly.
     conjunct: Expression,
+    /// What a test of large geometries keeps to; set by the [`Rewriter`].
+    effort: Option<Effort>,
+}
+
+/// What one test between large geometries stops at: the query's end, and the memory it may
+/// hold. The query fails with the memory error when a test would have taken more.
+#[derive(Clone)]
+struct Effort {
+    control: cancel::Control,
+    budget: Arc<cancel::Budget>,
+}
+
+impl Effort {
+    /// Two geometries with fewer coordinates than this take too little to look at.
+    const LARGE: usize = 200;
+
+    fn new(ctx: &dyn SpatialContext) -> Self {
+        // Without a limit, only a test past what any may take is refused.
+        let limit = ctx.query_memory().unwrap_or(usize::MAX - 1);
+        let budget = cancel::Budget::new(limit);
+        let check = ctx.stop_check().unwrap_or_else(|| Arc::new(|| false));
+        let control = cancel::Control::new(check).with_budget(Arc::clone(&budget));
+        Self { control, budget }
+    }
 }
 
 enum Shape {
@@ -648,7 +676,7 @@ impl Plan {
             Slot::Const(_, g) => g.as_deref(),
         };
         let (a, b) = (geometry(&self.args[0])?, geometry(&self.args[1])?);
-        let v = (self.pred)(a, b, &self.extra)?;
+        let v = self.value(a, b)?;
         match self.cmp {
             Cmp::True => v == 1.0,
             Cmp::Less(d) => v < d,
@@ -695,7 +723,23 @@ impl Plan {
             }
         }
         let (a, b) = (geometry(&self.args[0], g)?, geometry(&self.args[1], g)?);
-        (self.pred)(a, b, &self.extra)
+        self.value(a, b)
+    }
+
+    fn value(&self, a: &Geom, b: &Geom) -> Option<f64> {
+        let test = || (self.pred)(a, b, &self.extra);
+        match &self.effort {
+            Some(effort)
+                if a.geometry.coords_count() + b.geometry.coords_count() >= Effort::LARGE =>
+            {
+                // Once a test was refused, the query fails: the others need not run.
+                if effort.budget.is_over() {
+                    return None;
+                }
+                cancel::scope(Some(effort.control.clone()), test)
+            }
+            _ => test(),
+        }
     }
 
     /// Whether the test can hold between geometries in different coordinate spaces: a
@@ -935,6 +979,7 @@ fn plans(expr: &Expression, out: &mut Vec<Plan>) {
                         cmp: Cmp::True,
                         geof: iri.starts_with(GEOF),
                         conjunct: expr.clone(),
+                        effort: None,
                     });
                 }
                 return;
@@ -958,6 +1003,7 @@ fn plans(expr: &Expression, out: &mut Vec<Plan>) {
                     cmp: Cmp::True,
                     geof: false,
                     conjunct: expr.clone(),
+                    effort: None,
                 });
             }
         }
@@ -1032,6 +1078,7 @@ fn distance_plan(call: &Expression, bound: &Expression, cmp: fn(f64) -> Cmp) -> 
         geof: iri.starts_with(GEOF),
         // Set by `plans` to the comparison; a nearest-neighbour plan has none.
         conjunct: call.clone(),
+        effort: None,
     })
 }
 
@@ -2555,6 +2602,7 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
 
 struct Rewriter<'a> {
     ctx: &'a dyn SpatialContext,
+    effort: Effort,
     loaded: Option<Option<Arc<SpatialIndex>>>,
     stats: RewriteStats,
     /// Inside `GRAPH`, or the query has a dataset: side evaluation on the default graph would
@@ -2660,9 +2708,20 @@ const MIN_REUSE: usize = 4;
 const FEW_RATIO: f64 = 50.0;
 
 impl<'a> Rewriter<'a> {
+    /// What was done, once the whole query is rewritten.
+    fn finish(self) -> RewriteStats {
+        let mut stats = self.stats;
+        if self.effort.budget.is_over() && stats.over_memory.is_none() {
+            let limit = self.ctx.query_memory();
+            stats.over_memory = Some(limit.unwrap_or(tripletrail_geo::MOST_FOR_AN_OPERATION));
+        }
+        stats
+    }
+
     fn new(ctx: &'a dyn SpatialContext) -> Self {
         Self {
             ctx,
+            effort: Effort::new(ctx),
             loaded: None,
             stats: RewriteStats::default(),
             scoped: 0,
@@ -4060,6 +4119,9 @@ impl<'a> Rewriter<'a> {
         split_and(expr.clone(), &mut conjuncts);
         let mut found = Vec::new();
         plans(&expr, &mut found);
+        for plan in &mut found {
+            plan.effort = Some(self.effort.clone());
+        }
         // Constant tests first: they are cheaper, and their candidates narrow the joins.
         found.sort_by_key(|p| matches!(p.shape(), Some(Shape::Join { .. })));
         let mut known: HashMap<Variable, LiteralSet> = HashMap::new();
@@ -5173,7 +5235,7 @@ pub fn rewrite_query(query: Query, ctx: &dyn SpatialContext) -> (Query, RewriteS
             base_iri,
         },
     };
-    (query, r.stats)
+    (query, r.finish())
 }
 
 /// [`rewrite_query`] for the `WHERE` of a SPARQL update's `DELETE`/`INSERT` operations.
@@ -5214,7 +5276,7 @@ pub fn rewrite_update(
             operations,
             base_iri: update.base_iri,
         },
-        r.stats,
+        r.finish(),
     )
 }
 

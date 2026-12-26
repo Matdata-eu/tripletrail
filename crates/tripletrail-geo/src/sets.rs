@@ -298,7 +298,7 @@ pub fn cluster_within(geoms: &[Term], distance: Option<f64>) -> Vec<Option<i64>>
         &valid,
         |a, b| match distance {
             None => a.intersects(b),
-            Some(d) => Euclidean.distance(a, b) <= d,
+            Some(d) => crate::effort::distance(a, b) <= d,
         },
         reach,
     );
@@ -344,7 +344,7 @@ pub fn cluster_dbscan(geoms: &[Term], eps: f64, min_points: usize) -> Vec<Option
             if cancel::stopped_after(a.geometry.coords_count() + b.geometry.coords_count()) {
                 return vec![None; n];
             }
-            if Euclidean.distance(&a.geometry, &b.geometry) <= eps {
+            if crate::effort::distance(&a.geometry, &b.geometry) <= eps {
                 // An index in either list, which may have room for as many again.
                 cancel::hold(4 * size_of::<usize>());
                 neighbours[i].push(j);

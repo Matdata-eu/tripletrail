@@ -138,6 +138,11 @@ pub fn stopped_now() -> bool {
     hit
 }
 
+/// Whether this thread's work has a [`Budget`].
+pub fn has_budget() -> bool {
+    CONTROL.with(|c| c.borrow().as_ref().is_some_and(|c| c.budget.is_some()))
+}
+
 /// Counts `bytes` of results that are kept until the scope ends. `false` once the work should
 /// stop, for the budget or another reason: there is no use in keeping them then.
 pub fn hold(bytes: usize) -> bool {
