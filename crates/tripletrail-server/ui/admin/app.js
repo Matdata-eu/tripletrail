@@ -664,6 +664,7 @@
   async function chooseFiles(files) {
     adding = await Promise.all([...files].map(async (file) => ({ file, how: (await isRdf(file)) ? "rdf" : "lift" })));
     $("#upload-msg").textContent = "";
+    $("#upload-base-row").hidden = true;
     $("#upload-files").replaceChildren(...adding.map((a) => el("li", {},
       el("span", { class: "grow" }, a.file.name, el("span", { class: "muted small" }, " " + fmtBytes(a.file.size))),
       el("select", { "aria-label": "How to add " + a.file.name, onchange: (e) => { a.how = e.target.value; } },
@@ -688,6 +689,8 @@
       const quads = type === "application/n-quads" || type === "application/trig" || ext === "rete";
       const url = new URL(`/${name}/data`, location.origin);
       if (graph) url.searchParams.set("graph", graph); else if (!quads) url.searchParams.set("default", "");
+      const baseIri = $("#upload-base").value.trim();
+      if (baseIri && !$("#upload-base-row").hidden) url.searchParams.set("base", baseIri);
       const xhr = new XMLHttpRequest();
       xhr.open($("#upload-method").value, url);
       xhr.setRequestHeader("Content-Type", type);
@@ -701,7 +704,12 @@
       xhr.onload = () => {
         bar.hidden = true;
         if (xhr.status < 300) done(((performance.now() - started) / 1000).toFixed(1));
-        else failed(new Error(`${file.name} failed (${xhr.status}): ${xhr.responseText}`));
+        else if (xhr.status === 400 && xhr.responseText.includes("no base address")) {
+          // Relative IRIs (#2254): the field for their base address shows when a file needs it.
+          $("#upload-base-row").hidden = false;
+          $("#upload-base").focus();
+          failed(new Error(`${file.name} has relative IRIs and no base address of its own. Give one under "Base address" and add the file again.`));
+        } else failed(new Error(`${file.name} failed (${xhr.status}): ${xhr.responseText}`));
       };
       xhr.onerror = () => { bar.hidden = true; failed(new Error(file.name + ": the upload failed: the connection was lost.")); };
       xhr.send(file);

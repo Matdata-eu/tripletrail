@@ -170,6 +170,10 @@ enum Command {
         /// name, so --graph does not go with it.
         #[arg(long, value_name = "IRI", conflicts_with = "graph")]
         from_graph: Option<String>,
+        /// The base IRI that relative IRIs in the files are resolved against, for files that
+        /// name none themselves (such as RDF/XML with `rdf:ID` and no `xml:base`).
+        #[arg(long, value_name = "IRI")]
+        base: Option<String>,
         #[command(flatten)]
         parquet: ParquetArgs,
         /// Memory a load may use to sort its quads (e.g. 32G; suffixes K, M, G, T). A
@@ -207,6 +211,10 @@ enum Command {
     /// written to a named graph of an on-disk dataset, which they replace, or from files to a
     /// file.
     Entail {
+        /// The base IRI that relative IRIs in the files are resolved against, for files that
+        /// name none themselves (such as RDF/XML with `rdf:ID` and no `xml:base`).
+        #[arg(long, value_name = "IRI")]
+        base: Option<String>,
         /// Data files, loaded in memory (without `--location`).
         #[arg(long = "data", num_args = 1..)]
         data: Vec<PathBuf>,
@@ -237,6 +245,10 @@ enum Command {
     /// infer nothing new, and writes the inferred triples to a file, or to a named graph of
     /// an on-disk dataset with `--into`.
     Infer {
+        /// The base IRI that relative IRIs in the files are resolved against, for files that
+        /// name none themselves (such as RDF/XML with `rdf:ID` and no `xml:base`).
+        #[arg(long, value_name = "IRI")]
+        base: Option<String>,
         /// Data files, loaded in memory into the default graph, or into `--data-graph`.
         #[arg(long = "data", num_args = 1..)]
         data: Vec<PathBuf>,
@@ -500,6 +512,10 @@ enum Command {
     /// shapes come from files (loaded in memory), or from the graphs of an on-disk dataset.
     /// Exits with status 1 when the data does not conform.
     Validate {
+        /// The base IRI that relative IRIs in the files are resolved against, for files that
+        /// name none themselves (such as RDF/XML with `rdf:ID` and no `xml:base`).
+        #[arg(long, value_name = "IRI")]
+        base: Option<String>,
         /// Data files, loaded in memory into the default graph, or into `--data-graph`
         /// (format from the extension).
         #[arg(long = "data", num_args = 1..)]
@@ -576,6 +592,10 @@ enum Command {
         a: PathBuf,
         /// The second dataset.
         b: PathBuf,
+        /// The base IRI that relative IRIs in the files are resolved against, for files that
+        /// name none themselves (such as RDF/XML with `rdf:ID` and no `xml:base`).
+        #[arg(long, value_name = "IRI")]
+        base: Option<String>,
         /// Storage of the on-disk datasets.
         #[arg(long, value_enum, default_value_t = StoreKind::TripleTrail)]
         store: StoreKind,
@@ -714,6 +734,10 @@ struct SourceArgs {
     /// `--data a.ttl b.nq` or `--data a.ttl --data b.nq`. Blank node labels are each file's own.
     #[arg(long = "data", num_args = 1..)]
     data: Vec<PathBuf>,
+    /// The base IRI that relative IRIs in the `--data` files are resolved against, for files
+    /// that name none themselves (such as RDF/XML with `rdf:ID` and no `xml:base`).
+    #[arg(long, value_name = "IRI")]
+    base: Option<String>,
     /// Make the default graph the union of all graphs.
     #[arg(long)]
     union_default_graph: bool,
@@ -731,6 +755,7 @@ impl SourceArgs {
             dataset: &self.dataset,
             store: self.store,
             data: &self.data,
+            base: self.base.as_deref(),
             union_default_graph: self.union_default_graph,
             text_properties: &self.text_properties,
         }
@@ -2511,7 +2536,7 @@ fn load_file_with(
         return Err("GeoParquet needs the geoparquet feature".into());
     }
     let parser = |format| -> Result<RdfParser> {
-        let parser = RdfParser::from_format(format);
+        let parser = offline::rdf_parser(format)?;
         Ok(match graph {
             Some(g) => parser.with_default_graph(NamedNode::new(g)?),
             None => parser,
@@ -2523,7 +2548,10 @@ fn load_file_with(
         || (format.is_none() && is_rete_file(path).map_err(|e| file_error(path, e))?);
     let started = std::time::Instant::now();
     // Of several files, the error says which one is wrong (#1579).
-    let in_file = |e: tripletrail::Error| format!("{}: {e}", path.display());
+    let in_file = |e: tripletrail::Error| {
+        let e = tripletrail_server::rdf_formats::read_error(e, "--base IRI");
+        format!("{}: {e}", path.display())
+    };
     match format {
         _ if rete => {
             let rete = tripletrail_server::rete::Rete::open(path)
@@ -4663,6 +4691,7 @@ fn run() -> Result<()> {
             dataset,
             graph,
             from_graph,
+            base,
             parquet,
             memory_limit,
             render_wkt,
@@ -4670,6 +4699,7 @@ fn run() -> Result<()> {
             verbose,
             files,
         } => {
+            offline::set_base(base)?;
             // A directory of the location that `serve` could reach (#1333), and never outside it.
             tripletrail_server::check_dataset_name(&dataset)
                 .map_err(|e| format!("--dataset: {e}"))?;
@@ -4714,24 +4744,29 @@ fn run() -> Result<()> {
             Ok(())
         }
         Command::Entail {
+            base,
             data,
             location,
             dataset,
             into,
             output,
             regime,
-        } => entail(
-            &data,
-            location.as_deref(),
-            &dataset,
-            &into,
-            output.as_deref(),
-            match regime {
-                EntailRegime::Rdfs => tripletrail::store::entail::Regime::Rdfs,
-                EntailRegime::OwlRl => tripletrail::store::entail::Regime::OwlRl,
-            },
-        ),
+        } => {
+            offline::set_base(base)?;
+            entail(
+                &data,
+                location.as_deref(),
+                &dataset,
+                &into,
+                output.as_deref(),
+                match regime {
+                    EntailRegime::Rdfs => tripletrail::store::entail::Regime::Rdfs,
+                    EntailRegime::OwlRl => tripletrail::store::entail::Regime::OwlRl,
+                },
+            )
+        }
         Command::Infer {
+            base,
             data,
             shapes,
             location,
@@ -4748,6 +4783,7 @@ fn run() -> Result<()> {
             verbose,
             provenance,
         } => {
+            offline::set_base(base)?;
             match &location {
                 None if shapes.is_empty() => {
                     return Err("give --shapes files, or --location with --shapes-graph".into());
@@ -5327,6 +5363,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Command::Validate {
+            base,
             data,
             shapes,
             lookup,
@@ -5339,6 +5376,7 @@ fn run() -> Result<()> {
             report,
             stats,
         } => {
+            offline::set_base(base)?;
             match &location {
                 None if shapes.is_empty() => {
                     return Err("give --shapes files, or --location with --shapes-graph".into());
@@ -5504,11 +5542,13 @@ fn run() -> Result<()> {
         Command::Diff {
             a,
             b,
+            base,
             store,
             format,
             added,
             removed,
         } => {
+            offline::set_base(base)?;
             let a = read_canonical(std::slice::from_ref(&a), store)?;
             let b = read_canonical(std::slice::from_ref(&b), store)?;
             let diff = tripletrail::canon::diff(&a, &b);

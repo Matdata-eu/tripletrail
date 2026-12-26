@@ -248,6 +248,10 @@
         <select id="upload-method" aria-label="How RDF is added"><option value="POST">Add</option><option value="PUT">Replace graph</option></select>
         <button class="btn primary" id="upload-btn" type="button">Add</button>
       </div>
+      <label class="field" id="upload-base-row" hidden>Base address
+        <input type="text" id="upload-base" placeholder="https://example.org/model" aria-describedby="upload-base-hint">
+        <span class="small muted" id="upload-base-hint">The names in the file are relative, such as #_B1. The address is put before them.</span>
+      </label>
       <progress id="upload-progress" max="1" value="0" hidden></progress>
       <p class="small" id="upload-msg"></p>
     </div>
