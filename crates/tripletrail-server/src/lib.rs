@@ -6536,6 +6536,7 @@ fn unreadable(error: &impl std::fmt::Display) -> HttpError {
 /// `DELETE` remove only the quads the caller sees of it, and all of it goes through the checks
 /// of updates under row rules ([`Engine::write_graph_rows`]). A graph with nothing visible in
 /// it is absent: `DELETE` answers 404, and a write to it 201.
+#[allow(clippy::too_many_arguments)]
 fn graph_store_rows(
     engine: &Engine,
     request: &mut Request,
