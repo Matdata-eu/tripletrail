@@ -1379,6 +1379,7 @@ impl Engine {
                 }
                 (stats, None)
             });
+            let _limit = self.limit_entailment();
             let loaded = self.store().load_quad_batches(rx);
             (
                 loaded,

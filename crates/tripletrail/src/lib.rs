@@ -4507,6 +4507,7 @@ impl Engine {
             _reading = self.reading();
             write(t, filter)
         };
+        let _limit = self.limit_entailment();
         let result = tripletrail_store::table_scope(|| store.write_guarded(Some(guard), write));
         match result {
             Ok(changes) => {
@@ -4585,6 +4586,7 @@ impl Engine {
             let pattern = equality::rewrite(pattern, &resource);
             Ok(bind::rewrite(pattern, Some(needed), run)?.0)
         };
+        let _limit = self.limit_entailment();
         let result = self.store.update_with(
             plan::plan_update(update),
             // The services read the graphs of the operation that calls them (#2033).
@@ -4652,6 +4654,7 @@ impl Engine {
                 "Following a write-ahead log needs the tripletrail store".to_owned(),
             ));
         };
+        let _limit = self.limit_entailment();
         let mut _reading = None;
         let ((), applied) = store
             .transaction_from_leader(|t| {
@@ -4676,6 +4679,7 @@ impl Engine {
                 "Changing quads one by one needs the tripletrail store".to_owned(),
             ));
         };
+        let _limit = self.limit_entailment();
         let mut _reading = None;
         let ((), applied) = store
             .transaction_with_changes(|t| {
@@ -4721,13 +4725,16 @@ impl Engine {
         }
         // The engine's cancellation (a pipeline step's timeout, say) stops it (#647): the
         // graph then stays as it was.
+        let _limit = self.limit_entailment();
         let mut _reading = None;
         let (count, changes) = store
             .transaction_with_changes(|t| {
                 _reading = self.reading();
-                Ok::<_, tripletrail_store::StoreError>(
-                    t.entail_until(into, regime, &|| self.is_cancelled()),
-                )
+                Ok::<_, tripletrail_store::StoreError>(t.entail_until(
+                    into,
+                    regime,
+                    &tripletrail_store::entail::Bounds::new(&|| self.is_cancelled()),
+                ))
             })
             .map_err(DatasetError::from)?;
         self.refresh_changes(&changes);
@@ -5826,11 +5833,20 @@ impl Engine {
         reader: impl Read,
         blank_nodes: BlankNodes,
     ) -> Result<(), Error> {
+        let _limit = self.limit_entailment();
         let result = self
             .store
             .load_with_blank_nodes(parser, reader, blank_nodes);
         self.invalidate();
         Ok(result?)
+    }
+
+    /// While it lives, the entailment that a write of this thread leads to stops with this
+    /// engine's token.
+    pub(crate) fn limit_entailment(&self) -> tripletrail_store::entail::Limited {
+        tripletrail_store::entail::stop_writes_with(self.cancellation.clone().map(|token| {
+            Arc::new(move || token.is_cancelled()) as tripletrail_store::entail::WriteCancelled
+        }))
     }
 
     /// Writes `quads` in one transaction, after emptying what `replace` names: a Graph Store
@@ -5854,6 +5870,7 @@ impl Engine {
                 return Ok(());
             }
         };
+        let _limit = self.limit_entailment();
         let mut _reading = None;
         let ((), changes) = store
             .transaction_with_changes(|t| {
@@ -5917,6 +5934,7 @@ impl Engine {
             };
             return Ok((changed, None));
         };
+        let _limit = self.limit_entailment();
         let (changed, changes) = store
             .transaction_with_changes(|t| {
                 Ok::<_, tripletrail_store::StoreError>(if added {
@@ -5971,6 +5989,7 @@ impl Engine {
         not_counted();
         let mut predicates = HashSet::new();
         let mut geometries = Vec::new();
+        let _limit = self.limit_entailment();
         let result = self.store.load_quads(quads.into_iter().inspect(|q| {
             if touches_index(q.predicate.as_ref(), &q.object) {
                 geometries.push((q.predicate.clone(), q.object.clone()));

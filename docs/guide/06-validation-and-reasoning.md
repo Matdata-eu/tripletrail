@@ -933,6 +933,10 @@ https://example.org/rail#Station
 `--owl-rl ds` does the same with the OWL 2 RL rules (equivalent classes, inverse and transitive
 properties, `owl:sameAs` and more), and `tripletrail entail --regime owl-rl` runs them once.
 
+A write that leads to more than some 10 million new triples, or whose reasoning takes longer than
+`--timeout`, is refused and changes nothing. The
+[reference](../validation-and-reasoning.md#rdfs-entailment) has the exact limits.
+
 ## Your own functions
 
 A calculation you need in many queries can be written once, as data, and called by its name.

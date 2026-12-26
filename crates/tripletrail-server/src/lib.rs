@@ -1592,6 +1592,9 @@ fn disk_full(status: u16, message: String) -> (u16, String) {
 
 impl From<tripletrail::Error> for HttpError {
     fn from(e: tripletrail::Error) -> Self {
+        if let Some(refused) = reason::not_entailed(&e) {
+            return refused;
+        }
         let message = e.to_string();
         match e {
             tripletrail::Error::Syntax(_) | tripletrail::Error::Request(_) => Self(400, message),
@@ -1644,6 +1647,13 @@ impl From<tripletrail::oxigraph::store::StorageError> for HttpError {
 
 impl From<tripletrail::store::DatasetError> for HttpError {
     fn from(e: tripletrail::store::DatasetError) -> Self {
+        let e = tripletrail::Error::Dataset(e);
+        if let Some(refused) = reason::not_entailed(&e) {
+            return refused;
+        }
+        let tripletrail::Error::Dataset(e) = e else {
+            return e.into();
+        };
         match e {
             tripletrail::store::DatasetError::Store(tripletrail::store::StoreError::ReadOnly) => {
                 Self(405, "The dataset is read-only".to_owned())
@@ -2473,6 +2483,8 @@ fn handle(state: &Arc<State>, mut request: Request) {
         .flatten();
     let _answering = stop::enter(Some(Arc::clone(&stop)));
     let mut context = Context::default();
+    // Of the request this worker answered before.
+    tripletrail::store::entail::limit_writes(None);
     // A trace left on this worker (by a panic between `enter` and `take`) is never another
     // request's.
     #[cfg(feature = "otel")]
@@ -3419,6 +3431,8 @@ pub(crate) fn use_dataset(
     let limits = limits::Limits::of(state, &entry.name);
     // Set first, so a refusal counts in the dataset's statistics.
     context.dataset = Some(Arc::clone(entry));
+    // What a write leads to in a kept entailment takes no longer than a query may.
+    tripletrail::store::entail::limit_writes(limits.timeout(None));
     context.limits = limits;
     // The store checks every commit of this request against the caller's grants too
     // (DR 0020), whatever route wrote it.
@@ -6842,6 +6856,23 @@ pub(crate) fn graph_store(
                 204
             };
             let small_up_to = match &target {
+                // A write that a kept entailment refuses leaves the data as it was: the graph
+                // is not emptied first, nor the first part of several written.
+                _ if engine.kept_entailment().is_some()
+                    && (parts.len() > 1
+                        || replace
+                            && store
+                                .quads_for_pattern(
+                                    None,
+                                    None,
+                                    None,
+                                    target.as_ref().map(GraphName::as_ref),
+                                )
+                                .next()
+                                .is_some()) =>
+                {
+                    usize::MAX
+                }
                 Some(g)
                     if replace
                         && !created

@@ -440,9 +440,10 @@ fn entailment(
     engine: &Engine,
     skip: &[&str],
     regime: tripletrail::store::entail::Regime,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Entailment, HttpError> {
     use tripletrail::store::Dataset;
+    use tripletrail::store::entail::Bounds;
     let Dataset::TripleTrail(store) = engine.store() else {
         return Err(HttpError::bad_request(
             "Reasoning needs the tripletrail store",
@@ -458,7 +459,11 @@ fn entailment(
     let into = tripletrail::oxigraph::model::NamedNodeRef::new_unchecked(ENTAILED_GRAPH);
     let done = fork
         .transaction(|t| {
-            Ok::<_, tripletrail::store::StoreError>(t.entail_until(into, regime, cancelled))
+            Ok::<_, tripletrail::store::StoreError>(t.entail_until(
+                into,
+                regime,
+                &Bounds::new(cancelled),
+            ))
         })
         .map_err(|e| HttpError::internal_error(e.to_string()))?;
     if done.is_none() {
@@ -716,4 +721,33 @@ fn result_json(r: &tripletrail::shacl::ValidationResult<'_>) -> Value {
         v["details"] = Value::Array(r.details.iter().map(result_json).collect());
     }
     v
+}
+
+/// A write that a kept entailment did not follow: `503` when it took too long, `422` when too
+/// many triples follow from it.
+pub(crate) fn not_entailed(e: &tripletrail::Error) -> Option<HttpError> {
+    use tripletrail::store::{DatasetError, StoreError, UpdateError};
+    let tripletrail::Error::Dataset(
+        DatasetError::Store(e) | DatasetError::StoreUpdate(UpdateError::Store(e)),
+    ) = e
+    else {
+        return None;
+    };
+    match e {
+        StoreError::EntailmentStopped => Some(HttpError(
+            503,
+            "The timeout ran out while the dataset's entailment was brought up to date with \
+             this write. Nothing was written"
+                .to_owned(),
+        )),
+        StoreError::EntailmentTooLarge(most) => Some(HttpError(
+            422,
+            format!(
+                "More than {most} triples would be inferred with this write. Nothing was written. \
+                 A long chain of classes, or of a transitive property, gives a number of triples \
+                 that grows with the square of its length"
+            ),
+        )),
+        _ => None,
+    }
 }
