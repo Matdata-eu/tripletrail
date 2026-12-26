@@ -3871,7 +3871,7 @@ version.
   the data as it was.
 - **Gzipped bodies**: any request may send its body gzipped, with `Content-Encoding: gzip`, as
   Fuseki takes it (#2080). The limits above hold for what it unpacks to. Without
-  `--max-upload`, a gzipped upload may unpack to 1 GiB, or to 100 times its own size if that is
+  `--max-upload`, a gzipped upload may unpack to 256 MiB, or to 100 times its own size if that is
   more. Another `Content-Encoding` (`deflate`, `br`, `zstd`) answers 415.
 - **Per-dataset limits**: `--limits FILE` (`TRIPLETRAIL_LIMITS`) sets limits per dataset, so
   one busy dataset cannot take the whole server. The JSON file has a `default` entry and one
@@ -6728,7 +6728,9 @@ Queries and updates are read as RDF4J's server reads them:
   (a blank node) is refused. A value of a variable that the query or update does not have is
   ignored. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
   refused; write `USING`, `WITH` or `GRAPH` in the update instead.
-- **Uploads.** Uploads may be gzip or zip files. Their blank nodes are new ones unless the
+- **Uploads.** Uploads may be gzip or zip files. What they unpack to, all files of a zip
+  together, is held to `--max-upload`; without it, to 256 MiB, or to 100 times the upload's size
+  if that is more. Past that the answer is 413. Their blank nodes are new ones unless the
   client sends `preserveNodeId=true`.
 - **Errors.** Errors carry RDF4J's types (`MALFORMED QUERY`, `MALFORMED DATA`, `QUERY
   EVALUATION ERROR`), which the client turns into its exceptions.

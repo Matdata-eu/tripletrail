@@ -1500,6 +1500,25 @@ fn a_workbook_is_drafted_sheet_by_sheet() {
     );
 }
 
+/// Enterprise #289: a header of very many columns is read in time, and one that names many
+/// alike is refused with the reason.
+#[test]
+fn a_file_of_very_many_columns() {
+    let base = start();
+    let row = |cell: &dyn Fn(usize) -> String| (0..100_000).map(cell).collect::<Vec<_>>().join(",");
+    let started = std::time::Instant::now();
+    let ones = row(&|_| "1".to_owned());
+    let file = format!("{}\n{ones}\n", row(&|i| format!("c{i}")));
+    let (code, body) = post(&base, "/kg/import?name=wide.csv", file.as_bytes());
+    assert_eq!(code, 201, "{body}");
+    assert!(body.contains("leaves out 99940 more"), "{body}");
+    let file = format!("{}\n{ones}\n", row(&|_| "same".to_owned()));
+    let (code, body) = post(&base, "/kg/import?name=wide.csv", file.as_bytes());
+    assert_eq!(code, 422, "{body}");
+    assert!(body.contains("too many columns"), "{body}");
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
 /// A file without records says so, rather than drafting a query that adds nothing in silence.
 #[test]
 fn a_file_without_records_says_so() {
