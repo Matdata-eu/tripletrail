@@ -2558,7 +2558,9 @@ fn handle(state: &Arc<State>, mut request: Request) {
         // The map's queries were all busy (#1544), or a dataset is still being opened
         // (#1580): a turn comes soon.
         let busy = status == 503
-            && (message == ogc::QUERIES_BUSY || message.ends_with(admin::BEING_OPENED));
+            && (message == ogc::QUERIES_BUSY
+                || message == import::FILES_BUSY
+                || message.ends_with(admin::BEING_OPENED));
         let mut reply = if problem_json && (400..500).contains(&status) {
             problem_reply(status, &message)
         } else {

@@ -22,7 +22,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tiny_http::{Method, Request};
 use tripletrail::Engine;
-use tripletrail::fx::{FxGraph, Sample, SampleSize};
+use tripletrail::fx::{Sample, SampleSize};
 use tripletrail::oxigraph::model::{GraphName, Term};
 use tripletrail::oxigraph::sparql::QueryResults;
 
@@ -251,24 +251,11 @@ pub(crate) fn route(
                     keys.insert(kind.clone(), column.as_str().map(str::to_owned));
                 }
             }
-            let reading = engine
-                .with_upload(&upload.name, Arc::clone(&upload.bytes))
-                .map_err(|e| HttpError::bad_request(e.to_string()))?;
-            let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let graph = read(&reading, &upload)?;
-            let [sample, _] = samples(&graph)?;
-            let d = crate::import_draft::draft(
-                upload.file(),
-                &upload.service(),
-                &namespace,
-                &keys,
-                &sample,
-                &graph,
-            );
+            let (d, [sample, _], read) = draft(engine, &upload, &namespace, &keys, timeout)?;
             let body = serde_json::json!({
                 "namespace": namespace,
                 "whole": sample.whole,
-                "warnings": warnings(&reading, d.warnings),
+                "warnings": warnings(read, d.warnings),
                 "kinds": d.kinds.iter().map(crate::import_draft::KindInfo::json).collect::<Vec<_>>(),
                 "query": d.query,
             });
@@ -373,27 +360,15 @@ pub(crate) fn route(
                 bytes,
                 used: Mutex::new(Instant::now()),
             };
-            let reading = engine
-                .with_upload(&upload.name, Arc::clone(&upload.bytes))
-                .map_err(|e| HttpError::bad_request(e.to_string()))?;
-            let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let graph = read(&reading, &upload)?;
-            let [sample, shown] = samples(&graph)?;
             let namespace = match params.get("namespace") {
                 Some(n) => checked_namespace(n)?,
                 None => crate::import_draft::default_namespace(upload.file()),
             };
-            let d = crate::import_draft::draft(
-                upload.file(),
-                &upload.service(),
-                &namespace,
-                &std::collections::HashMap::new(),
-                &sample,
-                &graph,
-            );
+            let keys = std::collections::HashMap::new();
+            let (d, [sample, shown], read) = draft(engine, &upload, &namespace, &keys, timeout)?;
             let id = random_id()?;
             // Such as a coordinate system that is not known (#1757).
-            let mut warnings = warnings(&reading, d.warnings);
+            let mut warnings = warnings(read, d.warnings);
             warnings.extend(commas);
             let body = serde_json::json!({
                 "id": id,
@@ -682,8 +657,9 @@ fn reads_upload(query: &str, name: &str) -> String {
 
 /// What the page says about the file: such as a coordinate system that is not known (#1757), and
 /// what the draft does not keep.
-fn warnings(reading: &Engine, drafted: Vec<String>) -> Vec<String> {
-    let mut warnings = reading.take_fx_warnings();
+/// `read` are the warnings of the file's reader.
+fn warnings(read: Vec<String>, drafted: Vec<String>) -> Vec<String> {
+    let mut warnings = read;
     warnings.extend(drafted);
     warnings
 }
@@ -754,19 +730,77 @@ fn has_named_graphs(engine: &Engine) -> Result<bool, HttpError> {
     ))
 }
 
-/// The upload's Facade-X graph.
-fn read(engine: &Engine, upload: &Upload) -> Result<FxGraph, HttpError> {
-    engine
-        .fx_graph(&upload.service())
-        .map_err(|e| HttpError(422, format!("The file cannot be read: {e}")))
+/// The files that are read for a draft at once, in the whole server: each takes a core, and memory
+/// of its own.
+const READ_AT_ONCE: usize = 2;
+/// How long a file waits for its turn. Short, as it holds one of the server's threads.
+const TURN_WAIT: Duration = Duration::from_millis(300);
+/// The answer (503, with `Retry-After`) when it got none.
+pub(crate) const FILES_BUSY: &str =
+    "Other files are being read for an import at the moment: try again in a few seconds";
+
+static READING: Mutex<usize> = Mutex::new(0);
+static READ: std::sync::Condvar = std::sync::Condvar::new();
+
+/// A turn to read a file, given back when dropped.
+struct Turn;
+
+impl Turn {
+    fn take() -> Result<Self, HttpError> {
+        let reading = READING.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut reading, _) = READ
+            .wait_timeout_while(reading, TURN_WAIT, |n| *n >= READ_AT_ONCE)
+            .unwrap_or_else(|e| e.into_inner());
+        if *reading >= READ_AT_ONCE {
+            return Err(HttpError(503, FILES_BUSY.to_owned()));
+        }
+        *reading += 1;
+        Ok(Self)
+    }
 }
 
-/// What the query is drafted from, and what is shown.
-fn samples(graph: &FxGraph) -> Result<[Sample; 2], HttpError> {
-    graph
-        .sample(&[DRAFTED, SHOWN])
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *READING.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        READ.notify_one();
+    }
+}
+
+/// Reads the upload and drafts its query: the draft, what it was drafted from and what is shown,
+/// and the warnings of the reader. It ends at the timeout, when the client left, or past the
+/// query memory.
+fn draft(
+    engine: &Engine,
+    upload: &Upload,
+    namespace: &str,
+    keys: &std::collections::HashMap<String, Option<String>>,
+    timeout: Option<Duration>,
+) -> Result<(crate::import_draft::Draft, [Sample; 2], Vec<String>), HttpError> {
+    let reading = engine
+        .with_upload(&upload.name, Arc::clone(&upload.bytes))
+        .map_err(|e| HttpError::bad_request(e.to_string()))?;
+    let _turn = Turn::take()?;
+    let (reading, _deadline) = crate::with_deadline(&reading, timeout);
+    let service = upload.service();
+    let mut drafting = crate::import_draft::Drafting::new(crate::import_draft::Source {
+        file: upload.file(),
+        service: &service,
+        namespace,
+        keys,
+    });
+    reading
+        .fx_parts(&service, &mut |part| drafting.read(part, &[DRAFTED, SHOWN]))
+        .map_err(|e| match e {
+            tripletrail::Error::Request(e) => {
+                HttpError(422, format!("The file cannot be read: {e}"))
+            }
+            e => e.into(),
+        })?;
+    let (draft, samples) = drafting.finish();
+    let samples = samples
         .try_into()
-        .map_err(|_| HttpError(500, "A sample is missing".to_owned()))
+        .map_err(|_| HttpError(500, "A sample is missing".to_owned()))?;
+    Ok((draft, samples, reading.take_fx_warnings()))
 }
 
 /// The namespace the caller gives: an absolute IRI that a SPARQL `PREFIX` can hold.

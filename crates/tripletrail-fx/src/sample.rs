@@ -36,6 +36,10 @@ impl FxGraph {
         }
     }
 
+    pub(crate) fn into_quads(self) -> Vec<Quad> {
+        self.quads
+    }
+
     /// Whether the source has several roots, as a workbook has one per sheet.
     pub(crate) fn has_roots(quads: &[Quad]) -> bool {
         quads.iter().filter(|q| is_root(q)).nth(1).is_some()

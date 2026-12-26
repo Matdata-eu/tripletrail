@@ -1173,6 +1173,9 @@ version by name. No change to the store format is planned between this candidate
 - After an upgrade, a browser loads the new version's query editor, map and table libraries at once.
   It could keep those of the old version for up to 24 hours, and the Query page then showed the
   result of an update as raw HTML (#2430).
+- The Import page's endpoint (`POST /{ds}/import`) reads a long CSV file faster and in much less
+  memory. The reading ends at `--timeout` and when the client leaves, and keeps to
+  `--query-memory`. Two files are read at once; another one gets a 503 with `Retry-After`.
 
 ## 0.7.0 - 2026-12-23
 
