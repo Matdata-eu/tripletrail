@@ -366,6 +366,10 @@ impl ServiceHandler for StService {
                     .filter(|&i| inputs[i].is_some())
                     .collect();
                 let terms: Vec<Term> = present.iter().filter_map(|&i| inputs[i].clone()).collect();
+                // Two coordinate systems in one partition: no values (#2249).
+                if !sets::one_system(&terms) {
+                    continue;
+                }
                 for (slot, v) in present.iter().zip(f(&terms)) {
                     out[*slot] = v;
                 }
@@ -457,7 +461,11 @@ impl ServiceHandler for StService {
                     None
                 };
                 let terms: Vec<Term> = inputs.iter().flatten().cloned().collect();
-                let ids = sets::cluster_within(&terms, d);
+                let ids = if sets::one_system(&terms) {
+                    sets::cluster_within(&terms, d)
+                } else {
+                    vec![None; terms.len()]
+                };
                 Output::Rows(
                     sets::collect_clusters(&terms, &ids)
                         .into_iter()

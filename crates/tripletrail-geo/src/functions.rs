@@ -452,7 +452,7 @@ fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
     Some(moved)
 }
 
-/// A geometry in Mercator or equidistant cylindrical
+/// A geometry in Mercator or another projection of the whole world
 /// ([`is_measured_on_the_ground`](crate::crs::is_measured_on_the_ground)) in longitude and
 /// latitude, for the measures in metres (#1795): its edges are straight in the projection, so
 /// the long ones are densified first, to about a kilometre. The longitudes go on past 180
@@ -606,7 +606,7 @@ fn point_metric_distance(p: Point<f64>, g: &Geometry<f64>) -> Option<f64> {
 /// The distance in the plane of the projected CRS both are in, from the CRS's own unit to
 /// metres; `None` when the unit is not known (#529).
 pub(crate) fn planar_distance(a: &Geom, b: &Geom) -> Option<f64> {
-    Some(Euclidean.distance(&a.geometry, &b.geometry) * crate::crs::metres_per_unit(&a.crs)?)
+    Some(Euclidean.distance(&a.geometry, &b.geometry) * crate::crs::metres_or_note(&a.crs)?)
 }
 
 /// The distance in metres between two geometries in one coordinate space.
@@ -992,22 +992,25 @@ pub fn line_metres(g: &Geometry<f64>) -> f64 {
     }
 }
 
-pub(crate) fn metric_length(g: &Geom) -> f64 {
-    fn planar(g: &Geometry<f64>) -> f64 {
-        match g {
-            Geometry::Line(l) => Euclidean.length(l),
-            Geometry::LineString(l) => Euclidean.length(l),
-            Geometry::MultiLineString(l) => Euclidean.length(l),
-            Geometry::Polygon(p) => p
-                .exterior()
-                .0
-                .windows(2)
-                .map(|w| Euclidean.distance(Point(w[0]), Point(w[1])))
-                .sum(),
-            Geometry::GeometryCollection(c) => c.iter().map(planar).sum(),
-            _ => 0.0,
-        }
+/// A length in the plane, in the unit of the coordinates.
+fn planar_length(g: &Geometry<f64>) -> f64 {
+    match g {
+        Geometry::Line(l) => Euclidean.length(l),
+        Geometry::LineString(l) => Euclidean.length(l),
+        Geometry::MultiLineString(l) => Euclidean.length(l),
+        Geometry::Polygon(p) => p
+            .exterior()
+            .0
+            .windows(2)
+            .map(|w| Euclidean.distance(Point(w[0]), Point(w[1])))
+            .sum(),
+        Geometry::GeometryCollection(c) => c.iter().map(planar_length).sum(),
+        _ => 0.0,
     }
+}
+
+/// A length in metres; `None` in a CRS whose unit is not known (#2248).
+pub(crate) fn metric_length(g: &Geom) -> Option<f64> {
     fn geodesic(g: &Geometry<f64>) -> f64 {
         match g {
             Geometry::Line(l) => segment_length(l.start, l.end),
@@ -1019,13 +1022,17 @@ pub(crate) fn metric_length(g: &Geom) -> f64 {
         }
     }
     if g.crs.is_geographic() {
-        geodesic(&g.geometry)
-    } else if is_measured_on_the_ground(&g.crs)
+        return Some(geodesic(&g.geometry));
+    }
+    if is_measured_on_the_ground(&g.crs)
         && let Some(ground) = on_the_ground(g)
     {
-        geodesic(&ground.geometry)
-    } else {
-        planar(&g.geometry)
+        return Some(geodesic(&ground.geometry));
+    }
+    match planar_length(&g.geometry) {
+        // A point has no length in any unit.
+        0.0 => Some(0.0),
+        length => Some(length * crate::crs::metres_or_note(&g.crs)?),
     }
 }
 
@@ -1198,7 +1205,7 @@ pub fn function_table() -> FunctionTable {
     );
     let metric_len: Func = func(|args| {
         let [a] = args else { return None };
-        double(metric_length(&*geom(a)?))
+        double(metric_length(&*geom(a)?)?)
     });
     add(GEOF, "metricLength", Arc::clone(&metric_len));
     // GeoSPARQL 1.1's form with a unit (#786), in metres or kilometres on any CRS whose
@@ -1208,7 +1215,7 @@ pub fn function_table() -> FunctionTable {
         "length",
         func(|args| {
             let (a, unit) = measured(args)?;
-            double(metric_length(&*geom(a)?) / metres_in(unit)?)
+            double(metric_length(&*geom(a)?)? / metres_in(unit)?)
         }),
     );
     add(ST, "ST_LengthSpheroid", metric_len);
@@ -1217,16 +1224,12 @@ pub fn function_table() -> FunctionTable {
         "ST_Length",
         func(|args| {
             let [a] = args else { return None };
-            let g = geom(a)?;
-            double(metric_length(&Geom::new(
-                g.geometry.clone(),
-                Crs::Other(String::new()),
-            )))
+            double(planar_length(&geom(a)?.geometry))
         }),
     );
     let metric_area: Func = func(|args| {
         let [a] = args else { return None };
-        double(geom(a)?.metric_area())
+        double(geom(a)?.metric_area()?)
     });
     add(GEOF, "metricArea", metric_area);
     add(
@@ -1234,7 +1237,7 @@ pub fn function_table() -> FunctionTable {
         "area",
         func(|args| {
             let (a, unit) = measured(args)?;
-            double(geom(a)?.metric_area() / square_metres_in(unit)?)
+            double(geom(a)?.metric_area()? / square_metres_in(unit)?)
         }),
     );
     // Perimeter: the length of every ring (GeoSPARQL 1.1 geof:perimeter, metricPerimeter).
@@ -1258,7 +1261,7 @@ pub fn function_table() -> FunctionTable {
         }
         walk(&g.geometry, &mut push);
         let rings = Geometry::MultiLineString(geo::MultiLineString(rings));
-        Some(metric_length(&Geom::new(rings, g.crs.clone())))
+        metric_length(&Geom::new(rings, g.crs.clone()))
     };
     add(
         GEOF,
@@ -1278,8 +1281,8 @@ pub fn function_table() -> FunctionTable {
         let (a, unit) = measured(args)?;
         let g = geom(a)?;
         Some(match g.geometry.dimensions() {
-            Dimensions::TwoDimensional => g.metric_area() / square_metres_in(unit)?,
-            Dimensions::OneDimensional => metric_length(&g) / metres_in(unit)?,
+            Dimensions::TwoDimensional => g.metric_area()? / square_metres_in(unit)?,
+            Dimensions::OneDimensional => metric_length(&g)? / metres_in(unit)?,
             _ => 0.0,
         })
     };
@@ -1504,7 +1507,7 @@ pub fn function_table() -> FunctionTable {
                     }
                 }
                 ("metre", false) => {
-                    buffer_parts(&g.geometry, r / crate::crs::metres_per_unit(&g.crs)?)
+                    buffer_parts(&g.geometry, r / crate::crs::metres_or_note(&g.crs)?)
                 }
                 ("degree", true) => buffer_parts(&g.geometry, r),
                 _ => return None,
@@ -2336,7 +2339,8 @@ mod tests {
         let area = wkt("POLYGON((4.70 50.88, 4.71 50.88, 4.71 50.89, 4.70 50.89, 4.70 50.88))");
         // World Mercator and PDC Mercator, those with a scale, a false origin or another
         // datum, and equidistant cylindrical on the ellipsoid and on a sphere.
-        for code in [3395, 3832, 3994, 5641, 3388, 4087, 4088] {
+        // The equal-area ones of the world (#2262).
+        for code in [3395, 3832, 3994, 5641, 3388, 4087, 4088, 6933, 3410, 8857] {
             let (pa, pb) = (to(&a, code), to(&b, code));
             // pyproj's Geod(ellps="WGS84").inv.
             for (x, y) in [(&pa, &pb), (&pa, &b), (&a, &pb), (&pb, &a)] {
