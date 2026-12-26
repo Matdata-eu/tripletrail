@@ -1173,6 +1173,9 @@ version by name. No change to the store format is planned between this candidate
 - After an upgrade, a browser loads the new version's query editor, map and table libraries at once.
   It could keep those of the old version for up to 24 hours, and the Query page then showed the
   result of an update as raw HTML (#2430).
+- Reasoning on a workspace, on request or as a pipeline's `reason` step, keeps to
+  `--query-memory` and ends sooner after `--timeout`. When more would be inferred than there is
+  memory for, the request answers `503` and the step fails, with the reason.
 
 ## 0.7.0 - 2026-12-23
 
