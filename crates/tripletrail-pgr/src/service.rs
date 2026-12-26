@@ -264,10 +264,15 @@ impl PgrService {
         Ok(())
     }
 
-    /// The same service, with its algorithms stopping once `token` is cancelled: the
-    /// SERVICE call then fails with [`PgrError::Cancelled`].
+    /// The same service, with its algorithms and its sub-selects stopping once `token` is
+    /// cancelled: the SERVICE call then fails with [`PgrError::Cancelled`]. The sub-selects
+    /// also keep to the token's memory limit.
     pub fn with_cancellation_token(&self, token: CancellationToken) -> Self {
+        let (evaluator, stop) = (Arc::clone(&self.evaluator), token.clone());
         Self {
+            // Every sub-select's evaluator comes from here, also those that networks and
+            // shape filters make.
+            evaluator: Arc::new(move || evaluator().with_cancellation_token(stop.clone())),
             cancellation: Some(token),
             ..self.clone()
         }
@@ -371,7 +376,7 @@ impl PgrService {
     /// Reads `<iri> pgr:edgeQuery "SELECT ..."` from the store.
     fn named_edge_query(&self, iri: &NamedNode) -> Result<GraphPattern, PgrError> {
         let lookup = format!("SELECT ?q WHERE {{ {iri} <{PGR}edgeQuery> ?q }} LIMIT 1");
-        let mut prepared = SparqlEvaluator::new()
+        let mut prepared = (self.evaluator)()
             .parse_query(&lookup)
             .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
         if let Some(d) = &self.dataset {

@@ -42,6 +42,7 @@ mod binary_rdf;
 pub mod branding;
 mod browser;
 pub mod config;
+mod crew;
 #[cfg(feature = "postgres")]
 pub mod database_sources;
 mod dcat;
@@ -166,6 +167,7 @@ pub fn check_dataset_name(name: &str) -> Result<(), String> {
 pub fn check_catalog(text: &str) -> Result<(), String> {
     dcat::parse(text, "http://localhost/").map(|_| ())
 }
+use crew::Crew;
 use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
@@ -229,8 +231,9 @@ pub struct Options {
     pub timeout: Option<Duration>,
     /// Worker threads answering requests.
     pub threads: usize,
-    /// How long a connection may send nothing, between requests or within one, before it is
-    /// closed (#1037); `None` keeps it open until the client closes it. Each open connection
+    /// How long a connection may send nothing, between requests or within one, or take nothing
+    /// of its answer, before it is closed (#1037); a body has to bring at least 240 bytes a
+    /// second over it. `None` keeps it open until the client closes it. Each open connection
     /// holds a thread.
     pub keep_alive_timeout: Option<Duration>,
     /// Adds `Access-Control-Allow-Origin: *` and answers CORS preflight requests.
@@ -1134,7 +1137,7 @@ impl Server {
                     .server_addr()
                     .to_ip()
                     .ok_or("--tls-cert: the HTTP listener has no IP address")?;
-                tls.serve(listener, inner);
+                tls.serve(listener, inner, options.keep_alive_timeout);
                 Some(tls)
             }
             _ => None,
@@ -1295,23 +1298,14 @@ impl Server {
         let (writes, queue) = mpsc::channel::<(Request, Running)>();
         let writes = Arc::new(writes);
         let queue = Arc::new(Mutex::new(queue));
+        // Threads held by a client on a slow line get stand-ins (enterprise #275).
+        tiny_http::on_client_wait(crew::client_wait);
+        let (readers, writers) = (Arc::<Crew>::default(), Arc::<Crew>::default());
         let mut threads: Vec<_> = (0..self.threads)
             .map(|_| {
-                let queue = Arc::clone(&queue);
-                let state = Arc::clone(&self.state);
-                spawn_deep(move || {
-                    loop {
-                        // Taken in a statement of its own: the queue's lock is let go before
-                        // the write runs, so the write threads run writes at the same time.
-                        let next = queue.lock_unpoisoned().recv();
-                        // Ends once every worker has, and the queue is empty.
-                        let Ok((request, running)) = next else {
-                            break;
-                        };
-                        let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(&state, request)));
-                        drop(running);
-                    }
-                })
+                let (queue, state) = (Arc::clone(&queue), Arc::clone(&self.state));
+                let writers = Arc::clone(&writers);
+                spawn_deep(move || answer_writes(&queue, &state, writers.join()))
             })
             .collect();
         // Neither these writes nor the requests answered at once wait for a worker (ent#251):
@@ -1344,33 +1338,37 @@ impl Server {
             Some(request)
         });
         threads.extend((0..self.threads).map(|_| {
-            let http = Arc::clone(&self.http);
-            let state = Arc::clone(&self.state);
-            let writes = Arc::clone(&writes);
-            spawn_deep(move || {
-                while !state.stopping.load(Ordering::Relaxed) {
-                    match http.recv_timeout(Duration::from_millis(250)) {
-                        Ok(Some(request)) if takes_writer_lock(&request) => {
-                            // Counted in flight from here on, so that a shutdown waits for it.
-                            let running = Running::new(&state);
-                            if let Err(mpsc::SendError((request, running))) =
-                                writes.send((request, running))
-                            {
-                                handle(&state, request);
-                                drop(running);
-                            }
-                        }
-                        Ok(Some(request)) => {
-                            // `handle` answers a panic itself; this keeps the worker
-                            // alive should sending the answer panic too.
-                            let _ =
-                                panic::catch_unwind(AssertUnwindSafe(|| handle(&state, request)));
-                        }
-                        Ok(None) => {}
-                        Err(_) => break,
-                    }
+            let (http, state) = (Arc::clone(&self.http), Arc::clone(&self.state));
+            let (writes, readers) = (Arc::clone(&writes), Arc::clone(&readers));
+            spawn_deep(move || answer_requests(&http, &state, &writes, readers.join()))
+        }));
+        let (http, state) = (Arc::clone(&self.http), Arc::clone(&self.state));
+        threads.push(spawn_deep(move || {
+            let mut looked = Instant::now();
+            while !state.stopping.load(Ordering::Relaxed) {
+                thread::sleep(crew::LOOK_EVERY);
+                let elapsed = looked.elapsed();
+                looked = Instant::now();
+                for _ in 0..readers.missing(elapsed) {
+                    let (http, state) = (Arc::clone(&http), Arc::clone(&state));
+                    let writes = Arc::clone(&writes);
+                    stand_in(&readers, move |member| {
+                        answer_requests(&http, &state, &writes, member);
+                    });
                 }
-            })
+                for _ in 0..writers.missing(elapsed) {
+                    let (queue, state) = (Arc::clone(&queue), Arc::clone(&state));
+                    stand_in(&writers, move |member| {
+                        answer_writes(&queue, &state, member);
+                    });
+                }
+            }
+            // The write threads end once nobody can send them a write. A shutdown waits for
+            // this thread, and so for the stand-ins.
+            drop(writes);
+            while !(readers.alone() && writers.alone()) {
+                thread::sleep(Duration::from_millis(10));
+            }
         }));
         threads
     }
@@ -1568,6 +1566,7 @@ impl From<tripletrail::Error> for HttpError {
             _ if message.contains("read-only") => Self(405, "The dataset is read-only".to_owned()),
             _ if message.contains("cancelled") => Self(503, TIMED_OUT.to_owned()),
             _ if message.contains("more memory than its limit") => Self(503, message),
+            _ if message.contains("longer than the limit of") => Self(400, message),
             _ if damaged_file(&message).is_some() => Self::damaged(&message),
             // A SERVICE the server may not call is the query's fault; a remote endpoint that
             // failed is a bad gateway.
@@ -1904,6 +1903,72 @@ pub(crate) struct UpdateGate {
     /// The quads the store changed so far, at most, and how many it may change.
     pub(crate) changes: usize,
     pub(crate) max: usize,
+}
+
+/// How long a thread waits for a request before it looks whether it is still needed.
+const LOOK_UP_EVERY: Duration = Duration::from_millis(250);
+
+/// Runs `work` on a thread of its own as one of the stand-ins of `crew`.
+fn stand_in(crew: &Arc<Crew>, work: impl FnOnce(crew::Member) + Send + 'static) {
+    let member = Arc::clone(crew);
+    // No thread to be had: the next look tries again.
+    if panic::catch_unwind(AssertUnwindSafe(|| {
+        run_deep(move || work(member.stand_in()));
+    }))
+    .is_err()
+    {
+        crew.not_started();
+    }
+}
+
+/// What a worker does: answers requests until the server stops, or a stand-in until it is no
+/// longer needed.
+fn answer_requests(
+    http: &tiny_http::Server,
+    state: &Arc<State>,
+    writes: &mpsc::Sender<(Request, Running)>,
+    mut member: crew::Member,
+) {
+    while !state.stopping.load(Ordering::Relaxed) && !member.dismissed() {
+        match http.recv_timeout(LOOK_UP_EVERY) {
+            Ok(Some(request)) if takes_writer_lock(&request) => {
+                // Counted in flight from here on, so that a shutdown waits for it.
+                let running = Running::new(state);
+                if let Err(mpsc::SendError((request, running))) = writes.send((request, running)) {
+                    handle(state, request);
+                    drop(running);
+                }
+            }
+            Ok(Some(request)) => {
+                // `handle` answers a panic itself; this keeps the worker alive should sending
+                // the answer panic too.
+                let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(state, request)));
+            }
+            Ok(None) => {}
+            Err(_) => break,
+        }
+    }
+}
+
+/// What a write thread does: answers the writes in `queue` until every worker has ended and
+/// the queue is empty, or a stand-in until it is no longer needed.
+fn answer_writes(
+    queue: &Mutex<mpsc::Receiver<(Request, Running)>>,
+    state: &Arc<State>,
+    mut member: crew::Member,
+) {
+    while !member.dismissed() {
+        // Taken in a statement of its own: the queue's lock is let go before the write runs, so
+        // the write threads run writes at the same time.
+        let next = queue.lock_unpoisoned().recv_timeout(LOOK_UP_EVERY);
+        let (request, running) = match next {
+            Ok(next) => next,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(state, request)));
+        drop(running);
+    }
 }
 
 /// Counts a request as running until dropped.
@@ -2715,7 +2780,7 @@ fn send_reply(
         .headers
         .iter()
         .any(|(name, _)| *name == "X-Result-Incomplete");
-    let close = !finish_expected_body(&mut request);
+    let close = !finish_expected_body(&mut request) || status == 408;
     if let Some(t) = &reply.content_type {
         headers.extend(header("Content-Type", t));
     }
@@ -5247,13 +5312,20 @@ pub(crate) fn read_bytes(
     {
         return Err(too_large(limit));
     }
+    let unreadable = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::TimedOut {
+            HttpError(408, SLOW_BODY.to_owned())
+        } else {
+            HttpError::bad_request(format!("Unreadable body: {e}"))
+        }
+    };
     let mut body = Vec::with_capacity(request.body_length().unwrap_or(0).min(1 << 24));
     let reader = request.as_reader();
     let result = match limit {
         Some(limit) => reader.take(limit as u64 + 1).read_to_end(&mut body),
         None => reader.read_to_end(&mut body),
     };
-    result.map_err(|e| HttpError::bad_request(format!("Unreadable body: {e}")))?;
+    result.map_err(unreadable)?;
     if let Some(limit) = limit
         && body.len() > limit
     {
@@ -5261,6 +5333,9 @@ pub(crate) fn read_bytes(
     }
     Ok(body)
 }
+
+/// The message of a body that was given up (enterprise #275): the connection ends with it.
+const SLOW_BODY: &str = "The request body came too slowly (see --keep-alive-timeout)";
 
 /// A view of the store without what the caller's row rules hide (#202), when they apply:
 /// compiled within the dataset's query timeout, as a query would be.

@@ -27,6 +27,7 @@ pub mod grant;
 mod id;
 mod index;
 mod labels;
+mod log_text;
 pub mod names;
 pub mod par;
 mod persist;
@@ -89,7 +90,7 @@ pub enum LogRead {
 /// them) until it returns `false`; returns how many bytes those entries take, which is where
 /// the next read starts. An entry cut short at the end is left for the next read.
 pub fn scan_log(bytes: &[u8], f: impl FnMut(LogEntry) -> bool) -> Result<u64, StoreError> {
-    persist::scan_log_bytes(bytes, std::path::Path::new("a write-ahead log"), f)
+    persist::scan_log_bytes(bytes, std::path::Path::new(persist::LOG_PART), f)
 }
 pub use id::{DateTimeValue, Kind, Numeric, TermId};
 pub use ranks::StringRanks;
@@ -4231,7 +4232,12 @@ struct Ephemeral {
     /// from it when asked: a query that computes a new term per row (an update's `BIND(IRI(…))`)
     /// holds about its key's length per term (#382).
     ids: hashbrown::HashTable<u64>,
+    /// The bytes of the keys of [`LONG_KEY`] and more.
+    long: usize,
 }
+
+/// A made-up term whose key has this many bytes counts in [`Snapshot::long_text_bytes`].
+pub const LONG_KEY: usize = 1 << 10;
 
 impl Ephemeral {
     fn key(&self, i: u64) -> &[u8] {
@@ -4257,6 +4263,9 @@ impl Ephemeral {
             return i;
         }
         let i = self.ends.len() as u64;
+        if key.len() >= LONG_KEY {
+            self.long += key.len();
+        }
         self.keys.extend_from_slice(key);
         self.ends.push(self.keys.len());
         let (keys, ends) = (&self.keys, &self.ends);
@@ -4280,6 +4289,7 @@ impl Default for Ephemeral {
             keys: Vec::new(),
             ends: Vec::new(),
             ids: hashbrown::HashTable::new(),
+            long: 0,
         }
     }
 }
@@ -5993,6 +6003,12 @@ impl Snapshot {
                 }
             })
             .collect()
+    }
+
+    /// The bytes of the long texts (from [`LONG_KEY`]) this view holds that no triple has: what
+    /// queries of it computed.
+    pub fn long_text_bytes(&self) -> usize {
+        self.ephemeral.read_unpoisoned().long
     }
 
     /// Whether the dictionary key `o` is a term this view stores: one a writer added after

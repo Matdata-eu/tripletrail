@@ -4230,6 +4230,140 @@ fn geometries_in_national_crss_keep_short_crs_tags() {
 /// `X` lines in a write-ahead log (#513), as a later version may write them: the store opens
 /// and replays the log as without them, goes on writing after them, and a follower reading
 /// the log's bytes skips them too.
+/// IRIs that a lenient load or an unchecked constructor takes and N-Quads has no plain form for.
+const ODD_IRIS: [&str; 8] = [
+    "http://x/a b",
+    "http://x/a>b",
+    "http://x/a\nb",
+    "http://x/a> <b",
+    "http://x/\"{}|^`\\u0041",
+    "C:\\dir\\new",
+    "rel",
+    "",
+];
+
+fn odd_quad(iri: &str) -> Quad {
+    let odd = NamedNodeRef::new_unchecked(iri);
+    let value = Literal::new_typed_literal("v", odd);
+    Quad::new(odd, odd, value, odd)
+}
+
+/// A store opens again, with the same quads, after commits with any IRI: from its log, after a
+/// checkpoint, restored to a point in time, and as a follower reads it (#2225).
+#[test]
+fn the_log_holds_any_iri() {
+    for (i, iri) in ODD_IRIS.into_iter().enumerate() {
+        let dir = temp_dir(&format!("odd-iris-{i}"));
+        let (live, base) = (dir.join("live"), dir.join("base"));
+        let store = Store::open(&live).unwrap();
+        store.set_wal_archive(Some(dir.join("archive"))).unwrap();
+        store.insert(&ex_quad("first")).unwrap();
+        store.save_base(&base).unwrap();
+        let odd = odd_quad(iri);
+        store.insert(&odd).unwrap();
+        store.insert(&ex_quad("last")).unwrap();
+        let expected = sorted_quads(&store);
+        assert_eq!(expected.len(), 3);
+        drop(store);
+        assert_eq!(
+            sorted_quads(&Store::open_read_only(&live).unwrap()),
+            expected
+        );
+        let store = Store::open(&live).unwrap();
+        assert_eq!(sorted_quads(&store), expected, "{iri:?}");
+        assert!(store.contains(&odd));
+
+        // From a checkpoint, a change of a quad that has the IRI.
+        store.set_wal_archive(Some(dir.join("archive"))).unwrap();
+        store.checkpoint().unwrap();
+        store.remove(&odd).unwrap();
+        let mut seen = odd.clone();
+        seen.object = Literal::from(true).into();
+        store.insert(&seen).unwrap();
+        let expected = sorted_quads(&store);
+        let position = store.log_position().unwrap();
+        let log = std::fs::read(live.join(format!("wal-{}.log", position.generation))).unwrap();
+        let mut changes: Vec<(bool, Quad)> = Vec::new();
+        tripletrail_store::scan_log(&log, |entry| {
+            if let tripletrail_store::LogEntry::Transaction(_, c) = entry {
+                changes.extend(c);
+            }
+            true
+        })
+        .unwrap();
+        assert_eq!(changes, [(false, odd), (true, seen)]);
+        drop(store);
+        assert_eq!(
+            sorted_quads(&Store::open(&live).unwrap()),
+            expected,
+            "{iri:?}"
+        );
+        let logs = [dir.join("archive"), live];
+        let restored = dir.join("restored");
+        Store::restore(&base, &logs, None, &restored).unwrap();
+        assert_eq!(
+            sorted_quads(&Store::open(&restored).unwrap()),
+            expected,
+            "{iri:?}"
+        );
+    }
+}
+
+/// A log of a version that wrote such IRIs as they are opens where a line can be read without
+/// doubt. Where it can't, and in a log that is damaged, the error names the file and the line.
+#[test]
+fn a_log_without_escapes_opens_and_a_damaged_one_names_its_line() {
+    let dir = temp_dir("old-log");
+    let log = dir.join("wal-0.log");
+    let write = |lines: &str| {
+        drop(Store::open(&dir).unwrap());
+        std::fs::write(&log, lines).unwrap();
+    };
+    let good = "+ <http://e/a> <http://e/p> \"1\" .\nC 5\n";
+    write(&format!(
+        "{good}+ <http://x/a b> <http://e/p> <http://x/a>b> .\nC 6\n\
+         + <rel> <http://e/p> <C:\\dir> .\n+ <> <http://e/p> \"2\"^^<my type> .\nC 7\n"
+    ));
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(
+        sorted_quads(&store),
+        [
+            "<> <http://e/p> \"2\"^^<my type>",
+            "<http://e/a> <http://e/p> \"1\"",
+            "<http://x/a b> <http://e/p> <http://x/a>b>",
+            "<rel> <http://e/p> <C:\\dir>",
+        ]
+    );
+    // Folded into a checkpoint, the log starts again.
+    store.checkpoint().unwrap();
+    drop(store);
+    assert_eq!(Store::open(&dir).unwrap().len(), 4);
+
+    for (n, bad) in [
+        "+ <http://e/b> <http://e/p> .",
+        "+ <http://e/b <http://e/p> <http://e/o> <http://e/g> .",
+        "+ <http://x/a\nb> <http://e/p> \"2\" .",
+        "- <http://e/b> <http://e/p> \"2 .",
+        "damage",
+        "C soon",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = temp_dir(&format!("damaged-log-{n}"));
+        drop(Store::open(&dir).unwrap());
+        let log = dir.join("wal-0.log");
+        std::fs::write(&log, format!("{good}{bad}\nC 8\n{good}")).unwrap();
+        for opened in [Store::open(&dir), Store::open_read_only(&dir)] {
+            let e = opened.err().expect(bad).to_string();
+            let place = format!("corrupt store file {}, line ", log.display());
+            assert!(e.starts_with(&place), "{e}");
+            let line = if bad.contains('\n') { "4: " } else { "3: " };
+            assert!(e[place.len()..].starts_with(line), "{e}");
+        }
+    }
+}
+
 #[test]
 fn x_lines_in_the_log_are_skipped() {
     let dir = temp_dir("x-lines");

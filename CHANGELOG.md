@@ -31,6 +31,12 @@ Writes that could be lost, and queries that could hold up or stop the server. Up
   refused with a 503 where 0.7.1 computed it. To allow larger answers, raise the limit: start the
   server with `--query-memory` (such as `4G`), or set the dataset's `queryMemory`. See
   [Routing](docs/routing.md#graph-analysis).
+- **Change in behaviour:** `--keep-alive-timeout` (60 seconds by default) also ends a request whose
+  client is stuck: a body that brings less than 240 bytes a second over that time is answered
+  408, and a connection whose client takes nothing of its answer for that long is closed. Uploads
+  and downloads that keep moving are not cut off. `0` bounds neither, as before.
+- **Change in behaviour:** a request line and its headers may be 1 MiB together. A longer one is
+  answered 431.
 
 ### Fixed
 
@@ -44,6 +50,10 @@ Writes that could be lost, and queries that could hold up or stop the server. Up
 - The RDF4J API binds the values a prepared update gives its variables (`$name=`), alone and in a
   transaction. They were ignored, so a `DELETE` with a bound subject ran for every subject.
 - Every routing function stops at the query's timeout. See [Routing](docs/routing.md#graph-analysis).
+- A SHACL validation keeps to the request's timeout and stops when its client goes away, for every
+  request that validates: the SHACL service, `validate` and `infer`, the preview of a shapes edit,
+  the check of a record that is written, and shapes that filter a route. See [Limits of a
+  validation](docs/validation-and-reasoning.md#limits-of-a-validation) (enterprise #274).
 - On a full disk a write is refused with `507` and a text that says so, and nothing of it is there
   after a restart. A write that failed half way could be completed by the next one, or come back
   when the server started again. The server no longer reports an internal error, stops cleanly, and
@@ -58,6 +68,24 @@ Writes that could be lost, and queries that could hold up or stop the server. Up
 - A GeoSPARQL function of two geometries in different coordinate systems does a bounded amount of work
   for every geometry. `st:ST_Segmentize` gives no value when it would add more than 10 million points
   (#1966).
+- A request body that the server leaves unread is dropped in small pieces.
+- The sub-selects of a routing call (`SERVICE <http://w3id.org/tripletrail/pgr>`) stop at the
+  query's timeout and when its client leaves, and keep to the query's memory limit, as those of
+  the other built-in services do.
+- Long texts that a query computes count against `--query-memory`, and one computed value has a
+  longest size: a quarter of that limit, at least 16 MiB and at most 256 MiB. A query past it
+  ends with an error that says so. See [operations](docs/server.md#operations).
+- A relation triple such as `?b geo:sfWithin ?zone` now takes about as much memory and time as the
+  same query with a `FILTER`, also when the zone has many vertices.
+- A store on disk opens again after a lenient load (`lenient=True` in Python) of IRIs that are not
+  valid, such as one with a space, and after an update that uses them. It ended with "corrupt store
+  file", and the commits after it could not be reached. Stores in that state open now, except
+  where an IRI holds a line break or `<`. An error about a damaged log names the line, and [the
+  documentation](docs/server.md#upgrading-tripletrail) says how to correct it (#2225).
+- Requests whose clients send their body or take their answer slowly no longer hold up others: a
+  thread that waits for its client gets a stand-in.
+- Request bodies sent in chunks are read more strictly: the lines between the chunks have a limit, a body
+  that is cut or not valid is refused with `400`, and the rest of a body that is not read is dropped.
 
 ## 0.7.1 - 2026-12-24
 

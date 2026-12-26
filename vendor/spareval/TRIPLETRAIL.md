@@ -128,6 +128,14 @@ version the rest of the workspace uses).
    - booleans compare, `false < true` (`partial_cmp_literals`);
    - an integer outside the range of its derived type (`"300"^^xsd:byte`) is ill-typed, with no
      numeric value (`src/dataset.rs`, `in_derived_integer_range`, also used by the id executor).
+19. **A longest computed value, and long texts under the memory limit** (`src/eval.rs`,
+   `CancellationToken::fits` and `keep`, `Refusing`; `src/expression.rs`, `fits`,
+   `regex_replace_within`; `src/kernel.rs`, `LONGEST_TEXT`): `CONCAT`, `REPLACE` and
+   `ENCODE_FOR_URI` ask before they make a text, and custom functions through
+   `custom_function_value_fits`. A value past the limit ends the query with `ValueTooLong`,
+   whatever the expression around it does. A text of 1 KiB or more that a `BIND` computes
+   counts against the memory limit until the query ends. The kernels of the id executor give
+   up past 1 MiB (their functions return `None` then), and the evaluator computes the rows.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`
