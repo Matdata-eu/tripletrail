@@ -6,10 +6,11 @@
 //! of the literal text, or result literal.
 
 use crate::fast;
-use crate::functions::{GEOF, ST, aligned, distance_in_metres, metric_distance, one_space};
+use crate::functions::{
+    GEOF, ST, aligned, distance_in_metres, metric_distance, nothing_near, one_space, plane_distance,
+};
 use crate::literal::Geom;
 use geo::BoundingRect;
-use geo::line_measures::{Distance, Euclidean};
 use oxigraph::model::Term;
 use std::sync::Arc;
 
@@ -159,7 +160,7 @@ pub fn geom_predicate(iri: &str) -> Option<GeomPredicate> {
                     "kilometre" => Some(distance_in_metres(a, b)? / 1000.0),
                     "degree" if a.crs.is_geographic() => {
                         let b = &*aligned(a, b)?;
-                        Some(Euclidean.distance(&a.geometry, &b.geometry))
+                        plane_distance(a, b)
                     }
                     _ => None,
                 }
@@ -179,18 +180,25 @@ pub fn geom_predicate(iri: &str) -> Option<GeomPredicate> {
             envelopes_intersect(a, b).map(bool_value)
         }));
     }
-    let planar =
-        |a: &Geom, b: &Geom| one_space(a, b).then(|| Euclidean.distance(&a.geometry, &b.geometry));
     Some(match local {
         "ST_DistanceSphere" => Arc::new(|a, b, _| metric_distance(a, b)),
-        "ST_Distance" => Arc::new(move |a, b, _| planar(a, b)),
-        "ST_DWithin" => Arc::new(move |a, b, extra| {
+        "ST_Distance" => Arc::new(|a, b, _| {
+            one_space(a, b).then_some(())?;
+            plane_distance(a, b)
+        }),
+        "ST_DWithin" => Arc::new(|a, b, extra| {
             let [d] = extra else { return None };
-            Some(bool_value(planar(a, b)? <= num(d)?))
+            one_space(a, b).then_some(())?;
+            let d = num(d)?;
+            Some(bool_value(plane_distance(a, b).is_some_and(|x| x <= d)))
         }),
         "ST_DWithinSphere" => Arc::new(|a, b, extra| {
             let [d] = extra else { return None };
-            Some(bool_value(metric_distance(a, b)? <= num(d)?))
+            let d = num(d)?;
+            one_space(a, b).then_some(())?;
+            Some(bool_value(
+                !nothing_near(a, b) && metric_distance(a, b)? <= d,
+            ))
         }),
         _ => return None,
     })
