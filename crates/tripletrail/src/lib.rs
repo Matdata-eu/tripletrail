@@ -1622,6 +1622,8 @@ impl Engine {
     }
 
     fn with_cache(store: Dataset, networks: NetworkCache) -> Self {
+        // Here, as a query on ids compares times without making an evaluator (#2241).
+        spareval::set_undecided_times_handler(tripletrail_geo::undecided_times);
         let networks = Arc::new(networks);
         let pgr = PgrService::new(store.clone(), Arc::clone(&networks), geo_evaluator);
         let st = StService::new(store.clone(), geo_evaluator);

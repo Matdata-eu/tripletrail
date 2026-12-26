@@ -972,6 +972,10 @@ version by name. No change to the store format is planned between this candidate
 - `ST_Translate`, `ST_Scale`, `ST_Rotate`, `ST_Affine`, `ST_FlipCoordinates`, `ST_TransScale`,
   `ST_ShiftLongitude` and `ST_LineExtend` keep Z and M, as in PostGIS. `ST_Translate` and
   `ST_Scale` take a fourth argument for Z (#2281).
+- An answer says so when a `FILTER` compared a date or time without a timezone with one that has a
+  timezone, as `NOW()` has, less than 14 hours apart: that has no value, as in Jena, and the row was
+  left out without a word. The warning is in the `TripleTrail-Warning` header, the server's log and
+  on the Query page. The documentation says how to write such a filter (#2241).
 
 ## 0.7.0 - 2026-12-23
 
