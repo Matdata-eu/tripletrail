@@ -556,7 +556,13 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (#1035). A connection that sends nothing for `--keep-alive-timeout` seconds
   (`TRIPLETRAIL_KEEP_ALIVE_TIMEOUT`, 60 by default; 0 keeps it open until the client closes
   it), between requests or in the middle of one, is closed and gives its thread back (#1037).
-  An answer that takes longer is still sent whole, and the connection closes after it. On
+  An answer that takes longer is still sent whole, and the connection closes after it. The same
+  time bounds a client that is slow within a request: a body that brings less than 240 bytes a
+  second over it is given up with a `408`, and a connection whose client takes nothing of its
+  answer for that long is closed. An upload or a download over a slow line goes on for as long
+  as it moves (and as `--timeout` lets its query run). With `0`, neither is bounded: leave that
+  to a proxy in front (nginx's `client_body_timeout` and `send_timeout`). A request line and
+  its headers may be 1 MiB together; more is refused with a `431`. On
   Linux the server closes an idle connection without an answer; on other systems it may
   answer `408 Request Timeout` first. Clients and proxies that keep connections open
   reconnect, as they do after any server's keep-alive timeout; set their idle timeout below
@@ -592,7 +598,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   requests, POSTs that only read included, run on the workers. Neither do slow reads hold up
   the writes: when every worker is busy, writes still go to their threads, and `/$/ping`,
   `/$/ready`, `/$/role/{name}` and the replicas' requests (`/$/replication/…`) are answered on
-  threads of their own. Each of those threads holds the
+  threads of their own. A thread that mostly waits for its client, to send the body or to take
+  the answer, does not count: within a few tenths of a second another stands in for it, up to
+  64 for the workers and 64 for the write threads. Each of those threads holds the
   update it is waiting with in memory, a few times the size of its text.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
@@ -2682,7 +2690,9 @@ file count like the options; `open: true` there is `--open`.
   `--allowed-host` is given, a server listening beyond loopback answers every name, and warns
   at start. With `--auth-config`, every name is answered.
 - Set `--timeout` so a single query cannot hold a worker for long; queries, updates, routing
-  functions and long geo functions stop at the deadline with a 503.
+  functions and long geo functions stop at the deadline with a 503. The time a client takes to
+  send its request or to read its answer has a limit of its own, `--keep-alive-timeout`: keep
+  it above 0, or set the client timeouts of the proxy in front.
 - Every answer carries `X-Content-Type-Options: nosniff`. Every HTML page carries
   `Referrer-Policy: strict-origin-when-cross-origin` and a `Content-Security-Policy`. Other
   sites, such as the map's tile server, see only the server's origin, never a page's path or
