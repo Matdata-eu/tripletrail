@@ -4315,19 +4315,11 @@ impl<'a> Transaction<'a> {
     }
 
     pub fn view(&self) -> Snapshot {
-        let mut quads = self.base.clone();
-        for (q, present) in self.pending.iter() {
-            if present {
-                quads.insert(q);
-            } else {
-                quads.remove(q);
-            }
-        }
         Snapshot {
             inner: Arc::clone(&self.store().inner),
             // The writer lock the transaction holds keeps the data.
             data: self.store().inner.d_full(),
-            quads,
+            quads: self.pending.applied(&self.base),
             ephemeral: Arc::default(),
             stored_default: Arc::default(),
             all_graphs: false,
