@@ -34,7 +34,7 @@ PR 2019) before an oxttl release has it (0.2.6 does not).
    and TripleTrail's own writers use it. The terms themselves, and `Display`, stay as they are.
 
 5. **Lists and blank nodes nest at most 65,536 levels deep** in Turtle and TriG
-   (`src/terse.rs`, `MAX_NESTING`): the parser keeps each level until it ends, so a small
+   (`src/terse.rs`, `MAX_NESTING`), and about so many in N3, formulas too (`src/n3.rs`): the parser keeps each level until it ends, so a small
    document of brackets took a hundred times its size. A long list is not deep.
 
 6. **Names may not be written out to too much** (`src/written.rs`; `src/toolkit/parser.rs`,

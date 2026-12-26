@@ -449,7 +449,9 @@ impl PgrService {
             Ok(_) => Err(PgrError::Request(format!(
                 "tt:edgeQuery of {iri} must be a SELECT"
             ))),
-            Err(e) => Err(PgrError::EdgeQuery(Box::new(e))),
+            Err(e) => Err(PgrError::Request(format!(
+                "tt:edgeQuery of {iri} cannot be read: {e}"
+            ))),
         }
     }
 
