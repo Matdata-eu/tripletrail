@@ -105,7 +105,7 @@ enum Stage {
     Failed,
 }
 
-/// Marks a transaction whose commit ends as failed, unless the commit removed it.
+/// Marks a transaction whose commit ends as failed, unless the commit removed it or opened it again.
 struct FailsUnlessRemoved<'a> {
     state: &'a State,
     id: &'a str,
@@ -114,7 +114,9 @@ struct FailsUnlessRemoved<'a> {
 impl Drop for FailsUnlessRemoved<'_> {
     fn drop(&mut self) {
         let mut transactions = self.state.rdf4j.transactions.lock_unpoisoned();
-        if let Some(t) = transactions.get_mut(self.id) {
+        if let Some(t) = transactions.get_mut(self.id)
+            && t.stage == Stage::Committing
+        {
             (t.stage, t.touched) = (Stage::Failed, Instant::now());
         }
     }
@@ -674,7 +676,7 @@ fn transaction(
                             .all(|(u, _)| tripletrail::Engine::update_only_removes(u))
                     })
             })?;
-            let operations = {
+            let (operations, size) = {
                 let mut transactions = state.rdf4j.transactions.lock_unpoisoned();
                 let t = transactions
                     .get_mut(id)
@@ -682,8 +684,9 @@ fn transaction(
                 if t.stage != Stage::Open {
                     return Err(wrong_stage(t.stage));
                 }
-                (t.stage, t.size) = (Stage::Committing, 0);
-                std::mem::take(&mut t.operations)
+                let size = std::mem::take(&mut t.size);
+                t.stage = Stage::Committing;
+                (std::mem::take(&mut t.operations), size)
             };
             // Without an end, also after a panic, only a rollback is left.
             let _failed = FailsUnlessRemoved { state, id };
@@ -692,10 +695,16 @@ fn transaction(
             } else {
                 run_update(&limits, params, engine, &operations, context, 200)
             };
-            // One that is refused for the shapes is kept, as in RDF4J's server, so that the
-            // client's rollback finds it.
-            if done.as_ref().is_ok_and(|reply| reply.status != 409) {
-                state.rdf4j.transactions.lock_unpoisoned().remove(id);
+            if let Ok(reply) = &done {
+                let mut transactions = state.rdf4j.transactions.lock_unpoisoned();
+                if reply.status != 409 {
+                    transactions.remove(id);
+                } else if let Some(t) = transactions.get_mut(id) {
+                    // Refused for the shapes: open again, as in RDF4J's server, so that the client
+                    // can repair it or roll it back.
+                    (t.operations, t.size) = (operations, size);
+                    (t.stage, t.touched) = (Stage::Open, Instant::now());
+                }
             }
             done
         }
