@@ -957,6 +957,11 @@ struct Accumulator {
     geometries: Vec<Geometry<f64>>,
     /// Inputs with Z or M, whose ordinates the result keeps.
     zm_sources: Vec<Arc<Geom>>,
+    /// The box so far, and its lowest and highest Z: all that a box needs of its inputs.
+    bounds: Option<geo::Rect<f64>>,
+    z: Option<(f64, f64)>,
+    /// About the bytes of both besides their lists.
+    bytes: usize,
     failed: bool,
 }
 
@@ -974,10 +979,35 @@ impl AggregateFunctionAccumulator for Accumulator {
                 self.failed = true;
             }
         }
+        if self.failed {
+            // No answer: nothing to keep.
+            self.geometries = Vec::new();
+            self.zm_sources = Vec::new();
+            self.bytes = 0;
+            return;
+        }
+        if let Aggregate::BoundingBox | Aggregate::Extent3D = self.kind {
+            self.bounds = either(self.bounds, g.geometry.bounding_rect(), |a, b| {
+                let ((a0, a1), (b0, b1)) = ((a.min(), a.max()), (b.min(), b.max()));
+                geo::Rect::new(
+                    geo::coord! { x: a0.x.min(b0.x), y: a0.y.min(b0.y) },
+                    geo::coord! { x: a1.x.max(b1.x), y: a1.y.max(b1.y) },
+                )
+            });
+            self.z = either(self.z, z_range(&g), wider);
+            return;
+        }
+        self.bytes += g.heap_size();
         self.geometries.push(g.geometry.clone());
         if g.zm.is_some() {
             self.zm_sources.push(g);
         }
+    }
+
+    fn held_bytes(&self) -> usize {
+        self.geometries.capacity() * size_of::<Geometry<f64>>()
+            + self.zm_sources.capacity() * size_of::<Arc<Geom>>()
+            + self.bytes
     }
 
     fn finish(&mut self) -> Option<Term> {
@@ -1010,13 +1040,18 @@ impl AggregateFunctionAccumulator for Accumulator {
             }));
         }
         if let Aggregate::Extent3D = self.kind {
-            return extent_3d(&self.geometries, &sources, &crs);
+            return box_3d(self.bounds?, self.z, &crs);
+        }
+        if let Aggregate::BoundingBox = self.kind {
+            return Some(wkt_literal(
+                &Geometry::Polygon(self.bounds?.to_polygon()),
+                &crs,
+            ));
         }
         let all = Geometry::GeometryCollection(geo::GeometryCollection(std::mem::take(
             &mut self.geometries,
         )));
         let out = match self.kind {
-            Aggregate::BoundingBox => Geometry::Polygon(all.bounding_rect()?.to_polygon()),
             Aggregate::BoundingCircle => bounding_circle(&coords_of(&all))?,
             Aggregate::Centroid => Geometry::Point(all.centroid()?),
             Aggregate::ConcaveHull => concave_hull(&all, 0.0)?,
@@ -1035,7 +1070,7 @@ impl AggregateFunctionAccumulator for Accumulator {
                 };
                 crate::postgis_shapes::cluster_intersecting(c.0)
             }
-            Aggregate::MakeLine | Aggregate::Extent3D => unreachable!(),
+            Aggregate::MakeLine | Aggregate::Extent3D | Aggregate::BoundingBox => unreachable!(),
         };
         Some(wkt_literal(&out, &crs))
     }
@@ -1045,17 +1080,34 @@ impl AggregateFunctionAccumulator for Accumulator {
 pub(crate) fn extent_3d(geometries: &[Geometry<f64>], zm: &[Arc<Geom>], crs: &Crs) -> Option<Term> {
     let rect = Geometry::GeometryCollection(geo::GeometryCollection(geometries.to_vec()))
         .bounding_rect()?;
-    let mut z: Option<(f64, f64)> = None;
-    for g in zm {
-        let Some(values) = g.zm.as_deref().filter(|v| v.has_z) else {
-            continue;
-        };
-        for c in geo::CoordsIter::coords_iter(&g.geometry) {
-            if let Some((v, _)) = values.at(c).filter(|(v, _)| v.is_finite()) {
-                z = Some(z.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
-            }
-        }
+    let z = zm.iter().filter_map(|g| z_range(g)).reduce(wider);
+    box_3d(rect, z, crs)
+}
+
+/// The lowest and the highest Z of a geometry that has any.
+fn z_range(g: &Geom) -> Option<(f64, f64)> {
+    let values = g.zm.as_deref().filter(|v| v.has_z)?;
+    geo::CoordsIter::coords_iter(&g.geometry)
+        .filter_map(|c| values.at(c))
+        .map(|(z, _)| (z, z))
+        .filter(|(z, _)| z.is_finite())
+        .reduce(wider)
+}
+
+fn wider(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    (a.0.min(b.0), a.1.max(b.1))
+}
+
+/// Both joined with `join`, or the one there is.
+fn either<T>(a: Option<T>, b: Option<T>, join: impl FnOnce(T, T) -> T) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(join(a, b)),
+        (a, b) => a.or(b),
     }
+}
+
+/// The line between the corners of a 3-D box, Z 0 without one.
+fn box_3d(rect: geo::Rect<f64>, z: Option<(f64, f64)>, crs: &Crs) -> Option<Term> {
     let (z0, z1) = z.unwrap_or((0.0, 0.0));
     let (min, max) = (rect.min(), rect.max());
     let corner = |x: f64, y: f64, z: f64| {
@@ -1096,7 +1148,7 @@ fn union_all(all: &Geometry<f64>) -> Geometry<f64> {
         }
     }
     c.iter().for_each(|g| split(g, &mut polygons, &mut others));
-    let area: MultiPolygon<f64> = geo::algorithm::unary_union(&polygons);
+    let area: MultiPolygon<f64> = crate::setops::dissolve(&polygons);
     let others: Vec<Geometry<f64>> = others
         .into_iter()
         .filter(|g| area.0.is_empty() || !area.relate(g).is_covers())
@@ -1128,6 +1180,9 @@ pub fn aggregate_functions() -> Vec<(NamedNode, AccumulatorFactory)> {
             crs: None,
             geometries: Vec::new(),
             zm_sources: Vec::new(),
+            bounds: None,
+            z: None,
+            bytes: 0,
             failed: false,
         })
     }

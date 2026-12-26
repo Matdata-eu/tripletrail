@@ -143,6 +143,8 @@ pub fn set_lookup_joins(on: bool) {
     spareval::set_lookup_joins(on);
 }
 pub use oxigraph;
+#[doc(hidden)]
+pub use row_rules::set_background_row_rules_limit;
 pub use row_rules::{
     ANONYMOUS, NEEDS_ENTERPRISE, REQUESTING_AGENT, ResourceExplained, RowCompiler, RowRule,
     RowRules, RowShapes, check_row_shapes, depends_on_agent, install_row_compiler,
@@ -1558,7 +1560,8 @@ impl Engine {
         Self::from_store(tripletrail_store::Store::new())
     }
 
-    /// An engine on the tripletrail store kept in directory `dir` (created if needed).
+    /// An engine on the tripletrail store kept in directory `dir` (created if needed). `dir`
+    /// is the directory of one dataset: for a server's `--location`, `<location>/<name>`.
     pub fn open_tripletrail(dir: impl AsRef<std::path::Path>) -> Result<Self, Error> {
         let store = tripletrail_store::Store::open(dir).map_err(DatasetError::from)?;
         Ok(Self::from_store(store))
@@ -1567,7 +1570,8 @@ impl Engine {
     /// An engine on the tripletrail store in directory `dir`, opened for reading only: the
     /// checkpoint files are memory-mapped, nothing in `dir` changes, and updates and loads
     /// fail with [`tripletrail_store::StoreError::ReadOnly`]. For datasets that are published once
-    /// and only queried, e.g. a directory written by [`Engine::save`].
+    /// and only queried, e.g. a directory written by [`Engine::save`]. `dir` is the directory of
+    /// one dataset, as for [`Engine::open_tripletrail`]; any other is an error.
     pub fn open_read_only(dir: impl AsRef<std::path::Path>) -> Result<Self, Error> {
         let store = tripletrail_store::Store::open_read_only(dir).map_err(DatasetError::from)?;
         Ok(Self::from_store(store))
@@ -1638,6 +1642,8 @@ impl Engine {
     }
 
     fn with_cache(store: Dataset, networks: NetworkCache) -> Self {
+        // Here, as a query on ids compares times without making an evaluator (#2241).
+        spareval::set_undecided_times_handler(tripletrail_geo::undecided_times);
         let networks = Arc::new(networks);
         let pgr = PgrService::new(store.clone(), Arc::clone(&networks), geo_evaluator);
         let st = StService::new(store.clone(), geo_evaluator);
@@ -1903,6 +1909,12 @@ impl Engine {
 
     pub fn networks(&self) -> &NetworkCache {
         &self.networks
+    }
+
+    /// Counts what a result keeps besides the query's own rows, against the limit of this
+    /// engine's queries.
+    pub fn held_rows(&self) -> pgr::held::HeldRows {
+        pgr::held::HeldRows::new(self.cancellation.as_ref())
     }
 
     /// Timings of the most recent routing call.
@@ -4265,6 +4277,20 @@ impl Engine {
             return Err(oxigraph::sparql::QueryEvaluationError::Cancelled.into());
         }
         Ok(())
+    }
+
+    /// Runs work outside the query engine, such as reading a body, within this engine's limits:
+    /// [`tripletrail_geo::cancel::stopped`] says so in `f` once the engine's cancellation token
+    /// fires, or once `f` holds more than the query memory. What a stopped `f` made is dropped.
+    pub fn within_limits<T>(&self, f: impl FnOnce() -> T) -> Result<T, Error> {
+        use oxigraph::sparql::QueryEvaluationError;
+        use tripletrail_pgr::held::{Ended, within_limits};
+        within_limits(self.cancellation.as_ref(), f).map_err(|ended| {
+            Error::Query(match ended {
+                Ended::Cancelled => QueryEvaluationError::Cancelled,
+                Ended::Memory(limit) => QueryEvaluationError::MemoryLimit(limit),
+            })
+        })
     }
 
     /// Whether the cancellation token of this engine (a deadline, a client gone) has fired.

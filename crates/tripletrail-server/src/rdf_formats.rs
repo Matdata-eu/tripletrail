@@ -22,6 +22,7 @@ use tripletrail::oxigraph::model::{
     BlankNode, GraphName, GraphNameRef, Literal, NamedNode, NamedOrBlankNode, Quad, QuadRef, Term,
     TermRef, Triple, TripleRef,
 };
+use tripletrail::oxigraph::sparql::QueryEvaluationError;
 
 /// A format to read or write a graph or a dataset in: Oxigraph's, or one of this module's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,6 +212,20 @@ pub fn read_file(
             Box::new(parse(extra, &bytes)?.into_iter().map(Ok))
         }
     })
+}
+
+/// The error of a document that could not be read. When it has relative IRIs and nothing gave
+/// them a base address, it says so, and what gives one (`--base`, or `?base=`) (#2254).
+pub fn read_error(error: impl std::fmt::Display, gives_a_base: &str) -> String {
+    let error = error.to_string();
+    if error.contains("No scheme found in an absolute IRI") {
+        format!(
+            "{error}: the document has relative IRIs and no base address; give one with \
+             {gives_a_base}"
+        )
+    } else {
+        error
+    }
 }
 
 /// `bytes` in `format` as N-Quads text, which Oxigraph's parsers and the bulk loader read.
@@ -665,6 +680,8 @@ pub enum QuadWriter<W: Write> {
         triples: Vec<Triple>,
         /// [`MAX_RDF_JSON`], less in tests.
         limit: usize,
+        /// The memory of the triples, counted against the query memory.
+        held: tripletrail::pgr::held::HeldRows,
     },
     TriX {
         out: W,
@@ -685,6 +702,15 @@ fn trix_header(out: &mut impl Write) -> std::io::Result<()> {
 }
 
 impl<W: Write> QuadWriter<W> {
+    /// Counts the triples that RDF/JSON holds with `counter`, instead of against the server's
+    /// query memory alone.
+    pub fn counted_by(mut self, counter: tripletrail::pgr::held::HeldRows) -> Self {
+        if let Self::RdfJson { held, .. } = &mut self {
+            *held = counter;
+        }
+        self
+    }
+
     pub fn new(format: Format, out: W) -> Self {
         use crate::jena_binary::Encoding;
         match format {
@@ -693,6 +719,7 @@ impl<W: Write> QuadWriter<W> {
                 out,
                 triples: Vec::new(),
                 limit: MAX_RDF_JSON,
+                held: tripletrail::pgr::held::HeldRows::new(None),
             },
             Format::TriX => Self::TriX {
                 out,
@@ -714,14 +741,24 @@ impl<W: Write> QuadWriter<W> {
         let q = q.into();
         match self {
             Self::Rdf(s) => s.write_quad(q),
-            Self::RdfJson { triples, limit, .. } => {
+            Self::RdfJson {
+                triples,
+                limit,
+                held,
+                ..
+            } => {
                 if triples.len() >= *limit {
                     return Err(std::io::Error::other(format!(
                         "RDF/JSON is built in memory, of at most {limit} triples: ask for \
                          N-Triples, Turtle, TriX or RDF Thrift for more"
                     )));
                 }
-                triples.push(TripleRef::new(q.subject, q.predicate, q.object).into_owned());
+                let triple = TripleRef::new(q.subject, q.predicate, q.object).into_owned();
+                held.add_bytes(tripletrail::pgr::held::triple_bytes(&triple))
+                    .map_err(|_| {
+                        std::io::Error::other(QueryEvaluationError::MemoryLimit(held.limit()))
+                    })?;
+                triples.push(triple);
                 Ok(())
             }
             Self::TriX {

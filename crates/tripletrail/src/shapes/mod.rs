@@ -31,8 +31,8 @@ mod turtle;
 pub use atlas::{ATLAS, VALIDITY, from_atlas};
 pub use layers::{
     Override, QUALITY_KEY, SetFile, Upgrade, add_quality, add_rollups, check, check_select,
-    files_of, hide_generated, inline_select, keep_profile, lend, load, mark_most_specific, overlay,
-    profiled_predicates, upgrade,
+    files_of, hide_generated, inherit_labels, inline_select, keep_profile, lend, load,
+    mark_most_specific, overlay, profiled_predicates, upgrade,
 };
 pub use turtle::to_turtle;
 
@@ -96,10 +96,12 @@ pub fn old_names(files: &[SetFile], place: &str) -> Vec<String> {
 }
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
-/// Map colours, in turn per class with a geometry.
-const PALETTE: [&str; 12] = [
+/// Map colours, in turn per class with a geometry. Each of the second twelve is as far as it
+/// can be, to the eye (Oklab), from the ones before it, so two layers never look the same (#2255).
+pub const PALETTE: [&str; 24] = [
     "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf",
-    "#bcbd22", "#7f7f7f", "#393b79", "#637939",
+    "#bcbd22", "#7f7f7f", "#393b79", "#637939", "#004400", "#0000ee", "#660000", "#cc00ee",
+    "#880088", "#cc0088", "#aaaaee", "#6644ee", "#22cc00", "#006666", "#aa8800", "#220088",
 ];
 
 fn sh(local: &str) -> NamedNode {
@@ -202,6 +204,34 @@ fn local_name(iri: &str) -> &str {
         .next()
         .filter(|s| !s.is_empty())
         .unwrap_or(iri)
+}
+
+/// The end of an IRI as people read it, for a name that nothing else gives (#2232): of
+/// `…#In%20dienst` it is *In dienst*. What is no valid encoding stays as it is.
+pub fn shown_name(iri: &str) -> String {
+    decoded(local_name(iri))
+}
+
+/// `name`, percent-decoded when it is encoded.
+pub fn decoded(name: &str) -> String {
+    let decode = || {
+        let mut bytes = name.bytes();
+        let mut out = Vec::with_capacity(name.len());
+        while let Some(b) = bytes.next() {
+            out.push(match b {
+                b'%' => {
+                    let mut digit = || char::from(bytes.next()?).to_digit(16);
+                    let (high, low) = (digit()?, digit()?);
+                    (high * 16 + low) as u8
+                }
+                b => b,
+            });
+        }
+        String::from_utf8(out).ok()
+    };
+    decode()
+        .filter(|n| !n.trim().is_empty() && !n.chars().any(char::is_control))
+        .unwrap_or_else(|| name.to_owned())
 }
 
 /// The key of a property without `tts:key`: its local name as written, with a `_` for what is
@@ -400,8 +430,17 @@ pub fn generate(profile: &DatasetProfile) -> Graph {
         profile.classes.iter().map(|c| (&c.class, c)).collect();
     let mut node_keys = HashSet::new();
     let mut colours = PALETTE.iter().cycle();
-    // SHACL's own classes (the shapes in the data) are never records (#1499).
-    for class in profile.classes.iter().filter(|c| !is_shacl_class(&c.class)) {
+    let saved_queries = profile
+        .classes
+        .iter()
+        .any(|c| is_saved_query_class(&c.class));
+    // SHACL's own classes (the shapes in the data) are never records (#1499), and neither are
+    // the queries people save on the Query page (#2295).
+    for class in profile.classes.iter().filter(|c| {
+        !is_shacl_class(&c.class)
+            && !is_saved_query_class(&c.class)
+            && !(saved_queries && is_saved_endpoint(c))
+    }) {
         // An umbrella class's features are drawn as those of its narrower classes. The
         // instances of GeoSPARQL's and Simple Features' classes (`geo:Geometry`, `sf:Point`…)
         // are the geometries of features, which the map draws as those features.
@@ -423,6 +462,22 @@ pub fn generate(profile: &DatasetProfile) -> Graph {
 /// shapes held in the data, which get no generated shape of their own (#1499).
 fn is_shacl_class(class: &NamedNode) -> bool {
     class.as_str().starts_with("http://www.w3.org/ns/shacl#")
+}
+
+/// The classes of the queries that MatGUI, the editor of the Query page, saves in a dataset
+/// (workspaces, folders, queries and their versions), which get no generated shape (#2295).
+fn is_saved_query_class(class: &NamedNode) -> bool {
+    class.as_str().starts_with("https://matdata.eu/ns/yasgui#")
+}
+
+/// The `sd:Service` nodes that name the endpoint a saved query is for: only in a dataset with
+/// saved queries, and only when no service there says more than its endpoint.
+fn is_saved_endpoint(class: &ClassProfile) -> bool {
+    const SD: &str = "http://www.w3.org/ns/sparql-service-description#";
+    class.class.as_str().strip_prefix(SD) == Some("Service")
+        && class.properties.iter().all(|p| {
+            p.property == rdf::TYPE || p.property.as_str().strip_prefix(SD) == Some("endpoint")
+        })
 }
 
 /// The classes of OWL, RDF and RDFS, which describe an ontology rather than the data
@@ -458,7 +513,7 @@ fn node_shape<'a>(
     let name = class
         .label
         .clone()
-        .unwrap_or_else(|| local_name(class.class.as_str()).to_owned());
+        .unwrap_or_else(|| shown_name(class.class.as_str()));
     add(graph, rdf::TYPE.into_owned(), sh("NodeShape").into());
     add(graph, sh("targetClass"), class.class.clone().into());
     add(graph, sh("name"), Literal::new_simple_literal(&name).into());
@@ -581,8 +636,8 @@ fn property_names(properties: &[&PropertyProfile]) -> Vec<(String, String)> {
             }
             let iri = p.property.as_str();
             let key = key(local_name(iri), &mut keys);
-            let plain = p.label.as_deref().unwrap_or(local_name(iri));
-            let mut name = plain.to_owned();
+            let plain = p.label.clone().unwrap_or_else(|| shown_name(iri));
+            let mut name = plain.clone();
             if names.contains(&name) {
                 let of = vocabulary(iri);
                 let derived = if inferred { ", derived" } else { "" };
@@ -971,6 +1026,7 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
     // The plain constraint shapes that join other node shapes (#658), by the node shape they
     // join, and those that so are not node shapes of their own here.
     let mut joining: HashMap<&NamedOrBlankNode, Vec<&NamedOrBlankNode>> = HashMap::new();
+    let mut stands_for: HashMap<&NamedOrBlankNode, &NamedOrBlankNode> = HashMap::new();
     let mut joined: HashSet<&NamedOrBlankNode> = HashSet::new();
     if reader.is_some_and(|r| r != Reader::Validation) {
         let target = sh("targetClass");
@@ -1003,6 +1059,12 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
                         plain.push(node);
                     }
                 }
+            }
+            // A property's `sh:node` that names it is of the shape it joined (#2207).
+            if let [class] = classes.as_slice()
+                && let [host] = hosts[class].as_slice()
+            {
+                stands_for.insert(node, *host);
             }
             joined.insert(node);
         }
@@ -1089,10 +1151,6 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
             own.iter().for_each(&mut note);
             let paths: HashSet<Term> = own.iter().filter_map(path_of).collect();
             let keys: HashSet<String> = own.iter().filter_map(key_of).collect();
-            // A class whose generated property shapes are here has one for each property its
-            // own instances use: a generated one of a superclass is of a property only other
-            // classes use (#1773).
-            let profiled = own.iter().any(|p| is_generated(p.as_ref()));
             let mut seen = HashSet::new();
             let mut todo: Vec<Term> = shapes
                 .objects_for_subject_predicate(*node, &sh("targetClass"))
@@ -1113,7 +1171,10 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
                             note(&p);
                             if path_of(&p).is_none_or(|path| !paths.contains(&path))
                                 && key_of(&p).is_none_or(|key| !keys.contains(&key))
-                                && !(profiled && is_generated(p.as_ref()))
+                                // A generated one of a superclass is of a property that
+                                // only other classes use (#1773), also where a written
+                                // shape has replaced the class's own ones (#2252).
+                                && !is_generated(p.as_ref())
                             {
                                 own.push(p);
                             }
@@ -1167,6 +1228,17 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
             && !all_properties.contains(&subject)
         {
             copy(shapes, &mut out, t.subject, &all_properties, &mut copied);
+        }
+    }
+    let node = sh("node");
+    for (gone, host) in stands_for {
+        let links: Vec<NamedOrBlankNode> = out
+            .subjects_for_predicate_object(&node, gone)
+            .map(NamedOrBlankNodeRef::into_owned)
+            .collect();
+        for link in links {
+            out.remove(TripleRef::new(&link, &node, gone));
+            out.insert(TripleRef::new(&link, &node, host));
         }
     }
     out
@@ -1398,7 +1470,8 @@ mod tests {
         assert_eq!(
             up.overrides,
             [
-                o("MyTrack", "Track", "class"),
+                // A colour alone changes the pack's shape (#2252).
+                o("MyTrack", "Track", "refines"),
                 o("Signal", "Signal", "refines")
             ]
         );

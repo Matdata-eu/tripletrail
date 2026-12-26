@@ -7,7 +7,7 @@ use super::{
 };
 use oxigraph::io::{RdfFormat, RdfParser};
 use oxigraph::model::dataset::CanonicalizationAlgorithm;
-use oxigraph::model::vocab::{rdf, xsd};
+use oxigraph::model::vocab::{rdf, rdfs, xsd};
 use oxigraph::model::{
     BlankNode, Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, TermRef, Triple, TripleRef,
 };
@@ -435,6 +435,20 @@ fn is_refining(set: &Graph, node: NamedOrBlankNodeRef<'_>) -> bool {
             .is_some_and(|v| matches!(v, TermRef::Literal(l) if l.value() == "true"))
 }
 
+/// Whether node shape `node` of `set` only says something about its class (a label path, a
+/// colour, a key), without property shapes or a geometry of its own: it adds that to the shape
+/// below of its class, as a class would otherwise lose every property by a word about it
+/// (#2252). Not one for some readers only, nor one that says itself whether it refines.
+fn is_annotating(set: &Graph, node: NamedOrBlankNodeRef<'_>) -> bool {
+    let has = |p: NamedNode| set.object_for_subject_predicate(node, &p).is_some();
+    set.triples_for_subject(node)
+        .any(|t| t.predicate.as_str().starts_with(TTS))
+        && !["geometry", "onlyFor", "refines"]
+            .iter()
+            .any(|p| has(tts(p)))
+        && !has(sh("property"))
+}
+
 /// The classes that node shape `node` of `set` targets.
 fn target_classes(set: &Graph, node: NamedOrBlankNodeRef<'_>) -> Vec<NamedNode> {
     set.objects_for_subject_predicate(node, &sh("targetClass"))
@@ -456,7 +470,10 @@ fn per_class(lower: &Graph, upper: &Graph) -> Option<Graph> {
     let words = [sh("order"), sh("description")];
     let mut shared: Vec<(NamedOrBlankNode, Vec<NamedNode>)> = node_shapes(upper)
         .into_iter()
-        .filter(|n| is_refining(upper, n.as_ref()) && lower.triples_for_subject(n).next().is_none())
+        .filter(|n| {
+            (is_refining(upper, n.as_ref()) || is_annotating(upper, n.as_ref()))
+                && lower.triples_for_subject(n).next().is_none()
+        })
         .map(|n| {
             let classes = target_classes(upper, n.as_ref());
             (n, classes)
@@ -519,7 +536,11 @@ fn per_class(lower: &Graph, upper: &Graph) -> Option<Graph> {
 
 fn meetings(lower: &Graph, upper: &Graph) -> Vec<Meeting> {
     let (target, only) = (sh("targetClass"), tts("onlyFor"));
-    let is_refining = |node: NamedOrBlankNodeRef<'_>| is_refining(upper, node);
+    // One that only annotates its class and is not a new version of a lower shape refines too.
+    let is_refining = |node: NamedOrBlankNodeRef<'_>| {
+        is_refining(upper, node)
+            || (is_annotating(upper, node) && lower.triples_for_subject(node).next().is_none())
+    };
     // The classes `upper` has a shape for, and those shapes. A refining shape (`tts:refines`)
     // replaces none: it changes the lower shape of its IRI, or else those of its classes.
     let mut targeted: HashMap<NamedNode, Vec<NamedOrBlankNode>> = HashMap::new();
@@ -653,8 +674,9 @@ pub fn keep_profile(all: &Graph, generated: &Graph) -> Graph {
 /// classes: [`super::project`] joins a plain shape's checks to the other node shapes of its
 /// classes, and this gives those its words.
 ///
-/// The name and description of a plain shape's property go to the property shape of the same
-/// path of each other node shape of its classes. So do the settings of a plain shape that a
+/// The name and description of a plain shape go to the other node shapes of its class, when it is
+/// the only one that names that class (#2227); those of its properties to the property shape of
+/// the same path of each other node shape of its classes. So do the settings of a plain shape that a
 /// higher set refines, which is how the Shapes page changes a shape: the refined shape would
 /// otherwise count as one written for the readers, and be a class of its own beside its target
 /// classes. It is left as plain as it was.
@@ -738,6 +760,23 @@ pub fn lend(all: &Graph, generated: &Graph, uppers: &[&Graph]) -> Graph {
             .collect()
     };
     lenders.sort_by_cached_key(|(n, _)| n.to_string());
+    let words = [
+        rdfs::LABEL.into_owned(),
+        sh("name"),
+        NamedNode::new_unchecked("http://www.w3.org/2004/02/skos/core#prefLabel"),
+    ];
+    // How many shapes would name each class: one of several checks does not (#2227).
+    let mut naming: HashMap<NamedNode, usize> = HashMap::new();
+    let named = |node: &NamedOrBlankNode| {
+        words
+            .iter()
+            .any(|w| all.object_for_subject_predicate(node, w).is_some())
+    };
+    for (node, _) in lenders.iter().filter(|(n, _)| named(n)) {
+        for class in classes(node) {
+            *naming.entry(class).or_default() += 1;
+        }
+    }
     for (node, plain) in &lenders {
         let classes = classes(node);
         // A class that has no other node shape is this shape's.
@@ -748,6 +787,15 @@ pub fn lend(all: &Graph, generated: &Graph, uppers: &[&Graph]) -> Graph {
         for h in classes.iter().flat_map(|c| &hosts[c]) {
             if !of_classes.contains(&h) {
                 of_classes.push(h);
+            }
+        }
+        if let [class] = classes.as_slice()
+            && naming.get(class) == Some(&1)
+        {
+            for h in &of_classes {
+                for predicate in words.iter().chain([&sh("description")]) {
+                    give(&mut out, node, h, predicate);
+                }
             }
         }
         if !plain {
@@ -800,6 +848,84 @@ pub fn lend(all: &Graph, generated: &Graph, uppers: &[&Graph]) -> Graph {
                 out.remove(TripleRef::new(node, &property, &p));
                 out.insert(TripleRef::new(node, &property, &check));
             }
+        }
+    }
+    out
+}
+
+/// `all` with the label path (`tts:labelPath`) of each class that no written shape gives one,
+/// from the nearest superclass whose written shape does (#2253): a model that names every
+/// object with a property of its top class says so once. What the generator found in a class's
+/// data gives way to it, and what a shape of the class itself says stays.
+pub fn inherit_labels(all: &Graph, uppers: &[&Graph]) -> Graph {
+    let (label, target) = (tts("labelPath"), sh("targetClass"));
+    if uppers
+        .iter()
+        .all(|g| g.triples_for_predicate(&label).next().is_none())
+    {
+        return all.clone();
+    }
+    let off = oxigraph::model::Literal::from(true);
+    let mut of_class: HashMap<NamedNode, oxigraph::model::Term> = HashMap::new();
+    let mut without: Vec<(NamedOrBlankNode, Vec<NamedNode>)> = Vec::new();
+    for node in node_shapes(all) {
+        let mut classes: Vec<NamedNode> = all
+            .objects_for_subject_predicate(&node, &target)
+            .filter_map(|c| match c {
+                TermRef::NamedNode(c) => Some(c.into_owned()),
+                _ => None,
+            })
+            .collect();
+        classes.sort_unstable();
+        let written = uppers
+            .iter()
+            .any(|g| g.object_for_subject_predicate(&node, &label).is_some());
+        let path = all.object_for_subject_predicate(&node, &label);
+        match path.filter(|_| written) {
+            Some(path) => {
+                if !all.contains(TripleRef::new(&node, &sh("deactivated"), &off)) {
+                    for class in classes {
+                        of_class.entry(class).or_insert_with(|| path.into_owned());
+                    }
+                }
+            }
+            // A plain constraint shape says nothing to a reader.
+            None if !is_plain_constraint(all, node.as_ref()) => without.push((node, classes)),
+            None => {}
+        }
+    }
+    let nearest = |classes: Vec<NamedNode>| -> Option<oxigraph::model::Term> {
+        let mut seen: HashSet<NamedNode> = classes.iter().cloned().collect();
+        let mut level = classes;
+        while !level.is_empty() {
+            if let Some(path) = level.iter().find_map(|c| of_class.get(c)) {
+                return Some(path.clone());
+            }
+            let mut above: Vec<NamedNode> = level
+                .iter()
+                .flat_map(|c| all.objects_for_subject_predicate(c, rdfs::SUB_CLASS_OF))
+                .filter_map(|c| match c {
+                    TermRef::NamedNode(c) => Some(c.into_owned()),
+                    _ => None,
+                })
+                .filter(|c| seen.insert(c.clone()))
+                .collect();
+            above.sort_unstable();
+            level = above;
+        }
+        None
+    };
+    let mut out = all.clone();
+    for (node, classes) in without {
+        if let Some(path) = nearest(classes) {
+            let old: Vec<_> = all
+                .objects_for_subject_predicate(&node, &label)
+                .map(TermRef::into_owned)
+                .collect();
+            for o in &old {
+                out.remove(TripleRef::new(&node, &label, o));
+            }
+            out.insert(TripleRef::new(&node, &label, &path));
         }
     }
     out

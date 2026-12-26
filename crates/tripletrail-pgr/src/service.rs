@@ -1,4 +1,4 @@
-use crate::held::HeldRows;
+use crate::held::{self, Ended, HeldRows};
 use crate::network::{
     BuildStats, Constrained, Grades, Network, NetworkCache, Renewed, edge_key, number,
     predicates_read,
@@ -2511,7 +2511,8 @@ impl PgrService {
         if let Some((_, v)) = bound_one(&["vehicle"]) {
             let mut variables = None;
             let mut all = Vec::new();
-            for (vehicle, rows) in bound::groups(&table, v) {
+            let bound = table.variables.clone();
+            for (vehicle, rows) in bound::groups(table, v) {
                 let mut pattern = bound::substitute(&rest, v, &vehicle);
                 if let Some(values) = bound::values_without(&rows, v) {
                     pattern = GraphPattern::Join {
@@ -2524,7 +2525,7 @@ impl PgrService {
                 variables = Some(vars);
                 all.extend(answers);
             }
-            let variables = variables.unwrap_or_else(|| table.variables.clone().into());
+            let variables = variables.unwrap_or_else(|| bound.into());
             return Ok((variables, all));
         }
         // A start and an end variable bound together are pairs: one search per start, for its
@@ -2532,12 +2533,18 @@ impl PgrService {
         if let (Some((sp, sv)), Some((ep, ev))) = (
             bound_one(&["start_vid", "root_vid", "root_vertex"]),
             bound_one(&["end_vid"]),
-        ) && let Some(pairs) = bound::pairs(&table, sv, ev)
+        ) && bound::are_pairs(&table, sv, ev)
         {
+            let bound = table.variables.clone();
             let mut variables = None;
             let mut all = Vec::new();
             let mut searched = 0;
-            for (start, ends) in pairs {
+            for pairs in bound::pairs(table, sv, ev) {
+                let bound::Pairs {
+                    start,
+                    ends,
+                    rows: values,
+                } = pairs;
                 let mut constants = vec![bound::triple(sp, start)];
                 constants.extend(ends.into_iter().map(|e| bound::triple(ep, e)));
                 let (vars, rows) = self.answer(&GraphPattern::Join {
@@ -2547,13 +2554,14 @@ impl PgrService {
                     }),
                 })?;
                 searched += rows.len();
-                let (vars, rows) = bound::join(&vars, rows, &table);
+                // With its own rows only: all of them once per start took ever longer (#2205).
+                let (vars, rows) = bound::join(&vars, rows, &values);
                 variables = Some(vars);
                 all.extend(rows);
             }
             // The rows the searches made, over all starts.
             self.stats.lock_unpoisoned().result_rows = searched;
-            let variables = variables.unwrap_or_else(|| table.variables.clone().into());
+            let variables = variables.unwrap_or_else(|| bound.into());
             return Ok((variables, all));
         }
         // Each parameter variable's values as constants of the same parameter; the variable
@@ -2636,41 +2644,14 @@ impl PgrService {
         ran
     }
 
-    /// The most memory, in bytes, the results of one request may take: the lower of the
-    /// query's own limit and the process's, or the default of the id joins with neither.
-    fn memory_limit(&self) -> usize {
-        let query = self
-            .cancellation
-            .as_ref()
-            .map(CancellationToken::memory_limit)
-            .filter(|&bytes| bytes > 0);
-        match (query, tripletrail_store::memory_limit()) {
-            (Some(query), Some(process)) => query.min(process),
-            (Some(limit), None) | (None, Some(limit)) => limit,
-            (None, None) => tripletrail_store::join_memory(),
-        }
-    }
-
     /// Runs `f`, whose algorithms stop once the query is cancelled or what they found takes
-    /// more than [`Self::memory_limit`], and says which it was.
+    /// more than the query's memory limit, and says which it was.
     fn within_limits<T>(&self, f: impl FnOnce() -> Result<T, PgrError>) -> Result<T, PgrError> {
-        let token = self.cancellation.clone();
-        let cancelled = move || token.as_ref().is_some_and(CancellationToken::is_cancelled);
-        if cancelled() {
-            return Err(PgrError::Cancelled);
+        match held::within_limits(self.cancellation.as_ref(), f) {
+            Ok(ran) => ran,
+            Err(Ended::Cancelled) => Err(PgrError::Cancelled),
+            Err(Ended::Memory(limit)) => Err(PgrError::Memory(limit)),
         }
-        let limit = self.memory_limit();
-        let budget = cancel::Budget::new(limit);
-        let control =
-            cancel::Control::new(Arc::new(cancelled.clone())).with_budget(Arc::clone(&budget));
-        let ran = cancel::scope(Some(control), f);
-        if budget.is_over() {
-            return Err(PgrError::Memory(limit));
-        }
-        if cancelled() {
-            return Err(PgrError::Cancelled);
-        }
-        ran
     }
 }
 

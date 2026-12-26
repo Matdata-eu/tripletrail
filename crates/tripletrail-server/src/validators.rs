@@ -4,6 +4,7 @@
 //! `parse-error`, `parse-error-line` and `parse-error-column` where they are known) and
 //! `warnings` lists.
 
+use crate::rdf_body::{self, BodyError};
 use crate::{HttpError, Params, Reply, json_reply};
 use serde_json::{Value, json};
 use tripletrail::Engine;
@@ -37,13 +38,14 @@ pub(crate) fn route(kind: &str, params: &Params) -> Result<Reply, HttpError> {
                 ))
             })?;
             let mut checked = Ok(());
-            for q in RdfParser::from_format(format)
-                .for_slice(text.as_bytes())
-                .with_document_loader(tripletrail::store::no_remote_context)
-            {
-                if let Err(e) = q {
-                    checked = Err(e.to_string());
-                    break;
+            for q in rdf_body::quads(RdfParser::from_format(format), text.as_bytes()) {
+                match q {
+                    Ok(_) => {}
+                    Err(BodyError::Syntax(e)) => {
+                        checked = Err(e);
+                        break;
+                    }
+                    Err(BodyError::Ended(answer)) => return Err(answer),
                 }
             }
             text_check(text, checked)

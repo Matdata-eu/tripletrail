@@ -2232,7 +2232,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             };
             let g = geom(a)?;
             let polys = polygons_of(&g.geometry);
-            let area: MultiPolygon<f64> = geo::algorithm::unary_union(&polys);
+            let area: MultiPolygon<f64> = crate::setops::dissolve(&polys);
             let mut out_parts: Vec<Geometry<f64>> =
                 area.0.iter().cloned().map(Geometry::Polygon).collect();
             let lines = lines_of(&g.geometry);

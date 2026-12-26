@@ -13,7 +13,7 @@
 // text typed is no value of the field (else the box says so itself), and
 // `custom(field, ctx)`, which may answer a control of its own before the registry is asked.
 
-import { pointed } from "./kit.js";
+import { exactNumber, isNumber, pointed } from "./kit.js";
 
 const editors = new Map();
 const viewers = new Map();
@@ -124,11 +124,12 @@ function readNumber(f, typed) {
   const integer = !["decimal", "double", "float"].includes(f.datatype);
   const name = f.label || "This field";
   const example = integer ? "a whole number, such as 120" : "a number, such as 22.5 or 22,5";
-  const value = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(text) ? Number(text) : NaN;
-  if (!Number.isFinite(value) || (integer && !Number.isInteger(value))) return { error: `${name} takes ${example}: “${text}” is not one.` };
+  const value = isNumber(text) ? Number(text) : NaN;
+  if (!Number.isFinite(value) || (integer && (!Number.isInteger(value) || /\.\d*[1-9]\d*$/.test(text)))) return { error: `${name} takes ${example}: “${text}” is not one.` };
   if (f.min != null && value < f.min) return { error: `${name} takes ${f.min} or more.` };
   if (f.max != null && value > f.max) return { error: `${name} takes ${f.max} or less.` };
-  return { value };
+  // With more digits than a number of the browser keeps, as it was typed (#2270).
+  return { value: /e/i.test(text) ? value : exactNumber(text) };
 }
 
 // A number's box is a text box: one of type `number` drops a key that the browser's language has
