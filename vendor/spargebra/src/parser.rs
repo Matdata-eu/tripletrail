@@ -1253,9 +1253,11 @@ impl ParserState {
 
     // tripletrail: `IRI(e)`. An update has one base IRI for the evaluation, that of its first
     // prologue. After another `BASE` the call is resolved by a function that takes it (#2175).
-    fn iri_call(&self, e: Expression) -> Expression {
+    fn iri_call(&self, e: Expression) -> Result<Expression, &'static str> {
         let e = match (&self.first_base, &self.base_iri) {
             (Some(first), Some(base)) if first.as_ref() != Some(base) => {
+                self.written.name(base);
+                self.within_limit()?;
                 Expression::FunctionCall(
                     Function::Custom(NamedNode::new_unchecked(crate::RESOLVE_URI)),
                     vec![e, Literal::new_simple_literal(base.as_str()).into()],
@@ -1263,7 +1265,7 @@ impl ParserState {
             }
             _ => e,
         };
-        Expression::FunctionCall(Function::Iri, vec![e])
+        Ok(Expression::FunctionCall(Function::Iri, vec![e]))
     }
 
     fn parse_iri(&self, iri: String) -> Result<Iri<String>, IriParseError> {
@@ -2615,7 +2617,7 @@ parser! {
             } /
             i("DATATYPE") _ "(" _ e:Expression() _ ")" { Expression::FunctionCall(Function::Datatype, vec![e]) } /
             i("BOUND") _ "(" _ v:Var() _ ")" { Expression::Bound(v) } /
-            (i("IRI") / i("URI")) _ "(" _ e:Expression() _ ")" { state.iri_call(e) } /
+            (i("IRI") / i("URI")) _ "(" _ e:Expression() _ ")" {? state.iri_call(e) } /
             i("BNODE") _ "(" _ e:Expression() _ ")" { Expression::FunctionCall(Function::BNode, vec![e]) } /
             i("BNODE") NIL() { Expression::FunctionCall(Function::BNode, vec![]) }  /
             i("RAND") _ NIL() { Expression::FunctionCall(Function::Rand, vec![]) } /
