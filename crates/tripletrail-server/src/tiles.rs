@@ -9233,6 +9233,23 @@ mod tests {
         let past = std::time::Instant::now();
         let error = index.related(&test, Some(past)).unwrap_err();
         assert_eq!((error.0, error.1.as_str()), (503, crate::TIMED_OUT));
+
+        // A line that crosses each track thousands of times is refused.
+        let zigzag: Vec<_> = (0..6000_u32)
+            .map(|i| {
+                let x = if i % 2 == 0 { 3.95 } else { 4.35 };
+                format!("{x} {}", 50.0 + f64::from(i) / 6e5)
+            })
+            .collect();
+        let test = crate::area::AreaTest {
+            wkt: format!("LINESTRING({})", zigzag.join(", ")),
+            function: "http://www.opengis.net/def/function/geosparql/sfCrosses".to_owned(),
+            dist: None,
+            ..test
+        };
+        let memory = tripletrail::store::with_join_memory;
+        let error = memory(1 << 19, || index.related(&test, Some(far))).unwrap_err();
+        assert!(super::out_of_memory(&error), "{}", error.1);
     }
 
     /// A text filter's features are found once for the data version and shared by the

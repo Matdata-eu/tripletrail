@@ -4769,6 +4769,17 @@ impl Engine {
         into: NamedNodeRef<'_>,
         regime: tripletrail_store::entail::Regime,
     ) -> Result<tripletrail_store::entail::Entailed, Error> {
+        self.entail_at_most(into, regime, usize::MAX)
+    }
+
+    /// [`Engine::entail`] that gives at most `most` triples: with more, the graph stays as it
+    /// was, and the error is [`tripletrail_store::StoreError::EntailmentTooLarge`].
+    pub fn entail_at_most(
+        &self,
+        into: NamedNodeRef<'_>,
+        regime: tripletrail_store::entail::Regime,
+        most: usize,
+    ) -> Result<tripletrail_store::entail::Entailed, Error> {
         let Dataset::TripleTrail(store) = &self.store else {
             return Err(Error::Request(
                 "Entailment needs the tripletrail store".to_owned(),
@@ -4787,17 +4798,20 @@ impl Engine {
         // graph then stays as it was.
         let _limit = self.limit_check();
         let mut _reading = None;
+        let cancelled = || self.is_cancelled();
+        let bounds = tripletrail_store::entail::Bounds::new(&cancelled).at_most(most);
         let (count, changes) = store
             .transaction_with_changes(|t| {
                 _reading = self.reading();
-                Ok::<_, tripletrail_store::StoreError>(t.entail_until(
-                    into,
-                    regime,
-                    &tripletrail_store::entail::Bounds::new(&|| self.is_cancelled()),
-                ))
+                Ok::<_, tripletrail_store::StoreError>(t.entail_until(into, regime, &bounds))
             })
             .map_err(DatasetError::from)?;
         self.refresh_changes(&changes);
+        if let Some(most) = bounds.exceeded() {
+            return Err(
+                DatasetError::from(tripletrail_store::StoreError::EntailmentTooLarge(most)).into(),
+            );
+        }
         count.ok_or_else(|| oxigraph::sparql::QueryEvaluationError::Cancelled.into())
     }
 
@@ -6274,6 +6288,11 @@ impl SpatialContext for Engine {
         self.is_cancelled()
     }
 
+    fn cancel_check(&self) -> Option<tripletrail_geo::cancel::Check> {
+        let token = self.cancellation.clone()?;
+        Some(Arc::new(move || token.is_cancelled()))
+    }
+
     fn query_memory(&self) -> Option<usize> {
         tripletrail_store::memory_limit()
     }
@@ -6728,6 +6747,10 @@ impl SpatialContext for Scoped<'_> {
 
     fn cancelled(&self) -> bool {
         self.engine.is_cancelled()
+    }
+
+    fn cancel_check(&self) -> Option<tripletrail_geo::cancel::Check> {
+        self.engine.cancel_check()
     }
 
     fn query_memory(&self) -> Option<usize> {

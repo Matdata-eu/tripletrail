@@ -30,6 +30,7 @@ mod literal;
 mod mixed;
 pub mod mvt;
 mod national;
+mod overlay;
 mod pipeline;
 mod postgis;
 mod postgis_3d;
@@ -42,15 +43,20 @@ pub mod rail;
 mod segments;
 mod setops;
 pub mod sets;
+mod simplify;
 mod skeleton;
 mod solid;
 pub mod srs;
 pub mod sync;
+mod ticking;
+mod triangles;
+mod valid;
 mod vertical;
 mod voronoi;
 mod wkt_out;
 /// Cooperative cancellation, shared with the routing algorithms.
 pub use accessor::Accessor;
+pub use ticking::{Limits, limited};
 pub use tripletrail_routing::cancel;
 
 pub use crs::{
