@@ -117,6 +117,10 @@ approach; to work on an open issue, say so in a comment on it.
   routers is not in `routes.rs`, and when a route there is not asked: add the request to
   `compare()` in `tests/leaks.rs`, or, for a route that reads no data, an entry in its
   `EXEMPT` list with the reason.
+- A new function, aggregate, service function, endpoint or format has an input that makes it
+  work hard in `crates/tripletrail-server/tests/heavy_inputs.rs`, which checks that it keeps to
+  `--timeout` and `--query-memory`; a name without one fails. `cargo test` asks a few of each kind,
+  and the `Limits` workflow asks everything at night, against a release build.
 - A change to the id executor (`crates/tripletrail/src/id*.rs`, the kernels) passes
   `cargo test -p tripletrail --test id_executor_diff` (#585): random datasets and queries,
   each answered by the id executor and by the evaluator alone, before and after random writes,
