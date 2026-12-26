@@ -345,6 +345,26 @@ async function readLists(pattern) {
 }
 /** A member of a list as the node's name writes it. */
 const memberName = (t) => (t.type === "uri" ? shortName(t.value) : t.type === "bnode" ? "[…]" : t.value);
+/**
+ * SPARQL that picks of a group's labels (?l) the one that suits this browser best, as the server
+ * does for the other pages (#2211): its languages in their order, then English, then no language,
+ * then any, and of several as good the least. The rank is written before each label, so that the
+ * least of all is the one.
+ */
+function bestLabel(languages = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "en"]) {
+  const wanted = [...new Set(languages.map((l) => String(l).toLowerCase()).filter((l) => /^[a-z]{1,8}(-[a-z0-9]{1,8})*$/.test(l)))].slice(0, 8);
+  const primary = (l) => l.split("-")[0];
+  const digit = (n) => "\"" + n.toString(36) + "\"";
+  const after = 2 * wanted.length;
+  let rank = "IF(LANG(?l) = \"\", " + digit(after + 1) + ", " + digit(after + 2) + ")";
+  if (!wanted.some((l) => primary(l) === "en")) rank = "IF(LANGMATCHES(LANG(?l), \"en\"), " + digit(after) + ", " + rank + ")";
+  // Each language itself first, then any of the same primary language: `fr-BE` takes `fr`.
+  for (let i = wanted.length - 1; i >= 0; i--) {
+    rank = "IF(LCASE(LANG(?l)) = \"" + wanted[i] + "\", " + digit(2 * i) + ", IF(LANGMATCHES(LANG(?l), \"" + primary(wanted[i]) + "\"), " + digit(2 * i + 1) + ", " + rank + "))";
+  }
+  return "SUBSTR(MIN(CONCAT(COALESCE(" + rank + ", \"z\"), STR(?l))), 2)";
+}
+
 /** The optional patterns that give `?o` a label (?l), its classes (?c) and a WKT (?w). */
 const DESCRIBE_O = "OPTIONAL { VALUES ?lp { " + LABELS.map((l) => "<" + l + ">").join(" ") + " } ?o ?lp ?l } " +
   "OPTIONAL { ?o <" + RDF_TYPE + "> ?c FILTER(isIRI(?c)) } OPTIONAL { FILTER(isBlank(?o)) ?o <" + AS_WKT + "> ?w } ";
@@ -366,7 +386,7 @@ async function openSmall(node, groups) {
   const branches = [];
   if (preds.out.length) branches.push("{ VALUES ?p { " + preds.out.join(" ") + " } " + x + " ?p ?o FILTER(!isLiteral(?o)) BIND(\"out\" AS ?dir) }");
   if (preds.in.length) branches.push("{ VALUES ?p { " + preds.in.join(" ") + " } ?o ?p " + x + " BIND(\"in\" AS ?dir) }");
-  const rows = await select("SELECT ?dir ?p ?o (SAMPLE(?l) AS ?label) (GROUP_CONCAT(DISTINCT STR(?c); separator=\" \") AS ?cs) (SAMPLE(?w) AS ?wkt) " +
+  const rows = await select("SELECT ?dir ?p ?o (" + bestLabel() + " AS ?label) (GROUP_CONCAT(DISTINCT STR(?c); separator=\" \") AS ?cs) (SAMPLE(?w) AS ?wkt) " +
     "WHERE { " + branches.join(" UNION ") + " " + DESCRIBE_O + "} GROUP BY ?dir ?p ?o ORDER BY ?dir ?p ?o");
   await learnSuperclasses(rows.map(classList));
   const names = await shapeNames(rows.filter((b) => b.o.type === "uri").map((b) => [b.o.value, classList(b)]));
@@ -506,7 +526,7 @@ async function describeNodes() {
   for (let i = 0; i < todo.length; i += 200) parts.push(todo.slice(i, i + 200));
   // A label and the classes of each in one query per 200 nodes, the parts side by side.
   await Promise.all(parts.map(async (part) => {
-    const rows = await select("SELECT ?o (SAMPLE(?l) AS ?label) (GROUP_CONCAT(DISTINCT STR(?c); separator=\" \") AS ?cs) WHERE { VALUES ?o { " +
+    const rows = await select("SELECT ?o (" + bestLabel() + " AS ?label) (GROUP_CONCAT(DISTINCT STR(?c); separator=\" \") AS ?cs) WHERE { VALUES ?o { " +
       part.map((n) => iriRef(n.iri)).join(" ") + " } " + DESCRIBE_O + "} GROUP BY ?o");
     await learnSuperclasses(rows.map(classList));
     const names = await shapeNames(rows.map((b) => [b.o.value, classList(b)]));
@@ -1433,7 +1453,7 @@ function pickBox(dataset, pick) {
       } else {
         const ref = iriRef(cls.class);
         const path = ref && (await labelPaths(ds)).get(cls.class);
-        const rows = ref ? await select("SELECT ?s (COALESCE(" + (path ? "SAMPLE(?name), " : "") + "SAMPLE(?l)) AS ?label) WHERE { { SELECT ?s WHERE { ?s a " + ref + " FILTER(isIRI(?s)) } LIMIT " + CLASS_PAGE +
+        const rows = ref ? await select("SELECT ?s (COALESCE(" + (path ? "SAMPLE(?name), " : "") + bestLabel() + ") AS ?label) WHERE { { SELECT ?s WHERE { ?s a " + ref + " FILTER(isIRI(?s)) } LIMIT " + CLASS_PAGE +
           " } OPTIONAL { VALUES ?lp { " + LABELS.map((l) => "<" + l + ">").join(" ") + " } ?s ?lp ?l }" +
           (path ? " OPTIONAL { ?s " + path + " ?name FILTER(isLiteral(?name)) }" : "") + " } GROUP BY ?s", ds) : [];
         for (const r of rows) found.push({ iri: r.s.value, label: r.label ? r.label.value : shortName(r.s.value), note: shortName(r.s.value), group: cls.title });
@@ -1910,4 +1930,4 @@ const shownQuery = () => (state ? constructQuery() : null);
 /** The pattern query of the links shown, or null before anything is. */
 const shownLinks = () => (state ? shownPattern() : null);
 
-export { render, leave, shownQuery as constructQuery, patternQuery, shownLinks as shownPattern };
+export { render, leave, bestLabel, shownQuery as constructQuery, patternQuery, shownLinks as shownPattern };

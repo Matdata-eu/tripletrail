@@ -903,7 +903,7 @@ function cards(r, rows) {
     })) : null,
     el("p", { class: "small" }, exploreLink(row)))));
 }
-const short = (iri) => iri.replace(/^.*[/#](?=[^/#]+$)/, "");
+const short = (iri) => { const n = iri.replace(/^.*[/#](?=[^/#]+$)/, ""); try { return decodeURIComponent(n); } catch (e) { return n; } };
 
 // ---------- Find similar (#219, #236) ----------
 // The resources whose vector (a `tt:vector` property) is nearest a text or a resource, from
