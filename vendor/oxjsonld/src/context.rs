@@ -2,6 +2,7 @@ use crate::error::{JsonLdErrorCode, JsonLdSyntaxError};
 use crate::{JsonLdProcessingMode, JsonLdProfile, JsonLdProfileSet};
 use json_event_parser::{JsonEvent, JsonSyntaxError, SliceJsonParser};
 use oxiri::Iri;
+use oxttl::written::Written;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::error::Error;
@@ -76,6 +77,8 @@ pub struct JsonLdContextProcessor {
     pub max_context_recursion: usize,
     pub remote_context_cache: Arc<Mutex<HashMap<String, (Option<Iri<String>>, JsonNode)>>>,
     pub load_document_callback: Option<Arc<LoadDocumentCallback>>,
+    /// tripletrail: what the names are written out to
+    pub written: Arc<Written>,
 }
 
 /// Used to pass various options to the LoadDocumentCallback.
@@ -492,6 +495,10 @@ impl JsonLdContextProcessor {
         remote_contexts: &mut Vec<String>,
         errors: &mut Vec<JsonLdSyntaxError>,
     ) {
+        // tripletrail: the parse ends with an error
+        if self.written.too_much() {
+            return;
+        }
         // 1)
         if let Some(defined_value) = defined.get(term) {
             if !defined_value {
@@ -892,7 +899,9 @@ impl JsonLdContextProcessor {
             if let Some(term_definition) = active_context.term_definitions.get(prefix) {
                 // 15.2)
                 if let Some(Some(iri_mapping)) = &term_definition.iri_mapping {
-                    definition.iri_mapping = Some(Some(format!("{iri_mapping}{suffix}")));
+                    let iri = format!("{iri_mapping}{suffix}");
+                    self.written.name(&iri); // tripletrail
+                    definition.iri_mapping = Some(Some(iri));
                 }
             } else {
                 // 15.3)
@@ -914,6 +923,7 @@ impl JsonLdContextProcessor {
                     return;
                 }
             };
+            self.written.name(&iri); // tripletrail
             definition.iri_mapping = Some(Some(iri));
         } else if term == "@type" {
             // 17)
@@ -921,7 +931,9 @@ impl JsonLdContextProcessor {
         } else {
             // 18)
             if let Some(vocabulary_mapping) = &active_context.vocabulary_mapping {
-                definition.iri_mapping = Some(Some(format!("{vocabulary_mapping}{term}")));
+                let iri = format!("{vocabulary_mapping}{term}");
+                    self.written.name(&iri); // tripletrail
+                    definition.iri_mapping = Some(Some(iri));
             } else {
                 errors.push(JsonLdSyntaxError::msg_and_code(
                     format!("No @vocab key to build an IRI from context {term} term definition"),
@@ -1275,7 +1287,23 @@ impl JsonLdContextProcessor {
     /// [IRI Expansion](https://www.w3.org/TR/json-ld-api/#iri-expansion)
     ///
     /// Warning: take care of synchronizing this implementation with the full one in [`JsonLdExpansionConverter`].
+    /// tripletrail: expands and counts.
     pub fn expand_iri<'a>(
+        &self,
+        active_context: &mut JsonLdContext,
+        value: Cow<'a, str>,
+        document_relative: bool,
+        vocab: bool,
+        local_context: Option<&HashMap<String, JsonNode>>,
+        defined: &mut HashMap<String, bool>,
+        errors: &mut Vec<JsonLdSyntaxError>,
+    ) -> Option<Cow<'a, str>> {
+        let iri = self.expand(active_context, value, document_relative, vocab, local_context, defined, errors)?;
+        self.written.name(&iri);
+        Some(iri)
+    }
+
+    pub fn expand<'a>(
         &self,
         active_context: &mut JsonLdContext,
         value: Cow<'a, str>,

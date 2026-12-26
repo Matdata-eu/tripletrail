@@ -11,6 +11,7 @@
 //! binary formats are written as the quads come; RDF/JSON groups by subject, so it is written
 //! at the end, of at most [`MAX_RDF_JSON`] triples.
 
+use oxttl::written::{TooLong, Written};
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 use std::io::{Read, Write};
@@ -113,6 +114,17 @@ pub fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Quad>, String> {
         Format::Protobuf => crate::jena_binary::read(crate::jena_binary::Encoding::Protobuf, bytes),
         Format::Rdf(f) => Err(format!("{f} is read by Oxigraph's parser")),
     }
+}
+
+/// Adds a quad of a format that gives a subject, predicate or graph once for many quads, as long as
+/// the names are not written out to too much.
+fn push(out: &mut Vec<Quad>, quad: Quad, written: &Written) -> Result<(), String> {
+    written.quad(&quad);
+    if written.too_much() {
+        return Err(TooLong.to_string());
+    }
+    out.push(quad);
+    Ok(())
 }
 
 /// The extension that says what is in a file, and whether the file is compressed: `nq` and
@@ -255,6 +267,7 @@ fn parse_rdf_json(bytes: &[u8]) -> Result<Vec<Quad>, String> {
     let Value::Object(subjects) = doc else {
         return Err(err("the document is not an object".to_owned()));
     };
+    let written = Written::new(bytes.len());
     let mut out = Vec::new();
     for (s, predicates) in subjects {
         let subject = subject_of(&s).map_err(err)?;
@@ -268,12 +281,13 @@ fn parse_rdf_json(bytes: &[u8]) -> Result<Vec<Quad>, String> {
             };
             for o in &objects {
                 let object = json_term(o).map_err(err)?;
-                out.push(Quad::new(
+                let quad = Quad::new(
                     subject.clone(),
                     predicate.clone(),
                     object,
                     GraphName::DefaultGraph,
-                ));
+                );
+                push(&mut out, quad, &written).map_err(err)?;
             }
         }
     }
@@ -596,6 +610,7 @@ fn parse_trix(bytes: &[u8]) -> Result<Vec<Quad>, String> {
             root.name
         ));
     }
+    let written = Written::new(bytes.len());
     let mut out = Vec::new();
     for g in &root.children {
         if g.name != "graph" {
@@ -613,7 +628,7 @@ fn parse_trix(bytes: &[u8]) -> Result<Vec<Quad>, String> {
                 }
                 "triple" => {
                     let t = trix_triple(child)?;
-                    out.push(t.in_graph(graph.clone()));
+                    push(&mut out, t.in_graph(graph.clone()), &written)?;
                 }
                 other => return Err(format!("TriX: <{other}> in <graph>")),
             }

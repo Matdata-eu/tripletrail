@@ -11,7 +11,9 @@
 //! place) and `UNDEF` (unbound). Writing uses the full forms only: IRIs, blank nodes and
 //! literals.
 
+use oxttl::written::{TooLong, Written};
 use std::collections::HashMap;
+use std::rc::Rc;
 use tripletrail::oxigraph::model::{
     BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Term, Triple, Variable,
 };
@@ -40,8 +42,10 @@ enum Read {
 /// The state of a stream being read: its prefixes, and the terms of the row before.
 #[derive(Default)]
 struct Context {
-    prefixes: HashMap<String, String>,
+    prefixes: Rc<HashMap<String, String>>,
     previous: Vec<Option<Term>>,
+    /// What the names are written out to.
+    written: Rc<Written>,
 }
 
 impl Context {
@@ -60,19 +64,25 @@ impl Context {
                         .into(),
                 )
             }
-            Read::Repeat => Some(
-                self.previous
-                    .get(place)
-                    .cloned()
-                    .flatten()
-                    .ok_or("REPEAT with no term before it")?,
-            ),
+            Read::Repeat => {
+                let term = self.previous.get(place).cloned().flatten();
+                if let Some(Term::Literal(literal)) = &term {
+                    self.written.name(literal.value());
+                }
+                Some(term.ok_or("REPEAT with no term before it")?)
+            }
             Read::Undef => None,
         };
         if self.previous.len() <= place {
             self.previous.resize(place + 1, None);
         }
+        if let Some(term) = &term {
+            self.written.term(term);
+        }
         self.previous[place] = term.clone();
+        if self.written.too_much() {
+            return Err(TooLong.to_string());
+        }
         Ok(term)
     }
 
@@ -514,8 +524,9 @@ fn thrift_term(r: &mut thrift::Reader<'_>, cx: &mut Context, depth: usize) -> Re
             (9, thrift::STRUCT) => {
                 // A triple term: its own places for REPEAT do not apply.
                 let mut inner = Context {
-                    prefixes: cx.prefixes.clone(),
+                    prefixes: Rc::clone(&cx.prefixes),
                     previous: Vec::new(),
+                    written: Rc::clone(&cx.written),
                 };
                 let t = thrift_triple(r, &mut inner, depth + 1)?;
                 Read::Term(Triple::from(t).into())
@@ -566,7 +577,10 @@ fn thrift_triple(
 /// The quads of an RDF Thrift document.
 fn read_thrift(bytes: &[u8]) -> Result<Vec<Quad>, String> {
     let mut r = thrift::Reader { bytes, at: 0 };
-    let mut cx = Context::default();
+    let mut cx = Context {
+        written: Rc::new(Written::new(bytes.len())),
+        ..Context::default()
+    };
     let mut out = Vec::new();
     while !r.done() {
         let mut last = 0;
@@ -585,7 +599,7 @@ fn read_thrift(bytes: &[u8]) -> Result<Vec<Quad>, String> {
                         }
                     }
                     if let (Some(p), Some(u)) = (prefix, uri) {
-                        cx.prefixes.insert(p, u);
+                        Rc::make_mut(&mut cx.prefixes).insert(p, u);
                     }
                 }
                 (2 | 3, thrift::STRUCT) => out.push(thrift_triple(&mut r, &mut cx, 0)?),
@@ -868,8 +882,9 @@ fn proto_term(mut r: proto::Reader<'_>, cx: &Context, depth: usize) -> Result<Re
             }
             (6, proto::LEN) => {
                 let mut inner = Context {
-                    prefixes: cx.prefixes.clone(),
+                    prefixes: Rc::clone(&cx.prefixes),
                     previous: Vec::new(),
+                    written: Rc::clone(&cx.written),
                 };
                 let q = proto_triple(r.len()?, &mut inner, depth + 1)?;
                 Read::Term(Triple::from(q).into())
@@ -928,7 +943,10 @@ fn proto_triple(mut r: proto::Reader<'_>, cx: &mut Context, depth: usize) -> Res
 /// The quads of an RDF Protobuf document: delimited `RDF_StreamRow`s.
 fn read_protobuf(bytes: &[u8]) -> Result<Vec<Quad>, String> {
     let mut r = proto::Reader { bytes, at: 0 };
-    let mut cx = Context::default();
+    let mut cx = Context {
+        written: Rc::new(Written::new(bytes.len())),
+        ..Context::default()
+    };
     let mut out = Vec::new();
     while !r.done() {
         let mut row = r.len()?;
@@ -936,7 +954,7 @@ fn read_protobuf(bytes: &[u8]) -> Result<Vec<Quad>, String> {
             match (f, wire) {
                 (1, proto::LEN) => {
                     let (p, u) = proto_prefix_name(row.len()?)?;
-                    cx.prefixes.insert(p, u);
+                    Rc::make_mut(&mut cx.prefixes).insert(p, u);
                 }
                 (2 | 3, proto::LEN) => out.push(proto_triple(row.len()?, &mut cx, 0)?),
                 (_, w) => row.skip(w)?,
@@ -1137,7 +1155,10 @@ pub type Results = (Vec<String>, Vec<Vec<Option<Term>>>);
 
 /// SPARQL results read back.
 pub fn read_results(encoding: Encoding, bytes: &[u8]) -> Result<Results, String> {
-    let mut cx = Context::default();
+    let mut cx = Context {
+        written: Rc::new(Written::new(bytes.len())),
+        ..Context::default()
+    };
     let mut vars = Vec::new();
     let mut rows = Vec::new();
     match encoding {

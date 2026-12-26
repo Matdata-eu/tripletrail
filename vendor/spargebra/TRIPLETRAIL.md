@@ -68,5 +68,11 @@ workspace uses).
     `GroupGraphPatternSub`, `in_scope_variables`, `build_select`): each `BIND` and `LATERAL`, and
     each variable of a `SELECT`, was checked by going through all those before it again.
 
+14. **Names may not be written out to too much** (`src/parser.rs`, `ParserState::within_limit`,
+    `count_triple`, `count_copies`, `Names`; `SparqlSyntaxErrorKind::TooLong`): a prefix or base
+    address counts in each name made from it, and a subject, predicate, path or graph in each triple
+    it is copied into. Past the limit of `oxttl::written` (a dependency for this alone) the parse
+    ends with an error that says so.
+
 To move to a newer spargebra: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test select_star --test sparql_syntax`.
