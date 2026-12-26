@@ -3042,7 +3042,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   names on the server start with `net`. A pattern, here and in the `datasets` of a key or user,
   counts for an alias by the dataset it points to: an alias `net` of `geo-1` gives the rights
   that the caller has on `geo-1`. An alias with an entry of its own counts by that entry and by
-  the dataset: its admins need both. So an application on a shared server can build into a
+  the dataset: its admins need both, and a key or user in `tripletrail:admin` whose `datasets`
+  names only the alias reads through it, but does not write or administer. So an application on a shared server can build into a
   fresh dataset, swap its alias and drop the old one, and nothing of anyone else's:
 
   ```json
