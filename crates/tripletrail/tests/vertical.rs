@@ -23,7 +23,7 @@ const V: &str = "LINESTRING Z(0 0 0,0 0 100)";
 const W: &str = "POLYGON Z((2 0 -5,2 4 -5,2 4 5,2 0 5,2 0 -5))";
 const F: &str = "POLYGON Z((0 0 0,4 0 0,4 4 0,0 4 0,0 0 0))";
 const BOTH: &str =
-    "GEOMETRYCOLLECTION Z(LINESTRING Z(0 0 1,3 4 1),POLYGON Z((0 0 0,4 0 0,4 4 0,0 4 0,0 0 0)))";
+    "GEOMETRYCOLLECTION Z(LINESTRING Z(10 0 1,13 4 1),POLYGON Z((0 0 0,4 0 0,4 4 0,0 4 0,0 0 0)))";
 
 fn wkt(g: &str) -> String {
     format!("\"{g}\"^^geo:wktLiteral")
