@@ -2675,7 +2675,10 @@ file count like the options; `open: true` there is `--open`.
   `.domain` entries do not count) or one listed with `--cors`, and from clients
   that send neither header (curl, scripts, agents). With `--cors` for every origin, a script's
   change is taken but a form body (`application/x-www-form-urlencoded`, `multipart/form-data`,
-  `text/plain`), which a browser sends with credentials without asking first, is not.
+  `text/plain`), which a browser sends with credentials without asking first, is not. A query
+  sent as a form to `/{ds}/query` or `/{ds}/sparql`, as SPARQL editors on other sites do, changes
+  nothing and is answered there as the same `GET` is; a form that holds an `update` is refused
+  (#2223).
 - Without `--auth-config`, the server answers only for its own host names, against DNS
   rebinding (a page of another site giving its own name the server's address): IP addresses,
   `localhost` and names under `.localhost`, and those of `--allowed-host`
