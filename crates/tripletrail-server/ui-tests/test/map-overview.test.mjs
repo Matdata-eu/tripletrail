@@ -146,6 +146,18 @@ test("the overview counts each layer and facet value in view, and follows pans a
   await countIs(page, "Section", "1");
   assert.equal(await count(page, "Station"), "10");
 
+  // A property's own filter counts for it too (#2423), of values and of a range; the filter list
+  // keeps the values that could be chosen instead.
+  await page.goto(base + "/$/ui/map/ds?Section.maxSpeed=160&Section.lengthKm.min=20" + BELGIUM);
+  const section = page.locator('#map-overview .map-ov-layer[data-layer="Section"]');
+  await section.waitFor();
+  const speeds = section.locator(".map-ov-facet").filter({ hasText: /speed/i }).locator("li");
+  assert.deepEqual((await speeds.allInnerTexts()).map((s) => s.replace(/\s+/g, " ").trim()), ["160 " + (await count(page, "Section"))]);
+  const span = await section.locator(".map-ov-range").innerText();
+  assert.ok(Number(span.match(/: ([\d.]+) –/)[1]) >= 20, span);
+  const choices = await (await page.request.get(base + "/ds/tiles/facets/Section?Section.maxSpeed=160")).json();
+  assert.ok(choices.facets.find((f) => f.key === "maxSpeed").values.length > 1);
+
   // A layer hidden leaves the list; none shown says so.
   await page.goto(base + "/$/ui/map/ds?hide=Station,Section" + BELGIUM);
   await page.locator("#map-overview .map-ov-empty").filter({ hasText: "No layer shown" }).waitFor();
