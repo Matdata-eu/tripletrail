@@ -1148,6 +1148,10 @@ version by name. No change to the store format is planned between this candidate
   (#2423).
 - A colour or a filter picked on the map while the server brings its tiles up to date after a write
   is drawn at once: on a busy machine the features could stay grey until the map was moved (#2409).
+- The generated shape of a class with more than 200 records lists every code of a code list in
+  `sh:in`, not only those of the 200 records it samples, so validation no longer reports records
+  with a rarer code. `GET /$/datasets/{name}/profile` says with `distinctValuesAll` whether a
+  list is that of the whole class (#2421).
 
 ## 0.7.0 - 2026-12-23
 
