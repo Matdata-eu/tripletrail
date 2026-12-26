@@ -2903,6 +2903,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio-postgres-rustls",
  "tripletrail-fx",
+ "tripletrail-geo",
  "webpki-roots",
  "yaml-rust2",
  "zip",
