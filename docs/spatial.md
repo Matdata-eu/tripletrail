@@ -26,7 +26,10 @@
   difference that is the extent of the smaller one, or of the first.
 - Serialisation: `asWKT`, `asGeoJSON`, `asGML` (GML 3.2), `asKML`, `asDGGS` (H3 cells, below).
 - Aggregates: `aggBoundingBox`, `aggBoundingCircle`, `aggCentroid`, `aggConcaveHull`,
-  `aggConvexHull`, `aggUnion`.
+  `aggConvexHull`, `aggUnion`. The union of a group is what `st:ST_UnaryUnion` gives for the
+  group as one collection: polygons are merged, lines are cut where they meet with a stretch that
+  several share kept once, equal points are one, and what a polygon covers is left out. The union,
+  the hulls and `st:ST_CollectAgg` keep the heights of a group in which every geometry has them.
 
 The CRS argument of `geof:transform` may be an IRI, or an `xsd:anyURI` or string literal holding
 one (as Jena accepts).

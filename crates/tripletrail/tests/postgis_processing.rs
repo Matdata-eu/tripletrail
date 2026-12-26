@@ -650,9 +650,94 @@ fn aggregates() {
     };
     assert_eq!(agg("ST_Extent"), "POLYGON((2 0,2 1,0 1,0 0,2 0))");
     assert_eq!(agg("ST_CollectAgg"), "MULTIPOINT((0 0),(2 1))");
+    assert_eq!(agg("ST_UnionAgg"), "MULTIPOINT((0 0),(2 1))");
+}
+
+/// An aggregate gives what its function of one geometry gives for the collected group, with
+/// lines and points dissolved (#2347) and heights kept (#2352).
+#[test]
+fn aggregates_equal_their_scalar_forms() {
+    let e = Engine::new().unwrap();
+    let groups: [&[&str]; 6] = [
+        &[
+            "LINESTRING(0 0,10 0)",
+            "LINESTRING(5 0,15 0)",
+            "LINESTRING(0 0,10 0)",
+        ],
+        &["POINT(1 1)", "POINT(1 1)"],
+        &["POLYGON((0 0,10 0,10 10,0 10,0 0))", "LINESTRING(5 5,15 5)"],
+        &["POINT Z(0 0 1)", "POINT Z(4 0 2)", "POINT Z(0 4 3)"],
+        &[
+            "LINESTRING Z(0 0 1,10 0 2)",
+            "LINESTRING Z(10 0 2,10 10 3)",
+            "LINESTRING Z(10 10 3,0 0 1)",
+            "LINESTRING Z(5 -5 4,5 0 6)",
+        ],
+        &[
+            "POLYGON Z((0 0 1,4 0 1,4 4 1,0 4 1,0 0 1))",
+            "POLYGON Z((4 0 1,8 0 5,8 4 5,4 4 1,4 0 1))",
+        ],
+    ];
+    let one = |select: String| {
+        let QueryResults::Solutions(mut s) = e
+            .query(&format!(
+                "{PREFIXES} PREFIX geof: <http://www.opengis.net/def/function/geosparql/> {select}"
+            ))
+            .unwrap()
+        else {
+            panic!()
+        };
+        match s.next().unwrap().unwrap().get("v") {
+            Some(tripletrail::oxigraph::model::Term::Literal(l)) => l.value().to_owned(),
+            other => panic!("{select}: {other:?}"),
+        }
+    };
+    let mut unions = Vec::new();
+    for group in groups {
+        let terms: Vec<String> = group.iter().map(|g| wkt(g)).collect();
+        let rows = terms.join(" ");
+        let collected = format!("st:ST_Collect({})", terms.join(", "));
+        for (aggregate, scalar) in [
+            ("geof:aggUnion", "st:ST_UnaryUnion"),
+            ("st:ST_UnionAgg", "st:ST_UnaryUnion"),
+            ("st:ST_MemUnion", "st:ST_UnaryUnion"),
+            ("st:ST_CollectAgg", ""),
+            ("geof:aggConvexHull", "geof:convexHull"),
+            ("geof:aggConcaveHull", "geof:concaveHull"),
+            ("st:ST_PolygonizeAgg", "st:ST_Polygonize"),
+        ] {
+            let got = one(format!(
+                "SELECT ({aggregate}(?g) AS ?v) {{ VALUES ?g {{ {rows} }} }}"
+            ));
+            let expected = one(format!("SELECT ({scalar}({collected}) AS ?v) {{}}"));
+            assert_eq!(got, expected, "{aggregate} of {group:?}");
+            if aggregate == "geof:aggUnion" {
+                unions.push(got.clone());
+            }
+            let empty = got.ends_with("EMPTY");
+            assert!(
+                empty || got.contains(" Z") == group[0].contains(" Z"),
+                "{aggregate} of {group:?}: {got}"
+            );
+        }
+        let clusters = one(format!(
+            "SELECT (st:ST_ClusterIntersecting(?g) AS ?v) {{ VALUES ?g {{ {rows} }} }}"
+        ));
+        assert_eq!(
+            clusters.contains(" Z"),
+            group[0].contains(" Z"),
+            "{clusters}"
+        );
+    }
     assert_eq!(
-        agg("ST_UnionAgg"),
-        "GEOMETRYCOLLECTION(POINT(0 0),POINT(2 1))"
+        unions[..5],
+        [
+            "MULTILINESTRING((0 0,5 0),(5 0,10 0),(10 0,15 0))",
+            "POINT(1 1)",
+            "GEOMETRYCOLLECTION(POLYGON((0 10,10 10,10 0,0 0,0 10)),LINESTRING(10 5,15 5))",
+            "MULTIPOINT Z((0 0 1),(4 0 2),(0 4 3))",
+            "MULTILINESTRING Z((0 0 1,5 0 6),(5 0 6,10 0 2),(10 0 2,10 10 3),(10 10 3,0 0 1),(5 -5 4,5 0 6))",
+        ]
     );
 }
 

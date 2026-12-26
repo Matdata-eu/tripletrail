@@ -297,27 +297,6 @@ fn crossings(a: &[Line<f64>], b: &[Line<f64>]) -> Vec<Coord<f64>> {
     out
 }
 
-/// PostGIS ST_Node: the lines cut wherever they cross or touch, duplicates removed.
-pub(crate) fn node(lines: &[LineString<f64>]) -> Vec<LineString<f64>> {
-    let segs: Vec<Vec<Line<f64>>> = lines.iter().map(|l| l.lines().collect()).collect();
-    let all: Vec<Line<f64>> = segs.iter().flatten().copied().collect();
-    let mut out: Vec<LineString<f64>> = Vec::new();
-    for (l, own) in lines.iter().zip(&segs) {
-        let mut cuts = crossings(own, &all);
-        // A line's own vertices are not cuts unless another line meets them.
-        cuts.retain(|c| {
-            !l.0.contains(c) || all.iter().filter(|s| s.start == *c || s.end == *c).count() > 2
-        });
-        for piece in split_line(l, &cuts, 1e-9) {
-            let reversed: Vec<Coord<f64>> = piece.0.iter().rev().copied().collect();
-            if !out.iter().any(|o| o.0 == piece.0 || o.0 == reversed) {
-                out.push(piece);
-            }
-        }
-    }
-    out
-}
-
 // --- Offset curve --------------------------------------------------------------------------
 
 /// The line at `d` to its left (right when negative), with mitred joins. Bends whose mitre
@@ -2180,7 +2159,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let lines = lines_of(&g.geometry);
             (!lines.is_empty()).then_some(())?;
             out(
-                Geometry::MultiLineString(MultiLineString(node(&lines))),
+                Geometry::MultiLineString(MultiLineString(crate::segments::node(&lines))),
                 &g.crs,
             )
         }),
@@ -2194,42 +2173,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 _ => return None,
             };
             let g = geom(a)?;
-            let polys = polygons_of(&g.geometry);
-            let area: MultiPolygon<f64> = crate::setops::dissolve(&polys);
-            let mut out_parts: Vec<Geometry<f64>> =
-                area.0.iter().cloned().map(Geometry::Polygon).collect();
-            let lines = lines_of(&g.geometry);
-            if !lines.is_empty() {
-                let noded = node(&lines);
-                let kept = if area.0.is_empty() {
-                    noded
-                } else {
-                    MultiPolygon(area.0.clone())
-                        .clip(&MultiLineString(noded), true)
-                        .0
-                };
-                out_parts.extend(kept.into_iter().map(Geometry::LineString));
-            }
-            let mut seen: Vec<Coord<f64>> = Vec::new();
-            for p in points_of(&g.geometry) {
-                let covered = area
-                    .0
-                    .iter()
-                    .any(|a| a.contains(&p) || a.relate(&p).is_covers())
-                    || out_parts
-                        .iter()
-                        .any(|g| matches!(g, Geometry::LineString(l) if l.relate(&p).is_covers()));
-                if !covered && !seen.contains(&p.0) {
-                    seen.push(p.0);
-                    out_parts.push(Geometry::Point(p));
-                }
-            }
-            let result = match out_parts.len() {
-                0 => empty_collection(),
-                1 => out_parts.remove(0),
-                _ => collect(out_parts),
-            };
-            out(result, &g.crs)
+            out(crate::setops::unary_union(&g.geometry), &g.crs)
         }),
     );
     add(
