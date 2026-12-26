@@ -7,9 +7,84 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
-Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `release/0.7.x`. Until
-the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
-`.github/scripts/changelog.py show` prints them as they will stand here.
+Fixes after 1.0.0-rc.1, for 1.0.0.
+
+### Changed
+
+- A routing function answers `400` for a `tt:` parameter that it would ignore, such as
+  `tt:constraint` on `pgr_breadthFirstSearch` or `tt:departure` on `tt:route` (#2477).
+
+### Fixed
+
+- The searches and spanning trees from a root (`pgr_breadthFirstSearch`, `pgr_depthFirstSearch`,
+  the `pgr_kruskal` and `pgr_prim` functions, `pgr_lengauerTarjanDominatorTree`) answer `400` for
+  `tt:constraint`, `tt:shapes` and `tt:vehicle`, which they ignored without an error. So does any
+  function for a parameter of another one, such as `tt:departure` on `tt:route` (#2477).
+- `/{dataset}/why-empty` answers `503` when its time runs out, as the query does, not `400`; what
+  else a query fails with has the same status on both (#2451).
+- The answer of a query ends at `--timeout`, also when all of its rows were found before and its
+  client takes them slowly. Such answers, those of many `CONSTRUCT` queries among them, were sent
+  until their end.
+- Reasoning on a workspace, on request or as a pipeline's `reason` step, keeps to
+  `--query-memory` and ends sooner after `--timeout`. When more would be inferred than there is
+  memory for, the request answers `503` and the step fails, with the reason.
+- A distance or relation between two geometries that a sub-select, an inner group or a `UNION` gives
+  is tested on its rows, or in the join that it makes. Before, it was a second join of all
+  geometries of the dataset.
+- Python: `dump(path)` without a format takes it from the path's extension, as pyoxigraph does,
+  and refuses an extension it doesn't know. It wrote N-Quads or N-Triples whatever the file's
+  name (#2426).
+- Opening a store on disk that Oxigraph or pyoxigraph made says what it is and how to move its
+  data, and writes nothing into its folder. Before, it said "corrupt store file" and left a file
+  there (#2428).
+- Python: a file or store that is not there raises `FileNotFoundError` with its name, a document
+  that does not parse a `SyntaxError` with its file and line, and a value that is no quad a
+  `TypeError`, as in pyoxigraph (#2429).
+- A plain shape's `sh:node`, `sh:class` and `sh:nodeKind` hold in REST, GraphQL, Records and the
+  other readers also once the data has values for the property. A nested object, such as an
+  address, was left out of the answer from then on, and could not be written (#2411).
+- "Features in view" on the Map page follows a write also when the last tile to come had not changed. It
+  kept the old list until the map was moved (#2466).
+- The union and the symmetric difference of areas that touch in one point are valid: areas of their
+  own instead of one ring that passes the point twice (#2435).
+- `st:ST_IsValid`, `st:ST_IsValidReason` and `st:ST_IsValidDetail` are fast for detailed borders,
+  and with them `st:ST_MakeValid` and `st:ST_SimplifyPreserveTopology` of valid areas (#2443). A
+  ring that goes back along itself is invalid, as in PostGIS.
+- A page of the web UI whose address names a dataset that isn't there says so and opens no other
+  one, so a file or an edit no longer goes into the wrong dataset from an old link (#2425).
+- The map's Overview shows a property's values and span under that property's own filter too: it
+  listed values that the filter leaves out. `/{ds}/tiles/facets` takes `filtered=true` for it
+  (#2423).
+- A colour or a filter picked on the map while the server brings its tiles up to date after a write
+  is drawn at once: on a busy machine the features could stay grey until the map was moved (#2409).
+- The generated shape of a class with more than 200 records lists every code of a code list in
+  `sh:in`, not only those of the 200 records it samples, so validation no longer reports records
+  with a rarer code. `GET /$/datasets/{name}/profile` says with `distinctValuesAll` whether a
+  list is that of the whole class (#2421).
+- A read replica that restarts, or a server that was killed, is ready soon also while writes go
+  on without a pause: what is written while the spatial index is built is added to it. Before, no
+  index was kept until the writes paused, and each spatial query built one for itself (#2434).
+- An update request of many small operations, such as a `DELETE … INSERT … WHERE` for each of
+  20,000 records, is carried out: the limit of 10,000 patterns and expressions now holds for each
+  operation instead of all together. The message of a refusal says what to do instead. The
+  operations also no longer slow down as their number grows: 4,000 take 0.2 s instead of 20 s
+  (#2441).
+- `ST_VoronoiPolygons` and `ST_VoronoiLines` have no answer for points so close together or so far
+  apart that the distances between them can't be computed, instead of a wrong or failing one
+  (#2454).
+- The Records page names the graph that a new or an imported record goes to, on a dataset whose
+  default graph is the union of its named graphs, and proposes the one that holds the class's
+  records. Before, such a record went to the default graph without a word, where a colleague who
+  may read only the class's graph did not see it, and someone who may write only that graph could
+  not create one. `POST /{ds}/api/import` takes `graph`, `GET /{ds}/search/graphs?class=` lists the
+  graphs, and the refusal now says "You may not write to the default graph" (#2417).
+- The Import page's endpoint (`POST /{ds}/import`) reads a long CSV file faster and in much less
+  memory. The reading ends at `--timeout` and when the client leaves, and keeps to
+  `--query-memory`. Two files are read at once; another one gets a 503 with `Retry-After`.
+- **REST API, Records:** deleting a record, or setting a key to `null`, also removes the triples of
+  a nested blank node without a type or node shape (`ex:contact [ ex:phone … ]`), which stayed in the
+  dataset with nothing linking to them. A nested node that something else links to stays, and
+  `?dry=true` and the delete dialog say so (`stays.nested`) (#2412).
 
 ## 1.0.0-rc.1 - 2026-12-27
 
@@ -55,8 +130,6 @@ for this version by name. No change to the store format is planned between this 
   - A routing parameter that takes one value answers `400` when it gets a second, different one
     (#1717), and a true-or-false one, such as `pgr:directed`, for anything but `true`, `false`, `1`
     and `0` (#1718). Such calls answered before, with a value ignored or taken as false.
-  - A routing function answers `400` for a `tt:` parameter that it would ignore, such as
-    `tt:constraint` on `pgr_breadthFirstSearch` or `tt:departure` on `tt:route` (#2477).
   - Validating, or inferring from, a graph that does not exist answers `404`, where it answered
     that the data conforms (#1709).
   - A property that holds both dates and dates with a time is a date in the REST and GraphQL APIs,
@@ -702,10 +775,6 @@ for this version by name. No change to the store format is planned between this 
 - `pgr:directed` and the other true-or-false routing parameters answer 400 for any value but `true`,
   `false`, `1` and `0`. Before, `"yes"` or `"True"` meant false, so a route could go against a
   one-way street (#1718).
-- The searches and spanning trees from a root (`pgr_breadthFirstSearch`, `pgr_depthFirstSearch`,
-  the `pgr_kruskal` and `pgr_prim` functions, `pgr_lengauerTarjanDominatorTree`) answer `400` for
-  `tt:constraint`, `tt:shapes` and `tt:vehicle`, which they ignored without an error. So does any
-  function for a parameter of another one, such as `tt:departure` on `tt:route` (#2477).
 - A load into Oxigraph's store (`--store oxigraph`), and `read_target` of the RML crate, name a
   JSON-LD file's remote context and what to do about it, as the other loads do (#1896).
 - The `pgr`, `path`, `st` and `window` services read the graphs that the query names with `FROM`,
@@ -1276,71 +1345,6 @@ for this version by name. No change to the store format is planned between this 
 - After an upgrade, a browser loads the new version's query editor, map and table libraries at once.
   It could keep those of the old version for up to 24 hours, and the Query page then showed the
   result of an update as raw HTML (#2430).
-- `/{dataset}/why-empty` answers `503` when its time runs out, as the query does, not `400`; what
-  else a query fails with has the same status on both (#2451).
-- The answer of a query ends at `--timeout`, also when all of its rows were found before and its
-  client takes them slowly. Such answers, those of many `CONSTRUCT` queries among them, were sent
-  until their end.
-- Reasoning on a workspace, on request or as a pipeline's `reason` step, keeps to
-  `--query-memory` and ends sooner after `--timeout`. When more would be inferred than there is
-  memory for, the request answers `503` and the step fails, with the reason.
-- A distance or relation between two geometries that a sub-select, an inner group or a `UNION` gives
-  is tested on its rows, or in the join that it makes. Before, it was a second join of all
-  geometries of the dataset.
-- Python: `dump(path)` without a format takes it from the path's extension, as pyoxigraph does,
-  and refuses an extension it doesn't know. It wrote N-Quads or N-Triples whatever the file's
-  name (#2426).
-- Opening a store on disk that Oxigraph or pyoxigraph made says what it is and how to move its
-  data, and writes nothing into its folder. Before, it said "corrupt store file" and left a file
-  there (#2428).
-- Python: a file or store that is not there raises `FileNotFoundError` with its name, a document
-  that does not parse a `SyntaxError` with its file and line, and a value that is no quad a
-  `TypeError`, as in pyoxigraph (#2429).
-- A plain shape's `sh:node`, `sh:class` and `sh:nodeKind` hold in REST, GraphQL, Records and the
-  other readers also once the data has values for the property. A nested object, such as an
-  address, was left out of the answer from then on, and could not be written (#2411).
-- "Features in view" on the Map page follows a write also when the last tile to come had not changed. It
-  kept the old list until the map was moved (#2466).
-- The union and the symmetric difference of areas that touch in one point are valid: areas of their
-  own instead of one ring that passes the point twice (#2435).
-- `st:ST_IsValid`, `st:ST_IsValidReason` and `st:ST_IsValidDetail` are fast for detailed borders,
-  and with them `st:ST_MakeValid` and `st:ST_SimplifyPreserveTopology` of valid areas (#2443). A
-  ring that goes back along itself is invalid, as in PostGIS.
-- A page of the web UI whose address names a dataset that isn't there says so and opens no other
-  one, so a file or an edit no longer goes into the wrong dataset from an old link (#2425).
-- The map's Overview shows a property's values and span under that property's own filter too: it
-  listed values that the filter leaves out. `/{ds}/tiles/facets` takes `filtered=true` for it
-  (#2423).
-- A colour or a filter picked on the map while the server brings its tiles up to date after a write
-  is drawn at once: on a busy machine the features could stay grey until the map was moved (#2409).
-- The generated shape of a class with more than 200 records lists every code of a code list in
-  `sh:in`, not only those of the 200 records it samples, so validation no longer reports records
-  with a rarer code. `GET /$/datasets/{name}/profile` says with `distinctValuesAll` whether a
-  list is that of the whole class (#2421).
-- A read replica that restarts, or a server that was killed, is ready soon also while writes go
-  on without a pause: what is written while the spatial index is built is added to it. Before, no
-  index was kept until the writes paused, and each spatial query built one for itself (#2434).
-- An update request of many small operations, such as a `DELETE … INSERT … WHERE` for each of
-  20,000 records, is carried out: the limit of 10,000 patterns and expressions now holds for each
-  operation instead of all together. The message of a refusal says what to do instead. The
-  operations also no longer slow down as their number grows: 4,000 take 0.2 s instead of 20 s
-  (#2441).
-- `ST_VoronoiPolygons` and `ST_VoronoiLines` have no answer for points so close together or so far
-  apart that the distances between them can't be computed, instead of a wrong or failing one
-  (#2454).
-- The Records page names the graph that a new or an imported record goes to, on a dataset whose
-  default graph is the union of its named graphs, and proposes the one that holds the class's
-  records. Before, such a record went to the default graph without a word, where a colleague who
-  may read only the class's graph did not see it, and someone who may write only that graph could
-  not create one. `POST /{ds}/api/import` takes `graph`, `GET /{ds}/search/graphs?class=` lists the
-  graphs, and the refusal now says "You may not write to the default graph" (#2417).
-- The Import page's endpoint (`POST /{ds}/import`) reads a long CSV file faster and in much less
-  memory. The reading ends at `--timeout` and when the client leaves, and keeps to
-  `--query-memory`. Two files are read at once; another one gets a 503 with `Retry-After`.
-- **REST API, Records:** deleting a record, or setting a key to `null`, also removes the triples of
-  a nested blank node without a type or node shape (`ex:contact [ ex:phone … ]`), which stayed in the
-  dataset with nothing linking to them. A nested node that something else links to stays, and
-  `?dry=true` and the delete dialog say so (`stays.nested`) (#2412).
 
 ## 0.7.0 - 2026-12-23
 
