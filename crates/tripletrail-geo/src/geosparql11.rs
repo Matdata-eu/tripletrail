@@ -6,9 +6,10 @@ use crate::functions::{Func, GEOF, hull_geometry};
 use crate::heights::Write as Heights;
 use crate::literal::{Crs, GEOJSON_LITERAL, Geom, parse_wkt_literal, wkt_literal};
 use crate::ticking::tick;
+use geo::kernels::{Kernel, RobustKernel};
 use geo::{
     BoundingRect, Centroid, ConcaveHull, ConvexHull, Coord, CoordsIter, Geometry, HasDimensions,
-    LineString, MultiLineString, MultiPoint, Point, Polygon,
+    LineString, MultiLineString, MultiPoint, Orientation, Point, Polygon,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, NamedNodeRef, Term};
@@ -255,6 +256,49 @@ pub(crate) fn boundary(g: &Geometry<f64>) -> Geometry<f64> {
     }
 }
 
+/// The corners of the convex hull of `points`, which have the same bounding circle, in no order
+/// that the circle would grow along: [`bounding_circle`] takes each of them about once then.
+/// `None` when stopped.
+fn hull_corners(points: &[Coord<f64>]) -> Option<Vec<Coord<f64>>> {
+    let mut sorted = points.to_vec();
+    sorted.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    sorted.dedup();
+    // One side of the hull from left to right, then the other one back.
+    let mut hull: Vec<Coord<f64>> = Vec::new();
+    let mut side = |points: &mut dyn Iterator<Item = &Coord<f64>>| {
+        let start = hull.len();
+        for p in points {
+            if crate::cancel::stopped() {
+                return None;
+            }
+            while let [.., a, b] = hull[start..]
+                && RobustKernel::orient2d(a, b, *p) != Orientation::CounterClockwise
+            {
+                hull.pop();
+            }
+            hull.push(*p);
+        }
+        // The other side begins with it.
+        hull.pop();
+        Some(())
+    };
+    side(&mut sorted.iter())?;
+    side(&mut sorted.iter().rev())?;
+    if hull.is_empty() {
+        // A single place.
+        return Some(sorted);
+    }
+    // The same order for the same points, so that they always have the same circle.
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    for i in (1..hull.len()).rev() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        hull.swap(i, (state % (i as u64 + 1)) as usize);
+    }
+    Some(hull)
+}
+
 /// Smallest enclosing circle (Welzl, iterative), as a 64-gon.
 pub(crate) fn bounding_circle(points: &[Coord<f64>]) -> Option<Geometry<f64>> {
     type Circle = (Coord<f64>, f64);
@@ -269,7 +313,9 @@ pub(crate) fn bounding_circle(points: &[Coord<f64>]) -> Option<Geometry<f64>> {
         (c, (a.x - c.x).hypot(a.y - c.y))
     }
     fn three(a: Coord<f64>, b: Coord<f64>, c: Coord<f64>) -> Circle {
-        let d = 2.0 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
+        // From `a`: the squares of map coordinates in metres would leave few digits.
+        let (p, q) = (b - a, c - a);
+        let d = 2.0 * (p.x * q.y - p.y * q.x);
         if d.abs() < f64::EPSILON {
             // Collinear: the circle on the two farthest points.
             let mut best = two(a, b);
@@ -280,17 +326,14 @@ pub(crate) fn bounding_circle(points: &[Coord<f64>]) -> Option<Geometry<f64>> {
             }
             return best;
         }
-        let (a2, b2, c2) = (
-            a.x * a.x + a.y * a.y,
-            b.x * b.x + b.y * b.y,
-            c.x * c.x + c.y * c.y,
-        );
+        let (p2, q2) = (p.x * p.x + p.y * p.y, q.x * q.x + q.y * q.y);
         let center = Coord {
-            x: (a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d,
-            y: (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d,
+            x: a.x + (p2 * q.y - q2 * p.y) / d,
+            y: a.y + (q2 * p.x - p2 * q.x) / d,
         };
         (center, (a.x - center.x).hypot(a.y - center.y))
     }
+    let points = &hull_corners(points)?;
     let first = *points.first()?;
     let mut c: Circle = (first, 0.0);
     for i in 0..points.len() {
@@ -301,6 +344,9 @@ pub(crate) fn bounding_circle(points: &[Coord<f64>]) -> Option<Geometry<f64>> {
         for j in 0..i {
             if contains(&c, points[j]) {
                 continue;
+            }
+            if crate::cancel::stopped_now() {
+                return None;
             }
             c = two(points[i], points[j]);
             for k in 0..j {
@@ -1039,6 +1085,15 @@ impl AggregateFunctionAccumulator for Accumulator {
     }
 
     fn finish(&mut self) -> Option<Term> {
+        // No value rather than a panic, as for a function: see `functions::contain_panics`.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.value()))
+            .ok()
+            .flatten()
+    }
+}
+
+impl Accumulator {
+    fn value(&mut self) -> Option<Term> {
         if self.failed {
             return None;
         }
@@ -1260,9 +1315,77 @@ pub fn aggregate_functions() -> Vec<(NamedNode, AccumulatorFactory)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{as_geojson, as_geojson_value};
+    use super::{as_geojson, as_geojson_value, bounding_circle};
+    use geo::{Coord, CoordsIter, Geometry};
     use oxigraph::model::Literal;
     use serde_json::Value;
+    use std::sync::Arc;
+
+    /// The centre and the radius of a bounding circle.
+    fn circle(points: &[Coord<f64>]) -> (Coord<f64>, f64) {
+        let ring: Vec<_> = match bounding_circle(points).unwrap() {
+            Geometry::Point(p) => return (p.0, 0.0),
+            g => g.coords_iter().skip(1).collect(),
+        };
+        let n = ring.len() as f64;
+        let center = ring.iter().fold(Coord::zero(), |a, b| a + *b) / n;
+        let r = (ring[0].x - center.x).hypot(ring[0].y - center.y);
+        (center, r * (std::f64::consts::PI / n).cos())
+    }
+
+    #[test]
+    fn bounding_circle_is_the_smallest() {
+        let mut state = 5_u64;
+        let mut random = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n) as f64
+        };
+        for turn in 0..500 {
+            // Few places, so that many points are the same or in line.
+            let of = [3, 6, 1000][turn % 3];
+            let points: Vec<_> = (0..1 + turn % 9)
+                .map(|_| Coord {
+                    x: random(of) + 500_000.0,
+                    y: random(of) + 5_600_000.0,
+                })
+                .collect();
+            let (center, r) = circle(&points);
+            let far = |c: Coord<f64>| {
+                points
+                    .iter()
+                    .map(|p| (p.x - c.x).hypot(p.y - c.y))
+                    .fold(0.0, f64::max)
+            };
+            assert!(far(center) <= r + 1e-6, "{points:?}");
+            // Any other centre is farther from one of them.
+            for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.7, 0.7)] {
+                let other = Coord {
+                    x: center.x + x * 1e-2,
+                    y: center.y + y * 1e-2,
+                };
+                assert!(far(other) > r - 1e-6, "{points:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn bounding_circle_of_a_long_ring_is_quick_and_stops() {
+        // A round one: every point is a corner of its hull.
+        let ring: Vec<_> = (0..100_000)
+            .map(|i| {
+                let (y, x) = (f64::from(i) / 100_000.0 * std::f64::consts::TAU).sin_cos();
+                Coord { x, y }
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let (center, r) = circle(&ring);
+        assert!(center.x.hypot(center.y) < 1e-9 && (r - 1.0).abs() < 1e-9);
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+        let stop = crate::cancel::Control::new(Arc::new(|| true));
+        assert!(crate::cancel::scope(Some(stop), || bounding_circle(&ring)).is_none());
+    }
 
     #[test]
     fn geojson_as_a_value_is_the_text_read() {
