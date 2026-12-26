@@ -3751,6 +3751,12 @@ version.
   and `--max-upload` bytes for a Graph Store upload (no limit by default); larger bodies get
   413. An upload is parsed in full before the graph changes, so a body with an error leaves
   the data as it was.
+- **Size of a query**: a query, or one operation of an update, may have 10,000 patterns and
+  expressions; a larger one gets 400. The values of `VALUES`, constants in an `IN` list, the
+  triples of `INSERT DATA` and `DELETE DATA`, and the templates of `INSERT` and `DELETE` don't
+  count, so use `VALUES` or `IN` instead of many `UNION` or `||`. The operations of one update
+  may have 500,000 together, for example 80,000 times a small `DELETE … INSERT … WHERE`
+  (#2441). Brackets may nest 1,000 deep.
 - **Per-dataset limits**: `--limits FILE` (`TRIPLETRAIL_LIMITS`) sets limits per dataset, so
   one busy dataset cannot take the whole server. The JSON file has a `default` entry and one
   per dataset name under `datasets`; a dataset's entry overrides `default`, and what neither

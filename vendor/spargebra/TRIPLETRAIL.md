@@ -76,7 +76,8 @@ workspace uses).
 15. **The size of a query is limited** (`src/limits.rs`; `src/parser.rs`, `ParserState::chain`,
     `SparqlSyntaxErrorKind::TooLarge`, `is_too_large`): how deep a text nests is checked before it
     is parsed, the members of a chain (`a + b + c`, `UNION`, the elements of a group) before a tree
-    is made of them, and the nodes of the algebra at the end. The parser and all that reads its
+    is made of them, and the nodes of the algebra at the end. Each operation of an update counts
+    on its own, with a higher limit for all of them (#2441). The parser and all that reads its
     result are recursive, and only some of its callers checked this themselves.
 
 15. **A query written out reads back as the same query** (`src/algebra.rs`, `write_chain`,
