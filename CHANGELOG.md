@@ -1152,6 +1152,9 @@ version by name. No change to the store format is planned between this candidate
   `sh:in`, not only those of the 200 records it samples, so validation no longer reports records
   with a rarer code. `GET /$/datasets/{name}/profile` says with `distinctValuesAll` whether a
   list is that of the whole class (#2421).
+- A read replica that restarts, or a server that was killed, is ready soon also while writes go
+  on without a pause: what is written while the spatial index is built is added to it. Before, no
+  index was kept until the writes paused, and each spatial query built one for itself (#2434).
 
 ## 0.7.0 - 2026-12-23
 
