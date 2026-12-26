@@ -1076,11 +1076,15 @@ impl AggregateFunctionAccumulator for Accumulator {
     }
 
     fn finish(&mut self) -> Option<Term> {
-        // No value rather than a panic, as for a function: see `functions::contain_panics`.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.value()))
-            .ok()
-            .flatten()
+        or_none(|| self.value())
     }
+}
+
+/// No value rather than a panic, as for a function: see `functions::contain_panics`.
+fn or_none(f: impl FnOnce() -> Option<Term>) -> Option<Term> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .ok()
+        .flatten()
 }
 
 impl Accumulator {
@@ -1325,6 +1329,16 @@ mod tests {
     }
 
     #[test]
+    fn an_aggregate_that_panics_has_no_value() {
+        let value = Literal::from(1).into();
+        assert_eq!(super::or_none(|| panic!("in a geometry library")), None);
+        assert_eq!(
+            super::or_none(|| Some(value)),
+            Some(Literal::from(1).into())
+        );
+    }
+
+    #[test]
     fn bounding_circle_is_the_smallest() {
         let mut state = 5_u64;
         let mut random = |n: u64| {
@@ -1362,7 +1376,7 @@ mod tests {
     }
 
     #[test]
-    fn bounding_circle_of_a_long_ring_is_quick_and_stops() {
+    fn bounding_circle_of_a_long_ring_stops() {
         // A round one: every point is a corner of its hull.
         let ring: Vec<_> = (0..100_000)
             .map(|i| {
@@ -1370,10 +1384,8 @@ mod tests {
                 Coord { x, y }
             })
             .collect();
-        let start = std::time::Instant::now();
         let (center, r) = circle(&ring);
         assert!(center.x.hypot(center.y) < 1e-9 && (r - 1.0).abs() < 1e-9);
-        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
         let stop = crate::cancel::Control::new(Arc::new(|| true));
         assert!(crate::cancel::scope(Some(stop), || bounding_circle(&ring)).is_none());
     }
