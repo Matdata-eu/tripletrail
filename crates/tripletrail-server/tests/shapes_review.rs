@@ -194,7 +194,15 @@ fn a_change_set_becomes_a_pull_request_on_github() {
     let token = dir.join("token");
     std::fs::write(&token, "ghp_test\n").unwrap();
     let (api, seen) = forge();
-    let s = start(&dir, &["review"]);
+    // With a geometry: the map shows no class without one, so a change of its shape would
+    // change nothing there.
+    let s = start_with(
+        &dir,
+        &["review"],
+        "@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         <http://example.com/t1> a <http://example.com/Thing> ; geo:hasGeometry [ \
+         geo:asWKT \"POINT(4.35 50.85)\"^^geo:wktLiteral ] .",
+    );
 
     // Not bound: no proposals.
     assert_eq!(
