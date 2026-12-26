@@ -501,6 +501,10 @@ same condition in a `FILTER`: a vertex whose edges are all left out is not in th
 the functions that read geometries instead of a network, those without edges, and
 `tt:networkInfo` refuse it.
 
+A parameter that belongs to one function is refused on the others with 400 (#2477):
+`tt:departure` and `tt:wait` (`tt:routeAt`), `tt:concavity` (`tt:isochrone`), `tt:max_paths`
+(`tt:paretoRoutes`), `tt:fine_start_vid` and `tt:fine_end_vid` (`tt:routeHierarchical`).
+
 The expression may use comparisons, `&&`, `||`, `!`, arithmetic, `IN`, `BOUND`, `IF`, `COALESCE`,
 `STR`, `LCASE`, `UCASE`, `STRLEN`, `ABS`, `CONTAINS`, `STRSTARTS` and `STRENDS`, and the casts
 `xsd:boolean`, `xsd:integer`, `xsd:decimal`, `xsd:double`, `xsd:float` and `xsd:string` (`xsd:` needs
