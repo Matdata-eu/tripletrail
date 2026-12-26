@@ -1807,6 +1807,12 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 _ => return None,
             };
             let g = geom(a)?;
+            // The factors are numbers in any system; the origin is a place.
+            if let [_, _, origin] = args
+                && let Some(origin) = geom(origin)
+            {
+                one_space(&g, &origin).then_some(())?;
+            }
             let factor = by.map(|f| if f.is_nan() { 1.0 } else { f });
             let from = origin.map_or([0.0; 4], |o| o.map(|v| if v.is_nan() { 0.0 } else { v }));
             transform(&g, has_z(&g), has_m(&g), move |c, (z, m)| {

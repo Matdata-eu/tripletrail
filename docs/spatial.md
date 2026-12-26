@@ -111,7 +111,9 @@ More PostGIS functions:
   is, as in PostGIS; so is `geof:convexHull`.
 - Editing and affine transforms: `ST_AddPoint`, `ST_RemovePoint`, `ST_SetPoint`, `ST_Translate`,
   `ST_Scale` (by two or three factors, or by a point, about the origin or a second point),
-  `ST_Rotate` (radians, counter-clockwise), `ST_Expand`.
+  `ST_Rotate` (radians, counter-clockwise), `ST_Expand`. The point that `ST_Scale` and `ST_Rotate`
+  work about is in the geometry's coordinate system; the system of a point with factors does not
+  count.
 - Measures: `ST_Perimeter`, `ST_Azimuth`, `ST_Project` (metres along the geodesic on
   geographic data), `ST_HausdorffDistance`, `ST_FrechetDistance`, `ST_MaxDistance`,
   `ST_DFullyWithin`, `ST_DistanceSpheroid`, `ST_Relate` (the DE-9IM string, or a pattern test).
