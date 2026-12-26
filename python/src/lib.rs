@@ -186,7 +186,9 @@ fn term_from_py(o: &Bound<'_, PyAny>) -> PyResult<Term> {
         "BlankNode" => Ok(BlankNode::new_unchecked(str_attr(o, "value")?).into()),
         "Literal" => {
             let value = str_attr(o, "value")?;
+            // In lower case, as the terms of the data have it.
             let language: Option<String> = o.getattr("language")?.extract()?;
+            let language = language.map(|l| l.to_ascii_lowercase());
             let direction = match o.getattr("direction") {
                 Ok(d) if !d.is_none() => Some(match d.str()?.to_string().to_lowercase() {
                     d if d.ends_with("rtl") => BaseDirection::Rtl,
