@@ -193,6 +193,11 @@ impl<R: TokenRecognizer> Lexer<Vec<u8>, R> {
 }
 
 impl<B: Deref<Target = [u8]>, R: TokenRecognizer> Lexer<B, R> {
+    /// tripletrail: how many bytes of the document are read.
+    pub fn read_bytes(&self) -> u64 {
+        self.position.global_offset
+    }
+
     pub fn parse_next(
         &mut self,
         options: &R::Options,

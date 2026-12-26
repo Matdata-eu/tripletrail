@@ -8,6 +8,7 @@ use crate::buffer::{Replay, stopped};
 use crate::{JsonLdSyntaxError, MAX_CONTEXT_RECURSION};
 use json_event_parser::JsonEvent;
 use oxiri::Iri;
+use oxttl::written::Written;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::error::Error;
@@ -238,6 +239,8 @@ pub struct JsonLdExpansionConverter {
     stopped: bool,
     /// tripletrail: the events since it was asked
     events: usize,
+    /// tripletrail: how many of the results so far have their names counted
+    counted: usize,
     streaming: bool,
     lenient: bool,
     base_url: Option<Iri<String>>,
@@ -252,6 +255,7 @@ impl JsonLdExpansionConverter {
         streaming: bool,
         lenient: bool,
         processing_mode: JsonLdProcessingMode,
+        written: Arc<Written>,
     ) -> Self {
         let root_context = Arc::new(JsonLdContext::new_empty(base_url.clone()));
         Self {
@@ -267,6 +271,7 @@ impl JsonLdExpansionConverter {
             is_end: false,
             stopped: false,
             events: 0,
+            counted: 0,
             streaming,
             lenient,
             base_url,
@@ -276,6 +281,7 @@ impl JsonLdExpansionConverter {
                 max_context_recursion: MAX_CONTEXT_RECURSION,
                 remote_context_cache: Arc::new(Mutex::new(HashMap::new())), /* TODO: share in the parser */
                 load_document_callback: None,
+                written,
             },
             root_context,
         }
@@ -288,7 +294,26 @@ impl JsonLdExpansionConverter {
             self.events = 0;
             self.stopped = stopped();
         }
-        self.stopped
+        self.stopped || self.context_processor.written.too_much()
+    }
+
+    /// tripletrail: counts the types and languages of the values that are new in `results`: a
+    /// context gives them once. The other names are counted where they are expanded.
+    fn count(&mut self, results: &[JsonLdEvent]) {
+        if self.counted > results.len() {
+            self.counted = 0;
+        }
+        for event in &results[self.counted..] {
+            if let JsonLdEvent::Value {
+                r#type, language, ..
+            } = event
+            {
+                for name in [r#type, language].into_iter().flatten() {
+                    self.context_processor.written.name(name);
+                }
+            }
+        }
+        self.counted = results.len();
     }
 
     /// tripletrail: whether [`Self::is_stopped`] said so.
@@ -330,6 +355,7 @@ impl JsonLdExpansionConverter {
         }
 
         // tripletrail: a stopped parse only runs to its end, without results
+        self.count(results);
         if self.is_stopped() {
             return;
         }
@@ -2711,7 +2737,20 @@ impl JsonLdExpansionConverter {
     /// `local context` is always `null`
     ///
     /// Warning: take care of synchronizing this implementation with the full one in [`JsonLdContextProcessor`].
+    /// tripletrail: expands and counts.
     fn expand_iri<'a>(
+        &self,
+        active_context: &JsonLdContext,
+        value: Cow<'a, str>,
+        document_relative: bool,
+        vocab: bool,
+    ) -> Option<Cow<'a, str>> {
+        let iri = self.expand(active_context, value, document_relative, vocab)?;
+        self.context_processor.written.name(&iri);
+        Some(iri)
+    }
+
+    fn expand<'a>(
         &self,
         active_context: &JsonLdContext,
         value: Cow<'a, str>,

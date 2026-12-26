@@ -7,7 +7,7 @@ use crate::vertical::Part;
 use geo::algorithm::dimensions::Dimensions;
 use geo::line_measures::{Distance, Euclidean, Geodesic, InterpolateLine, Length};
 use geo::{
-    Area, BoundingRect, Centroid, Closest, ClosestPoint, ConvexHull, Coord, GeodesicArea, Geometry,
+    Area, BoundingRect, Centroid, Closest, ClosestPoint, ConvexHull, Coord, Geometry,
     HasDimensions, LineLocatePoint, LineString, MapCoords, Point,
 };
 use oxigraph::model::vocab::xsd;
@@ -218,6 +218,88 @@ fn buffer_parts(g: &Geometry<f64>, r: f64) -> geo::MultiPolygon<f64> {
     parts
 }
 
+/// Brings geometries to the plane of a [`LocalMercator`], their edges in pieces where they bend.
+struct Bent<'a> {
+    plane: &'a LocalMercator,
+    /// How far, in metres, a piece may be from where its edge lies.
+    bend: f64,
+    /// The length of the shortest piece, in degrees.
+    shortest: f64,
+    /// An edge shorter than this, in degrees, bends less than `bend`.
+    straight: f64,
+}
+
+impl Bent<'_> {
+    fn line(&self, l: &geo::LineString<f64>) -> Option<geo::LineString<f64>> {
+        let mut out = Vec::with_capacity(l.0.len());
+        let mut last = match l.0.first() {
+            Some(c) => self.plane.forward(*c)?,
+            None => return Some(geo::LineString(out)),
+        };
+        out.push(last);
+        for s in l.0.windows(2) {
+            crate::ticking::tick();
+            let (a, along) = (s[0], s[1] - s[0]);
+            let to = self.plane.forward(s[1])?;
+            // An arc is a quarter less far from its chord half way to an end. The quarters tell
+            // of a long edge that bends to one side and then to the other.
+            let mut far = 0_f64;
+            let quarters = [(0.5, 1.0), (0.25, 4.0 / 3.0), (0.75, 4.0 / 3.0)];
+            let length = along.x.hypot(along.y);
+            let some = match length {
+                l if l < self.straight => 0,
+                l if l < 0.1 => 1,
+                _ => 3,
+            };
+            for (t, more) in &quarters[..some] {
+                let off = self.plane.forward(a + along * *t)? - (last + (to - last) * *t);
+                far = far.max(off.x.hypot(off.y) * more);
+            }
+            // Pieces of an nth of the length are n² times less far.
+            let most = length / self.shortest;
+            let pieces = (far / self.bend).sqrt().min(most).ceil();
+            for i in 1..pieces as usize {
+                out.push(self.plane.forward(a + along * (i as f64 / pieces))?);
+            }
+            out.push(to);
+            last = to;
+        }
+        Some(geo::LineString(out))
+    }
+
+    fn polygon(&self, p: &geo::Polygon<f64>) -> Option<geo::Polygon<f64>> {
+        let holes = p.interiors().iter().map(|h| self.line(h));
+        Some(geo::Polygon::new(
+            self.line(p.exterior())?,
+            holes.collect::<Option<_>>()?,
+        ))
+    }
+
+    fn geometry(&self, g: &Geometry<f64>) -> Option<Geometry<f64>> {
+        Some(match g {
+            Geometry::LineString(l) => Geometry::LineString(self.line(l)?),
+            Geometry::MultiLineString(m) => {
+                let lines = m.0.iter().map(|l| self.line(l));
+                Geometry::MultiLineString(geo::MultiLineString(lines.collect::<Option<_>>()?))
+            }
+            Geometry::Polygon(p) => Geometry::Polygon(self.polygon(p)?),
+            Geometry::MultiPolygon(m) => {
+                let polygons = m.0.iter().map(|p| self.polygon(p));
+                Geometry::MultiPolygon(geo::MultiPolygon(polygons.collect::<Option<_>>()?))
+            }
+            Geometry::GeometryCollection(c) => {
+                let members = c.0.iter().map(|g| self.geometry(g));
+                Geometry::GeometryCollection(geo::GeometryCollection(
+                    members.collect::<Option<_>>()?,
+                ))
+            }
+            other => other
+                .try_map_coords(|c| self.plane.forward(c).ok_or(()))
+                .ok()?,
+        })
+    }
+}
+
 /// The buffer of `r` metres around a geometry on geographic coordinates (#1797).
 fn metre_buffer(g: &Geometry<f64>, r: f64) -> Option<geo::MultiPolygon<f64>> {
     let bounds = g.bounding_rect()?;
@@ -226,16 +308,21 @@ fn metre_buffer(g: &Geometry<f64>, r: f64) -> Option<geo::MultiPolygon<f64>> {
         let plane = Tangent::at(bounds.center());
         return Some(buffer_parts(&plane.forward(g), r).map_coords(|c| plane.inverse(c)));
     };
-    // An edge that is straight in longitude and latitude bends in the projection, by its
-    // length squared over eight times the radius of the bend. Cut into pieces that bend less
-    // than 1/2000 of the buffer's width, or a millimetre.
-    let bend = bounds.min().y.abs().max(bounds.max().y.abs()).min(89.0);
-    let bend = bend.to_radians().tan() + (bounds.width() / 2.0).to_radians();
-    let piece = (8.0 * (r.abs() / 2000.0).max(1e-3) * EARTH_RADIUS / bend.max(1e-9)).sqrt();
-    let step = densify_step(g, (piece / EARTH_RADIUS).to_degrees())?;
-    let flat = crate::postgis::densify(g, step)
-        .try_map_coords(|c| plane.forward(c).ok_or(()))
-        .ok()?;
+    // An edge that is straight in longitude and latitude bends in the projection. Cut into pieces
+    // that bend less than 1/1500 of the buffer's width, or a millimetre.
+    let bend = (r.abs() / 1500.0).max(1e-3);
+    // An edge bends by its length squared over eight times the radius of the bend: at least this.
+    let latitude = bounds.min().y.abs().max(bounds.max().y.abs()).min(89.0);
+    let curve = latitude.to_radians().tan() + bounds.width().to_radians();
+    let flat = Bent {
+        plane: &plane,
+        bend,
+        shortest: densify_step(g, 0.0)?,
+        straight: (8.0 * bend / EARTH_RADIUS / curve.max(1e-9))
+            .sqrt()
+            .to_degrees(),
+    }
+    .geometry(g)?;
     buffer_parts(&flat, r)
         .try_map_coords(|c| plane.inverse(c).ok_or(()))
         .ok()
@@ -1899,15 +1986,9 @@ fn zm_aware(f: Func) -> Func {
 }
 
 /// The geodesic area of the polygons of `g`, in square metres, whichever way their rings
-/// wind. `geo`'s geodesic area takes a clockwise shell for the outside of the polygon (the
-/// Earth's surface minus it), so each polygon is oriented first: shell counter-clockwise,
-/// holes clockwise.
+/// wind.
 pub(crate) fn geodesic_area(g: &Geometry<f64>) -> f64 {
-    use geo::orient::{Direction, Orient};
-    let polygon = |p: &geo::Polygon<f64>| {
-        crate::date_line::area(p)
-            .unwrap_or_else(|| p.orient(Direction::Default).geodesic_area_unsigned())
-    };
+    use crate::date_line::area as polygon;
     match g {
         Geometry::Polygon(p) => polygon(p),
         Geometry::MultiPolygon(m) => m.0.iter().map(polygon).sum(),

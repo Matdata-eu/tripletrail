@@ -12,6 +12,7 @@
 use crate::cancel;
 use geo::kernels::{Kernel, RobustKernel};
 use geo::{Coord, GeoNum, Geometry, MapCoords, Orientation};
+use i_overlay::watch::{GoOn, Watch};
 use num_traits::{Bounded, Float, FromPrimitive, Num, NumCast, One, Signed, ToPrimitive, Zero};
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -38,6 +39,7 @@ pub fn limited<R>(control: cancel::Control, f: impl FnOnce() -> R) -> Option<R> 
             CAUGHT.with(|c| c.set(self.0));
         }
     }
+    i_overlay::watch::set(|| Watch { look, shared });
     let _restore = Restore(CAUGHT.with(|c| c.replace(true)));
     // What `f` leaves behind is what it keeps between calls: whole or not there.
     let run = std::panic::AssertUnwindSafe(|| cancel::scope(Some(control), f));
@@ -46,6 +48,38 @@ pub fn limited<R>(control: cancel::Control, f: impl FnOnce() -> R) -> Option<R> 
         Err(e) if e.is::<Stop>() => None,
         Err(e) => std::panic::resume_unwind(e),
     }
+}
+
+/// The value of `f`, or `None` when it needs more memory than the call has left: then there may be
+/// another way. The call still stops for its other reasons.
+pub(crate) fn within_room<R>(f: impl FnOnce() -> R) -> Option<R> {
+    let Some(outer) = cancel::current().filter(|_| CAUGHT.with(Cell::get)) else {
+        return Some(f());
+    };
+    let control = cancel::Control::new(Arc::new(move || outer.says_stop()))
+        .with_budget(cancel::Budget::new(cancel::room()));
+    let value = limited(control, f);
+    if value.is_none() {
+        tick_now();
+    }
+    value
+}
+
+/// What the library behind `geo`'s overlays calls in its loops.
+fn look(work: usize, bytes: usize) {
+    tick_over(work);
+    if bytes > 0 && CAUGHT.with(Cell::get) {
+        fits(bytes);
+    }
+}
+
+/// [`look`] for its other threads, which don't leave the call: this one does.
+fn shared() -> Option<GoOn> {
+    if !CAUGHT.with(Cell::get) {
+        return None;
+    }
+    let control = cancel::current()?;
+    Some(Arc::new(move |bytes| control.may_hold(bytes)))
 }
 
 /// The limits of a query for the calls made for it outside the evaluator, on any thread: each

@@ -579,7 +579,8 @@ pub fn coverage_invalid_edges(
                     let line = LineString::new(vec![s.start, s.end]);
                     let mid = Point::new((s.start.x + s.end.x) / 2.0, (s.start.y + s.end.y) / 2.0);
                     (0..parts.len()).any(|j| {
-                        j != i
+                        !crate::cancel::stopped_after(segs[j].len())
+                            && j != i
                             && (polys[j].relate(&mid).is_intersects()
                                 && !polys[j].relate(&line).is_touches()
                                 || geo::Distance::distance(&geo::Euclidean, &polys[j], &line) > 0.0
@@ -654,6 +655,9 @@ pub fn coverage_simplify(parts: &[Geometry<f64>], tolerance: f64) -> Vec<Geometr
                     let neighbours = |c: &Coord<f64>| users.get(&k(c)).cloned().unwrap_or_default();
                     let is_node = |j: usize| {
                         let here = neighbours(&pts[j]);
+                        if crate::cancel::stopped_after(here.len()) {
+                            return false;
+                        }
                         here.len() > 2
                             || here != neighbours(&pts[(j + n - 1) % n])
                             || here != neighbours(&pts[(j + 1) % n])
@@ -710,6 +714,9 @@ pub fn coverage_clean(parts: &[Geometry<f64>], gap_width: f64) -> Vec<Geometry<f
     let mut cleaned: Vec<MultiPolygon<f64>> = Vec::new();
     let mut taken = MultiPolygon::<f64>(Vec::new());
     for g in parts {
+        if crate::cancel::stopped_now() {
+            break;
+        }
         let mp = MultiPolygon(polygons_of(g));
         let own = crate::overlay::overlay(crate::overlay::Overlay::Difference, &mp, &taken);
         taken = crate::overlay::overlay(crate::overlay::Overlay::Union, &taken, &mp);
@@ -757,6 +764,7 @@ pub fn coverage_clean(parts: &[Geometry<f64>], gap_width: f64) -> Vec<Geometry<f
                 if let Some((best, _)) = cleaned
                     .iter()
                     .enumerate()
+                    .take_while(|_| !crate::cancel::stopped_now())
                     .map(|(i, m)| (i, border(m)))
                     .max_by(|a, b| a.1.total_cmp(&b.1))
                 {

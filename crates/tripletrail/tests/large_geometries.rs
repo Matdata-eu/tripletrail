@@ -46,6 +46,18 @@ fn value(engine: &Engine, query: &str) -> Result<String, String> {
         .map_or_else(String::new, ToString::to_string))
 }
 
+/// The query ends soon, because of its memory.
+fn refused(engine: &Engine, query: &str) {
+    let started = Instant::now();
+    let error = value(engine, query);
+    let what = format!("{}: {:?} {error:?}", &query[..80], started.elapsed());
+    assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+    assert!(
+        error.is_err_and(|e| e.contains("more memory than its limit")),
+        "{what}"
+    );
+}
+
 #[test]
 fn an_operation_on_large_geometries_keeps_to_the_memory_limit() {
     let n = 700;
@@ -69,6 +81,14 @@ fn an_operation_on_large_geometries_keeps_to_the_memory_limit() {
             format!("SELECT (geof:intersection({area}, {area}) AS ?r) {{}}"),
             format!("SELECT (st:ST_Union({area}, {area}) AS ?r) {{}}"),
             // Whatever is around it.
+            format!("SELECT (COALESCE(geof:sfCrosses({area}, {area}), 1) AS ?r) {{}}"),
+            format!("SELECT (st:ST_Relate({area}, {area}) AS ?r) {{}}"),
+        ] {
+            refused(&engine, &query);
+        }
+        // Lines are related with less: 60 bytes or so for each place where they meet.
+        let little = engine.clone().with_query_memory(2 << 20);
+        for query in [
             format!("SELECT (COALESCE(geof:sfCrosses({line}, {line}), 1) AS ?r) {{}}"),
             format!("SELECT (st:ST_Relate({line}, {line}) AS ?r) {{}}"),
             stored(&format!("geof:sfWithin(?w, {line})")),
@@ -77,14 +97,7 @@ fn an_operation_on_large_geometries_keeps_to_the_memory_limit() {
              FILTER(geof:sfTouches(?w, ?v)) }"
                 .to_owned(),
         ] {
-            let started = Instant::now();
-            let error = value(&engine, &query);
-            let what = format!("{}: {:?} {error:?}", &query[..80], started.elapsed());
-            assert!(started.elapsed() < Duration::from_secs(20), "{what}");
-            assert!(
-                error.is_err_and(|e| e.contains("more memory than its limit")),
-                "{what}"
-            );
+            refused(&little, &query);
         }
         let engine = engine.with_query_memory(128 << 20);
         // What is not too much has its answer, also a buffer, which is made in parts.

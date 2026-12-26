@@ -1153,7 +1153,7 @@ impl Run<'_> {
             Kind::Load { files } => {
                 for file in self.files(files, RDF)? {
                     let begun = Instant::now();
-                    let result = load(self.engine, &file, &target);
+                    let result = self.load_file(&file, &target);
                     self.report.files.push(FileReport {
                         file: self.show(&file),
                         seconds: begun.elapsed().as_secs_f64(),
@@ -1286,10 +1286,23 @@ impl Run<'_> {
                     "owl-rl" => tripletrail::store::entail::Regime::OwlRl,
                     _ => tripletrail::store::entail::Regime::Rdfs,
                 };
+                // Where the dataset's size is limited, as in a workspace, the step stops as soon
+                // as it goes past that, and keeps to the query memory.
+                let most = self
+                    .options
+                    .max_quads
+                    .map_or(usize::MAX, crate::reason::most_entailed);
                 let done = self
                     .engine
-                    .entail(into.as_ref(), regime)
-                    .map_err(|e| e.to_string())?;
+                    .entail_at_most(into.as_ref(), regime, most)
+                    .map_err(|e| match crate::reason::too_many_entailed(&e) {
+                        Some(most) => format!(
+                            "the step would infer more than {most} triples, more than it may \
+                             here. Nothing was written. {}",
+                            crate::reason::LONG_CHAIN
+                        ),
+                        None => e.to_string(),
+                    })?;
                 self.report.triples = Some(done.triples);
                 // Past the deadline while committing or checking consistency: the entailment is
                 // written, which the message says (a stop before the commit leaves the graph as
@@ -1801,13 +1814,23 @@ impl Run<'_> {
         result
     }
 
+    /// Loads a file of the pipeline. In a workspace someone else gave it, so that what its names
+    /// are written out to has a limit, as in a request's body.
+    fn load_file(&self, file: &Path, graph: &GraphName) -> Result<(), String> {
+        if self.options.root.is_some() {
+            oxttl::written::limited(|| load(self.engine, file, graph))
+        } else {
+            load(self.engine, file, graph)
+        }
+    }
+
     /// Loads the shapes files of a step into [`SHAPES`].
     fn load_shapes(&mut self, files: &[String]) -> Result<NamedNode, String> {
         let shapes = NamedNode::new_unchecked(SHAPES);
         self.drop_shapes()?;
         for file in self.files(files, RDF)? {
             let begun = Instant::now();
-            let result = load(self.engine, &file, &GraphName::NamedNode(shapes.clone()));
+            let result = self.load_file(&file, &GraphName::NamedNode(shapes.clone()));
             self.report.files.push(FileReport {
                 file: self.show(&file),
                 seconds: begun.elapsed().as_secs_f64(),

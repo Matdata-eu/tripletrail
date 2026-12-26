@@ -139,6 +139,12 @@ for Fuseki or oxigraph-server work unchanged:
   levels deep is such an error, in every format (in Thrift and Protobuf, more than 64), and so
   are other values nested deeper than the parser of the format goes: 128 levels in JSON-LD,
   1,024 elements in RDF/XML, and 65,536 lists or blank nodes in Turtle and TriG.
+  A name longer than 256 bytes counts each time it is written out in full, from a prefix, a base
+  address, a JSON-LD context or a subject given once: past 32 MiB and 16 times the size of the
+  body, the body is refused with 400 too. The same holds for the text of a query or an update.
+  Files that you load yourself (`tripletrail load`, `query --data`, `serve --load`, a restore) have
+  no such limit, except RDF/JSON and TriX files, which are read whole: write one that is refused as
+  Turtle or N-Triples.
   A request that runs longer than its timeout, or whose client leaves, stops while its body is
   parsed too. `--max-upload` (bytes) caps its size.
   It may be gzipped, sent with `Content-Encoding: gzip` (see **Body limits** below).
@@ -202,7 +208,7 @@ for Fuseki or oxigraph-server work unchanged:
   another datatype or language tag), `object-not-found` (with the predicate's values),
   `swapped` (subject and object), `join-empty` (the shared variables, with the kinds of
   values on each side) and `filter-never-true`. The probes run as the caller's queries do,
-  with its graph grants and row rules and the query timeout, so the hints never name what the
+  with its graph grants and row rules and the query timeout (`503` past it), so the hints never name what the
   caller may not read. A query to `/{ds}/query` runs none of this. `hasResults` is true, with
   no hints, when the query does have results.
 - `POST /{ds}/shacl`: validates the dataset against shapes in the body, as Fuseki's SHACL
@@ -1058,7 +1064,9 @@ percent-encoded, so a customised set can override it by IRI) with:
   property as a date, #1839; so do `xsd:gYear` and `xsd:gYearMonth` beside those or each other,
   for dates known only to the year or the month, #2056; a datatype that a written shape of the
   class or of a superclass declares for the property goes before all of these for every reader,
-  so one wrong value does not turn a column of numbers into text, #2243), `sh:in` for a code
+  so one wrong value does not turn a column of numbers into text, #2243; what such a shape
+  says of the resources a property links to, its `sh:node`, `sh:class` and `sh:nodeKind`, does
+  too, but for a class found that is below the one it names, #2411), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -2068,7 +2076,10 @@ scratch store (#401):
   many entailed triples each has, most first), `triples` (the first 10,000, `limit=` for
   more, `truncated`), `ms`, and under OWL 2 RL `inconsistencies`: `count`, `atLeast` and the
   `first` 1,000 (`rule`, such as `cax-dw`, and the `terms` it found contradicting each
-  other). RDF by `Accept` (or `format=turtle`): the entailed triples.
+  other). RDF by `Accept` (or `format=turtle`): the entailed triples. The request keeps to the
+  server's timeout (`timeout=` for less) and to `--query-memory`, counted as 300 bytes for each
+  entailed triple, with at most 10 million triples and 3 for each triple of the workspace: past
+  either it answers `503`. As JSON, `limit=` lists no more triples than that memory holds.
   `…/reason/why?regime=…&subject=…&predicate=…&object=…` (N-Triples terms) gives the
   derivation of a triple, down to asserted triples:
 
@@ -2084,8 +2095,9 @@ scratch store (#401):
   `null` when the triple is not entailed (`entailed` is then `false`) or no derivation is found (a few corner cases of
   OWL 2 RL, such as triples about a schema property used as data), and also when the search
   goes beyond its bounds: 20,000 triples, and the first 256 entries of each index lookup.
-  The entailment keeps to the server's timeout (`timeout=` for less), as `…/reason` does, and
-  the search too, or to 10 s when the server has none; either answers `503` past it.
+  The entailment keeps to the same timeout and memory as `…/reason` does. The
+  search keeps to the timeout too, or to 10 s when the server has none; past it the answer is
+  `503`.
 - `…/validate` checks the data, plus what the rules of `rules/` infer (`rules=false` for the
   data alone), against `shapes/`. JSON: `conforms`, `resultCount`, `results` (the first
   10,000, `limit=` for more: `focusNode`, `resultPath` as a SPARQL path, `value`,
@@ -2180,7 +2192,7 @@ kind key naming its files (a file, a folder, or a list), relative to the `pipeli
 | `load` | RDF files (`.gz` too) into the step's graph |
 | `update` | a SPARQL update, or a folder of `.ru` files in name order |
 | `infer` | SHACL-AF rules on `data:` (the default graph if omitted); what they infer goes into the step's graph (`data` if omitted). `max_passes:` (64), `all_constructed: true` to also write the constructed triples that were already there. `ordered: true` runs each rule once, in `sh:order` and then by rule IRI, each seeing what the rules before it inferred: one pass, no fixpoint, as a list of `INSERT`s run in that order (rail KG's rule stages) |
-| `reason` | `reason: rdfs` (or `owl-rl`, which adds owl:equivalentClass/Property, inverseOf, SymmetricProperty, TransitiveProperty, the value restrictions, intersections, unions, property chains, owl:sameAs, (inverse) functional properties, a maximum cardinality of 1, owl:hasKey and owl:oneOf; see `tripletrail entail --regime`): what Jena's default RDFS rules derive from the other graphs (domain, range, subproperty and subclass, with their closures; see `tripletrail entail`), written to the step's graph (`urn:tripletrail:inferred` if omitted), replacing what it held. An `owl-rl` step reports the contradictions it finds, and fails on one with `fail_on_inconsistency: true` (see [Consistency](validation-and-reasoning.md#consistency)) |
+| `reason` | `reason: rdfs` (or `owl-rl`, which adds owl:equivalentClass/Property, inverseOf, SymmetricProperty, TransitiveProperty, the value restrictions, intersections, unions, property chains, owl:sameAs, (inverse) functional properties, a maximum cardinality of 1, owl:hasKey and owl:oneOf; see `tripletrail entail --regime`): what Jena's default RDFS rules derive from the other graphs (domain, range, subproperty and subclass, with their closures; see `tripletrail entail`), written to the step's graph (`urn:tripletrail:inferred` if omitted), replacing what it held. In a workspace, the step fails when it would infer more triples than the run may hold, or than fit `--query-memory`. An `owl-rl` step reports the contradictions it finds, and fails on one with `fail_on_inconsistency: true` (see [Consistency](validation-and-reasoning.md#consistency)) |
 | `validate` | a gate: validates `data:` against the shapes and stops the pipeline when results of `fail_on:` (`violation`, the default; `warning`, `info`, or `never`) or worse remain. `report:` writes the validation report |
 | `export` | the step's graph, or a CONSTRUCT `query:` (the path of a `.rq` file, or the query itself: a value with a `{` is the query), to a file (format from its extension). Without either, the default graph; a `.nq` or `.trig` file without a graph gets every graph |
 | `publish` | a new on-disk dataset folder where it says (serve it with `tripletrail serve --attach NAME=DIR`, or publish to `LOCATION/NAME` for `--location LOCATION`; a server already serving it keeps the old data until it is restarted): `graphs:` lists the graphs it gets (IRIs; one ending in `*` stands for every graph starting with the rest; `default` is the default graph; all of them if omitted), `merge: true` puts them all into its default graph instead of under their names. It is written beside the folder and swapped in when complete, replacing the dataset there; a folder that holds other files, and the store the pipeline runs on, are refused. `tripletrail pipeline run` only |
@@ -3166,8 +3178,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   Protocol; writers read too.
 - A top-level `policies` (as in a sparql-guard configuration) applies to every dataset without
   its own. Once any policies are configured, a dataset without policies is closed: only admins
-  reach it. Policies named under an alias apply to the alias whatever it points to, so a swap
-  does not change who may read.
+  reach it. Policies named under an alias (its own name, not a pattern that covers it) apply to
+  the alias whatever it points to, so a swap does not change who may read.
 - The groups `tripletrail:writer` (write everywhere) and `tripletrail:admin` (everything) still apply.
   `datasets.<name>.admins` lists agents or groups that may detach, back up, compact, upgrade
   and swap that dataset, and create a dataset of that name; snapshots to a server path,
@@ -3178,13 +3190,16 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   running a request as someone else ("view as") and everything else server-wide need an admin
   without `datasets`.
 - A key of `datasets` that ends in `*` is a name pattern (#1535): `net*` covers every dataset
-  (and alias) whose name starts with `net`. A dataset's own entry wins, then the longest
+  whose name starts with `net`, and an alias that points to one of them. A dataset's own entry wins, then the longest
   pattern that covers it, then the top-level `policies`; a `*` anywhere else stops the server
   from starting. A pattern's `policies`, `admins` and `shapeEditors` apply to every dataset it
   covers. A pattern is a plain prefix: `net*` also covers `network-of-someone-else`, so
   prefer `net-*` and give the alias `net` an exact entry with the same admins when other
-  names on the server start with `net`. An alias counts by its own name and by the dataset it
-  points to: its admins need both. So an application on a shared server can build into a
+  names on the server start with `net`. A pattern, here and in the `datasets` of a key or user,
+  counts for an alias by the dataset it points to: an alias `net` of `geo-1` gives the rights
+  that the caller has on `geo-1`. An alias with an entry of its own counts by that entry and by
+  the dataset: its admins need both, and a key or user in `tripletrail:admin` whose `datasets`
+  names only the alias reads through it, but does not write or administer. So an application on a shared server can build into a
   fresh dataset, swap its alias and drop the old one, and nothing of anyone else's:
 
   ```json
@@ -3787,7 +3802,10 @@ version.
   spans are written by TripleTrail itself (no OpenTelemetry SDK); build without the `otel`
   feature to leave them out.
 - **Timeouts**: `--timeout` seconds for every query and update; `?timeout=` on a request
-  can ask for less, never for more.
+  can ask for less, never for more. The time a query's answer takes to send counts too, for a
+  `CONSTRUCT` as for a `SELECT`: an answer cut by the timeout ends without the last chunk of its
+  body, which HTTP clients report as an error. Take a whole graph with `GET /{dataset}/data`,
+  which has no timeout.
 - **Query memory**: `--query-memory` (`TRIPLETRAIL_QUERY_MEMORY`, e.g. `256M`) bounds the
   memory of one query's intermediate rows, also those of the sub-selects in a built-in
   service. Joins on term ids that would pass it are
@@ -3854,6 +3872,8 @@ version.
   values over 1,000 subjects (#476): 2.4 GB at the timeout by default, and a 503 after
   0.26 s at 245 MB with `256M`. The limit counts the rows' allocations, so actual memory is
   close to it.
+  A query may take more than the limit for a moment before it is refused: leave the server some
+  hundreds of MB to spare.
   A dataset's `queryMemory` limit (below) applies to its queries only, to both kinds of
   join, and a SPARQL query may ask for less with `query-memory=` (e.g. `16MB`) in its URL or
   form body, never for more; `query-memory=0` (or any size under one byte) answers 400. Each
@@ -4224,6 +4244,10 @@ then takes it out of the address bar.
 The top bar has a tab per page. Tabs that don't fit the window go, last first, into a **More**
 menu at the end of the row, whose button carries the current page's name when that page is in
 it (#549). At 760 px wide and less the tabs take a row of their own that scrolls sideways.
+
+The query editor, the map and the other libraries of the pages are at
+`/$/ui/assets/{version}-{digest}/vendor/…`, which a browser keeps for a year: a new version has new
+addresses, so it is asked for at once after an upgrade (#2430).
 
 - **Datasets**: totals, every dataset and alias with its mode and readiness, and per dataset
   its statistics, back up, snapshot, detach, **Add data** and, for an alias, swap and roll
@@ -4986,7 +5010,7 @@ the dataset's DASH shapes when it has them (#140).
   `sh:maxCount`, with the classes whose shapes point at them; each property on the most
   specific class; also as a table and as a Mermaid `classDiagram`) and `rdf` (the
   description as Turtle in the page when it has at most 5,000 triples and 1 MiB, the other
-  formats fetched on a click). With the web UI, `/$/ui/describe.js` makes the sections tabs
+  formats fetched on a click). With the web UI, its script `describe.js` makes the sections tabs
   and the buttons work; without it (`--ui none`), or without script, the sections follow each
   other and only the links work.
 
@@ -5159,8 +5183,8 @@ the dataset's DASH shapes when it has them (#140).
   longitude/latitude coordinates. Geometries of many points are thinned to about 50,000
   points, keeping their shape; a short ring or line keeps 4 points at least, so it stays
   visible next to a long one. With a web UI on (not `--ui none`), the page also loads
-  `/$/ui/describe-map.js`, which shows the geometries on an interactive map with MapLibre
-  GL JS 6.16.0 (served by the server at `/$/ui/vendor/maplibre/`, BSD-3-Clause) and hides
+  its script `describe-map.js`, which shows the geometries on an interactive map with MapLibre
+  GL JS 6.16.0 (served by the server, BSD-3-Clause) and hides
   the drawing. The map gets every geometry put in longitude/latitude (a CRS that cannot be
   leaves the drawing only), thinned to about 20,000 points. Its base map, and the Map
   page's, is OpenStreetMap's standard tiles by default, with their credit. `--map-tiles`
@@ -5452,8 +5476,10 @@ reader's shapes, and a limited caller sees only what it can read.
   condition's property with several values shows the smallest that meets it (the SPARQL
   `MIN`), so the same data always gives the same answer. A shown property that may have
   several values (no `sh:maxCount 1`) is an array of them, the first 10 (resources in label
-  order, other values in their own), and the row's `moreValues` says how many more there are
-  by key (`{"code": 2}`); they are read by a query
+  order, other values in their own); this holds for a condition's property that is shown too, as
+  the conditions choose the resources and not their values. The row's `moreValues` says how many
+  more values there are by key (`{"code": 2}`), also of a key with one value in the answer. The
+  values of an array are read by a query
   of their own for the rows answered, so columns do not multiply the search's rows, and
   `sparql` leaves them out. `/search/sparql` has them joined (`GROUP_CONCAT`) instead. An unknown class is a 404; an unknown key or operator, or a
   value that does not fit, a 422.
@@ -5477,7 +5503,8 @@ reader's shapes, and a limited caller sees only what it can read.
     JSON libraries round one of more than 15.
   - `f=csv`: the rows as CSV (`text/csv`, as a download named after the class): `iri`,
     `label`, then a column per key, a resource as its IRI and several values joined with
-    ` | `. `limit` is then 10,000 by default and at most (#1789); the JSON answer's `count` says
+    ` | `. Each cell has every value that the record has, whatever the conditions, so that the
+    file can be changed and imported again (#2419). `limit` is then 10,000 by default and at most (#1789); the JSON answer's `count` says
     how many rows match. A cell that a spreadsheet would run as a formula
     (starting with `=`, `+`, `-`, `@`, a tab or a carriage return, not a number) gets a `'` before it. Another `f` is a
     400.
@@ -6443,10 +6470,16 @@ curl http://localhost:7878/kg/api/openapi.json
     of texts by language, "id", or null}}`. A column `columns` leaves out maps to the key of its
     name (case aside), or `id`, else to nothing. A row whose `id` is a record of the dataset is
     a `PATCH` of it (empty cells leave keys as they are); any other row a `POST` (with its `id`
-    when it has one). A key of several values takes them in one cell separated by `|`. The
+    when it has one). A key of several values takes them in one cell separated by `|`. A cell
+    that says what `f=csv` of `/search/results` writes for the record now, in any order, changes
+    nothing (#2419): a file that was downloaded and not changed leaves the data as it was. A `'`
+    that such a file puts before `=`, `+`, `-` or `@` is left out. A column of one language
+    (`label@nl`) leaves the texts in the languages that the row says nothing of. The
     answer reports `columns` (each column's key), `created`, `updated`, `rejected`, `flagged`
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
-    id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
+    id, message, errors, violations}`, with the batch's status. A row that changes a record also
+    has `before`, the values that its cells replace, all of them, by key (`{}` when nothing
+    changes), and `kept`, those of the keys with an empty cell; `?dry=true` writes nothing.
     `"decimal": "comma"` or `"point"` in the body is the decimal sign of the numbers (#2100).
     Without it, that is the comma when the cells are separated by `;` and a column of a key of
     numbers has values such as `23,689` and no other text. A key of numbers then takes `23,689`

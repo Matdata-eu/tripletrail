@@ -122,6 +122,9 @@ impl<'a> Set<'a> {
         // The members of a collection may overlap.
         let several = set.areas.0.len() > 1;
         set.leave_out_covered(several);
+        if set.own.is_none() {
+            set.own = Prepared::new(&Geometry::MultiPolygon(set.areas.clone()));
+        }
         set
     }
 
@@ -135,6 +138,9 @@ impl<'a> Set<'a> {
         } else {
             MultiPolygon(Vec::new())
         };
+        if self.lines.is_empty() && self.points.is_empty() {
+            return;
+        }
         self.own = Prepared::new(&Geometry::MultiPolygon(self.areas.clone()));
         // A new vertex is rounded, so the edges next to it are not exactly on the edges given.
         let given = Segments::new(rings(&given));

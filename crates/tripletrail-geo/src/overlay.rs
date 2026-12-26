@@ -6,8 +6,9 @@
 //! a buffer of many parts that overlap is made of smaller ones, so that what is inside is gone
 //! early.
 
+use crate::cancel::room;
 use crate::postgis_processing::segments;
-use crate::ticking::{fits, tick, tick_now};
+use crate::ticking::{fits, tick, tick_now, within_room};
 use geo::kernels::{Kernel, RobustKernel};
 use geo::orient::{Direction, Orient};
 use geo::{
@@ -16,7 +17,6 @@ use geo::{
 };
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
-use std::hash::{BuildHasher, RandomState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Overlay {
@@ -33,10 +33,19 @@ const FEW_BYTES: usize = 64 << 20;
 /// The memory an edge takes there.
 pub(crate) const EDGE_BYTES: usize = 160;
 /// Many areas over nearly the same place take the library far longer than their crossings say, so
-/// a union takes no more than this at once.
+/// a union takes no more than this at once, or one for every other edge.
 const FEW_IN_UNION: usize = 1 << 14;
-/// The memory for the buffer of one segment: sixteen corners.
-const BUFFERED_BYTES: usize = 16 * EDGE_BYTES;
+/// The library makes a buffer at once when so many parts of it for each segment are near each
+/// other, up to a second or two of work: made of smaller ones it takes far longer, and has more
+/// corners.
+const NEAR_IN_BUFFER: usize = 64;
+const MOST_IN_BUFFER: usize = 1 << 24;
+/// The memory they take: most parts that are near each other don't cross.
+const NEAR_BYTES: usize = 64;
+/// The memory for the buffer of one segment, which has two sides, and for the arc around a point: a
+/// corner has as much of it as the line turns there.
+const BUFFERED_BYTES: usize = 4 * EDGE_BYTES;
+const ARC_BYTES: f64 = (16 * EDGE_BYTES) as f64;
 
 /// `a op b`, each of polygons that do not overlap one another.
 #[expect(clippy::disallowed_methods, reason = "after counting the crossings")]
@@ -74,67 +83,92 @@ pub(crate) fn edges<'a>(polygons: impl Iterator<Item = &'a Polygon<f64>>) -> Vec
         .collect()
 }
 
-/// At least as many as the pairs of `boxes` that meet, found quickly: the boxes are counted in the
-/// cells of a grid. Stops counting past `few`.
-fn pairs_at_most(boxes: &[Rect<f64>], few: usize) -> usize {
-    let n = boxes.len();
-    if n * n / 2 <= few {
-        return n * n / 2;
-    }
-    let Some(all) = MultiPoint::from_iter(
-        boxes
-            .iter()
-            .flat_map(|b| [geo::Point(b.min()), geo::Point(b.max())]),
-    )
-    .bounding_rect() else {
-        return 0;
+/// So many boxes, one after the other, are looked at as one: edges that follow each other are near
+/// each other.
+const RUN: usize = 16;
+
+/// Whether at most `few` pairs of `boxes` that meet are `near`, found from runs of boxes: exact, and
+/// quick for the edges of ordinary shapes. `None` when it takes too long, as many runs meet while
+/// their boxes don't.
+fn few_in_runs(
+    boxes: &[Rect<f64>],
+    few: usize,
+    near: &impl Fn(usize, usize) -> bool,
+) -> Option<bool> {
+    let meet = |a: &Rect<f64>, b: &Rect<f64>| {
+        (a.min().x <= b.max().x)
+            & (a.max().x >= b.min().x)
+            & (a.min().y <= b.max().y)
+            & (a.max().y >= b.min().y)
     };
-    let side = (n as f64).sqrt().ceil().min(512.0);
-    let cell = |c: Coord<f64>| {
-        let at = |v: f64, low: f64, size: f64| {
-            if size > 0.0 {
-                ((v - low) / size * side).clamp(0.0, side - 1.0) as usize
-            } else {
-                0
+    // Where each run starts, and the box around it. The next ring is somewhere else.
+    let mut starts = Vec::with_capacity(boxes.len() / RUN + 2);
+    let mut runs: Vec<Rect<f64>> = Vec::with_capacity(boxes.len() / RUN + 1);
+    for (i, b) in boxes.iter().enumerate() {
+        match runs.last_mut() {
+            Some(all) if i - starts[starts.len() - 1] < RUN && meet(&boxes[i - 1], b) => {
+                let (low, high) = (all.min(), all.max());
+                *all = Rect::new(
+                    (low.x.min(b.min().x), low.y.min(b.min().y)),
+                    (high.x.max(b.max().x), high.y.max(b.max().y)),
+                );
             }
-        };
-        (
-            at(c.x, all.min().x, all.width()),
-            at(c.y, all.min().y, all.height()),
-        )
-    };
-    let side = side as usize;
-    let mut counts = vec![0_usize; side * side];
-    let mut pairs = 0_usize;
-    for b in boxes {
-        let ((x0, y0), (x1, y1)) = (cell(b.min()), cell(b.max()));
-        for y in y0..=y1 {
-            for count in &mut counts[y * side + x0..=y * side + x1] {
-                tick();
-                pairs = pairs.saturating_add(*count);
-                *count += 1;
+            _ => {
+                starts.push(i);
+                runs.push(*b);
             }
         }
-        if pairs > few {
-            break;
+    }
+    starts.push(boxes.len());
+    let of = |run: usize| starts[run]..starts[run + 1];
+    let mut left = (64 * boxes.len()).max(1 << 20) + 16 * few;
+    let mut found = 0;
+    let tree = tree(&runs);
+    let mut ours = Vec::with_capacity(RUN);
+    for (r, run) in runs.iter().enumerate() {
+        for other in tree.locate_in_envelope_intersecting(envelope(run)) {
+            tick();
+            let other = other.data;
+            if other < r {
+                continue;
+            }
+            ours.clear();
+            ours.extend(of(r).filter(|i| meet(&boxes[*i], &runs[other])));
+            let mut looked = 2 * RUN;
+            for b in of(other).filter(|b| meet(&boxes[*b], run)) {
+                looked += ours.len();
+                found += ours
+                    .iter()
+                    .filter(|&&a| a < b || other != r)
+                    .filter(|&&a| a != b && meet(&boxes[a], &boxes[b]) && near(a, b))
+                    .count();
+            }
+            if found > few {
+                return Some(false);
+            }
+            left = left.checked_sub(looked)?;
         }
     }
-    pairs
+    Some(true)
 }
 
-/// Whether at most `few` pairs of `edges`, whose boxes are `boxes`, are `near`: by a count that is
-/// quick and may be too high, else by one of some of the edges.
+/// Whether at most `few` pairs of `edges`, whose boxes are `boxes`, are `near`: counted, or guessed
+/// from some of the edges when that takes too long. The same edges always give the same answer.
 fn few_pairs(boxes: &[Rect<f64>], few: usize, near: impl Fn(usize, usize) -> bool) -> bool {
-    if pairs_at_most(boxes, few) <= few {
+    let n = boxes.len();
+    if n.saturating_mul(n) / 2 <= few {
         return true;
+    }
+    if let Some(is_few) = few_in_runs(boxes, few, &near) {
+        return is_few;
     }
     let tree = tree(boxes);
     // Any edge that is in many pairs is found from the other edges of those pairs too, so a part
-    // of the edges, another one each time, tells enough.
-    let part = (boxes.len() / 512).clamp(1, 64) as u64;
+    // of the edges, spread over all of them, tells enough.
+    let part = (n / 512).clamp(1, 64) as u64;
     let mut found = 0_usize;
-    let random = RandomState::new();
-    for i in (0..boxes.len()).filter(|i| random.hash_one(i).is_multiple_of(part)) {
+    let spread = |i: usize| (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+    for i in (0..n).filter(|i| spread(*i).is_multiple_of(part)) {
         for other in tree.locate_in_envelope_intersecting(envelope(&boxes[i])) {
             tick();
             if other.data != i && near(i, other.data) {
@@ -148,13 +182,13 @@ fn few_pairs(boxes: &[Rect<f64>], few: usize, near: impl Fn(usize, usize) -> boo
     true
 }
 
-type Boxes = RTree<GeomWithData<Rectangle<[f64; 2]>, usize>>;
+pub(crate) type Boxes = RTree<GeomWithData<Rectangle<[f64; 2]>, usize>>;
 
 fn envelope(b: &Rect<f64>) -> AABB<[f64; 2]> {
     AABB::from_corners(b.min().into(), b.max().into())
 }
 
-fn tree(boxes: &[Rect<f64>]) -> Boxes {
+pub(crate) fn tree(boxes: &[Rect<f64>]) -> Boxes {
     let leaf =
         |(i, b): (usize, &Rect<f64>)| GeomWithData::new(Rectangle::from_aabb(envelope(b)), i);
     RTree::bulk_load(boxes.iter().enumerate().map(leaf).collect())
@@ -224,8 +258,14 @@ pub(crate) fn dissolve(polygons: &[Polygon<f64>]) -> MultiPolygon<f64> {
 fn union_of(mut polygons: Vec<Polygon<f64>>) -> MultiPolygon<f64> {
     let all = edges(polygons.iter());
     let boxes: Vec<Rect<f64>> = all.iter().map(BoundingRect::bounding_rect).collect();
-    if polygons.len() < 2 || few_pairs(&boxes, FEW_IN_UNION, |i, j| cross(&all[i], &all[j])) {
+    let few = FEW_IN_UNION.max(all.len() / 2);
+    let is_few = few_pairs(&boxes, few, |i, j| cross(&all[i], &all[j]));
+    if is_few {
+        fits(all.len() * EDGE_BYTES + few * CROSSING_BYTES);
+    } else if polygons.len() < 2 {
         check(&all);
+    }
+    if is_few || polygons.len() < 2 {
         return geo::algorithm::unary_union(&polygons);
     }
     // Two halves, side by side along the longer side of the whole.
@@ -262,23 +302,25 @@ pub(crate) fn buffer(g: &Geometry<f64>, r: f64) -> MultiPolygon<f64> {
     let mut points = Vec::new();
     add_points(g, &mut points);
     boxes.extend(points.iter().map(|p| wider(p.bounding_rect())));
-    fits(boxes.len() * BUFFERED_BYTES);
+    let arcs = (turns(g) + 2.0 * points.len() as f64) * ARC_BYTES;
+    fits(boxes.len() * BUFFERED_BYTES + arcs as usize);
     // Each part of a buffer has an arc of some twenty edges at every end.
-    if r == 0.0 || !r.is_finite() || few_pairs(&boxes, FEW_BYTES / CROSSING_BYTES, |_, _| true) {
+    let few = (NEAR_IN_BUFFER * boxes.len()).clamp(FEW_BYTES / CROSSING_BYTES, MOST_IN_BUFFER);
+    let few = few.min(room() / NEAR_BYTES);
+    if r == 0.0 || !r.is_finite() {
         return g.buffer(r);
+    }
+    // Where many of them cross it takes far more memory than in parts.
+    if few_pairs(&boxes, few, |_, _| true)
+        && let Some(whole) = within_room(|| g.buffer(r))
+    {
+        return whole;
     }
     let mut areas = Vec::new();
     let mut parts = Vec::new();
     let mut around = |lines: &[LineString<f64>]| {
         for l in lines {
-            for piece in
-                l.0.chunks(PIECE)
-                    .enumerate()
-                    .map(|(i, _)| &l.0[i * PIECE..((i + 1) * PIECE + 1).min(l.0.len())])
-            {
-                tick_now();
-                parts.extend(LineString(piece.to_vec()).buffer(r.abs()).0);
-            }
+            around(&l.0, r.abs(), &mut parts);
         }
     };
     let polygons = crate::postgis_processing::polygons_of(g);
@@ -302,8 +344,48 @@ pub(crate) fn buffer(g: &Geometry<f64>, r: f64) -> MultiPolygon<f64> {
     }
 }
 
-/// A buffer of many lines or points is made of buffers of so many segments or points.
+/// How much the lines and rings of `g` turn at their corners, in half circles.
+fn turns(g: &Geometry<f64>) -> f64 {
+    let mut turns = 0.0;
+    crate::postgis_processing::each_line(g, &mut |l| {
+        for c in l.0.windows(3) {
+            let (a, b) = (c[1] - c[0], c[2] - c[1]);
+            turns += (a.x * b.y - a.y * b.x).atan2(a.x * b.x + a.y * b.y).abs();
+        }
+        turns += 2.0 * std::f64::consts::PI;
+    });
+    turns / std::f64::consts::PI
+}
+
+/// A buffer of many lines or points is made of buffers of so many segments or points, or more when
+/// few of them are near each other.
 const PIECE: usize = 16;
+const LONG_PIECE: usize = 1 << 10;
+
+/// Adds the buffers of the pieces of a line.
+#[expect(clippy::disallowed_methods, reason = "a piece")]
+fn around(line: &[Coord<f64>], r: f64, parts: &mut Vec<Polygon<f64>>) {
+    let n = line.len().saturating_sub(1);
+    let by = Coord { x: r, y: r };
+    let near = |line: &[Coord<f64>]| {
+        let boxes: Vec<Rect<f64>> = line
+            .windows(2)
+            .map(|s| Line::new(s[0], s[1]).bounding_rect())
+            .map(|b| Rect::new(b.min() - by, b.max() + by))
+            .collect();
+        few_pairs(&boxes, 8 * boxes.len(), |_, _| true)
+    };
+    if n <= PIECE || (n <= LONG_PIECE && near(line)) {
+        tick_now();
+        if n > 0 || !line.is_empty() {
+            parts.extend(LineString(line.to_vec()).buffer(r).0);
+        }
+        return;
+    }
+    let middle = (n / 2).next_multiple_of(PIECE).min(n - 1);
+    around(&line[..=middle], r, parts);
+    around(&line[middle..], r, parts);
+}
 
 fn add_points(g: &Geometry<f64>, out: &mut Vec<geo::Point<f64>>) {
     match g {
@@ -356,5 +438,49 @@ mod tests {
         for _ in 0..5 {
             assert!(!may_go_on(1_500, false));
         }
+    }
+
+    /// A closed line with `n` corners that goes round and to and fro, as a coast does.
+    fn coast(n: u32) -> Vec<Coord<f64>> {
+        let at = |i: u32| {
+            let turn = f64::from(i % n) / f64::from(n) * std::f64::consts::TAU;
+            let r = 1000.0 + 40.0 * (turn * 90.0).sin() + f64::from(i % n * 7919 % 13) * 0.05;
+            Coord {
+                x: r * turn.cos(),
+                y: r * turn.sin(),
+            }
+        };
+        (0..=n).map(at).collect()
+    }
+
+    /// The count from runs is the count of the pairs (#2442).
+    #[test]
+    fn pairs_are_counted_from_runs() {
+        let mut edges: Vec<Line<f64>> = LineString(coast(900)).lines().collect();
+        edges.extend(LineString(coast(700)).lines());
+        let boxes: Vec<_> = edges.iter().map(BoundingRect::bounding_rect).collect();
+        let near = |i: usize, j: usize| cross(&edges[i], &edges[j]);
+        let pairs = (0..edges.len())
+            .flat_map(|i| (0..i).map(move |j| (i, j)))
+            .filter(|(i, j)| near(*i, *j))
+            .count();
+        assert!(pairs > 100, "{pairs}");
+        assert_eq!(few_in_runs(&boxes, pairs, &near), Some(true));
+        assert_eq!(few_in_runs(&boxes, pairs - 1, &near), Some(false));
+    }
+
+    /// A detailed shape is not made of pieces, which takes far longer and has more corners (#2442).
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "what `geo` answers")]
+    fn a_detailed_shape_is_done_at_once() {
+        let g = Geometry::Polygon(Polygon::new(LineString(coast(20_000)), vec![]));
+        for r in [2.0, -2.0] {
+            assert_eq!(buffer(&g, r), g.buffer(r));
+        }
+        let parts: Vec<_> = (0..3)
+            .map(|i| coast(8_000 + i).into())
+            .map(|r| Polygon::new(r, vec![]).orient(Direction::Default))
+            .collect();
+        assert_eq!(dissolve(&parts), geo::algorithm::unary_union(&parts));
     }
 }
