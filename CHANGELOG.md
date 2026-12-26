@@ -996,6 +996,9 @@ version by name. No change to the store format is planned between this candidate
   leaves, and the shapes sent to the SHACL service count against the query memory. Each format has a
   deepest nesting, which the [reference](docs/server.md#endpoints) gives; a
   body past it is answered 400.
+- Every YAML file that TripleTrail reads (configuration, pipelines, tests, YARRRML mappings) has the
+  limit that Facade-X had: its aliases may make at most 100,000 nodes, and a file past that is
+  refused with a message that names the line. The length of texts counts too.
 
 ## 0.7.0 - 2026-12-23
 

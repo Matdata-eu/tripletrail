@@ -810,7 +810,7 @@ fn check_file(path: &str, text: &str, limit: usize) -> Vec<String> {
             }
         }
         "yaml" | "yml" => {
-            if let Err(e) = yaml_rust2::YamlLoader::load_from_str(text) {
+            if let Err(e) = tripletrail_fx::load_yaml(text) {
                 errors.push(format!("{path}: {e}"));
             }
         }

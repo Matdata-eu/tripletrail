@@ -312,7 +312,9 @@ in a mapping is an error unless `yaml.allow-duplicate-keys=true`, which keeps th
 Merge keys (`<<: *base`, from YAML 1.1) are not merged: `<<` is a key like any other, as in
 SPARQL Anything. Infinities and NaN are `"INF"`, `"-INF"` and `"NaN"` as `xsd:double`.
 Aliases may make at most `yaml.max-alias-nodes` nodes in all (100,000 by default), so a
-small file of nested aliases cannot grow into millions of triples.
+small file of nested aliases cannot grow into millions of triples. A long text counts as one node
+more for each 256 bytes. The other YAML files that TripleTrail reads (configuration, pipelines,
+tests, YARRRML mappings) have the same limit, which cannot be raised there.
 
 Archives and folders, as SPARQL Anything: `archive.matches` keeps only the names a regular
 expression matches in full (look-around and back-references are not supported and give an

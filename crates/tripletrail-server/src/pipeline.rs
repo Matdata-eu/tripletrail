@@ -34,7 +34,7 @@ use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::RdfSerializer;
 use tripletrail::oxigraph::model::{GraphName, GraphNameRef, NamedNode};
 use tripletrail::oxigraph::sparql::QueryResults;
-use yaml_rust2::{Yaml, YamlLoader};
+use yaml_rust2::Yaml;
 
 use crate::testing::{files_of, inside, rdf_format};
 
@@ -363,8 +363,7 @@ impl Pipeline {
 
     /// Parses the text of a `pipeline.yaml` whose paths are relative to `dir`.
     pub fn parse(text: &str, dir: PathBuf, fallback_name: &str) -> Result<Self, String> {
-        let doc = YamlLoader::load_from_str(text)
-            .map_err(|e| e.to_string())?
+        let doc = tripletrail_fx::load_yaml(text)?
             .into_iter()
             .next()
             .unwrap_or(Yaml::Null);
