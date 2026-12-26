@@ -158,6 +158,13 @@ pub enum StoreError {
     Corrupt(String),
     #[error("{0}")]
     Unsupported(String),
+    /// The directory holds a store of Oxigraph, in RocksDB.
+    #[error(
+        "{0} is a store of Oxigraph or pyoxigraph (RocksDB), not of TripleTrail. It was left as \
+         it is. To move its data, dump it to N-Quads with the program that made it, and load that \
+         file into a new dataset"
+    )]
+    OxigraphStore(String),
     #[error("the dataset is read-only")]
     ReadOnly,
     /// A write from inside a [`Store::transaction`] of the same store, on its thread: it would
