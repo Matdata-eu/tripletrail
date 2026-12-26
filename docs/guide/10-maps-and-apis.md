@@ -3872,7 +3872,8 @@ The map counts it, filters on it and colours by it like any other facet. The pat
 when the map asks, for each feature it draws or counts, so keep it to the feature and its
 neighbours. Its count gets at most 10 seconds: a computed facet that fails (too slow for the
 data) comes without values while the others still show; after a timeout it is not counted
-again until the data or the shapes change. It is no property of the features in the OGC API, REST or
+again until the server's indexes for the map are ready, which it makes after a start or a change and
+which hold the facet's values, or until the data or the shapes change. It is no property of the features in the OGC API, REST or
 GraphQL: `tts:onlyFor tts:Reader-Map` keeps the other readers from the path it names.
 
 The pattern is checked when the shapes are saved: it must parse, bind `?value`

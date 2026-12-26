@@ -315,6 +315,29 @@ impl TileCaches {
         }
     }
 
+    /// Drops the computed facets of `collection` that failed on `version`, and the kept counts
+    /// that hold a failure, for the view of `fingerprint`: called once its facet index is kept,
+    /// which answers most of them in memory (#2193). A facet the index does not hold runs once
+    /// more, and is remembered again when it fails.
+    pub(crate) fn forget_failures(
+        &self,
+        fingerprint: Option<u64>,
+        version: crate::ogc::DataVersion,
+        collection: &str,
+    ) {
+        // `collection`, or that and a graph filter or a facet on lines of their own.
+        let its = |name: &str| {
+            name.strip_prefix(collection)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'))
+        };
+        let of = |k: &UnfilteredKey| k.1 == fingerprint && k.2 == version && its(&k.3);
+        lock(&self.failed).retain(|k, _| !of(k));
+        lock(&self.unfiltered).retain(|k, counts| !of(k) || !has_failure(counts));
+        lock(&self.previous).retain(|k, (v, counts)| {
+            k.1 != fingerprint || *v != version || !its(&k.2) || !has_failure(counts)
+        });
+    }
+
     /// Drops the unfiltered counts kept for data versions before `than` (an older store
     /// generation, or the same with other shapes), which `previous` answers stale after a
     /// write: once the warm-up for `than` is over, a collection it could not count is counted
@@ -338,6 +361,13 @@ impl TileCaches {
         lock(&self.labelled).clear();
         lock(&self.filters).clear();
     }
+}
+
+/// Whether a facet of the facet counts `counts` failed.
+fn has_failure(counts: &serde_json::Value) -> bool {
+    counts["facets"]
+        .as_array()
+        .is_some_and(|facets| facets.iter().any(|f| f.get("error").is_some()))
 }
 
 /// `m` locked, also when a thread panicked while holding it.
@@ -3719,7 +3749,10 @@ fn measure_facets(
         answer, measure, used, entry, collection, params, timeout, view, version, stale_for,
         &members, &scope, &all,
     );
+    // Not with a computed facet that failed: it may have its values from the index next time
+    // (#2193).
     if result.is_ok()
+        && !has_failure(answer)
         && let Some(key) = kept_as
     {
         let mut kept = entry
@@ -4358,6 +4391,13 @@ fn counted_facets(
                 index
             })
         });
+    // Whether the index was made since, by the warm-up or for another request: a failure without
+    // it then says nothing about the next request (#2193). Asked with the lock held of what a
+    // failure is kept in, which [`TileCaches::forget_failures`] takes after the index is kept.
+    let indexed_since = || {
+        index.is_none()
+            && version.is_some_and(|v| crate::facet_index::has(entry, view, v, &collection.id))
+    };
     let read_up_to = if index.is_some() {
         KEPT_INDEXED
     } else {
@@ -4480,14 +4520,17 @@ fn counted_facets(
         })
         .or_else(|| {
             // No filter, with a colour or bins (#880): every feature the map draws, counted in
-            // the index. Without them the counts are kept for the data version anyway.
+            // the index. Without them the counts are kept for the data version anyway, but a
+            // computed facet's query can take longer than it may, and its index has the
+            // values (#2193).
+            let computed = !index_stale && collection.facets.iter().any(|f| f.select.is_some());
             index
                 .as_ref()
                 .filter(|index| {
                     all.sparql.is_empty()
-                        && (all.color_key.is_some() || bins.is_some())
+                        && (all.color_key.is_some() || bins.is_some() || computed)
                         && index.has_boxes()
-                        && index.covers(collection)
+                        && (computed || index.covers(collection))
                 })
                 .map(|index| index.drawn_positions())
         });
@@ -4676,13 +4719,15 @@ fn counted_facets(
                     .failed
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                // The dataset's older data versions are answered no more.
-                failed.retain(|k, _| k.0 != key.0 || k.2 == key.2);
-                if failed.len() >= FAILED_KEPT {
-                    failed.clear();
+                if !indexed_since() {
+                    // The dataset's older data versions are answered no more.
+                    failed.retain(|k, _| k.0 != key.0 || k.2 == key.2);
+                    if failed.len() >= FAILED_KEPT {
+                        failed.clear();
+                    }
+                    failed.insert(key.clone(), HttpError(e.0, e.1.clone()));
+                    remembered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
-                failed.insert(key.clone(), HttpError(e.0, e.1.clone()));
-                remembered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             result
         };
@@ -4929,6 +4974,8 @@ fn counted_facets(
     let counted = failures <= remembered.load(std::sync::atomic::Ordering::Relaxed);
     // Nothing of a request that was stopped is kept (#878): its queries failed with its end.
     view.check()?;
+    // Nor a failure from before the index was made (#2193), asked with each lock held below.
+    let outdated = || failures > 0 && indexed_since();
     // A graph's counts only as the warm-up makes them, one graph at a time: those of any other
     // graphs a request names would fill the map, and its clearing drop the warmed ones.
     if let Some(key) = unfiltered.filter(|_| warming || scope.signature.is_empty())
@@ -4947,7 +4994,9 @@ fn counted_facets(
             kept.clear();
         }
         let (dataset, fingerprint, version, id) = key.clone();
-        kept.insert(key, counts.clone());
+        if !outdated() {
+            kept.insert(key, counts.clone());
+        }
         drop(kept);
         let mut previous = entry
             .map
@@ -4961,7 +5010,7 @@ fn counted_facets(
         let newer = previous
             .get(&(dataset, fingerprint, id.clone()))
             .is_some_and(|(v, _)| v.1 == version.1 && v.0 > version.0);
-        if !newer {
+        if !newer && !outdated() {
             previous.insert((dataset, fingerprint, id), (version, counts.clone()));
         }
     }
@@ -8981,6 +9030,133 @@ mod tests {
                 assert_eq!(ran(), ran_before, "{query}: a query ran");
             }
         }
+    }
+
+    /// A computed facet that timed out while the facet indexes were being made has its values
+    /// once they are ready (#2193), also when its request ends after that. A failure with the
+    /// index there is remembered.
+    #[test]
+    fn a_failed_computed_facet_is_answered_once_the_index_is_ready() {
+        use std::sync::atomic::Ordering;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("facets-failed-before-index");
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+        );
+        for i in 0..10 {
+            ttl.push_str(&format!(
+                "ex:t{i} a ex:Track ; ex:speed {i} ; \
+                 geo:hasGeometry [ geo:asWKT \"POINT(4.{i} 50.8)\"^^geo:wktLiteral ] .\n"
+            ));
+        }
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        // Seconds for the index and the warm-up, too long for a request of LIMIT.
+        let shapes = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+             <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+               sh:property [ sh:path ex:speed ; tts:key \"slow\" ; tts:facet tts:Facet-Values ;\n\
+                 tts:select \"\"\"$this ?p ?o . ?a ?b ?c . ?d ?e ?g . ?h ?i ?j .\n\
+                   BIND(\"yes\" AS ?value)\"\"\" ] .\n";
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        const LIMIT: Duration = Duration::from_millis(400);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let _slot = warm_slot(&entry).expect("no warm-up runs");
+        let (collections, version) =
+            crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        let version = version.expect("a data version");
+        let track = &collections[0];
+        assert_eq!((collections.len(), track.id.as_str()), (1, "track"));
+        let view = View::default();
+        // The facet as a request of LIMIT gets it, and the queries that ran for the request.
+        let asked = || {
+            let before = entry.stats.own_queries.load(Ordering::Relaxed);
+            let none = Params(Vec::new());
+            let counts = facet_counts(
+                &entry,
+                track,
+                &collections,
+                &none,
+                Some(LIMIT),
+                &view,
+                Some(version),
+                None,
+                false,
+            )
+            .unwrap();
+            let ran = entry.stats.own_queries.load(Ordering::Relaxed) - before;
+            assert_eq!(counts["features"], 10, "{counts}");
+            (counts["facets"][0].clone(), ran)
+        };
+        let failed = |facet: &serde_json::Value| facet["error"] == crate::TIMED_OUT;
+        let with_values = |facet: &serde_json::Value| {
+            facet["error"].is_null() && facet["values"][0]["count"] == 10
+        };
+        let start_again = || {
+            crate::facet_index::forget(&entry, &view, version, &track.id);
+            entry.map.tiles.clear();
+            lock(&entry.map.tiles.failed).clear();
+        };
+
+        // Without an index the failure is remembered, and so it is with one that lacks the
+        // facet, its own query having failed too.
+        let (facet, _) = asked();
+        assert!(failed(&facet), "{facet}");
+        let (facet, ran) = asked();
+        assert!(failed(&facet) && ran == 0, "{ran} queries: {facet}");
+        let without = crate::facet_index::make(&entry, track, || Some(LIMIT), &view).unwrap();
+        crate::facet_index::keep(&entry, &view, version, &track.id, without);
+        let (facet, ran) = asked();
+        assert!(failed(&facet) && ran > 0, "{ran} queries: {facet}");
+        let (facet, ran) = asked();
+        assert!(failed(&facet) && ran == 0, "{ran} queries: {facet}");
+
+        // The index is ready while a request runs without it: that one fails, the next does not.
+        start_again();
+        let index =
+            crate::facet_index::make(&entry, track, || Some(Duration::from_secs(120)), &view)
+                .unwrap();
+        std::thread::scope(|scope| {
+            let running = scope.spawn(asked);
+            std::thread::sleep(LIMIT / 4);
+            crate::facet_index::keep(&entry, &view, version, &track.id, index);
+            let (facet, _) = running.join().unwrap();
+            assert!(failed(&facet), "{facet}");
+        });
+        let (facet, _) = asked();
+        assert!(with_values(&facet), "{facet}");
+
+        // The warm-up makes it after the request.
+        start_again();
+        let (facet, _) = asked();
+        assert!(failed(&facet), "{facet}");
+        warm(&state, &entry, Duration::from_secs(120)).unwrap();
+        let (facet, _) = asked();
+        assert!(with_values(&facet), "{facet}");
     }
 
     /// An area's exact test in the facet index ends at the request's deadline (#879), with
