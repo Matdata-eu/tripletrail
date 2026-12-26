@@ -459,6 +459,9 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
     triples to a large dataset does not rewrite it.
   - A checkpoint replaces the previous one by renaming a pointer file.
   - On open, a transaction cut short by a crash is dropped.
+  - A store whose current log (`wal-n.log`) is missing is refused, in both modes, with an error
+    that names the file: the log holds every write since the checkpoint. Put the file back, or
+    restore a backup. To open the store without those writes, create an empty file with that name.
   - On open, the log is replayed from the file in batches of 262,144 changes, each applied
     before the next is read (#1562). A store of 5M quads with a 550 MB log of 10M changes
     opens under a 500 MB memory limit. Holding the whole log as decoded quads, it peaked at
@@ -530,6 +533,7 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   place). `Store::open_read_only(dir)` memory-maps the checkpoint files instead of reading
   them: the dictionary, the segments and the geometries are used where they lie in the page
   cache, a log left by a read-write run is replayed in memory, and nothing on disk changes.
+  A directory that holds no store is an error, not an empty dataset.
   Every write answers `StoreError::ReadOnly`. `Store::mapped_size()` says how many bytes are
   mapped. A read-write open maps the same files (#218), so the data of a checkpoint stays in
   the page cache, which the kernel can drop, instead of on the heap. Headers are checked against the file sizes

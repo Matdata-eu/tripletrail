@@ -656,6 +656,10 @@ empty write-ahead log. The same directory opens in two modes.
   disk changes, so several processes can serve the same directory: updates and uploads answer
   405. This is the mode for published releases (a RINF version, a knowledge graph build).
 
+A directory whose current log (`wal-n.log`) is missing does not open in either mode: the writes
+since the last checkpoint were in that file, and the error names it. Put the file back, or restore
+a backup. To go on without those writes, create an empty file with that name.
+
 In both modes the checkpoint files are memory-mapped, not read into the heap. The pages are
 shared with the page cache and with every process that maps the same files, are read on first
 touch, and can be dropped by the kernel under memory pressure.

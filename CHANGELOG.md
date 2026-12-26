@@ -826,6 +826,10 @@ version by name. No change to the store format is planned between this candidate
   left out or subtracted polygons drawn the other way round, and filled holes drawn as their outer
   ring, so areas came out wrong without a message. Data from shapefiles and GeoJSON together has
   both directions (#2310, #2275).
+- A dataset directory whose current write-ahead log (`wal-n.log`) is missing no longer opens
+  without its last writes and without a message: it is refused, read-write and read-only, with
+  an error that names the file and says how to go on. `open_read_only` of a directory that holds
+  no store is an error too, not an empty dataset (#2218).
 
 ## 0.7.0 - 2026-12-23
 

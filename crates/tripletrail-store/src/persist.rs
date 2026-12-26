@@ -1184,6 +1184,7 @@ pub(crate) fn raise_format(
 ) -> Result<(), StoreError> {
     let n = current_generation(dir)?;
     let (from_dir, from_log) = generation_paths(dir, n);
+    check_log(dir, n)?;
     if fs::metadata(&from_log).is_ok_and(|m| m.len() > 0) {
         return Err(StoreError::Unsupported(format!(
             "{} holds transactions not in a checkpoint: they are folded in first",
@@ -1356,6 +1357,7 @@ pub(crate) fn open(
         Err(e) => return Err(e.into()),
     };
     check_generations(dir, generation).map_err(|()| corrupt(&current))?;
+    check_log(dir, generation)?;
     let timeline = timeline(dir)?;
     let (dict, quads, saved, dict_pieces) = if generation == 0 {
         (Dictionary::new(), QuadIndex::default(), None, Vec::new())
@@ -1526,6 +1528,23 @@ fn check_generations(dir: &Path, current: u64) -> Result<(), ()> {
         }
     }
     Ok(())
+}
+
+/// Refuses a store whose current log is gone (#2218): the commits since the checkpoint were in
+/// it, and without a word the store would open without them. Every checkpoint is made current
+/// only once its log is on disk, empty or not; a store without a checkpoint (generation 0) can
+/// be one whose creation a crash stopped before its log was made.
+fn check_log(dir: &Path, generation: u64) -> Result<(), StoreError> {
+    let log = wal_path(dir, generation);
+    if generation == 0 || log.exists() {
+        return Ok(());
+    }
+    Err(StoreError::Unsupported(format!(
+        "{} is missing: it holds every write since checkpoint {generation}. Put the file back, \
+         or restore a backup; to open the store without those writes, create an empty file with \
+         that name",
+        log.display()
+    )))
 }
 
 /// Removes checkpoints and logs other than generation `keep` (left by a crash, or retired by a
@@ -2872,18 +2891,19 @@ pub(crate) fn open_read_only(
     let current = dir.join("CURRENT");
     let generation = match fs::read_to_string(&current) {
         Ok(s) => s.trim().parse::<u64>().map_err(|_| corrupt(&current))?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            if dir.is_dir() {
-                0
-            } else {
-                return Err(StoreError::Io(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("no store at {}", dir.display()),
-                )));
-            }
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
         Err(e) => return Err(e.into()),
     };
+    check_generations(dir, generation).map_err(|()| corrupt(&current))?;
+    // A store without a checkpoint yet has its `FORMAT`, or, written before there was one, its
+    // log.
+    if generation == 0 && !dir.join(FORMAT_FILE).is_file() && !wal_path(dir, 0).is_file() {
+        return Err(StoreError::Io(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no store at {}", dir.display()),
+        )));
+    }
+    check_log(dir, generation)?;
     let (dict, quads, saved) = if generation == 0 {
         (Dictionary::new(), QuadIndex::default(), None)
     } else {
