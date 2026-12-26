@@ -154,6 +154,13 @@ pub enum StoreError {
     Unsupported(String),
     #[error("the dataset is read-only")]
     ReadOnly,
+    /// A write from inside a [`Store::transaction`] of the same store, on its thread: it would
+    /// wait for that transaction, which waits for it.
+    #[error(
+        "this thread is inside a transaction of this store: write through the transaction, or \
+         after it"
+    )]
+    InTransaction,
     /// A commit past the write grant of the request ([`grant`]): nothing was written.
     #[error("{0}")]
     Forbidden(String),
@@ -1029,6 +1036,14 @@ impl Store {
         self.lock_writer_as(false)
     }
 
+    /// Refuses to wait for the writer lock that this very thread holds, for ever (#2236).
+    fn not_in_transaction(&self) -> Result<(), StoreError> {
+        if self.inner.gate.in_transaction() {
+            return Err(StoreError::InTransaction);
+        }
+        Ok(())
+    }
+
     /// [`Store::lock_writer`], waiting until `deadline` at most: None past it.
     fn lock_writer_until(
         &self,
@@ -1038,6 +1053,7 @@ impl Store {
             return Err(StoreError::ReadOnly);
         }
         self.inner.verification.damaged()?;
+        self.not_in_transaction()?;
         let writer = loop {
             match self.inner.writer.try_lock() {
                 Ok(writer) => break writer,
@@ -1069,6 +1085,7 @@ impl Store {
             return Err(StoreError::ReadOnly);
         }
         self.inner.verification.damaged()?;
+        self.not_in_transaction()?;
         let writer = self.inner.writer.lock_unpoisoned();
         // Checked under the lock: a write that took it before the store began refusing has
         // committed by the time `refuse_own_writes` returns.
@@ -1517,6 +1534,13 @@ impl Store {
 
     /// Runs `f` as one transaction: it sees its own writes, and its writes become visible
     /// (and durable, for an on-disk store) together when it returns `Ok`.
+    ///
+    /// Write through the [`Transaction`] that `f` gets. Any other write to the same store from
+    /// inside `f` (an engine's `insert`, `update` or `load`, or another transaction) fails with
+    /// [`StoreError::InTransaction`], as it would wait for this transaction to end. Another
+    /// thread that writes waits, so don't wait for one in `f`. Reads of the store inside `f`, an
+    /// engine's queries too, see the data from before the transaction, not its writes. Writing
+    /// to another store is fine.
     pub fn transaction<T, E: From<StoreError>>(
         &self,
         f: impl FnOnce(&mut Transaction<'_>) -> Result<T, E>,
@@ -2565,6 +2589,7 @@ impl Store {
     /// and while a large store still checks its files after it opened (see
     /// [`Store::verification`]): the log is kept then. Fails on a damaged store.
     pub fn checkpoint(&self) -> Result<(), StoreError> {
+        self.not_in_transaction()?;
         let mut writer = self.inner.writer.lock_unpoisoned();
         if let Some(disk) = writer.as_mut() {
             self.checkpoint_with(disk, false)?;
@@ -2579,6 +2604,7 @@ impl Store {
     /// it opened, waits for the check rather than keep the log (#1560): a server that stops
     /// then would leave every later start to replay it.
     pub fn checkpoint_if_changed(&self) -> Result<(), StoreError> {
+        self.not_in_transaction()?;
         let changed =
             |writer: &Option<persist::Disk>| writer.as_ref().is_some_and(|d| d.transactions > 0);
         if !changed(&self.inner.writer.lock_unpoisoned()) {

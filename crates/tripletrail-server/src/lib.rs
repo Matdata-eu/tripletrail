@@ -3450,7 +3450,7 @@ fn route(
             &serde_json::json!({ "signIn": [], "signedIn": null }),
         ));
     }
-    browser::cross_site_change(state, request, &method)?;
+    browser::cross_site_change(state, request, &method, &segments)?;
     if let Some(auth) = &state.auth
         && !matches!(
             segments.as_slice(),
@@ -4487,6 +4487,9 @@ pub(crate) fn protocol(
     }
     let query = query.or_else(|| params.get("query").map(str::to_owned));
     let update = update.or_else(|| params.get("update").map(str::to_owned));
+    if update.is_some() {
+        browser::cross_site_update(state, request)?;
+    }
     // The protocol's dataset: default-graph-uri and named-graph-uri for a query,
     // using-graph-uri and using-named-graph-uri for an update.
     let (default_graphs, named_graphs) = (

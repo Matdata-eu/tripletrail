@@ -1556,7 +1556,8 @@ site could use that.
 Changes (updates, uploads, admin requests) sent by a page of another site are refused,
 whatever the user signed in with. Clients that are not browsers, such as curl or scripts, send
 no `Origin` and work as before. To let the pages of your own application change data, list
-its origin with `--cors https://app.example.org`.
+its origin with `--cors https://app.example.org`. For a SPARQL editor on another site that only
+sends queries, `--cors` without an origin is enough.
 
 <!-- test: serve -->
 ```sh

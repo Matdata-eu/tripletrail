@@ -369,30 +369,38 @@ thread_local! {
     /// The [`Reading`]s this thread holds: a thread that holds one never waits for the gate,
     /// which would wait for that very one.
     static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The gate (its address) of the store this thread runs a transaction of, or 0.
-    static IN_TRANSACTION: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The gates (their addresses) of the stores this thread runs a transaction of: one, or
+    /// several when a transaction of one store writes to another.
+    static IN_TRANSACTION: std::cell::RefCell<Vec<usize>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// While it lives, the thread runs a transaction of the gate's store, so it has the writer
 /// lock: a read it begins doesn't wait for the gate, which a cutover may have closed before it
 /// waits for that lock.
-pub(crate) struct InTransaction(usize);
+pub(crate) struct InTransaction;
 
 impl InTransaction {
     pub(crate) fn new(gate: &ReadGate) -> Self {
-        Self(IN_TRANSACTION.with(|t| t.replace(gate.address())))
+        IN_TRANSACTION.with(|t| t.borrow_mut().push(gate.address()));
+        Self
     }
 }
 
 impl Drop for InTransaction {
     fn drop(&mut self) {
-        IN_TRANSACTION.with(|t| t.set(self.0));
+        IN_TRANSACTION.with(|t| t.borrow_mut().pop());
     }
 }
 
 impl ReadGate {
     fn address(&self) -> usize {
         std::ptr::from_ref(self) as usize
+    }
+
+    /// Whether this thread runs a transaction of the gate's store, and so holds its writer lock.
+    pub(crate) fn in_transaction(&self) -> bool {
+        IN_TRANSACTION.with(|t| t.borrow().contains(&self.address()))
     }
 
     /// Waits for a change, `left` at most (or for as long as it takes).
@@ -418,7 +426,7 @@ impl ReadGate {
     /// A read begins: its ticket.
     fn enter(&self) -> u64 {
         let mut state = self.state.lock_unpoisoned();
-        let in_transaction = IN_TRANSACTION.with(|t| t.get()) == self.address();
+        let in_transaction = self.in_transaction();
         if HELD.with(|h| h.get()) == 0 && !in_transaction {
             while state.closed {
                 state = self.wait(state, None);
