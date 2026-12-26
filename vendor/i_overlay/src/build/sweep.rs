@@ -5,6 +5,7 @@ use crate::geom::v_segment::VSegment;
 use crate::segm::segment::{Segment, SegmentFill};
 use crate::segm::winding::WindingCount;
 use crate::util::log::Int;
+use crate::watch::look;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 use i_float::triangle::Triangle;
@@ -71,6 +72,8 @@ where
             }
         }
 
+        // tripletrail: see `watch`.
+        look(1 + node.len(), 0);
         node.clear();
     }
 

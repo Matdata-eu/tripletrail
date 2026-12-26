@@ -1,13 +1,11 @@
-//! Voronoi diagrams for `ST_VoronoiPolygons` and `ST_VoronoiLines` (#2206). The triangulation
-//! of the `geo` crate is fast, but it leaves cells out for some evenly spaced points and has no
-//! answer for points in a row. Its cells are therefore checked, and when one is missing every
-//! cell is computed on its own: the extent, cut by the half-plane between its point and each
-//! neighbour.
+//! Voronoi diagrams for `ST_VoronoiPolygons` and `ST_VoronoiLines` (#2206). The diagram of the
+//! `geo` crate leaves cells out for some evenly spaced points, has no answer for points in a row,
+//! and is wrong by a few percent for cells of points nearly in a row (#2442). So every cell is
+//! computed on its own: the extent, cut by the half-plane between its point and each neighbour.
+//! The triangulation says which points are neighbours.
 
-use geo::{
-    Area, BoundingRect, Coord, Line, LineString, MultiPoint, Point, Polygon, Rect, Voronoi,
-    VoronoiClip, VoronoiParams,
-};
+use crate::ticking::{tick, tick_over};
+use geo::{BoundingRect, Coord, Line, LineString, MultiPoint, Polygon, Rect};
 use rstar::RTree;
 use rstar::primitives::GeomWithData;
 use std::collections::{BTreeSet, HashMap};
@@ -42,6 +40,7 @@ fn distinct(mut points: Vec<Coord<f64>>, tolerance: f64) -> Option<Vec<Coord<f64
             }
             let at = [points[i].x, points[i].y];
             for other in near.locate_within_distance(at, tolerance * tolerance) {
+                tick();
                 dropped[other.data] |= other.data > i;
             }
         }
@@ -67,19 +66,6 @@ fn extent(sites: &[Coord<f64>], extend: Option<Rect<f64>>) -> Option<Rect<f64>> 
     Some(Rect::new(min, max))
 }
 
-/// The cells `geo` gives, if there is one for every point and they fill the extent.
-fn triangulated(sites: &[Coord<f64>], clip: &Polygon<f64>) -> Option<Vec<Polygon<f64>>> {
-    let params = VoronoiParams::new().clip(VoronoiClip::Polygon(clip));
-    let cells = MultiPoint::from(sites.to_vec())
-        .voronoi_cells_with_params(params)
-        .ok()?;
-    let (filled, whole) = (
-        cells.iter().map(Area::unsigned_area).sum::<f64>(),
-        clip.unsigned_area(),
-    );
-    (cells.len() == sites.len() && (filled - whole).abs() <= 1e-9 * whole).then_some(cells)
-}
-
 /// Gives corners that differ by rounding only one position, so that cells meet exactly.
 struct Corners {
     size: f64,
@@ -93,6 +79,7 @@ impl Corners {
         let (x, y) = (key(c.x - origin.x), key(c.y - origin.y));
         for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
             for &i in self.seen.get(&(x + dx, y + dy)).into_iter().flatten() {
+                tick();
                 let d = self.at[i] - c;
                 if d.x.abs() <= self.size && d.y.abs() <= self.size {
                     return i;
@@ -109,9 +96,42 @@ impl Corners {
 /// (and not on the extent's border).
 type Cell = Vec<(usize, bool)>;
 
+/// For each point the points next to it in the Delaunay triangulation, the nearest first: they, and
+/// no others, cut something off its cell. `None` when the triangulation leaves a point out, as it
+/// does with points in a row.
+fn neighbours(sites: &[Coord<f64>]) -> Option<Vec<Vec<usize>>> {
+    // `+ 0.0`: a negative zero is a zero.
+    let key = |c: Coord<f64>| ((c.x + 0.0).to_bits(), (c.y + 0.0).to_bits());
+    let at: HashMap<_, usize> = sites.iter().map(|c| key(*c)).zip(0..).collect();
+    let mut next: Vec<Vec<usize>> = vec![Vec::new(); sites.len()];
+    for t in crate::triangles::delaunay(sites.to_vec())? {
+        tick();
+        let [a, b, c] = t.to_array().map(|c| at.get(&key(c)).copied());
+        let (a, b, c) = (a?, b?, c?);
+        next[a].extend([b, c]);
+        next[b].extend([a, c]);
+        next[c].extend([a, b]);
+    }
+    for (i, next) in next.iter_mut().enumerate() {
+        tick();
+        let far = |j: usize| {
+            let d = sites[j] - sites[i];
+            d.x * d.x + d.y * d.y
+        };
+        next.sort_unstable_by(|a, b| far(*a).total_cmp(&far(*b)).then(a.cmp(b)));
+        next.dedup();
+    }
+    next.iter().all(|n| !n.is_empty()).then_some(next)
+}
+
 /// Every cell on its own. None when the query was cancelled.
 fn cut(sites: &[Coord<f64>], extent: Rect<f64>) -> Option<(Vec<Cell>, Vec<Coord<f64>>)> {
-    let near = tree(sites);
+    let neighbours = neighbours(sites);
+    let near = if neighbours.is_none() {
+        tree(sites)
+    } else {
+        RTree::new()
+    };
     let mut corners = Corners {
         size: extent.width().max(extent.height()) * 1e-12,
         seen: HashMap::new(),
@@ -133,7 +153,15 @@ fn cut(sites: &[Coord<f64>], extent: Rect<f64>) -> Option<(Vec<Cell>, Vec<Coord<
                 .fold(0.0, f64::max)
         };
         let mut farthest = reach(&cell);
+        for &q in neighbours.iter().flat_map(|n| &n[i]) {
+            tick_over(cell.len());
+            let d = sites[q] - p;
+            if let Some(smaller) = keep_nearer(&cell, d, (d.x * d.x + d.y * d.y) / 2.0) {
+                cell = smaller;
+            }
+        }
         for q in near.nearest_neighbor_iter([p.x, p.y]) {
+            tick_over(cell.len());
             if crate::cancel::stopped() {
                 return None;
             }
@@ -207,9 +235,6 @@ pub(crate) fn polygons(
     let sites = distinct(points, tolerance)?;
     (sites.len() >= 2).then_some(())?;
     let extent = extent(&sites, extend)?;
-    if let Some(cells) = triangulated(&sites, &extent.to_polygon()) {
-        return Some(cells);
-    }
     let (cells, at) = cut(&sites, extent)?;
     let ring = |cell: Cell| LineString::new(cell.into_iter().map(|(i, _)| at[i]).collect());
     Some(
@@ -229,21 +254,6 @@ pub(crate) fn lines(
     let sites = distinct(points, tolerance)?;
     (sites.len() >= 2).then_some(())?;
     let extent = extent(&sites, extend)?;
-    let clip = extent.to_polygon();
-    if triangulated(&sites, &clip).is_some() {
-        let params = VoronoiParams::new().clip(VoronoiClip::Polygon(&clip));
-        let edges = MultiPoint(sites.iter().copied().map(Point).collect())
-            .voronoi_edges_with_params(params);
-        // Four points on a circle have an edge without a length, and it is not an answer.
-        let short = extent.width().max(extent.height()) * 1e-12;
-        if let Ok(edges) = edges
-            && edges
-                .iter()
-                .all(|l| l.dx().abs() > short || l.dy().abs() > short)
-        {
-            return Some(edges);
-        }
-    }
     let (cells, at) = cut(&sites, extent)?;
     let mut edges = BTreeSet::new();
     for cell in &cells {
@@ -265,32 +275,50 @@ pub(crate) fn lines(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use geo::{Euclidean, Intersects, Length};
+    use geo::{Area, Euclidean, Intersects, Length};
 
     fn coords(points: &[(f64, f64)]) -> Vec<Coord<f64>> {
         points.iter().map(|&(x, y)| Coord { x, y }).collect()
     }
 
-    /// One cell for each point, which lies in it, and the cells fill the extent. Of both
-    /// ways, whatever the triangulation gives.
+    /// One cell for each point, which lies in it, and the cells fill the extent.
     fn check(points: Vec<Coord<f64>>) {
         let sites = distinct(points.clone(), 0.0).unwrap();
-        let extent = extent(&sites, None).unwrap();
-        let whole = extent.unsigned_area();
-        let (cells, at) = cut(&sites, extent).unwrap();
-        let own: Vec<Polygon<f64>> = cells
-            .iter()
-            .map(|c| Polygon::new(c.iter().map(|(i, _)| at[*i]).collect(), vec![]))
+        let whole = extent(&sites, None).unwrap().unsigned_area();
+        let cells = polygons(points, 0.0, None).unwrap();
+        assert_eq!(cells.len(), sites.len(), "{sites:?}");
+        let filled: f64 = cells.iter().map(Area::unsigned_area).sum();
+        assert!((filled - whole).abs() < 1e-9 * whole, "{sites:?}");
+        for s in &sites {
+            let n = cells.iter().filter(|c| c.intersects(s)).count();
+            assert_eq!(n, 1, "{s:?} of {sites:?}");
+        }
+    }
+
+    /// Cells that are far longer than wide, as along a straight border: each is what every other
+    /// point leaves of the extent (#2442).
+    #[test]
+    fn points_nearly_in_a_row() {
+        let sites: Vec<_> = (0..60_u32)
+            .map(|i| Coord {
+                x: -141.0 - f64::from(i * i % 17) * 1e-6,
+                y: 60.0 + f64::from(i) * 0.01 + f64::from(i * 7 % 5) * 1e-3,
+            })
             .collect();
-        let given = polygons(points, 0.0, None).unwrap();
-        for cells in [own, given] {
-            assert_eq!(cells.len(), sites.len(), "{sites:?}");
-            let filled: f64 = cells.iter().map(Area::unsigned_area).sum();
-            assert!((filled - whole).abs() < 1e-9 * whole, "{sites:?}");
-            for s in &sites {
-                let n = cells.iter().filter(|c| c.intersects(s)).count();
-                assert_eq!(n, 1, "{s:?} of {sites:?}");
+        let sites = distinct(sites, 0.0).unwrap();
+        assert!(neighbours(&sites).is_some());
+        let extent = extent(&sites, None).unwrap();
+        let cells = polygons(sites.clone(), 0.0, None).unwrap();
+        for (p, cell) in sites.iter().zip(&cells) {
+            let corners = extent.to_polygon().exterior().0[..4].to_vec();
+            let mut own: Vec<_> = corners.into_iter().map(|c| (c - *p, false)).collect();
+            for q in sites.iter().filter(|q| *q != p) {
+                let d = *q - *p;
+                own = keep_nearer(&own, d, (d.x * d.x + d.y * d.y) / 2.0).unwrap_or(own);
             }
+            let own = Polygon::new(own.into_iter().map(|(c, _)| c).collect(), vec![]);
+            let (own, cell) = (own.unsigned_area(), cell.unsigned_area());
+            assert!((own - cell).abs() < 1e-9 * own, "{own} {cell} at {p:?}");
         }
     }
 

@@ -345,6 +345,11 @@ impl Index {
         ) else {
             return Ok(None);
         };
+        // One test can take too much too. Out of time it has no value, and the query that answers
+        // instead times out.
+        let memory = tripletrail::store::memory_limit();
+        let limits = crate::area::limits(deadline, memory);
+        let function = limits.on(function);
         let Some(area_box) = area.geometry.bounding_rect() else {
             return Ok(None);
         };
@@ -409,6 +414,7 @@ impl Index {
                         break;
                     }
                     Some(false) => {}
+                    None if limits.over_memory() => return Err(crate::area::over_memory(memory)),
                     None => return Ok(None),
                 }
             }

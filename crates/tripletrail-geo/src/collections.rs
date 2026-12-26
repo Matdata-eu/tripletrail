@@ -11,6 +11,7 @@
 use crate::fast::{Position, Prepared, matrix};
 use crate::literal::Geom;
 use crate::segments::{Cut, Segments, Stretch, key, stretch};
+use crate::ticking::{fits, tick, tick_over};
 use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::relate::IntersectionMatrix;
@@ -163,6 +164,7 @@ impl Window {
 
     /// Whether what lies in `b` is outside.
     fn leaves_out(&self, b: Rect<f64>) -> bool {
+        tick_over(self.parts.len());
         apart(self.all, b)
             || (!self.parts.is_empty() && self.parts.iter().all(|part| apart(*part, b)))
     }
@@ -372,6 +374,9 @@ struct Node {
     on_line: bool,
 }
 
+/// The memory a node takes while they are gathered.
+const NODE_BYTES: usize = 3 * size_of::<([u64; 2], [Node; 2])>();
+
 /// The highest dimension met in each cell, from 0 for nothing to 3 for an area.
 #[derive(Default)]
 struct Cells([u8; 9]);
@@ -411,7 +416,10 @@ impl<'a> Areas<'a> {
         let near = AABB::from_point(p.into());
         let found = self.tree.locate_in_envelope_intersecting(near);
         found
-            .filter(|f| self.all[f.data].1.position(p) == Position::Interior)
+            .filter(|f| {
+                tick();
+                self.all[f.data].1.position(p) == Position::Interior
+            })
             .map(|f| (f.data, self.all[f.data].0))
             .collect()
     }
@@ -557,6 +565,7 @@ fn relate_kept(both: [KeptGeometry<'_>; 2]) -> IntersectionMatrix {
         // Cuts at one place may have coordinates that differ in the last digit.
         let groups: Vec<&[Cut]> = cuts.chunk_by(|a, b| a.t == b.t).collect();
         for w in groups.windows(2) {
+            tick_over(along.len());
             let (from, to) = (w[0][0], w[1][0]);
             let mut places = [Place::default(); 2];
             let mut edge_of = Vec::new();
@@ -582,6 +591,7 @@ fn relate_kept(both: [KeptGeometry<'_>; 2]) -> IntersectionMatrix {
             }
             pass(from.t, &mut around);
             let inside = around.get_or_insert_with(|| areas.around((from.at + to.at) / 2.0));
+            tick_over(inside.len());
             for (polygon, of) in inside.iter() {
                 if !edge_of.contains(polygon) {
                     places[*of].sides = [true; 2];
@@ -602,6 +612,9 @@ fn relate_kept(both: [KeptGeometry<'_>; 2]) -> IntersectionMatrix {
                     node.in_area |= place.in_area();
                     node.on_line |= place.on_line;
                 }
+            }
+            if nodes.len().is_multiple_of(1 << 10) {
+                fits(nodes.capacity() * NODE_BYTES);
             }
         }
         pass(1.0, &mut around);
@@ -748,7 +761,7 @@ mod tests {
     /// Random polygons relate as without a collection, and a rectangle in two halves as a whole.
     #[test]
     fn as_without_a_collection() {
-        use geo::{Area, GeometryCollection, Relate, Validation, coord};
+        use geo::{Area, GeometryCollection, Relate, coord};
         let mut state = 11u64;
         let mut next = move |n: u64| {
             state = state
@@ -763,7 +776,7 @@ mod tests {
                 .collect();
             c.dedup();
             let shape = Polygon::new(LineString(c), vec![]);
-            if shape.is_valid() && shape.unsigned_area() > 0.0 {
+            if crate::valid::is_valid(&shape.clone().into()) && shape.unsigned_area() > 0.0 {
                 return Geometry::Polygon(shape);
             }
         };

@@ -1469,6 +1469,10 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         .collect::<Result<Vec<_>, _>>()?;
                     let token = context.cancellation_token();
                     return Ok(Rc::new(move |tuple| {
+                        // tripletrail: no value, for which the operator around it ends the query.
+                        if token.as_ref().is_some_and(crate::CancellationToken::is_cancelled) {
+                            return None;
+                        }
                         let args = args
                             .iter()
                             .map(|f| Some(f(tuple)?.into()))
