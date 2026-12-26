@@ -1025,3 +1025,138 @@ fn owl_rl_follows_long_chains_of_restrictions() {
     // Generous for a debug build on a busy runner; the cubic version took minutes.
     assert!(elapsed.as_secs() < 60, "{elapsed:?}");
 }
+
+/// A chain of `n` classes: `n * (n + 1) / 2` triples follow from it, or somewhat fewer.
+fn class_chain(n: usize) -> String {
+    use std::fmt::Write;
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+    );
+    for i in 0..n {
+        writeln!(ttl, "ex:C{i} rdfs:subClassOf ex:C{} .", i + 1).unwrap();
+    }
+    ttl
+}
+
+/// enterprise #295: a write that leads to too many triples is refused, whichever way it comes
+/// in, and leaves the store as it was; the writes after it are taken as before.
+#[test]
+fn a_write_that_leads_to_too_many_triples_leaves_nothing_behind() {
+    use tripletrail::Replace;
+    use tripletrail::store::entail::Regime;
+    for regime in [Regime::Rdfs, Regime::OwlRl] {
+        let e = engine();
+        e.set_entailment(Some(INTO.into_owned()), regime).unwrap();
+        let all = |e: &Engine| {
+            let mut quads: Vec<String> = e.store().iter().map(|q| q.unwrap().to_string()).collect();
+            quads.sort();
+            quads
+        };
+        let before = all(&e);
+        let refused = |r: Result<(), tripletrail::Error>| {
+            let m = r.unwrap_err().to_string();
+            assert!(m.contains("triples would be inferred"), "{m}");
+            assert!(all(&e) == before, "the store changed under {regime:?}");
+        };
+        // As one transaction, and as a load that is sorted into the index.
+        refused(e.load(RdfFormat::Turtle, class_chain(6_000).as_bytes()));
+        refused(e.load(RdfFormat::Turtle, class_chain(110_000).as_bytes()));
+        refused(
+            e.write_quads(
+                Replace::All,
+                tripletrail::oxigraph::io::RdfParser::from_format(RdfFormat::Turtle)
+                    .for_slice(class_chain(6_000).as_bytes())
+                    .map(Result::unwrap)
+                    .collect(),
+            ),
+        );
+        e.load(
+            RdfFormat::Turtle,
+            "<http://example.com/hsl> a <http://example.com/Station> .".as_bytes(),
+        )
+        .unwrap();
+        assert!(inferred(&e).contains(&"hsl rdf:type Location".to_owned()));
+    }
+}
+
+/// enterprise #295: a normal load of more than a transaction holds, with what follows from it,
+/// and then one instance more.
+#[test]
+fn a_large_load_with_a_kept_entailment_still_goes_through() {
+    use std::fmt::Write;
+    let e = engine();
+    e.set_rdfs_entailment(Some(INTO.into_owned())).unwrap();
+    let mut nt = String::new();
+    for i in 0..120_000 {
+        writeln!(
+            nt,
+            "<http://example.com/s{i}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.com/Station> ."
+        )
+        .unwrap();
+    }
+    // The timeout is not for a load of this size.
+    tripletrail::store::entail::limit_writes(Some(std::time::Duration::ZERO));
+    e.load(RdfFormat::NTriples, nt.as_bytes()).unwrap();
+    tripletrail::store::entail::limit_writes(None);
+    let locations = |e: &Engine| {
+        inferred(e)
+            .iter()
+            .filter(|t| t.ends_with(" rdf:type Location"))
+            .count()
+    };
+    let first = locations(&e);
+    assert!(first >= 120_000, "{first}");
+    assert!(inferred(&e) == from_scratch(&e));
+    e.update("INSERT DATA { <http://example.com/hsl> a <http://example.com/Station> }")
+        .unwrap();
+    assert_eq!(locations(&e), first + 1);
+}
+
+/// enterprise #295: a small write stops at the timeout of its thread and of its engine.
+#[test]
+fn a_write_stops_at_the_timeout_of_its_entailment() {
+    let e = engine();
+    e.set_rdfs_entailment(Some(INTO.into_owned())).unwrap();
+    let quads = e.store().len().unwrap();
+    let stopped = |r: Result<(), tripletrail::Error>| {
+        let m = r.unwrap_err().to_string();
+        assert!(m.contains("was stopped before"), "{m}");
+        assert_eq!(e.store().len().unwrap(), quads);
+    };
+    let chain = class_chain(100);
+    tripletrail::store::entail::limit_writes(Some(std::time::Duration::ZERO));
+    stopped(e.load(RdfFormat::Turtle, chain.as_bytes()));
+    tripletrail::store::entail::limit_writes(None);
+    // A follower takes what its leader took.
+    let follower = engine();
+    follower
+        .set_rdfs_entailment(Some(INTO.into_owned()))
+        .unwrap();
+    let tripletrail::store::Dataset::TripleTrail(store) = follower.store() else {
+        unreachable!("the tripletrail store")
+    };
+    let class = |i: usize| {
+        tripletrail::oxigraph::model::NamedNode::new_unchecked(format!("http://example.com/C{i}"))
+    };
+    tripletrail::store::entail::limit_writes(Some(std::time::Duration::ZERO));
+    store
+        .transaction_from_leader(|t| {
+            t.insert(tripletrail::oxigraph::model::QuadRef::new(
+                &class(0),
+                tripletrail::oxigraph::model::vocab::rdfs::SUB_CLASS_OF,
+                &class(1),
+                tripletrail::oxigraph::model::GraphNameRef::DefaultGraph,
+            ));
+            Ok::<_, tripletrail::store::StoreError>(())
+        })
+        .unwrap();
+    tripletrail::store::entail::limit_writes(None);
+    let token = tripletrail::oxigraph::sparql::CancellationToken::new();
+    token.cancel();
+    stopped(
+        e.with_cancellation_token(token)
+            .load(RdfFormat::Turtle, chain.as_bytes()),
+    );
+    e.load(RdfFormat::Turtle, chain.as_bytes()).unwrap();
+}

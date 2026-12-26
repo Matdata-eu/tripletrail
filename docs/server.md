@@ -260,7 +260,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 ```
 
 - `--timeout` (seconds) cancels queries and updates that run longer, with a 503; a request
-  can ask for a shorter one with `?timeout=`, never a longer one. Query, update and form bodies
+  can ask for a shorter one with `?timeout=`, never a longer one. It also bounds what a write of
+  up to 100,000 triples leads to in a
+  [kept entailment](validation-and-reasoning.md#rdfs-entailment). Query, update and form bodies
   over `--max-body` (16 MiB by default) are answered with 413. Cancellation is checked at each
   store access, while the spatial rewrite plans the query, in the routing algorithms, in the
   sub-selects of the built-in services (`pgr`, `st`, `window`, `path`) and in long-running geo

@@ -437,9 +437,10 @@ fn entailment(
     engine: &Engine,
     skip: &[&str],
     regime: tripletrail::store::entail::Regime,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Entailment, HttpError> {
     use tripletrail::store::Dataset;
+    use tripletrail::store::entail::Bounds;
     let Dataset::TripleTrail(store) = engine.store() else {
         return Err(HttpError::bad_request(
             "Reasoning needs the tripletrail store",
@@ -455,7 +456,11 @@ fn entailment(
     let into = tripletrail::oxigraph::model::NamedNodeRef::new_unchecked(ENTAILED_GRAPH);
     let done = fork
         .transaction(|t| {
-            Ok::<_, tripletrail::store::StoreError>(t.entail_until(into, regime, cancelled))
+            Ok::<_, tripletrail::store::StoreError>(t.entail_until(
+                into,
+                regime,
+                &Bounds::new(cancelled),
+            ))
         })
         .map_err(|e| HttpError::internal_error(e.to_string()))?;
     if done.is_none() {

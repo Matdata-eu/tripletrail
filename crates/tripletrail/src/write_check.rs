@@ -372,7 +372,11 @@ thread_local! {
 }
 
 /// Puts back the time limit of an outer write.
-pub(crate) struct Limit(Option<CancellationToken>);
+pub(crate) struct Limit(
+    Option<CancellationToken>,
+    #[expect(dead_code, reason = "kept until the write is over")]
+    tripletrail_store::entail::Limited,
+);
 
 impl Drop for Limit {
     fn drop(&mut self) {
@@ -488,9 +492,16 @@ impl Engine {
         matches!(&self.store, Dataset::TripleTrail(s) if s.checks_writes())
     }
 
-    /// While it lives, the check of a write on this thread stops with this engine's token.
+    /// While it lives, the check of a write on this thread, and the entailment that it leads
+    /// to, stop with this engine's token.
     pub(crate) fn limit_check(&self) -> Limit {
-        Limit(LIMIT.with(|l| l.replace(self.cancellation.clone())))
+        let entailment = self.cancellation.clone().map(|token| {
+            Arc::new(move || token.is_cancelled()) as tripletrail_store::entail::WriteCancelled
+        });
+        Limit(
+            LIMIT.with(|l| l.replace(self.cancellation.clone())),
+            tripletrail_store::entail::stop_writes_with(entailment),
+        )
     }
 }
 
