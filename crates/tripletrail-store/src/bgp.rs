@@ -12,6 +12,7 @@ use crate::{GraphSelector, Snapshot, TermId};
 use oxigraph::model::{BlankNode, TermRef};
 use rustc_hash::FxHashMap;
 use spargebra::term::{NamedNodePattern, TermPattern, TriplePattern, Variable};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1277,6 +1278,10 @@ impl Snapshot {
             // The next triple: one sharing a variable with the rows, cheapest first.
             let n = rows.len();
             let mut best: Option<(usize, f64, Step)> = None;
+            if cancelled() {
+                return None;
+            }
+            let some_share = started && left.iter().any(|t| self.shares(t, &bound));
             for (i, t) in left.iter().enumerate() {
                 let size = self.estimate_slots(t, graph) as f64;
                 let shared = t
@@ -1292,7 +1297,7 @@ impl Snapshot {
                         }
                         a
                     });
-                if started && shared.is_empty() && left.iter().any(|u| self.shares(u, &bound)) {
+                if some_share && shared.is_empty() {
                     continue;
                 }
                 let (cost, step) = if !started {
@@ -1395,38 +1400,43 @@ impl Snapshot {
     /// between joining a pattern on its own and looking it up per value of another's rows
     /// (`?s a ?c . ?o a ?c` alone is every pair of things of a class).
     pub fn estimate_rows(&self, triples: &[IdTriple], graph: GraphSelector) -> f64 {
-        let mut left: Vec<IdTriple> = triples.to_vec();
-        let Some(first) = (0..left.len()).min_by_key(|&i| self.estimate_slots(&left[i], graph))
-        else {
+        // Each triple with its matches, and with its matches per value of the variables bound so
+        // far, worked out again only when it gets another one: over all the triples left at each
+        // step, planning thousands of them took minutes.
+        struct Left {
+            triple: IdTriple,
+            size: usize,
+            per_value: Option<f64>,
+        }
+        let mut left: Vec<Left> = triples
+            .iter()
+            .map(|t| Left {
+                triple: *t,
+                size: self.estimate_slots(t, graph),
+                per_value: None,
+            })
+            .collect();
+        let Some(first) = (0..left.len()).min_by_key(|&i| left[i].size) else {
             return 1.0;
         };
-        let t = left.swap_remove(first);
-        let mut rows = self.estimate_slots(&t, graph) as f64;
-        let mut bound: Vec<usize> = Vec::new();
-        let vars = |t: &IdTriple| -> Vec<(usize, usize)> {
-            t.slots()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, s)| match s {
-                    IdSlot::Var(v) => Some((i, *v)),
-                    IdSlot::Const(_) => None,
-                })
-                .collect()
-        };
-        bound.extend(vars(&t).into_iter().map(|(_, v)| v));
-        while !left.is_empty() && rows > 0.0 {
-            // The next triple: one sharing a variable, the one with fewest matches per value.
-            let per_value = |t: &IdTriple| -> Option<f64> {
-                let shared: Vec<usize> = vars(t)
-                    .into_iter()
-                    .filter(|(_, v)| bound.contains(v))
-                    .map(|(i, _)| i)
-                    .collect();
-                if shared.is_empty() {
-                    return None;
+        let mut bound: HashSet<usize> = HashSet::new();
+        let mut bind = |t: &IdTriple, left: &mut [Left]| {
+            let new: Vec<IdSlot> = t
+                .slots()
+                .into_iter()
+                .filter(|s| matches!(s, IdSlot::Var(v) if bound.insert(*v)))
+                .collect();
+            for l in left {
+                if !l.triple.slots().iter().any(|s| new.contains(s)) {
+                    continue;
                 }
-                let size = self.estimate_slots(t, graph) as f64;
-                Some(match (shared.as_slice(), t.p) {
+                let shared: Vec<usize> = (0..3)
+                    .filter(
+                        |&i| matches!(l.triple.slots()[i], IdSlot::Var(v) if bound.contains(&v)),
+                    )
+                    .collect();
+                let size = l.size as f64;
+                l.per_value = Some(match (shared.as_slice(), l.triple.p) {
                     ([0], IdSlot::Const(p)) | ([2], IdSlot::Const(p))
                         if p.kind() != crate::Kind::Column =>
                     {
@@ -1434,18 +1444,21 @@ impl Snapshot {
                     }
                     ([_], _) => size,
                     _ => size.min(1.0),
-                })
-            };
+                });
+            }
+        };
+        let t = left.swap_remove(first);
+        let mut rows = t.size as f64;
+        bind(&t.triple, &mut left);
+        while !left.is_empty() && rows > 0.0 {
+            // The next triple: one sharing a variable, the one with fewest matches per value.
             let next = (0..left.len())
-                .filter_map(|i| per_value(&left[i]).map(|n| (i, n)))
+                .filter_map(|i| left[i].per_value.map(|n| (i, n)))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
-            let (i, factor) = match next {
-                Some(n) => n,
-                None => (0, self.estimate_slots(&left[0], graph) as f64),
-            };
+            let (i, factor) = next.unwrap_or((0, left[0].size as f64));
             let t = left.swap_remove(i);
             rows *= factor;
-            bound.extend(vars(&t).into_iter().map(|(_, v)| v));
+            bind(&t.triple, &mut left);
         }
         rows
     }
@@ -2674,6 +2687,112 @@ mod tests {
                     snap.count_ids(std::slice::from_ref(t), 3, graph, BgpCount::Rows, &|| false);
                 assert_eq!(count, rows.map(|r| r.len() as u64), "{t:?} {graph:?}");
             }
+        }
+    }
+
+    /// [`Snapshot::estimate_rows`] with everything worked out again at each step.
+    fn estimate_rows_in_full(snap: &Snapshot, triples: &[IdTriple], graph: GraphSelector) -> f64 {
+        let mut left: Vec<IdTriple> = triples.to_vec();
+        let Some(first) = (0..left.len()).min_by_key(|&i| snap.estimate_slots(&left[i], graph))
+        else {
+            return 1.0;
+        };
+        let t = left.swap_remove(first);
+        let mut rows = snap.estimate_slots(&t, graph) as f64;
+        let mut bound: Vec<usize> = Vec::new();
+        let vars = |t: &IdTriple| -> Vec<(usize, usize)> {
+            t.slots()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| match s {
+                    IdSlot::Var(v) => Some((i, *v)),
+                    IdSlot::Const(_) => None,
+                })
+                .collect()
+        };
+        bound.extend(vars(&t).into_iter().map(|(_, v)| v));
+        while !left.is_empty() && rows > 0.0 {
+            // The next triple: one sharing a variable, the one with fewest matches per value.
+            let per_value = |t: &IdTriple| -> Option<f64> {
+                let shared: Vec<usize> = vars(t)
+                    .into_iter()
+                    .filter(|(_, v)| bound.contains(v))
+                    .map(|(i, _)| i)
+                    .collect();
+                if shared.is_empty() {
+                    return None;
+                }
+                let size = snap.estimate_slots(t, graph) as f64;
+                Some(match (shared.as_slice(), t.p) {
+                    ([0], IdSlot::Const(p)) | ([2], IdSlot::Const(p))
+                        if p.kind() != crate::Kind::Column =>
+                    {
+                        snap.per_value(p, shared[0] == 0, graph).min(size)
+                    }
+                    ([_], _) => size,
+                    _ => size.min(1.0),
+                })
+            };
+            let next = (0..left.len())
+                .filter_map(|i| per_value(&left[i]).map(|n| (i, n)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let (i, factor) = match next {
+                Some(n) => n,
+                None => (0, snap.estimate_slots(&left[0], graph) as f64),
+            };
+            let t = left.swap_remove(i);
+            rows *= factor;
+            bound.extend(vars(&t).into_iter().map(|(_, v)| v));
+        }
+        rows
+    }
+
+    #[test]
+    fn rows_are_estimated_as_with_every_triple_looked_at_again() {
+        let store = Store::new();
+        // Predicates with ever more objects per subject.
+        for i in 0..60usize {
+            for p in 0..4usize {
+                for k in 0..=p {
+                    let (s, p, o) = (
+                        n(&format!("s{i}")),
+                        n(&format!("p{p}")),
+                        n(&format!("s{}", (i * (p + 1) + k) % 60)),
+                    );
+                    store
+                        .insert(QuadRef::new(&s, &p, &o, GraphNameRef::DefaultGraph))
+                        .unwrap();
+                }
+            }
+        }
+        let snap = store.snapshot();
+        let id = |name: String| IdSlot::Const(snap.term_id(n(&name).as_ref().into()).unwrap());
+        let mut seed = 7u64;
+        let mut random = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % below
+        };
+        for round in 0..500 {
+            let triples: Vec<IdTriple> = (0..1 + round % 9)
+                .map(|_| {
+                    let mut end = || match random(5) {
+                        0 => id(format!("s{}", random(60))),
+                        _ => IdSlot::Var(random(7)),
+                    };
+                    let (s, o) = (end(), end());
+                    let p = match random(6) {
+                        0 => IdSlot::Var(7 + random(2)),
+                        _ => id(format!("p{}", random(4))),
+                    };
+                    IdTriple { s, p, o }
+                })
+                .collect();
+            let graph = GraphSelector::Default;
+            assert_eq!(
+                snap.estimate_rows(&triples, graph).to_bits(),
+                estimate_rows_in_full(&snap, &triples, graph).to_bits(),
+                "{triples:?}"
+            );
         }
     }
 

@@ -71,6 +71,14 @@ before). Within 150 m (97,958 pairs, most of them of two different points) the `
 unit, the geometries the other way round), or next to a join answered other than on term ids,
 still computes its own.
 
+The tests of a group that do not read a `BIND`'s variable are planned under that `BIND`, on the
+triples of the group, also when another test reads the variable or when more triples or an
+`OPTIONAL` follow the `BIND`.
+
+A test between two geometries that both come from one sub-select, inner group or `UNION` of the
+group is planned in there, in one join with the tests it already has. Around a sub-select with a
+`LIMIT`, an `OFFSET` or a `GROUP BY`, it is a test of the rows that the sub-select gives.
+
 A join on a geometry that a `BIND` computes with a `geof:` or `st:` function, such as
 `BIND(geof:buffer(?rw, 500, uom:metre) AS ?buf) FILTER(geof:sfWithin(?w, ?buf))`, evaluates the
 side with the `BIND` once, and each computed geometry then searches the index as a constant one
@@ -305,7 +313,7 @@ index looks at the other CRSs' geometries too, in that one tree:
   ETRS89-LAEA far from its centre): a distance test across CRSs searches the entries of each
   CRS in the frame apart, the box grown by the margin in the coordinates the distance is
   measured in and then taken into the frame, so no fixed allowance is needed. In Mercator
-  and equidistant cylindrical,
+  and the other projections of the whole world,
   where metres are measured on the ground, the margin is widened by the projection's scale at
   the latitude it reaches (#1795). Trees of CRSs with
   no transform are searched as before: the box transformed into theirs, when it can be.
@@ -448,7 +456,10 @@ holds the side estimated smaller whole, in at most half of it, and sweeps the ot
 in parts of a quarter of it, the pairs' rows added to one table; when the held side, a part and
 the table would pass the memory, the join stops (`past the query memory`) and the query fails
 with the memory error (#811). It stops at the first pairs past what is left, without finding
-the others (#1688).
+the others (#1688). A join that is not on term ids writes its pairs as a block of values. The
+size of the block is known before it is written: a geometry in many pairs, such as a large zone
+with everything inside it, is written once rather than for each pair when that saves much, and a
+block past the query memory is not written.
 
 A side's group may hold one sub-select beside its triples (#1688). It is evaluated on its own,
 and its rows, as term ids, start the join of the side, a part of them at a time. A sub-select

@@ -13,6 +13,16 @@ store builds these objects natively, so scans and lookups run at pyoxigraph's sp
 other libraries with pyoxigraph's attributes (pyoxigraph's own, for instance) are accepted as
 input too, a little slower.
 
+A store that pyoxigraph keeps on disk has other files, and `Store(path)` says so and leaves them as
+they are. Move its data once, with pyoxigraph installed beside this package:
+
+```python
+import pyoxigraph, tripletrail
+
+pyoxigraph.Store.read_only("old-kg").dump("kg.nq")
+tripletrail.Store("kg").bulk_load(path="kg.nq")
+```
+
 ```python
 import tripletrail as ox
 from tripletrail import Engine
@@ -47,17 +57,22 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
   net, as `{"added": n, "removed": m}` (`None` on the Oxigraph store). `explain(q)` gives the
   plan with row counts and timings, as JSON.
 - `load(input=None, format=None, *, path=None, base_iri=None, to_graph=None,
-  rename_blank_nodes=False, lenient=False)` (or `bulk_load`): bulk load from bytes, str, a file
-  object or a path. `format` is an `RdfFormat`, media type or extension. Blank node labels are
-  kept, as pyoxigraph's `Store.load` keeps them; `rename_blank_nodes=True` gives the document
-  its own blank nodes, as `tripletrail load`, the server's uploads and Jena do. `lenient=True`
-  skips some validation (of IRIs, among others), as in pyoxigraph. A document that does not
-  parse raises `SyntaxError`.
+  rename_blank_nodes=True, lenient=False)` (or `bulk_load`): bulk load from bytes, str, a file
+  object or a path. `format` is an `RdfFormat`, media type or extension. Each call gives the
+  document its own blank nodes, as pyoxigraph's `Store.load`, `tripletrail load` and the server's
+  uploads do, so `_:b0` in two files is two nodes. `rename_blank_nodes=False` keeps the labels, for
+  a dump that is loaded in parts. `lenient=True`
+  skips some validation (of IRIs, among others), as in pyoxigraph; the store keeps such IRIs as
+  they are. A document that does not parse raises `SyntaxError`, with the line in `lineno` and the
+  file in `filename`, and a file that is not there `FileNotFoundError`, as in pyoxigraph.
 - `flush()` does nothing: each write is already in the store's log on disk when it returns.
   `optimize()` folds that log into a new checkpoint of a store on disk.
 - `Store.read_only(path)` (or `Engine.open_read_only(path)`) opens a dataset directory for
   reading only; on an engine, `read_only` says whether it was opened so.
-- `dump(output=None, format=None, *, from_graph=None, base_iri=None, prefixes=None)`. A format
+- `dump(output=None, format=None, *, from_graph=None, base_iri=None, prefixes=None)`. Without a
+  `format`, a path gives it by its extension (`.nq`, `.trig`, `.ttl`, `.nt`, `.rdf`, `.jsonld`, …;
+  another one is a `ValueError`), and bytes or a file object get N-Quads, or N-Triples with
+  `from_graph`. A format
   of triples (Turtle, N-Triples, RDF/XML) without `from_graph` writes the default graph when
   the store has no named graph (pyoxigraph refuses); with named graphs it is an error that
   names them, as in pyoxigraph.
@@ -83,9 +98,9 @@ RDF 1.2 triple terms and directional language strings work as in pyoxigraph. Not
 `custom_functions` and `custom_aggregate_functions` in `query`, `backup` (use `save(path)`),
 and SPARQL `LOAD` (no HTTP client). Three differences remain with the TripleTrail store (the default; `Engine(store="oxigraph")` behaves as pyoxigraph):
 
-- **Language tags are written as `en-GB`.** What a query's `LANG()` gives and what `serialize`
-  and `dump` write has the form of RFC 5646, as in Jena. `Literal("colour", language="en-GB").language`
-  is still `"en-gb"`, as in pyoxigraph: compare tags without looking at case.
+- **Language tags are written as `en-GB`.** What a query's `LANG()` gives, what `serialize` and
+  `dump` write, and the `language` and `str()` of a term have the form of RFC 5646, as in Jena.
+  pyoxigraph's terms have `"en-gb"`. Literals whose tags differ only in case are equal in both.
 - **Literals keep their lexical form.** Oxigraph stores typed literals in canonical form, so
   `100.0` (`xsd:decimal`) reads back as `"100"`, `"01"^^xsd:integer` as `"1"`, `1.5e0` as
   `"1.5"`, `"1"^^xsd:boolean` as `"true"` and `"…T00:00:00.000Z"` as `"…T00:00:00Z"`. The TripleTrail
@@ -128,7 +143,8 @@ e.load_geoparquet("changed.parquet", subject="https://example.org/rail/{code}",
   column with its coordinate system. A column has one system: `crs` (`"EPSG:31370"`, `"CRS84"` or
   an IRI) transforms every geometry to it, and `split_crs=True` writes a column per system.
   `projjson` is the PROJJSON of a system other than CRS84 and EPSG:4326, and `epoch` the
-  coordinate epoch, as a decimal year.
+  coordinate epoch, as a decimal year. A geometry that GeoPandas cannot open (a line of one point,
+  a ring of fewer than four) is left empty, with a `UserWarning` that names its row.
 - `load_geoparquet(input, *, subject=None, predicate_prefix=None, class_=None, to_graph=None,
   bbox=None)` loads a path, bytes or a binary file object. `subject` is the template of each row's
   IRI: `{column}` is percent-encoded, `{+column}` is taken as it is, and without a template a row is
@@ -197,6 +213,21 @@ ds = tripletrail.connect("http://localhost:7878", dataset="rinf", token="…")
 ds.update("INSERT …"); ds.load(path="extra.nt", to_graph=tripletrail.NamedNode("http://…"))
 ds.validate(tripletrail.NamedNode("http://…/shapes"))
 ```
+
+A read replica may lag its leader by a moment. After a write to a dataset on disk, `last_version` is
+the write's version; a replica that gets it as `min_version` (in `query` and `dump`) answers once it
+holds that write. If it doesn't within 10 seconds, or follows another leader by now, that is a
+`RemoteError` with status 503:
+
+```python
+leader = tripletrail.connect("http://leader:7878", dataset="rail", token="…")
+replica = tripletrail.connect("http://replica:7878", dataset="rail")
+leader.update("INSERT DATA { … }")
+replica.query("SELECT …", min_version=leader.last_version)
+```
+
+`last_replicas` is how many replicas held the write when it was answered, on a server with
+`--sync-replicas`.
 
 A report of a server has the texts of `sh:message` without their languages.
 
@@ -309,12 +340,29 @@ On another platform, or to try a change, `pip install ./python` builds and insta
 from a checkout of the repository (it needs Rust), and `pip install "./python[rdflib]"` with the
 extra.
 
+### Types
+
+The package has type hints, so an editor completes and checks calls, and a type checker such as
+mypy finds a misspelled method or option before the program runs. The classes of pyoxigraph are
+typed as pyoxigraph types them. `Engine.query` returns `QuerySolutions`, `QueryBoolean` or
+`QueryTriples`, whichever fits the query: say which one you expect before you use it.
+
+```python
+rows = e.query("SELECT ?s WHERE { ?s ?p ?o }")
+assert isinstance(rows, ox.QuerySolutions)
+```
+
+A value of a row (`row["s"]`) is typed `Any`, because only the query says what it is.
+
 ## Build
 
 ```sh
-pip install maturin pytest   # and pyoxigraph, rdflib, pyarrow for the tests that use them
+pip install maturin pytest   # and pyoxigraph, rdflib, pyarrow, mypy for the tests that use them
 cd python
 maturin develop --release                      # with on-disk stores (builds RocksDB)
 maturin develop --release --no-default-features  # in memory only, faster to build
 pytest tests
 ```
+
+A change to a class or a signature in `src/` also goes into `tripletrail/_tripletrail.pyi`:
+`tests/test_typing.py` compares the two with mypy's stubtest.

@@ -516,3 +516,117 @@ fn native_geometry_columns_without_geo_metadata() {
         ]
     );
 }
+
+/// Reads a 2-D WKB geometry as GEOS does, which takes no line of one point and no ring of fewer
+/// than four; gives what follows it.
+fn read_wkb(b: &[u8]) -> Result<&[u8], String> {
+    let count = |at: &[u8]| u32::from_le_bytes(at[..4].try_into().unwrap()) as usize;
+    let points = |b: &[u8], refused: std::ops::Range<usize>| {
+        let n = count(b);
+        if refused.contains(&n) {
+            return Err(format!("a line or ring of {n} points"));
+        }
+        Ok(4 + 16 * n)
+    };
+    assert_eq!(b[0], 1, "little endian");
+    let (kind, mut b) = (count(&b[1..]), &b[5..]);
+    match kind {
+        1 => b = &b[16..],
+        2 => b = &b[points(b, 1..2)?..],
+        3 => {
+            let rings = count(b);
+            b = &b[4..];
+            for _ in 0..rings {
+                b = &b[points(b, 1..4)?..];
+            }
+        }
+        4..=7 => {
+            let parts = count(b);
+            b = &b[4..];
+            for _ in 0..parts {
+                b = read_wkb(b)?;
+            }
+        }
+        other => return Err(format!("type {other}")),
+    }
+    Ok(b)
+}
+
+/// #2283: a geometry that GEOS refuses, which would make the whole file unreadable for GeoPandas,
+/// is left empty, and the export says so.
+#[test]
+fn a_geometry_that_readers_refuse_is_left_empty() {
+    use arrow_array::Array;
+    use arrow_array::cast::AsArray;
+    use tripletrail::geoparquet::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let export = |geometries: &[&str]| {
+        let mut ttl = String::from("@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n");
+        for (i, g) in geometries.iter().enumerate() {
+            ttl.push_str(&format!(
+                "<http://example.org/{i}> geo:asWKT \"{g}\"^^geo:wktLiteral .\n"
+            ));
+        }
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let q = "SELECT ?s ?g { ?s <http://www.opengis.net/ont/geosparql#asWKT> ?g } ORDER BY ?s";
+        let mut file = Vec::new();
+        let stats = engine
+            .export_geoparquet(q, &mut file, &ExportOptions::default())
+            .unwrap();
+        (stats, Bytes::from(file))
+    };
+    let good = [
+        "POINT(4 50)",
+        "LINESTRING EMPTY",
+        "LINESTRING(4 50,5 51)",
+        "POLYGON((0 0,1 0,1 1,0 0))",
+        "GEOMETRYCOLLECTION(POINT(1 2),MULTILINESTRING((0 0,1 1)))",
+    ];
+    let bad = [
+        "LINESTRING(5 51)",
+        "MULTILINESTRING((0 0,1 1),(0 0))",
+        "POLYGON((0 0,1 1,0 0))",
+        "MULTIPOLYGON(((0 0,9 0,9 9,0 0),(5 2,6 3,5 2)))",
+        "GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(5 51))",
+    ];
+    let (stats, file) = export(&[good, bad].concat());
+    assert_eq!(stats.geometry_columns, ["g"]);
+    assert_eq!(
+        stats.warnings,
+        [
+            "column g: 5 geometries, the first in row 6 (<http://example.org/5>), are left empty, \
+             because GeoPandas, QGIS and others cannot open a file with a line of one point or a \
+             ring of fewer than four"
+        ]
+    );
+    let reader = ParquetRecordBatchReaderBuilder::try_new(file)
+        .unwrap()
+        .build()
+        .unwrap();
+    let mut row = 0;
+    for batch in reader {
+        let batch = batch.unwrap();
+        let column = batch.column_by_name("g").unwrap().as_binary::<i32>();
+        for wkb in column {
+            assert_eq!(wkb.is_none(), row >= good.len(), "row {row}");
+            if let Some(wkb) = wkb {
+                assert_eq!(read_wkb(wkb), Ok(&[][..]), "row {row}");
+            }
+            row += 1;
+        }
+        assert_eq!(column.null_count(), bad.len());
+    }
+    assert_eq!(row, good.len() + bad.len());
+
+    // A literal that is no geometry makes the column text, as before, and now it says why.
+    let (stats, _) = export(&["POINT(4 50)", "not wkt", "nor this"]);
+    assert!(stats.geometry_columns.is_empty());
+    assert_eq!(
+        stats.warnings,
+        [
+            "column g is written as text, not as geometries: the geometry in row 2 \
+             (<http://example.org/1>) and 1 more cannot be read"
+        ]
+    );
+    assert!(export(&good).0.warnings.is_empty());
+}

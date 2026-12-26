@@ -97,7 +97,7 @@ for (const width of [390, 1440]) {
     await page.locator("#imp-query").waitFor();
     assert.equal(await tourShows(page), false, "a tour over the Import page");
     await page.click("#imp-run", { timeout: 5000 });
-    await page.locator("#imp-out", { hasText: "Added to urn:import:stations" }).waitFor();
+    await page.locator("#imp-out", { hasText: "Added to the dataset" }).waitFor();
   });
 
   test(`a first visit at ${width} px: a page opened by a link shows no tour about Datasets`, async (t) => {

@@ -224,6 +224,15 @@ impl PgrFunction {
         )
     }
 
+    /// The route functions that can add to the cost of an edge what its rules say (#944), and
+    /// give it as `tt:penalty` and `tt:result`.
+    pub fn takes_penalties(self) -> bool {
+        matches!(
+            self,
+            Self::Dijkstra | Self::DijkstraVia | Self::Ksp | Self::AlternativeRoutes
+        )
+    }
+
     /// Functions that take `pgr:via` vertices instead of start and end vertices.
     pub fn is_via(self) -> bool {
         matches!(self, Self::DijkstraVia | Self::TrspVia)
@@ -450,6 +459,20 @@ pub enum EdgeSource {
     Network(NamedNode),
 }
 
+/// The criterion of `tt:paretoRoutes` that is what the rules add to a route (#944).
+pub(crate) const PENALTY: &str = "penalty";
+
+/// A rule to check, of a `?rule ?fail ?unknown` sub-select.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChosenRule {
+    pub rule: Term,
+    /// What an edge that fails the rule costs more, as a multiple of its cost; `None`: it is
+    /// left out.
+    pub fail: Option<f64>,
+    /// The same for an edge the rule cannot tell about; `None`: as `tt:unknown` says.
+    pub unknown: Option<f64>,
+}
+
 /// A parsed `SERVICE <pgr>` block.
 #[derive(Debug, Clone)]
 pub struct Request {
@@ -542,6 +565,10 @@ pub struct Request {
     /// The vehicle's values read from it (see [`Request::give`]).
     pub given: Vec<(NamedNode, Term)>,
     pub rules: Option<NamedNode>,
+    /// The sub-select or `VALUES` block that gives the rules to check, as `?rule` (#1951).
+    pub rule_choice: Option<GraphPattern>,
+    /// The rules read from it (see [`Request::choose`]), sorted; `None`: all of the graph.
+    pub chosen: Option<Vec<ChosenRule>>,
     /// `tt:unknown`: whether an edge a rule cannot tell about (`compat:whenMissing
     /// compat:Unknown`) passes, as by default, or fails (#941).
     pub unknown: Unknown,
@@ -572,7 +599,8 @@ pub struct Request {
     /// `start_vids` and `end_vids`); several are alternatives.
     pub fine_start_vids: Vec<Term>,
     pub fine_end_vids: Vec<Term>,
-    /// `tt:criteria` of tt:paretoRoutes: the cost columns (`cost` or `c_*`), in order.
+    /// `tt:criteria` of tt:paretoRoutes: the cost columns (`cost`, `penalty` or
+    /// `c_*`), in order.
     pub criteria: Vec<String>,
     /// `tt:max_paths` of tt:paretoRoutes: at most this many paths, and labels per vertex.
     pub max_paths: usize,
@@ -821,6 +849,7 @@ impl Request {
         let mut orders = None;
         let mut vehicles = None;
         let mut vehicle_values = None;
+        let mut rule_choice = None;
         for sub in subselects {
             let vars = crate::bound::projected(&sub);
             let has = |name: &str| vars.iter().any(|v| v.as_str() == name);
@@ -862,9 +891,11 @@ impl Request {
                 (&mut edges, "edge")
             } else if has("path") || has("edge") {
                 (&mut restrictions, "restriction")
+            } else if crate::bound::is_rule_choice(&sub) {
+                (&mut rule_choice, "rules")
             } else {
                 return Err(PgrError::Request(
-                    "a sub-select must project ?source/?target (edges), ?pid ?edge ?fraction (points), ?path or ?edge (restrictions), ?start_vid ?end_vid ?agg_cost (a cost matrix), ?id ?x ?y (coordinates), ?demand or ?order_unit (orders), ?capacity (vehicles), ?v_property ?v_value (a vehicle's values), ?edge ?t_from ?t_to (periods), ?coarse_edge ?fine_edge (a mapping), ?fine_id ?fine_source ?fine_target (fine edges) or ?id ?geom (edge geometries)"
+                    "a sub-select must project ?source/?target (edges), ?pid ?edge ?fraction (points), ?path or ?edge (restrictions), ?start_vid ?end_vid ?agg_cost (a cost matrix), ?id ?x ?y (coordinates), ?demand or ?order_unit (orders), ?capacity (vehicles), ?v_property ?v_value (a vehicle's values), ?rule (the rules to check), ?edge ?t_from ?t_to (periods), ?coarse_edge ?fine_edge (a mapping), ?fine_id ?fine_source ?fine_target (fine edges) or ?id ?geom (edge geometries)"
                         .into(),
                 ));
             };
@@ -1166,15 +1197,15 @@ impl Request {
         if function == PgrFunction::ParetoRoutes {
             if criteria.is_empty() {
                 return Err(PgrError::Request(
-                    "tt:paretoRoutes needs tt:criteria (cost columns: cost or ?c_*)".into(),
+                    "tt:paretoRoutes needs tt:criteria (cost, penalty or ?c_* columns)".into(),
                 ));
             }
             if let Some(c) = criteria
                 .iter()
-                .find(|c| *c != "cost" && !c.starts_with("c_"))
+                .find(|c| *c != "cost" && *c != PENALTY && !c.starts_with("c_"))
             {
                 return Err(PgrError::Request(format!(
-                    "tt:criteria names cost or ?c_* columns, not {c}"
+                    "tt:criteria names cost, penalty or ?c_* columns, not {c}"
                 )));
             }
             if max_paths < 1.0 {
@@ -1265,6 +1296,21 @@ impl Request {
             if unknown.is_some() && rules.is_none() {
                 return Err(PgrError::Request("tt:unknown goes with tt:rules".into()));
             }
+            if function.takes_penalties()
+                && !has_vehicle
+                && outputs.iter().any(|(n, _)| n == "result")
+            {
+                return Err(PgrError::Request(
+                    "tt:result is what the rules of tt:rules say of a step: give tt:vehicle and \
+                     tt:rules"
+                        .into(),
+                ));
+            }
+            if rule_choice.is_some() && rules.is_none() {
+                return Err(PgrError::Request(
+                    "a ?rule sub-select chooses among the rules of tt:rules".into(),
+                ));
+            }
             if has_vehicle != rules.is_some() {
                 return Err(PgrError::Request(
                     "tt:vehicle (or a vehicle's values as ?v_property ?v_value) and tt:rules go together".into(),
@@ -1292,6 +1338,8 @@ impl Request {
             given: Vec::new(),
             unknown: unknown.unwrap_or_default(),
             rules,
+            rule_choice,
+            chosen: None,
             data_graph,
             departure,
             wait,
@@ -1480,6 +1528,102 @@ impl Request {
         }
         Ok(())
     }
+
+    /// Takes the rows of `rule_choice` as the rules to check (#1951). None is an error: with
+    /// nothing to check every edge would pass.
+    pub(crate) fn choose(
+        &mut self,
+        variables: &[Variable],
+        rows: Vec<Vec<Option<Term>>>,
+    ) -> Result<(), PgrError> {
+        let Some(rule) = variables.iter().position(|v| v.as_str() == "rule") else {
+            unreachable!("checked by Request::parse")
+        };
+        let position = |name: &str| variables.iter().position(|v| v.as_str() == name);
+        let (fail, unknown) = (position("fail"), position("unknown"));
+        let penalty = |row: &[Option<Term>], column: Option<usize>, name: &str| {
+            let Some(term) = column.and_then(|c| row[c].as_ref()) else {
+                return Ok(None);
+            };
+            crate::network::number(term)
+                .filter(|p| p.is_finite() && *p >= 0.0)
+                .map(Some)
+                .ok_or_else(|| {
+                    PgrError::Request(format!(
+                        "?{name} is a penalty: a number of at least 0, not {term}"
+                    ))
+                })
+        };
+        let mut chosen = Vec::with_capacity(rows.len());
+        for row in &rows {
+            if let Some(rule) = &row[rule] {
+                chosen.push(ChosenRule {
+                    rule: rule.clone(),
+                    fail: penalty(row, fail, "fail")?,
+                    unknown: penalty(row, unknown, "unknown")?,
+                });
+            }
+        }
+        chosen.sort_by_cached_key(|c| c.rule.to_string());
+        chosen.dedup();
+        if let Some(twice) = chosen.windows(2).find(|w| w[0].rule == w[1].rule) {
+            return Err(PgrError::Request(format!(
+                "the ?rule sub-select gives {} two different penalties",
+                twice[0].rule
+            )));
+        }
+        if chosen.is_empty() {
+            return Err(PgrError::Request(
+                "the ?rule sub-select gives no rule, so nothing would be checked".into(),
+            ));
+        }
+        self.chosen = Some(chosen);
+        if self.has_penalties() {
+            self.check_penalties()?;
+        }
+        Ok(())
+    }
+
+    /// Whether a rule adds to the cost of an edge instead of leaving it out (#944).
+    pub(crate) fn has_penalties(&self) -> bool {
+        let mut chosen = self.chosen.iter().flatten();
+        chosen.any(|c| c.fail.is_some() || c.unknown.is_some())
+    }
+
+    fn check_penalties(&self) -> Result<(), PgrError> {
+        if self.function == PgrFunction::ParetoRoutes {
+            if self.criteria.iter().any(|c| c == PENALTY) {
+                return Ok(());
+            }
+            return Err(PgrError::Request(
+                "tt:paretoRoutes weighs ?fail and ?unknown as a criterion: add penalty to \
+                 tt:criteria"
+                    .into(),
+            ));
+        }
+        if self.function.takes_penalties() {
+            return Ok(());
+        }
+        Err(PgrError::Request(
+            "?fail and ?unknown are penalties, for tt:route, pgr_dijkstra, pgr_dijkstraVia, \
+             pgr_KSP, tt:alternativeRoutes and tt:paretoRoutes; without them a rule leaves out \
+             the edges that fail"
+                .into(),
+        ))
+    }
+
+    /// The chosen rules, without their penalties.
+    pub(crate) fn chosen_rules(&self) -> Option<Vec<Term>> {
+        let chosen = self.chosen.as_ref()?;
+        Some(chosen.iter().map(|c| c.rule.clone()).collect())
+    }
+
+    /// Whether the request needs what each rule says of an edge, and not only which edges
+    /// are left.
+    pub(crate) fn graded(&self) -> bool {
+        self.chosen.is_some()
+            || (self.function.takes_penalties() && self.outputs.iter().any(|(n, _)| n == "result"))
+    }
 }
 
 /// The error of a boolean parameter with another value (#1718), which would otherwise be taken
@@ -1520,7 +1664,10 @@ fn collect(
             subselects.push(pattern.clone());
             Ok(())
         }
-        GraphPattern::Values { variables, .. } if crate::bound::is_vehicle_values(pattern) => {
+        GraphPattern::Values { variables, .. }
+            if crate::bound::is_vehicle_values(pattern)
+                || crate::bound::is_rule_choice(pattern) =>
+        {
             subselects.push(GraphPattern::Project {
                 variables: variables.clone(),
                 inner: Box::new(pattern.clone()),
@@ -1760,6 +1907,7 @@ pub const OWN_NAMES: &[&str] = &[
     "network",
     "object",
     "path",
+    "penalty",
     "persisted",
     "predicate",
     "problem",

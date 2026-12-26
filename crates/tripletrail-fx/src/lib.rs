@@ -55,6 +55,7 @@ pub use database::{
 pub use functions::{Function, functions};
 pub use options::{Options, SCHEME};
 pub use sample::{FxGraph, Sample, SampleSize};
+pub use yaml::load as load_yaml;
 
 use oxigraph::model::{NamedNode, Quad, Term, Variable};
 use oxigraph::sparql::{
@@ -669,13 +670,32 @@ impl FxService {
             }
             (format, _) => format?,
         };
-        // The text of a Shapefile's attributes can be in any encoding.
-        if !matches!(format, Format::Shapefile) {
-            sources::only_utf8(options)?;
-        }
+        let text;
+        let bytes = match format {
+            // The text of a Shapefile's attributes can be in any encoding.
+            Format::Shapefile => bytes,
+            Format::Csv { .. } | Format::Text => {
+                let what = if matches!(format, Format::Text) {
+                    "text"
+                } else {
+                    "CSV"
+                };
+                text = sources::decoded(what, bytes, options.get("charset"))?;
+                &*text
+            }
+            _ => {
+                sources::only_utf8(options)?;
+                bytes
+            }
+        };
         let common = self.common(options, location)?;
+        let name = location.map_or("content", |(l, _)| {
+            l.strip_prefix(sources::UPLOAD).unwrap_or(l)
+        });
         if let Format::Spreadsheet = format {
-            return spreadsheet::triplify(bytes, options, &common, needs);
+            let (quads, warnings) = spreadsheet::triplify(bytes, options, &common, needs)?;
+            self.warnings.add(name, warnings);
+            return Ok(quads);
         }
         let mut sink = Sink::new(&common, needs);
         match format {
@@ -729,9 +749,6 @@ impl FxService {
                 }
             }
         }
-        let name = location.map_or("content", |(l, _)| {
-            l.strip_prefix(sources::UPLOAD).unwrap_or(l)
-        });
         self.warnings.add(name, std::mem::take(&mut sink.warnings));
         Ok(sink.quads)
     }

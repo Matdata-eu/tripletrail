@@ -2468,8 +2468,6 @@ dependencies = [
 [[package]]
 name = "i_overlay"
 version = "4.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dd314b4668e2b3a12508f2e125558c82a6c0a8636fa5107a900f79ce414e450"
 dependencies = [
  "i_float",
  "i_key_sort",
@@ -3218,14 +3216,13 @@ checksum = "54b4ed3a7192fa19f5f48f99871f2755047fabefd7f222f12a1df1773796a102"
 [[package]]
 name = "oxjsonld"
 version = "0.2.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbcaf58b44e2e7504c77e7f7eeddf4322e446227d1cd8b6d2c5d7e5ac6d12a8b"
 dependencies = [
  "json-event-parser",
  "oxiri",
  "oxrdf",
+ "oxttl",
  "ryu-js",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4252,6 +4249,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "oxrdf",
+ "oxttl",
  "peg",
  "rand",
  "thiserror 2.0.21",
@@ -4720,6 +4718,7 @@ dependencies = [
  "regex",
  "serde_json",
  "shapefile",
+ "spareval",
  "spargebra",
  "tar",
  "thiserror 2.0.21",
@@ -4736,15 +4735,19 @@ version = "1.1.0-dev"
 dependencies = [
  "crs-definitions",
  "flate2",
+ "float_next_after",
  "geo",
  "geo-traits",
  "h3o",
+ "i_overlay",
+ "num-traits",
  "oxigraph",
  "proj4rs",
  "quick-xml",
  "robust",
  "rstar 0.14.0",
  "serde_json",
+ "spareval",
  "tripletrail-routing",
  "wkt 0.15.0",
  "zmij",
@@ -4784,6 +4787,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio-postgres-rustls",
  "tripletrail-fx",
+ "tripletrail-geo",
  "tripletrail-testdir",
  "webpki-roots 1.0.12",
  "yaml-rust2",
@@ -4812,7 +4816,9 @@ dependencies = [
  "libmimalloc-sys",
  "mimalloc",
  "oxigraph",
+ "oxjsonld",
  "oxsdatatypes",
+ "oxttl",
  "pollster",
  "postgres",
  "quick-xml",
@@ -4826,6 +4832,7 @@ dependencies = [
  "tar",
  "tiny_http",
  "tripletrail",
+ "tripletrail-fx",
  "tripletrail-rml",
  "tripletrail-testdir",
  "ureq 2.12.1",

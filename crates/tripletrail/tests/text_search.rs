@@ -1056,6 +1056,31 @@ fn graphdb_connectors_read_the_same_index() {
         ));
         assert_eq!(got.len(), 1, "{prefix}");
         assert!(got[0][1].contains("double"), "{got:?}");
+        // Two literals of Brussel-Zuid match: it comes once, with its best score (#2288).
+        let both = |rest: &str| {
+            q(&format!(
+                r#"SELECT ?e ?score WHERE {{
+                    [] a {prefix}-index:stations ; {prefix}:query "brussel midi" ;
+                        {prefix}:entities ?e {rest} . ?e {prefix}:score ?score }}"#
+            ))
+        };
+        let found = both("");
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(found[0][0], "<http://example.com/bxl>");
+        let best = rows(
+            &e,
+            r#"SELECT (MAX(?score) AS ?best) (COUNT(*) AS ?n) {
+                ?s tt:search ("brussel midi" ?score) FILTER(?s = ex:bxl) }"#,
+        );
+        assert_eq!(found[0][1], best[0][0]);
+        assert!(best[0][1].contains("\"2\""), "{best:?}");
+        assert_eq!(both(&format!("; {prefix}:limit 2")).len(), 2);
+        let pages: Vec<_> = (0..3)
+            .flat_map(|n| both(&format!("; {prefix}:limit 1 ; {prefix}:offset {n}")))
+            .collect();
+        let mut pages = pages;
+        pages.sort();
+        assert_eq!(pages, found);
     }
     for (body, why) in [
         (

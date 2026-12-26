@@ -142,6 +142,67 @@ pub fn on_connection_thread_start(f: fn()) -> bool {
     CONNECTION_THREAD_START.set(f).is_ok()
 }
 
+/// tripletrail (ent#275): told when a thread starts and stops waiting for a client.
+static CLIENT_WAIT: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// tripletrail (ent#275): `f(true)` runs on a thread before each read from and write to a
+/// connection, and `f(false)` after it, so that the server knows which of its threads wait for
+/// their client. Only the first call counts.
+pub fn on_client_wait(f: fn(bool)) {
+    CLIENT_WAIT.set(f).ok();
+}
+
+/// tripletrail (ent#275): a read or write, for [`on_client_wait`].
+pub(crate) struct ClientWait(Option<fn(bool)>);
+
+impl ClientWait {
+    pub(crate) fn start() -> Self {
+        let told = CLIENT_WAIT.get().copied();
+        if let Some(f) = told {
+            f(true);
+        }
+        Self(told)
+    }
+}
+
+impl Drop for ClientWait {
+    fn drop(&mut self) {
+        if let Some(f) = self.0 {
+            f(false);
+        }
+    }
+}
+
+/// tripletrail (ent#281): told when a thread starts and stops dropping an unread body.
+static UNREAD_BODY: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// tripletrail (ent#281): `f(true)` runs on a thread before it reads and drops the rest of a
+/// body, which may wait for its client, and `f(false)` after it. Only the first call counts.
+pub fn on_unread_body(f: fn(bool)) {
+    UNREAD_BODY.set(f).ok();
+}
+
+/// tripletrail (ent#281): the dropping of an unread body, for [`on_unread_body`].
+pub(crate) struct UnreadBody(Option<fn(bool)>);
+
+impl UnreadBody {
+    pub(crate) fn start() -> Self {
+        let told = UNREAD_BODY.get().copied();
+        if let Some(f) = told {
+            f(true);
+        }
+        Self(told)
+    }
+}
+
+impl Drop for UnreadBody {
+    fn drop(&mut self) {
+        if let Some(f) = self.0 {
+            f(false);
+        }
+    }
+}
+
 /// The main class of this library.
 ///
 /// Destroying this object will immediately close the listening socket and the reading
@@ -341,6 +402,7 @@ impl Server {
                         use util::RefinedTcpStream;
                         if idle.is_some() {
                             sock.set_read_timeout(idle).ok();
+                            sock.set_write_timeout(idle).ok();
                         }
                         let pair = match ssl {
                             None => RefinedTcpStream::new(sock),
@@ -359,7 +421,7 @@ impl Server {
                             Some(ref _ssl) => unreachable!(),
                         };
 
-                        match pair.and_then(|(r, w)| ClientConnection::new(w, r)) {
+                        match pair.and_then(|(r, w)| ClientConnection::new(w, r, idle)) {
                             Ok(client) => {
                                 errors.ok();
                                 Ok(client)

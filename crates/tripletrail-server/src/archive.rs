@@ -7,11 +7,31 @@ use std::io::Read;
 /// Unpacked documents: an entry name (for zip files) and the bytes.
 pub type Documents = Vec<(Option<String>, Vec<u8>)>;
 
+/// Why a body is not unpacked.
+#[derive(Debug, PartialEq)]
+pub enum UnpackError {
+    /// It unpacks to more than this many bytes.
+    TooLarge(usize),
+    Damaged(String),
+}
+
+impl From<String> for UnpackError {
+    fn from(e: String) -> Self {
+        Self::Damaged(e)
+    }
+}
+
+impl From<&str> for UnpackError {
+    fn from(e: &str) -> Self {
+        Self::Damaged(e.to_owned())
+    }
+}
+
 /// The documents in a body: itself, or what a gzip or zip file holds, with entry names.
-/// `limit` bounds the unpacked size.
-pub fn unpack(body: Vec<u8>, limit: Option<usize>) -> Result<Documents, String> {
+/// What it unpacks to, all documents together, is held in memory: at most `limit` bytes.
+pub fn unpack(body: Vec<u8>, limit: usize) -> Result<Documents, UnpackError> {
     if body.starts_with(&[0x1f, 0x8b]) {
-        let out = read_limited(flate2::read::MultiGzDecoder::new(&body[..]), limit)?;
+        let out = read_limited(flate2::read::MultiGzDecoder::new(&body[..]), 0, limit)?;
         return Ok(vec![(None, out)]);
     }
     if body.starts_with(b"PK\x03\x04") {
@@ -20,15 +40,16 @@ pub fn unpack(body: Vec<u8>, limit: Option<usize>) -> Result<Documents, String> 
     Ok(vec![(None, body)])
 }
 
-fn read_limited(reader: impl Read, limit: Option<usize>) -> Result<Vec<u8>, String> {
-    let max = limit.map_or(u64::MAX, |l| l as u64 + 1);
+/// All of `reader`, when that and the `before` bytes unpacked already are within `limit`.
+fn read_limited(reader: impl Read, before: usize, limit: usize) -> Result<Vec<u8>, UnpackError> {
+    let left = limit.saturating_sub(before);
     let mut out = Vec::new();
     reader
-        .take(max)
+        .take(left as u64 + 1)
         .read_to_end(&mut out)
         .map_err(|e| format!("Cannot unpack the upload: {e}"))?;
-    if limit.is_some_and(|l| out.len() > l) {
-        return Err("The unpacked upload is larger than the upload limit".to_owned());
+    if out.len() > left {
+        return Err(UnpackError::TooLarge(limit));
     }
     Ok(out)
 }
@@ -45,7 +66,7 @@ fn u32_at(d: &[u8], at: usize) -> Result<usize, String> {
         .ok_or_else(|| "Truncated zip file".to_owned())
 }
 
-fn unzip(d: &[u8], limit: Option<usize>) -> Result<Documents, String> {
+fn unzip(d: &[u8], limit: usize) -> Result<Documents, UnpackError> {
     // The end of central directory record is in the last 64 KiB + 22 bytes.
     let from = d.len().saturating_sub(65_557);
     let end = (from..d.len().saturating_sub(21))
@@ -55,13 +76,13 @@ fn unzip(d: &[u8], limit: Option<usize>) -> Result<Documents, String> {
     let entries = u16_at(d, end + 10)?;
     let mut at = u32_at(d, end + 16)?;
     if entries == 0xffff || at == 0xffff_ffff {
-        return Err("ZIP64 files are not supported".to_owned());
+        return Err("ZIP64 files are not supported".into());
     }
     let mut out = Vec::new();
     let mut total = 0usize;
     for _ in 0..entries {
         if !d.get(at..).is_some_and(|r| r.starts_with(b"PK\x01\x02")) {
-            return Err("A damaged zip central directory".to_owned());
+            return Err("A damaged zip central directory".into());
         }
         let flags = u16_at(d, at + 8)?;
         let method = u16_at(d, at + 10)?;
@@ -79,23 +100,20 @@ fn unzip(d: &[u8], limit: Option<usize>) -> Result<Documents, String> {
             continue;
         }
         if flags & 1 != 0 {
-            return Err(format!("{name}: encrypted zip entries are not supported"));
+            return Err(format!("{name}: encrypted zip entries are not supported").into());
         }
         if !d.get(local..).is_some_and(|r| r.starts_with(b"PK\x03\x04")) {
-            return Err(format!("{name}: a damaged zip entry"));
+            return Err(format!("{name}: a damaged zip entry").into());
         }
         let start = local + 30 + u16_at(d, local + 26)? + u16_at(d, local + 28)?;
         let data = d
             .get(start..start.saturating_add(compressed))
             .ok_or("Truncated zip file")?;
-        let left = limit.map(|l| l.saturating_sub(total));
         let content = match method {
-            0 => read_limited(data, left)?,
-            8 => read_limited(flate2::read::DeflateDecoder::new(data), left)?,
+            0 => read_limited(data, total, limit)?,
+            8 => read_limited(flate2::read::DeflateDecoder::new(data), total, limit)?,
             m => {
-                return Err(format!(
-                    "{name}: zip compression method {m} is not supported"
-                ));
+                return Err(format!("{name}: zip compression method {m} is not supported").into());
             }
         };
         total += content.len();
@@ -113,7 +131,7 @@ mod tests {
     fn gzip_and_zip_unpack() {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(b"<urn:a> <urn:b> <urn:c> .").unwrap();
-        let docs = unpack(gz.finish().unwrap(), None).unwrap();
+        let docs = unpack(gz.finish().unwrap(), 1000).unwrap();
         assert_eq!(docs, [(None, b"<urn:a> <urn:b> <urn:c> .".to_vec())]);
         assert!(
             unpack(
@@ -123,9 +141,10 @@ mod tests {
                     gz.write_all(&[b'x'; 100]).unwrap();
                     gz.finish().unwrap()
                 },
-                Some(10)
+                10
             )
-            .is_err()
+            .unwrap_err()
+                == UnpackError::TooLarge(10)
         );
 
         // A zip with one stored and one deflated entry.
@@ -167,7 +186,9 @@ mod tests {
         zip.extend_from_slice(&(central.len() as u32).to_le_bytes());
         zip.extend_from_slice(&cd_offset.to_le_bytes());
         zip.extend_from_slice(&[0, 0]);
-        let docs = unpack(zip, None).unwrap();
+        // The limit is for the entries together.
+        assert_eq!(unpack(zip.clone(), 5), Err(UnpackError::TooLarge(5)));
+        let docs = unpack(zip, 6).unwrap();
         assert_eq!(
             docs,
             [
@@ -176,7 +197,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            unpack(b"plain".to_vec(), None).unwrap(),
+            unpack(b"plain".to_vec(), 1000).unwrap(),
             [(None, b"plain".to_vec())]
         );
     }

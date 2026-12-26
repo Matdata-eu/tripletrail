@@ -749,6 +749,552 @@ fn a_missing_value_can_be_implied() {
     assert_eq!(report()[1], format!("s4 - {needs} none"));
 }
 
+/// A road without a limit of its own has that of its district (#943), and one with a limit is
+/// not compared with the district's.
+#[test]
+fn a_missing_value_can_come_from_a_fallback() {
+    let e = road_engine();
+    let update = |u: &str| e.update(&format!("{PREFIXES} {u}")).unwrap();
+    // 4 m: s2's bridge is too low, s3's own 4.5 m enough, though its district's is not.
+    update(
+        "INSERT DATA {
+            ex:s1 ex:district ex:Harbour . ex:s4 ex:district ex:Harbour .
+            ex:s5 ex:district ex:Harbour . ex:s3 ex:district ex:Old . ex:s6 ex:district ex:Old .
+            ex:Harbour osm:maxheight 4.2 . ex:Old osm:maxheight 2.5 , 3.5 , 5.0 .
+            GRAPH ex:roadRules { ex:heightRule compat:whenMissing compat:Fail ;
+                compat:fallbackPath ( ex:district osm:maxheight ) } }",
+    );
+    let engines = ["dijkstra", "ch"];
+    for engine in engines {
+        let params = format!("{} tt:engine \"{engine}\" ;", vehicle("tall"));
+        assert_eq!(drive(&e, &params), ["s1", "s4", "s5", "s3"]);
+    }
+    let q = format!(
+        r#"SELECT ?edge ?path ?value ?message WHERE {{
+        SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] tt:function tt:compatibilityReport ; {} pgr:edge ?edge ; tt:rule ?rule ;
+           tt:path ?path ; tt:value ?value ; tt:message ?message .
+        {ROAD_EDGES} }} FILTER(?rule = ex:heightRule) }} ORDER BY ?edge ?value"#,
+        vehicle("tall")
+    );
+    let report: Vec<String> = rows(&e, &q)
+        .unwrap_or_else(|err| panic!("{err}\n{q}"))
+        .iter()
+        .map(|r| {
+            let of = |i: usize| r[i].as_deref().unwrap_or("-");
+            let district = of(1).contains("district");
+            let says = of(3).rsplit(", ").next().unwrap();
+            format!("{} {district} {} {says}", of(0), of(2))
+        })
+        .collect();
+    assert_eq!(
+        report,
+        [
+            "s2 false 3.8 the edge has 3.8",
+            "s6 true 2.5 the edge has 2.5",
+            "s6 true 3.5 the edge has 3.5",
+            "s7 false - the edge has none",
+        ]
+    );
+    // A change of the district's limit changes the filter.
+    update(
+        "DELETE DATA { ex:Harbour osm:maxheight 4.2 } ;
+         INSERT DATA { ex:Harbour osm:maxheight 3.9 }",
+    );
+    for engine in engines {
+        let params = format!("{} tt:engine \"{engine}\" ;", vehicle("tall"));
+        assert!(drive(&e, &params).is_empty());
+    }
+}
+
+/// One rules graph at several strictness levels (#1951): a `?rule` sub-select on an annotation of
+/// the caller's own chooses the rules, for a route and for the report.
+#[test]
+fn a_sub_select_chooses_the_rules() {
+    let e = road_engine();
+    // The truck fails on s2 (height) and s5 (length), and has a weight too for s4.
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{ ex:big ex:weight 11 ; ex:height 4.0 ; ex:length 18 .
+            GRAPH ex:roadRules {{ ex:heightRule ex:level 1 . ex:weightRule ex:level 2 .
+                ex:lengthRule ex:level 3 .
+                [] a compat:Rule ; ex:level 9 ; compat:vehiclePath ex:length ;
+                    compat:edgePath ex:nothing ; compat:constraint sh:in ;
+                    compat:whenMissing compat:Fail }} }}"
+    ))
+    .unwrap();
+    let choose = |rules: &str| {
+        format!(
+            "{} pgr:directed true . {rules} [] pgr:directed true ;",
+            vehicle("big")
+        )
+    };
+    let level = |filter: &str| {
+        choose(&format!(
+            "{{ SELECT ?rule WHERE {{ GRAPH ex:roadRules {{
+                ?rule a compat:Rule ; ex:level ?l FILTER({filter}) }} }} }}"
+        ))
+    };
+    let all = ["s1", "s2", "s3"];
+    for engine in ["dijkstra", "ch"] {
+        let drive = |p: &str| drive(&e, &format!("{p} tt:engine \"{engine}\" ;"));
+        // Each choice in turn, twice: none takes the cached filter of another.
+        for _ in 0..2 {
+            assert_eq!(drive(&level("?l = 1")), ["s1", "s4", "s5", "s3"]);
+            assert_eq!(drive(&level("?l = 2")), all);
+            assert_eq!(drive(&level("?l = 3")), all);
+            assert_eq!(drive(&level("?l IN (1, 3)")), ["s6", "s7"]);
+            assert_eq!(drive(&choose("VALUES ?rule { ex:weightRule }")), all);
+            // A rule without a name, which no edge passes; and every rule, as without a choice.
+            assert!(drive(&level("?l = 9")).is_empty());
+            assert!(drive(&level("true")).is_empty());
+            assert!(drive(&vehicle("big")).is_empty());
+        }
+    }
+    let edges = |params: &str| {
+        let rows = report(&e, params, ROAD_EDGES).unwrap();
+        let mut rows: Vec<String> = rows
+            .iter()
+            .map(|r| r.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(edges(&level("?l = 1")), ["s2 heightRule"]);
+    assert_eq!(
+        edges(&level("?l IN (1, 3)")),
+        ["s2 heightRule", "s5 lengthRule"]
+    );
+    // Along the best route without the rules.
+    let route = |filter: &str| format!("{} pgr:start_vid ex:A ; pgr:end_vid ex:D ;", level(filter));
+    assert_eq!(
+        edges(&route("?l = 1"))
+            .iter()
+            .filter(|r| r.contains("Rule"))
+            .count(),
+        1
+    );
+    // What the choice cannot be.
+    for (params, says) in [
+        (level("?l = 5"), "gives no rule"),
+        (
+            choose("VALUES ?rule { ex:weightRule ex:nothing }"),
+            "nothing>: not a rule",
+        ),
+        (
+            "tt:constraint \"1 = 1\" . VALUES ?rule { ex:weightRule } [] pgr:directed true ;"
+                .to_owned(),
+            "tt:rules",
+        ),
+        (
+            choose("VALUES ?rule { ex:weightRule } VALUES ?rule { ex:heightRule }"),
+            "more than one rules",
+        ),
+    ] {
+        let error = report_error(&e, &params);
+        assert!(error.contains(says), "{error}");
+    }
+}
+
+/// Penalties instead of leaving edges out (#944): the best route for every combination of `?fail`
+/// and `?unknown`, against costs worked out by hand. From A to D there are three routes:
+///
+/// ```text
+/// s1 s2 s3      1 + 1 + 1 = 3          s2 fails the height rule
+/// s1 s4 s5 s3   1 + 2 + 2 + 1 = 6      s4 fails the weight rule, s5 the length rule
+/// s6 s7         4 + 4 = 8
+/// ```
+///
+/// Every road but s2 and s3 is unknown to the height rule.
+#[test]
+fn rules_can_add_to_the_cost() {
+    let e = road_engine();
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{ ex:big ex:weight 30 ; ex:height 4.0 ; ex:length 18 .
+            GRAPH ex:roadRules {{ ex:heightRule compat:whenMissing compat:Unknown }} }}"
+    ))
+    .unwrap();
+    let rules = |height: &str, weight: &str, length: &str| {
+        format!(
+            "{} pgr:directed true . VALUES (?rule ?fail ?unknown) {{ (ex:heightRule {height})
+                (ex:weightRule {weight} UNDEF) (ex:lengthRule {length} UNDEF) }}
+             [] pgr:directed true ;",
+            vehicle("big")
+        )
+    };
+    // The steps as `edge cost agg_cost penalty result`, of `function` with its start and end.
+    let steps = |function: &str, params: &str| {
+        let q = format!(
+            r#"SELECT ?path ?edge ?cost ?agg ?penalty ?result WHERE {{
+            SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] tt:function {function} ; {params}
+               pgr:seq ?seq ; pgr:edge ?edge ; pgr:cost ?cost ; pgr:agg_cost ?agg ;
+               tt:penalty ?penalty ; tt:result ?result .
+            {ROAD_EDGES} }} }} ORDER BY ?seq"#
+        );
+        rows(&e, &q)
+            .unwrap_or_else(|err| panic!("{err}\n{q}"))
+            .iter()
+            .filter(|r| r[1].is_some())
+            .map(|r| {
+                let number = |i: usize| r[i].as_ref().unwrap().parse::<f64>().unwrap();
+                let penalty = (number(4) * 1e9).round() / 1e9;
+                format!(
+                    "{} {} {} {penalty} {}",
+                    r[1].as_ref().unwrap(),
+                    number(2),
+                    number(3),
+                    r[5].as_ref().unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let around = &["s6 4 0 0 unknown", "s7 4 4 0 unknown"][..];
+    let strict = "tt:unknown \"fail\" ;";
+    let cases: [(&str, &str, &str, &str, &[&str]); 10] = [
+        // 3 + 1, 6 + 2 + 2, 8.
+        (
+            "1 0",
+            "1",
+            "1",
+            "",
+            &["s1 1 0 0 unknown", "s2 1 1 1 fail", "s3 1 2 0 pass"],
+        ),
+        // 3 + 10, 6 + 2 * 0.5 + 2 * 0.4, 8.
+        (
+            "10 0",
+            "0.5",
+            "0.4",
+            "",
+            &[
+                "s1 1 0 0 unknown",
+                "s4 2 1 1 fail",
+                "s5 2 3 0.8 fail",
+                "s3 1 5 0 pass",
+            ],
+        ),
+        // 3 + 10, 6 + 2 + 2, 8.
+        ("10 0", "1", "1", "", around),
+        // Without a number the road is left out: s2 and s5.
+        ("UNDEF 0", "0.1", "UNDEF", "", around),
+        ("UNDEF UNDEF", "UNDEF", "UNDEF", "", around),
+        // 3 + 10 + 1, 6 + 1 + 0.8 + 5, 8 + 8: the penalties of s4 and s5 are of two rules.
+        (
+            "10 1",
+            "0.5",
+            "0.4",
+            "",
+            &[
+                "s1 1 0 1 unknown",
+                "s4 2 1 3 fail",
+                "s5 2 3 2.8 fail",
+                "s3 1 5 0 pass",
+            ],
+        ),
+        // Only what is unknown has a price: 6 + 5, 8 + 8.
+        (
+            "UNDEF 1",
+            "0",
+            "0",
+            "",
+            &[
+                "s1 1 0 1 unknown",
+                "s4 2 1 2 fail",
+                "s5 2 3 2 fail",
+                "s3 1 5 0 pass",
+            ],
+        ),
+        // Unknown taken as a failure, so with its penalty: 3 + 1 + 1, 6 + 5, 8 + 8.
+        (
+            "1 UNDEF",
+            "0",
+            "0",
+            strict,
+            &["s1 1 0 1 unknown", "s2 1 1 1 fail", "s3 1 2 0 pass"],
+        ),
+        // ... or left out as one.
+        ("UNDEF UNDEF", "0", "0", strict, &[]),
+        // A number for ?unknown goes before tt:unknown.
+        (
+            "UNDEF 0",
+            "0",
+            "0",
+            strict,
+            &[
+                "s1 1 0 0 unknown",
+                "s4 2 1 0 fail",
+                "s5 2 3 0 fail",
+                "s3 1 5 0 pass",
+            ],
+        ),
+    ];
+    let ends = "pgr:start_vid ex:A ; pgr:end_vid ex:D ;";
+    for engine in ["dijkstra", "ch"] {
+        for (height, weight, length, more, expected) in cases {
+            let params = format!(
+                "{ends} tt:engine \"{engine}\" ; {more} {}",
+                rules(height, weight, length)
+            );
+            assert_eq!(
+                steps("tt:route", &params),
+                expected,
+                "{engine}: {height}, {weight}, {length} {more}"
+            );
+        }
+    }
+    // Without penalties: what the rules say, and nothing added.
+    assert_eq!(
+        steps("tt:route", &format!("{ends} {}", vehicle("big"))),
+        around
+    );
+
+    // Leg by leg, and several routes: in the order of their cost with penalties.
+    let params = rules("1 0", "0.1", "0.1");
+    assert_eq!(
+        steps(
+            "pgr:pgr_dijkstraVia",
+            &format!("pgr:via ex:A , ex:C , ex:D ; {params}")
+        ),
+        ["s1 1 0 0 unknown", "s2 1 1 1 fail", "s3 1 0 0 pass"]
+    );
+    let expected = [
+        // 3 + 1.
+        "s1 1 0 0 unknown",
+        "s2 1 1 1 fail",
+        "s3 1 2 0 pass",
+        // 6 + 0.4.
+        "s1 1 0 0 unknown",
+        "s4 2 1 0.2 fail",
+        "s5 2 3 0.2 fail",
+        "s3 1 5 0 pass",
+        // 8.
+        "s6 4 0 0 unknown",
+        "s7 4 4 0 unknown",
+    ];
+    assert_eq!(
+        steps("pgr:pgr_KSP", &format!("{ends} pgr:K 3 ; {params}")),
+        expected
+    );
+    assert_eq!(
+        steps(
+            "tt:alternativeRoutes",
+            &format!("{ends} pgr:K 3 ; tt:max_shared 0.9 ; tt:max_stretch 3 ; {params}")
+        ),
+        expected
+    );
+    // The first of them with a bridge that costs too much.
+    assert_eq!(
+        steps(
+            "pgr:pgr_KSP",
+            &format!("{ends} pgr:K 1 ; {}", rules("10 0", "0.1", "0.1"))
+        ),
+        expected[3..7]
+    );
+
+    // As a criterion: the shortest with the most to forgive, and so on.
+    let pareto = format!(
+        r#"SELECT ?list ?cost ?penalty WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] tt:function tt:paretoRoutes ; {ends} tt:criteria "cost penalty" ; {params}
+           tt:route_list ?list ; tt:total_cost ?cost ; tt:total_penalty ?penalty .
+        {ROAD_EDGES} }} }} ORDER BY ?cost"#
+    );
+    let found: Vec<(f64, f64)> = rows(&e, &pareto)
+        .unwrap_or_else(|err| panic!("{err}\n{pareto}"))
+        .iter()
+        .map(|r| {
+            let number = |i: usize| r[i].as_ref().unwrap().parse::<f64>().unwrap();
+            (number(1), (number(2) * 1e9).round() / 1e9)
+        })
+        .collect();
+    assert_eq!(found, [(3.0, 1.0), (6.0, 0.4), (8.0, 0.0)]);
+
+    // What does not go together.
+    let error = |function: &str, params: &str, columns: &str| {
+        let q = format!(
+            r#"SELECT * WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] tt:function {function} ; {params} {columns} .
+            {ROAD_EDGES} }} }}"#
+        );
+        rows(&e, &q).expect_err(&q)
+    };
+    let route = format!("{ends} {params}");
+    for (function, params, columns, says) in [
+        (
+            "pgr:pgr_dijkstraCost",
+            route.clone(),
+            "pgr:agg_cost ?c",
+            "?fail and ?unknown are penalties",
+        ),
+        (
+            "tt:compatibilityReport",
+            params.clone(),
+            "pgr:edge ?edge",
+            "?fail and ?unknown are penalties",
+        ),
+        (
+            "tt:paretoRoutes",
+            format!("tt:criteria \"cost\" ; {route}"),
+            "tt:total_cost ?c",
+            "add penalty to tt:criteria",
+        ),
+        (
+            "tt:paretoRoutes",
+            format!("{ends} tt:criteria \"cost penalty\" ; {}", vehicle("big")),
+            "tt:total_cost ?c",
+            "the criterion penalty needs",
+        ),
+        (
+            "tt:route",
+            format!("{ends} {}", rules("-1 0", "1", "1")),
+            "pgr:edge ?edge",
+            "?fail is a penalty",
+        ),
+        (
+            "tt:route",
+            format!("{ends} {}", rules("1 \"much\"", "1", "1")),
+            "pgr:edge ?edge",
+            "?unknown is a penalty",
+        ),
+        (
+            "tt:route",
+            format!("{ends} {}", rules("1 0) (ex:heightRule 2 0", "1", "1")),
+            "pgr:edge ?edge",
+            "two different penalties",
+        ),
+        (
+            "tt:route",
+            ends.to_owned(),
+            "tt:result ?r",
+            "tt:result is what",
+        ),
+        (
+            "pgr:pgr_drivingDistance",
+            format!("pgr:start_vid ex:A ; pgr:distance 3 ; {}", vehicle("big")),
+            "tt:penalty ?p",
+            "tt:penalty is a result column of tt:route",
+        ),
+    ] {
+        let error = error(function, &params, columns);
+        assert!(error.contains(says), "{error}");
+    }
+}
+
+/// What each rule says is checked once per vehicle, whatever is asked of it (#944), and again
+/// after a write that can change it.
+#[test]
+fn strictness_levels_share_one_check_of_the_rules() {
+    let e = road_engine();
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{ ex:big ex:weight 30 ; ex:height 4.0 ; ex:length 18 .
+            ex:same ex:weight 30 ; ex:height 4.0 ; ex:length 10 }}"
+    ))
+    .unwrap();
+    let ask = |v: &str, rules: &str| {
+        let params = format!(
+            "{} pgr:directed true . VALUES (?rule ?fail) {{ {rules} }} [] pgr:directed true ;",
+            vehicle(v)
+        );
+        (drive(&e, &params), e.last_routing_stats().rules_checked)
+    };
+    let route = |edges: &[&str]| edges.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+    let (direct, detour, around) = (
+        route(&["s1", "s2", "s3"]),
+        route(&["s1", "s4", "s5", "s3"]),
+        route(&["s6", "s7"]),
+    );
+    let all = "(ex:heightRule UNDEF) (ex:weightRule UNDEF) (ex:lengthRule UNDEF)";
+    assert_eq!(ask("big", all), (around.clone(), 3));
+    let two = "(ex:heightRule UNDEF) (ex:weightRule 0.1) (ex:lengthRule 0.1)";
+    assert_eq!(ask("big", two), (detour.clone(), 0));
+    assert_eq!(ask("big", "(ex:weightRule UNDEF)"), (direct.clone(), 0));
+    // Another vehicle shares what it has in common: all but the length.
+    assert_eq!(ask("same", all), (around.clone(), 1));
+    assert_eq!(ask("same", two).1, 0);
+    // The bridge is raised.
+    e.update(&format!(
+        "{PREFIXES} DELETE DATA {{ ex:lowBridge osm:maxheight 3.8 }} ;
+         INSERT DATA {{ ex:lowBridge osm:maxheight 4.2 }}"
+    ))
+    .unwrap();
+    assert_eq!(ask("big", all), (direct, 3));
+}
+
+/// Rules that no edge has a value for are a mistake in the query, nearly always a missing
+/// `tt:focus`: the answer is what it was, and its user is told (#2029).
+#[test]
+fn rules_without_any_value_to_compare_are_told() {
+    use tripletrail::geo::{MixedCrs, noting_mixed_crs};
+    let e = Engine::new().unwrap();
+    // The gauge is on the tracks, the width on the station of only one of the sections.
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{
+            ex:p a ex:Section ; ex:from ex:A ; ex:to ex:B ; ex:len 1 .
+            ex:q a ex:Section ; ex:from ex:B ; ex:to ex:C ; ex:len 1 .
+            ex:p1 ex:trackOf ex:p ; ex:gauge 1000 . ex:q1 ex:trackOf ex:q ; ex:gauge 1435 .
+            ex:q ex:station [ ex:width 3 ] .
+            ex:tram ex:gauge 1000 ; ex:width 2.5 .
+            GRAPH ex:gauges {{ ex:gaugeRule a compat:Rule ; compat:constraint sh:hasValue ;
+                compat:vehiclePath ex:gauge ; compat:edgePath ex:gauge }}
+            GRAPH ex:elsewhere {{ ex:fallbackRule a compat:Rule ; compat:constraint sh:minInclusive ;
+                compat:vehiclePath ex:width ; compat:edgePath ex:width ;
+                compat:fallbackPath ( ex:station ex:width ) }}
+            GRAPH ex:strict {{ ex:strictRule a compat:Rule ; compat:constraint sh:hasValue ;
+                compat:vehiclePath ex:gauge ; compat:edgePath ex:gauge ;
+                compat:whenMissing compat:Fail }}
+        }}"
+    ))
+    .unwrap();
+    let ends = "pgr:start_vid ex:A ; pgr:end_vid ex:C ;";
+    let ask_between = |ends: &str, function: &str, rules: &str, focus: &str| {
+        let q = format!(
+            r#"SELECT ?edge {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+                [] tt:function {function} ; {ends} tt:vehicle ex:tram ; tt:rules ex:{rules} ;
+                   {focus} pgr:edge ?edge .
+                {{ SELECT ?id ?source ?target ?cost ?c_track {{
+                    ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:len ?cost .
+                    ?c_track ex:trackOf ?id }} }} }} FILTER(BOUND(?edge)) }}"#
+        );
+        let notes = std::sync::Arc::new(MixedCrs::default());
+        let found = noting_mixed_crs(Some(notes.clone()), || rows(&e, &q).unwrap());
+        (found.len(), notes.warning())
+    };
+    let ask = |function: &str, rules: &str, focus: &str| ask_between(ends, function, rules, focus);
+    let track = "tt:focus \"c_track\" ;";
+    let route = "tt:route";
+    // Without the focus, every section passes. A kept filter tells it again.
+    for _ in 0..2 {
+        let (edges, warning) = ask(route, "gauges", "");
+        let warning = warning.expect("a warning");
+        assert_eq!(edges, 2);
+        for part in [
+            "<http://example.com/gauges>",
+            "<http://example.com/gauge> of ?id",
+            "tt:focus",
+        ] {
+            assert!(warning.contains(part), "{warning}");
+        }
+    }
+    assert_eq!(ask(route, "gauges", track), (0, None));
+    // The report, with and without a route.
+    for ends in ["", ends] {
+        let report = |focus| ask_between(ends, "tt:compatibilityReport", "gauges", focus).1;
+        assert!(report("").is_some());
+        assert_eq!(report(track), None);
+    }
+    // Rules that refuse an edge without a value have compared nothing either.
+    let (edges, warning) = ask(route, "strict", "");
+    assert!(edges == 0 && warning.is_some());
+    // One section has a value, at the fallback path: enough. The tracks have none.
+    assert_eq!(ask(route, "elsewhere", ""), (2, None));
+    let (edges, warning) = ask(route, "elsewhere", track);
+    let warning = warning.expect("a warning");
+    assert_eq!(edges, 2);
+    assert!(warning.contains("?c_track (tt:focus)"), "{warning}");
+    // A write that gives a section a gauge ends it.
+    e.update(&format!("{PREFIXES} INSERT DATA {{ ex:p ex:gauge 1000 }}"))
+        .unwrap();
+    assert_eq!(ask(route, "gauges", ""), (2, None));
+}
+
 /// What a vehicle's value stands for (#980), on roads that want a toll transponder (#978) and
 /// roads that take trailers, some only with a permit.
 #[test]
@@ -1612,6 +2158,17 @@ fn compatibility_on_a_large_grid() {
         "truck, cached",
         "tt:vehicle ex:truck ; tt:rules ex:roadRules ;",
     );
+    // The same rules one by one, as a choice of rules and penalties need them (#944).
+    let graded = |penalty: &str| {
+        format!(
+            "tt:vehicle ex:truck ; tt:rules ex:roadRules . VALUES (?rule ?fail) {{
+                (ex:weightRule {penalty}) (ex:heightRule {penalty}) (ex:lengthRule {penalty}) }}
+             [] pgr:directed false ;"
+        )
+    };
+    time("truck, rule by rule, first", &graded("UNDEF"));
+    time("truck, penalties, first", &graded("5"));
+    time("truck, other penalties", &graded("7"));
     time(
         "truck, ch, first",
         "tt:vehicle ex:truck ; tt:rules ex:roadRules ; tt:engine \"ch\" ;",

@@ -48,8 +48,7 @@ pub(crate) enum Projection {
 pub(crate) struct Registry {
     code: u16,
     proj: &'static proj4rs::Proj,
-    /// The central meridian of a Mercator or equidistant cylindrical projection
-    /// ([`stretched_from`]).
+    /// The central meridian of a cylindrical projection or Equal Earth ([`stretched_from`]).
     stretched_from: Option<f64>,
 }
 
@@ -150,7 +149,7 @@ fn registry(code: u32) -> Option<Registry> {
         // Leaked: at most one per code of the registry, kept for the process.
         let proj = &*Box::leak(Box::new(proj4rs::Proj::from_proj_string(&proj4).ok()?));
         let param = |name: &str| proj4.split_whitespace().find_map(|w| w.strip_prefix(name));
-        let stretched_from = matches!(param("+proj="), Some("merc" | "eqc"))
+        let stretched_from = matches!(param("+proj="), Some("merc" | "eqc" | "cea" | "eqearth"))
             .then(|| param("+lon_0=").and_then(|v| v.parse().ok()).unwrap_or(0.0));
         Some(Registry {
             code,
@@ -482,8 +481,9 @@ pub(crate) fn projection(crs: &Crs) -> Option<Projection> {
 
 /// The central meridian of a projection of the whole world whose unit is a metre near the
 /// equator only: Mercator in any form (Web Mercator, World Mercator), 1.6 of them to a metre
-/// on the ground in Brussels, and equidistant cylindrical, 1.6 from west to east there. `None`
-/// for any other CRS.
+/// on the ground in Brussels, equidistant cylindrical, 1.6 from west to east there, and the
+/// equal-area ones, cylindrical (EPSG:6933, 1.4) and Equal Earth (EPSG:8857) (#2262). `None` for
+/// any other CRS.
 pub(crate) fn stretched_from(crs: &Crs) -> Option<f64> {
     if !matches!(crs, Crs::Other(_)) {
         return None;
@@ -496,8 +496,9 @@ pub(crate) fn stretched_from(crs: &Crs) -> Option<f64> {
 }
 
 /// Whether a measure in metres of a geometry in `crs` is taken on the ground, as for
-/// longitude and latitude, and not in the plane: in Mercator, whatever its form, and
-/// equidistant cylindrical (#1795, #2054).
+/// longitude and latitude, and not in the plane: in Mercator, whatever its form, in
+/// equidistant cylindrical (#1795, #2054), and in the equal-area projections of the world
+/// (#2262).
 pub fn is_measured_on_the_ground(crs: &Crs) -> bool {
     stretched_from(crs).is_some()
 }
@@ -506,6 +507,53 @@ pub fn is_measured_on_the_ground(crs: &Crs) -> bool {
 /// its ordinate `y`; NaN past a pole.
 pub fn ground_latitude(crs: &Crs, y: f64) -> f64 {
     projection(crs).map_or(f64::NAN, |p| inverse(p, Coord { x: 0.0, y }).y)
+}
+
+/// The most units of a CRS [measured on the ground](is_measured_on_the_ground) that a metre
+/// takes, in any direction, at latitude `lat` (degrees) or nearer the equator: 1/cos(latitude)
+/// times 1 in Mercator, 1.155 in the cylindrical equal-area projections (true at 30 degrees)
+/// and at most 1.21 in Equal Earth (at its edges), by pyproj's `get_factors`, with 1% more for
+/// the ellipsoid.
+pub fn most_units_per_metre(crs: &Crs, lat: f64) -> f64 {
+    let flat = matches!(
+        projection(crs),
+        Some(Projection::WebMercator | Projection::EquidistantCylindrical)
+    );
+    (if flat { 1.01 } else { 1.23 }) / lat.to_radians().cos()
+}
+
+/// The vertical system that the heights of `crs` are in, as far as its definition names one:
+/// that of a compound CRS (`VERT_CS[…]` with its datum and unit), or the ellipsoid for
+/// EPSG:4937. `None` for a two-dimensional CRS, which says nothing of heights.
+fn heights_of(crs: &Crs) -> Option<&'static str> {
+    match crs {
+        Crs::Epsg4937 => Some("ellipsoid"),
+        Crs::Other(iri) => {
+            let wkt = registry_def(iri.strip_prefix(EPSG)?.parse().ok()?)?.2;
+            let vertical = &wkt[wkt.find("VERT_CS[")?..];
+            // Without the code of the compound CRS around it.
+            Some(
+                vertical
+                    .rsplit_once(",AUTHORITY[")
+                    .map_or(vertical, |v| v.0),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// [`transform_geom_rounded`] for a query that asks for it (`geof:transform`,
+/// `st:ST_Transform`): the heights of `g` are copied, so when the two CRSs measure them from
+/// different surfaces, that is noted for the query's user (#2282).
+pub(crate) fn transform_for_query(g: &Geom, to: &Crs, decimals: Option<i32>) -> Option<Geom> {
+    if g.zm.as_ref().is_some_and(|zm| zm.has_z)
+        && g.crs != *to
+        && let (Some(a), Some(b)) = (heights_of(&g.crs), heights_of(to))
+        && a != b
+    {
+        crate::mixed::heights_copied(&g.crs, to);
+    }
+    transform_geom_rounded(g, to, decimals)
 }
 
 /// Metres in one unit of a projected CRS's coordinates: 1 for the projections computed here,
@@ -522,6 +570,16 @@ pub fn metres_per_unit(crs: &Crs) -> Option<f64> {
         Projection::National(at) => proj4_metres_per_unit(crate::national::NATIONAL[at].proj4),
         Projection::Registry(r) => proj4_metres_per_unit(&registry_def(r.code.into())?.1),
     }
+}
+
+/// [`metres_per_unit`] for a measure in metres; a projected CRS without one is noted for the
+/// query's user (#2248).
+pub(crate) fn metres_or_note(crs: &Crs) -> Option<f64> {
+    let metres = metres_per_unit(crs);
+    if metres.is_none() && !crs.is_geographic() {
+        crate::mixed::unmeasured(crs);
+    }
+    metres
 }
 
 /// Metres in the unit of a PROJ.4 definition: its `+to_meter`, else the unit `+units` names

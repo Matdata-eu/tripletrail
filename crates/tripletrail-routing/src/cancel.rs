@@ -37,6 +37,15 @@ impl Budget {
         })
     }
 
+    /// Whether `bytes` fit next to what is held; if not, it is over.
+    fn has_room(&self, bytes: usize) -> bool {
+        let fits = self.held.load(Ordering::Relaxed).saturating_add(bytes) <= self.limit;
+        if !fits {
+            self.over.store(true, Ordering::Relaxed);
+        }
+        fits
+    }
+
     /// Whether the results went past the limit, so that the work stopped.
     pub fn is_over(&self) -> bool {
         self.over.load(Ordering::Relaxed)
@@ -66,8 +75,14 @@ impl Control {
         }
     }
 
-    fn says_stop(&self) -> bool {
+    /// Whether the work should stop: for work that takes the control itself to other threads.
+    pub fn says_stop(&self) -> bool {
         (self.check)() || self.budget.as_ref().is_some_and(|b| b.is_over())
+    }
+
+    /// [`fits`] for such work: whether to go on, and hold `bytes` next to what is kept.
+    pub fn may_hold(&self, bytes: usize) -> bool {
+        self.budget.as_ref().is_none_or(|b| b.has_room(bytes)) && !self.says_stop()
     }
 }
 
@@ -104,18 +119,25 @@ pub fn current() -> Option<Control> {
 /// can sit in an inner loop; once it said yes, stays yes until the scope ends.
 #[inline]
 pub fn stopped() -> bool {
+    stopped_after(1)
+}
+
+/// [`stopped`] for a step that costs as much as `work` small ones, such as a comparison of two
+/// geometries with that many vertices: the check is called after about as much work either way.
+#[inline]
+pub fn stopped_after(work: usize) -> bool {
     if STOPPED.with(Cell::get) {
         return true;
     }
-    let n = COUNT.with(|c| {
-        let n = c.get().wrapping_add(1);
-        c.set(n);
-        n
+    let due = COUNT.with(|c| {
+        let n = c
+            .get()
+            .saturating_add(u32::try_from(work).unwrap_or(u32::MAX));
+        let due = n >= EVERY;
+        c.set(if due { 0 } else { n });
+        due
     });
-    if !n.is_multiple_of(EVERY) {
-        return false;
-    }
-    stopped_now()
+    due && stopped_now()
 }
 
 /// [`stopped`], calling the check now: for outer loops whose iterations are long.
@@ -140,6 +162,17 @@ pub fn hold(bytes: usize) -> bool {
 /// work stops. `false` once the work should stop.
 pub fn fits(bytes: usize) -> bool {
     count(bytes, false)
+}
+
+/// How many bytes fit in the budget next to what is kept, for a choice between two ways to work.
+pub fn room() -> usize {
+    CONTROL.with(|c| {
+        let control = c.borrow();
+        let budget = control.as_ref().and_then(|c| c.budget.as_ref());
+        budget.map_or(usize::MAX, |b| {
+            b.limit.saturating_sub(b.held.load(Ordering::Relaxed))
+        })
+    })
 }
 
 fn count(bytes: usize, keep: bool) -> bool {

@@ -1,5 +1,7 @@
+use crate::held::{self, Ended, HeldRows};
 use crate::network::{
-    BuildStats, Constrained, Network, NetworkCache, Renewed, edge_key, number, predicates_read,
+    BuildStats, Constrained, Grades, Network, NetworkCache, Renewed, edge_key, number,
+    predicates_read,
 };
 use crate::request::{EdgeSource, PgrFunction, Request, written};
 use crate::tables::{self, Row, Rows, View, go_on};
@@ -147,6 +149,9 @@ pub struct QueryStats {
     /// validating the focus nodes, filtering the graph (and customizing the hierarchy for
     /// it); zero when cached.
     pub constraint: Duration,
+    /// How many compatibility rules were checked one by one for it: those whose results the
+    /// network did not have yet (#944).
+    pub rules_checked: usize,
     /// Shortest-path search time.
     pub search: Duration,
     pub result_rows: usize,
@@ -282,10 +287,15 @@ impl PgrService {
         Ok(())
     }
 
-    /// The same service, with its algorithms stopping once `token` is cancelled: the
-    /// SERVICE call then fails with [`PgrError::Cancelled`].
+    /// The same service, with its algorithms and its sub-selects stopping once `token` is
+    /// cancelled: the SERVICE call then fails with [`PgrError::Cancelled`]. The sub-selects
+    /// also keep to the token's memory limit.
     pub fn with_cancellation_token(&self, token: CancellationToken) -> Self {
+        let (evaluator, stop) = (Arc::clone(&self.evaluator), token.clone());
         Self {
+            // Every sub-select's evaluator comes from here, also those that networks and
+            // shape filters make.
+            evaluator: Arc::new(move || evaluator().with_cancellation_token(stop.clone())),
             cancellation: Some(token),
             ..self.clone()
         }
@@ -370,6 +380,7 @@ impl PgrService {
             pattern,
             directed,
             prefix,
+            &HeldRows::new(self.cancellation.as_ref()),
         )?;
         Ok(Renewed::Changed(Box::new(built)))
     }
@@ -394,6 +405,7 @@ impl PgrService {
         if built {
             self.cache.fit(network);
         }
+        shapes::tell(filtered.unused_rules.as_deref());
         Ok(Some((filtered, built)))
     }
 
@@ -406,7 +418,7 @@ impl PgrService {
         dataset: Option<&QueryDataset>,
     ) -> Result<Option<Literal>, PgrError> {
         let lookup = format!("SELECT ?q WHERE {{ {subject} <{predicate}> ?q }} LIMIT 1");
-        let mut prepared = SparqlEvaluator::new()
+        let mut prepared = (self.evaluator)()
             .parse_query(&lookup)
             .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
         if let Some(d) = dataset {
@@ -453,7 +465,9 @@ impl PgrService {
             Ok(_) => Err(PgrError::Request(format!(
                 "tt:edgeQuery of {iri} must be a SELECT"
             ))),
-            Err(e) => Err(PgrError::EdgeQuery(Box::new(e))),
+            Err(e) => Err(PgrError::Request(format!(
+                "tt:edgeQuery of {iri} cannot be read: {e}"
+            ))),
         }
     }
 
@@ -500,9 +514,12 @@ impl PgrService {
         let mut list = Vec::new();
         // Rows of the per-position shape, grouped by ?id.
         let mut sequences: std::collections::BTreeMap<String, Sequence> = Default::default();
+        let held = HeldRows::new(self.cancellation.as_ref());
         for solution in solutions {
             let solution = solution.map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             let values = solution.values();
+            held.add_row(values)
+                .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             if let Some(p) = path {
                 let Some(Term::Literal(l)) = &values[p] else {
                     continue;
@@ -576,9 +593,12 @@ impl PgrService {
         };
         let (pid, edge, fraction) = (position("pid")?, position("edge")?, position("fraction")?);
         let mut points = Vec::new();
+        let held = HeldRows::new(self.cancellation.as_ref());
         for solution in solutions {
             let solution = solution.map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             let values = solution.values();
+            held.add_row(values)
+                .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             let (Some(p), Some(e), Some(f)) = (&values[pid], &values[edge], &values[fraction])
             else {
                 continue;
@@ -610,10 +630,14 @@ impl PgrService {
             unreachable!()
         };
         let variables = solutions.variables().to_vec();
+        let held = HeldRows::new(self.cancellation.as_ref());
         let mut rows = Vec::new();
         for solution in solutions {
             let solution = solution.map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
-            rows.push(solution.values().to_vec());
+            let row = solution.values().to_vec();
+            held.add_row(&row)
+                .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
+            rows.push(row);
         }
         Ok((variables, rows))
     }
@@ -891,10 +915,10 @@ impl PgrService {
     ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
         let (network, cache_hit) = self.network(request)?;
         let filtered = self.filtered(&network, request)?;
-        let disabled = filtered.as_ref().map(|(c, _)| c.disabled.as_slice());
+        let filter = filtered.as_ref().map(|(c, _)| &**c);
         let names: Vec<String> = request.outputs.iter().map(|(n, _)| n.clone()).collect();
         let start = Instant::now();
-        let table = crate::pareto::pareto_table(request, &network, disabled, &names)?;
+        let table = crate::pareto::pareto_table(request, &network, filter, &names)?;
         *self.stats.lock_unpoisoned() = QueryStats {
             cache_hit,
             build: network.stats,
@@ -938,6 +962,8 @@ impl PgrService {
         route.vehicle = None;
         route.given.clear();
         route.rules = None;
+        route.rule_choice = None;
+        route.chosen = None;
         route.limit = None;
         let agg = if via {
             Column::RouteAggCost
@@ -982,6 +1008,10 @@ impl PgrService {
             None => (None, false),
         };
         let disabled = constrained.as_ref().map(|c| c.disabled.as_slice());
+        let rules_checked = match &constrained {
+            Some(c) if built => c.rules_checked,
+            _ => 0,
+        };
         let mut constraint = match &constrained {
             Some(c) if built => c.build,
             _ => Duration::ZERO,
@@ -1000,7 +1030,11 @@ impl PgrService {
         let graph: &Graph = match (&constrained, &request.points) {
             (Some(c), None) => &c.graph,
             (Some(c), Some(_)) => {
-                masked = g.graph.without_edges(&c.disabled);
+                let left = g.graph.without_edges(&c.disabled);
+                masked = match c.grades.as_ref().and_then(|g| g.penalties.as_ref()) {
+                    Some(penalties) => left.with_penalties(penalties),
+                    None => left,
+                };
                 &masked
             }
             (None, _) => &g.graph,
@@ -1051,6 +1085,7 @@ impl PgrService {
             .collect();
 
         let mut w = Writer::new(&network, g, columns, &point_list);
+        w.grades = constrained.as_ref().and_then(|c| c.grades.as_ref());
         let search_start = Instant::now();
         let mut rows = Rows::default();
         let none = Extra::default();
@@ -1078,7 +1113,7 @@ impl PgrService {
                             .flatten()
                         {
                             if p.start_vid != p.end_vid {
-                                w.path(&mut rows, &p, 1, 0.0, &none);
+                                w.path(&mut rows, &w.own_costs(p), 1, 0.0, &none);
                             }
                         }
                     }
@@ -1156,10 +1191,10 @@ impl PgrService {
                         for &(t, _) in &ends {
                             go_on()?;
                             for (i, p) in ksp(graph, a, s, t, request.k, request.heap_paths)
-                                .iter()
+                                .into_iter()
                                 .enumerate()
                             {
-                                w.path(&mut rows, p, i as i64 + 1, 0.0, &none);
+                                w.path(&mut rows, &w.own_costs(p), i as i64 + 1, 0.0, &none);
                             }
                         }
                     }
@@ -1181,10 +1216,10 @@ impl PgrService {
                         for &(t, _) in &ends {
                             go_on()?;
                             for (i, p) in alternative_routes(graph, a, s, t, &wanted)
-                                .iter()
+                                .into_iter()
                                 .enumerate()
                             {
-                                w.path(&mut rows, p, i as i64 + 1, 0.0, &none);
+                                w.path(&mut rows, &w.own_costs(p), i as i64 + 1, 0.0, &none);
                             }
                         }
                     }
@@ -1245,8 +1280,9 @@ impl PgrService {
                         legs.extend(leg);
                     }
                     let mut route = 0.0;
-                    for (i, p) in legs.iter().enumerate() {
-                        w.path(&mut rows, p, i as i64 + 1, route, &none);
+                    for (i, p) in legs.into_iter().enumerate() {
+                        let p = w.own_costs(p);
+                        w.path(&mut rows, &p, i as i64 + 1, route, &none);
                         route += p.total_cost();
                     }
                 }
@@ -1695,6 +1731,7 @@ impl PgrService {
             build: network.stats,
             contraction,
             constraint,
+            rules_checked,
             search,
             result_rows: rows.len(),
         };
@@ -1945,6 +1982,8 @@ struct Writer<'a> {
     /// One row per path (only path-level columns were asked for) instead of one per step.
     per_path: bool,
     seq: i64,
+    /// What the rules say of the edges, and add to their costs (#944).
+    grades: Option<&'a Grades>,
 }
 
 impl<'a> Writer<'a> {
@@ -1987,7 +2026,34 @@ impl<'a> Writer<'a> {
             points,
             per_path,
             seq: 0,
+            grades: None,
         }
+    }
+
+    /// `p`, found on costs with penalties, with the costs of the edge set itself.
+    fn own_costs(&self, mut p: Path) -> Path {
+        let Some(penalties) = self.grades.and_then(|g| g.penalties.as_ref()) else {
+            return p;
+        };
+        let mut agg = 0.0;
+        for i in 0..p.steps.len() {
+            let next = p.steps.get(i + 1).map(|s| s.node);
+            let step = &mut p.steps[i];
+            step.agg_cost = agg;
+            if let (Some(edge), Some(next)) = (step.edge, next) {
+                // The penalty raises all arcs of an edge alike: the cheapest is still the one.
+                step.cost = self
+                    .g
+                    .graph
+                    .arcs(step.node)
+                    .filter(|&(head, _, e)| head == next && e == edge)
+                    .map(|(_, cost, _)| cost)
+                    .min_by(f64::total_cmp)
+                    .unwrap_or(step.cost / (1.0 + penalties[edge as usize]));
+                agg += step.cost;
+            }
+        }
+        p
     }
 
     /// The geometry of edge `edge` from vertex `from` to vertex `to` (either end, or a point
@@ -2093,6 +2159,15 @@ impl<'a> Writer<'a> {
                     Column::Time => x.time.map(|(t, dt)| time::literal(t + step.agg_cost, dt)),
                     Column::CoarseEdge => x.coarse?.get(&step.edge?).cloned(),
                     Column::Corridor => x.corridor.map(|b| Literal::from(b).into()),
+                    Column::Penalty => {
+                        let sums = self.grades.and_then(|g| g.penalties.as_ref());
+                        let penalty = step.edge.zip(sums).map_or(0.0, |(e, s)| s[e as usize]);
+                        Some(Literal::from(step.cost * penalty).into())
+                    }
+                    Column::Result => {
+                        let result = self.grades?.results[step.edge? as usize];
+                        Some(Literal::from(result.name()).into())
+                    }
                     Column::Pred | Column::Component | Column::Size => None,
                 }
             };
@@ -2174,10 +2249,14 @@ enum Column {
     CoarseEdge,
     /// Whether the fine route stayed in the corridor.
     Corridor,
+    /// What the rules add to the step's cost (#944).
+    Penalty,
+    /// The worst that a rule says of the step's edge.
+    Result,
 }
 
 /// The names of the result columns ([`Column::parse`]), for suggestions.
-const COLUMNS: [&str; 25] = [
+const COLUMNS: [&str; 27] = [
     "seq",
     "path_seq",
     "start_vid",
@@ -2203,6 +2282,8 @@ const COLUMNS: [&str; 25] = [
     "time",
     "coarse_edge",
     "corridor",
+    "penalty",
+    "result",
 ];
 
 impl Column {
@@ -2227,6 +2308,8 @@ impl Column {
             "time" => Self::Time,
             "coarse_edge" => Self::CoarseEdge,
             "corridor" => Self::Corridor,
+            "penalty" => Self::Penalty,
+            "result" => Self::Result,
             _ => {
                 // The nearest column, or a parameter given a variable by mistake (#467).
                 let near = tripletrail_store::names::nearest(name, COLUMNS).or_else(|| {
@@ -2250,6 +2333,16 @@ impl Column {
         if matches!(c, Self::Size) && !components {
             return Err(PgrError::Request(format!(
                 "{} is a result column of the component functions only",
+                written(name)
+            )));
+        }
+        if matches!(c, Self::Penalty | Self::Result) {
+            if function.takes_penalties() {
+                return Ok(c);
+            }
+            return Err(PgrError::Request(format!(
+                "{} is a result column of tt:route, pgr_dijkstra, pgr_dijkstraVia, pgr_KSP and \
+                 tt:alternativeRoutes only",
                 written(name)
             )));
         }
@@ -2397,23 +2490,22 @@ impl PgrService {
             let (variables, rows) = self.select(select)?;
             tables.push(bound::Table { variables, rows });
         }
-        let table = bound::table(tables);
-        if table.rows.is_empty() {
+        let tables = bound::Tables::new(tables);
+        if tables.is_empty() {
             // No values: no routes, and no search.
-            return Ok((table.variables.into(), Vec::new()));
+            return Ok((tables.variables().into(), Vec::new()));
         }
         // A request complete without the values (its vertices given as constants, or a
         // function that takes none): the variables are result columns, as they were before
         // #785, and the values only keep the rows they join with.
         if Request::parse(&rest).is_ok() {
             let (variables, rows) = self.answer(&rest)?;
-            return Ok(bound::join(&variables, rows, &table));
+            return Ok(tables.join(&variables, rows));
         }
         let triples = bound::parameter_triples(&rest, &iris);
         let bound_one = |names: &[&str]| {
             triples.iter().find(|(p, v)| {
-                local_name(p.as_str()).is_some_and(|l| names.contains(&l))
-                    && table.variables.contains(v)
+                local_name(p.as_str()).is_some_and(|l| names.contains(&l)) && tables.binds(v)
             })
         };
         // A vehicle variable (#952): one run per vehicle, each with the rows of values of that
@@ -2421,9 +2513,14 @@ impl PgrService {
         if let Some((_, v)) = bound_one(&["vehicle"]) {
             let mut variables = None;
             let mut all = Vec::new();
-            for (vehicle, rows) in bound::groups(&table, v) {
+            let bound = tables.variables();
+            let (vehicles, others) = tables.groups(v);
+            for (vehicle, rows) in vehicles {
                 let mut pattern = bound::substitute(&rest, v, &vehicle);
-                if let Some(values) = bound::values_without(&rows, v) {
+                for values in bound::values_without(&rows, v)
+                    .into_iter()
+                    .chain(others.blocks())
+                {
                     pattern = GraphPattern::Join {
                         left: Box::new(pattern),
                         right: Box::new(values),
@@ -2431,10 +2528,11 @@ impl PgrService {
                 }
                 let (vars, answers) = self.answer_bound(&pattern)?;
                 let (vars, answers) = bound::join(&vars, answers, &rows);
+                let (vars, answers) = others.join(&vars, answers);
                 variables = Some(vars);
                 all.extend(answers);
             }
-            let variables = variables.unwrap_or_else(|| table.variables.clone().into());
+            let variables = variables.unwrap_or_else(|| bound.into());
             return Ok((variables, all));
         }
         // A start and an end variable bound together are pairs: one search per start, for its
@@ -2442,13 +2540,15 @@ impl PgrService {
         if let (Some((sp, sv)), Some((ep, ev))) = (
             bound_one(&["start_vid", "root_vid", "root_vertex"]),
             bound_one(&["end_vid"]),
-        ) && let Some(pairs) = bound::pairs(&table, sv, ev)
+        ) && tables.are_pairs(sv, ev)
         {
+            let bound = tables.variables();
             let mut variables = None;
             let mut all = Vec::new();
             let mut searched = 0;
-            for (start, ends) in pairs {
-                let mut constants = vec![bound::triple(sp, start)];
+            for mut pairs in tables.pairs(sv, ev) {
+                let ends = std::mem::take(&mut pairs.ends);
+                let mut constants = vec![bound::triple(sp, pairs.start.clone())];
                 constants.extend(ends.into_iter().map(|e| bound::triple(ep, e)));
                 let (vars, rows) = self.answer(&GraphPattern::Join {
                     left: Box::new(rest.clone()),
@@ -2457,20 +2557,21 @@ impl PgrService {
                     }),
                 })?;
                 searched += rows.len();
-                let (vars, rows) = bound::join(&vars, rows, &table);
+                // With its own rows only: all of them once per start took ever longer (#2205).
+                let (vars, rows) = pairs.join(&vars, rows);
                 variables = Some(vars);
                 all.extend(rows);
             }
             // The rows the searches made, over all starts.
             self.stats.lock_unpoisoned().result_rows = searched;
-            let variables = variables.unwrap_or_else(|| table.variables.clone().into());
+            let variables = variables.unwrap_or_else(|| bound.into());
             return Ok((variables, all));
         }
         // Each parameter variable's values as constants of the same parameter; the variable
         // stays, as the result column that binds it to each row's vertex.
         let mut constants = Vec::new();
         for (predicate, variable) in &triples {
-            for value in table.values_of(variable) {
+            for value in tables.values_of(variable) {
                 constants.push(bound::triple(predicate, value));
             }
         }
@@ -2480,7 +2581,7 @@ impl PgrService {
                 patterns: constants,
             }),
         })?;
-        Ok(bound::join(&variables, rows, &table))
+        Ok(tables.join(&variables, rows))
     }
 
     fn answer(
@@ -2525,14 +2626,19 @@ impl PgrService {
         &self,
         request: &Request,
     ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
-        let ran = match &request.vehicle_values {
-            None => self.run(request),
-            Some(values) => {
+        let ran = if request.vehicle_values.is_none() && request.rule_choice.is_none() {
+            self.run(request)
+        } else {
+            let mut request = request.clone();
+            if let Some(values) = &request.vehicle_values {
                 let (variables, rows) = self.select(values)?;
-                let mut request = request.clone();
                 request.give(&variables, rows)?;
-                self.run(&request)
             }
+            if let Some(rules) = &request.rule_choice {
+                let (variables, rows) = self.select(rules)?;
+                request.choose(&variables, rows)?;
+            }
+            self.run(&request)
         };
         // A stopped algorithm returns what it had so far: never answer with that.
         if cancel::stopped_now() {
@@ -2541,41 +2647,14 @@ impl PgrService {
         ran
     }
 
-    /// The most memory, in bytes, the results of one request may take: the lower of the
-    /// query's own limit and the process's, or the default of the id joins with neither.
-    fn memory_limit(&self) -> usize {
-        let query = self
-            .cancellation
-            .as_ref()
-            .map(CancellationToken::memory_limit)
-            .filter(|&bytes| bytes > 0);
-        match (query, tripletrail_store::memory_limit()) {
-            (Some(query), Some(process)) => query.min(process),
-            (Some(limit), None) | (None, Some(limit)) => limit,
-            (None, None) => tripletrail_store::join_memory(),
-        }
-    }
-
     /// Runs `f`, whose algorithms stop once the query is cancelled or what they found takes
-    /// more than [`Self::memory_limit`], and says which it was.
+    /// more than the query's memory limit, and says which it was.
     fn within_limits<T>(&self, f: impl FnOnce() -> Result<T, PgrError>) -> Result<T, PgrError> {
-        let token = self.cancellation.clone();
-        let cancelled = move || token.as_ref().is_some_and(CancellationToken::is_cancelled);
-        if cancelled() {
-            return Err(PgrError::Cancelled);
+        match held::within_limits(self.cancellation.as_ref(), f) {
+            Ok(ran) => ran,
+            Err(Ended::Cancelled) => Err(PgrError::Cancelled),
+            Err(Ended::Memory(limit)) => Err(PgrError::Memory(limit)),
         }
-        let limit = self.memory_limit();
-        let budget = cancel::Budget::new(limit);
-        let control =
-            cancel::Control::new(Arc::new(cancelled.clone())).with_budget(Arc::clone(&budget));
-        let ran = cancel::scope(Some(control), f);
-        if budget.is_over() {
-            return Err(PgrError::Memory(limit));
-        }
-        if cancelled() {
-            return Err(PgrError::Cancelled);
-        }
-        ran
     }
 }
 

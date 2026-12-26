@@ -105,7 +105,8 @@ Windows (x86_64), so it needs no Rust. `pip install "tripletrail[rdflib]"` adds 
 store plugin. On another platform, build it from a checkout of the repository instead (it needs
 Rust): `pip install ./python`.
 
-See [the Python package](../../python/README.md) for what it offers.
+The package has type hints, so your editor completes and checks calls. See
+[the Python package](../../python/README.md) for what it offers.
 
 ## What you have now
 

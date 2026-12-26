@@ -132,13 +132,65 @@ pub(crate) fn schemas_bytes(cache: &SchemaCache) -> usize {
         .sum()
 }
 
+/// How deep the brackets of a request may nest. The parser calls itself for each level, and
+/// only counts the levels of selections, after it has read them all.
+const MAX_NESTING: usize = 200;
+
+/// Refuses a request whose brackets nest deeper than [`MAX_NESTING`], before it is parsed.
+/// Brackets in strings and comments do not count.
+fn check_nesting(query: &str) -> Result<(), HttpError> {
+    let b = query.as_bytes();
+    let (mut depth, mut i) = (0usize, 0);
+    while i < b.len() {
+        match b[i] {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                if depth > MAX_NESTING {
+                    return Err(HttpError::bad_request(format!(
+                        "The query nests more than {MAX_NESTING} levels deep"
+                    )));
+                }
+            }
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'#' => {
+                while i < b.len() && !matches!(b[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+            }
+            b'"' if b[i..].starts_with(b"\"\"\"") => {
+                let mut end = i + 3;
+                while end < b.len() && !b[end..].starts_with(b"\"\"\"") {
+                    // `\"""` is the only escape of a block string.
+                    end += if b[end..].starts_with(b"\\\"\"\"") {
+                        4
+                    } else {
+                        1
+                    };
+                }
+                // One that is not closed is read as an empty string and what follows it.
+                i = if end < b.len() { end + 2 } else { i + 1 };
+            }
+            b'"' => {
+                i += 1;
+                // A string ends with its line, also one that is not closed.
+                while i < b.len() && !matches!(b[i], b'"' | b'\n' | b'\r') {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 /// Reads a GraphQL request: `GET ?query=&variables=&operationName=`, or `POST` with a JSON
 /// body (`application/json`) or the query itself (`application/graphql`).
 pub(crate) fn read_request(
     params: &Params,
     body: Option<(&str, &[u8])>,
 ) -> Result<GraphQlRequest, HttpError> {
-    Ok(match body {
+    let request: GraphQlRequest = match body {
         Some((kind, bytes)) if kind.starts_with("application/graphql") => (
             String::from_utf8(bytes.to_vec())
                 .map_err(|_| HttpError::bad_request("The query is not UTF-8"))?,
@@ -179,7 +231,9 @@ pub(crate) fn read_request(
                 params.get("operationName").map(str::to_owned),
             )
         }
-    })
+    };
+    check_nesting(&request.0)?;
+    Ok(request)
 }
 
 /// A GraphQL request: its query, variables and operation name.
@@ -607,6 +661,18 @@ fn make_schema(sets: &Sets) -> Result<Schema, async_graphql::dynamic::SchemaErro
         mutation = mutations(mutation, set, &type_name);
     }
     let any_set = !sets.is_empty();
+    // GraphQL has no type without fields: a dataset with no class yet still answers
+    // introspection and `__typename`, so that clients and the web UI can connect (#2222).
+    if !any_set {
+        query = query.field(
+            GqlField::new("_empty", TypeRef::named(TypeRef::BOOLEAN), |_| {
+                FieldFuture::new(async { Ok(Some(async_graphql::Value::from(true))) })
+            })
+            .description(
+                "The dataset has no class with records yet: it gets its fields with its first typed data",
+            ),
+        );
+    }
     let mut builder = Schema::build("Query", any_set.then_some("Mutation"), None)
         .register(query)
         .register(Scalar::new("JSON").description(
@@ -1361,7 +1427,37 @@ fn replace(
 
 #[cfg(test)]
 mod tests {
-    use super::{name, plural};
+    use super::{MAX_NESTING, check_nesting, name, plural};
+
+    #[test]
+    fn deep_requests_are_refused() {
+        let deep = |n: usize| "[".repeat(n);
+        assert!(check_nesting(&deep(MAX_NESTING)).is_ok());
+        assert!(check_nesting(&deep(MAX_NESTING + 1)).is_err());
+        assert!(check_nesting(&"[]".repeat(MAX_NESTING + 1)).is_ok());
+        let d = deep(MAX_NESTING + 1);
+        // Brackets in strings and comments do not count.
+        for text in [
+            format!("\"{d}\""),
+            format!("\"\\\"{d}\""),
+            format!("\"\"\"\n{d}\\\"\"\"{d}\"\"\""),
+            format!("#{d}\n"),
+        ] {
+            assert!(check_nesting(&text).is_ok(), "{}", &text[..8]);
+        }
+        // What follows a string or a comment does, also after quotes that close nothing.
+        for start in [
+            "\"\"",
+            "\"a\"",
+            "\"\"\"a\"\"\"",
+            "\"\"\"\"",
+            "\"a\n",
+            "#\"\n",
+            "#\r",
+        ] {
+            assert!(check_nesting(&format!("{start}{d}")).is_err(), "{start}");
+        }
+    }
 
     #[test]
     fn names() {

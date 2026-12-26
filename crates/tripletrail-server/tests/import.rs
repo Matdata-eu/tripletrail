@@ -2,10 +2,25 @@
 //! CONSTRUCT, its preview, and running it into a named graph; writers only.
 
 use serde_json::Value;
+use std::cell::RefCell;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use tripletrail::Engine;
 use tripletrail_server::{Options, Server};
 
+/// The server keeps the 16 uploads used last, in one list for the process. Tests side by side
+/// would push each other's out (#2341), so one runs at a time, until its thread ends.
+fn take_turns() {
+    static TURN: Mutex<()> = Mutex::new(());
+    thread_local! {
+        static MINE: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+    }
+    MINE.with_borrow_mut(|mine| {
+        mine.get_or_insert_with(|| TURN.lock().unwrap_or_else(PoisonError::into_inner));
+    });
+}
+
 fn start() -> String {
+    take_turns();
     let server = Server::bind(
         "127.0.0.1:0",
         vec![("kg".to_owned(), Engine::new_tripletrail())],
@@ -221,6 +236,7 @@ fn callers_limited_to_some_graphs_cannot_import() {
             &b"<urn:secret> { <urn:a> <urn:p> \"secret\" }\n<urn:release> { <urn:a> <urn:p> \"release\" }"[..],
         )
         .unwrap();
+    take_turns();
     let server = Server::bind(
         "127.0.0.1:0",
         [("kg".to_owned(), engine)],
@@ -689,6 +705,7 @@ fn the_store_refuses_an_import_past_the_grants_at_commit() {
             &b"<urn:release> { <urn:a> <urn:p> \"release\" }"[..],
         )
         .unwrap();
+    take_turns();
     let server = Server::bind(
         "127.0.0.1:0",
         [("kg".to_owned(), engine)],
@@ -779,6 +796,60 @@ fn a_semicolon_file_has_its_columns() {
             "{body}"
         );
     }
+}
+
+/// #2051: a CSV file that is not in UTF-8 is read as Windows-1252, which holds Latin-1, and the
+/// query it drafts says so.
+#[test]
+fn a_csv_file_in_windows_1252() {
+    let base = start();
+    let csv = b"id;name;l\xe4nge\n1;Li\xe8ge;1,5\n2;K\xf6ln \x80;2,5\n";
+    let (code, body) = post(&base, "/kg/import?name=win.csv", csv);
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        upload["options"],
+        "csv.headers=true,csv.delimiter=;,charset=windows-1252"
+    );
+    assert!(
+        upload["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("l\u{e4}nge"),
+        "{body}"
+    );
+    let query = upload["query"].as_str().unwrap();
+    let lines = lifted(&base, upload["id"].as_str().unwrap(), query, "urn:g").join("\n");
+    assert!(lines.contains("\"Li\u{e8}ge\""), "{lines}");
+    assert!(lines.contains("\"K\u{f6}ln \u{20ac}\""), "{lines}");
+
+    // Named by hand: another name of it, UTF-8, and one that is not read.
+    let read = |charset: &str| {
+        let options = format!("csv.headers=true,csv.delimiter=%253B,charset={charset}");
+        post(
+            &base,
+            &format!("/kg/import?name=win.csv&options={options}"),
+            csv,
+        )
+    };
+    let (code, body) = read("ISO-8859-1");
+    assert!(code == 201 && body.contains("Li\u{e8}ge"), "{body}");
+    let (code, body) = read("utf-8");
+    assert_eq!(code, 422, "{body}");
+    assert!(
+        body.contains("CSV line 1: the file is not in UTF-8"),
+        "{body}"
+    );
+    let (code, body) = read("utf-16");
+    assert_eq!(code, 422, "{body}");
+    assert!(body.contains("UTF-8, windows-1252 or ISO-8859-1"), "{body}");
+    // A file in UTF-8 has no such option.
+    let (_, body) = post(
+        &base,
+        "/kg/import?name=a.csv",
+        "name\nLi\u{e8}ge\n".as_bytes(),
+    );
+    assert!(!body.contains("charset="), "{body}");
 }
 
 /// A zip of the Shapefiles `tracks` and `platforms`.
@@ -1046,28 +1117,81 @@ fn geojson_features_are_named_by_their_id_or_place() {
     );
 }
 
-/// #2014: numbers with a decimal comma stay text, and the answer names their columns.
+/// #2100: numbers with a decimal comma are read as numbers, and the answer names their columns;
+/// they stay text when the request says that the point is the decimal sign (#2014).
 #[test]
-fn a_csv_file_with_decimal_commas_gives_a_warning() {
-    let base = start();
+fn a_csv_file_with_decimal_commas() {
     let file = b"code;road;km;max_height;max_ton\nB1;N201;23,689;4,0;45\nB2;N202;7;;40\n";
-    let upload = imported(&base, "/kg/import?name=b.csv", file);
-    let warnings = upload["warnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 1, "{upload}");
-    let warning = warnings[0].as_str().unwrap();
+    for (sign, said, value) in [
+        ("", "they are read as numbers, 23,689 as 23.689", "23.689"),
+        ("&decimal=point", "they stay text", "23,689"),
+    ] {
+        let base = start();
+        let upload = imported(&base, &format!("/kg/import?name=b.csv{sign}"), file);
+        assert_eq!(
+            upload["decimal"],
+            if sign.is_empty() { "comma" } else { "point" }
+        );
+        let warnings = upload["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{upload}");
+        let warning = warnings[0].as_str().unwrap();
+        assert!(
+            warning.starts_with("Numbers with a decimal comma in km and max_height: ")
+                && warning.contains(said),
+            "{warning}"
+        );
+        let all = triples(&base);
+        assert!(
+            all.iter()
+                .any(|t| t.starts_with("b/b/B1,b/km,") && t.contains(value)),
+            "{all:#?}"
+        );
+    }
+    // Chosen by hand, also between commas; a column with points too stays text.
+    let base = start();
+    let file = b"id,n,m\nA,\"1,234\",\"2,5\"\nB,7,1.234\n";
+    let upload = imported(&base, "/kg/import?name=d.csv&decimal=comma", file);
+    let query = upload["query"].as_str().unwrap();
+    assert_eq!(query.matches("REPLACE(").count(), 1, "{query}");
     assert!(
-        warning.starts_with("Numbers with a decimal comma in km and max_height: they stay text")
-            && warning.contains("23.689 for 23,689"),
-        "{warning}"
+        triples(&base)
+            .iter()
+            .any(|t| t.starts_with("d/d/A,d/m,") && t.contains("2,5")),
+    );
+    let (code, body) = post(&base, "/kg/import?name=d.csv&decimal=x", file);
+    assert_eq!(code, 400, "{body}");
+    // Points between thousands are left out (#2279).
+    let base = start();
+    let file = b"id;name;len\nA1;x;1,5\nA2;z;2.000\nA3;y;1.234,56\n";
+    let upload = imported(&base, "/kg/import?name=t.csv", file);
+    assert_eq!(
+        upload["warnings"],
+        serde_json::json!([
+            "Numbers with a decimal comma in len: they are read as numbers, 1.234,56 as 1234.56."
+        ])
     );
     let all = triples(&base);
-    assert!(
-        all.iter()
-            .any(|t| t.starts_with("b/b/B1,b/km,") && t.contains("23,689")),
-        "{all:#?}"
+    for value in ["A1,t/len,1.5", "A2,t/len,2000", "A3,t/len,1234.56"] {
+        assert!(all.contains(&format!("t/t/{value}")), "{value}: {all:#?}");
+    }
+    // Between commas, a number that is no thousand gives the note, and the text stays.
+    let base = start();
+    let file = b"id,name,len\nA1,x,\"1,5\"\nA2,z,\"2,25\"\n";
+    let upload = imported(&base, "/kg/import?name=q.csv", file);
+    assert_eq!(upload["decimal"], "point");
+    assert_eq!(
+        upload["warnings"],
+        serde_json::json!([
+            "Numbers with a decimal comma in len: they stay text, so they cannot be compared or \
+             added up. Choose the comma as the decimal sign to read 1,5 as 1.5."
+        ])
     );
     // Between commas it may be a thousand; other text is no number.
-    for file in ["id,n\nA,\"1,234\"\n", "id;n\nA;1,5\nB;n/a\n"] {
+    for file in [
+        "id,n\nA,\"1,234\"\n",
+        "id;n\nA;1,5\nB;n/a\n",
+        "id,n\nA,\"x, y\"\nB,\"1,5\"\n",
+    ] {
         let base = start();
         let upload = imported(&base, "/kg/import?name=c.csv", file.as_bytes());
         assert_eq!(upload["warnings"], serde_json::json!([]), "{file}");
@@ -1322,6 +1446,139 @@ fn xml_names_in_namespaces_are_drafted() {
     );
 }
 
+/// #2209: a file goes into the default graph, where the pages and the search read it; the classes of
+/// one in a graph of its own say where their records are.
+#[test]
+fn a_file_goes_into_the_default_graph_or_one_of_its_own() {
+    let classes = |base: &str| -> Value {
+        let answer = ureq::get(&format!("{base}/kg/search/classes"))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let class = &answer["classes"][0];
+        serde_json::json!([class["title"], class["count"], class["graphs"]])
+    };
+    let file = b"id,name\nA,one\nB,two\n";
+    for (target, graph, named, found) in [
+        (
+            "graph=default",
+            "default",
+            false,
+            serde_json::json!(["Things", 2, null]),
+        ),
+        (
+            "default",
+            "default",
+            false,
+            serde_json::json!(["Things", 2, null]),
+        ),
+        (
+            "graph=urn:import:things",
+            "urn:import:things",
+            true,
+            serde_json::json!(["Things", 0, ["urn:import:things"]]),
+        ),
+    ] {
+        let base = start();
+        let mut before = 0;
+        for round in 0..2 {
+            let (code, body) = post(&base, "/kg/import?name=things.csv", file);
+            assert_eq!(code, 201, "{body}");
+            let upload: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(upload["namedGraphs"], named && round == 1, "{target}");
+            assert_eq!(upload["unionDefaultGraph"], false);
+            let id = upload["id"].as_str().unwrap();
+            let query = upload["query"].as_str().unwrap();
+            let run = format!("/kg/import/{id}/run");
+            let (code, body) = post(&base, &format!("{run}?{target}"), query.as_bytes());
+            assert_eq!(code, 200, "{body}");
+            let ran: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(ran["graph"], graph, "{ran}");
+            assert_eq!(ran["before"], before, "{ran}");
+            // The same file again adds only what says when it was read.
+            before = ran["after"].as_u64().unwrap();
+            assert!(before >= 6, "{ran}");
+            let (code, body) = post(&base, &run, query.as_bytes());
+            assert_eq!(code, 400, "{body}");
+        }
+        assert_eq!(classes(&base), found, "{target}");
+    }
+}
+
+/// #2216: the draft of a sheet has its dates and times as they are in it, without a time zone.
+#[test]
+fn a_workbook_keeps_its_dates_and_times() {
+    let base = start();
+    let xlsx = include_bytes!("../../tripletrail-fx/tests/spreadsheet-dates/tides.xlsx");
+    let upload = imported(&base, "/kg/import?name=tides.xlsx", xlsx);
+    assert_eq!(upload["warnings"], serde_json::json!([]), "{upload}");
+    let rows = ask(
+        &base,
+        "SELECT (STRAFTER(STR(?p), 'tides/') AS ?k) ?o (STRAFTER(STR(DATATYPE(?o)), '#') AS ?t) \
+         { GRAPH <urn:g> { ?s ?p ?o FILTER(isLiteral(?o)) } } ORDER BY ?k ?o",
+    );
+    let rows: Vec<_> = rows.lines().skip(1).map(str::trim).collect();
+    assert_eq!(
+        rows,
+        [
+            "Date,2026-12-26,date",
+            "Date,2026-12-27,date",
+            "Depth,4.5,decimal",
+            "Depth,5,decimal",
+            "ETA,2026-12-26T13:15:00,dateTime",
+            "ETA,2026-12-27T00:00:00,dateTime",
+            "High%20water,00:00:00,time",
+            "High%20water,07:30:00,time",
+            "High%20water,20:05:30,time",
+        ]
+    );
+}
+
+/// #2413, #2415: a workbook with formulas and whole numbers gives the records that the same table as
+/// a CSV file gives, and says when the file does not hold the formulas' values.
+#[test]
+fn a_workbook_gives_what_a_csv_file_does() {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tripletrail-fx/tests/spreadsheet-formulas/"
+    );
+    let import = |name: &str, bytes: &[u8]| {
+        let base = start();
+        let upload = imported(&base, &format!("/kg/import?name={name}"), bytes);
+        let rows = ask(
+            &base,
+            "SELECT (STRAFTER(STR(?s), 'src/') AS ?r) (STRAFTER(STR(?p), 'culverts/') AS ?k) \
+             (STR(?o) AS ?v) (STRAFTER(STR(DATATYPE(?o)), '#') AS ?t) \
+             { GRAPH <urn:g> { ?s ?p ?o FILTER(isLiteral(?o)) } } ORDER BY ?r ?k",
+        );
+        (upload, rows.replace('\r', ""))
+    };
+    let csv = "id,length,width,price,deck_area,next_inspection,status,note,2026\n\
+               10000001,10,5,1.25,50,2022-05-01,small,,1\n\
+               10000002,20,4.5,2,90,2022-06-01,large,,2\n\
+               123456789012,3,2,0.1,6,2022-07-01,small,,3\n";
+    let (_, expected) = import("culverts.csv", csv.as_bytes());
+    assert!(
+        expected.contains("culverts/culverts/10000001,deck_area,50,integer"),
+        "{expected}"
+    );
+    for name in ["culverts.xlsx", "culverts.ods", "culverts.xls"] {
+        let bytes = std::fs::read(format!("{folder}{name}")).unwrap();
+        let (upload, rows) = import(name, &bytes);
+        assert_eq!(rows, expected, "{name}");
+        assert_eq!(upload["warnings"], serde_json::json!([]), "{name}");
+    }
+    let bytes = std::fs::read(format!("{folder}unsaved.xlsx")).unwrap();
+    let (upload, _) = import("culverts.xlsx", &bytes);
+    let warning = upload["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.contains("formulas without their values in deck_area"),
+        "{warning}"
+    );
+}
+
 /// #2028: a workbook's sheets are drafted with the names in their first row.
 #[test]
 fn a_workbook_is_drafted_sheet_by_sheet() {
@@ -1355,13 +1612,32 @@ fn a_workbook_is_drafted_sheet_by_sheet() {
             "track-sections/1,Name,L50A",
             "track-sections/1,rdf:type,TrackSections",
             "track-sections/3,From,FGSP",
-            "track-sections/3,Length,14.0",
+            "track-sections/3,Length,14",
             "track-sections/3,rdf:type,TrackSections",
             "track-sections/4,From,FGSP",
             "track-sections/4,Name,L59",
             "track-sections/4,rdf:type,TrackSections",
         ]
     );
+}
+
+/// Enterprise #289: a header of very many columns is read in time, and one that names many
+/// alike is refused with the reason.
+#[test]
+fn a_file_of_very_many_columns() {
+    let base = start();
+    let row = |cell: &dyn Fn(usize) -> String| (0..100_000).map(cell).collect::<Vec<_>>().join(",");
+    let started = std::time::Instant::now();
+    let ones = row(&|_| "1".to_owned());
+    let file = format!("{}\n{ones}\n", row(&|i| format!("c{i}")));
+    let (code, body) = post(&base, "/kg/import?name=wide.csv", file.as_bytes());
+    assert_eq!(code, 201, "{body}");
+    assert!(body.contains("leaves out 99940 more"), "{body}");
+    let file = format!("{}\n{ones}\n", row(&|_| "same".to_owned()));
+    let (code, body) = post(&base, "/kg/import?name=wide.csv", file.as_bytes());
+    assert_eq!(code, 422, "{body}");
+    assert!(body.contains("too many columns"), "{body}");
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
 
 /// A file without records says so, rather than drafting a query that adds nothing in silence.

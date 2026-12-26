@@ -15,10 +15,6 @@ http://www.w3.org/2009/sparql/docs/tests/data-sparql11/entailment/manifest#sparq
 # SPARQL 1.2
 https://w3c.github.io/rdf-tests/sparql/sparql12/expression/manifest#not-not  # expected 10 rows, got 10; missing `?v="a"@en`; unexpected `?ebv="true"^^<http://www.w3.org/2001/XMLSchema#boolean> ?v="a"@en`
 
-# RDF 1.1 RDF/XML
-https://w3c.github.io/rdf-tests/rdf/rdf11/rdf-xml/manifest.ttl#xml-canon-test001  # expected 1 quads, got 1; missing `<http://www.example.org/a> <http://example.org/prop> "<br></br>"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral>`; un…
-https://w3c.github.io/rdf-tests/rdf/rdf11/rdf-xml/manifest.ttl#xml-canon-test002  # expected 5 quads, got 5; missing `<http://example.com/#reif> <http://www.w3.org/1999/02/22-rdf-syntax-ns#object> "<br></br>"^^<http://www.w3.org/1999/02/22-rdf-…
-
 # RDF 1.1 Semantics
 https://w3c.github.io/rdf-tests/rdf/rdf11/rdf-mt/manifest.ttl#rdfms-seq-representation-test002  # https://w3c.github.io/rdf-tests/rdf/rdf11/rdf-mt/rdfms-seq-representation/test002.nt is not entailed, but it should be
 https://w3c.github.io/rdf-tests/rdf/rdf11/rdf-mt/manifest.ttl#rdfms-seq-representation-test003  # https://w3c.github.io/rdf-tests/rdf/rdf11/rdf-mt/rdfms-seq-representation/test003b.nt is not entailed, but it should be
@@ -26,10 +22,6 @@ https://w3c.github.io/rdf-tests/rdf/rdf11/rdf-mt/manifest.ttl#rdfms-seq-represen
 
 # RDF 1.2 N-Triples
 https://w3c.github.io/rdf-tests/rdf/rdf12/rdf-n-triples/syntax#ntriples-version-1  # refused: Parser error at line 1 between columns 1 and 8: The subject of a triple must be an IRI or a blank node
-
-# RDF 1.2 RDF/XML
-https://w3c.github.io/rdf-tests/rdf/rdf12/rdf-xml/eval#rdf12-xml-an-13  # expected 2 quads, got 2; missing `<http://example.com/triple1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <http://www.example.org/a> <http://examp…
-https://w3c.github.io/rdf-tests/rdf/rdf12/rdf-xml/eval#rdf12-xml-an-14  # expected 2 quads, got 2; missing `<http://www.example.org/a> <http://example.org/prop> "<br></br>"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral>`, `_…
 
 # SHACL 1.2 Core
 urn:x-shacl12-test:/core/misc/condition-001  # expected 9 report triples, got 23; unexpected `_:b <http://www.w3.org/ns/shacl#focusNode> <http://example.com/ns#AddressWithoutCountry>`, `_:b <http://www.w3.or…

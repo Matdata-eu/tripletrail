@@ -19,6 +19,7 @@
 //!   lists them, `POST /$/access/proposals/{n}/approve` makes one and `…/reject` drops it
 //!   ([`crate::access_review`]).
 
+use crate::access_change::Changed;
 use crate::access_history;
 use crate::access_review;
 use crate::admin::Registry;
@@ -38,6 +39,7 @@ pub(crate) fn route(
     params: &Params,
     caller: Option<&Caller>,
     viewing_as: bool,
+    changed: &mut Changed,
 ) -> Result<Reply, HttpError> {
     let auth = state.auth.as_ref().ok_or_else(|| {
         HttpError(
@@ -65,7 +67,7 @@ pub(crate) fn route(
         // Before the first change, the files as they were found.
         access_history::start(auth)?;
     }
-    route_one(state, request, rest, params, auth, &method, caller)
+    route_one(state, request, rest, params, auth, caller, changed)
 }
 
 /// A change of the access files made through these pages: applied at once, or, with
@@ -179,6 +181,7 @@ pub(crate) fn apply(
     change: &Change,
     by: Option<&str>,
     approved: Option<(u64, Option<&str>)>,
+    changed: &mut Changed,
 ) -> Result<(u16, Value), HttpError> {
     let note = |text: String| match approved {
         None => text,
@@ -197,6 +200,7 @@ pub(crate) fn apply(
             auth.edit_policy(dataset, &spec.id.clone(), |text| {
                 let after = policy_edit::write(text, &spec)?;
                 crate::row_policies::check_change(&state.options, text, &after)?;
+                changed.file(text, &after);
                 Ok(after)
             })
             .map_err(refused)?;
@@ -207,6 +211,7 @@ pub(crate) fn apply(
             auth.edit_policy(dataset, id, |text| {
                 let after = policy_edit::remove(text, id)?;
                 crate::row_policies::check_change(&state.options, text, &after)?;
+                changed.file(text, &after);
                 Ok(after)
             })
             .map_err(refused)?;
@@ -224,6 +229,7 @@ pub(crate) fn apply(
                     None => policy_edit::remove_shape(text, id)?,
                 };
                 crate::row_policies::check_change(&state.options, text, &after)?;
+                changed.file(text, &after);
                 Ok(after)
             })
             .map_err(refused)?;
@@ -235,6 +241,7 @@ pub(crate) fn apply(
         }
         Change::Key(spec) => {
             let (key, id) = auth.create_key(spec)?;
+            changed.set("id", id.as_str().into());
             let label = spec["label"].as_str().unwrap_or("");
             record(&format!("API key {id} {label} created").replace("  ", " "))?;
             Ok((201, json!({ "id": id, "key": key })))
@@ -245,7 +252,9 @@ pub(crate) fn apply(
             Ok((200, json!({ "anonymous": on })))
         }
         Change::Restore(v) => {
-            access_history::restore(auth, *v, by, &state.options, &note(history.to_owned()))?;
+            let files =
+                access_history::restore(auth, *v, by, &state.options, &note(history.to_owned()))?;
+            changed.files(&files);
             Ok((200, json!({ "restored": v })))
         }
     }
@@ -284,10 +293,10 @@ fn route_one(
     rest: &[&str],
     params: &Params,
     auth: &crate::auth::Auth,
-    method: &Method,
     caller: Option<&Caller>,
+    changed: &mut Changed,
 ) -> Result<Reply, HttpError> {
-    let method = method.clone();
+    let method = request.method().clone();
     let by = caller.and_then(|c| c.agent.as_deref());
     let own = crate::auth::own_key_id(caller, &|name| {
         let mut headers = request.headers().iter();
@@ -357,7 +366,8 @@ fn route_one(
         ["keys", id] if method == Method::Delete => {
             // Revoking takes access away: never held for review.
             let confirmed = params.get("confirm") == Some("self");
-            auth.revoke_key(id, caller, own.as_deref(), confirmed)?;
+            let (id, entry) = auth.revoke_key(id, caller, own.as_deref(), confirmed)?;
+            changed.revoked(&id, &entry);
             access_history::record(auth, by, &format!("API key {id} revoked"))?;
             return Ok(Reply::bytes(204, "text/plain", Vec::new()));
         }
@@ -392,16 +402,17 @@ fn route_one(
             if approve && auth.review() {
                 builtin_refused(by)?;
             }
-            return access_review::decide(state, auth, n, approve, by);
+            return access_review::decide(state, auth, n, approve, by, changed);
         }
         _ => return Err(HttpError(404, "No such access page".to_owned())),
     };
+    changed.asked(&change);
     if auth.review() && change.reviewed() {
         builtin_refused(by)?;
         known_dataset(state, auth, &change)?;
-        return access_review::propose(auth, &change, by);
+        return access_review::propose(auth, &change, by, changed);
     }
-    Ok(match apply(state, auth, &change, by, None)? {
+    Ok(match apply(state, auth, &change, by, None, changed)? {
         (204, _) => Reply::bytes(204, "text/plain", Vec::new()),
         (status, body) => json_reply(status, &body),
     })

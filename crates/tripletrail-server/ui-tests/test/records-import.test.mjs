@@ -148,9 +148,11 @@ test("a CSV is read, matched, reviewed by itself, then imported into the class s
   // Show them in the grid: the grid keeps to the three, until the chip is removed.
   await page.click("#records-import-show");
   await page.locator("#records-imported-chip").waitFor();
-  await page.waitForFunction(() => document.querySelectorAll("#records-grid .tabulator-row").length === 3);
-  const shown = (await page.locator("#records-grid .tabulator-row").allInnerTexts()).join("\n");
-  for (const name of ["Leuven", "Halle", "Vilvoorde"]) assert.match(shown, new RegExp(name));
+  // Looked at in one go: the grid may make its rows anew in between.
+  await page.waitForFunction((names) => {
+    const rows = [...document.querySelectorAll("#records-grid .tabulator-row")].map((r) => r.innerText);
+    return rows.length === 3 && names.every((n) => rows.some((r) => r.includes(n)));
+  }, ["Leuven", "Halle", "Vilvoorde"]);
   await page.click("#records-imported-chip .records-chip-x");
   await page.waitForFunction(() => document.querySelectorAll("#records-grid .tabulator-row").length > 3);
 });
@@ -211,6 +213,22 @@ test("numbers with a decimal comma are named in the review (#2014)", async (t) =
   await page.locator("#records-import-rows").waitFor();
   assert.equal(await page.locator("#records-import-warnings").innerText(),
     "Numbers with a decimal comma in line: they stay text. Write them with a point in the file (1.5 for 1,5).");
+  await axeOn(page);
+});
+
+test("a decimal comma is read as one for a key of numbers, and the review shows the number (#2100)", async (t) => {
+  const { base, dir } = await serve();
+  const page = await open(t, base, "Section");
+  await importFile(page, dir, "line;maxSpeed\nX1;160,0\nX2;fast\nX3;120\n");
+  const review = async () => {
+    await page.click("#records-import-next");
+    await page.click("#records-import-next");
+    await page.locator("#records-import-rows").waitFor();
+  };
+  await page.selectOption("#records-import-decimal", "comma");
+  await review();
+  assert.match(await page.locator("#records-import-warnings").innerText(), /in maxSpeed: they are read as numbers, 160,0 as 160\.0/);
+  assert.match(await page.locator('#records-import-rows tr[data-line="2"]').innerText(), /160\.0/);
   await axeOn(page);
 });
 

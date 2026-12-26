@@ -2,12 +2,13 @@
 //! cost columns of the edge set (see [`tripletrail_routing::pareto_paths`]).
 //!
 //! `tt:criteria` names the columns: `cost` (`?cost` one way, `?reverse_cost` the other) and
-//! `?c_*` columns, whose value applies in both directions of the edge. Which arcs exist follows
+//! `?c_*` columns, whose value applies in both directions of the edge, and `penalty`, what the
+//! rules of `tt:rules` add to the edge's cost (#944). Which arcs exist follows
 //! `?cost`/`?reverse_cost` as for every other function; a row with an unbound or non-numeric
 //! criterion is left out, as are arcs with a negative one.
 
-use crate::network::{Network, number};
-use crate::request::Request;
+use crate::network::{Constrained, Network, number};
+use crate::request::{PENALTY, Request};
 use crate::service::PgrError;
 use crate::tables::{Row, Rows, go_on, list_item};
 use oxigraph::model::{Literal, Term};
@@ -84,19 +85,28 @@ impl Column {
     }
 }
 
-/// The multi-criteria graph of a network for `criteria`, without the `disabled` edges.
+/// Where the values of a criterion come from.
+enum Values<'a> {
+    Cost,
+    /// `cost` times the edge's penalty.
+    Penalty(&'a [f64]),
+    /// An extra column.
+    Extra(usize),
+}
+
+/// The multi-criteria graph of a network for `criteria`, without the edges `filter` rejects.
 fn multi_graph(
     network: &Network,
     criteria: &[String],
     directed: bool,
-    disabled: Option<&[bool]>,
+    filter: Option<&Constrained>,
 ) -> Result<MultiGraph, PgrError> {
     let names = network
         .extras
         .as_ref()
         .map(|x| x.names.as_slice())
         .unwrap_or(&[]);
-    // For each criterion: None for `cost`, else its extra column.
+    let disabled = filter.map(|f| f.disabled.as_slice());
     let mut sources = Vec::with_capacity(criteria.len());
     for c in criteria {
         if c == "cost" {
@@ -105,13 +115,24 @@ fn multi_graph(
                     "the criterion cost needs ?cost in the edge set".into(),
                 ));
             }
-            sources.push(None);
+            sources.push(Values::Cost);
+        } else if c == PENALTY {
+            let penalties = filter
+                .and_then(|f| f.grades.as_ref()?.penalties.as_deref())
+                .ok_or_else(|| {
+                    PgrError::Request(
+                        "the criterion penalty needs a sub-select ?rule ?fail ?unknown that gives \
+                         a rule of tt:rules a penalty"
+                            .into(),
+                    )
+                })?;
+            sources.push(Values::Penalty(penalties));
         } else {
             let i = names
                 .iter()
                 .position(|n| n == c)
                 .ok_or_else(|| PgrError::Request(format!("the edge set does not project ?{c}")))?;
-            sources.push(Some(i));
+            sources.push(Values::Extra(i));
         }
     }
     let g = &network.graph;
@@ -126,11 +147,16 @@ fn multi_graph(
         let mut backward = Vec::with_capacity(criteria.len());
         for s in &sources {
             match s {
-                None => {
+                Values::Cost => {
                     forward.push(r.cost);
                     backward.push(reverse.unwrap_or(-1.0));
                 }
-                Some(c) => {
+                Values::Penalty(penalties) => {
+                    let penalty = penalties[r.id as usize];
+                    forward.push(r.cost * penalty);
+                    backward.push(reverse.map_or(-1.0, |c| c * penalty));
+                }
+                Values::Extra(c) => {
                     let Some(v) = extra.and_then(|x| x[*c].as_ref()).and_then(number) else {
                         continue 'rows;
                     };
@@ -160,14 +186,14 @@ fn multi_graph(
 pub(crate) fn pareto_table(
     request: &Request,
     network: &Network,
-    disabled: Option<&[bool]>,
+    filter: Option<&Constrained>,
     names: &[String],
 ) -> Result<Vec<Row>, PgrError> {
     let columns: Vec<Column> = names
         .iter()
         .map(|n| Column::parse(n, &request.criteria))
         .collect::<Result<_, _>>()?;
-    let graph = multi_graph(network, &request.criteria, request.directed, disabled)?;
+    let graph = multi_graph(network, &request.criteria, request.directed, filter)?;
     let g = &network.graph;
     let per_path = columns.iter().all(|c| c.per_path());
     let float = |v: f64| Some(Term::from(Literal::from(v)));

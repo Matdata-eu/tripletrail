@@ -11,6 +11,15 @@ test("a CSV's header is read as the server reads it", () => {
   assert.deepStrictEqual(r.headerOf(""), [""]);
 });
 
+test("a file that is not UTF-8 is read as Windows-1252", () => {
+  assert.deepStrictEqual(r.decode(Buffer.from("Li\u00e8ge \u20ac")), { text: "Li\u00e8ge \u20ac", encoding: "UTF-8" });
+  assert.deepStrictEqual(r.decode(Buffer.from([0x4c, 0x69, 0xe8, 0x67, 0x65, 0x20, 0x80])), { text: "Li\u00e8ge \u20ac", encoding: "Windows-1252" });
+});
+
+test("numbers with a decimal comma show as the server reads them (#2100)", () => {
+  assert.deepStrictEqual(["23,689", " -0,5", "4,0|4,5", "1.234,56|2.000", "1,234,567", "a,b", "7", ""].map(r.pointed), ["23.689", " -0.5", "4.0|4.5", "1234.56|2000", "1,234,567", "a,b", "7", ""]);
+});
+
 test("rows keep the line they start on and their text, and empty rows are left out as the server leaves them", () => {
   const p = r.parse('id;label;note\r\n;Halle;\r\n\r\n;;\r\n;"Two\nlines";x\n;Mons\n');
   assert.strictEqual(p.sep, ";");
@@ -55,6 +64,14 @@ test("a cell changes a key only when it holds something else", () => {
   assert.strictEqual(r.changes("https://e.org/r#A", { id: "https://e.org/r#A", label: "A" }, { kind: "reference" }), false);
 });
 
+test("a row changes the keys whose values it replaces, as the server has them all (#2419)", () => {
+  const prop = (k) => ({ road: { kind: "text" }, count: { kind: "number" } })[k];
+  const row = { cells: ["urn:c1", "N1 | N2", "160.0"] }, chosen = ["id", "road", "count"];
+  assert.deepStrictEqual(r.changed({ before: { road: ["N1", "N2", "N3"], count: ["160"] } }, row, chosen, prop), ["road"]);
+  assert.deepStrictEqual(r.changed({ before: {} }, row, chosen, prop), []);
+  assert.deepStrictEqual(r.changed({}, row, chosen, prop), []);
+});
+
 test("the server's reasons are plain sentences", () => {
   const speed = { key: "maxSpeed", title: "Max speed", unit: "km/h" };
   assert.strictEqual(r.plain({ key: "maxSpeed", value: "fast", message: "fast is not a valid http://www.w3.org/2001/XMLSchema#integer" }, speed),
@@ -65,7 +82,7 @@ test("the server's reasons are plain sentences", () => {
     /^from: “BXN” is not a link to a Station/);
   assert.strictEqual(r.plain({ key: "x", message: "Something else" }, null), "x: Something else");
   assert.strictEqual(r.plain({ key: "km", value: "23,689", message: "23,689 is not a valid http://www.w3.org/2001/XMLSchema#decimal" }, { key: "km" }),
-    "km: “23,689” has a decimal comma. Write it with a point: 23.689."); // #2014
+    "km: “23,689” has a decimal comma. Write it with a point: 23.689, or choose the comma as the decimal sign."); // #2014
 });
 
 test("a link column is matched by its records' IRIs, or by a key of theirs at first (#1495)", () => {

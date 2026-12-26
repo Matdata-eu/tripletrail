@@ -443,6 +443,11 @@ pub(crate) fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether the dataset has a shape set of its own or a pack.
+pub(crate) fn has_shapes(state: &State, entry: &Entry) -> bool {
+    folder(state, entry).is_ok_and(|f| current(&f).is_some() || pack_dir(&f).is_some())
+}
+
 /// The dataset's shapes folder, if it can have one.
 pub(crate) fn folder_of(state: &State, entry: &Entry) -> Option<PathBuf> {
     folder(state, entry).ok()
@@ -1526,6 +1531,7 @@ fn active(
         && reader.is_some_and(|r| !matches!(r, Reader::Validation | Reader::Describe))
     {
         all = shapes::lend(&all, &generated, &uppers);
+        all = shapes::inherit_labels(&all, &uppers);
     }
     // A higher set may keep the generated shapes it does not take over from some readers.
     // The dataset may show only the classes that have a shape (#1481): then every reader.

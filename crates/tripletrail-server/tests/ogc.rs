@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
-use tripletrail_server::{Options, Server};
+use tripletrail_server::{Mode, Options, Server};
 
 fn start(engine: Engine) -> String {
     let server = Server::bind(
@@ -57,6 +57,64 @@ fn href(links: &Value, rel: &str) -> Option<String> {
         .iter()
         .find(|l| l["rel"] == rel)
         .map(|l| l["href"].as_str().unwrap().to_owned())
+}
+
+/// The first look after a write shows what it changed (#2280): a class that is new, and not one
+/// whose last feature is gone.
+#[test]
+fn a_class_shows_right_after_the_write_that_makes_it() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             ex:s1 a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(1 1)\"^^geo:wktLiteral ] .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let base = start(engine);
+    let ogc = format!("{base}/kg/ogc/collections");
+    let style = format!("{base}/kg/tiles/style.json");
+    let ids = || -> Vec<String> {
+        get(&ogc).2["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let update = |text: &str| {
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(&format!(
+                "PREFIX ex: <http://example.com/> \
+                 PREFIX geo: <http://www.opengis.net/ont/geosparql#> {text}"
+            ));
+        assert_eq!(r.unwrap().status(), 200);
+    };
+    let add = |class: &str| {
+        update(&format!(
+            "INSERT DATA {{ ex:{class}1 a ex:{class} ; geo:hasGeometry ex:{class}g . \
+             ex:{class}g geo:asWKT \"POINT(2 2)\"^^geo:wktLiteral }}"
+        ));
+    };
+    assert_eq!(ids(), ["Station"]);
+    assert!(get(&style).2.to_string().contains("Station"));
+    // Each kind of request as the first one after a write.
+    add("Bridge");
+    assert_eq!(ids(), ["Bridge", "Station"]);
+    add("Tunnel");
+    assert_eq!(get(&format!("{ogc}/Tunnel")).0, 200);
+    add("Signal");
+    let items = get(&format!("{ogc}/Signal/items"));
+    assert_eq!((items.0, &items.2["numberMatched"]), (200, &1.into()));
+    add("Switch");
+    assert!(get(&style).2.to_string().contains("Switch"));
+    update("DELETE WHERE { ex:Bridge1 ?p ?o . ex:Bridgeg ?q ?w }");
+    assert_eq!(ids(), ["Signal", "Station", "Switch", "Tunnel"]);
+    update("DELETE WHERE { ex:Switch1 ?p ?o . ex:Switchg ?q ?w }");
+    assert!(!get(&style).2.to_string().contains("Switch"));
 }
 
 #[test]
@@ -1691,6 +1749,122 @@ fn datetime_reads_marks_on_generated_shapes() {
             .collect();
         assert_eq!(ids, expected, "{datetime}");
     }
+}
+
+/// With 24 classes on the map, no two layers have one colour (#2255).
+#[test]
+fn layers_of_many_classes_have_their_own_colours() {
+    let mut ttl = "@prefix ex: <http://example.com/> .\n\
+                   @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n"
+        .to_owned();
+    for i in 0..24 {
+        ttl += &format!(
+            "ex:f{i} a ex:Class{i} ; geo:hasGeometry [ geo:asWKT \"POINT({i} 1)\"^^geo:wktLiteral ] .\n"
+        );
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let style = get(&format!("{base}/kg/tiles/style.json")).2;
+    let colours: std::collections::HashSet<&str> = style["metadata"]["tripletrail:collections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["color"].as_str().unwrap())
+        .collect();
+    assert_eq!(colours.len(), 24, "{style}");
+}
+
+/// A feature with an end and no start leaves the beginning of the temporal extent open, and the
+/// extent says where the times that are known lie (#2257). The marks count on a shape without
+/// a geometry too.
+#[test]
+fn the_time_extent_is_open_where_a_feature_is() {
+    let dir = tripletrail_testdir::tempdir("ogc-time-open");
+    let mut ttl = "@prefix ex: <http://example.com/> .\n\
+                   @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+                   @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n"
+        .to_owned();
+    let point = "geo:hasGeometry [ geo:asWKT \"POINT(1 1)\"^^geo:wktLiteral ]";
+    for (class, times) in [
+        (
+            "Closure",
+            "ex:from \"2026-12-24T22:00:00+01:00\"^^xsd:dateTime ; ex:to \"2026-12-25T05:00:00+01:00\"^^xsd:dateTime ;",
+        ),
+        ("Closure", "ex:from \"2026-12-26\"^^xsd:date ;"),
+        ("Closure", "ex:to \"2026-12-20\"^^xsd:date ;"),
+        ("Closure", ""),
+        (
+            "Until",
+            "ex:from \"2026-12-22\"^^xsd:date ; ex:to \"2026-12-23\"^^xsd:date ;",
+        ),
+        ("Until", "ex:to \"2026-12-20\"^^xsd:date ;"),
+        (
+            "Closed",
+            "ex:from \"2026-12-22\"^^xsd:date ; ex:to \"2026-12-23\"^^xsd:date ;",
+        ),
+    ] {
+        ttl += &format!("[] a ex:{class} ; {times} {point} .\n");
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let mut shapes = "@prefix ex: <http://example.com/> .\n\
+                      @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                      @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n"
+        .to_owned();
+    for class in ["Closure", "Until", "Closed"] {
+        shapes += &format!(
+            "ex:{class}Times a sh:NodeShape ; sh:targetClass ex:{class} ;\n\
+             sh:property [ sh:path ex:from ; tts:time tts:Time-Start ] ,\n\
+             [ sh:path ex:to ; tts:time tts:Time-End ] .\n"
+        );
+    }
+    let put = |method: &str, path: &str| {
+        ureq::request(method, &format!("{base}/$/datasets/kg/shapes{path}"))
+            .set("Authorization", "Bearer t")
+    };
+    put("POST", "/customise").call().unwrap();
+    put("PUT", "/files/time.ttl").send_string(&shapes).unwrap();
+
+    let temporal = |class: &str| {
+        with_extent(&format!("{base}/kg/ogc/collections/{class}"))["extent"]["temporal"].clone()
+    };
+    let closure = temporal("Closure");
+    assert_eq!(closure["interval"], json!([[null, null]]), "{closure}");
+    assert_eq!(
+        closure["tripletrail:known"],
+        json!(["2026-12-20T00:00:00Z", "2026-12-26T00:00:00Z"])
+    );
+    assert_eq!(
+        temporal("Until")["interval"],
+        json!([[null, "2026-12-23T00:00:00Z"]])
+    );
+    let closed = temporal("Closed");
+    assert_eq!(
+        closed["interval"],
+        json!([["2026-12-22T00:00:00Z", "2026-12-23T00:00:00Z"]])
+    );
+    assert_eq!(closed.get("tripletrail:known"), None);
 }
 
 #[test]
@@ -4056,6 +4230,66 @@ fn facets_tiles_and_items_by_a_spatial_relation_to_an_area() {
     assert_eq!(page["numberReturned"], 4);
 }
 
+/// A box over most of the world, as a zoomed-out map draws it, holds everything in it, also for
+/// a distance to it, where the same polygon in a query goes the short way round (#2348).
+#[test]
+fn boxes_over_most_of_the_world_are_as_drawn() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for (i, lon) in [-175, -60, 4, 100, 175].iter().enumerate() {
+        ttl.push_str(&format!(
+            "ex:s{i} a ex:Station ; \
+             geo:hasGeometry [ geo:asWKT \"POINT({lon} 50.8)\"^^geo:wktLiteral ] .\n"
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine);
+    for (west, east, inside) in [(-170, 170, 3), (-180, 180, 5)] {
+        let bbox = format!("bbox={west},-85,{east},85");
+        let area = format!(
+            "area=POLYGON(({west}%20-85,{east}%20-85,{east}%2085,{west}%2085,{west}%20-85))"
+        );
+        for (query, expected) in [
+            (bbox, inside),
+            (area.clone(), inside),
+            (format!("{area}&rel=within"), inside),
+            (format!("{area}&rel=disjoint"), 5 - inside),
+            (format!("{area}&rel=dwithin&dist=0"), inside),
+            (format!("{area}&rel=dwithin&dist=1000"), inside),
+        ] {
+            let (code, _, out) = get(&format!("{base}/kg/tiles/facets/Station?{query}"));
+            assert_eq!(code, 200, "{query}: {out}");
+            assert_eq!(out["features"], expected, "facets, {query}");
+            let (code, _, out) = get(&format!("{base}/kg/ogc/collections/Station/items?{query}"));
+            assert_eq!(code, 200, "{query}: {out}");
+            assert_eq!(out["numberReturned"], expected, "items, {query}");
+            let (code, all) = tile(&format!("{base}/kg/tiles/Station/0/0/0.mvt?{query}"));
+            assert_eq!(code, 200, "{query}");
+            if !query.starts_with("bbox") {
+                let drawn = (0..5).filter(|i| holds(&all, &format!("http://example.com/s{i}")));
+                assert_eq!(drawn.count(), expected, "tile, {query}");
+            }
+        }
+        for rel in ["within", "intersects"] {
+            let model = serde_json::json!({
+                "class": "Station",
+                "area": { "geometry": [west, -85, east, 85], "rel": rel },
+            });
+            let model: String = model
+                .to_string()
+                .bytes()
+                .map(|b| format!("%{b:02X}"))
+                .collect();
+            let (code, _, out) = get(&format!("{base}/kg/search/results?m={model}"));
+            assert_eq!(code, 200, "{out}");
+            assert_eq!(out["count"], inside, "search, {rel}: {out}");
+        }
+    }
+}
+
 /// Select by location (#33): `area=layer:{id}`, the features of another collection, with that
 /// collection's own filters, as the area.
 #[test]
@@ -6123,6 +6357,73 @@ fn part_4_needs_the_right_to_write() {
         methods("/collections/Platform/items/{featureId}"),
         ["delete", "get", "patch", "put"]
     );
+    // So do the conformance classes (#2199).
+    let part_4 = |headers: &[(&str, &str)]| -> usize {
+        let (status, _, body) = send(
+            "GET",
+            &format!("{base}/kg/ogc/conformance"),
+            headers,
+            None,
+            &[],
+        );
+        assert_eq!(status, 200, "{body}");
+        body.matches("ogcapi-features-4/1.0/conf/").count()
+    };
+    assert_eq!(part_4(&[]), 0);
+    assert_eq!(part_4(&[("Authorization", "Bearer other")]), 0);
+    assert_eq!(part_4(&auth), 2);
+}
+
+/// #2199: a read-only dataset names no writes, whether its store is opened read-only
+/// (`--read-only`, `:ro`) or the server takes none for it (a replica's).
+#[test]
+fn part_4_is_not_named_for_a_read_only_dataset() {
+    let dir = tripletrail_testdir::tempdir("ogc-part-4-read-only");
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:p1 a ex:Platform ; ex:name \"Platform 1\" ;\n\
+           geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n";
+    let load = |engine: &Engine| engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let stored = Engine::open_tripletrail(dir.join("ro")).unwrap();
+    load(&stored);
+    drop(stored);
+    let (open, replica) = (Engine::new_tripletrail(), Engine::new_tripletrail());
+    load(&open);
+    load(&replica);
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![
+            ("kg".to_owned(), open),
+            (
+                "ro".to_owned(),
+                Engine::open_read_only(dir.join("ro")).unwrap(),
+            ),
+        ],
+        Options {
+            threads: 4,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    server
+        .handle()
+        .attach_as("replica", replica, None, Mode::ReadOnly);
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    for (name, writes) in [("kg", true), ("ro", false), ("replica", false)] {
+        let ogc = format!("{base}/{name}/ogc");
+        let (status, _, conformance) = get(&format!("{ogc}/conformance"));
+        assert_eq!(status, 200, "{name}: {conformance}");
+        let classes = conformance.to_string();
+        assert!(classes.contains("ogcapi-features-1/1.0/conf/core"));
+        assert_eq!(classes.contains("ogcapi-features-4"), writes, "{name}");
+        let (_, _, api) = get(&format!("{ogc}/api"));
+        let post = &api["paths"]["/collections/Platform/items"]["post"];
+        assert_eq!(post.is_object(), writes, "{name}: {api}");
+        let items = format!("{ogc}/collections/Platform/items");
+        let (_, allow, _) = send("OPTIONS", &items, &[], None, &["Allow"]);
+        assert_eq!(allow[0].as_deref().unwrap().contains("POST"), writes);
+    }
 }
 
 #[test]
@@ -6398,6 +6699,39 @@ fn a_new_geometry_takes_the_coordinate_system_of_its_class() {
         ));
         let wkt = add("Platform", brussels).unwrap();
         assert!(lambert(&wkt), "{unlink}: {wkt}");
+    }
+}
+
+/// #2281: a feature is given and written with its heights, in every coordinate system, and a
+/// client that knows none and sends the geometry back in 2-D does not remove them.
+#[test]
+fn features_keep_their_heights() {
+    const EPSG: &str = "http://www.opengis.net/def/crs/EPSG/0";
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:a a ex:Stop ; geo:hasGeometry [ geo:asWKT \"POINT Z(4.35 50.85 12.5)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine.clone());
+    let items = format!("{base}/kg/ogc/collections/Stop/items");
+    let item = format!("{items}/http%3A%2F%2Fexample.com%2Fa");
+    assert_eq!(
+        get(&item).2["geometry"]["coordinates"],
+        json!([4.35, 50.85, 12.5])
+    );
+    assert_eq!(
+        get(&format!("{item}?crs={EPSG}/4326")).2["geometry"]["coordinates"],
+        json!([50.85, 4.35, 12.5])
+    );
+    for (sent, stored) in [
+        (json!([4.35, 50.85]), "POINT Z(4.35 50.85 12.5)"),
+        (json!([4.36, 50.85, 13]), "POINT Z(4.36 50.85 13)"),
+        (json!([4.37, 50.85]), "POINT(4.37 50.85)"),
+    ] {
+        let change = json!({ "geometry": { "type": "Point", "coordinates": sent } });
+        let (status, _, body) = send("PATCH", &item, &[], Some(&change), &[]);
+        assert!((200..300).contains(&status), "{status} {body}");
+        assert_eq!(wkt_of(&engine, "http://example.com/a"), stored);
     }
 }
 

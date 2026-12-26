@@ -75,6 +75,12 @@ function yesNo(facet, value) {
   return value === "true" || value === "1" ? "yes" : value === "false" || value === "0" ? "no" : null;
 }
 
+/** The end of a facet's span (#2210): a number as `fmt` writes it, a year without a separator for
+ *  thousands, and a date as its text. */
+function bound(facet, value, fmt) {
+  return typeof value === "number" && !facet.year ? fmt(value) : String(value);
+}
+
 /** Features of several layers ([{layer, feature}]) as CSV: `layer`, `id` (the feature's IRI),
  *  a column per property in the order first met, and `geometry` as WKT. */
 function toCsv(rows, base) {
@@ -109,7 +115,7 @@ function summary(out) {
   for (const f of out.facets || []) {
     if (f.text) continue;
     if (f.range) {
-      if (f.min != null) facets.push({ key: f.key, title: f.title || f.key, range: true, min: f.min, max: f.max });
+      if (f.min != null) facets.push({ key: f.key, title: f.title || f.key, range: true, min: f.min, max: f.max, ...(f.year ? { year: true } : {}) });
       continue;
     }
     const values = (f.values || []).filter((v) => v.count > 0);
@@ -219,7 +225,7 @@ function control(ctx) {
       s.error ? el("p", { class: "muted small" }, "Not counted: " + s.error) : null,
       c.minZoom && z < c.minZoom ? el("p", { class: "muted small" }, `Drawn from zoom ${c.minZoom}.`) : null,
       ...(s.features ? s.facets : []).map((f) => f.range
-        ? el("p", { class: "small map-ov-range" }, el("span", { class: "muted" }, f.title + ": "), fmt(f.min) + " – " + fmt(f.max))
+        ? el("p", { class: "small map-ov-range" }, el("span", { class: "muted" }, f.title + ": "), bound(f, f.min, fmt) + " – " + bound(f, f.max, fmt))
         : el("div", { class: "map-ov-facet" }, el("div", { class: "muted small" }, f.title),
           el("ul", {}, ...f.values.map((v) => el("li", {}, el("span", { class: "map-ov-value", title: v.value }, v.label), el("span", { class: "num muted" }, fmt(v.count)))),
             f.more > 0 ? el("li", { class: "muted small" }, f.open ? "and more" : `${fmt(f.more)} more`) : null))))));
@@ -293,4 +299,4 @@ function control(ctx) {
   };
 };
 
-export { bboxOf, wkt, cell, iriOf, yesNo, toCsv, toGeoJson, summary, MOST, VALUES, control };
+export { bboxOf, wkt, cell, iriOf, yesNo, bound, toCsv, toGeoJson, summary, MOST, VALUES, control };

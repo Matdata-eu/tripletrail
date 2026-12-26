@@ -17,6 +17,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering;
+use std::hash::Hash;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tripletrail_store::TermId;
@@ -24,6 +25,15 @@ use tripletrail_store::TermId;
 /// How deep shapes may refer to shapes (through `sh:node`, `sh:property`, ...) for one focus
 /// node; deeper (recursive shapes) does not conform.
 pub(crate) const MAX_DEPTH: usize = 64;
+
+/// How many calls of [`Validator::stopped`] go by between two questions to the evaluator.
+const ASK_EVERY: u32 = 64;
+
+/// The nested checks of one focus node from which on their answers are kept.
+const REMEMBER_FROM: usize = 4096;
+
+/// The most answers kept for one focus node.
+const MAX_REMEMBERED: usize = 1 << 20;
 
 #[path = "validate_ids.rs"]
 mod ids;
@@ -59,6 +69,9 @@ type UniqueKey = Vec<Vec<Term>>;
 /// How many target nodes have each [`UniqueKey`], per shape and `sh:uniqueValuesFor` properties.
 type UniqueCounts = FxHashMap<(u32, Vec<NamedNode>), Rc<FxHashMap<UniqueKey, usize>>>;
 
+/// Whether nodes conform to nested shapes, by node, shape and depth.
+type Known<T> = RefCell<FxHashMap<(T, u32, u8), bool>>;
+
 pub struct Validator<'a> {
     shapes: &'a Shapes,
     data: &'a dyn DataGraph,
@@ -92,6 +105,22 @@ pub struct Validator<'a> {
     /// nodes that share a value rather than counting the values of every target.
     few: Cell<bool>,
     error: RefCell<Option<ShaclError>>,
+    /// The run was cancelled: every check fails until [`Validator::take_error`].
+    halted: Cell<bool>,
+    /// Counts the calls of [`Validator::stopped`].
+    steps: Cell<u32>,
+    /// The nested checks made for the focus node at hand.
+    nested: Cell<usize>,
+    /// [`REMEMBER_FROM`]; tests set another.
+    pub(crate) remember_from: usize,
+    /// `(node, shape, depth)` -> whether it conforms, for the focus node at hand, once it took
+    /// many nested checks ([`Validator::remembers`]); and the same by ids.
+    known: Known<Term>,
+    known_ids: Known<TermId>,
+    /// How many property shapes were explained for the focus node at hand, and which, by node,
+    /// shape and depth, once they were many.
+    explained: Cell<usize>,
+    explained_once: RefCell<FxHashSet<(Term, u32, usize)>>,
     /// Per shape, its path and constants as ids, when the data graph is read by ids (#711).
     id_plans: RefCell<Vec<Option<Rc<ids::IdPlan>>>>,
     /// `(class, superclass)` ids -> whether the first is a subclass of the second.
@@ -125,6 +154,14 @@ impl<'a> Validator<'a> {
             few: Cell::new(false),
             focused: RefCell::default(),
             error: RefCell::default(),
+            halted: Cell::new(false),
+            steps: Cell::new(0),
+            nested: Cell::new(0),
+            remember_from: REMEMBER_FROM,
+            known: RefCell::default(),
+            known_ids: RefCell::default(),
+            explained: Cell::new(0),
+            explained_once: RefCell::default(),
             id_plans: RefCell::default(),
             id_subclass: RefCell::default(),
             id_vocab: Default::default(),
@@ -195,8 +232,12 @@ impl<'a> Validator<'a> {
         self
     }
 
-    /// The first error of a SHACL-SPARQL query since the last call, if any.
+    /// The first error since the last call, if any: of a SHACL-SPARQL query, or
+    /// [`ShaclError::Cancelled`] when the evaluator said to stop. What was found is then
+    /// incomplete.
     pub fn take_error(&self) -> Option<ShaclError> {
+        self.halted.set(false);
+        self.steps.set(0);
         self.error.borrow_mut().take()
     }
 
@@ -204,6 +245,66 @@ impl<'a> Validator<'a> {
         let mut error = self.error.borrow_mut();
         if error.is_none() {
             *error = Some(e);
+        }
+    }
+
+    /// Whether the run is cancelled: asks the evaluator every so many calls, so that it can
+    /// be called for each node.
+    pub(crate) fn stopped(&self) -> bool {
+        if self.halted.get() {
+            return true;
+        }
+        let n = self.steps.get();
+        self.steps.set(n.wrapping_add(1));
+        if !n.is_multiple_of(ASK_EVERY) || !self.evaluator.is_cancelled() {
+            return false;
+        }
+        self.halted.set(true);
+        self.fail(ShaclError::Cancelled);
+        true
+    }
+
+    /// Whether to keep the answer of this check, `depth` shapes down: shapes that share nested
+    /// shapes, or nodes that share values, otherwise double the work at each level. Only once
+    /// a focus node took many checks, as nearly none does, and only for shapes with nested
+    /// ones. The depth is part of what is kept: a recursive shape fails past [`MAX_DEPTH`].
+    fn remembers(&self, s: &Shape, depth: usize) -> bool {
+        if depth == 0 {
+            if self.nested.replace(0) > self.remember_from {
+                self.known.borrow_mut().clear();
+                self.known_ids.borrow_mut().clear();
+            }
+            return false;
+        }
+        let n = self.nested.get() + 1;
+        self.nested.set(n);
+        n > self.remember_from
+            && s.components.iter().any(|c| {
+                !nested_shapes(c).is_empty()
+                    || matches!(
+                        c,
+                        Component::MemberShape(_) | Component::ReifierShape { .. }
+                    )
+            })
+    }
+
+    /// Whether to explain property shape `p` of `v`: past many of one focus node, those
+    /// explained since are not repeated, as nested property shapes that share others would
+    /// otherwise double the same results at each level.
+    fn explains(&self, v: &Term, p: ShapeId, depth: usize) -> bool {
+        let n = self.explained.get() + 1;
+        self.explained.set(n);
+        n <= self.remember_from
+            || self
+                .explained_once
+                .borrow_mut()
+                .insert((v.clone(), p.0, depth))
+    }
+
+    fn remember<T: Eq + Hash>(&self, known: &Known<T>, key: (T, u32, u8), ok: bool) {
+        let mut known = known.borrow_mut();
+        if !self.halted.get() && known.len() < MAX_REMEMBERED {
+            known.insert(key, ok);
         }
     }
 
@@ -843,6 +944,9 @@ impl<'a> Validator<'a> {
                 emit(r);
                 emitting += t.elapsed();
             });
+            if self.halted.get() {
+                return;
+            }
             let took = start.elapsed().saturating_sub(emitting);
             *self.times.borrow_mut().entry(s.0).or_default() += took;
         }
@@ -854,6 +958,9 @@ impl<'a> Validator<'a> {
             self.focused.borrow_mut().insert(s.0, foci.len());
             self.prefetch_ids(ids, s, &foci);
             for f in foci {
+                if self.stopped() {
+                    return;
+                }
                 if !self.check_id(ids, f, s, 0)
                     && let Some(focus) = ids.term_of(f)
                 {
@@ -866,6 +973,9 @@ impl<'a> Validator<'a> {
         self.focused.borrow_mut().insert(s.0, foci.len());
         self.prefetch_for(s, &foci);
         for focus in foci {
+            if self.stopped() {
+                return;
+            }
             if !self.check_any(&focus, s) {
                 self.explain(&focus, s, 0, &Cell::new(MAX_DETAILS), emit);
             }
@@ -935,7 +1045,7 @@ impl<'a> Validator<'a> {
         let mut distinct: Vec<FxHashSet<u64>> = vec![FxHashSet::default(); self.shapes.len()];
         for &s in self.targeted() {
             for focus in self.focus_nodes(s) {
-                self.count(&focus, s, 0, &mut counts, &mut distinct);
+                self.count(focus, s, &mut counts, &mut distinct);
             }
         }
         let shapes = self.shapes;
@@ -961,41 +1071,46 @@ impl<'a> Validator<'a> {
             .collect()
     }
 
+    /// Adds to `counts` what a check of `focus` against `shape` reaches, one level of nested
+    /// shapes at a time: a node reached many times at one level is walked from once.
     fn count(
         &self,
-        focus: &Term,
+        focus: Term,
         shape: ShapeId,
-        depth: usize,
         counts: &mut [(usize, usize)],
         distinct: &mut [FxHashSet<u64>],
     ) {
-        if depth > MAX_DEPTH {
-            return;
-        }
-        let s = self.shapes.get(shape);
-        if s.deactivated {
-            return;
-        }
-        let values = self.value_nodes(s, focus);
-        let c = &mut counts[shape.0 as usize];
-        c.0 += 1;
-        c.1 += values.len();
-        distinct[shape.0 as usize].insert(term_hash(focus));
-        for c in &s.components {
-            let nested: &[ShapeId] = match c {
-                Component::Property(p)
-                | Component::Node(p)
-                | Component::Not(p)
-                | Component::SomeValue(p) => std::slice::from_ref(p),
-                Component::Qualified { shape, .. } => std::slice::from_ref(shape),
-                Component::And(list) | Component::Or(list) | Component::Xone(list) => list,
-                _ => continue,
-            };
-            for &n in nested {
-                for v in &values {
-                    self.count(v, n, depth + 1, counts, distinct);
+        // Fewer are not worth looking for repeats.
+        const MERGE_FROM: usize = 1024;
+        let mut level = vec![(focus, shape, 1usize)];
+        for _ in 0..=MAX_DEPTH {
+            let mut next: Vec<(Term, ShapeId, usize)> = Vec::new();
+            let mut merge_at = MERGE_FROM;
+            for (focus, shape, times) in level {
+                let s = self.shapes.get(shape);
+                if s.deactivated {
+                    continue;
+                }
+                if self.stopped() {
+                    return;
+                }
+                let values = self.value_nodes(s, &focus);
+                let c = &mut counts[shape.0 as usize];
+                c.0 = c.0.saturating_add(times);
+                c.1 = c.1.saturating_add(times.saturating_mul(values.len()));
+                distinct[shape.0 as usize].insert(term_hash(&focus));
+                for &n in s.components.iter().flat_map(nested_shapes) {
+                    next.extend(values.iter().map(|v| (v.clone(), n, times)));
+                }
+                if next.len() > merge_at {
+                    merge(&mut next);
+                    merge_at = MERGE_FROM.max(2 * next.len());
                 }
             }
+            if next.is_empty() {
+                return;
+            }
+            level = next;
         }
     }
 
@@ -1014,8 +1129,14 @@ impl<'a> Validator<'a> {
         if s.deactivated || depth > MAX_DEPTH {
             return;
         }
+        if depth == 0 && self.explained.replace(0) > self.remember_from {
+            self.explained_once.borrow_mut().clear();
+        }
         let values = self.value_nodes(s, focus);
         for (i, c) in s.components.iter().enumerate() {
+            if self.stopped() {
+                return;
+            }
             // A severity on the constraint's own triple, else the shape's.
             let severity: &'a Term = s
                 .severities
@@ -1041,13 +1162,14 @@ impl<'a> Validator<'a> {
                 };
             if let Component::Property(p) = c {
                 for v in &values {
-                    if !self.check(v, *p, depth + 1) {
+                    if !self.check(v, *p, depth + 1) && self.explains(v, *p, depth) {
                         self.explain(v, *p, depth + 1, budget, emit);
                     }
                 }
                 continue;
             }
-            if self.component(c, focus, &values, depth) {
+            // A check that was cancelled fails: that is no result.
+            if self.component(c, focus, &values, depth) || self.halted.get() {
                 continue;
             }
             // Components whose results name other value nodes than "each value that fails".
@@ -1395,6 +1517,9 @@ impl<'a> Validator<'a> {
         }
         let mut counts = FxHashMap::default();
         for node in self.target_nodes(shape).iter() {
+            if self.stopped() {
+                return Rc::default();
+            }
             if let Some(key) = self.unique_key(properties, node) {
                 *counts.entry(key).or_insert(0) += 1;
             }
@@ -1412,7 +1537,9 @@ impl<'a> Validator<'a> {
         }
         let t: Rc<FxHashSet<Term>> =
             Rc::new(self.nodes_of_targets(shape, None).into_iter().collect());
-        self.all_targets.borrow_mut().insert(shape.0, Rc::clone(&t));
+        if !self.halted.get() {
+            self.all_targets.borrow_mut().insert(shape.0, Rc::clone(&t));
+        }
         t
     }
 
@@ -1483,7 +1610,7 @@ impl<'a> Validator<'a> {
         let Some(p) = &s.path else {
             return vec![focus.clone()];
         };
-        let mut values = p.values(self.data, focus);
+        let mut values = self.objects(focus, p);
         for v in &s.values {
             if !values.contains(v) {
                 values.push(v.clone());
@@ -1505,10 +1632,26 @@ impl<'a> Validator<'a> {
         if s.deactivated {
             return true;
         }
+        if self.stopped() {
+            return false;
+        }
+        let key = self
+            .remembers(s, depth)
+            .then(|| (focus.clone(), shape.0, depth as u8));
+        if let Some(k) = &key
+            && let Some(&known) = self.known.borrow().get(k)
+        {
+            return known;
+        }
         let values = self.value_nodes(s, focus);
-        s.components
+        let ok = s
+            .components
             .iter()
-            .all(|c| self.component(c, focus, &values, depth))
+            .all(|c| self.component(c, focus, &values, depth));
+        if let Some(k) = key {
+            self.remember(&self.known, k, ok);
+        }
+        ok
     }
 
     /// The value nodes that conform to a qualified value shape and to none of its siblings.
@@ -1528,7 +1671,7 @@ impl<'a> Validator<'a> {
 
     /// The values of `focus` through the other path of a property pair constraint.
     fn objects(&self, focus: &Term, p: &Path) -> Vec<Term> {
-        p.values(self.data, focus)
+        p.values_until(self.data, focus, &|| self.stopped())
     }
 
     fn component(&self, c: &Component, focus: &Term, values: &[Term], depth: usize) -> bool {
@@ -1668,6 +1811,29 @@ impl<'a> Validator<'a> {
             }),
         }
     }
+}
+
+/// The shapes that a constraint checks the value nodes against.
+fn nested_shapes(c: &Component) -> &[ShapeId] {
+    match c {
+        Component::Property(p)
+        | Component::Node(p)
+        | Component::Not(p)
+        | Component::SomeValue(p) => std::slice::from_ref(p),
+        Component::Qualified { shape, .. } => std::slice::from_ref(shape),
+        Component::And(list) | Component::Or(list) | Component::Xone(list) => list,
+        _ => &[],
+    }
+}
+
+/// Makes one of the entries of the same node and shape, with their times added.
+fn merge(level: &mut Vec<(Term, ShapeId, usize)>) {
+    let mut times: FxHashMap<(Term, ShapeId), usize> = FxHashMap::default();
+    for (node, shape, n) in level.drain(..) {
+        let sum = times.entry((node, shape)).or_default();
+        *sum = sum.saturating_add(n);
+    }
+    level.extend(times.into_iter().map(|((node, shape), n)| (node, shape, n)));
 }
 
 /// The constants a SPARQL check's query is run with (a component's parameters and

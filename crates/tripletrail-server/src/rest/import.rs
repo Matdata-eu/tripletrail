@@ -14,6 +14,11 @@
 //! leave the keys as they are); any other row is a new record (a `POST`, with the `id` when
 //! the row has one). A cell of a key that takes several values lists them separated by `|`.
 //!
+//! A cell that says what a CSV of the record says now changes nothing (#2419), so that a file
+//! that was downloaded and not changed leaves the data as it was: also a value with a `|` in
+//! it, or one of several texts by language. The report has the values that each other cell
+//! replaces, all of them, as the row's `before`, and those of its empty cells as `kept`.
+//!
 //! A column of a link (a key whose values are records of another dataset) takes the records'
 //! IRIs, or (#1495) a key of theirs that names them: `{"key": "from", "match": "code"}` looks
 //! each cell up among the target dataset's records by that key (a single-valued key of literals,
@@ -26,6 +31,7 @@
 //! results, and writes nothing. Without it the rows are written, all or nothing.
 
 use super::import_geometry::Columns;
+use super::search::{csv_text, unguarded};
 use super::write::GeometryEdit;
 use super::{ApiSet, Field, find, reference, sets};
 use crate::View;
@@ -34,6 +40,7 @@ use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+use tripletrail::oxigraph::model::Term;
 
 /// Where a column goes.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,10 +85,12 @@ pub(crate) fn import(
         Ok(_) => return Err(HttpError::bad_request(SHAPE)),
         Err(e) => return Err(HttpError::bad_request(format!("Unreadable JSON: {e}"))),
     };
-    if let Some(key) = request
-        .keys()
-        .find(|k| !matches!(k.as_str(), "dataset" | "csv" | "columns" | "geometry"))
-    {
+    if let Some(key) = request.keys().find(|k| {
+        !matches!(
+            k.as_str(),
+            "dataset" | "csv" | "columns" | "geometry" | "decimal"
+        )
+    }) {
         return Err(HttpError::bad_request(format!(
             "Unknown key {key}: {SHAPE}"
         )));
@@ -94,6 +103,10 @@ pub(crate) fn import(
         .get("csv")
         .and_then(Value::as_str)
         .ok_or_else(|| HttpError::bad_request(SHAPE))?;
+    let asked = match request.get("decimal") {
+        None | Some(Value::Null) => None,
+        Some(sign) => crate::decimal_comma::asked(Some(sign.as_str().unwrap_or("that")))?,
+    };
     let columns = match request.get("columns") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map.clone(),
@@ -108,7 +121,7 @@ pub(crate) fn import(
     let Csv {
         delimiter,
         headers,
-        rows,
+        mut rows,
         lines,
     } = read_csv(text)?;
     if rows.is_empty() {
@@ -153,7 +166,7 @@ pub(crate) fn import(
     };
     let targets = mapping(set, &headers, &columns, &geometry_columns)?;
     let matched = matching(&all, set, &headers, &columns, &targets)?;
-    let warnings = decimal_commas(set, delimiter, &headers, &rows, &targets);
+    let commas = read_commas(set, delimiter, &headers, &mut rows, &targets, asked);
     // Each matched column's values, looked up once: value → the records that have it.
     let mut found: Vec<HashMap<String, Vec<String>>> = vec![HashMap::new(); headers.len()];
     for (c, m) in matched.iter().enumerate() {
@@ -172,6 +185,14 @@ pub(crate) fn import(
         Some(c) => existing(entry, set, rows.iter().map(|r| r[c].trim()), timeout, view)?,
         None => HashSet::new(),
     };
+    // What the records have now of the keys the file gives (#2419).
+    let given: Vec<&Field> = (set.fields.iter())
+        .filter(|f| {
+            (targets.iter()).any(|t| matches!(t, Some(Target::Key(key, _)) if *key == f.key))
+        })
+        .collect();
+    let now = current(entry, &existing, &given, timeout, view)?;
+    let mut before: Vec<Option<[Map<String, Value>; 2]>> = vec![None; rows.len()];
     let mut operations = Vec::with_capacity(rows.len());
     let mut actions = Vec::with_capacity(rows.len());
     // Rows whose matched links name no record, or more than one: rejected here (#1495).
@@ -205,11 +226,13 @@ pub(crate) fn import(
         let id = id_column.map(|c| row[c].trim()).filter(|id| !id.is_empty());
         let update = id.is_some_and(|id| existing.contains(id));
         let mut record = Map::new();
+        // Each key's cells, with the language of the column.
+        let mut texts: HashMap<&str, Vec<(Option<&str>, String)>> = HashMap::new();
         for (c, (cell, target)) in row.iter().zip(&targets).enumerate() {
             let Some(Target::Key(key, lang)) = target else {
                 continue;
             };
-            let cell = cell.trim();
+            let cell = unguarded(cell.trim());
             if cell.is_empty() {
                 continue;
             }
@@ -240,6 +263,10 @@ pub(crate) fn import(
                 }
                 None => cell,
             };
+            texts
+                .entry(key)
+                .or_default()
+                .push((lang.as_deref(), cell.to_owned()));
             let value = value(field, cell, lang.as_deref());
             match (record.get_mut(key), value) {
                 // Two columns of one key of texts: one per language.
@@ -248,6 +275,31 @@ pub(crate) fn import(
                     record.insert(key.clone(), value);
                 }
             }
+        }
+        if update {
+            let (mut replaced, mut kept) = (Map::new(), Map::new());
+            for field in &given {
+                let held = id.and_then(|id| now.get(&(id.to_owned(), field.key.clone())));
+                let held = held.map_or(&[][..], Vec::as_slice);
+                let values = || Value::Array(held.iter().map(shown_value).collect());
+                let Some(texts) = texts.get(field.key.as_str()) else {
+                    if !held.is_empty() {
+                        kept.insert(field.key.clone(), values());
+                    }
+                    continue;
+                };
+                if says(set, field, texts, held) {
+                    record.remove(&field.key);
+                    continue;
+                }
+                if let Some(Value::Object(by)) = record.get_mut(&field.key)
+                    && field.lang()
+                {
+                    keep_languages(by, held);
+                }
+                replaced.insert(field.key.clone(), values());
+            }
+            before[i] = Some([replaced, kept]);
         }
         let mut op = json!({ "dataset": set.slug });
         if update {
@@ -356,6 +408,14 @@ pub(crate) fn import(
             if let Some(Some(wkt)) = i.checked_sub(1).and_then(|i| shown.get(i)) {
                 row["geometry"] = wkt.as_str().into();
             }
+            if let Some(replaced) = i.checked_sub(1).and_then(|i| before.get_mut(i))
+                && let Some([replaced, kept]) = replaced.take()
+            {
+                row["before"] = replaced.into();
+                if !kept.is_empty() {
+                    row["kept"] = kept.into();
+                }
+            }
         }
     }
     if let Some(Value::Array(columns)) = report.get_mut("columns") {
@@ -365,8 +425,16 @@ pub(crate) fn import(
             }
         }
     }
-    if !warnings.is_empty() {
-        report["warnings"] = warnings.into();
+    report["decimal"] = crate::decimal_comma::sign(commas.comma).into();
+    if let Some(Value::Array(columns)) = report.get_mut("columns") {
+        for c in &commas.columns {
+            if let Some(column) = columns.get_mut(*c) {
+                column["decimal"] = "comma".into();
+            }
+        }
+    }
+    if !commas.warnings.is_empty() {
+        report["warnings"] = commas.warnings.into();
     }
     let mut reply = Reply::bytes(status, "application/json", report.to_string().into_bytes());
     reply.headers.append(&mut headers_out);
@@ -376,48 +444,121 @@ pub(crate) fn import(
 const SHAPE: &str =
     "The body must be {\"dataset\": \"…\", \"csv\": \"…\", \"columns\": {\"header\": \"key\", …}}";
 
-/// What to say of the columns whose numbers have a decimal comma (#2014): refused where their
-/// key takes numbers, else kept as text.
-fn decimal_commas(
+/// Reads the numbers with a decimal comma (#2014, #2100) in the columns whose key takes numbers:
+/// when `asked` says so, or when it says nothing and one of those columns has nothing else (in a
+/// file not separated by commas). A column with points too is left alone, as `1.234` beside `1,5`
+/// may be a thousand.
+fn read_commas(
     set: &ApiSet,
     delimiter: u8,
     headers: &[String],
-    rows: &[Vec<String>],
+    rows: &mut [Vec<String>],
     targets: &[Option<Target>],
-) -> Vec<String> {
-    let (mut refused, mut text) = (Vec::new(), Vec::new());
+    asked: Option<bool>,
+) -> Commas {
+    // The column, whether its key takes numbers, and its first number with a comma.
+    let found: Vec<(usize, bool, String)> = targets
+        .iter()
+        .enumerate()
+        .filter_map(|(c, target)| {
+            let field = set_field(set, target).filter(|f| !f.iri)?;
+            let kind = field.schema.get("type").and_then(Value::as_str);
+            let cells = || rows.iter().map(|r| r[c].as_str());
+            let example = crate::decimal_comma::example(delimiter, cells())?;
+            Some((
+                c,
+                matches!(kind, Some("number" | "integer")),
+                example.to_owned(),
+            ))
+        })
+        .collect();
+    let comma = asked.unwrap_or(delimiter != b',' && found.iter().any(|(_, number, _)| *number));
+    let mut read = Vec::new();
     let mut example = None;
-    for (c, (header, target)) in headers.iter().zip(targets).enumerate() {
-        let Some(field) = set_field(set, target).filter(|f| !f.iri) else {
-            continue;
-        };
-        let cells = rows.iter().map(|r| r[c].as_str());
-        let Some(cell) = crate::decimal_comma::example(delimiter, cells) else {
-            continue;
-        };
-        example.get_or_insert(cell);
-        let kind = field.schema.get("type").and_then(Value::as_str);
-        if matches!(kind, Some("number" | "integer")) {
-            refused.push(header.as_str());
-        } else {
-            text.push(header.as_str());
+    if comma {
+        for (c, target) in targets.iter().enumerate() {
+            let Some(field) = set_field(set, target).filter(|f| !f.iri) else {
+                continue;
+            };
+            let kind = field.schema.get("type").and_then(Value::as_str);
+            if !matches!(kind, Some("number" | "integer")) {
+                continue;
+            }
+            // Points between thousands are left out; others may be decimal ones.
+            let groups = crate::decimal_comma::points_group(
+                rows.iter().flat_map(|r| cells(Some(field), r[c].trim())),
+            );
+            if !groups && rows.iter().any(|r| r[c].contains('.')) {
+                continue;
+            }
+            let mut any = false;
+            for row in rows.iter_mut() {
+                let values = cells(Some(field), row[c].trim());
+                let first = values
+                    .iter()
+                    .find(|v| crate::decimal_comma::pointed(v).is_some());
+                if let Some(first) = first {
+                    example.get_or_insert_with(|| (*first).to_owned());
+                    any = true;
+                }
+                if first.is_some() || (groups && row[c].contains('.')) {
+                    row[c] = values
+                        .iter()
+                        .map(|v| {
+                            crate::decimal_comma::pointed(v).unwrap_or_else(|| {
+                                if groups {
+                                    v.replace('.', "")
+                                } else {
+                                    (*v).to_owned()
+                                }
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                        .join("|");
+                }
+            }
+            if any {
+                read.push(c);
+            }
         }
     }
-    let Some(example) = example else {
-        return Vec::new();
+    let names = |columns: &mut dyn Iterator<Item = usize>| -> Vec<&str> {
+        columns.map(|c| headers[c].as_str()).collect()
     };
-    [(refused, "are refused"), (text, "stay text")]
-        .into_iter()
-        .filter(|(names, _)| !names.is_empty())
-        .map(|(names, what)| {
-            format!(
+    let mut warnings = Vec::new();
+    if let Some(example) = &example {
+        warnings.push(crate::decimal_comma::read_so(
+            &names(&mut read.iter().copied()),
+            example,
+        ));
+    }
+    for (number, what) in [(true, "are refused"), (false, "stay text")] {
+        let left: Vec<_> = found
+            .iter()
+            .filter(|(c, n, _)| *n == number && !read.contains(c))
+            .collect();
+        if let Some((_, _, example)) = left.first() {
+            warnings.push(format!(
                 "Numbers with a decimal comma in {}: they {what}. Write them with a point in the \
                  file ({} for {example}).",
-                crate::decimal_comma::listed(&names),
-                example.replace(',', "."),
-            )
-        })
-        .collect()
+                crate::decimal_comma::listed(&names(&mut left.iter().map(|(c, ..)| *c))),
+                crate::decimal_comma::pointed(example).unwrap_or_default(),
+            ));
+        }
+    }
+    Commas {
+        comma,
+        columns: read,
+        warnings,
+    }
+}
+
+/// What [`read_commas`] did.
+struct Commas {
+    comma: bool,
+    /// The columns with numbers read so.
+    columns: Vec<usize>,
+    warnings: Vec<String>,
 }
 
 /// The field of a column's key.
@@ -842,6 +983,102 @@ fn value(field: Option<&Field>, cell: &str, lang: Option<&str>) -> Value {
     }
 }
 
+/// The values that the records `ids` have of `fields`, by the record's IRI and the key.
+fn current(
+    entry: &Entry,
+    ids: &HashSet<String>,
+    fields: &[&Field],
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<HashMap<(String, String), Vec<Term>>, HttpError> {
+    let mut found: HashMap<(String, String), Vec<Term>> = HashMap::new();
+    let iris: Vec<String> = ids.iter().map(|id| format!("<{id}>")).collect();
+    for field in fields {
+        for chunk in iris.chunks(200) {
+            let query = format!(
+                "SELECT DISTINCT ?s ?v WHERE {{ VALUES ?s {{ {} }} ?s {} ?v }} ORDER BY ?s ?v",
+                chunk.join(" "),
+                field.path
+            );
+            for row in crate::ogc::run(entry, &query, timeout, view)? {
+                if let [Some(Term::NamedNode(s)), Some(v)] = &row[..] {
+                    found
+                        .entry((s.as_str().to_owned(), field.key.clone()))
+                        .or_default()
+                        .push(v.clone());
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the cells of a key (each with its column's language) say what the record has:
+/// `held`, as a CSV of it writes them, in any order.
+fn says(set: &ApiSet, field: &Field, texts: &[(Option<&str>, String)], held: &[Term]) -> bool {
+    let parts = |text: &str| -> Vec<String> {
+        let mut parts: Vec<String> = text
+            .split('|')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect();
+        parts.sort_unstable();
+        parts
+    };
+    let csv = |held: &mut dyn Iterator<Item = &Term>| {
+        let texts: Vec<String> = held.map(csv_text).collect();
+        parts(&texts.join("|"))
+    };
+    // A CSV's `label` is one of the record's labels, in the reader's language.
+    let label = set.label.as_ref() == Some(&field.path);
+    texts.iter().all(|(lang, text)| match lang {
+        None => {
+            parts(text) == csv(&mut held.iter())
+                || (label && held.iter().any(|t| csv_text(t).trim() == text))
+        }
+        Some(lang) => {
+            parts(text)
+                == csv(&mut (held.iter()).filter(|t| language(t).eq_ignore_ascii_case(lang)))
+        }
+    })
+}
+
+/// The language of a text, or `@none`, as a record has it.
+fn language(term: &Term) -> &str {
+    match term {
+        Term::Literal(l) => l.language().unwrap_or("@none"),
+        _ => "@none",
+    }
+}
+
+/// Adds the texts of `held` in the languages that `by` does not name, when it names languages
+/// only: a write of the key replaces those of every language, and the file says nothing of them.
+fn keep_languages(by: &mut Map<String, Value>, held: &[Term]) {
+    if by.contains_key("@none") {
+        return;
+    }
+    let mut others: Map<String, Value> = Map::new();
+    for term in held {
+        let lang = language(term);
+        if by.keys().any(|k| k.eq_ignore_ascii_case(lang)) {
+            continue;
+        }
+        if let Value::Array(texts) = others.entry(lang).or_insert_with(|| json!([])) {
+            texts.push(csv_text(term).into());
+        }
+    }
+    by.extend(others);
+}
+
+/// A value that a cell replaces, as the report has it: a resource as `{"iri": …}`.
+fn shown_value(term: &Term) -> Value {
+    match term {
+        Term::NamedNode(n) => json!({ "iri": n.as_str() }),
+        other => csv_text(other).into(),
+    }
+}
+
 /// The ids among `ids` that are records of `set`.
 fn existing<'a>(
     entry: &Entry,
@@ -865,7 +1102,7 @@ fn existing<'a>(
             set.members("?f")
         );
         for row in crate::ogc::run(entry, &query, timeout, view)? {
-            if let Some(Some(tripletrail::oxigraph::model::Term::NamedNode(n))) = row.first() {
+            if let Some(Some(Term::NamedNode(n))) = row.first() {
                 found.insert(n.as_str().to_owned());
             }
         }

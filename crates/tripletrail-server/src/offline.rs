@@ -14,7 +14,7 @@ use tripletrail::oxigraph::model::{BlankNode, NamedOrBlankNode, Term, Triple};
 use tripletrail::oxigraph::model::{GraphName, NamedNode, Quad};
 use tripletrail::oxigraph::sparql::QueryResults;
 use tripletrail::oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSerializer};
-use tripletrail_server::rdf_formats::{Format, QuadWriter, extension_of, read_file};
+use tripletrail_server::rdf_formats::{Format, QuadWriter, extension_of, read_error, read_file};
 
 /// Where the data comes from: a dataset on disk, or files loaded in memory.
 pub(crate) struct Source<'a> {
@@ -22,9 +22,37 @@ pub(crate) struct Source<'a> {
     pub dataset: &'a str,
     pub store: StoreKind,
     pub data: &'a [PathBuf],
+    /// `--base`: what relative IRIs in the files are resolved against.
+    pub base: Option<&'a str>,
     pub union_default_graph: bool,
     /// `--text-properties`: IRIs of more properties for full-text search to index.
     pub text_properties: &'a [String],
+}
+
+/// The base IRI of the files this command reads (`--base`): one command has one.
+static BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Has the files that this command reads from now on resolve their relative IRIs against `base`
+/// (#2254).
+pub(crate) fn set_base(base: Option<String>) -> Result<()> {
+    if let Some(base) = base {
+        let _ = RdfParser::from_format(RdfFormat::Turtle)
+            .with_base_iri(&*base)
+            .map_err(|e| format!("--base {base:?}: {e}"))?;
+        let _ = BASE.set(base);
+    }
+    Ok(())
+}
+
+/// A parser of a file that this command reads, with its `--base`.
+pub(crate) fn rdf_parser(format: RdfFormat) -> std::result::Result<RdfParser, String> {
+    let parser = RdfParser::from_format(format);
+    match BASE.get() {
+        Some(base) => parser
+            .with_base_iri(base)
+            .map_err(|e| format!("--base: {e}")),
+        None => Ok(parser),
+    }
 }
 
 impl Source<'_> {
@@ -37,6 +65,7 @@ impl Source<'_> {
         {
             return Err(format!("no dataset {:?} in {}", self.dataset, dir.display()).into());
         }
+        set_base(self.base.map(str::to_owned))?;
         let engine = open(self.location, self.dataset, self.store)?;
         let several = self.data.len() > 1;
         for (i, file) in self.data.iter().enumerate() {
@@ -77,11 +106,61 @@ pub(crate) fn text(arg: &str) -> Result<String> {
     })
 }
 
-fn writer(output: Option<&Path>) -> Result<Box<dyn Write>> {
+/// Where a command writes: a file, or standard output. A file is removed again when the
+/// command fails before [`Output::done`], so that half a result is never taken for one (#2052).
+struct Output<'a> {
+    out: Option<Box<dyn Write>>,
+    /// The file to remove.
+    unfinished: Option<&'a Path>,
+}
+
+fn writer(output: Option<&Path>) -> Result<Output<'_>> {
     Ok(match output {
-        Some(path) => Box::new(std::io::BufWriter::new(std::fs::File::create(path)?)),
-        None => Box::new(std::io::BufWriter::new(std::io::stdout().lock())),
+        Some(path) => {
+            let file =
+                std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            Output {
+                out: Some(Box::new(std::io::BufWriter::new(file))),
+                // Not a device, a pipe or a link.
+                unfinished: std::fs::symlink_metadata(path)
+                    .is_ok_and(|m| m.is_file())
+                    .then_some(path),
+            }
+        }
+        None => Output {
+            out: Some(Box::new(std::io::BufWriter::new(std::io::stdout().lock()))),
+            unfinished: None,
+        },
     })
+}
+
+impl Output<'_> {
+    /// The whole result is written.
+    fn done(mut self) -> Result<()> {
+        self.flush()?;
+        self.unfinished = None;
+        Ok(())
+    }
+}
+
+impl Write for Output<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.out.as_mut().map_or(Ok(0), |o| o.write(buf))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.as_mut().map_or(Ok(()), |o| o.flush())
+    }
+}
+
+impl Drop for Output<'_> {
+    fn drop(&mut self) {
+        // Closed first: Windows does not remove an open file.
+        self.out = None;
+        if let Some(path) = self.unfinished {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// An RDF format by name or file extension (`ttl`, `turtle`, `nt`, `nq`, `trig`, `rdf`, `rj`,
@@ -194,8 +273,7 @@ fn write_results(
             serializer.finish()?;
         }
     }
-    out.flush()?;
-    Ok(())
+    out.done()
 }
 
 /// `tripletrail update`: runs an update on a dataset on disk, where it is kept, or on files in
@@ -244,6 +322,7 @@ pub(crate) fn dump(
         dataset,
         store,
         data: &[],
+        base: None,
         union_default_graph: false,
         text_properties: &[],
     };
@@ -300,7 +379,7 @@ fn write_quads(
         written += 1;
     }
     serializer.finish()?;
-    out.flush()?;
+    out.done()?;
     eprintln!("{written} {}", plural(written, "quad"));
     Ok(())
 }
@@ -400,9 +479,13 @@ pub(crate) fn convert(c: &Convert) -> Result<()> {
         match error {
             Some(e) if c.validate || c.count => {
                 failed += 1;
+                let e = read_error(e, "--base IRI");
                 println!("{}: {e}", input.display());
             }
-            Some(e) => return Err(format!("{}: {e}", input.display()).into()),
+            Some(e) => {
+                let e = read_error(e, "--base IRI");
+                return Err(format!("{}: {e}", input.display()).into());
+            }
             None if c.count => println!("{}: {n} {}", input.display(), plural(n, "triple")),
             None if c.validate => {
                 println!("{}: valid, {n} {}", input.display(), plural(n, "triple"));
@@ -413,8 +496,8 @@ pub(crate) fn convert(c: &Convert) -> Result<()> {
     if let Some(s) = serializer {
         s.finish()?;
     }
-    if let Some(mut o) = out {
-        o.flush()?;
+    if let Some(out) = out {
+        out.done()?;
     }
     if failed > 0 {
         return Err(format!("{failed} of {} files are not valid", c.inputs.len()).into());
@@ -435,16 +518,12 @@ fn plural(n: usize, word: &str) -> String {
 /// document, as Jena reads them).
 fn load_scoped(engine: &Engine, path: &Path, i: usize) -> Result<()> {
     let mut error = None;
-    let quads = read_file(
-        input_format_of(path)?,
-        |f| Ok(RdfParser::from_format(f)),
-        path,
-    )?
-    .map_while(|q| q.map_err(|e| error = Some(e)).ok())
-    .map(|q| scoped(q, i));
+    let quads = read_file(input_format_of(path)?, rdf_parser, path)?
+        .map_while(|q| q.map_err(|e| error = Some(e)).ok())
+        .map(|q| scoped(q, i));
     engine.load_quads(quads)?;
     match error {
-        Some(e) => Err(format!("{}: {e}", path.display()).into()),
+        Some(e) => Err(format!("{}: {}", path.display(), read_error(e, "--base IRI")).into()),
         None => Ok(()),
     }
 }
