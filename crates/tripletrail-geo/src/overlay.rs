@@ -182,13 +182,13 @@ fn few_pairs(boxes: &[Rect<f64>], few: usize, near: impl Fn(usize, usize) -> boo
     true
 }
 
-type Boxes = RTree<GeomWithData<Rectangle<[f64; 2]>, usize>>;
+pub(crate) type Boxes = RTree<GeomWithData<Rectangle<[f64; 2]>, usize>>;
 
 fn envelope(b: &Rect<f64>) -> AABB<[f64; 2]> {
     AABB::from_corners(b.min().into(), b.max().into())
 }
 
-fn tree(boxes: &[Rect<f64>]) -> Boxes {
+pub(crate) fn tree(boxes: &[Rect<f64>]) -> Boxes {
     let leaf =
         |(i, b): (usize, &Rect<f64>)| GeomWithData::new(Rectangle::from_aabb(envelope(b)), i);
     RTree::bulk_load(boxes.iter().enumerate().map(leaf).collect())

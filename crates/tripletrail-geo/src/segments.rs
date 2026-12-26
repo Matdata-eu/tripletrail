@@ -4,7 +4,7 @@
 //! in floating point: nothing is rounded to a grid.
 
 use crate::fast::{Position, Prepared};
-use crate::ticking::{grows, tick, tick_over};
+use crate::ticking::{fits, grows, tick, tick_over};
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::{BoundingRect, Coord, Distance, Euclidean, Intersects, Line, LineString, Point, Rect};
 use rstar::primitives::{GeomWithData, Rectangle};
@@ -70,11 +70,18 @@ fn others(s: Line<f64>, stretches: &[Stretch]) -> Vec<Stretch> {
     out
 }
 
+/// The memory for a line and for each of its places, with the text or the copy that is made of
+/// them next.
+const LINE_BYTES: usize = 96;
+const PLACE_BYTES: usize = 48;
+
 /// Joins stretches that follow each other into lines.
 #[derive(Default)]
 struct Joined {
     lines: Vec<LineString<f64>>,
     current: Vec<Coord<f64>>,
+    /// The bytes of `lines`.
+    held: usize,
 }
 
 impl Joined {
@@ -91,14 +98,20 @@ impl Joined {
 
     fn end_line(&mut self) {
         if self.current.len() >= 2 {
-            self.lines
-                .push(LineString(std::mem::take(&mut self.current)));
+            // A copy has no room left for more places: lines cut in many parts have few in each.
+            self.lines.push(LineString(self.current.clone()));
+            self.held += LINE_BYTES + self.current.len() * PLACE_BYTES;
+            if self.lines.len().is_multiple_of(1 << 12) {
+                fits(self.held);
+            }
         }
         self.current.clear();
     }
 
+    /// The lines. Stops the call when they don't fit in its memory.
     fn finish(mut self) -> Vec<LineString<f64>> {
         self.end_line();
+        fits(self.held);
         self.lines
     }
 }
@@ -352,10 +365,12 @@ pub(crate) fn shared_paths(
     let (a, b) = (segments(a), segments(b));
     let (mut same, mut opposite) = (Vec::new(), Vec::new());
     for (i, &s) in a.iter().enumerate() {
+        tick_over(b.len());
         let theirs: Vec<Stretch> = b.iter().filter_map(|&t| runs_along(s, t)).collect();
         if theirs.is_empty() {
             continue;
         }
+        tick_over(a.len());
         let own: Vec<(usize, Stretch)> = a
             .iter()
             .enumerate()
@@ -442,6 +457,7 @@ pub(crate) fn cut_at_crossings(lines: &[LineString<f64>]) -> Vec<LineString<f64>
                 };
                 if let Some(LineIntersection::SinglePoint { intersection, .. }) = shared {
                     cuts.push(Cut::new(s, intersection));
+                    grows(&cuts);
                 }
             });
             push_cut(
