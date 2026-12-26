@@ -444,7 +444,10 @@ holds the side estimated smaller whole, in at most half of it, and sweeps the ot
 in parts of a quarter of it, the pairs' rows added to one table; when the held side, a part and
 the table would pass the memory, the join stops (`past the query memory`) and the query fails
 with the memory error (#811). It stops at the first pairs past what is left, without finding
-the others (#1688).
+the others (#1688). A join that is not on term ids writes its pairs as a block of values. The
+size of the block is known before it is written: a geometry in many pairs, such as a large zone
+with everything inside it, is written once rather than for each pair when that saves much, and a
+block past the query memory is not written.
 
 A side's group may hold one sub-select beside its triples (#1688). It is evaluated on its own,
 and its rows, as term ids, start the join of the side, a part of them at a time. A sub-select

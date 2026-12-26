@@ -773,6 +773,8 @@ version by name. No change to the store format is planned between this candidate
 - Long texts that a query computes count against `--query-memory`, and one computed value has a
   longest size: a quarter of that limit, at least 16 MiB and at most 256 MiB. A query past it
   ends with an error that says so. See [operations](docs/server.md#operations).
+- A relation triple such as `?b geo:sfWithin ?zone` now takes about as much memory and time as the
+  same query with a `FILTER`, also when the zone has many vertices.
 
 ## 0.7.0 - 2026-12-23
 
