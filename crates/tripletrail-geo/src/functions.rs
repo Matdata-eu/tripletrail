@@ -5,8 +5,8 @@ use crate::vertical::Part;
 use geo::algorithm::dimensions::Dimensions;
 use geo::line_measures::{Distance, Euclidean, Geodesic, InterpolateLine, Length};
 use geo::{
-    Area, BoundingRect, Buffer, Centroid, Closest, ClosestPoint, ConvexHull, Coord, GeodesicArea,
-    Geometry, HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Simplify,
+    Area, BoundingRect, Buffer, Centroid, Closest, ClosestPoint, ConvexHull, Coord, Geometry,
+    HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Simplify,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, Term};
@@ -1844,15 +1844,9 @@ fn zm_aware(f: Func) -> Func {
 }
 
 /// The geodesic area of the polygons of `g`, in square metres, whichever way their rings
-/// wind. `geo`'s geodesic area takes a clockwise shell for the outside of the polygon (the
-/// Earth's surface minus it), so each polygon is oriented first: shell counter-clockwise,
-/// holes clockwise.
+/// wind.
 pub(crate) fn geodesic_area(g: &Geometry<f64>) -> f64 {
-    use geo::orient::{Direction, Orient};
-    let polygon = |p: &geo::Polygon<f64>| {
-        crate::date_line::area(p)
-            .unwrap_or_else(|| p.orient(Direction::Default).geodesic_area_unsigned())
-    };
+    use crate::date_line::area as polygon;
     match g {
         Geometry::Polygon(p) => polygon(p),
         Geometry::MultiPolygon(m) => m.0.iter().map(polygon).sum(),
