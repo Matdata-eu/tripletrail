@@ -11,8 +11,6 @@ Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `relea
 the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
 
-## Unreleased
-
 ### Fixed
 
 - A buffer with a negative distance of detailed areas that lie in each other, such as a collection of
