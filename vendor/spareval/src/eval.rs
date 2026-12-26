@@ -867,7 +867,13 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                         Ok(result)
                     })
                     .collect::<Result<Vec<_>, QueryEvaluationError>>()?;
+                let token = self.dataset.cancellation_token.clone();
                 Rc::new(move |from| {
+                    // tripletrail: read once per row of a `LATERAL`, whose filters may drop all
+                    // of the rows without anyone else asking.
+                    if let Err(e) = token.ensure_alive() {
+                        return Box::new(once(Err(e)));
+                    }
                     Box::new(
                         encoded_tuples
                             .iter()

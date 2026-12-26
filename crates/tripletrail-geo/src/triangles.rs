@@ -111,3 +111,49 @@ pub(crate) fn voronoi_edges(
 fn back(triangles: Vec<Triangle<Ticking>>) -> Vec<Triangle<f64>> {
     triangles.iter().map(|t| t.map_coords(plain)).collect()
 }
+
+#[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "what `geo` answers")]
+mod tests {
+    use super::*;
+    use crate::segments::{frechet, hausdorff};
+    use geo::line_measures::FrechetDistance;
+    use geo::{Euclidean, HausdorffDistance};
+
+    fn points(n: usize, mut seed: u64) -> Vec<Coord<f64>> {
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 1_000_000) as f64 / 1000.0
+        };
+        (0..n)
+            .map(|_| Coord {
+                x: random(),
+                y: random(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn many_points_have_the_triangles_and_cells_of_geo() {
+        let points = points(2 * SMALL, 5);
+        let all = MultiPoint(points.iter().copied().map(Point).collect());
+        let triangles = all.unconstrained_triangulation().unwrap();
+        assert_eq!(delaunay(points.clone()).unwrap(), triangles);
+        let edges = all.voronoi_edges_with_params(VoronoiParams::new()).unwrap();
+        let found = voronoi_edges(points, 0.0, None).unwrap();
+        assert_eq!(found.len(), edges.len());
+        assert!((found.iter().zip(&edges)).all(|(f, e)| f.0[0] == e.start && f.0[1] == e.end));
+    }
+
+    #[test]
+    fn distances_between_lines_are_those_of_geo() {
+        for (n, m) in [(1, 1), (1, 7), (2, 2), (9, 4), (40, 60)] {
+            let (a, b) = (LineString(points(n, 7)), LineString(points(m, 11)));
+            assert_eq!(hausdorff(&a, &b), a.hausdorff_distance(&b));
+            assert_eq!(frechet(&a, &b), Euclidean.frechet_distance(&a, &b));
+        }
+        assert_eq!(frechet(&LineString(vec![]), &LineString(points(3, 3))), 0.0);
+    }
+}
