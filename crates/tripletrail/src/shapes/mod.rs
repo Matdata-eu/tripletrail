@@ -1176,6 +1176,10 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
 /// same path, declares. What the generator found in the data counts only where no shape says
 /// it: one wrong value would otherwise make a column of numbers text for every reader, so that
 /// no value could be corrected (#2243).
+///
+/// A superclass's generated property shape is one node that its subclasses' readers share, so a
+/// datatype that only a subclass's written shape declares is then seen by the superclass's
+/// readers too.
 fn take_datatype(
     shapes: &Graph,
     out: &mut Graph,

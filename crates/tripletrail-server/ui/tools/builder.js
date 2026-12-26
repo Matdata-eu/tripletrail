@@ -10,6 +10,7 @@
 // Conditions hold together ("and"); "or" makes a group of which any may hold. The server turns the
 // model into SPARQL and runs it (/{ds}/search/results), shown as a table that links each row to
 // its describe page; /{ds}/search/sparql gives the query to open on the Query page.
+import { pointed } from "../core/kit.js";
 import * as Facets from "./search-facets.js";
 import * as SearchMap from "./search-map.js";
 import * as Sort from "./search-sort.js";
@@ -284,7 +285,14 @@ function said(c, w) {
 const complete = (x) => Array.isArray(x.any) ? x.any.some(complete) : NO_VALUE.has(x.op) || String(x.value ?? "").trim() !== "";
 /** The model as the server is asked it: conditions still being typed are left out. */
 function sentModel() {
-  const where = model.where.map((w) => Array.isArray(w.any) ? { any: w.any.filter(complete) } : w).filter(complete);
+  const c = classOf(model.class);
+  // A number may have a decimal comma (#2226), also at both ends of 10,5..20.
+  const read = (w) => {
+    const p = propOf(c, w.key);
+    return p && Facets.numeric(p) && !NO_VALUE.has(w.op) ? { ...w, value: String(w.value).split("..").map(pointed).join("..") } : w;
+  };
+  const where = model.where.map((w) => Array.isArray(w.any) ? { any: w.any.filter(complete).map(read) } : w).filter(complete)
+    .map((w) => Array.isArray(w.any) ? w : read(w));
   const { view, mode, area, near, ...rest } = model;
   return { ...rest, where, area: Where.sent(area), near: sentNear() };
 }
