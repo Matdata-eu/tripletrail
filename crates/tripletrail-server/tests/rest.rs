@@ -521,6 +521,165 @@ fn write(method: &str, url: &str, body: &Value) -> (u16, Option<String>, Value) 
     )
 }
 
+/// The datatype that a written shape declares holds for the readers, whatever a value in the
+/// data is, so that a wrong value can be corrected (#2243).
+#[test]
+fn a_declared_datatype_wins_over_wrong_values() {
+    const SHAPES: [(&str, &str); 3] = [
+        ("plain", "ex:Room"),
+        ("of the superclass", "ex:Space"),
+        ("with a key", "ex:Room ; tts:key \"Room\""),
+    ];
+    for (what, target) in SHAPES {
+        let dir = tripletrail_testdir::tempdir("rest-declared-datatype");
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                 ex:Room rdfs:subClassOf ex:Space .\n\
+                 ex:R1 a ex:Room ; ex:area \"groot\" .\n\
+                 ex:R2 a ex:Room ; ex:area \"klein\" .\n\
+                 ex:R3 a ex:Room ; ex:area 20.5 .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options {
+                threads: 8,
+                admin_token: Some(TOKEN.to_owned()),
+                location: Some(dir.join("data")),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let shape = format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix ex: <http://example.com/> .\n\
+             @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             ex:S a sh:NodeShape ; sh:targetClass {target} ;\n\
+               sh:property [ sh:path ex:area ; sh:datatype xsd:decimal ; sh:minInclusive 0 ] ."
+        );
+        let saved = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Room.ttl"))
+            .set("Authorization", &format!("Bearer {TOKEN}"))
+            .send_string(&shape);
+        assert!(saved.is_ok(), "{saved:?}");
+        let area = || {
+            let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+            let class = classes["classes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["class"] == "http://example.com/Room" || c["id"] == "Room")
+                .unwrap_or_else(|| panic!("{what}: {classes}"))
+                .clone();
+            let properties = class["properties"].as_array().unwrap().clone();
+            let area = properties.into_iter().find(|p| p["key"] == "area");
+            area.unwrap_or_else(|| panic!("{what}: {class}"))
+        };
+        let of = area();
+        assert_eq!(of["kind"], "number", "{what}: {of}");
+        assert_eq!(
+            of["datatype"], "http://www.w3.org/2001/XMLSchema#decimal",
+            "{what}: {of}"
+        );
+        let api = format!("{base}/kg/api/v1/Room");
+        // The wrong value is shown as it is.
+        let record = |r: &str| format!("{api}/http%3A%2F%2Fexample.com%2F{r}");
+        let shown = get(&record("R1")).2["area"].clone();
+        assert!(shown == "groot" || shown == json!(["groot"]), "{shown}");
+        for (r, to) in [("R3", json!(12)), ("R1", json!(8)), ("R2", json!(9.5))] {
+            let (status, flagged, made) = write("PATCH", &record(r), &json!({ "area": to }));
+            assert_eq!((status, flagged), (200, None), "{what}: {made}");
+        }
+        let ask = ureq::get(&format!("{base}/kg/query"))
+            .query(
+                "query",
+                "ASK { ?r <http://example.com/area> ?a \
+                 FILTER(DATATYPE(?a) != <http://www.w3.org/2001/XMLSchema#decimal>) }",
+            )
+            .set("Accept", "application/sparql-results+json")
+            .call()
+            .unwrap();
+        let ask: Value = serde_json::from_str(&ask.into_string().unwrap()).unwrap();
+        assert_eq!(ask["boolean"], false, "{what}");
+    }
+}
+
+/// A written node shape that only says a word about its class leaves the class its own
+/// properties, and none of the other classes under the same superclass (#2252).
+#[test]
+fn a_word_about_a_class_keeps_its_keys() {
+    let single = "ex:f1 a ex:Feeder ; ex:name \"Feeder 1\" .\n\
+                  ex:t1 a ex:Terminal ; ex:name \"Terminal 1\" ; ex:number 1 ; ex:feeder ex:f1 .\n";
+    let both = "ex:f1 a ex:Feeder, ex:Named ; ex:name \"Feeder 1\" .\n\
+                ex:t1 a ex:Terminal, ex:Named ; ex:name \"Terminal 1\" ; ex:number 1 ; ex:feeder ex:f1 .\n";
+    let name = "sh:property [ sh:path ex:name ; sh:maxCount 1 ]";
+    for data in [single, both] {
+        let dir = tripletrail_testdir::tempdir("rest-word");
+        let engine = Engine::new_tripletrail();
+        let prefixes = "@prefix ex: <http://example.com/> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n";
+        let ttl = format!(
+            "{prefixes} ex:Feeder rdfs:subClassOf ex:Named . \
+             ex:Terminal rdfs:subClassOf ex:Named .\n{data}"
+        );
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options {
+                threads: 8,
+                admin_token: Some(TOKEN.to_owned()),
+                location: Some(dir.join("data")),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let keys = || {
+            let (_, _, record) = get(&format!(
+                "{base}/kg/api/v1/Feeder/http%3A%2F%2Fexample.com%2Ff1"
+            ));
+            let (_, _, api) = get(&format!("{base}/kg/search/classes"));
+            let class = api["classes"].as_array().unwrap().iter();
+            let class = class.clone().find(|c| c["id"] == "Feeder").unwrap().clone();
+            let keys = class["properties"].as_array().unwrap().iter();
+            let keys: Vec<String> = keys
+                .map(|p| p["key"].as_str().unwrap().to_owned())
+                .collect();
+            (keys, record["name"].clone())
+        };
+        let before = (vec!["name".to_owned()], json!("Feeder 1"));
+        assert_eq!(keys(), before);
+        for word in [
+            "tts:labelPath ex:name",
+            "tts:color \"#ff0000\"",
+            "sh:name \"Feeder\"",
+            "tts:labelPath ex:name ; sh:name \"Feeder\"",
+            // One that lists its properties has those alone.
+            &format!("tts:labelPath ex:name ; {name}"),
+        ] {
+            let shape =
+                format!("{prefixes} ex:S a sh:NodeShape ; sh:targetClass ex:Feeder ; {word} .");
+            ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Feeder.ttl"))
+                .set("Authorization", &format!("Bearer {TOKEN}"))
+                .send_string(&shape)
+                .unwrap();
+            assert_eq!(keys(), before, "{word} on {data}");
+        }
+    }
+}
+
 #[test]
 fn records_are_written_and_checked_against_the_shapes() {
     let dir = tripletrail_testdir::tempdir("rest-write");

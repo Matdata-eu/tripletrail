@@ -1098,13 +1098,22 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
                 }
             }
         }
+        // The property shapes that give the datatype of a path, of the class's own and then of
+        // its superclasses, but for the generated ones (#2243).
+        let mut typed: Vec<(NamedOrBlankNode, Term)> = Vec::new();
+        let mut note = |p: &NamedOrBlankNode| {
+            if !is_generated(p.as_ref())
+                && let Some(path @ Term::NamedNode(_)) = path_of(p)
+                && !typed.iter().any(|(_, known)| *known == path)
+                && !datatypes_of(shapes, p.as_ref()).is_empty()
+            {
+                typed.push((p.clone(), path));
+            }
+        };
         if reader.is_some_and(|r| r != Reader::Validation) {
+            own.iter().for_each(&mut note);
             let paths: HashSet<Term> = own.iter().filter_map(path_of).collect();
             let keys: HashSet<String> = own.iter().filter_map(key_of).collect();
-            // A class whose generated property shapes are here has one for each property its
-            // own instances use: a generated one of a superclass is of a property only other
-            // classes use (#1773).
-            let profiled = own.iter().any(|p| is_generated(p.as_ref()));
             let mut seen = HashSet::new();
             let mut todo: Vec<Term> = shapes
                 .objects_for_subject_predicate(*node, &sh("targetClass"))
@@ -1122,9 +1131,13 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
                     }
                     for parent in by_class.get(&superclass).into_iter().flatten() {
                         for p in properties_of(parent.as_ref()) {
+                            note(&p);
                             if path_of(&p).is_none_or(|path| !paths.contains(&path))
                                 && key_of(&p).is_none_or(|key| !keys.contains(&key))
-                                && !(profiled && is_generated(p.as_ref()))
+                                // A generated one of a superclass is of a property that
+                                // only other classes use (#1773), also where a written
+                                // shape has replaced the class's own ones (#2252).
+                                && !is_generated(p.as_ref())
                             {
                                 own.push(p);
                             }
@@ -1162,6 +1175,12 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
         for p in own {
             out.insert(&Triple::new((*node).clone(), property.clone(), p.clone()));
             copy(shapes, &mut out, p.as_ref(), &all_properties, &mut copied);
+            if is_generated(p.as_ref())
+                && let Some(path) = path_of(&p)
+                && let Some((by, _)) = typed.iter().find(|(_, of)| *of == path)
+            {
+                take_datatype(shapes, &mut out, p.as_ref(), by.as_ref());
+            }
         }
     }
     // Everything else about named resources: the set, the class hierarchy, groups.
@@ -1175,6 +1194,59 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
         }
     }
     out
+}
+
+/// Gives the generated property shape `p` in `out` the datatype that `by`, a written one of the
+/// same path, declares. What the generator found in the data counts only where no shape says
+/// it: one wrong value would otherwise make a column of numbers text for every reader, so that
+/// no value could be corrected (#2243).
+///
+/// A superclass's generated property shape is one node that its subclasses' readers share, so a
+/// datatype that only a subclass's written shape declares is then seen by the superclass's
+/// readers too.
+fn take_datatype(
+    shapes: &Graph,
+    out: &mut Graph,
+    p: NamedOrBlankNodeRef<'_>,
+    by: NamedOrBlankNodeRef<'_>,
+) {
+    let datatypes = datatypes_of(shapes, by);
+    if datatypes_of(out, p) == datatypes {
+        return;
+    }
+    let (facet, values) = (tts("facet"), tts("Facet-Values"));
+    let listed = out.contains(TripleRef::new(p, &facet, &values));
+    let mut gone = vec![sh("datatype"), sh("nodeKind"), sh("class"), sh("group")];
+    if !listed {
+        gone.push(facet.clone());
+    }
+    let old: Vec<Triple> = out
+        .triples_for_subject(p)
+        .filter(|t| gone.iter().any(|g| t.predicate == g.as_ref()))
+        .map(TripleRef::into_owned)
+        .collect();
+    for t in &old {
+        out.remove(t);
+    }
+    let kind = datatypes.first().and_then(|d| {
+        if is_range_datatype(d.as_ref()) {
+            Some("Facet-Range")
+        } else {
+            is_text_datatype(d.as_ref()).then_some("Facet-Text")
+        }
+    });
+    if let Some(kind) = kind
+        && !listed
+    {
+        out.insert(TripleRef::new(p, &facet, &tts(kind)));
+    }
+    out.insert(TripleRef::new(p, &sh("nodeKind"), &sh("Literal")));
+    out.insert(TripleRef::new(p, &sh("group"), &tts("Group-Attributes")));
+    let given = match datatypes.as_slice() {
+        [one] => one.clone().into(),
+        several => list(out, several.iter().cloned().map(Term::from)),
+    };
+    out.insert(TripleRef::new(p, &sh("datatype"), &given));
 }
 
 /// Copies the triples of `subject`, and of the blank nodes it reaches (lists, geometries),
@@ -1350,7 +1422,8 @@ mod tests {
         assert_eq!(
             up.overrides,
             [
-                o("MyTrack", "Track", "class"),
+                // A colour alone changes the pack's shape (#2252).
+                o("MyTrack", "Track", "refines"),
                 o("Signal", "Signal", "refines")
             ]
         );

@@ -9,8 +9,11 @@
 //
 // A context: `el` (the page's element maker), `id` (for the control), `value` (now), `set(v)`
 // (called with a new value), `editable`, `name` (a check box's aria-label), `view` (show the
-// viewer when not editable), and optionally
+// viewer when not editable), and optionally `misread(message)`, called in place of `set` when the
+// text typed is no value of the field (else the box says so itself), and
 // `custom(field, ctx)`, which may answer a control of its own before the registry is asked.
+
+import { pointed } from "./kit.js";
 
 const editors = new Map();
 const viewers = new Map();
@@ -48,7 +51,22 @@ function editor(f, ctx) {
     const own = ctx.custom(f, ctx);
     if (own) return own;
   }
+  if (misfit(f, ctx.value)) return oddValue(f, ctx);
   return editors.get(editorName(f))(f, ctx);
+}
+
+/** Whether `value` is text that a date's box would leave out: "last year" in a column of dates
+ *  (#2243). A number's box is a text box, which shows any text and reads it again when changed. */
+function misfit(f, value) {
+  if (typeof value !== "string" || value === "") return false;
+  return ["DatePickerEditor", "DateTimePickerEditor"].includes(editorName(f)) && !/^-?\d{4,}-\d\d-\d\d/.test(value);
+}
+
+/** A text box with a value that is not of the field's datatype, so that it is seen and can be
+ *  corrected. */
+function oddValue(f, ctx) {
+  return ctx.el("input", { ...common(f, ctx), type: "text", value: ctx.value, "aria-label": ctx.name || null,
+    onchange: (e) => ctx.set(e.target.value.trim()) });
 }
 
 /** The field's value, read-only. */
@@ -98,14 +116,47 @@ const textArea = (f, ctx) => ctx.el("textarea", { ...common(f, ctx), rows: 2, co
 registerEditor("TextAreaEditor", textArea);
 registerEditor("TextAreaWithLangEditor", textArea);
 
+/** A number as typed in the box of field `f`: `{ value }` ("" for none), or `{ error }`, what the
+ *  field takes. */
+function readNumber(f, typed) {
+  const text = pointed(typed);
+  if (text === "") return { value: "" };
+  const integer = !["decimal", "double", "float"].includes(f.datatype);
+  const name = f.label || "This field";
+  const example = integer ? "a whole number, such as 120" : "a number, such as 22.5 or 22,5";
+  const value = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(text) ? Number(text) : NaN;
+  if (!Number.isFinite(value) || (integer && !Number.isInteger(value))) return { error: `${name} takes ${example}: “${text}” is not one.` };
+  if (f.min != null && value < f.min) return { error: `${name} takes ${f.min} or more.` };
+  if (f.max != null && value > f.max) return { error: `${name} takes ${f.max} or less.` };
+  return { value };
+}
+
+// A number's box is a text box: one of type `number` drops a key that the browser's language has
+// no use for, so that 22,5 became 225 without a word (#2226).
+function numberEditor(f, ctx) {
+  const whole = !["decimal", "double", "float"].includes(f.datatype);
+  return ctx.el("input", { ...common(f, ctx), type: "text", class: "form-number", inputmode: whole ? "numeric" : "decimal",
+    autocomplete: "off", value: ctx.value == null ? "" : ctx.value,
+    oninput: (e) => e.target.setCustomValidity(""),
+    onchange: (e) => {
+      const { value, error } = readNumber(f, e.target.value);
+      e.target.setCustomValidity(error || "");
+      if (error) {
+        if (ctx.misread) ctx.misread(error); else e.target.reportValidity();
+        return;
+      }
+      // Shown as it was read.
+      if (value !== "") e.target.value = pointed(e.target.value);
+      ctx.set(value);
+    } });
+}
+
 registerEditor("TextFieldEditor", (f, ctx) => {
-  const number = NUMBERS.has(f.datatype);
-  const integer = number && f.datatype !== "decimal" && f.datatype !== "double" && f.datatype !== "float";
-  return ctx.el("input", { ...common(f, ctx), type: number ? "number" : "text", value: ctx.value == null ? "" : ctx.value,
-    step: integer ? 1 : number ? "any" : null, min: f.min ?? null, max: f.max ?? null, pattern: f.pattern || null,
+  if (NUMBERS.has(f.datatype)) return numberEditor(f, ctx);
+  return ctx.el("input", { ...common(f, ctx), type: "text", value: ctx.value == null ? "" : ctx.value, pattern: f.pattern || null,
     onchange: (e) => {
       if (!e.target.checkValidity()) { e.target.reportValidity(); return; }
-      ctx.set(number && e.target.value !== "" ? Number(e.target.value) : e.target.value);
+      ctx.set(e.target.value);
     } });
 });
 registerEditor("TextFieldWithLangEditor", editors.get("TextFieldEditor"));
@@ -190,4 +241,4 @@ registerViewer("HTMLViewer", viewers.get("LiteralViewer")); // shown as text: no
 registerViewer("BlankNodeViewer", viewers.get("LiteralViewer"));
 
 
-export { registerEditor, registerViewer, editorName, viewerName, editor, viewer, field, webLink };
+export { readNumber, registerEditor, registerViewer, editorName, viewerName, editor, viewer, field, webLink };
