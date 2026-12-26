@@ -22,12 +22,12 @@ use arrow_array::types::{Float32Type, Float64Type};
 use arrow_array::{Array, ArrayRef, RecordBatch, StructArray};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use arrow_schema::{DataType, Field, Fields, Schema};
-use geo::{BoundingRect, Geometry};
+use geo::{BoundingRect, Geometry, LineString, Polygon};
 use oxigraph::model::vocab::{rdf, xsd};
 use oxigraph::model::{
     BlankNode, GraphName, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, Quad, Term,
 };
-use oxigraph::sparql::QueryResults;
+use oxigraph::sparql::{QueryEvaluationError, QueryResults, QuerySolution};
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::basic::{Compression, ZstdLevel};
@@ -104,6 +104,9 @@ pub struct ExportStats {
     pub rows: usize,
     /// The geometry columns, the primary one first.
     pub geometry_columns: Vec<String>,
+    /// What to tell the user: the geometries left empty because readers refuse them, and the
+    /// columns that are text because of a geometry literal that cannot be read. One line each.
+    pub warnings: Vec<String>,
 }
 
 /// How [`Engine::load_geoparquet`] maps rows to triples.
@@ -401,11 +404,27 @@ impl Engine {
             .iter()
             .map(|v| v.as_str().to_owned())
             .collect();
-        let mut rows = Vec::new();
-        for solution in solutions {
-            rows.push(solution?.values().to_vec());
-        }
+        let rows = self
+            .rows_to_keep(solutions)
+            .collect::<Result<Vec<_>, _>>()?;
         write_geoparquet(&names, &rows, writer, options)
+    }
+}
+
+impl Engine {
+    /// The rows of `solutions`, for a file that needs all of them before its first byte. They count
+    /// against the query memory, and past it the error is that of a query that holds too much.
+    pub fn rows_to_keep<'a>(
+        &self,
+        solutions: impl Iterator<Item = Result<QuerySolution, QueryEvaluationError>> + 'a,
+    ) -> impl Iterator<Item = Result<Vec<Option<Term>>, QueryEvaluationError>> + 'a {
+        let held = self.held_rows();
+        solutions.map(move |solution| {
+            let row = solution?.values().to_vec();
+            held.add_row(&row)
+                .map_err(|_| QueryEvaluationError::MemoryLimit(held.limit()))?;
+            Ok(row)
+        })
     }
 }
 
@@ -420,6 +439,50 @@ enum OutColumn {
     },
 }
 
+/// Whether readers of WKB refuse a geometry: GEOS, which GeoPandas and QGIS use, takes no line of
+/// one point and no ring of fewer than four, and then fails for the whole file (#2283).
+fn is_refused(g: &Geometry<f64>) -> bool {
+    let ring = |r: &LineString<f64>| (1..4).contains(&r.0.len());
+    let polygon = |p: &Polygon<f64>| ring(p.exterior()) || p.interiors().iter().any(ring);
+    match g {
+        Geometry::LineString(l) => l.0.len() == 1,
+        Geometry::MultiLineString(m) => m.0.iter().any(|l| l.0.len() == 1),
+        Geometry::Polygon(p) => polygon(p),
+        Geometry::MultiPolygon(m) => m.0.iter().any(polygon),
+        Geometry::GeometryCollection(c) => c.0.iter().any(is_refused),
+        _ => false,
+    }
+}
+
+/// Names a row for the user: its number, from 1, and the first IRI in it.
+fn row_name(rows: &[Vec<Option<Term>>], i: usize) -> String {
+    let iri = rows[i].iter().flatten().find(|t| t.is_named_node());
+    match iri {
+        Some(iri) => format!("row {} ({iri})", i + 1),
+        None => format!("row {}", i + 1),
+    }
+}
+
+/// Why column `c` is text, when a geometry literal that cannot be read makes it so.
+fn text_warning(name: &str, rows: &[Vec<Option<Term>>], c: usize) -> Option<String> {
+    let mut unread = rows.iter().enumerate().filter(|(_, row)| {
+        row[c].as_ref().is_some_and(|t| {
+            matches!(t, Term::Literal(l)
+                if tripletrail_geo::is_geometry_datatype(l.datatype().as_str()))
+                && kind_of(t) != Kind::Geometry
+        })
+    });
+    let (first, _) = unread.next()?;
+    let more = match unread.count() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    Some(format!(
+        "column {name} is written as text, not as geometries: the geometry in {}{more} cannot be read",
+        row_name(rows, first)
+    ))
+}
+
 /// The geometries of variable `c` as columns: transformed to `options.crs`, and one column per
 /// CRS with `options.split_crs`.
 fn geometry_columns(
@@ -427,12 +490,19 @@ fn geometry_columns(
     rows: &[Vec<Option<Term>>],
     c: usize,
     options: &ExportOptions,
+    warnings: &mut Vec<String>,
 ) -> Result<Vec<OutColumn>, Error> {
     let name = &names[c];
+    let mut refused = Vec::new();
     let target = options.crs.as_deref().map(|c| Crs::from_iri(&crs_iri(c)));
     let mut geometries = Vec::with_capacity(rows.len());
     for (i, row) in rows.iter().enumerate() {
         let g = row[c].as_ref().and_then(parse_wkt_literal_uncached);
+        if g.as_ref().is_some_and(|g| is_refused(&g.geometry)) {
+            refused.push(i);
+            geometries.push(None);
+            continue;
+        }
         let g = match (g, &target) {
             (Some(g), Some(to)) if g.crs != *to => Some(Arc::new(
                 tripletrail_geo::transform_geom(&g, to).ok_or_else(|| {
@@ -447,6 +517,17 @@ fn geometry_columns(
             (g, _) => g,
         };
         geometries.push(g);
+    }
+    if let Some(&first) = refused.first() {
+        let first = row_name(rows, first);
+        let which = match refused.len() {
+            1 => format!("the geometry of {first} is"),
+            n => format!("{n} geometries, the first in {first}, are"),
+        };
+        warnings.push(format!(
+            "column {name}: {which} left empty, because GeoPandas, QGIS and others cannot open a \
+             file with a line of one point or a ring of fewer than four"
+        ));
     }
     // The CRSs, in the order they first appear.
     let mut crss: Vec<Crs> = Vec::new();
@@ -507,10 +588,12 @@ pub fn write_geoparquet<W: Write + Send>(
         })
         .collect();
     let mut columns = Vec::new();
+    let mut warnings = Vec::new();
     for (c, kind) in kinds.iter().enumerate() {
         if *kind == Kind::Geometry {
-            columns.extend(geometry_columns(names, rows, c, options)?);
+            columns.extend(geometry_columns(names, rows, c, options, &mut warnings)?);
         } else {
+            warnings.extend(text_warning(&names[c], rows, c));
             columns.push(OutColumn::Value(c));
         }
     }
@@ -692,6 +775,7 @@ pub fn write_geoparquet<W: Write + Send>(
     Ok(ExportStats {
         rows: rows.len(),
         geometry_columns: geometry_names,
+        warnings,
     })
 }
 

@@ -76,7 +76,7 @@ impl crate::Store {
             let _in = crate::compact::InTransaction::new(&self.inner.gate);
             f(&mut txn)?;
         }
-        self.keep_entailed(&mut txn);
+        self.keep_entailed(&mut txn, true)?;
         Ok(self.check_write(&txn, false)?)
     }
 

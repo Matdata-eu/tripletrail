@@ -186,10 +186,15 @@ fn check_pattern(
     in_data: &dyn Fn(&str) -> bool,
 ) -> Result<(), String> {
     let mut found = None;
-    walk(pattern, &mut |iri, predicate| {
+    let mut wrong_counts = BTreeSet::new();
+    walk(pattern, &mut |iri, used| {
         if found.is_some() || defined(iri) {
             return;
         }
+        if let Use::Call(count) = used {
+            wrong_counts.extend(crate::argument_counts::wrong(iri, count));
+        }
+        let predicate = matches!(used, Use::Predicate);
         let what = if predicate {
             "property function"
         } else {
@@ -201,17 +206,31 @@ fn check_pattern(
             found = Some(m);
         }
     });
+    // Such a call has no value, as a call with an argument of the wrong kind; the log says so
+    // once for each query that has one, as for an unknown function (#2242).
+    for message in wrong_counts {
+        eprintln!("tripletrail: {message}");
+    }
     found.map_or(Ok(()), Err)
 }
 
-/// Calls `f` with each function IRI (false) and predicate IRI (true) of `p`.
-fn walk(p: &GraphPattern, f: &mut dyn FnMut(&str, bool)) {
+/// How a query uses an IRI.
+#[derive(Clone, Copy)]
+enum Use {
+    Predicate,
+    Aggregate,
+    /// A function, with this number of arguments.
+    Call(usize),
+}
+
+/// Calls `f` with each function, aggregate and predicate IRI of `p`.
+fn walk(p: &GraphPattern, f: &mut dyn FnMut(&str, Use)) {
     use GraphPattern as G;
     match p {
         G::Bgp { patterns } => {
             for t in patterns {
                 if let NamedNodePattern::NamedNode(n) = &t.predicate {
-                    f(n.as_str(), true);
+                    f(n.as_str(), Use::Predicate);
                 }
             }
         }
@@ -264,7 +283,7 @@ fn walk(p: &GraphPattern, f: &mut dyn FnMut(&str, bool)) {
                 } = a
                 {
                     if let spargebra::algebra::AggregateFunction::Custom(n) = name {
-                        f(n.as_str(), false);
+                        f(n.as_str(), Use::Aggregate);
                     }
                     expression_names(expr, f);
                 }
@@ -281,10 +300,10 @@ fn walk(p: &GraphPattern, f: &mut dyn FnMut(&str, bool)) {
     }
 }
 
-fn path_names(path: &PropertyPathExpression, f: &mut dyn FnMut(&str, bool)) {
+fn path_names(path: &PropertyPathExpression, f: &mut dyn FnMut(&str, Use)) {
     use PropertyPathExpression as P;
     match path {
-        P::NamedNode(n) => f(n.as_str(), true),
+        P::NamedNode(n) => f(n.as_str(), Use::Predicate),
         P::Reverse(p) | P::ZeroOrMore(p) | P::OneOrMore(p) | P::ZeroOrOne(p) => path_names(p, f),
         P::Bounded { path, .. } => path_names(path, f),
         P::Sequence(a, b) | P::Alternative(a, b) => {
@@ -295,9 +314,11 @@ fn path_names(path: &PropertyPathExpression, f: &mut dyn FnMut(&str, bool)) {
     }
 }
 
-fn expression_names(e: &Expression, f: &mut dyn FnMut(&str, bool)) {
+fn expression_names(e: &Expression, f: &mut dyn FnMut(&str, Use)) {
     match e {
-        Expression::FunctionCall(Function::Custom(n), _) => f(n.as_str(), false),
+        Expression::FunctionCall(Function::Custom(n), arguments) => {
+            f(n.as_str(), Use::Call(arguments.len()));
+        }
         Expression::Exists(p) => walk(p, f),
         _ => {}
     }

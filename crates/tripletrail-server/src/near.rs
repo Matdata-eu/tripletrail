@@ -163,6 +163,12 @@ impl Near<'_> {
                 if before.is_some() && !self.nearest {
                     return Ok(());
                 }
+                // In metres it may be a narrow one across the antimeridian.
+                let r = if r.width() > 180.0 {
+                    Rect::new((-180.0, r.min().y), (180.0, r.max().y))
+                } else {
+                    r
+                };
                 let mut nearest = before;
                 for (grid, radius) in grids.iter().zip(&radii) {
                     if nearest == Some(0.0) {

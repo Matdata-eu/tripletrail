@@ -6,7 +6,6 @@
 import { t } from "../core/text.js";
 import { refusal, refusalBox } from "../core/kit.js";
 
-
 const $ = (sel, root = document) => root.querySelector(sel);
 const SEEDED_KEY = "tripletrail-query-seeded"; // the Query page's first visit is over
 let ui = null;
@@ -66,29 +65,11 @@ function loadMatgui() {
   return matguiLoading;
 }
 
-// A SPARQL update's answer is the server's HTML page (as Fuseki's, for other clients): no
-// result view draws it, so MatGUI would show its "Could not render results with the Table
-// plugin" banner over the raw HTML. This view draws that answer as one line instead (#995).
-// An update that fails is an error answer, which MatGUI's own error view keeps.
-function registerUpdateResult() {
+// An update refused for the shapes (#1662): what it would break, in place of the answer as
+// sent. The editor keeps the update.
+function showRefusals() {
   const Yasr = window.Yasgui && window.Yasgui.Yasr;
-  if (!Yasr || Yasr.plugins.updateResult) return;
-  class UpdateResult {
-    constructor(yasr) { this.yasr = yasr; this.priority = 15; this.hideFromSelection = true; }
-    canHandleResults() {
-      const r = this.yasr.results;
-      if (!r || r.hasError()) return false;
-      if (!/text\/html/.test(r.getContentType() || "")) return false;
-      return /Update succeeded/.test(r.getOriginalResponseAsString() || "");
-    }
-    draw() {
-      this.yasr.resultsEl.append(ui.el("p", { class: "update-result", role: "status" }, t("query.updateSucceeded")));
-    }
-    getIcon() { return ui.el("span"); }
-  }
-  Yasr.registerPlugin("updateResult", UpdateResult);
-  // An update refused for the shapes (#1662): what it would break, in place of the answer as
-  // sent. The editor keeps the update.
+  if (!Yasr) return;
   Yasr.defaults.errorRenderers = [...(Yasr.defaults.errorRenderers || []), async (error) => {
     const refused = refusal(error.text);
     return refused ? refusalBox(refused) : undefined;
@@ -128,6 +109,17 @@ function sendUpdatesToUpdate(tab) {
     return names.some((n) => endpointOf(n) === endpoint)
       ? { ...config, endpoint: endpoint.replace(/\/sparql$/, "/update") } : config;
   };
+}
+/** MatGUI (from 6.19) sends the headers of `requestConfig` only to its one configured endpoint
+ *  and to `credentialEndpoints`. The page's tabs query every dataset of this server, so those are
+ *  the endpoints of the tabs that `requestHeaders` has headers for; other servers get none. */
+function sendHeadersToThisServer() {
+  Object.defineProperty(yasgui.config, "credentialEndpoints", {
+    configurable: true,
+    enumerable: true,
+    get: () => Object.values(yasgui._tabs || {}).map((tab) => tab.getEndpoint())
+      .filter((endpoint) => Object.keys(ui.requestHeaders(endpoint)).length > 0),
+  });
 }
 /** MatGUI has one address for the queries it saves in a dataset, to read and write them: the
  *  dataset's own, `/{ds}`, which takes both, where its settings name this server's `/sparql`. */
@@ -175,12 +167,14 @@ async function render(shared, name) {
   try { await loadMatgui(); } catch (e) { $("#yasgui").replaceChildren(ui.el("p", { class: "error loading" }, e.message)); return; }
   if (!yasgui) {
     $("#yasgui").replaceChildren();
-    registerUpdateResult();
+    showRefusals();
     useOwnBackgrounds();
     yasgui = new window.Yasgui($("#yasgui"), {
       // The caller's headers go with a query to this server only, not to an endpoint typed in a
       // tab (#44): MatGUI asks with the editor of the tab that runs it.
       requestConfig: { endpoint: endpointOf(name), method: "POST", headers: (asker) => ui.requestHeaders(endpointOfEditor(asker)) },
+      // While MatGUI starts (a shared link's query runs then); see sendHeadersToThisServer.
+      credentialEndpoints: datasets.map((d) => endpointOf(d.name)),
       copyEndpointOnNewTab: true,
       // The admin UI's tabs, or the tools app's own (#41): the context says which.
       persistenceId: ui.ctx.queryStore,
@@ -189,6 +183,7 @@ async function render(shared, name) {
       quickStartOnFirstVisit: false,
       endpointCatalogueOptions: { getData: () => datasets.map((d) => ({ endpoint: endpointOf(d.name) })) },
     });
+    sendHeadersToThisServer();
     saveQueriesInDataset();
     ui.applyTheme();
     yasgui.on("queryBefore", (_, tab) => { sendUpdatesToUpdate(tab); showWarnings(tab); });

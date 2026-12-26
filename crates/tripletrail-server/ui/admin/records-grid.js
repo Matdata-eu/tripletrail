@@ -11,8 +11,8 @@
 (function (root) {
   // ---------- pure helpers (tested in ui/test/records-grid.test.js) ----------
 
-  /** The values a list cell edits at most: a grid shows 10 values of a key, so a cell with
-   *  that many may have more, and is edited in the record's form instead. */
+  /** The values a list cell edits at most: a grid shows 10 values of a key. A cell with that
+   *  many, or that does not show all its values (#2419), is edited in the record's form. */
   const MAX_LIST = 10;
 
   /** Whether the grid edits key `p` of class `cls`: a writable key of a writable class, not a
@@ -56,12 +56,27 @@
     return key(list(x)) === key(list(y));
   }
 
+  /** Whether the grid read only some of the values `now` that a record has. */
+  function some(read, now) {
+    const list = (v) => { const x = normal(v); return x == null ? [] : Array.isArray(x) ? x : [x]; };
+    const has = list(now);
+    return list(read).length < has.length && list(read).every((x) => has.some((y) => same(x, y)));
+  }
+
+  /** Whether a number's text has more digits than a number of the browser keeps (#2270). */
+  const long = (t) => /\d(?:\.?\d){15}/.test(t) && !/e/i.test(t);
+
   /** A value as the body of a write gives it: one value or `null` for a single key, a list
    *  otherwise; a reference by its IRI, a number of a number key as a number. */
   function body(p, v) {
     const one = (x) => {
       if (x && typeof x === "object") return x.id;
-      if (p.kind === "number" && typeof x === "string" && x.trim() !== "" && !isNaN(Number(x))) return Number(x);
+      if (p.kind === "number" && typeof x === "string" && x.trim() !== "") {
+        // A decimal comma too (#2226), as the boxes for one number read it.
+        const t = x.trim().replace(/^([-+]?\d+),(\d+)$/, "$1.$2");
+        const n = Number(t);
+        return isNaN(n) ? x : long(t) ? t : n;
+      }
       return x;
     };
     const list = (Array.isArray(v) ? v : v == null ? [] : [v]).map(one).filter((x) => x !== "" && x != null);
@@ -148,7 +163,7 @@
     const r = await fetch(path, { method, headers: h, body: payload === undefined ? undefined : JSON.stringify(payload) });
     const raw = await r.text();
     let json = null;
-    try { json = JSON.parse(raw); } catch (e) { /* text */ }
+    try { json = window.TripleTrailKit.parseJson(raw); } catch (e) { /* text */ }
     if (r.status === 401) ui.openToken("Writing records needs a token that may write.");
     const said = json && typeof json.detail === "string" ? json.detail : raw.trim();
     return { status: r.status, etag: r.headers.get("ETag"), json, text: said };
@@ -240,6 +255,9 @@
       drawBar();
     }
 
+    /** How many values of key `key` the record of `cell` has that the grid does not show. */
+    const moreOf = (cell, key) => (cell.getRow().getData()._more || {})[key] || 0;
+
     /** The cell's content: its value, a changed one marked with a pencil and its old value. */
     function formatter(p) {
       return (cell) => {
@@ -255,7 +273,8 @@
         if (problem) rowElement.title = "Not saved: " + problem.message; else rowElement.removeAttribute("title");
         element.classList.toggle("records-cell-changed", changed);
         element.classList.toggle("records-cell-refused", wrong);
-        const value = text(valueOf(iri, p.key));
+        const hidden = moreOf(cell, p.key);
+        const value = text(valueOf(iri, p.key)) + (hidden && !changed ? " +" + hidden + " more" : "");
         if (!changed && !wrong) { element.removeAttribute("title"); return document.createTextNode(value); }
         const was = text(normal((read.get(iri) || { values: {} }).values[p.key]));
         element.title = wrong ? problem.errors.filter((e) => e.key === p.key).map((e) => e.message).join("; ") : "Changed, was: " + (was || "(empty)");
@@ -301,7 +320,9 @@
           control = reference(p, now, (v) => { now = v; });
         } else {
           control = Forms.editor({ ...field, multiple: false }, { el, id, value: now == null ? (p.kind === "boolean" ? null : "") : now, name: p.title || p.key, editable: true,
-            set: (v) => { now = v === "" ? null : v; } });
+            set: (v) => { now = v === "" ? null : v; },
+            // Text that is no number changes nothing, and says so.
+            misread: (message) => { if (!done) ui.toast(message + " The cell is left as it was.", "bad"); } });
         }
         const box = el("span", { class: "records-cell-editor" }, control);
         box.addEventListener("keydown", (e) => {
@@ -320,12 +341,13 @@
       };
     }
 
-    /** A reference: a box that finds records of the target class by label, or takes an IRI. */
+    /** A reference: a box that finds records of the target class, or of any, by label, or takes an IRI. */
     function reference(p, value, set) {
       const listId = "records-cell-ref-list";
+      const byName = !!p.target || (p.kind === "iri" && !p.datatype); // any class without a target (#2208)
       const options = el("datalist", { id: listId });
       const input = el("input", { type: "text", id: "records-cell-" + p.key, list: listId, "aria-label": p.title || p.key,
-        value: value ? value.label || value.id || "" : "", placeholder: p.target ? "Find by name, or an IRI" : "IRI" });
+        value: value ? value.label || value.id || "" : "", placeholder: byName ? "Find by name, or an IRI" : "IRI" });
       let found = [];
       let asking = null;
       input.addEventListener("input", () => {
@@ -335,10 +357,10 @@
         else if (!t) set(null);
         else if (/^[a-z][a-z0-9+.-]*:\S+$/i.test(t)) set({ id: t, label: null });
         clearTimeout(asking);
-        if (!p.target || t.length < 2 || hit) return;
+        if (!byName || t.length < 2 || hit) return;
         asking = setTimeout(async () => {
           try {
-            const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: t, class: p.target, limit: "10" } });
+            const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: t, ...(p.target ? { class: p.target } : {}), limit: "10" } });
             if (input.value.trim() !== t) return;
             found = out.results || [];
             options.replaceChildren(...found.map((r) => el("option", { value: r.label || r.iri }, r.iri)));
@@ -418,7 +440,9 @@
           const theirs = !same(before, (read.get(iri) || { values: {} }).values[k]);
           rows.push(el("tr", {}, el("td", {}, label(iri)), el("td", {}, title(k)),
             el("td", { class: "records-diff-before" }, el("del", {}, text(before) || "(empty)"),
-              theirs ? el("span", { class: "warn small" }, " changed by someone since you read it") : null),
+              !theirs ? null : el("span", { class: "warn small" }, some((read.get(iri) || { values: {} }).values[k], (now.get(iri) || {})[k])
+                ? " the grid did not show all of these; the save replaces them all"
+                : " changed by someone since you read it")),
             el("td", { class: "records-diff-after" }, el("ins", {}, text(v) || "(empty)"))));
         }
       }
@@ -510,7 +534,7 @@
         // A column the grid does not edit still has an editor that never opens: the table's
         // keys (Enter on a picked cell) ask every column for one (#1184).
         editor: can ? editor(p) : never,
-        editable: can ? (cell) => p.single || (Array.isArray(cell.getValue()) ? cell.getValue().length < MAX_LIST : true) : () => false,
+        editable: can ? (cell) => !moreOf(cell, p.key) && (p.single || (Array.isArray(cell.getValue()) ? cell.getValue().length < MAX_LIST : true)) : () => false,
       };
     }
 
@@ -528,6 +552,7 @@
       const key = cell.getField();
       const p = cls.properties.find((x) => x.key === key);
       drawBar(key === "_label" ? "The label is edited in the record's form: click it to open the record."
+        : p && editable(cls, p) && moreOf(cell, key) ? "The record has more values than this cell shows: edit them in the record's form."
         : p && editable(cls, p) ? "This list has " + MAX_LIST + " values or more: edit it in the record's form."
         : "“" + ((p && (p.title || p.key)) || key) + "” is edited in the record's form, not in the grid.");
     }
@@ -536,7 +561,7 @@
     return { column, label, canEdit, explain, loaded, edited, hasChanges: () => pending.size > 0 };
   }
 
-  const api = { setup, editable, normal, text, same, body, operations, inverse, refusals, listText, listValues, MAX_LIST };
+  const api = { setup, editable, normal, text, same, some, body, operations, inverse, refusals, listText, listValues, MAX_LIST };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordGrid = api;
 })(typeof window !== "undefined" ? window : globalThis);

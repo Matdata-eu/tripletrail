@@ -570,6 +570,10 @@ fn promote(state: &Arc<State>, name: &str, at: Option<Epoch>) -> Result<Reply, H
         "{name}: promoted to a leader on timeline {}, from {}:{} on timeline {}",
         own.timeline, position.generation, position.offset, position.timeline
     );
+    if !crate::shapes::has_shapes(state, &entry) {
+        let there = status.inner.lock_unpoisoned().leader_shapes.clone();
+        eprintln!("{name}: {}", shapes_missing(name, there.as_deref()));
+    }
     Ok(json_reply(
         200,
         &json!({
@@ -1202,7 +1206,40 @@ impl Follow {
     fn get_at(&self, agent: &ureq::Agent, i: usize, path: &str) -> Get {
         #[allow(clippy::expect_used, reason = "add_url keeps only URLs with a slash")]
         let (base, dataset) = self.urls[i].rsplit_once('/').expect("checked by add_url");
-        let request = agent.get(&format!("{base}/$/replication/{dataset}{path}"));
+        self.authorized(agent.get(&format!("{base}/$/replication/{dataset}{path}")))
+    }
+
+    /// The shapes of the leader's dataset that a replica does not copy (#2179), for a line of
+    /// the log: its shape pack, its own shapes, or both. Empty when it has neither.
+    fn leader_shapes(&self, agent: &ureq::Agent) -> Result<Option<String>, BoxError> {
+        let (base, dataset) = self.url().rsplit_once('/').ok_or("no dataset URL")?;
+        let get = |path: &str| -> Result<Value, BoxError> {
+            let url = format!("{base}/$/datasets/{dataset}/shapes/{path}");
+            let mut answer = self
+                .authorized(agent.get(&url))
+                .config()
+                .timeout_global(Some(Duration::from_secs(5)))
+                .build()
+                .call()?;
+            Ok(serde_json::from_str(&answer.body_mut().read_to_string()?)?)
+        };
+        let pack = get("pack")?;
+        let pack = pack["name"]
+            .as_str()
+            .filter(|_| pack["installed"] == true)
+            .map(|name| {
+                let version = pack["version"].as_str().unwrap_or_default();
+                format!("the shape pack {name}@{version}")
+            });
+        let own = get("files")?["files"]
+            .as_array()
+            .is_some_and(|files| !files.is_empty())
+            .then(|| "shapes of its own".to_owned());
+        let both: Vec<String> = pack.into_iter().chain(own).collect();
+        Ok((!both.is_empty()).then(|| both.join(" and ")))
+    }
+
+    fn authorized(&self, request: Get) -> Get {
         match &self.token {
             Some(t) => request.header("Authorization", &format!("Bearer {t}")),
             None => request,
@@ -1252,6 +1289,10 @@ struct StatusInner {
     epoch: Epoch,
     /// The epoch of the leader whose log or base was last applied (#779).
     applied_epoch: Epoch,
+    /// The shapes the leader has that a replica does not copy, as the leader said when this
+    /// server began to follow it ([`Follow::leader_shapes`]); none when it had none, or was
+    /// not asked.
+    leader_shapes: Option<String>,
 }
 
 impl Status {
@@ -1458,6 +1499,34 @@ fn wider_than_leader(url: &str, there: Readers, here: Readers) -> Option<String>
     Some(format!(
         "warning: on {url} {there}, but this replica lets {here} read the whole copy. A replica enforces only its own --auth-config: start it with the leader's configuration and policy files"
     ))
+}
+
+/// The line a replica logs as it starts to follow the leader at `url`, which has the shapes
+/// `there` ([`Follow::leader_shapes`]; an error when it did not say): they are not copied
+/// (#2179).
+fn shapes_not_copied(url: &str, there: Result<Option<String>, BoxError>) -> Option<String> {
+    let what = match there {
+        Ok(None) => return None,
+        Ok(Some(shapes)) => format!("{url} has {shapes}, which a replica does not copy"),
+        Err(e) => format!(
+            "a replica does not copy its leader's shape pack or own shapes, and {url} did not say whether it has any ({e})"
+        ),
+    };
+    Some(format!(
+        "warning: {what}: the Map, Search, Records and the REST API use the generated shapes here. After a promotion, put them on this server"
+    ))
+}
+
+/// The line a promotion logs on a server without a shape pack or own shapes (#2179); `there`
+/// is what its leader had, when it said.
+fn shapes_missing(name: &str, there: Option<&str>) -> String {
+    let what = match there {
+        Some(shapes) => format!("its old leader had {shapes}, and this server has none"),
+        None => "this server has no shape pack and no own shapes for it, and a replica does not copy its leader's".to_owned(),
+    };
+    format!(
+        "warning: {what}: if they are missed, put them here with PUT /$/datasets/{name}/shapes/pack and PUT /$/datasets/{name}/shapes/files"
+    )
 }
 
 /// Refuses the leader at `url`, of epoch `leader`, when this follower has seen a higher
@@ -2125,6 +2194,30 @@ impl Follower {
         }
     }
 
+    /// Says so when the leader has shapes that this copy lacks (#2179), at its first answer.
+    fn compare_shapes(&self) {
+        let name = &self.follow.name;
+        let entry = self
+            .handle
+            .state
+            .registry
+            .read_unpoisoned()
+            .datasets
+            .get(name)
+            .cloned();
+        // A leader that rejoined as a follower still has its own.
+        if entry.is_none_or(|e| crate::shapes::has_shapes(&self.handle.state, &e)) {
+            return;
+        }
+        let there = self.follow.leader_shapes(&self.agent);
+        if let Ok(shapes) = &there {
+            self.status.set(|s| s.leader_shapes.clone_from(shapes));
+        }
+        if let Some(line) = shapes_not_copied(self.follow.url(), there) {
+            eprintln!("{name}: {line}");
+        }
+    }
+
     fn step(&mut self) -> Result<Next, BoxError> {
         let p = &self.position;
         let from = p.offset + self.collected.as_ref().map_or(0, |c| c.len);
@@ -2187,8 +2280,11 @@ impl Follower {
             code if code >= 400 => return Err(ureq::Error::StatusCode(code).into()),
             _ => {}
         }
-        self.answered = true;
         self.compare_readers(&response);
+        if !self.answered {
+            self.compare_shapes();
+        }
+        self.answered = true;
         let header = |name: &str| {
             response
                 .headers()

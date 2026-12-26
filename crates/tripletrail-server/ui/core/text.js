@@ -5,7 +5,6 @@
 // asks for is here and every key here is asked for.
 const EN = {
   "query.matguiFailed": "MatGUI could not be loaded from {url}",
-  "query.updateSucceeded": "Update succeeded.",
   "query.warning": "Warning: {text}",
   "refused.one": "Nothing was written. This dataset refuses writes that break its shapes, and this one adds a violation:",
   "refused.many": "Nothing was written. This dataset refuses writes that break its shapes, and this one adds {n} violations:",

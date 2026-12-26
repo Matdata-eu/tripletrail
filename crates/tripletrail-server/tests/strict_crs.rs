@@ -68,7 +68,10 @@ fn warned(base: &str, select: &str) -> (Option<String>, String) {
         .query("query", &query)
         .set("Accept", "text/csv")
         .call()
-        .unwrap();
+        .unwrap_or_else(|e| match e {
+            ureq::Error::Status(code, r) => panic!("{code}: {}", r.into_string().unwrap()),
+            e => panic!("{e}"),
+        });
     let warning = answer.header("TripleTrail-Warning").map(str::to_owned);
     (warning, answer.into_string().unwrap())
 }
@@ -262,4 +265,101 @@ fn the_closest_edge_in_degrees_gives_a_warning() {
         warned(&base, &metres),
         (None, "edge\r\neast\r\n".to_owned())
     );
+}
+
+/// Compatibility rules that no edge has a value for give a warning, each time (#2029).
+#[test]
+fn rules_that_compare_nothing_give_a_warning() {
+    let base = serve(false);
+    ureq::post(&format!("{base}/ds/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(
+            "PREFIX ex: <http://example.com/> PREFIX compat: <http://w3id.org/tripletrail/compat#>
+             INSERT DATA { ex:track ex:gauge 1435 . ex:tram ex:gauge 1000 .
+               GRAPH ex:rules { ex:gaugeRule a compat:Rule ; compat:vehiclePath ex:gauge ;
+                 compat:edgePath ex:gauge ;
+                 compat:constraint <http://www.w3.org/ns/shacl#hasValue> } }",
+        )
+        .unwrap();
+    let route = |focus: &str| {
+        warned(
+            &base,
+            &format!(
+                r#"SELECT (COUNT(?edge) AS ?edges) {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+                  [] <http://w3id.org/tripletrail/fn#function> <http://w3id.org/tripletrail/fn#route> ;
+                     <http://w3id.org/tripletrail/pgr#start_vid> 1 ;
+                     <http://w3id.org/tripletrail/pgr#end_vid> 2 ;
+                     <http://w3id.org/tripletrail/fn#vehicle> <http://example.com/tram> ;
+                     <http://w3id.org/tripletrail/fn#rules> <http://example.com/rules> ; {focus}
+                     <http://w3id.org/tripletrail/pgr#edge> ?edge .
+                  {{ SELECT ?id ?source ?target ?cost ?c_track {{ VALUES (?id ?source ?target ?cost ?c_track) {{
+                      (<http://example.com/section> 1 2 1 <http://example.com/track>) }} }} }} }} }}"#
+            ),
+        )
+    };
+    for _ in 0..2 {
+        let (warning, rows) = route("");
+        let warning = warning.expect("a warning");
+        assert!(
+            warning.contains("<http://example.com/gauge> of ?id"),
+            "{warning}"
+        );
+        assert_eq!(rows, "edges\r\n1\r\n");
+    }
+    let focus = "<http://w3id.org/tripletrail/fn#focus> \"c_track\" ;";
+    assert_eq!(route(focus), (None, "edges\r\n0\r\n".to_owned()));
+}
+
+/// The geometries of a class that the query does not name are not compared, also when a test
+/// reads the measure of each pair from a `BIND`: they give no warning.
+#[test]
+fn a_join_with_a_measure_says_nothing_of_other_classes() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> . @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    const CRS: &str = "<http://www.opengis.net/def/crs/EPSG/0/31370> ";
+    for (id, class, wkt) in [
+        (
+            "r",
+            "Road",
+            format!("{CRS}LINESTRING(150000 170000, 150300 170000)"),
+        ),
+        (
+            "f",
+            "Zone",
+            format!(
+                "{CRS}POLYGON((150100 169000, 150200 169000, 150200 171000, 150100 171000, 150100 169000))"
+            ),
+        ),
+        ("a", "Address", "POINT(4.36 50.84)".to_owned()),
+    ] {
+        ttl += &format!(
+            "ex:{id} a ex:{class} ; geo:hasGeometry [ geo:asWKT \"{wkt}\"^^geo:wktLiteral ] .\n"
+        );
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let options = Options {
+        threads: 2,
+        ..Options::default()
+    };
+    let server = Server::bind("127.0.0.1:0", [("ds".to_owned(), engine)], options).unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let join = |zone: &str| {
+        format!(
+            "SELECT ?m {{ ?r a <http://example.com/Road> ; geo:hasGeometry/geo:asWKT ?rg .
+               ?f a <http://example.com/{zone}> ; geo:hasGeometry/geo:asWKT ?fg .
+               FILTER(st:ST_Intersects(?rg, ?fg))
+               BIND(st:ST_Length(st:ST_Intersection(?rg, ?fg)) AS ?m) FILTER(?m > 1) }}"
+        )
+    };
+    assert_eq!(
+        warned(&base, &join("Zone")),
+        (None, "m\r\n100\r\n".to_owned())
+    );
+    // The class in CRS84 itself is named in one.
+    let (warning, rows) = warned(&base, &join("Address"));
+    assert!(warning.is_some_and(|w| w.contains("EPSG:31370")));
+    assert_eq!(rows, "m\r\n");
 }

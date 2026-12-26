@@ -109,6 +109,9 @@ pub(crate) fn set(state: &State, entry: &Entry, params: &Params) -> Result<Reply
 /// caller may not read.
 pub(crate) fn status(e: &tripletrail::Error) -> Option<HttpError> {
     use tripletrail::store::{DatasetError, StoreError};
+    if let Some(refused) = not_entailed(e) {
+        return Some(refused);
+    }
     let status = match e.write_refused() {
         Some(WriteRefused::Cancelled) => 503,
         Some(_) => 422,
@@ -127,6 +130,35 @@ pub(crate) fn status(e: &tripletrail::Error) -> Option<HttpError> {
         first.to_uppercase().chain(letters).collect()
     });
     Some(HttpError(status, message))
+}
+
+/// A write that a kept entailment did not follow: `503` when it took too long, `422` when too
+/// many triples follow from it.
+fn not_entailed(e: &tripletrail::Error) -> Option<HttpError> {
+    use tripletrail::store::{DatasetError, StoreError, UpdateError};
+    let tripletrail::Error::Dataset(
+        DatasetError::Store(e) | DatasetError::StoreUpdate(UpdateError::Store(e)),
+    ) = e
+    else {
+        return None;
+    };
+    match e {
+        StoreError::EntailmentStopped => Some(HttpError(
+            503,
+            "The timeout ran out while the dataset's entailment was brought up to date with \
+             this write. Nothing was written"
+                .to_owned(),
+        )),
+        StoreError::EntailmentTooLarge(most) => Some(HttpError(
+            422,
+            format!(
+                "More than {most} triples would be inferred with this write. Nothing was written. \
+                 A long chain of classes, or of a transitive property, gives a number of triples \
+                 that grows with the square of its length"
+            ),
+        )),
+        _ => None,
+    }
 }
 
 /// A load past what is checked in one request: `413`, with the two ways to load it.

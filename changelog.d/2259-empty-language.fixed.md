@@ -1,0 +1,1 @@
+- RDF/XML: `xml:lang=""` switches the language off, where the file was refused (#2259).

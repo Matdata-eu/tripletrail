@@ -29,6 +29,7 @@ pub mod grant;
 mod id;
 mod index;
 mod labels;
+mod log_text;
 pub mod names;
 pub mod par;
 mod pending;
@@ -93,7 +94,7 @@ pub enum LogRead {
 /// them) until it returns `false`; returns how many bytes those entries take, which is where
 /// the next read starts. An entry cut short at the end is left for the next read.
 pub fn scan_log(bytes: &[u8], f: impl FnMut(LogEntry) -> bool) -> Result<u64, StoreError> {
-    persist::scan_log_bytes(bytes, std::path::Path::new("a write-ahead log"), f)
+    persist::scan_log_bytes(bytes, std::path::Path::new(persist::LOG_PART), f)
 }
 
 /// The changes (added, or removed) of the write-ahead log bytes `log` reads, past the first
@@ -103,7 +104,7 @@ pub fn log_changes(
     log: impl std::io::BufRead,
     skip: u64,
 ) -> impl Iterator<Item = Result<(bool, Quad), StoreError>> {
-    persist::log_changes(log, skip, "a write-ahead log".into())
+    persist::log_changes(log, skip, persist::LOG_PART.into())
 }
 pub use id::{DateTimeValue, Kind, Numeric, TermId};
 pub use ranks::StringRanks;
@@ -157,8 +158,22 @@ pub enum StoreError {
     Corrupt(String),
     #[error("{0}")]
     Unsupported(String),
+    /// The directory holds a store of Oxigraph, in RocksDB.
+    #[error(
+        "{0} is a store of Oxigraph or pyoxigraph (RocksDB), not of TripleTrail. It was left as \
+         it is. To move its data, dump it to N-Quads with the program that made it, and load that \
+         file into a new dataset"
+    )]
+    OxigraphStore(String),
     #[error("the dataset is read-only")]
     ReadOnly,
+    /// A write from inside a [`Store::transaction`] of the same store, on its thread: it would
+    /// wait for that transaction, which waits for it.
+    #[error(
+        "this thread is inside a transaction of this store: write through the transaction, or \
+         after it"
+    )]
+    InTransaction,
     /// A commit past the write grant of the request ([`grant`]): nothing was written.
     #[error("{0}")]
     Forbidden(String),
@@ -171,6 +186,21 @@ pub enum StoreError {
          at most {SMALL_LOAD}"
     )]
     LoadNotChecked(usize),
+    /// The entailment that the store keeps was stopped before it followed this write
+    /// ([`entail::stop_writes_with`]): nothing was written.
+    #[error(
+        "the write was stopped before the dataset's entailment was brought up to date: nothing \
+         was written"
+    )]
+    EntailmentStopped,
+    /// More than this many triples follow from the write by the entailment that the store
+    /// keeps ([`entail::most_inferred`]): nothing was written.
+    #[error(
+        "more than {0} triples would be inferred with this write: nothing was written. A long \
+         chain of classes, or of a transitive property, gives a number of triples that grows \
+         with the square of its length"
+    )]
+    EntailmentTooLarge(usize),
     /// Another process has the store open for writing (or, to write, has it open at all).
     #[error("the store {0} is in use by another process")]
     Locked(String),
@@ -1052,6 +1082,14 @@ impl Store {
         self.lock_writer_as(false)
     }
 
+    /// Refuses to wait for the writer lock that this very thread holds, for ever (#2236).
+    fn not_in_transaction(&self) -> Result<(), StoreError> {
+        if self.inner.gate.in_transaction() {
+            return Err(StoreError::InTransaction);
+        }
+        Ok(())
+    }
+
     /// [`Store::lock_writer`], waiting until `deadline` at most: None past it.
     fn lock_writer_until(
         &self,
@@ -1061,6 +1099,7 @@ impl Store {
             return Err(StoreError::ReadOnly);
         }
         self.inner.verification.damaged()?;
+        self.not_in_transaction()?;
         let writer = loop {
             match self.inner.writer.try_lock() {
                 Ok(writer) => break writer,
@@ -1092,6 +1131,7 @@ impl Store {
             return Err(StoreError::ReadOnly);
         }
         self.inner.verification.damaged()?;
+        self.not_in_transaction()?;
         let writer = self.inner.writer.lock_unpoisoned();
         // Checked under the lock: a write that took it before the store began refusing has
         // committed by the time `refuse_own_writes` returns.
@@ -1545,6 +1585,13 @@ impl Store {
 
     /// Runs `f` as one transaction: it sees its own writes, and its writes become visible
     /// (and durable, for an on-disk store) together when it returns `Ok`.
+    ///
+    /// Write through the [`Transaction`] that `f` gets. Any other write to the same store from
+    /// inside `f` (an engine's `insert`, `update` or `load`, or another transaction) fails with
+    /// [`StoreError::InTransaction`], as it would wait for this transaction to end. Another
+    /// thread that writes waits, so don't wait for one in `f`. Reads of the store inside `f`, an
+    /// engine's queries too, see the data from before the transaction, not its writes. Writing
+    /// to another store is fine.
     pub fn transaction<T, E: From<StoreError>>(
         &self,
         f: impl FnOnce(&mut Transaction<'_>) -> Result<T, E>,
@@ -1585,7 +1632,8 @@ impl Store {
         };
         // What the caller changed, before the store keeps its entailment up to date.
         self.check_grant(txn.pending.iter())?;
-        self.keep_entailed(&mut txn);
+        // A follower takes what its leader took.
+        self.keep_entailed(&mut txn, !from_leader)?;
         if !from_leader {
             self.check_write(&txn, true)?;
         }
@@ -1674,15 +1722,27 @@ impl Store {
         ))
     }
 
-    /// Brings the entailment the store keeps, if any, up to date in `txn`.
-    fn keep_entailed(&self, txn: &mut Transaction<'_>) {
+    /// Brings the entailment the store keeps, if any, up to date in `txn`. With `limited`,
+    /// the write is refused when that takes too long or gives too much.
+    fn keep_entailed(&self, txn: &mut Transaction<'_>, limited: bool) -> Result<(), StoreError> {
         if !txn.entailed
             && let Some((into, regime)) = self.kept_entailment()
         {
             // On half the cores (#1036): reads answer meanwhile, from the last commit, and an
             // OWL 2 RL removal entails the whole store again.
-            maintain_pool().install(|| txn.maintain(into.as_ref(), regime));
+            let cancelled = entail::write_cancelled();
+            let deadline = entail::write_deadline().filter(|_| txn.pending.len() <= SMALL_LOAD);
+            let stop = || {
+                limited && (cancelled() || deadline.is_some_and(|d| std::time::Instant::now() >= d))
+            };
+            let mut bounds = entail::Bounds::new(&stop);
+            if limited {
+                let written = txn.pending.iter().filter(|(_, added)| *added).count();
+                bounds = bounds.at_most(entail::most_inferred(txn.base.len(), written));
+            }
+            maintain_pool().install(|| txn.maintain(into.as_ref(), regime, &bounds))?;
         }
+        Ok(())
     }
 
     /// Refuses a transaction's changes past the write grant of this thread ([`grant`]): an
@@ -1926,7 +1986,9 @@ impl Store {
     /// (`rdfs:subClassOf`, `rdfs:subPropertyOf`, `rdfs:domain`, `rdfs:range`) stays as it
     /// was; anything else (a removal, a schema change) by entailing again
     /// ([`Transaction::entail_rdfs`]), which writes only the difference. A bulk load entails
-    /// again after it. Writes into `into` itself are not kept: it is the reasoner's. Setting it
+    /// before it is put in place. A write that leads to too many triples
+    /// ([`entail::most_inferred`]), or takes too long ([`entail::limit_writes`]), is refused
+    /// and leaves the store as it is. Writes into `into` itself are not kept: it is the reasoner's. Setting it
     /// does not entail; run [`Transaction::entail_rdfs`] once.
     pub fn set_rdfs_entailment(&self, into: Option<NamedNode>) {
         self.set_entailment(into, entail::Regime::Rdfs);
@@ -1951,17 +2013,68 @@ impl Store {
         self.inner.rdfs_into.read_unpoisoned().clone()
     }
 
-    /// After a bulk load: entails again when the store keeps an entailment.
-    fn entail_after_load(&self) -> Result<(), StoreError> {
-        if let Some((into, regime)) = self.kept_entailment() {
-            self.inner.load.set(LoadPhase::Entailing);
-            let started = std::time::Instant::now();
-            self.transaction(|t| {
-                t.entail(into.as_ref(), regime);
-                Ok::<_, StoreError>(())
-            })?;
-            self.inner.load.steps.since("entail", started);
+    /// What the entailment the store keeps, if any, changes by once `index`, with `added`
+    /// quads more than the store, is put in place: made before that, so that a load that leads
+    /// to too much leaves the store as it is. The caller holds the writer lock.
+    fn entail_load(
+        &self,
+        index: &QuadIndex,
+        added: usize,
+    ) -> Result<Option<QuadChanges>, StoreError> {
+        let Some((into, regime)) = self.kept_entailment() else {
+            return Ok(None);
+        };
+        self.inner.load.set(LoadPhase::Entailing);
+        let started = std::time::Instant::now();
+        let mut txn = Transaction::new(self);
+        let held = std::mem::replace(&mut txn.base, index.clone()).len();
+        let g = txn.entailed_graph(into.as_ref());
+        let cancelled = entail::write_cancelled();
+        let bounds = entail::Bounds::new(&*cancelled).at_most(entail::most_inferred(held, added));
+        let changes = entailed_changes(&txn.view(), g, regime, &bounds);
+        self.inner.load.steps.since("entail", started);
+        match changes {
+            Some((changes, _)) => Ok(Some(changes)),
+            None => Err(stopped(&bounds)),
         }
+    }
+
+    /// Puts `index`, the quads after a bulk load of `added`, in place, with what follows from
+    /// it by the entailment the store keeps.
+    fn write_entailed_load(
+        &self,
+        index: QuadIndex,
+        added: usize,
+        writer: &mut Option<persist::Disk>,
+        steps: &Arc<steps::Steps>,
+        sorting: std::time::Instant,
+    ) -> Result<(), StoreError> {
+        let entailed = self.entail_load(&index, added)?;
+        self.write_load(index, writer, steps, sorting)?;
+        if let Some(changes) = entailed {
+            let mut txn = Transaction::new(self);
+            txn.take_entailed(changes);
+            self.log_and_commit(txn, writer)?;
+        }
+        Ok(())
+    }
+
+    /// Logs `txn` and applies it. The caller holds the writer lock.
+    fn log_and_commit(
+        &self,
+        txn: Transaction<'_>,
+        writer: &mut Option<persist::Disk>,
+    ) -> Result<(), StoreError> {
+        let fold = txn.fold;
+        let mut pending = txn.finish();
+        if let Some(disk) = writer.as_mut()
+            && !pending.is_empty()
+        {
+            let data = self.inner.d();
+            let dict = data.dict.read_unpoisoned();
+            disk.append(&pending, |q| decode_quad(&dict, q))?;
+        }
+        self.commit(&mut pending, true, fold, writer)?;
         Ok(())
     }
 
@@ -2181,7 +2294,6 @@ impl Store {
         }
         let added = self.bulk_finish(ids, &mut writer)?;
         drop(writer);
-        self.entail_after_load()?;
         Ok(added)
     }
 
@@ -2347,7 +2459,6 @@ impl Store {
         self.inner.load.steps.since("read", started);
         self.bulk_finish(sorter, &mut writer)?;
         drop(writer);
-        self.entail_after_load()?;
         Ok(())
     }
 
@@ -2365,7 +2476,6 @@ impl Store {
         self.inner.load.steps.since("read", started);
         let added = self.bulk_finish(ids, &mut writer)?;
         drop(writer);
-        self.entail_after_load()?;
         Ok(added)
     }
 
@@ -2392,7 +2502,14 @@ impl Store {
         }
         let added = sorter.len();
         if self.checks_writes() {
-            return self.checked_load(sorter, writer);
+            if sorter.spilled() || added > SMALL_LOAD {
+                return Err(StoreError::LoadNotChecked(added));
+            }
+            return self.load_as_transaction(sorter, writer);
+        }
+        // What follows from the added triples, rather than from the whole store again.
+        if self.kept_entailment().is_some() && !sorter.spilled() && added <= SMALL_LOAD {
+            return self.load_as_transaction(sorter, writer);
         }
         self.inner.load.set(LoadPhase::Sorting);
         let steps = Arc::clone(&self.inner.load.steps);
@@ -2413,7 +2530,7 @@ impl Store {
             current.compact();
             let index = QuadIndex::from_sorter(sorter, Some(&current), Some(&steps));
             drop(current);
-            self.write_load(index, writer, &steps, sorting)?;
+            self.write_entailed_load(index, added, writer, &steps, sorting)?;
             return Ok(added);
         }
         let mut ids = sorter.into_vec();
@@ -2448,7 +2565,7 @@ impl Store {
             ids.dedup();
             ids.retain(|q| !current.contains(q));
             current.merge_in(&ids);
-            self.write_load(current, writer, &steps, sorting)?;
+            self.write_entailed_load(current, added, writer, &steps, sorting)?;
             self.merge_in_background(writer);
             return Ok(added);
         }
@@ -2456,39 +2573,27 @@ impl Store {
             ids.extend(current.iter());
         }
         let index = QuadIndex::from_quads(ids);
-        self.write_load(index, writer, &steps, sorting)?;
+        self.write_entailed_load(index, added, writer, &steps, sorting)?;
         Ok(added)
     }
 
-    /// [`Store::bulk_finish`] while writes are checked: a transaction, also into an empty
-    /// store, and refused when it is too large for one.
-    fn checked_load(
+    /// [`Store::bulk_finish`] as a transaction, also into an empty store: checked, and
+    /// refused whole.
+    fn load_as_transaction(
         &self,
         sorter: Sorter,
         writer: &mut Option<persist::Disk>,
     ) -> Result<usize, StoreError> {
         let added = sorter.len();
-        if sorter.spilled() || added > SMALL_LOAD {
-            return Err(StoreError::LoadNotChecked(added));
-        }
         self.note_write();
         self.inner.load.set(LoadPhase::Writing);
         let mut txn = Transaction::new(self);
         for ids in sorter.into_vec() {
             txn.insert_ids(ids);
         }
-        self.keep_entailed(&mut txn);
+        self.keep_entailed(&mut txn, true)?;
         self.check_write(&txn, true)?;
-        let fold = txn.fold;
-        let mut pending = txn.finish();
-        if let Some(disk) = writer.as_mut()
-            && !pending.is_empty()
-        {
-            let data = self.inner.d();
-            let dict = data.dict.read_unpoisoned();
-            disk.append(&pending, |q| decode_quad(&dict, q))?;
-        }
-        self.commit(&mut pending, true, fold, writer)?;
+        self.log_and_commit(txn, writer)?;
         Ok(added)
     }
 
@@ -2637,6 +2742,7 @@ impl Store {
     /// and while a large store still checks its files after it opened (see
     /// [`Store::verification`]): the log is kept then. Fails on a damaged store.
     pub fn checkpoint(&self) -> Result<(), StoreError> {
+        self.not_in_transaction()?;
         let mut writer = self.inner.writer.lock_unpoisoned();
         if let Some(disk) = writer.as_mut() {
             self.checkpoint_with(disk, false)?;
@@ -2651,6 +2757,7 @@ impl Store {
     /// it opened, waits for the check rather than keep the log (#1560): a server that stops
     /// then would leave every later start to replay it.
     pub fn checkpoint_if_changed(&self) -> Result<(), StoreError> {
+        self.not_in_transaction()?;
         let changed =
             |writer: &Option<persist::Disk>| writer.as_ref().is_some_and(|d| d.transactions > 0);
         if !changed(&self.inner.writer.lock_unpoisoned()) {
@@ -3847,7 +3954,6 @@ impl<'a> Transaction<'a> {
     /// Adds quads, as [`Transaction::insert`] does one by one, but with their terms looked up
     /// and their presence checked on every core; returns how many were not there yet.
     pub fn insert_all(&mut self, quads: Vec<Quad>) -> usize {
-        use rayon::prelude::*;
         // A few quads one by one, here: handing them to other threads costs more than their
         // lookups, even cold ones (a single-quad `INSERT DATA` took 25% longer, #757).
         if quads.len() < SMALL_WRITE {
@@ -3856,6 +3962,18 @@ impl<'a> Transaction<'a> {
         let mut ids = Vec::with_capacity(quads.len());
         self.store().intern_into(&quads, &mut ids);
         drop(quads);
+        self.insert_interned(ids)
+    }
+
+    /// The ids of `quads`, added to `ids`, their new terms to the dictionary: for quads to insert
+    /// later ([`Transaction::insert_interned`]).
+    pub(crate) fn intern(&self, quads: &[Quad], ids: &mut Vec<[u64; 4]>) {
+        self.store().intern_into(quads, ids);
+    }
+
+    /// [`Transaction::insert_all`] of quads as ids of [`Transaction::intern`].
+    pub(crate) fn insert_interned(&mut self, ids: Vec<[u64; 4]>) -> usize {
+        use rayon::prelude::*;
         let present: Vec<bool> = self.store().on_lookup_threads(|| {
             ids.par_iter()
                 .with_min_len(LOOKUP_CHUNK)
@@ -3881,22 +3999,19 @@ impl<'a> Transaction<'a> {
     }
 
     /// [`Transaction::entail_rdfs`] under a regime.
-    #[allow(
-        clippy::expect_used,
-        reason = "only cancelled when `cancelled` says so, never here"
-    )]
+    #[allow(clippy::expect_used, reason = "it has no bounds to stop at")]
     pub fn entail(&mut self, into: NamedNodeRef<'_>, regime: entail::Regime) -> entail::Entailed {
-        self.entail_until(into, regime, &|| false)
-            .expect("never cancelled")
+        self.entail_until(into, regime, &entail::Bounds::new(&|| false))
+            .expect("never stopped")
     }
 
-    /// [`Transaction::entail`], asking `cancelled` as it goes (#647): `None`, with the
-    /// transaction's writes as they were, once it says so.
+    /// [`Transaction::entail`] within `bounds` (#647): `None`, with the transaction's writes
+    /// as they were, once it stopped.
     pub fn entail_until(
         &mut self,
         into: NamedNodeRef<'_>,
         regime: entail::Regime,
-        cancelled: &dyn Fn() -> bool,
+        bounds: &entail::Bounds<'_>,
     ) -> Option<entail::Entailed> {
         // Into the graph the store keeps its entailment in: no maintenance needed after.
         // Into another, what lands there is data to the kept entailment.
@@ -3904,54 +4019,31 @@ impl<'a> Transaction<'a> {
             .store()
             .kept_entailment()
             .is_some_and(|(g, r)| g.as_ref() == into && r == regime);
-        let g = {
-            let store = self.store();
-            let data = store.inner.d();
-            let mut dict = data.dict_write();
-            // The RDFS terms too, even if no quad holds them yet: a term the store lacks gets
-            // no id and the rules skip it, so a kept entailment that first meets rdf:type in
-            // a write would miss what the earlier data implies with it.
-            for t in entail::VOCABULARY {
-                self.interner.term(&mut dict, t.into());
-            }
-            self.interner.term(&mut dict, into.into())
-        };
-        let view = self.view();
-        let derived = entail::entail_until(&view, Some(TermId(g)), regime, cancelled)?;
-        // The graph's quads come sorted by (s, p, o) like `derived`: one merge gives what
-        // leaves and what comes in, which `pending` takes as is (each is known to be in the
-        // graph or not).
-        let mut old = view
-            .quad_ids_for_pattern(None, None, None, GraphSelector::Graph(TermId(g)))
-            .map(|[s, p, o, _]| [s.0, p.0, o.0])
-            .peekable();
-        let mut changes: Vec<([u64; 4], i64)> = Vec::new();
-        for (i, t) in derived.iter().enumerate() {
-            if i % 65_536 == 65_535 && cancelled() {
-                return None;
-            }
-            let t = [t[0].0, t[1].0, t[2].0];
-            while let Some(gone) = old.next_if(|o| *o < t) {
-                changes.push(([gone[0], gone[1], gone[2], g], -1));
-            }
-            if old.next_if_eq(&t).is_none() {
-                changes.push(([t[0], t[1], t[2], g], 1));
-            }
+        let g = self.entailed_graph(into);
+        let (changes, out) = entailed_changes(&self.view(), g, regime, bounds)?;
+        self.take_entailed(changes);
+        // Set only now: a stopped entailment leaves the kept one to maintain.
+        self.entailed |= keeps;
+        Some(out)
+    }
+
+    /// The id of the graph an entailment goes into.
+    fn entailed_graph(&mut self, into: NamedNodeRef<'_>) -> u64 {
+        let store = self.store();
+        let data = store.inner.d();
+        let mut dict = data.dict_write();
+        // The RDFS terms too, even if no quad holds them yet: a term the store lacks gets
+        // no id and the rules skip it, so a kept entailment that first meets rdf:type in
+        // a write would miss what the earlier data implies with it.
+        for t in entail::VOCABULARY {
+            self.interner.term(&mut dict, t.into());
         }
-        changes.extend(old.map(|q| ([q[0], q[1], q[2], g], -1)));
-        drop(view);
+        self.interner.term(&mut dict, into.into())
+    }
+
+    /// Notes what an entailment changes ([`entailed_changes`]).
+    fn take_entailed(&mut self, changes: QuadChanges) {
         self.fold |= changes.len() >= FOLD_ENTAILED;
-        let added = changes.iter().filter(|c| c.1 > 0).count();
-        let out = entail::Entailed {
-            triples: derived.len(),
-            added,
-            removed: changes.len() - added,
-        };
-        // Last asked here: noting the changes and the commit that follows, once begun, finish
-        // (seconds for tens of millions of triples).
-        if cancelled() {
-            return None;
-        }
         if Pending::takes_as_list(changes.len()) {
             self.pending.extend(changes);
         } else {
@@ -3959,20 +4051,22 @@ impl<'a> Transaction<'a> {
                 self.pending.change(ids, sign > 0);
             }
         }
-        // Set only now: a stopped entailment leaves the kept one to maintain.
-        self.entailed |= keeps;
-        Some(out)
     }
 
     /// Brings graph `into`, which held the entailment of the store when the transaction
     /// began, up to date with this transaction's writes (see [`Store::set_rdfs_entailment`]).
-    fn maintain(&mut self, into: NamedNodeRef<'_>, regime: entail::Regime) {
+    fn maintain(
+        &mut self,
+        into: NamedNodeRef<'_>,
+        regime: entail::Regime,
+        bounds: &entail::Bounds<'_>,
+    ) -> Result<(), StoreError> {
         if self.pending.is_empty() {
-            return;
+            return Ok(());
         }
         let Some(g) = term_id(&self.store().inner.d().dict.read_unpoisoned(), into.into()) else {
             // Never entailed: entail.
-            return self.full_entail(into, regime);
+            return self.full_entail(into, regime, bounds);
         };
         let g = g.0;
         let mut added: Vec<[TermId; 3]> = Vec::new();
@@ -3980,7 +4074,7 @@ impl<'a> Transaction<'a> {
         if self.pending.iter().any(|(q, _)| q[3] == g) {
             // A write into the graph itself, which is the reasoner's: entailing again
             // undoes it.
-            return self.full_entail(into, regime);
+            return self.full_entail(into, regime, bounds);
         }
         for ([s, p, o, _], present) in self.pending.iter() {
             let t = [TermId(s), TermId(p), TermId(o)];
@@ -3996,10 +4090,12 @@ impl<'a> Transaction<'a> {
         removed.dedup();
         let view = self.view();
         let change = match regime {
-            entail::Regime::Rdfs => entail::rdfs_changed(&view, TermId(g), &added, &removed),
+            entail::Regime::Rdfs => {
+                entail::rdfs_changed(&view, TermId(g), &added, &removed, bounds)
+            }
             // Additions only: OWL 2 RL has no delete and rederive here.
             entail::Regime::OwlRl if removed.is_empty() => {
-                entail::owl_rl_added(&view, &added).map(|insert| entail::Change {
+                entail::owl_rl_added(&view, &added, bounds).map(|insert| entail::Change {
                     insert,
                     remove: Vec::new(),
                 })
@@ -4008,7 +4104,7 @@ impl<'a> Transaction<'a> {
         };
         drop(view);
         let Some(change) = change else {
-            return self.full_entail(into, regime);
+            return self.full_entail(into, regime, bounds);
         };
         // Asserted now: no longer the reasoner's.
         for [s, p, o] in added {
@@ -4023,10 +4119,20 @@ impl<'a> Transaction<'a> {
         for [s, p, o] in change.insert {
             self.insert_ids([s.0, p.0, o.0, g]);
         }
+        Ok(())
     }
 
-    fn full_entail(&mut self, into: NamedNodeRef<'_>, regime: entail::Regime) {
-        self.entail(into, regime);
+    fn full_entail(
+        &mut self,
+        into: NamedNodeRef<'_>,
+        regime: entail::Regime,
+        bounds: &entail::Bounds<'_>,
+    ) -> Result<(), StoreError> {
+        // Asked first: what stopped a change has stopped this too.
+        if bounds.stopped() || self.entail_until(into, regime, bounds).is_none() {
+            return Err(stopped(bounds));
+        }
+        Ok(())
     }
 
     /// Removes a quad by its ids, which is in the store as the transaction sees it.
@@ -4262,6 +4368,58 @@ const LOOKUP_CHUNK: usize = 64;
 /// thread.
 const SMALL_WRITE: usize = 4 * LOOKUP_CHUNK;
 
+/// Why an entailment within `bounds` stopped.
+fn stopped(bounds: &entail::Bounds<'_>) -> StoreError {
+    match bounds.exceeded() {
+        Some(most) => StoreError::EntailmentTooLarge(most),
+        None => StoreError::EntailmentStopped,
+    }
+}
+
+/// Quads by their ids that come in (1) and leave (-1).
+type QuadChanges = Vec<([u64; 4], i64)>;
+
+/// What graph `g` changes by to hold the entailment of the other graphs of `view`: quads that
+/// come in (1) and leave (-1); `None` once `bounds` stopped it.
+fn entailed_changes(
+    view: &Snapshot,
+    g: u64,
+    regime: entail::Regime,
+    bounds: &entail::Bounds<'_>,
+) -> Option<(QuadChanges, entail::Entailed)> {
+    let derived = entail::entail_until(view, Some(TermId(g)), regime, bounds)?;
+    // The graph's quads come sorted by (s, p, o) like `derived`: one merge gives what
+    // leaves and what comes in, which `pending` takes as is (each is known to be in the
+    // graph or not).
+    let mut old = view
+        .quad_ids_for_pattern(None, None, None, GraphSelector::Graph(TermId(g)))
+        .map(|[s, p, o, _]| [s.0, p.0, o.0])
+        .peekable();
+    let mut changes = QuadChanges::new();
+    for (i, t) in derived.iter().enumerate() {
+        if i % 65_536 == 65_535 && bounds.stopped() {
+            return None;
+        }
+        let t = [t[0].0, t[1].0, t[2].0];
+        while let Some(gone) = old.next_if(|o| *o < t) {
+            changes.push(([gone[0], gone[1], gone[2], g], -1));
+        }
+        if old.next_if_eq(&t).is_none() {
+            changes.push(([t[0], t[1], t[2], g], 1));
+        }
+    }
+    changes.extend(old.map(|q| ([q[0], q[1], q[2], g], -1)));
+    let added = changes.iter().filter(|c| c.1 > 0).count();
+    let out = entail::Entailed {
+        triples: derived.len(),
+        added,
+        removed: changes.len() - added,
+    };
+    // Last asked here: noting the changes and the commit that follows, once begun, finish
+    // (seconds for tens of millions of triples).
+    (!bounds.stopped()).then_some((changes, out))
+}
+
 /// The threads that keep a kept entailment up to date with each write (#1036): half the
 /// cores, so that reads, which go on from the last commit meanwhile, have the others.
 #[allow(
@@ -4344,7 +4502,12 @@ struct Ephemeral {
     /// from it when asked: a query that computes a new term per row (an update's `BIND(IRI(…))`)
     /// holds about its key's length per term (#382).
     ids: hashbrown::HashTable<u64>,
+    /// The bytes of the keys of [`LONG_KEY`] and more.
+    long: usize,
 }
+
+/// A made-up term whose key has this many bytes counts in [`Snapshot::long_text_bytes`].
+pub const LONG_KEY: usize = 1 << 10;
 
 impl Ephemeral {
     fn key(&self, i: u64) -> &[u8] {
@@ -4370,6 +4533,9 @@ impl Ephemeral {
             return i;
         }
         let i = self.ends.len() as u64;
+        if key.len() >= LONG_KEY {
+            self.long += key.len();
+        }
         self.keys.extend_from_slice(key);
         self.ends.push(self.keys.len());
         let (keys, ends) = (&self.keys, &self.ends);
@@ -4393,6 +4559,7 @@ impl Default for Ephemeral {
             keys: Vec::new(),
             ends: Vec::new(),
             ids: hashbrown::HashTable::new(),
+            long: 0,
         }
     }
 }
@@ -6116,6 +6283,12 @@ impl Snapshot {
                 }
             })
             .collect()
+    }
+
+    /// The bytes of the long texts (from [`LONG_KEY`]) this view holds that no triple has: what
+    /// queries of it computed.
+    pub fn long_text_bytes(&self) -> usize {
+        self.ephemeral.read_unpoisoned().long
     }
 
     /// Whether the dictionary key `o` is a term this view stores: one a writer added after

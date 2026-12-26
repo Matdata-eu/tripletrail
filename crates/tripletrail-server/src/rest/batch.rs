@@ -16,12 +16,13 @@
 //! and flagged, as by the single writes; a dataset set to refuse them answers `422`, with the
 //! violations at the operation that adds each. `dry=true` checks the whole batch and writes nothing.
 
+use super::kept::{carry, record_sets};
 use super::refused::told;
 use super::write::{
     GeometryEdit, Method, Op, Plan, Refused, commit, may_write_plan, plan, referenced_by,
     violations, would_refuse, writer,
 };
-use super::{Sets, find, records, sets};
+use super::{find, records};
 use crate::View;
 use crate::admin::Entry;
 use crate::{HttpError, Params, Reply, State};
@@ -129,7 +130,10 @@ pub(crate) fn batch_with(
                 .to_owned(),
         ));
     }
-    let sets = sets(state, entry, view)?;
+    // The batch is one step among the REST writes to the dataset, from reading to writing.
+    let lock = writer(entry.id);
+    let writing = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (sets, version) = record_sets(state, entry, view)?;
     let ops: Vec<Result<Op<'_>, Value>> = operations
         .iter()
         .enumerate()
@@ -141,9 +145,6 @@ pub(crate) fn batch_with(
     {
         quota()?;
     }
-    // The batch is one step among the REST writes to the dataset, from reading to writing.
-    let lock = writer(entry.id);
-    let writing = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen: HashMap<NamedNode, usize> = HashMap::new();
     let mut outcomes: Vec<Outcome> = Vec::with_capacity(ops.len());
     for (i, op) in ops.iter().enumerate() {
@@ -245,7 +246,7 @@ pub(crate) fn batch_with(
             .iter()
             .filter_map(|(k, t)| Some((ops[plans[*k].1].as_ref().ok()?.set, t)))
             .collect();
-        let found = violations(state, entry, view, &removed, &added, &records)?;
+        let found = violations(state, entry, view, &removed, &added, &records, timeout)?;
         for ((k, _), v) in focus.iter().zip(found) {
             plans[*k].0.violations = v;
         }
@@ -268,6 +269,9 @@ pub(crate) fn batch_with(
             });
             if method(*i) == Some(Method::Delete) {
                 r["referencedBy"] = referenced_by(entry, &p.named, timeout, view)?.into();
+                if let Some(stays) = &p.stays {
+                    r["stays"] = stays.clone();
+                }
             }
             let errors = refusal.as_ref().map(|r| r.of(Some(*i))).unwrap_or_default();
             if !errors.is_empty() {
@@ -286,6 +290,13 @@ pub(crate) fn batch_with(
         ));
     }
     let refusal = commit(entry, &writes, options, timeout, view)?;
+    if refusal.is_none() {
+        let of_sets: Vec<(&super::ApiSet, &Plan)> = plans
+            .iter()
+            .filter_map(|(p, i)| Some((ops[*i].as_ref().ok()?.set, p)))
+            .collect();
+        carry(state, entry, view, &sets, version, &of_sets);
+    }
     drop(writing);
     if let Some(refusal) = refusal {
         let results: Vec<Value> = (0..plans.len())
@@ -318,7 +329,7 @@ pub(crate) fn batch_with(
         ));
     }
     // The records as they are now, under the new data's shapes, read per dataset.
-    let sets: Sets = super::sets(state, entry, view)?;
+    let (sets, _) = record_sets(state, entry, view)?;
     let mut read: HashMap<String, (String, Value)> = HashMap::new();
     let mut by_set: HashMap<&str, Vec<NamedNode>> = HashMap::new();
     for (p, i) in &plans {
@@ -383,7 +394,7 @@ fn failed(index: usize, status: u16, message: String, errors: Vec<Value>) -> Val
 }
 
 /// One operation of the body, or why it cannot be read.
-fn read_op<'a>(index: usize, op: &'a Value, sets: &'a Sets) -> Result<Op<'a>, Value> {
+fn read_op<'a>(index: usize, op: &'a Value, sets: &'a [super::ApiSet]) -> Result<Op<'a>, Value> {
     let bad = |message: String| failed(index, 400, message, Vec::new());
     let Value::Object(op) = op else {
         return Err(bad("An operation is a JSON object".to_owned()));

@@ -420,14 +420,16 @@ fn wkt_and_wkb_round_trips() {
         let lit = wkt(input);
         // Through the literal, ST_AsText, and WKB and EWKB.
         assert_eq!(text(&e, &format!("geof:asWKT({lit})")), output);
-        assert_eq!(text(&e, &format!("st:ST_AsText({lit})")), output);
+        // PostGIS writes a space after the dimension.
+        let spaced = output.replace(" Z(", " Z (");
+        assert_eq!(text(&e, &format!("st:ST_AsText({lit})")), spaced);
         assert_eq!(
             text(&e, &format!("st:ST_AsText(st:ST_GeomFromWKB(st:ST_AsBinary({lit})))")),
-            output
+            spaced
         );
         assert_eq!(
             text(&e, &format!("st:ST_AsText(st:ST_GeomFromEWKB(st:ST_AsEWKB({lit})))")),
-            output
+            spaced
         );
     }
     // The solid flag: the literal is SFCGAL's SOLID, which keeps it; ST_AsText prints a
@@ -441,7 +443,7 @@ fn wkt_and_wkb_round_trips() {
     ));
     assert_eq!(
         text(&e, &format!("st:ST_AsText({})", wkt(&solid))),
-        CUBE.replace("    ", "")
+        CUBE.replace("    ", "").replace(" Z(", " Z (")
     );
     assert_eq!(
         text(

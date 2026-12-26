@@ -18,9 +18,11 @@
 //! [`write`]).
 
 mod batch;
+mod by_time;
 pub(crate) mod graphql;
 mod import;
 mod import_geometry;
+pub(crate) mod kept;
 mod refused;
 pub(crate) mod search;
 mod shown;
@@ -40,7 +42,7 @@ use crate::ogc::{
 };
 use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tripletrail::oxigraph::model::{
@@ -130,6 +132,8 @@ struct Field {
     /// `sh:minCount` of 1 or more (#82), in a shape that is not generated (#576): a key a
     /// write that leaves it out is flagged for.
     required: bool,
+    /// Its property shape is a generated one: records of the class have the key.
+    generated: bool,
     /// `tts:inferred`: every value the data has is a kept entailment's (#1773).
     inferred: bool,
     datatype: Option<NamedNode>,
@@ -310,7 +314,7 @@ pub(crate) fn route(
             Ok(Reply::bytes(200, OPENAPI_YAML, out.into_bytes()))
         }
         ["v1", slug] => {
-            let sets = sets(state, entry, view)?;
+            let (sets, _) = kept::record_sets(state, entry, view)?;
             let set = find(&sets, slug)?;
             let mut allowed = LIST_PARAMS.to_vec();
             allowed.extend(set.fields.iter().map(|f| f.key.as_str()));
@@ -352,7 +356,7 @@ pub(crate) fn route(
         // segments, so `http://…` unencoded would lose a slash.
         ["v1", slug, id] => {
             only(&["f", "timeout"])?;
-            let sets = sets(state, entry, view)?;
+            let (sets, _) = kept::record_sets(state, entry, view)?;
             let set = find(&sets, slug)?;
             let iri = percent_decode(id)
                 .and_then(|s| NamedNode::new(s).ok())
@@ -796,7 +800,11 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
         ..view.clone()
     };
     let shapes = crate::shapes::projected(state, entry, reader, view)?;
+    if reader == Reader::Search && view.fingerprint().is_none() {
+        crate::ogc::index_text_facets(state, entry);
+    }
     let mut sets = make_sets(&shapes);
+    leave_out_inferred(entry, view, &mut sets);
     file_most_specific(state, entry, view, &shapes, &mut sets)?;
     let sets = Arc::new(sets);
     if let Some(version) = version {
@@ -900,6 +908,35 @@ pub(crate) fn sets_kept_or_fresh(
         (made_for.1 == version.1 && made_for.0 >= version.0).then(|| Arc::clone(sets))
     });
     Ok(made.unwrap_or(kept))
+}
+
+/// Leaves out the classes that only a kept entailment gives instances (#2265): without a union
+/// default graph no query, list or count sees those, and the class would look as if it lost its
+/// records. A class that has a written shape stays.
+fn leave_out_inferred(entry: &Entry, view: &View, sets: &mut Vec<ApiSet>) {
+    let Some((graph, _)) = entry.engine.kept_entailment() else {
+        return;
+    };
+    if entry.engine.union_default_graph() {
+        return;
+    }
+    let has = |pattern: String| {
+        crate::ogc::rows_of(
+            &entry.engine,
+            &format!("SELECT ?s WHERE {{ {pattern} }} LIMIT 1"),
+            view,
+        )
+        .map(|rows| !rows.is_empty())
+    };
+    sets.retain(|s| {
+        let generated = matches!(&s.node, Term::NamedNode(n)
+            if n.as_str().starts_with("urn:tripletrail:shape:"));
+        let class = &s.class;
+        // Kept when a query fails: it is only then listed as before.
+        !generated
+            || has(format!("?s a {class}")).unwrap_or(true)
+            || !has(format!("GRAPH {graph} {{ ?s a {class} }}")).unwrap_or(false)
+    });
 }
 
 /// The classes each dataset of a set with `tts:mostSpecificOnly` leaves out (#448, #534):
@@ -1181,6 +1218,26 @@ fn shape_name(shapes: &Graph, shape: NamedOrBlankNodeRef<'_>) -> Option<String> 
         .map(|l| l.value().to_owned())
 }
 
+/// The class of the records that the values of property shape `p` are by its `sh:node`: the
+/// target class of that node shape, when it has records of its own.
+fn class_of_node(
+    shapes: &Graph,
+    by_class: &HashMap<NamedNode, NamedOrBlankNode>,
+    p: NamedOrBlankNodeRef<'_>,
+) -> Option<NamedNode> {
+    let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
+    let target = sh("targetClass");
+    shapes
+        .objects_for_subject_predicate(p, &sh("node"))
+        .filter_map(subject)
+        .flat_map(|node| shapes.objects_for_subject_predicate(node, &target))
+        .filter_map(|c| match c {
+            TermRef::NamedNode(c) => Some(c.into_owned()),
+            _ => None,
+        })
+        .find(|c| by_class.contains_key(c))
+}
+
 /// The embedded keys of node shapes, by shape and depth.
 type Embeds = HashMap<(NamedOrBlankNode, usize), Option<Arc<Vec<Field>>>>;
 
@@ -1281,7 +1338,15 @@ fn fields_of(
             _ => None,
         };
         let datatypes = datatypes_of(shapes, p);
-        let class = named("class");
+        // A link says its class with `sh:class`, or with the node shape its values have
+        // (`sh:node`), as those drawn in the Shapes page's Diagram did (#2207).
+        let class = named("class").or_else(|| {
+            let kind = named("nodeKind");
+            let resources = kind.is_none_or(|k| k == sh("IRI") || k == sh("BlankNodeOrIRI"));
+            (resources && datatypes.is_empty())
+                .then(|| class_of_node(shapes, by_class, p))
+                .flatten()
+        });
         // The values of an inverse path are resources too: the subjects (#1735).
         let iri = class.is_some()
             || named("nodeKind").is_some_and(|k| k == sh("IRI"))
@@ -1327,6 +1392,7 @@ fn fields_of(
             predicate,
             single: text(p, &sh("maxCount")).is_some_and(|n| n.trim() == "1"),
             required,
+            generated: p.to_string().starts_with("<urn:tripletrail:shape:"),
             inferred: text(p, &tts("inferred")).is_some_and(|b| b == "true"),
             datatype: common_datatype(&datatypes),
             several: if datatypes.len() > 1 {
@@ -1492,6 +1558,26 @@ fn key_terms(sets: &[ApiSet], fields: &[Field], ctx: &mut Map<String, Value>) {
 fn reference<'a>(sets: &'a [ApiSet], field: &Field) -> Option<&'a ApiSet> {
     let class = field.class.as_ref()?;
     sets.iter().find(|s| &s.class == class)
+}
+
+/// The path to the labels of what a field links to: that of its class, or for a link without one
+/// class, whose values may be records of several (#2208), any class's.
+fn label_path(sets: &[ApiSet], field: &Field) -> Option<String> {
+    if let Some(target) = reference(sets, field) {
+        return target.label.clone();
+    }
+    if !field.iri || field.embed.is_some() {
+        return None;
+    }
+    let paths: BTreeSet<&str> = sets.iter().filter_map(|s| s.label.as_deref()).collect();
+    match paths.len() {
+        0 => None,
+        1 => paths.first().map(|p| (*p).to_owned()),
+        _ => {
+            let any: Vec<&str> = paths.into_iter().collect();
+            Some(format!("({})", any.join("|")))
+        }
+    }
 }
 
 /// `…/v1/{dataset}`: a page of records, in the store's order.
@@ -1957,7 +2043,7 @@ fn labels(
 ) -> Result<HashMap<NamedNode, String>, HttpError> {
     let mut wanted: BTreeMap<String, HashSet<NamedNode>> = BTreeMap::new();
     for (field, terms) in pairs {
-        let Some(path) = reference(sets, field).and_then(|t| t.label.clone()) else {
+        let Some(path) = label_path(sets, field) else {
             continue;
         };
         let iris = wanted.entry(path).or_default();
@@ -2411,6 +2497,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "created": { "type": "boolean" },
             "violations": { "type": "array", "items": { "type": "object" } },
             "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the record it leaves" },
+            "stays": { "type": "object", "description": "With dry=true, for a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values" },
         },
     } } } });
     let forbidden = json!({ "description": "The write changes a graph the caller may not write, or row-level rules limit what the caller sees of the dataset (RFC 9457)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
@@ -2768,6 +2855,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "record": { "type": "object", "description": "The record as written (not for a DELETE)" },
             "violations": { "type": "array", "items": { "type": "object" }, "description": "Shape results of the record as written: flagged, not refused" },
             "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the record it leaves" },
+            "stays": { "type": "object", "description": "With dry=true, for a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values" },
             "message": { "type": "string" },
             "refused": refused,
             "errors": { "type": "array", "items": { "type": "object" }, "description": "What is wrong per key (422), or the violations for which the dataset refuses the operation" },
@@ -2841,7 +2929,10 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "resultCount": { "type": "integer", "description": "How many violations a refused write adds; at most 100 are listed" },
             "errors": others,
             "columns": { "type": "array", "items": { "type": "object", "properties": {
-                "column": { "type": "string" }, "key": { "type": ["string", "null"] } } } },
+                "column": { "type": "string" }, "key": { "type": ["string", "null"] },
+                "decimal": { "enum": ["comma"], "description": "Its numbers were read with a decimal comma" } } } },
+            "decimal": { "enum": ["comma", "point"], "description": "The decimal sign that the numbers were read with" },
+            "warnings": { "type": "array", "items": { "type": "string" } },
             "created": { "type": "integer" },
             "updated": { "type": "integer" },
             "rejected": { "type": "integer" },
@@ -2878,6 +2969,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                     "dataset": { "type": "string", "description": "The dataset, as in /v1/{dataset}" },
                     "csv": { "type": "string", "description": "The file's text" },
                     "columns": { "type": "object", "description": "Per column header: a key, key@lang for a key of texts by language, id, or null to leave it out", "additionalProperties": { "type": ["string", "null"] } },
+                    "decimal": { "type": "string", "enum": ["comma", "point"], "description": "The decimal sign of the numbers in the file; found from them when left out" },
                 },
             } } } },
             "responses": {

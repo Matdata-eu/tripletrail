@@ -10,10 +10,11 @@ use crate::literal::{Crs, Geom, geom_literal};
 use crate::postgis_processing::{
     HEX_BINARY, lines_of, make_valid, points_of, polygons, polygons_of, remove_repeated, to_hex,
 };
+use crate::simplify::Simplify;
 use geo::orient::{Direction, Orient};
 use geo::{
-    Area, BooleanOps, BoundingRect, Coord, Geometry, LineString, MapCoordsInPlace, MultiLineString,
-    MultiPoint, MultiPolygon, Point, Polygon, Rect, Simplify, Validation,
+    Area, BoundingRect, Coord, Geometry, LineString, MapCoordsInPlace, MultiLineString, MultiPoint,
+    MultiPolygon, Point, Polygon, Rect,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, Term};
@@ -223,8 +224,8 @@ fn tile_geometry_moved(
     }
     if tolerance > 0.0 {
         t = match t {
-            Geometry::MultiLineString(m) => Geometry::MultiLineString(m.simplify(tolerance)),
-            Geometry::MultiPolygon(m) => Geometry::MultiPolygon(m.simplify(tolerance)),
+            Geometry::MultiLineString(m) => Geometry::MultiLineString(m.simplified(tolerance)),
+            Geometry::MultiPolygon(m) => Geometry::MultiPolygon(m.simplified(tolerance)),
             other => other,
         };
     }
@@ -233,10 +234,11 @@ fn tile_geometry_moved(
     match t {
         Geometry::MultiPoint(m) => {
             let mut pts: Vec<Point<f64>> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
             for p in m.0 {
                 let inside = (lo..=hi).contains(&p.x()) && (lo..=hi).contains(&p.y());
                 let p = Point(round(p.0));
-                if (inside || !clip) && !pts.contains(&p) {
+                if (inside || !clip) && seen.insert(crate::segments::key(p.0)) {
                     pts.push(p);
                 }
             }
@@ -267,14 +269,19 @@ fn tile_geometry_moved(
             // nothing; else cut to it (#594).
             let m = match m.bounding_rect() {
                 Some(b) if clip && !meets(&b, &window) => return None,
-                Some(b) if clip && !within(&b, &window) => m.intersection(&window.to_polygon()),
+                Some(b) if clip && !within(&b, &window) => crate::overlay::overlay(
+                    crate::overlay::Overlay::Intersection,
+                    &m,
+                    &MultiPolygon(vec![window.to_polygon()]),
+                ),
                 _ => m,
             };
             let mut polys = snap_polygons(&m.0);
             let multi = MultiPolygon(polys.clone());
-            if !multi.is_valid() {
+            let multi = Geometry::MultiPolygon(multi);
+            if !crate::ticking::is_valid(&multi) {
                 polys = snap_polygons(&crate::postgis_processing::polygons_of(&make_valid(
-                    &Geometry::MultiPolygon(multi),
+                    &multi,
                 )?));
             }
             if polys.is_empty() {
@@ -563,6 +570,9 @@ pub fn encode_tile(name: &str, extent: u32, features: &[Feature]) -> Vec<u8> {
     let mut value_index = std::collections::HashMap::<Vec<u8>, u32>::new();
     let mut encoded = Vec::new();
     for f in features {
+        if crate::cancel::stopped_after(geo::CoordsIter::coords_count(&f.geometry)) {
+            break;
+        }
         let Some((kind, geometry)) = encode_geometry(&f.geometry) else {
             continue;
         };
@@ -625,6 +635,8 @@ pub fn tile_literal(bytes: &[u8]) -> Term {
 /// named `default`, extent 4096, without attributes.
 pub(crate) struct MvtAccumulator {
     features: Vec<Feature>,
+    /// About the bytes of the features besides their list.
+    bytes: usize,
     failed: bool,
 }
 
@@ -632,6 +644,7 @@ impl MvtAccumulator {
     pub(crate) fn boxed() -> Box<dyn AggregateFunctionAccumulator + Send + Sync> {
         Box::new(Self {
             features: Vec::new(),
+            bytes: 0,
             failed: false,
         })
     }
@@ -640,13 +653,20 @@ impl MvtAccumulator {
 impl AggregateFunctionAccumulator for MvtAccumulator {
     fn accumulate(&mut self, element: Term) {
         match geom(&element) {
-            Some(g) => self.features.push(Feature {
-                geometry: g.geometry.clone(),
-                id: None,
-                properties: Vec::new(),
-            }),
+            Some(g) => {
+                self.bytes += size_of::<Geom>() + g.heap_size();
+                self.features.push(Feature {
+                    geometry: g.geometry.clone(),
+                    id: None,
+                    properties: Vec::new(),
+                });
+            }
             None => self.failed = true,
         }
+    }
+
+    fn held_bytes(&self) -> usize {
+        self.features.capacity() * size_of::<Feature>() + self.bytes
     }
 
     fn finish(&mut self) -> Option<Term> {

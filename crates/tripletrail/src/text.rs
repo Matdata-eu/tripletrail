@@ -1231,6 +1231,9 @@ struct Call {
     /// One row per literal matched, whatever resources have it (`bds:search`, `textMatch`):
     /// its best score, and the limit counts literals.
     per_literal: bool,
+    /// One row per resource, with its best score, and the limit counts resources, however many
+    /// of its literals match (GraphDB's connectors, #2288).
+    per_resource: bool,
     /// `bds:rank`: the place of the literal among the matches, from 1.
     rank: Option<Variable>,
     /// `bds:minRank`: the matches before that place are left out.
@@ -1258,6 +1261,7 @@ impl Call {
             lang: None,
             highlight: None,
             per_literal: false,
+            per_resource: false,
             rank: None,
             skip: 0,
             all_terms: false,
@@ -2769,6 +2773,7 @@ fn connector(
         }
     }
     call.subject = TermPattern::Variable(entity);
+    call.per_resource = true;
     call.limit = call.limit.map(|l| l.saturating_add(call.skip));
     if let Some(q) = query {
         call.query = call.parse(&q).map_err(|m| bad(&m))?;
@@ -3320,8 +3325,9 @@ fn table_among(
         }
         None => &call.query,
     };
-    // One row per literal: the limit counts literals, after the best score of each is kept.
-    let after = call.per_literal || call.skip > 0;
+    // One row per literal or resource: the limit counts those, after the best score of each is
+    // kept.
+    let after = call.per_literal || call.per_resource || call.skip > 0;
     let limit = if after { None } else { call.limit };
     let hits = index.search_among(
         query,
@@ -3343,7 +3349,11 @@ fn table_among(
     } else {
         let mut seen = HashSet::new();
         hits.into_iter()
-            .filter(|h| !call.per_literal || seen.insert(h.literal))
+            .filter(|h| match (call.per_literal, call.per_resource) {
+                (true, _) => seen.insert(h.literal),
+                (_, true) => seen.insert(h.subject),
+                _ => true,
+            })
             .skip(call.skip)
             // bds:maxRank is a place, as bds:minRank: the places up to it.
             .take(

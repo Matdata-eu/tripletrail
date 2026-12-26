@@ -97,6 +97,7 @@ pub(crate) fn info_with(
     steps: &[FormatStep],
     target: u64,
 ) -> Result<StoreInfo, StoreError> {
+    persist::check_not_rocksdb(dir)?;
     if !dir.join("FORMAT").is_file() && !dir.join("CURRENT").is_file() {
         return Err(StoreError::Unsupported(format!(
             "{} is not a TripleTrail store (no FORMAT or CURRENT file)",
@@ -316,6 +317,7 @@ pub(crate) fn before_open(dir: &Path) -> Result<(), StoreError> {
 
 /// [`before_open`] with `policy`.
 pub(crate) fn before_open_with(dir: &Path, policy: UpgradePolicy) -> Result<(), StoreError> {
+    persist::check_not_rocksdb(dir)?;
     restore::check_no_rollback(dir)?;
     if policy == UpgradePolicy::AsIs
         || !(dir.join("CURRENT").is_file() || dir.join("FORMAT").is_file())

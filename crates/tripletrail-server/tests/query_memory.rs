@@ -67,6 +67,51 @@ fn memory_trips_are_counted_apart_from_timeouts() {
     }
 }
 
+/// A query with an `OFFSET` that a limit stops is a `503` each time, and its rows so far are not
+/// kept for the next one (#2342).
+#[test]
+fn a_stopped_query_with_an_offset_is_no_empty_answer() {
+    let _one = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    let data: String = (0..100)
+        .map(|i| format!("<urn:s{i}> <urn:val> {i} .\n"))
+        .collect();
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let options = Options {
+        threads: 2,
+        ..Options::default()
+    };
+    let server = Server::bind("127.0.0.1:0", [("ds".to_owned(), engine)], options).unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let ask = |query: &str| {
+        let sent = ureq::get(&format!("{base}/ds/query"))
+            .query("query", query)
+            .set("Accept", "text/csv")
+            .call();
+        match sent {
+            Ok(r) => (r.status(), r.into_string().unwrap()),
+            Err(ureq::Error::Status(status, r)) => (status, r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let rows = "{ ?a <urn:val> ?x . ?b <urn:val> ?y }";
+    let sorted =
+        format!("SELECT ?x ?y {rows} ORDER BY (CONCAT(STR(?a), STR(?b))) LIMIT 5000 OFFSET 100");
+    let grouped = format!(
+        "SELECT (COUNT(*) AS ?n) {{ SELECT ?x ?y {rows} \
+         ORDER BY (CONCAT(STR(?a), STR(?b))) LIMIT 5000 OFFSET 100 }}"
+    );
+    tripletrail::set_query_memory(64 << 10);
+    for query in [&sorted, &grouped, &sorted, &grouped] {
+        let (status, text) = ask(query);
+        assert_eq!(status, 503, "{query}: {text}");
+    }
+    tripletrail::set_query_memory(0);
+    assert_eq!(ask(&sorted).1.lines().count(), 5001);
+    assert_eq!(ask(&grouped).1.lines().last(), Some("5000"));
+}
+
 /// A test against a constant box whose index candidates, as a `VALUES` block of their
 /// literals, would pass the query memory is left to the `FILTER` (#1551): the block was
 /// copied on its way to the evaluator and counted nowhere, so concurrent map queries over a
@@ -136,4 +181,113 @@ fn a_box_test_past_the_query_memory_is_left_to_the_filter() {
     };
     assert_eq!(count(None), "1000");
     assert_eq!(count(Some("1MB")), "1000");
+}
+
+/// Answers that are made whole before their first byte count against the query memory too, and
+/// say so with a 503 like any other query; the formats that go out row by row need little.
+#[test]
+fn answers_that_are_held_whole_count_against_the_query_memory() {
+    let _one = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    tripletrail::set_query_memory(0);
+    let data: String = (0..20_000)
+        .map(|i| format!("<urn:s{i}> <urn:p> \"the text of thing {i}\" .\n"))
+        .collect();
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("ds".to_owned(), engine)],
+        Options {
+            threads: 2,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let ask = |accept: &str, query: &str, memory: &str| {
+        let answer = ureq::get(&format!("{base}/ds/query"))
+            .set("Accept", accept)
+            .query("query", query)
+            .query("query-memory", memory)
+            .call();
+        match answer {
+            Ok(r) => (r.status(), String::new()),
+            Err(ureq::Error::Status(status, r)) => (status, r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let rows = "SELECT ?s ?o { ?s <urn:p> ?o }";
+    let triples = "CONSTRUCT { ?s <urn:q> ?o } { ?s <urn:p> ?o }";
+    let mut whole = vec![("application/rdf+json", triples)];
+    if cfg!(feature = "geoparquet") {
+        whole.push(("application/vnd.apache.parquet", rows));
+    }
+    for (accept, query) in whole {
+        let (status, message) = ask(accept, query, "1MB");
+        assert_eq!(status, 503, "{accept}: {message}");
+        assert!(message.contains("more memory than its limit"), "{message}");
+        assert_eq!(ask(accept, query, "64MB").0, 200, "{accept}");
+    }
+    for (accept, query) in [
+        ("application/sparql-results+json", rows),
+        ("application/sparql-results+xml", rows),
+        ("text/csv", rows),
+        ("text/tab-separated-values", rows),
+        ("text/turtle", triples),
+        ("application/n-triples", triples),
+        ("application/rdf+xml", triples),
+        ("application/ld+json", triples),
+        ("application/trix", triples),
+    ] {
+        assert_eq!(ask(accept, query, "1MB").0, 200, "{accept}");
+    }
+}
+
+/// A validation whose results or whose rules hold too much is a 503 as well, not a 422 that
+/// blames the shapes.
+#[test]
+fn a_validation_past_the_query_memory_is_a_503() {
+    let _one = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    let data: String = (0..5_000)
+        .map(|i| format!("<urn:s{i}> <urn:p> \"the text of thing {i}\" .\n"))
+        .collect();
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("ds".to_owned(), engine)],
+        Options {
+            threads: 2,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let validate = |what: &str| {
+        let shapes = format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             <urn:Shape> a sh:NodeShape ; sh:targetNode <urn:s1> ; {what} ."
+        );
+        match ureq::post(&format!("{base}/ds/shacl"))
+            .set("Content-Type", "text/turtle")
+            .send_string(&shapes)
+        {
+            Ok(r) => (r.status(), r.into_string().unwrap()),
+            Err(ureq::Error::Status(status, r)) => (status, r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let constraint = "sh:sparql [ sh:select \"SELECT $this ?value { ?s <urn:p> ?value }\" ]";
+    let rule = "sh:rule [ a sh:SPARQLRule ; \
+                sh:construct \"CONSTRUCT { ?s <urn:q> ?o } { ?s <urn:p> ?o }\" ]";
+    for what in [constraint, rule] {
+        tripletrail::set_query_memory(256 << 10);
+        let (status, message) = validate(what);
+        assert_eq!(status, 503, "{message}");
+        assert!(message.contains("more memory than its limit"), "{message}");
+        tripletrail::set_query_memory(0);
+        assert_eq!(validate(what).0, 200);
+    }
 }

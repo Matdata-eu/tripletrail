@@ -142,9 +142,9 @@ test("the Mermaid text stays open when the page draws itself again, with the dia
   await page.locator("#shapes-dgm-mermaid").click();
   const text = page.locator("#shapes-dgm-mermaid-text");
   const whole = await text.textContent();
-  await page.evaluate(() => { document.querySelector(".shapes-dgm").dataset.old = "1"; });
+  await page.evaluate(() => { document.querySelector(".shapes-dgm-wrap svg").dataset.old = "1"; });
   answer();
-  await page.locator(".shapes-dgm:not([data-old])").waitFor();
+  await page.locator(".shapes-dgm-wrap svg:not([data-old])").waitFor();
   assert.equal(await text.textContent(), whole);
   // A zoom keeps it, and a filter changes it.
   await page.getByRole("button", { name: "Zoom in" }).click();

@@ -62,3 +62,13 @@ def test_pyarrow_reads_it():
     geo = json.loads(pq.read_metadata(io.BytesIO(data)).metadata[b"geo"])
     assert geo["primary_column"] == "geometry"
     assert geo["columns"]["geometry"]["geometry_types"] == ["Point", "LineString"]
+
+
+def test_a_geometry_that_readers_refuse_is_left_empty():
+    engine = Engine(store="tripletrail")
+    engine.load(DATA.replace("LINESTRING(10 45, 11 46)", "LINESTRING(10 45)").encode(), "text/turtle")
+    with pytest.warns(UserWarning, match="row 2 is left empty"):
+        data = engine.export_geoparquet(QUERY)
+    pq = pytest.importorskip("pyarrow.parquet")
+    geometries = pq.read_table(io.BytesIO(data)).column("geometry").to_pylist()
+    assert geometries[0] is not None and geometries[1] is None
