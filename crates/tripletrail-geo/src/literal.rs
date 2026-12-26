@@ -290,6 +290,36 @@ pub(crate) fn with_zm_sources<R>(sources: Vec<Arc<Geom>>, f: impl FnOnce() -> R)
     f()
 }
 
+/// The Z and M of all `sources` as one, so that a vertex is looked up once however many there
+/// are: those that every source has, or none.
+pub(crate) fn one_zm_source(sources: Vec<Arc<Geom>>) -> Vec<Arc<Geom>> {
+    if sources.len() < 2 {
+        return sources;
+    }
+    let zms = || sources.iter().filter_map(|g| g.zm.as_deref());
+    let (has_z, has_m) = (zms().all(|z| z.has_z), zms().all(|z| z.has_m));
+    if !has_z && !has_m {
+        return Vec::new();
+    }
+    let mut values = HashMap::new();
+    for zm in zms() {
+        for (at, v) in &zm.values {
+            values.entry(*at).or_insert(*v);
+        }
+    }
+    let all = sources.iter().map(|g| g.geometry.clone()).collect();
+    let mut one = Geom::new(
+        Geometry::GeometryCollection(geo::GeometryCollection(all)),
+        sources[0].crs.clone(),
+    );
+    one.zm = Some(Arc::new(Zm {
+        has_z,
+        has_m,
+        values,
+    }));
+    vec![Arc::new(one)]
+}
+
 /// Whether a geometry literal may have Z or M ordinates: a `Z`/`M`/`ZM` tag, or more than two
 /// numbers in its first coordinate. Cheap, to skip the Z/M bookkeeping for 2-D literals.
 pub(crate) fn may_have_zm(term: &Term) -> bool {
@@ -859,6 +889,10 @@ fn interpolate(source: &Geom, c: Coord<f64>) -> Option<(f64, f64)> {
         .iter()
         .flat_map(|l| l.0.windows(2).map(|w| (w[0], w[1])))
     {
+        let apart = |v: f64, a: f64, b: f64| v < a.min(b) - tolerance || v > a.max(b) + tolerance;
+        if apart(c.x, a.x, b.x) || apart(c.y, a.y, b.y) {
+            continue;
+        }
         let d = b - a;
         let len2 = d.x * d.x + d.y * d.y;
         if len2 == 0.0 {

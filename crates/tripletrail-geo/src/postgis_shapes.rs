@@ -6,7 +6,7 @@ use crate::functions::{Func, GEOF, ST, double, func, geom, integer, num, one_spa
 use crate::literal::Crs;
 use crate::postgis::{int, out};
 use crate::postgis_processing::{
-    HEX_BINARY, from_hex, from_wkb, lines_of, node, polygons, polygons_of, segments, text, to_hex,
+    HEX_BINARY, from_hex, from_wkb, lines_of, polygons, polygons_of, segments, text, to_hex,
     typed_text,
 };
 use geo::line_measures::{Distance, Euclidean};
@@ -35,7 +35,7 @@ impl Arrangement {
         let mut ids: HashMap<(u64, u64), usize> = HashMap::new();
         let mut points = Vec::new();
         let mut set: HashSet<(usize, usize)> = HashSet::new();
-        for l in node(lines) {
+        for l in crate::segments::node(lines) {
             for w in l.0.windows(2) {
                 let mut id = |c: Coord<f64>| {
                     *ids.entry(key(c)).or_insert_with(|| {

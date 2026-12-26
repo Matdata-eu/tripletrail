@@ -43,6 +43,11 @@ pub(crate) fn dissolve(polygons: &[Polygon<f64>]) -> MultiPolygon<f64> {
     geo::algorithm::unary_union(&oriented)
 }
 
+fn rings(m: &MultiPolygon<f64>) -> impl Iterator<Item = &LineString<f64>> {
+    m.0.iter()
+        .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()))
+}
+
 /// The points, lines and areas of a geometry, each without what a higher dimension covers.
 struct Set<'a> {
     points: Vec<Point<f64>>,
@@ -58,7 +63,10 @@ struct Set<'a> {
 fn add_members(g: &Geometry<f64>, set: &mut Set) {
     let dimension = match g {
         Geometry::Point(p) => {
-            set.points.push(*p);
+            // An empty point has no coordinates.
+            if !p.x().is_nan() {
+                set.points.push(*p);
+            }
             0
         }
         Geometry::MultiPoint(m) => {
@@ -102,7 +110,7 @@ fn add_members(g: &Geometry<f64>, set: &mut Set) {
 }
 
 impl<'a> Set<'a> {
-    fn new(g: &'a Geom) -> Self {
+    fn members(g: &Geometry<f64>) -> Self {
         let mut set = Set {
             points: Vec::new(),
             lines: Vec::new(),
@@ -111,7 +119,12 @@ impl<'a> Set<'a> {
             own: None,
             dimension: 0,
         };
-        add_members(&g.geometry, &mut set);
+        add_members(g, &mut set);
+        set
+    }
+
+    fn new(g: &'a Geom) -> Self {
+        let mut set = Self::members(&g.geometry);
         // Before anything is cut: a cut is not exactly on its line.
         set.lines = segments::once(&set.lines);
         if !matches!(g.geometry, Geometry::GeometryCollection(_)) {
@@ -119,16 +132,31 @@ impl<'a> Set<'a> {
             return set;
         }
         // The members of a collection may overlap.
-        if set.areas.0.len() > 1 {
-            let one = dissolve(&set.areas.0);
-            set.areas = MultiPolygon(tidy_areas(one, &set.areas, &MultiPolygon(Vec::new())));
-        }
-        set.own = Prepared::new(&Geometry::MultiPolygon(set.areas.clone()));
-        if let Some(area) = set.edges() {
-            set.lines = clip(area, &set.lines).outside;
-        }
-        set.points = set.points_apart(&set.points);
+        let several = set.areas.0.len() > 1;
+        set.leave_out_covered(several);
         set
+    }
+
+    /// Dissolves the areas when `overlap` says that they may overlap, and leaves out the lines
+    /// and points that a higher dimension covers.
+    fn leave_out_covered(&mut self, overlap: bool) {
+        let given = if overlap {
+            let none = MultiPolygon(Vec::new());
+            let one = MultiPolygon(tidy_areas(dissolve(&self.areas.0), &self.areas, &none));
+            std::mem::replace(&mut self.areas, one)
+        } else {
+            MultiPolygon(Vec::new())
+        };
+        self.own = Prepared::new(&Geometry::MultiPolygon(self.areas.clone()));
+        // A new vertex is rounded, so the edges next to it are not exactly on the edges given.
+        let given = Segments::new(rings(&given));
+        let on_lines = Segments::new(&self.lines);
+        let mut points = std::mem::take(&mut self.points);
+        points.retain(|p| !on_lines.holds(p.0) && !given.holds(p.0) && !self.in_area(*p));
+        self.points = points;
+        if let Some(area) = &self.own {
+            self.lines = clip(area, &segments::without(&self.lines, &given)).outside;
+        }
     }
 
     fn edges(&self) -> Option<&Prepared> {
@@ -498,6 +526,27 @@ fn points_alone(out: &Out, tolerance: f64) -> Vec<Point<f64>> {
     points
 }
 
+/// PostGIS `ST_UnaryUnion`: areas dissolved, lines cut where they meet, each part and each point
+/// once, and what an area covers left out.
+pub(crate) fn unary_union(g: &Geometry<f64>) -> Geometry<f64> {
+    let mut set = Set::members(g);
+    set.lines = segments::apart(&set.lines);
+    set.leave_out_covered(true);
+    let out = Out {
+        points: set.points,
+        // Last: a cut is not exactly on its line.
+        lines: segments::cut_at_crossings(&set.lines),
+        areas: set.areas.0,
+    };
+    match out.geometry(set.dimension) {
+        // Every part by itself, as PostGIS writes it.
+        g @ Geometry::GeometryCollection(_) => {
+            Geometry::GeometryCollection(GeometryCollection(crate::postgis::parts(&g)))
+        }
+        g => g,
+    }
+}
+
 /// `a op b`.
 pub(crate) fn set_operation(op: SetOp, ga: &Geom, gb: &Geom) -> Geometry<f64> {
     use SetOp::*;
@@ -856,6 +905,58 @@ mod tests {
                 a.geometry.unsigned_area(),
                 i.unsigned_area() + d.unsigned_area(),
             );
+        }
+    }
+
+    #[test]
+    fn unions_of_many() {
+        let union = |members: &str| {
+            let group = g(&format!("GEOMETRYCOLLECTION({members})"));
+            text(&unary_union(&group.geometry))
+        };
+        for (members, expected) in [
+            (
+                "LINESTRING(0 0,10 0),LINESTRING(5 0,15 0),LINESTRING(0 0,10 0)",
+                "MULTILINESTRING((0 0,5 0),(5 0,10 0),(10 0,15 0))",
+            ),
+            (
+                "LINESTRING(0 0,10 10),LINESTRING(0 10,10 0)",
+                "MULTILINESTRING((0 0,5 5),(5 5,10 10),(0 10,5 5),(5 5,10 0))",
+            ),
+            // A line that meets itself, one that goes back, and one that only bends.
+            (
+                "LINESTRING(0 0,10 0,10 10,5 10,5 -5)",
+                "MULTILINESTRING((0 0,5 0),(5 0,10 0,10 10,5 10,5 0),(5 0,5 -5))",
+            ),
+            (
+                "LINESTRING(0 0,10 0,5 0)",
+                "MULTILINESTRING((0 0,5 0),(5 0,10 0))",
+            ),
+            ("LINESTRING(0 0,5 5,5 5,10 0)", "LINESTRING(0 0,5 5,10 0)"),
+            ("POINT(1 1),POINT(1 1)", "POINT(1 1)"),
+            ("POINT(1 1),MULTIPOINT(2 2,1 1)", "MULTIPOINT((1 1),(2 2))"),
+            (
+                "POINT(1 1),LINESTRING(0 0,3 3),POINT(1 2)",
+                "GEOMETRYCOLLECTION(LINESTRING(0 0,3 3),POINT(1 2))",
+            ),
+            (
+                "POLYGON((0 0,10 0,10 10,0 10,0 0)),LINESTRING(5 5,15 5),POINT(1 1)",
+                "GEOMETRYCOLLECTION(POLYGON((0 10,10 10,10 0,0 0,0 10)),LINESTRING(10 5,15 5))",
+            ),
+            // The line runs along an edge that has a new, rounded, vertex.
+            (
+                "POLYGON((4 5,0 4,5 4,6 6,4 5)),POLYGON((3 6,3.1 1,3.2 6,3 6)),LINESTRING(4 5,0 4)",
+                "",
+            ),
+            ("POINT EMPTY", "MULTIPOINT EMPTY"),
+            ("LINESTRING EMPTY", "MULTILINESTRING EMPTY"),
+        ] {
+            let got = union(members);
+            if expected.is_empty() {
+                assert!(got.starts_with("POLYGON"), "{members}: {got}");
+            } else {
+                assert_eq!(got, expected, "{members}");
+            }
         }
     }
 }

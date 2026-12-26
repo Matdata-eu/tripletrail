@@ -6,8 +6,7 @@ use crate::functions::{Func, GEOF};
 use crate::literal::{Crs, GEOJSON_LITERAL, Geom, parse_wkt_literal, wkt_literal};
 use geo::{
     BoundingRect, Centroid, ConcaveHull, ConvexHull, Coord, CoordsIter, Geometry, HasDimensions,
-    Line, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Relate,
-    Validation,
+    Line, LineString, MultiLineString, MultiPoint, Point, Polygon, Relate, Validation,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, NamedNodeRef, Term};
@@ -986,6 +985,10 @@ impl AggregateFunctionAccumulator for Accumulator {
         }
         let crs = self.crs.clone()?;
         let sources = std::mem::take(&mut self.zm_sources);
+        if let Aggregate::Extent3D = self.kind {
+            return extent_3d(&self.geometries, &sources, &crs);
+        }
+        let sources = crate::literal::one_zm_source(sources);
         if let Aggregate::MakeLine = self.kind {
             let mut coords: Vec<geo::Coord<f64>> = Vec::new();
             for g in &self.geometries {
@@ -1009,9 +1012,6 @@ impl AggregateFunctionAccumulator for Accumulator {
                 wkt_literal(&line, &crs)
             }));
         }
-        if let Aggregate::Extent3D = self.kind {
-            return extent_3d(&self.geometries, &sources, &crs);
-        }
         let all = Geometry::GeometryCollection(geo::GeometryCollection(std::mem::take(
             &mut self.geometries,
         )));
@@ -1020,8 +1020,10 @@ impl AggregateFunctionAccumulator for Accumulator {
             Aggregate::BoundingCircle => bounding_circle(&coords_of(&all))?,
             Aggregate::Centroid => Geometry::Point(all.centroid()?),
             Aggregate::ConcaveHull => concave_hull(&all, 0.0)?,
-            Aggregate::ConvexHull => Geometry::Polygon(all.convex_hull()),
-            Aggregate::Union => union_all(&all),
+            Aggregate::ConvexHull => {
+                Geometry::Polygon(crate::functions::hull_ring_order(all.convex_hull()))
+            }
+            Aggregate::Union => crate::setops::unary_union(&all),
             Aggregate::Collect => {
                 let Geometry::GeometryCollection(c) = all else {
                     unreachable!()
@@ -1037,7 +1039,20 @@ impl AggregateFunctionAccumulator for Accumulator {
             }
             Aggregate::MakeLine | Aggregate::Extent3D => unreachable!(),
         };
-        Some(wkt_literal(&out, &crs))
+        // The others make vertices of their own, which have no height.
+        let keeps_heights = matches!(
+            self.kind,
+            Aggregate::ClusterIntersecting
+                | Aggregate::Collect
+                | Aggregate::ConcaveHull
+                | Aggregate::ConvexHull
+                | Aggregate::Polygonize
+                | Aggregate::Union
+        );
+        let sources = if keeps_heights { sources } else { Vec::new() };
+        Some(crate::literal::with_zm_sources(sources, || {
+            wkt_literal(&out, &crs)
+        }))
     }
 }
 
@@ -1075,45 +1090,6 @@ pub(crate) fn extent_3d(geometries: &[Geometry<f64>], zm: &[Arc<Geom>], crs: &Cr
         other => format!("<{}> {body}", crs_iri(other)),
     };
     typed(text, crate::literal::WKT_LITERAL)
-}
-
-/// Union of a collection: areas are dissolved, lower-dimensional parts not covered by them
-/// are kept.
-fn union_all(all: &Geometry<f64>) -> Geometry<f64> {
-    let Geometry::GeometryCollection(c) = all else {
-        return all.clone();
-    };
-    let mut polygons: Vec<Polygon<f64>> = Vec::new();
-    let mut others: Vec<Geometry<f64>> = Vec::new();
-    fn split(g: &Geometry<f64>, polygons: &mut Vec<Polygon<f64>>, others: &mut Vec<Geometry<f64>>) {
-        match g {
-            Geometry::Polygon(p) => polygons.push(p.clone()),
-            Geometry::MultiPolygon(m) => polygons.extend(m.0.iter().cloned()),
-            Geometry::Rect(r) => polygons.push(r.to_polygon()),
-            Geometry::Triangle(t) => polygons.push(t.to_polygon()),
-            Geometry::GeometryCollection(c) => c.iter().for_each(|x| split(x, polygons, others)),
-            other => others.push(other.clone()),
-        }
-    }
-    c.iter().for_each(|g| split(g, &mut polygons, &mut others));
-    let area: MultiPolygon<f64> = crate::setops::dissolve(&polygons);
-    let others: Vec<Geometry<f64>> = others
-        .into_iter()
-        .filter(|g| area.0.is_empty() || !area.relate(g).is_covers())
-        .collect();
-    match (area.0.is_empty(), others.is_empty()) {
-        (false, true) if area.0.len() == 1 => Geometry::Polygon(area.0[0].clone()),
-        (false, true) => Geometry::MultiPolygon(area),
-        (true, false) if others.len() == 1 => others
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| Geometry::GeometryCollection(geo::GeometryCollection(Vec::new()))),
-        _ => {
-            let mut parts: Vec<Geometry<f64>> = area.0.into_iter().map(Geometry::Polygon).collect();
-            parts.extend(others);
-            Geometry::GeometryCollection(geo::GeometryCollection(parts))
-        }
-    }
 }
 
 /// Creates a fresh accumulator for one aggregate group.

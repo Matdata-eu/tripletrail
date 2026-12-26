@@ -1784,7 +1784,7 @@ pub(crate) fn geodesic_area(g: &Geometry<f64>) -> f64 {
 
 /// A convex hull's ring as JTS and GEOS write it: clockwise, from its lowest point (the
 /// leftmost of the lowest), so results compare with theirs (GeoSPARQL benchmark R19).
-fn hull_ring_order(p: geo::Polygon<f64>) -> geo::Polygon<f64> {
+pub(crate) fn hull_ring_order(p: geo::Polygon<f64>) -> geo::Polygon<f64> {
     use geo::orient::{Direction, Orient};
     let p = p.orient(Direction::Reversed);
     let (exterior, interiors) = p.into_inner();
