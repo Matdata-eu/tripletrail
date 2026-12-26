@@ -1178,6 +1178,9 @@ version by name. No change to the store format is planned between this candidate
 - The answer of a query ends at `--timeout`, also when all of its rows were found before and its
   client takes them slowly. Such answers, those of many `CONSTRUCT` queries among them, were sent
   until their end.
+- Reasoning on a workspace, on request or as a pipeline's `reason` step, keeps to
+  `--query-memory` and ends sooner after `--timeout`. When more would be inferred than there is
+  memory for, the request answers `503` and the step fails, with the reason.
 
 ## 0.7.0 - 2026-12-23
 
