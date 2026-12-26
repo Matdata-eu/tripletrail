@@ -91,9 +91,9 @@ Issue ent#275: a client that was slow within a request had no time limit. Now:
 - `src/lib.rs`, `src/util/refined_tcp_stream.rs`: `on_client_wait(f)` names a function told when
   a thread starts and stops waiting for a client.
 
-Issue ent#282: a body in chunks was read by the `chunked_transfer` crate, without a limit on the
-lines between the chunks. Now:
+Issue ent#282: a body in chunks is read by a reader of our own, not the `chunked_transfer` crate,
+which writes the answers still:
 
-- `src/util/chunked.rs`, `src/request.rs`: a reader of our own, with a limit on what is not data. An
-  invalid or cut body is an error, and the connection ends after it. The rest of an unread body is
-  dropped, as that of one with a length is. `chunked_transfer` writes the answers still.
+- `src/util/chunked.rs`, `src/request.rs`: what is not data has a limit, an invalid or cut body is an
+  error that ends the connection, and the rest of an unread body is dropped, as that of one with a
+  length is.
