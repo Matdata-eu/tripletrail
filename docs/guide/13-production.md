@@ -635,6 +635,11 @@ tripletrail serve --location /data --dataset rail \
 
 ## Behind a reverse proxy or an ingress
 
+A server that strangers can reach belongs behind a proxy that limits how many connections one
+address may hold (`limit_conn` in nginx) and how long the body of a request may take
+(`read_body` among Caddy's `timeouts`): many clients that each send slowly could else keep the
+server busy.
+
 To the server, every request that a reverse proxy or a Kubernetes ingress passes on comes from
 one address: the proxy's. The server counts failed sign-ins and the limits of anonymous callers
 by address, so tell it which addresses are proxies. It then takes the client's address from
