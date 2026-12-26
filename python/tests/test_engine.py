@@ -77,18 +77,18 @@ def test_load_into_named_graph_bytes_and_quads(engine):
     assert len(engine) == 5
 
 
-def test_load_keeps_blank_node_labels_unless_asked_to_rename():
-    # As pyoxigraph's Store.load: a second load can refer to `_:b1` of the first (#840).
+def test_load_keeps_blank_node_labels_only_when_asked_to():
+    # With the labels, a second load can refer to `_:b1` of the first (#840).
     nt = b'<http://example.com/a> <http://example.com/p> _:b1 .'
     count = "SELECT (COUNT(DISTINCT ?b) AS ?n) { ?s ?p ?b }"
     kept = Engine()
-    kept.load(nt, "nt")
-    kept.load(nt, "nt")
+    kept.load(nt, "nt", rename_blank_nodes=False)
+    kept.bulk_load(nt, "nt", rename_blank_nodes=False)
     assert next(kept.query(count))["n"].value == "1"
     assert ox.BlankNode("b1") in {q.object for q in kept.quads_for_pattern(None, None, None)}
     renamed = Engine()
-    renamed.load(nt, "nt", rename_blank_nodes=True)
-    renamed.bulk_load(nt, "nt", rename_blank_nodes=True)
+    renamed.load(nt, "nt")
+    renamed.bulk_load(nt, "nt")
     assert next(renamed.query(count))["n"].value == "2"
 
 

@@ -1092,8 +1092,6 @@ dependencies = [
 [[package]]
 name = "i_overlay"
 version = "4.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dd314b4668e2b3a12508f2e125558c82a6c0a8636fa5107a900f79ce414e450"
 dependencies = [
  "i_float",
  "i_key_sort",
@@ -1571,6 +1569,7 @@ dependencies = [
  "json-event-parser",
  "oxiri",
  "oxrdf",
+ "oxttl",
  "ryu-js",
  "thiserror 2.0.21",
 ]
@@ -2456,6 +2455,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "oxrdf",
+ "oxttl",
  "peg",
  "rand",
  "thiserror 2.0.21",
@@ -2844,9 +2844,12 @@ version = "1.1.0-dev"
 dependencies = [
  "crs-definitions",
  "flate2",
+ "float_next_after",
  "geo",
  "geo-traits",
  "h3o",
+ "i_overlay",
+ "num-traits",
  "oxigraph",
  "proj4rs",
  "quick-xml",
@@ -2903,6 +2906,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio-postgres-rustls",
  "tripletrail-fx",
+ "tripletrail-geo",
  "webpki-roots",
  "yaml-rust2",
  "zip",

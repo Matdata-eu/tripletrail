@@ -40,3 +40,5 @@ oxjsonld = { path = "../vendor/oxjsonld" }
 oxrdfxml = { path = "../vendor/oxrdfxml" }
 oxttl = { path = "../vendor/oxttl" }
 sparesults = { path = "../vendor/sparesults" }
+# i_overlay 4.5.2, the overlays behind `geo`: see vendor/i_overlay/TRIPLETRAIL.md.
+i_overlay = { path = "../vendor/i_overlay" }

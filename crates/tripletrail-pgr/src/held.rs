@@ -54,14 +54,15 @@ pub fn within_limits<T>(
     let budget = cancel::Budget::new(limit);
     let control =
         cancel::Control::new(Arc::new(cancelled.clone())).with_budget(Arc::clone(&budget));
-    let ran = cancel::scope(Some(control), f);
+    // The geometry functions leave their loops at once when they stop.
+    let ran = tripletrail_geo::limited(control, f);
     if budget.is_over() {
         return Err(Ended::Memory(limit));
     }
     if cancelled() {
         return Err(Ended::Cancelled);
     }
-    Ok(ran)
+    ran.ok_or(Ended::Cancelled)
 }
 
 /// Counts the rows that one call of a service collects, also from several threads.
@@ -83,6 +84,11 @@ impl HeldRows {
             limit: limit.min().unwrap_or(0),
             bytes: AtomicUsize::new(0),
         }
+    }
+
+    /// The bytes counted so far; 0 without a limit.
+    pub fn bytes(&self) -> usize {
+        self.bytes.load(Ordering::Relaxed)
     }
 
     /// Counts one more row of these values, `extra` bytes besides them.

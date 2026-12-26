@@ -274,7 +274,9 @@ const WORKBENCH_VENDOR: &[(&str, &str, &[u8], bool)] = &[
 ];
 
 /// Where the page loads MatGUI from when no `--matgui-url` is given.
-const EMBEDDED_BASE: &str = "/$/ui/vendor/matgui/";
+fn embedded_base() -> String {
+    format!("{}vendor/matgui/", admin_assets())
+}
 
 fn page(content_type: &str, body: &str) -> Reply {
     let mut reply = Reply::bytes(200, content_type, body.as_bytes().to_vec());
@@ -408,7 +410,7 @@ pub(crate) fn serve(
                         format!("{u}/")
                     }
                 })
-                .unwrap_or_else(|| EMBEDDED_BASE.to_owned());
+                .unwrap_or_else(embedded_base);
             let topbar = match &brand.name {
                 Some(name) => format!("<b>{}</b>", html_attribute(name)),
                 None => "<b>TripleTrail</b> server".to_owned(),
@@ -427,6 +429,7 @@ pub(crate) fn serve(
             // The operator's text goes in last, so that it is never read as a placeholder.
             let html = INDEX
                 .replace("{{MATGUI}}", &html_attribute(&base))
+                .replace("{{ASSETS}}", &admin_assets())
                 .replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))
                 .replace("{{FAVICON}}", brand.favicon_href())
                 .replace("{{BRAND_STYLE}}", &brand.style())
@@ -514,10 +517,24 @@ pub(crate) fn serve(
         ["icon.svg"] => Ok(page("image/svg+xml", ICON)),
         ["vendor", folder, name] => {
             let mut reply = vendor(request, folder, name)?;
-            // The files never change for a given tripletrail version.
-            reply
-                .headers
-                .push(("Cache-Control", "public, max-age=86400".to_owned()));
+            // The address is the same in every version (#2430).
+            reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+            Ok(reply)
+        }
+        // The files at an address of this version (#2430), so that a browser that kept those of
+        // another one asks for these. A page still open from before an upgrade gets the
+        // current files too, but does not keep them.
+        ["assets", version, file @ ..] if !file.is_empty() => {
+            let mut reply = tools_file(request, assets_version(), file)?;
+            reply.headers.push((
+                "Cache-Control",
+                if *version == assets_version() {
+                    "public, max-age=31536000, immutable"
+                } else {
+                    "no-cache"
+                }
+                .to_owned(),
+            ));
             Ok(reply)
         }
         _ => Err(HttpError(404, "No such page".to_owned())),
@@ -571,6 +588,12 @@ const TOOLS: [&str; 7] = [
 /// development build that changed them under the same version) is new paths.
 pub(crate) fn tools_assets() -> String {
     format!("/~/assets/{}/", assets_version())
+}
+
+/// Where the admin UI's vendor files and the describe pages' scripts are (#2430): a path of this
+/// version, as [`tools_assets`] is.
+pub(crate) fn admin_assets() -> String {
+    format!("/$/ui/assets/{}/", assets_version())
 }
 
 /// `{version}-{digest}`: the crate's version and the first 12 hex digits of the SHA-256 of
