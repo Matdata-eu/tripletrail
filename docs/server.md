@@ -136,7 +136,11 @@ for Fuseki or oxigraph-server work unchanged:
   fastest way to write millions of triples), `DELETE`. `/{ds}/get` is read only. An upload is
   parsed in full before anything is written, so a body with a syntax error is answered with
   400 and changes nothing (`PUT` does not empty the graph). A triple term nested more than 128
-  levels deep is such an error, in every format (in Thrift and Protobuf, more than 64). `--max-upload` (bytes) caps its size.
+  levels deep is such an error, in every format (in Thrift and Protobuf, more than 64), and so
+  are other values nested deeper than the parser of the format goes: 128 levels in JSON-LD,
+  1,024 elements in RDF/XML, and 65,536 lists or blank nodes in Turtle and TriG.
+  A request that runs longer than its timeout, or whose client leaves, stops while its body is
+  parsed too. `--max-upload` (bytes) caps its size.
   It may be gzipped, sent with `Content-Encoding: gzip` (see **Body limits** below).
   An upload of up to 100,000 quads is one transaction: a `PUT` replaces the graph at once
   (readers never see it empty), and the spatial index and cached counts are updated rather
@@ -260,7 +264,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 ```
 
 - `--timeout` (seconds) cancels queries and updates that run longer, with a 503; a request
-  can ask for a shorter one with `?timeout=`, never a longer one. Query, update and form bodies
+  can ask for a shorter one with `?timeout=`, never a longer one. It also bounds what a write of
+  up to 100,000 triples leads to in a
+  [kept entailment](validation-and-reasoning.md#rdfs-entailment). Query, update and form bodies
   over `--max-body` (16 MiB by default) are answered with 413. Cancellation is checked at each
   store access, while the spatial rewrite plans the query, in the routing algorithms, in the
   sub-selects of the built-in services (`pgr`, `st`, `window`, `path`) and in long-running geo
@@ -567,7 +573,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   answer for that long is closed. An upload or a download over a slow line goes on for as long
   as it moves (and as `--timeout` lets its query run). With `0`, neither is bounded: leave that
   to a proxy in front (nginx's `client_body_timeout` and `send_timeout`). A request line and
-  its headers may be 1 MiB together; more is refused with a `431`. On
+  its headers may be 1 MiB together; more is refused with a `431`. A body in chunks
+  (`Transfer-Encoding: chunked`) that is cut or not valid is refused with a `400`, and the
+  connection ends. On
   Linux the server closes an idle connection without an answer; on other systems it may
   answer `408 Request Timeout` first. Clients and proxies that keep connections open
   reconnect, as they do after any server's keep-alive timeout; set their idle timeout below
@@ -3884,7 +3892,7 @@ version.
   the data as it was.
 - **Gzipped bodies**: any request may send its body gzipped, with `Content-Encoding: gzip`, as
   Fuseki takes it (#2080). The limits above hold for what it unpacks to. Without
-  `--max-upload`, a gzipped upload may unpack to 1 GiB, or to 100 times its own size if that is
+  `--max-upload`, a gzipped upload may unpack to 256 MiB, or to 100 times its own size if that is
   more. Another `Content-Encoding` (`deflate`, `br`, `zstd`) answers 415.
 - **Per-dataset limits**: `--limits FILE` (`TRIPLETRAIL_LIMITS`) sets limits per dataset, so
   one busy dataset cannot take the whole server. The JSON file has a `default` entry and one
@@ -6748,7 +6756,9 @@ Queries and updates are read as RDF4J's server reads them:
   (a blank node) is refused. A value of a variable that the query or update does not have is
   ignored. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
   refused; write `USING`, `WITH` or `GRAPH` in the update instead.
-- **Uploads.** Uploads may be gzip or zip files. Their blank nodes are new ones unless the
+- **Uploads.** Uploads may be gzip or zip files. What they unpack to, all files of a zip
+  together, is held to `--max-upload`; without it, to 256 MiB, or to 100 times the upload's size
+  if that is more. Past that the answer is 413. Their blank nodes are new ones unless the
   client sends `preserveNodeId=true`.
 - **Errors.** Errors carry RDF4J's types (`MALFORMED QUERY`, `MALFORMED DATA`, `QUERY
   EVALUATION ERROR`), which the client turns into its exceptions.
@@ -6788,10 +6798,11 @@ tripletrail serve --location /data --dataset kg \
 - Each call sends the SERVICE pattern as a `SELECT *` query (POST,
   `application/sparql-query`) and reads SPARQL JSON, XML or TSV results.
 - `--service-timeout` (30 s) bounds a call, and `--service-max-bytes` (64 MiB) bounds its
-  answer. A larger answer is an error, never a cut result.
+  answer. A larger answer is an error, never a cut result. A call also ends with its query, at
+  the query's own timeout (503, also with `SILENT`) or when its client leaves.
 - `--service-cache-seconds` (0, off by default) reuses an answer for the same endpoint and
   query for that long, for up to 256 answers.
-- `SERVICE SILENT` turns a failed call into no rows. `SERVICE ?endpoint` calls each endpoint
+- `SERVICE SILENT` turns a failed call into one empty solution. `SERVICE ?endpoint` calls each endpoint
   the patterns before it in its group bind, once per row of them, as Fuseki does
   (`?project void:sparqlEndpoint ?endpoint SERVICE ?endpoint { ... }`), also under `OPTIONAL`,
   with or without more patterns in its group, where a row whose endpoint answers nothing
@@ -7079,6 +7090,7 @@ the data conforms, in Turtle or the format `Accept` or `format=` asks for.
 - Shapes that do not parse are a `400`, shapes that do not compile a `422`, another method
   than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query: a validation
   that runs longer stops with a `503`, and one whose client closes the connection stops too.
+  The time to parse the shapes counts, and the shapes count against the query memory.
 - The data is read from one snapshot of the store, taken when the validation starts. Writes
   go on while it runs and it does not see them (it does not hold the store's dictionary lock
   for the run). The same holds for `/$/datasets/{name}/validate`.

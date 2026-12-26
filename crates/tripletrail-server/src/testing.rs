@@ -34,7 +34,7 @@ use tripletrail::oxigraph::sparql::QueryResults;
 use tripletrail::oxigraph::sparql::results::{
     QueryResultsFormat, QueryResultsParser, QueryResultsSerializer, SliceQueryResultsParserOutput,
 };
-use yaml_rust2::{Yaml, YamlLoader};
+use yaml_rust2::Yaml;
 
 /// The named graph the target's shapes or rules are loaded into.
 const SHAPES: &str = "urn:tripletrail:test:shapes";
@@ -412,7 +412,7 @@ impl Test {
         let spec = match dir.join("test.yaml") {
             p if p.is_file() => {
                 let docs =
-                    YamlLoader::load_from_str(&read(&p)?).map_err(|e| format!("test.yaml: {e}"))?;
+                    tripletrail_fx::load_yaml(&read(&p)?).map_err(|e| format!("test.yaml: {e}"))?;
                 docs.into_iter().next().unwrap_or(Yaml::Null)
             }
             _ => Yaml::Null,
@@ -488,7 +488,7 @@ impl Test {
         let from_file;
         let violations = match &spec["violations"] {
             Yaml::Null | Yaml::BadValue if dir.join("violations.yaml").is_file() => {
-                from_file = YamlLoader::load_from_str(&read(&dir.join("violations.yaml"))?)
+                from_file = tripletrail_fx::load_yaml(&read(&dir.join("violations.yaml"))?)
                     .map_err(|e| format!("violations.yaml: {e}"))?
                     .into_iter()
                     .next()

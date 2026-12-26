@@ -60,6 +60,7 @@ pub mod statagg;
 mod statistics;
 pub mod temporal;
 pub mod text;
+mod text_build;
 mod topk;
 pub mod ttfn;
 pub mod udf;
@@ -948,6 +949,9 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Shacl(#[from] validate::ShaclError),
+    /// A search that could not wait for the full-text index, which is still being built.
+    #[error("the full-text index is still being built: try again soon")]
+    IndexBuilding,
     /// A GeoParquet file that cannot be read or written (feature `geoparquet`).
     #[error("GeoParquet: {0}")]
     GeoParquet(String),
@@ -1138,7 +1142,7 @@ pub struct Engine {
     /// query's time (#186). Each query clones it and adds its services.
     functions: Arc<OnceLock<SparqlEvaluator>>,
     /// The full-text index of `tt:search` (#188), built on the first search after a change.
-    text: Arc<Mutex<Option<Arc<text::TextIndex>>>>,
+    text: text_build::Kept,
     /// The properties the full-text indexes cover: [`text::INDEXED`] and the dataset's own.
     text_properties: Arc<Mutex<Arc<[NamedNode]>>>,
     /// Full-text indexes of what callers limited to some graphs or rows see (#203), by
@@ -1708,7 +1712,7 @@ impl Engine {
             #[cfg(feature = "remote-service")]
             remote: None,
             functions: Arc::default(),
-            text: Arc::default(),
+            text: text_build::Kept::default(),
             text_properties: Arc::new(Mutex::new(text::default_properties())),
             text_views: Arc::default(),
             service_dataset: None,
@@ -1987,6 +1991,7 @@ impl Engine {
             fx: self.fx.clone(),
             #[cfg(feature = "remote-service")]
             remote: self.remote.clone(),
+            cancellation: self.cancellation.clone(),
         };
         let mut evaluator = functions.clone();
         for f in self.udf.iter() {
@@ -3129,36 +3134,20 @@ impl Engine {
     }
 
     /// The full-text index of the store's current data: built on the first call, brought up
-    /// to date with the changes since on a later one.
+    /// to date with the changes since on a later one, both on a thread of its own. An engine
+    /// that is cancelled while it waits gets [`Error::IndexBuilding`], and the build goes on.
     pub fn text_index(&self) -> Result<Arc<text::TextIndex>, Error> {
         let Dataset::TripleTrail(store) = &self.store else {
             return Err(Error::Request(
                 "tt:search needs the tripletrail store".to_owned(),
             ));
         };
-        let properties = self.text_properties();
-        let mut index = self.text.lock_unpoisoned();
-        if let Some(i) = &*index
-            && i.generation == store.generation()
-            && *i.properties() == properties
-        {
-            return Ok(Arc::clone(i));
-        }
-        let source = text::Source {
-            properties,
-            ..text::Source::store(store)
+        let cancelled = || self.is_cancelled();
+        let cancelled: Option<&dyn Fn() -> bool> = match self.cancellation {
+            Some(_) => Some(&cancelled),
+            None => None,
         };
-        let unstopped = || Ok(());
-        // Patched in place unless a search still holds it, then on a copy.
-        let updated = match index.take() {
-            Some(mut i) => {
-                Arc::make_mut(&mut i).update_from(&source, &unstopped)?;
-                i
-            }
-            None => Arc::new(text::TextIndex::build_from(&source, &unstopped)?),
-        };
-        *index = Some(Arc::clone(&updated));
-        Ok(updated)
+        self.text.get(store, &self.text_properties(), cancelled)
     }
 
     /// What `tt:search` reads for a query on `dataset` (#203): the quads of `snapshot` (a view
@@ -4304,6 +4293,20 @@ impl Engine {
         Ok(())
     }
 
+    /// Runs work outside the query engine, such as reading a body, within this engine's limits:
+    /// [`tripletrail_geo::cancel::stopped`] says so in `f` once the engine's cancellation token
+    /// fires, or once `f` holds more than the query memory. What a stopped `f` made is dropped.
+    pub fn within_limits<T>(&self, f: impl FnOnce() -> T) -> Result<T, Error> {
+        use oxigraph::sparql::QueryEvaluationError;
+        use tripletrail_pgr::held::{Ended, within_limits};
+        within_limits(self.cancellation.as_ref(), f).map_err(|ended| {
+            Error::Query(match ended {
+                Ended::Cancelled => QueryEvaluationError::Cancelled,
+                Ended::Memory(limit) => QueryEvaluationError::MemoryLimit(limit),
+            })
+        })
+    }
+
     /// Whether the cancellation token of this engine (a deadline, a client gone) has fired.
     pub fn is_cancelled(&self) -> bool {
         self.cancellation
@@ -4784,9 +4787,11 @@ impl Engine {
         let (count, changes) = store
             .transaction_with_changes(|t| {
                 _reading = self.reading();
-                Ok::<_, tripletrail_store::StoreError>(
-                    t.entail_until(into, regime, &|| self.is_cancelled()),
-                )
+                Ok::<_, tripletrail_store::StoreError>(t.entail_until(
+                    into,
+                    regime,
+                    &tripletrail_store::entail::Bounds::new(&|| self.is_cancelled()),
+                ))
             })
             .map_err(DatasetError::from)?;
         self.refresh_changes(&changes);
@@ -5078,8 +5083,15 @@ impl Engine {
     /// map. The indexes are built again on the next search.
     pub fn set_text_properties(&self, extra: &[NamedNode]) {
         *self.text_properties.lock_unpoisoned() = text::properties_with(extra);
-        *self.text.lock_unpoisoned() = None;
+        self.text.clear();
         self.text_views.lock_unpoisoned().clear();
+    }
+
+    /// At most this many searches with a cancellation token wait longer than a moment while the
+    /// full-text index is built; the others fail with [`Error::IndexBuilding`]. All wait when it
+    /// is not set.
+    pub fn set_text_waiting(&self, most: usize) {
+        self.text.set_waiting(most);
     }
 
     /// The properties full-text search indexes: [`text::INDEXED`], then the dataset's own
@@ -5761,9 +5773,7 @@ impl Engine {
             spatial.extend(views.iter().map(|v| Arc::clone(&v.3)));
         }
         let mut text: Vec<Arc<text::TextIndex>> = Vec::new();
-        if let Ok(i) = self.text.try_lock() {
-            text.extend(i.iter().cloned());
-        }
+        text.extend(self.text.current());
         if let Ok(views) = self.text_views.try_lock() {
             for (_, slot) in views.iter() {
                 if let Ok(i) = slot.try_lock() {
@@ -5834,7 +5844,7 @@ impl Engine {
             }
             match part {
                 "textIndex" => {
-                    *self.text.lock_unpoisoned() = None;
+                    self.text.clear();
                     self.text_views.lock_unpoisoned().clear();
                 }
                 "spatialIndex" => {
@@ -6806,6 +6816,8 @@ struct Services {
     fx: Option<FxService>,
     #[cfg(feature = "remote-service")]
     remote: Option<remote::RemoteService>,
+    /// The calls end with the query.
+    cancellation: Option<CancellationToken>,
 }
 
 /// A SERVICE call that failed.
@@ -6817,6 +6829,23 @@ impl oxigraph::sparql::DefaultServiceHandler for Services {
     type Error = ServiceError;
 
     fn handle(
+        &self,
+        service_name: &NamedNode,
+        pattern: &spargebra::algebra::GraphPattern,
+        base_iri: Option<&oxiri::Iri<String>>,
+    ) -> Result<oxigraph::sparql::QuerySolutionIter<'static>, ServiceError> {
+        use tripletrail_geo::cancel;
+
+        let control = self.cancellation.clone().map(|token| {
+            let stopped: cancel::Check = Arc::new(move || token.is_cancelled());
+            cancel::Control::new(stopped)
+        });
+        cancel::scope(control, || self.call(service_name, pattern, base_iri))
+    }
+}
+
+impl Services {
+    fn call(
         &self,
         service_name: &NamedNode,
         pattern: &spargebra::algebra::GraphPattern,
@@ -7122,6 +7151,19 @@ mod background_index_tests {
         engine.spatial_index_ready()
     }
 
+    /// Whether a thread that builds the index again comes, or ends, within a minute: on a busy
+    /// machine it may take a while (#2161).
+    fn retrying_is(engine: &Engine, expected: bool) -> bool {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while engine.spatial.retrying.load(Ordering::SeqCst) != expected {
+            if std::time::Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
     /// #1082: after the last write of a load, a warm engine's background build that fails is
     /// tried again, so the index comes back without a spatial query asking for it.
     #[test]
@@ -7173,7 +7215,7 @@ mod background_index_tests {
             engine.invalidate();
             std::thread::sleep(Duration::from_millis(30));
         }
-        assert!(engine.spatial.retrying.load(Ordering::SeqCst));
+        assert!(retrying_is(&engine, true), "a failed build is tried again");
         let spatial = Arc::downgrade(&engine.spatial);
         drop(engine);
         let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -7198,10 +7240,10 @@ mod background_index_tests {
             .failing_builds
             .store(usize::MAX, Ordering::SeqCst);
         engine.invalidate();
-        std::thread::sleep(Duration::from_millis(50));
+        assert!(retrying_is(&engine, true), "a failed build is tried again");
         engine.spatial.evictions.fetch_add(1, Ordering::SeqCst);
         engine.spatial.failing_builds.store(0, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(500));
+        assert!(retrying_is(&engine, false), "the retries end");
         assert!(!engine.spatial_index_ready());
     }
 }

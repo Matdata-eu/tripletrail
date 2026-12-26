@@ -15,6 +15,7 @@ path = "src/main.rs"
 mimalloc = { version = "0.1.43", default-features = false, optional = true }
 libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"], optional = true }
 tripletrail.workspace = true
+tripletrail-fx.workspace = true
 tripletrail-rml.workspace = true
 oxigraph.workspace = true
 geo.workspace = true
@@ -30,6 +31,8 @@ form_urlencoded = "1"
 # CSV imports of records (#1155); already in the workspace, for Facade-X.
 csv.workspace = true
 oxsdatatypes = "0.2.5"
+# Only to stop a parse with its request (vendor/oxjsonld/TRIPLETRAIL.md).
+oxjsonld = "0.2.8"
 sha2 = "0.11.1"
 getrandom = "0.4"
 # The Import page turns a CONSTRUCT into an INSERT (#20); already in the engine.
