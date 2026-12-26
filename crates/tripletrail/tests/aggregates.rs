@@ -148,3 +148,64 @@ fn parallel_aggregates_match_the_evaluator() {
     );
     assert!(rows(&e, &format!("SELECT ?z (SUM(geof:metricLength(?w)) AS ?s) WHERE {{ {none} ; ex:zone ?z }} GROUP BY ?z")).is_empty());
 }
+
+/// `st:ST_Union(?g)` and `st:ST_Collect(?g)` are the aggregates, as in PostGIS (#2242), and with
+/// more arguments the functions, each name on its own.
+#[test]
+fn union_and_collect_of_one_argument_are_aggregates() {
+    let engine = Engine::new().unwrap();
+    let rows = r#"VALUES (?k ?g) {
+        (1 "POLYGON((0 0,2 0,2 1,0 1,0 0))"^^geo:wktLiteral)
+        (1 "POLYGON((1 0,3 0,3 1,1 1,1 0))"^^geo:wktLiteral)
+        (2 "POLYGON((0 0,1 0,1 1,0 1,0 0))"^^geo:wktLiteral) }"#;
+    let ask = |select: &str, end: &str| -> Vec<Vec<Option<String>>> {
+        let q = format!(
+            "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+             PREFIX st: <http://w3id.org/tripletrail/st#>
+             SELECT {select} WHERE {{ {rows} }} {end}"
+        );
+        let QueryResults::Solutions(solutions) = engine.query(&q).unwrap() else {
+            panic!("not solutions: {q}");
+        };
+        solutions
+            .map(|s| {
+                let s = s.unwrap();
+                s.values()
+                    .iter()
+                    .map(|v| v.as_ref().map(ToString::to_string))
+                    .collect()
+            })
+            .collect()
+    };
+    for (short, long) in [("ST_Union", "ST_UnionAgg"), ("ST_Collect", "ST_CollectAgg")] {
+        let of = |name: &str, end: &str| ask(&format!("(st:{name}(?g) AS ?v)"), end);
+        let whole = of(short, "");
+        assert_eq!(whole.len(), 1);
+        assert!(whole[0][0].is_some());
+        assert_eq!(whole, of(long, ""));
+        let end = "GROUP BY ?k ORDER BY ?k";
+        assert_eq!(of(short, end).len(), 2);
+        assert_eq!(of(short, end), of(long, end));
+    }
+    // The functions of two geometries do not change.
+    let both = ask("(st:ST_Area(st:ST_Union(?g, ?g)) AS ?v)", "");
+    assert_eq!(both.len(), 3);
+    assert!(both.iter().all(|row| row[0].is_some()));
+    // One name as the aggregate and another one as the function, in one query.
+    let mixed = ask(
+        "?k (st:ST_Area(st:ST_Union(?g)) AS ?v) \
+         (st:ST_NumGeometries(st:ST_Collect(SAMPLE(?g), SAMPLE(?g))) AS ?n)",
+        "GROUP BY ?k ORDER BY ?k",
+    );
+    assert_eq!(mixed.len(), 2);
+    assert!(
+        mixed[0][1].as_ref().unwrap().starts_with("\"3"),
+        "{mixed:?}"
+    );
+    assert!(
+        mixed[0][2].as_ref().unwrap().starts_with("\"2\""),
+        "{mixed:?}"
+    );
+    // A syntax error is still one.
+    assert!(engine.query("SELECT (st:ST_Union( AS ?v) {}").is_err());
+}

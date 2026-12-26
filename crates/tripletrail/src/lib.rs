@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod aggregate;
+mod argument_counts;
 mod bind;
 mod bindings;
 pub use bind::{ParallelBindStats, parallel_bind_stats};
@@ -921,8 +922,18 @@ pub enum Error {
     GeoParquet(String),
 }
 
-const MAKE_LINE: &str = "http://w3id.org/tripletrail/st#ST_MakeLine";
-const MAKE_LINE_AGG: &str = "http://w3id.org/tripletrail/st#ST_MakeLineAgg";
+/// The `st:` names that are an aggregate with one argument, as in PostGIS, and a function of two
+/// geometries otherwise, each with the name that is always the aggregate.
+pub(crate) const BOTH: [(&str, &str); 3] = [
+    ("ST_MakeLine", "ST_MakeLineAgg"),
+    ("ST_Union", "ST_UnionAgg"),
+    ("ST_Collect", "ST_CollectAgg"),
+];
+
+/// The IRI of a name of [`BOTH`].
+fn st_name(name: &str) -> NamedNode {
+    NamedNode::new_unchecked(format!("{}{name}", tripletrail_geo::ST))
+}
 
 /// The custom functions [`Engine::evaluator`] registers, by IRI: every function of
 /// [`tripletrail_geo::function_table`]. The SPARQL Service Description lists these, so a new
@@ -956,13 +967,13 @@ pub fn extension_functions() -> Vec<NamedNode> {
 }
 
 /// The custom aggregates [`Engine::evaluator`] registers, by IRI: the aggregates of
-/// [`tripletrail_geo::aggregate_functions`] and `st:ST_MakeLine` with one argument.
+/// [`tripletrail_geo::aggregate_functions`], and those of [`BOTH`] with one argument.
 pub fn extension_aggregates() -> Vec<NamedNode> {
     let mut names: Vec<NamedNode> = tripletrail_geo::aggregate_functions()
         .into_iter()
         .map(|(name, _)| name)
         .collect();
-    names.push(NamedNode::new_unchecked(MAKE_LINE));
+    names.extend(BOTH.iter().map(|(name, _)| st_name(name)));
     names.extend(statagg::aggregates().into_iter().map(|(name, _)| name));
     names
 }
@@ -1869,25 +1880,20 @@ impl Engine {
             }));
         });
         let functions = self.functions.get_or_init(|| {
-            #[allow(
-                clippy::expect_used,
-                reason = "tripletrail_geo's aggregates always hold it"
-            )]
-            let make_line = tripletrail_geo::aggregate_functions()
-                .into_iter()
-                .find(|(n, _)| n.as_str() == MAKE_LINE_AGG)
-                .map(|(_, f)| f)
-                .expect("ST_MakeLineAgg is registered");
             // On the tripletrail store, functions read the geometries it keeps parsed by term
             // id. They stop with the query that calls them, whichever it is.
             let cancel: tripletrail_geo::cancel::Check =
                 Arc::new(spareval::custom_function_call_cancelled);
-            let evaluator = tripletrail_geo::register_with(
+            let mut evaluator = tripletrail_geo::register_with(
                 SparqlEvaluator::new(),
                 self.geometry_source(),
                 Some(cancel),
-            )
-            .with_custom_aggregate_function(NamedNode::new_unchecked(MAKE_LINE), make_line);
+            );
+            for (name, make) in tripletrail_geo::aggregate_functions() {
+                if let Some((both, _)) = BOTH.iter().find(|(_, agg)| st_name(agg) == name) {
+                    evaluator = evaluator.with_custom_aggregate_function(st_name(both), make);
+                }
+            }
             let mut evaluator = tripletrail_fx::register_functions(evaluator);
             let temporal = temporal::functions(Arc::clone(&self.time_offset));
             for (name, f) in xfn::functions()
@@ -2043,16 +2049,18 @@ impl Engine {
         }))
     }
 
-    /// A SPARQL parser that knows the custom aggregates; with `make_line`, `st:ST_MakeLine`
-    /// with one argument is the aggregate (as in PostGIS) rather than the two-argument function.
-    fn parser(make_line: bool) -> spargebra::SparqlParser {
+    /// A SPARQL parser that knows the custom aggregates. Bit `i` of `aggregates` says that name
+    /// `i` of [`BOTH`] is the aggregate of one argument rather than the function.
+    fn parser(aggregates: usize) -> spargebra::SparqlParser {
         // Built once (#971): the registries of custom aggregates took 8 % of a small query.
-        static PARSERS: std::sync::LazyLock<[spargebra::SparqlParser; 2]> =
-            std::sync::LazyLock::new(|| [Engine::build_parser(false), Engine::build_parser(true)]);
-        PARSERS[usize::from(make_line)].clone()
+        static PARSERS: [std::sync::OnceLock<spargebra::SparqlParser>; 1 << BOTH.len()] =
+            [const { std::sync::OnceLock::new() }; 1 << BOTH.len()];
+        PARSERS[aggregates]
+            .get_or_init(|| Self::build_parser(aggregates))
+            .clone()
     }
 
-    fn build_parser(make_line: bool) -> spargebra::SparqlParser {
+    fn build_parser(aggregates: usize) -> spargebra::SparqlParser {
         let mut parser = spargebra::SparqlParser::new().with_aggregate_arguments(
             NamedNode::new_unchecked(statagg::ARGUMENTS),
             statagg::taking_arguments(),
@@ -2063,14 +2071,41 @@ impl Engine {
         for (name, _) in statagg::aggregates() {
             parser = parser.with_custom_aggregate_function(name);
         }
-        if make_line {
-            parser = parser.with_custom_aggregate_function(NamedNode::new_unchecked(MAKE_LINE));
+        for (i, (name, _)) in BOTH.iter().enumerate() {
+            if aggregates & (1 << i) != 0 {
+                parser = parser.with_custom_aggregate_function(st_name(name));
+            }
         }
         parser
     }
 
-    /// Parses with `st:ST_MakeLine` as an aggregate, or as the function if that fails (a
-    /// SPARQL name is either an aggregate or a function in one query).
+    /// Parses `text` with the names of [`BOTH`] as aggregates. If that fails, those it uses are
+    /// tried as functions, as few as possible (a SPARQL name is either an aggregate or a
+    /// function in one query, but each name has its own answer).
+    fn parse_as<T>(
+        text: &str,
+        base: Option<&str>,
+        parse: impl Fn(spargebra::SparqlParser, &str) -> Result<T, spargebra::SparqlSyntaxError>,
+    ) -> Result<T, Error> {
+        let all = (1_usize << BOTH.len()) - 1;
+        let error = match parse(Self::parser_with_base(all, base)?, text) {
+            Ok(parsed) => return Ok(parsed),
+            Err(e) => e,
+        };
+        // An IRI may spell a name with escapes.
+        let used = |i: usize| text.contains(BOTH[i].0) || text.contains('\\');
+        let used: usize = (0..BOTH.len()).filter(|&i| used(i)).map(|i| 1 << i).sum();
+        let mut functions: Vec<usize> = (1..=all).filter(|f| f & !used == 0).collect();
+        functions.sort_by_key(|f| f.count_ones());
+        for functions in functions {
+            if let Ok(parsed) = parse(Self::parser_with_base(all & !functions, base)?, text) {
+                return Ok(parsed);
+            }
+        }
+        Err(error.into())
+    }
+
+    /// Parses a query; see [`Engine::parse_as`] for the names that are an aggregate or a function.
     ///
     /// Calls of XPath, Jena and `tt:` functions that rewrite to built-ins, and property
     /// functions, are rewritten here (see [`xfn`]), before the other rewrites read the
@@ -2084,12 +2119,7 @@ impl Engine {
         let query = defined.as_ref().map_or(query, |(rest, _)| rest.as_str());
         let query_text = query;
         complexity::check_nesting(query)?;
-        let query = match Self::parser_with_base(true, base)?.parse_query(query) {
-            Ok(q) => q,
-            Err(e) => Self::parser_with_base(false, base)?
-                .parse_query(query)
-                .map_err(|_| Error::from(e))?,
-        };
+        let query = Self::parse_as(query, base, |parser, text| parser.parse_query(text))?;
         complexity::check_query(&query)?;
         let mut query = query;
         if query_text.contains(hints::BLAZEGRAPH) {
@@ -2099,10 +2129,10 @@ impl Engine {
     }
 
     fn parser_with_base(
-        make_line: bool,
+        aggregates: usize,
         base: Option<&str>,
     ) -> Result<spargebra::SparqlParser, Error> {
-        let parser = Self::parser(make_line);
+        let parser = Self::parser(aggregates);
         match base {
             Some(base) => parser
                 .with_base_iri(base)
@@ -2123,12 +2153,7 @@ impl Engine {
         let update = defined.as_ref().map_or(update, |(rest, _)| rest.as_str());
         let update_text = update;
         complexity::check_nesting(update)?;
-        let update = match Self::parser_with_base(true, base)?.parse_update(update) {
-            Ok(u) => u,
-            Err(e) => Self::parser_with_base(false, base)?
-                .parse_update(update)
-                .map_err(|_| Error::from(e))?,
-        };
+        let update = Self::parse_as(update, base, |parser, text| parser.parse_update(text))?;
         complexity::check_update(&update)?;
         let mut update = update;
         if update_text.contains(hints::BLAZEGRAPH) {

@@ -785,6 +785,11 @@ version by name. No change to the store format is planned between this candidate
 - `st:ST_HausdorffDistance` measures from each vertex to the nearest point of the other geometry, as
   PostGIS does. It measured to the nearest vertex only, so the same shape drawn with one more vertex
   was at a distance. It takes PostGIS's optional third argument, `densifyFrac` (#2213).
+- `st:ST_Union(?g)` and `st:ST_Collect(?g)` with one argument are the aggregates in `SELECT` and
+  `HAVING`, as in PostGIS and as `st:ST_MakeLine(?g)` was already. `ST_Union(?g)` gave a row without
+  a value for every row. The names with `Agg` stay, and so do the functions of two geometries (#2242).
+- The log says it when a query calls a `st:`, `geof:` or `tt:` function with a number of arguments it
+  does not take, as it does for an unknown function. Such a call has no value (#2242).
 
 ## 0.7.0 - 2026-12-23
 

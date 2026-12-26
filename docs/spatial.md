@@ -142,11 +142,12 @@ More PostGIS functions:
   into one line, in the order the rows come, dropping a vertex repeated where one part ends at
   the start of the next. SPARQL aggregates have no `ORDER BY`; order the rows in a sub-select:
   `SELECT ?loc (st:ST_MakeLine(?seg) AS ?line) WHERE { { SELECT ?loc ?seg WHERE { ... } ORDER
-  BY ?loc ?seq } } GROUP BY ?loc`. In one query `st:ST_MakeLine` is either the aggregate or the
-  two-argument function; `ST_MakeLineAgg` is always the aggregate.
-- More aggregates: `ST_Extent` (the bounding box, as a polygon), `ST_UnionAgg` and
-  `ST_CollectAgg` (`ST_Union` and `ST_Collect` over a group; the plain names are the
-  two-argument functions).
+  BY ?loc ?seq } } GROUP BY ?loc`.
+- More aggregates: `ST_Extent` (the bounding box, as a polygon), `ST_Union(?geom)` (also
+  `ST_UnionAgg`) and `ST_Collect(?geom)` (also `ST_CollectAgg`) (#2242).
+- In one query, each of `st:ST_MakeLine`, `st:ST_Union` and `st:ST_Collect` is either the aggregate
+  of one argument or the function of two geometries. For both in one query, write the aggregate with
+  its `Agg` name.
 
 - Z and M: `ST_MakePoint` with 3 or 4 ordinates, `ST_MakePointM`, `ST_PointZ`, `ST_PointM`,
   `ST_PointZM` (these three take an optional SRID last), `ST_HasZ`, `ST_HasM`,
