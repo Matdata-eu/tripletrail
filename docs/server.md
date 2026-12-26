@@ -4362,7 +4362,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   [The shapes editor](#the-shapes-editor).
 - **Import** (`/$/ui/import/{ds}`): drop a file (CSV, JSON, GeoJSON, XML, YAML, a spreadsheet, HTML,
   Markdown, an archive...), see it as Facade-X triples and the kinds of records in it, change
-  the source namespace, the *Coordinate system* of a file with coordinates (#1761) and the column each kind's IRIs come from (*Draft again*), edit the
+  the source namespace, the *Coordinate system* of a file with coordinates (#1761) and the column each kind's IRIs come from (each drafts the query again, unless you edited it: the page then asks, #2414), edit the
   drafted `CONSTRUCT`, preview the triples it makes and add them to a named graph. *Save as lift
   query* writes the query into a Workbench workspace (a new one, or one of the caller's) as
   `lift/{file}.rq` reading `lift/{file}`, the file beside it, and a `lift` step into the graph
@@ -4721,9 +4721,10 @@ dataset answers 405.
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
   a tab, or `%2C` for commas in a `.tsv`, #1733, and `charset=windows-1252` when the file is not
   in UTF-8, #2051;
-  `spreadsheet.headers=true,spreadsheet.align-headers=true,spreadsheet.typed-dates=true` for
-  `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods`: the first row of each sheet names its columns,
-  #2028, and dates and times keep their type, without a time zone, #2216;
+  `spreadsheet.headers=true,spreadsheet.align-headers=true,spreadsheet.typed-dates=true,spreadsheet.typed-numbers=true,spreadsheet.evaluate-formulas=true`
+  for `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods`: the first row of each sheet names its columns,
+  #2028, dates and times keep their type, without a time zone, #2216, whole numbers are
+  `xsd:integer`, #2415, and a formula gives the value saved in the file, #2413;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`, `geo=true` for
   `.geojson` and for a `.json` that is GeoJSON, #1761); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.

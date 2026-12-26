@@ -689,8 +689,13 @@ impl FxService {
             }
         };
         let common = self.common(options, location)?;
+        let name = location.map_or("content", |(l, _)| {
+            l.strip_prefix(sources::UPLOAD).unwrap_or(l)
+        });
         if let Format::Spreadsheet = format {
-            return spreadsheet::triplify(bytes, options, &common, needs);
+            let (quads, warnings) = spreadsheet::triplify(bytes, options, &common, needs)?;
+            self.warnings.add(name, warnings);
+            return Ok(quads);
         }
         let mut sink = Sink::new(&common, needs);
         match format {
@@ -744,9 +749,6 @@ impl FxService {
                 }
             }
         }
-        let name = location.map_or("content", |(l, _)| {
-            l.strip_prefix(sources::UPLOAD).unwrap_or(l)
-        });
         self.warnings.add(name, std::mem::take(&mut sink.warnings));
         Ok(sink.quads)
     }

@@ -357,6 +357,14 @@ cells from column A too, so that each value is under its own header. Numbers are
 without a time zone, as a sheet has none: a time of day is an `xsd:time` (`07:30:00`, which is
 `1899-12-31T07:30:00Z` without the option), a date an `xsd:date`, and a date in a column where some
 date has a time of day an `xsd:dateTime` (`2026-12-26T13:15:00`).
+`spreadsheet.typed-numbers=true` (not in SPARQL Anything) gives the numbers of a column that are all
+whole as `xsd:integer` (`10000001`, not `1.0000001E7`), those of a column with fractions as
+`xsd:decimal`, and as `xsd:double` only where a decimal would lose digits; a header `2026` is then
+`xyz:2026`. It does not change the cells of `spreadsheet.composite-values`.
+
+With `spreadsheet.evaluate-formulas=true`, a formula cell for which the file holds no value is an
+empty cell, and the reader says in which columns there are any: a program that writes a workbook
+without calculating it leaves them so.
 
 `spreadsheet.composite-values=true` makes each cell a container, as SPARQL Anything does:
 the row links to it (by its header key, or by its slot), it is typed by the cell's kind
