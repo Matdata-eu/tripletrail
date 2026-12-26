@@ -4,10 +4,8 @@
 //! cell is computed on its own: the extent, cut by the half-plane between its point and each
 //! neighbour.
 
-use geo::{
-    Area, BoundingRect, Coord, Line, LineString, MultiPoint, Point, Polygon, Rect, Voronoi,
-    VoronoiClip, VoronoiParams,
-};
+use crate::ticking::{tick, tick_over};
+use geo::{Area, BoundingRect, Coord, Line, LineString, MultiPoint, Polygon, Rect};
 use rstar::RTree;
 use rstar::primitives::GeomWithData;
 use std::collections::{BTreeSet, HashMap};
@@ -42,6 +40,7 @@ fn distinct(mut points: Vec<Coord<f64>>, tolerance: f64) -> Option<Vec<Coord<f64
             }
             let at = [points[i].x, points[i].y];
             for other in near.locate_within_distance(at, tolerance * tolerance) {
+                tick();
                 dropped[other.data] |= other.data > i;
             }
         }
@@ -69,10 +68,7 @@ fn extent(sites: &[Coord<f64>], extend: Option<Rect<f64>>) -> Option<Rect<f64>> 
 
 /// The cells `geo` gives, if there is one for every point and they fill the extent.
 fn triangulated(sites: &[Coord<f64>], clip: &Polygon<f64>) -> Option<Vec<Polygon<f64>>> {
-    let params = VoronoiParams::new().clip(VoronoiClip::Polygon(clip));
-    let cells = MultiPoint::from(sites.to_vec())
-        .voronoi_cells_with_params(params)
-        .ok()?;
+    let cells = crate::triangles::voronoi_cells(sites, clip)?;
     let (filled, whole) = (
         cells.iter().map(Area::unsigned_area).sum::<f64>(),
         clip.unsigned_area(),
@@ -93,6 +89,7 @@ impl Corners {
         let (x, y) = (key(c.x - origin.x), key(c.y - origin.y));
         for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
             for &i in self.seen.get(&(x + dx, y + dy)).into_iter().flatten() {
+                tick();
                 let d = self.at[i] - c;
                 if d.x.abs() <= self.size && d.y.abs() <= self.size {
                     return i;
@@ -134,6 +131,7 @@ fn cut(sites: &[Coord<f64>], extent: Rect<f64>) -> Option<(Vec<Cell>, Vec<Coord<
         };
         let mut farthest = reach(&cell);
         for q in near.nearest_neighbor_iter([p.x, p.y]) {
+            tick_over(cell.len());
             if crate::cancel::stopped() {
                 return None;
             }
@@ -231,12 +229,10 @@ pub(crate) fn lines(
     let extent = extent(&sites, extend)?;
     let clip = extent.to_polygon();
     if triangulated(&sites, &clip).is_some() {
-        let params = VoronoiParams::new().clip(VoronoiClip::Polygon(&clip));
-        let edges = MultiPoint(sites.iter().copied().map(Point).collect())
-            .voronoi_edges_with_params(params);
+        let edges = crate::triangles::voronoi_edges(&sites, &clip);
         // Four points on a circle have an edge without a length, and it is not an answer.
         let short = extent.width().max(extent.height()) * 1e-12;
-        if let Ok(edges) = edges
+        if let Some(edges) = edges
             && edges
                 .iter()
                 .all(|l| l.dx().abs() > short || l.dy().abs() > short)

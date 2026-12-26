@@ -1,6 +1,7 @@
 #![allow(clippy::range_plus_one)]
 
 use crate::toolkit::{TokenRecognizer, TokenRecognizerError};
+use crate::written::Written;
 use memchr::{memchr, memchr2};
 use oxilangtag::LanguageTag;
 use oxiri::Iri;
@@ -1135,9 +1136,12 @@ pub fn resolve_local_name(
     local: &str,
     might_be_invalid_iri: bool,
     prefixes: &HashMap<String, Iri<String>>,
+    written: &Written,
 ) -> Result<NamedNode, String> {
     if let Some(start) = prefixes.get(prefix) {
         let iri = format!("{start}{local}");
+        // tripletrail: a limit on what the names are written out to
+        written.name(&iri);
         if might_be_invalid_iri || start.path().is_empty() {
             // We validate again. We always validate if the local part might be the IRI authority.
             if let Err(e) = Iri::parse(iri.as_str()) {

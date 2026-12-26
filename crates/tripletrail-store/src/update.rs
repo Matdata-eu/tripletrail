@@ -248,7 +248,7 @@ const DEDUP_AT: usize = if cfg!(test) { 64 } else { 1 << 20 };
 
 /// Removes repeated quads, keeping the first of each and the order: quads are hashed and the
 /// hashes sorted on every core, and only quads with equal hashes compared.
-fn dedup(quads: &mut Vec<Quad>) {
+fn dedup<Q: Eq + std::hash::Hash + Sync>(quads: &mut Vec<Q>) {
     use rayon::prelude::*;
     use std::hash::BuildHasher;
     let hasher = rustc_hash::FxBuildHasher;
@@ -515,13 +515,17 @@ fn apply(
                 // transaction keeps them as ids, so the update holds a few batches, not all.
                 return insert_streaming(t, insert, solutions);
             }
-            let mut deleted = rustc_hash::FxHashSet::default();
+            // The quads to delete leave the transaction a batch at a time, as the WHERE reads the
+            // view taken before. Those to insert wait until all are deleted, as ids: as terms
+            // both took several times the memory of the WHERE's own rows.
+            let mut deleted = Vec::new();
             // Kept in a Vec, which is cheaper to fill than a set, and rid of duplicates
             // whenever it doubles when some row can repeat quads: its size follows the
             // distinct quads.
             let repeats =
                 repeating_rows(insert, variable_count, bnodes_in_template).contains(&true);
             let mut inserted = Vec::new();
+            let mut inserted_ids: Vec<[u64; 4]> = Vec::new();
             let mut dedup_at = DEDUP_AT;
             for s in solutions {
                 let s = s?;
@@ -532,16 +536,24 @@ fn apply(
                         .iter()
                         .filter_map(|p| instantiate(p, &s, &mut bnodes)),
                 );
-                if repeats && inserted.len() >= dedup_at {
-                    dedup(&mut inserted);
-                    dedup_at = (inserted.len() * 2).max(DEDUP_AT);
+                if deleted.len() >= INSERT_BATCH {
+                    t.remove_all(&deleted);
+                    deleted.clear();
+                }
+                if inserted.len() >= INSERT_BATCH {
+                    t.intern(&inserted, &mut inserted_ids);
+                    inserted.clear();
+                    if repeats && inserted_ids.len() >= dedup_at {
+                        dedup(&mut inserted_ids);
+                        dedup_at = (inserted_ids.len() * 2).max(DEDUP_AT);
+                    }
                 }
             }
             // Looked up on every core: one by one, the lookups of 1.1 million quads took most
             // of a 5.9 s commit (#966).
-            let deleted: Vec<Quad> = deleted.into_iter().collect();
             t.remove_all(&deleted);
             drop(deleted);
+            t.insert_interned(inserted_ids);
             t.insert_all(inserted);
         }
         GraphUpdateOperation::Load { silent, .. } => {
@@ -1034,7 +1046,46 @@ fn instantiate(
 #[cfg(test)]
 mod tests {
     use crate::Store;
+    use oxigraph::model::{GraphName, NamedNode, Quad};
     use oxigraph::sparql::SparqlEvaluator;
+
+    /// The deletes go in batches while the WHERE is read, and the inserts wait: the WHERE sees
+    /// none of it, and what is both deleted and inserted is there afterwards, in every batch.
+    #[test]
+    fn a_delete_insert_of_many_batches_reads_the_data_from_before() {
+        let store = Store::new();
+        let run = |update: &str| {
+            let update = format!("PREFIX ex: <http://example.com/> {update}");
+            let parsed = spargebra::SparqlParser::new()
+                .parse_update(&update)
+                .unwrap();
+            store.update(&parsed, SparqlEvaluator::new).unwrap();
+        };
+        let has = |s: &str, p: &str, o: &str| {
+            let name = |n| NamedNode::new_unchecked(format!("http://example.com/{n}"));
+            let quad = Quad::new(name(s), name(p), name(o), GraphName::DefaultGraph);
+            store.contains(quad.as_ref())
+        };
+        let data: String = (0..1000)
+            .map(|i| format!(" ex:s{i} ex:next ex:s{} ; ex:v {i} .", i + 1))
+            .collect();
+        run(&format!("INSERT DATA {{ {data} }}"));
+        // Every row deletes a quad that another row inserts again.
+        run(
+            "DELETE { ?a ex:next ?b } INSERT { ?b ex:next ?c . ?b ex:seen ex:T } \
+             WHERE { ?a ex:next ?b . ?b ex:next ?c }",
+        );
+        assert!(has("s1", "next", "s2") && has("s999", "next", "s1000"));
+        assert!(!has("s0", "next", "s1"));
+        assert_eq!(store.len(), 1000 + 999 + 999);
+        // The same quads deleted and inserted by many rows: once each.
+        run("DELETE { ?s ex:seen ex:T } INSERT { ex:all ex:seen ex:T } \
+             WHERE { ?s ex:seen ex:T . ?o ex:v ?v FILTER(?v < 10) }");
+        assert_eq!(store.len(), 1000 + 999 + 1);
+        // Nothing changes when all of it comes back.
+        run("DELETE { ?s ?p ?o } INSERT { ?s ?p ?o } WHERE { ?s ?p ?o }");
+        assert_eq!(store.len(), 1000 + 999 + 1);
+    }
 
     #[test]
     fn streamed_inserts_cover_every_batch_and_keep_blank_nodes_per_row() {

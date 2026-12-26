@@ -175,6 +175,14 @@ type Kept = VecDeque<(String, Arc<Upload>)>;
 
 static UPLOADS: LazyLock<Mutex<Kept>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 
+/// The largest file taken.
+fn max_bytes(state: &crate::State) -> usize {
+    state
+        .options
+        .max_body
+        .map_or(MAX_TOTAL, |m| m.min(MAX_TOTAL))
+}
+
 /// Answers `/{ds}/import…` (`rest` is what follows `import`).
 pub(crate) fn route(
     state: &crate::State,
@@ -217,7 +225,7 @@ pub(crate) fn route(
         (Method::Get | Method::Head, []) => {
             context.operation = Some(crate::Operation::Read);
             let body = serde_json::json!({
-                "maxBytes": state.options.max_body.map_or(MAX_TOTAL, |m| m.min(MAX_TOTAL)),
+                "maxBytes": max_bytes(state),
                 "kept": MAX_UPLOADS,
                 "schemaTools": state.options.schema_tools,
             });
@@ -285,7 +293,7 @@ pub(crate) fn route(
                     "name: a file name of letters, digits, '.', '-' and '_'",
                 ));
             }
-            let bytes: Arc<[u8]> = crate::read_bytes(request, state.options.max_body)?.into();
+            let bytes: Arc<[u8]> = crate::read_bytes(request, Some(max_bytes(state)))?.into();
             let options = match params.get("options") {
                 Some(o) => o.trim().trim_matches(',').to_owned(),
                 // A CSV file's first row names its columns, as in most files people drop.

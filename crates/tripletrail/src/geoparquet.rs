@@ -27,7 +27,7 @@ use oxigraph::model::vocab::{rdf, xsd};
 use oxigraph::model::{
     BlankNode, GraphName, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, Quad, Term,
 };
-use oxigraph::sparql::QueryResults;
+use oxigraph::sparql::{QueryEvaluationError, QueryResults, QuerySolution};
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::basic::{Compression, ZstdLevel};
@@ -404,11 +404,27 @@ impl Engine {
             .iter()
             .map(|v| v.as_str().to_owned())
             .collect();
-        let mut rows = Vec::new();
-        for solution in solutions {
-            rows.push(solution?.values().to_vec());
-        }
+        let rows = self
+            .rows_to_keep(solutions)
+            .collect::<Result<Vec<_>, _>>()?;
         write_geoparquet(&names, &rows, writer, options)
+    }
+}
+
+impl Engine {
+    /// The rows of `solutions`, for a file that needs all of them before its first byte. They count
+    /// against the query memory, and past it the error is that of a query that holds too much.
+    pub fn rows_to_keep<'a>(
+        &self,
+        solutions: impl Iterator<Item = Result<QuerySolution, QueryEvaluationError>> + 'a,
+    ) -> impl Iterator<Item = Result<Vec<Option<Term>>, QueryEvaluationError>> + 'a {
+        let held = self.held_rows();
+        solutions.map(move |solution| {
+            let row = solution?.values().to_vec();
+            held.add_row(&row)
+                .map_err(|_| QueryEvaluationError::MemoryLimit(held.limit()))?;
+            Ok(row)
+        })
     }
 }
 
@@ -1363,6 +1379,7 @@ impl Engine {
                 }
                 (stats, None)
             });
+            let _limit = self.limit_entailment();
             let loaded = self.store().load_quad_batches(rx);
             (
                 loaded,

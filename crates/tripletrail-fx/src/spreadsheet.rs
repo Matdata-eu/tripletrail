@@ -21,6 +21,7 @@
 
 use crate::FxError;
 use crate::options::{Needs, Options};
+use crate::sources::UniqueNames;
 use crate::tree::{Common, Sink, escape_iri, java_double, xsd_double};
 use crate::xlsx_extras::{Extras, SheetExtras};
 use calamine::{Data, Reader, Sheets};
@@ -620,9 +621,9 @@ impl Sheet {
         // `None` for a key the pattern cannot match.
         let mut keys: HashMap<u32, Option<NamedNode>> = HashMap::new();
         if let Some(h) = header_row {
-            let mut names: Vec<String> = Vec::new();
+            let mut names = UniqueNames::default();
             for (col, cell) in self.row_cells(h).into_iter().flatten() {
-                let mut name = cell
+                let name = cell
                     .map(|c| c.text(typed_dates))
                     .unwrap_or_default()
                     .trim()
@@ -630,14 +631,8 @@ impl Sheet {
                 if name.is_empty() {
                     continue;
                 }
-                let mut c = 0;
-                while names.contains(&name) {
-                    c += 1;
-                    name.push('_');
-                    name.push_str(&c.to_string());
-                }
+                let name = names.add(name)?;
                 keys.insert(col + 1, sink.predicate(sink.key_iri(&name)));
-                names.push(name);
             }
         }
         let rows = format!("{}_Row_", sink.common.root);

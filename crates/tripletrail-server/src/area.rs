@@ -166,7 +166,8 @@ pub(crate) fn area_filter(
         };
         return layer_filter(entry, view, &on, id.trim(), rel, dist, params, timeout).map(Some);
     }
-    let geometry = area_geometry(entry, view, area.trim())?;
+    // A box over more than half the world is that box for a distance too.
+    let geometry = tripletrail::geo::as_drawn(area_geometry(entry, view, area.trim())?);
     let Term::Literal(literal) = wkt_literal(&geometry, &Crs::Crs84) else {
         unreachable!("a WKT literal")
     };
@@ -185,7 +186,7 @@ pub(crate) fn area_filter(
     // The candidates' geometries meet the window: beside each way, so that the spatial index
     // finds them, as for `bbox` (#881: `rel=within` read every feature's geometries, 50 times
     // slower). Not for disjoint, whose geometries need not meet it, nor for dwithin, whose
-    // widened box stops at the antimeridian.
+    // distance the index answers.
     let near = match rel {
         Rel::Disjoint | Rel::DWithin => String::new(),
         _ => format!(
@@ -439,6 +440,12 @@ impl Join {
                 Some(_) => Err(HttpError(503, crate::TIMED_OUT.to_owned())),
             }
         };
+        // Of one exact test: the sides are read by then.
+        let memory = view
+            .query_memory
+            .filter(|&b| b > 0)
+            .map(|b| usize::try_from(b).unwrap_or(usize::MAX))
+            .or_else(tripletrail::store::memory_limit);
         // The two sides are read at once, each with half of the request's query memory, and
         // each holds at most that much (or [`MAX_SIDE_BYTES`]) of terms.
         let view = view.share(2);
@@ -481,7 +488,12 @@ impl Join {
                         continue;
                     };
                     bytes += term_bytes(&f) + term_bytes(&w) + PLACED_BYTES;
-                    placed.push((f, w, widened(r, widen)));
+                    let r = if self.rel == Rel::DWithin && r.width() > 180.0 {
+                        widened(r, 1.0)
+                    } else {
+                        widened(r, widen)
+                    };
+                    placed.push((f, w, r));
                     if placed.len() > MAX_JOINED || bytes > side_bytes {
                         return Ok(None);
                     }
@@ -529,6 +541,7 @@ impl Join {
                     Some(Term::Literal(l)) if l.value() == "true"),
             }
         };
+        let limits = limits(deadline, memory);
         let mut matched: Vec<&Term> = Vec::new();
         let mut done: std::collections::HashSet<&Term> = std::collections::HashSet::new();
         let mut candidates = Vec::new();
@@ -553,7 +566,14 @@ impl Join {
                         return true;
                     }
                 }
-                holds(w, bw)
+                limits.run(|| holds(w, bw)).unwrap_or_else(|| {
+                    timed_out = Some(if limits.over_memory() {
+                        over_memory(memory)
+                    } else {
+                        HttpError(503, crate::TIMED_OUT.to_owned())
+                    });
+                    true
+                })
             }) {
                 if let Some(e) = timed_out {
                     return Err(e);
@@ -575,6 +595,23 @@ impl Join {
     }
 }
 
+/// What an exact test of two geometries keeps to outside a query.
+pub(crate) fn limits(
+    deadline: Option<std::time::Instant>,
+    memory: Option<usize>,
+) -> tripletrail::geo::Limits {
+    let past = move |d| -> tripletrail::geo::cancel::Check {
+        std::sync::Arc::new(move || std::time::Instant::now() >= d)
+    };
+    tripletrail::geo::Limits::new(deadline.map(past), memory)
+}
+
+/// The answer of a test past `memory`, as of a query with it.
+pub(crate) fn over_memory(memory: Option<usize>) -> HttpError {
+    use tripletrail::oxigraph::sparql::QueryEvaluationError::MemoryLimit;
+    HttpError(503, MemoryLimit(memory.unwrap_or(usize::MAX)).to_string())
+}
+
 /// The bytes of a term's text.
 fn term_bytes(term: &Term) -> usize {
     match term {
@@ -591,25 +628,34 @@ fn boxes_meet(a: &geo::Rect<f64>, b: &geo::Rect<f64>) -> bool {
         && b.min().y <= a.max().y
 }
 
-/// `r` widened by `metres` on every side, a little more than the metres (as [`widened_box`]),
-/// and 1% more for projected CRSs whose metres are a little short of the ground's.
+/// `r` widened by `metres` on every side, a little more than the metres, and 1% more for
+/// projected CRSs whose metres are a little short of the ground's.
 fn widened(r: geo::Rect<f64>, metres: f64) -> geo::Rect<f64> {
     if metres <= 0.0 {
         return r;
     }
+    let ((mut x1, mut x2), (y1, y2)) = grown_by(&r, metres);
+    if x1 < -180.0 || x2 > 180.0 {
+        // What is near over the antimeridian is at the other end.
+        (x1, x2) = (-180.0, 180.0);
+    }
+    geo::Rect::new(geo::coord! { x: x1, y: y1 }, geo::coord! { x: x2, y: y2 })
+}
+
+/// The longitudes and latitudes `r` reaches when it grows by `metres`: longitudes past the
+/// antimeridian too, and all of them when `r` is wider than half the world (in metres it may be
+/// a narrow one across the antimeridian).
+fn grown_by(r: &geo::Rect<f64>, metres: f64) -> ((f64, f64), (f64, f64)) {
     let metres = metres * 1.01;
     let dy = metres / 110_000.0;
     let (y1, y2) = ((r.min().y - dy).max(-90.0), (r.max().y + dy).min(90.0));
     let widest = y1.abs().max(y2.abs());
-    let dx = if widest >= 89.0 {
+    let dx = if widest >= 89.0 || r.width() > 180.0 {
         360.0
     } else {
         metres / (110_000.0 * widest.to_radians().cos())
     };
-    geo::Rect::new(
-        geo::coord! { x: (r.min().x - dx).max(-180.0), y: y1 },
-        geo::coord! { x: (r.max().x + dx).min(180.0), y: y2 },
-    )
+    ((r.min().x - dx, r.max().x + dx), (y1, y2))
 }
 
 /// The other layer's boxes in a grid of cells, each box in the cells it covers; a box over
@@ -773,16 +819,10 @@ fn widened_box(g: &geo::Geometry<f64>, metres: f64) -> String {
     let Some(r) = g.bounding_rect() else {
         return "POLYGON EMPTY".to_owned();
     };
-    // A degree of latitude is at least 110,574 m, and of longitude that times the cosine.
-    let dy = metres / 110_000.0;
-    let (y1, y2) = ((r.min().y - dy).max(-90.0), (r.max().y + dy).min(90.0));
-    let widest = y1.abs().max(y2.abs());
-    let dx = if widest >= 89.0 {
-        360.0
-    } else {
-        metres / (110_000.0 * widest.to_radians().cos())
+    let ((x1, y1), (x2, y2)) = {
+        let r = widened(r, metres);
+        (r.min().x_y(), r.max().x_y())
     };
-    let (x1, x2) = ((r.min().x - dx).max(-180.0), (r.max().x + dx).min(180.0));
     format!("POLYGON(({x1} {y1}, {x2} {y1}, {x2} {y2}, {x1} {y2}, {x1} {y1}))")
 }
 
@@ -795,6 +835,17 @@ mod tests {
         assert_eq!(Rel::parse("").unwrap(), Rel::Intersects);
         assert_eq!(Rel::parse(" DWithin ").unwrap(), Rel::DWithin);
         assert!(Rel::parse("near").is_err());
+    }
+
+    #[test]
+    fn a_box_at_the_antimeridian_reaches_the_other_side() {
+        let across = |west: f64, east: f64| {
+            let r = widened(geo::Rect::new((west, 10.0), (east, 11.0)), 1000.0);
+            (r.min().x, r.max().x) == (-180.0, 180.0)
+        };
+        assert!(across(179.0, 179.999));
+        assert!(across(-179.9, 179.9));
+        assert!(!across(-80.0, 80.0));
     }
 
     #[test]

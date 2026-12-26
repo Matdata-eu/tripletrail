@@ -1478,6 +1478,27 @@ pub fn functions() -> Vec<(NamedNode, Func)> {
             _ => None,
         }),
     );
+    // `IRI()` in an update with several `BASE`s is written with it, too (#2175).
+    add(
+        FN,
+        "resolve-uri",
+        func(|a| match a {
+            [relative, base] => {
+                let relative = match relative {
+                    Term::NamedNode(n) => n.as_str(),
+                    Term::Literal(l) if l.datatype() == xsd::STRING => l.value(),
+                    _ => return None,
+                };
+                let base = match base {
+                    Term::NamedNode(n) => n.as_str(),
+                    base => string(base)?,
+                };
+                let base = oxiri::Iri::parse(base).ok()?;
+                string_term(base.resolve(relative).ok()?.into_inner())
+            }
+            _ => None,
+        }),
+    );
     add(
         FN,
         "codepoints-to-string",

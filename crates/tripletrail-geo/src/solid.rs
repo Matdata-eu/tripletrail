@@ -882,7 +882,6 @@ pub(crate) fn kept_axes(k: usize) -> (usize, usize) {
 /// Triangles covering a planar polygon (with holes), oriented as the polygon. A triangle
 /// is returned as it is; others are triangulated (constrained Delaunay) in their plane.
 pub(crate) fn triangulate(p: &Patch) -> Vec<[P3; 3]> {
-    use geo::TriangulateDelaunay;
     use std::collections::HashMap;
     if p.len() == 1 && p[0].len() == 4 {
         return vec![[p[0][0], p[0][1], p[0][2]]];
@@ -908,8 +907,8 @@ pub(crate) fn triangulate(p: &Patch) -> Vec<[P3; 3]> {
     };
     let ext = ring2(&p[0], &mut lift);
     let holes = p[1..].iter().map(|r| ring2(r, &mut lift)).collect();
-    let poly = geo::Polygon::new(ext, holes);
-    let Ok(tris) = poly.constrained_triangulation(Default::default()) else {
+    let poly = geo::MultiPolygon(vec![geo::Polygon::new(ext, holes)]);
+    let Some(tris) = crate::triangles::of_area(&poly) else {
         return Vec::new();
     };
     // A point the triangulation added lies in the polygon's plane.

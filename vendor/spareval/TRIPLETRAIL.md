@@ -169,6 +169,24 @@ version the rest of the workspace uses).
    a key and a variable made by `BIND` looked its triple patterns up for each row (#494), also
    when the variable's value is shared by thousands of rows and the key by a few. It asks
    `sparopt::hash_join_is_cheaper` first.
+28. **An error is not the end of the rows** (#2342, `src/eval.rs`): `OFFSET` skips rows only, and
+   passes the first error on; it skipped a timeout or the memory limit too, and the query then had
+   no rows. An error in the pattern of an `EXISTS` ends the query (`CancellationToken::fail`,
+   given out by `Refusing`), where it counted as a row, and so does any error of the right side
+   of a `MINUS`, where only the limits did.
+29. **A `SERVICE` call that ended with its query did not fail** (`src/eval.rs`): the query ends as
+   cancelled, also with `SILENT`, which stands for a call that failed.
+30. **What a custom aggregate keeps counts against the memory limit** (`src/lib.rs`,
+   `AggregateFunctionAccumulator::held_bytes`; `src/eval.rs`, `CustomAccumulator`): an
+   accumulator says how much it holds, 0 unless it is written to, and the growth after each
+   value counts as the values of the built-in aggregates do. The triples a `CONSTRUCT`
+   remembers to leave out repeated ones take a quarter of the limit at most
+   (`ConstructIterator::emitted_bytes`).
+31. **What a custom function may hold** (enterprise #288, `src/eval.rs`):
+   `custom_function_call_memory` tells a function how much of its query's memory limit is left,
+   and `custom_function_call_holds_too_much` ends the query with `MemoryLimit` for it.
+   The last step of a custom aggregate is such a call too. A stopped query makes no more
+   calls, and `VALUES` asks whether to stop each time it is read.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

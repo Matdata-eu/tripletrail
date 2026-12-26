@@ -37,7 +37,7 @@
 use crate::Basemap;
 use crate::branding::{Branding, Image, checked_url, one_line, parse_color};
 use serde_json::{Value, json};
-use yaml_rust2::{Yaml, YamlLoader};
+use yaml_rust2::Yaml;
 
 /// The tools of a dataset in the app, in the order of its header.
 pub(crate) const TOOLS: [&str; 7] = [
@@ -83,7 +83,7 @@ const KEYS: [&str; 9] = [
 impl ToolsConfig {
     /// Reads `text` (YAML, or JSON), over the server's `branding`.
     pub fn parse(text: &str, branding: &Branding) -> Result<ToolsConfig, String> {
-        let docs = YamlLoader::load_from_str(text).map_err(|e| format!("--tools-config: {e}"))?;
+        let docs = tripletrail_fx::load_yaml(text).map_err(|e| format!("--tools-config: {e}"))?;
         let doc = docs.into_iter().next().unwrap_or(Yaml::Null);
         let map = match doc {
             Yaml::Hash(map) => map,
