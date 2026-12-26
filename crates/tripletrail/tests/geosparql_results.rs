@@ -129,6 +129,9 @@ fn a_shared_border_has_a_length() {
             "PREFIX st: <http://w3id.org/tripletrail/st#>
              SELECT ?x {{ BIND(st:ST_Length({f}({a}, {b})) AS ?x) }}"
         ));
-        assert!(r.starts_with("\"15\"") || r.starts_with("\"15.0"), "{f}: {r}");
+        assert!(
+            r.starts_with("\"15\"") || r.starts_with("\"15.0"),
+            "{f}: {r}"
+        );
     }
 }

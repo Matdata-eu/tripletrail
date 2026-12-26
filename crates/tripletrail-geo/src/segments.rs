@@ -5,7 +5,7 @@
 
 use crate::fast::{Position, Prepared};
 use geo::line_intersection::{LineIntersection, line_intersection};
-use geo::{BoundingRect, Coord, Distance, Euclidean, Line, LineString, Point};
+use geo::{BoundingRect, Coord, Distance, Euclidean, Intersects, Line, LineString, Point, Rect};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 use std::collections::HashSet;
@@ -113,7 +113,10 @@ pub(crate) struct Segments {
 
 impl Segments {
     pub(crate) fn new<'a>(lines: impl IntoIterator<Item = &'a LineString<f64>>) -> Self {
-        let all: Vec<Line<f64>> = lines.into_iter().flat_map(LineString::lines).collect();
+        Self::of(lines.into_iter().flat_map(LineString::lines).collect())
+    }
+
+    fn of(all: Vec<Line<f64>>) -> Self {
         let tree = (all.len() > SCANNED).then(|| {
             RTree::bulk_load(
                 all.iter()
@@ -149,11 +152,11 @@ impl Segments {
         }
     }
 
-    /// The segments within `tolerance` of `p`.
-    fn close_to(&self, p: Coord<f64>, tolerance: f64) -> Vec<Line<f64>> {
+    /// Whether a segment comes within `tolerance` of `p`.
+    pub(crate) fn within(&self, p: Coord<f64>, tolerance: f64) -> bool {
         let close = |l: &Line<f64>| Euclidean.distance(l, &Point(p)) <= tolerance;
         match &self.tree {
-            None => self.all.iter().copied().filter(close).collect(),
+            None => self.all.iter().any(close),
             Some(tree) => {
                 let by = Coord {
                     x: tolerance,
@@ -161,30 +164,9 @@ impl Segments {
                 };
                 let near = AABB::from_corners((p - by).into(), (p + by).into());
                 tree.locate_in_envelope_intersecting(near)
-                    .map(|found| self.all[found.data])
-                    .filter(close)
-                    .collect()
+                    .any(|found| close(&self.all[found.data]))
             }
         }
-    }
-
-    /// Whether a segment comes within `tolerance` of `p`.
-    pub(crate) fn within(&self, p: Coord<f64>, tolerance: f64) -> bool {
-        !self.close_to(p, tolerance).is_empty()
-    }
-
-    /// The place within `tolerance` of `p` where two segments cross or touch.
-    pub(crate) fn crossing_near(&self, p: Coord<f64>, tolerance: f64) -> Option<Coord<f64>> {
-        let close = self.close_to(p, tolerance);
-        close.iter().enumerate().find_map(|(i, s)| {
-            close[i + 1..].iter().find_map(|t| {
-                match line_intersection(*s, *t)? {
-                    LineIntersection::SinglePoint { intersection, .. } => Some(intersection),
-                    LineIntersection::Collinear { .. } => None,
-                }
-                .filter(|c| Euclidean.distance(&Point(*c), &Point(p)) <= tolerance)
-            })
-        })
     }
 
     /// The stretches of `s` that lie on segments which `counts` accepts, by number and segment.
@@ -271,8 +253,19 @@ pub(crate) struct Touching {
     pub(crate) points: Vec<Coord<f64>>,
 }
 
-pub(crate) fn touching(a: &[LineString<f64>], b: &[LineString<f64>]) -> Touching {
-    let edges = Segments::new(b);
+/// `common` is the box both areas lie in.
+pub(crate) fn touching(
+    a: &[LineString<f64>],
+    b: &[LineString<f64>],
+    common: Rect<f64>,
+) -> Touching {
+    let in_common = |s: &Line<f64>| s.bounding_rect().intersects(&common);
+    let edges = Segments::of(
+        b.iter()
+            .flat_map(LineString::lines)
+            .filter(in_common)
+            .collect(),
+    );
     let mut points = Vec::new();
     // Edges in opposite directions have the areas on opposite sides.
     let opposite = |s: Line<f64>, t: Line<f64>| {
@@ -280,6 +273,9 @@ pub(crate) fn touching(a: &[LineString<f64>], b: &[LineString<f64>]) -> Touching
         d.x * e.x + d.y * e.y < 0.0
     };
     let apart = parts(a, |_, s| {
+        if !in_common(&s) {
+            return Vec::new();
+        }
         edges.meeting(s, |_, _, shared| {
             if let LineIntersection::SinglePoint {
                 intersection,
@@ -304,6 +300,53 @@ pub(crate) fn touching(a: &[LineString<f64>], b: &[LineString<f64>]) -> Touching
         lines: without(&apart, &Segments::new(&same)),
         points,
     }
+}
+
+/// The order of coordinates by X, then Y.
+pub(crate) fn by_x_y(a: &Coord<f64>, b: &Coord<f64>) -> std::cmp::Ordering {
+    a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
+}
+
+/// Each of the `rounded` places, in order, with the place within `tolerance` of it where two
+/// edges of `rings` cross or touch; without those that have none.
+pub(crate) fn exact_crossings<'a>(
+    mut rounded: Vec<Coord<f64>>,
+    rings: impl Iterator<Item = &'a LineString<f64>>,
+    tolerance: f64,
+) -> Vec<(Coord<f64>, Coord<f64>)> {
+    rounded.sort_by(by_x_y);
+    rounded.dedup();
+    let mut exact: Vec<Option<Coord<f64>>> = vec![None; rounded.len()];
+    let mut close: Vec<Vec<Line<f64>>> = vec![Vec::new(); rounded.len()];
+    for edge in rings.flat_map(LineString::lines) {
+        let r = edge.bounding_rect();
+        let from = rounded.partition_point(|c| c.x < r.min().x - tolerance);
+        for (i, c) in rounded.iter().enumerate().skip(from) {
+            if c.x > r.max().x + tolerance {
+                break;
+            }
+            if exact[i].is_some()
+                || c.y < r.min().y - tolerance
+                || c.y > r.max().y + tolerance
+                || Euclidean.distance(&edge, &Point(*c)) > tolerance
+            {
+                continue;
+            }
+            exact[i] = close[i].iter().find_map(|other| {
+                match line_intersection(edge, *other)? {
+                    LineIntersection::SinglePoint { intersection, .. } => Some(intersection),
+                    LineIntersection::Collinear { .. } => None,
+                }
+                .filter(|at| Euclidean.distance(&Point(*at), &Point(*c)) <= tolerance)
+            });
+            close[i].push(edge);
+        }
+    }
+    rounded
+        .into_iter()
+        .zip(exact)
+        .filter_map(|(c, at)| Some((c, at?)))
+        .collect()
 }
 
 /// Lines cut at the edges of an area.

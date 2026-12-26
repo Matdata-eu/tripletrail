@@ -14,6 +14,7 @@ use crate::literal::Geom;
 use crate::segments::{self, Segments, clip, key};
 use geo::orient::Direction;
 use geo::{BooleanOps, BoundingRect, Coord, Geometry, GeometryCollection, Intersects, LineString};
+use geo::{CoordsIter, MapCoordsInPlace};
 use geo::{MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -214,6 +215,23 @@ impl Out {
     }
 }
 
+/// `v`, or the ordinate of `inputs` nearest to it when that is within `tolerance`.
+fn snapped<T>(v: f64, inputs: &[T], of: impl Fn(&T) -> f64, sorted: bool, tolerance: f64) -> f64 {
+    let nearer = |best: (f64, f64), i: &T| {
+        let d = (of(i) - v).abs();
+        if d < best.0 { (d, of(i)) } else { best }
+    };
+    let none = (f64::INFINITY, v);
+    let nearest = if sorted {
+        let i = inputs.partition_point(|x| of(x) < v);
+        let around = i.saturating_sub(1)..(i + 1).min(inputs.len());
+        inputs[around].iter().fold(none, nearer)
+    } else {
+        inputs.iter().fold(none, nearer)
+    };
+    if nearest.0 <= tolerance { nearest.1 } else { v }
+}
+
 /// The result of a boolean operation on areas, cleaned up. `geo`'s boolean operations work
 /// on integers scaled to the inputs' extent, which moves a vertex by up to about
 /// extent / 2^31 (`-83.6` came back as `-83.60000000018627`): each ordinate that close to an
@@ -225,18 +243,18 @@ fn tidy_areas(
     a: &MultiPolygon<f64>,
     b: &MultiPolygon<f64>,
 ) -> Vec<Polygon<f64>> {
-    // The inputs' ordinates and their extent.
+    // The inputs' vertices, also by ordinate, and their extent.
     let rings = || {
         a.0.iter()
             .chain(&b.0)
             .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()))
     };
     let n: usize = rings().map(|r| r.0.len()).sum();
-    let (mut xs, mut ys) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    let (mut by_x, mut ys) = (Vec::with_capacity(n), Vec::with_capacity(n));
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for r in rings() {
         for c in &r.0 {
-            xs.push(c.x);
+            by_x.push(*c);
             ys.push(c.y);
             lo = [lo[0].min(c.x), lo[1].min(c.y)];
             hi = [hi[0].max(c.x), hi[1].max(c.y)];
@@ -252,43 +270,40 @@ fn tidy_areas(
             .sum();
     let sorted = out * n > 1024;
     if sorted {
-        xs.sort_unstable_by(f64::total_cmp);
+        by_x.sort_unstable_by(|c, d| c.x.total_cmp(&d.x));
         ys.sort_unstable_by(f64::total_cmp);
     }
-    let snap = |v: &mut f64, inputs: &[f64]| {
-        let nearest = if sorted {
-            let i = inputs.partition_point(|&x| x < *v);
-            [i.wrapping_sub(1), i]
-                .into_iter()
-                .filter_map(|k| inputs.get(k))
-                .fold((f64::INFINITY, *v), |best, &x| {
-                    let d = (x - *v).abs();
-                    if d < best.0 { (d, x) } else { best }
-                })
+    let snap_x = |v: &mut f64| *v = snapped(*v, &by_x, |c| c.x, sorted, tolerance);
+    let snap_y = |v: &mut f64| *v = snapped(*v, &ys, |y| *y, sorted, tolerance);
+    let is_input = |c: Coord<f64>| {
+        let same_x = if sorted {
+            let from = by_x.partition_point(|d| d.x < c.x);
+            let to = from + by_x[from..].partition_point(|d| d.x <= c.x);
+            &by_x[from..to]
         } else {
-            inputs.iter().fold((f64::INFINITY, *v), |best, &x| {
-                let d = (x - *v).abs();
-                if d < best.0 { (d, x) } else { best }
-            })
+            &by_x[..]
         };
-        if nearest.0 <= tolerance {
-            *v = nearest.1;
-        }
+        same_x.contains(&c)
     };
-    let vertices: HashSet<[u64; 2]> = rings().flat_map(|r| &r.0).map(|c| key(*c)).collect();
-    let edges = std::cell::LazyCell::new(|| Segments::new(rings()));
-    // Snapped, without repeated vertices, wound clockwise (`cw`) or counter-clockwise.
-    let tidy = |r: &mut LineString<f64>, cw: bool| {
-        for c in &mut r.0 {
-            snap(&mut c.x, &xs);
-            snap(&mut c.y, &ys);
-            // A new vertex is where two edges cross, rounded.
-            if !vertices.contains(&key(*c))
-                && let Some(crossing) = edges.crossing_near(*c, tolerance)
-            {
-                *c = crossing;
+    m.map_coords_in_place(|mut c| {
+        snap_x(&mut c.x);
+        snap_y(&mut c.y);
+        c
+    });
+    // The other vertices are where two edges cross, rounded.
+    let crossings: Vec<Coord<f64>> = m.coords_iter().filter(|c| !is_input(*c)).collect();
+    if !crossings.is_empty() {
+        let exact = segments::exact_crossings(crossings, rings(), tolerance);
+        m.map_coords_in_place(|c| {
+            let at = exact.partition_point(|(rounded, _)| segments::by_x_y(rounded, &c).is_lt());
+            match exact.get(at) {
+                Some((rounded, exact)) if *rounded == c => *exact,
+                _ => c,
             }
-        }
+        });
+    }
+    // Without repeated vertices, wound clockwise (`cw`) or counter-clockwise.
+    let tidy = |r: &mut LineString<f64>, cw: bool| {
         r.0.dedup();
         // Twice the signed area (shoelace): positive for counter-clockwise.
         let area: f64 =
@@ -438,7 +453,7 @@ fn cut_near<'m>(m: &'m MultiPolygon<f64>, other: &MultiPolygon<f64>) -> Cow<'m, 
     Cow::Owned(MultiPolygon(polygons.collect()))
 }
 
-/// The area both cover, and the lines and points where they only touch.
+/// The area both cover, the lines where they only touch, and the points where their edges meet.
 fn shared_areas(x: &MultiPolygon<f64>, y: &MultiPolygon<f64>, out: &mut Out) {
     let (Some(rx), Some(ry)) = (x.bounding_rect(), y.bounding_rect()) else {
         return;
@@ -446,32 +461,41 @@ fn shared_areas(x: &MultiPolygon<f64>, y: &MultiPolygon<f64>, out: &mut Out) {
     if !rx.intersects(&ry) {
         return;
     }
-    let touching = segments::touching(&rings_near(x, ry), &rings_near(y, rx));
+    let (low, high) = (rx.min(), rx.max());
+    let common = Rect::new(
+        Coord {
+            x: low.x.max(ry.min().x),
+            y: low.y.max(ry.min().y),
+        },
+        Coord {
+            x: high.x.min(ry.max().x),
+            y: high.y.min(ry.max().y),
+        },
+    );
+    let touching = segments::touching(&rings_near(x, ry), &rings_near(y, rx), common);
     let (cut_x, cut_y) = (cut_near(x, y), cut_near(y, x));
     out.areas = tidy_areas(cut_x.intersection(&*cut_y), &cut_x, &cut_y);
     out.lines = touching.lines;
-    // An edge that ends on the other area's edge is mostly a corner of the area both cover,
-    // whose vertices are rounded: see `tidy_areas`.
-    let size = |r: Rect<f64>| r.width().max(r.height());
-    let tolerance = size(rx).min(size(ry)) * 1e-7;
-    let mut points = touching.points;
-    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    points.dedup();
+    out.points = touching.points.into_iter().map(Point).collect();
+}
+
+/// The points of an intersection that are not on its areas or lines. Its areas have rounded
+/// vertices (see [`tidy_areas`]): `tolerance` is more than that.
+fn points_alone(out: &Out, tolerance: f64) -> Vec<Point<f64>> {
+    let mut points = out.points.clone();
     if points.is_empty() {
-        return;
+        return points;
     }
-    let near = |rings: &Segments, p: Coord<f64>| rings.within(p, tolerance);
-    let edges = Segments::new(
-        out.areas
-            .iter()
-            .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors())),
-    );
-    let lines = Segments::new(&out.lines);
-    out.points = points
-        .into_iter()
-        .filter(|p| !near(&edges, *p) && !near(&lines, *p))
-        .map(Point)
-        .collect();
+    points.sort_by(|a, b| segments::by_x_y(&a.0, &b.0));
+    points.dedup();
+    points.retain(|p| !on_lines(&out.lines, *p));
+    if !out.areas.is_empty() && !points.is_empty() {
+        let rings = out.areas.iter();
+        let rings = rings.flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()));
+        let edges = Segments::new(rings.chain(&out.lines));
+        points.retain(|p| !edges.within(p.0, tolerance));
+    }
+    points
 }
 
 /// `a op b`.
@@ -509,9 +533,10 @@ pub(crate) fn set_operation(op: SetOp, ga: &Geom, gb: &Geom) -> Geometry<f64> {
                     set.in_area(**p) || on_lines(&set.lines, **p) || set.points.contains(p)
                 }));
             }
-            let lines = std::mem::take(&mut out.lines);
-            out.points.retain(|p| !on_lines(&lines, *p));
-            out.lines = lines;
+            let size = |m: &MultiPolygon<f64>| {
+                m.bounding_rect().map_or(0.0, |r| r.width().max(r.height()))
+            };
+            out.points = points_alone(&out, size(x).min(size(y)) * 1e-7);
             return out.geometry(a.dimension.min(b.dimension));
         }
         Difference => {
