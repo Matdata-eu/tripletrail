@@ -772,6 +772,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                     .iter()
                     .map(|e| build_value_evaluator(e, context))
                     .collect::<Result<Vec<_>, _>>()?;
+                let token = context.cancellation_token();
                 Rc::new(move |tuple| {
                     let mut result = String::default();
                     let mut language = None;
@@ -784,6 +785,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         } else {
                             language = Some(e_language)
                         }
+                        // tripletrail: a chain of `CONCAT`s doubles a text at each step.
+                        fits(token.as_ref(), result.len() + value.len()).then_some(())?;
                         result += &value
                     }
                     Some(build_plain_literal(result, language.flatten()))
@@ -830,6 +833,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
             Function::Replace => {
                 let arg = build_value_evaluator(&parameters[0], context)?;
                 let replacement = build_value_evaluator(&parameters[2], context)?;
+                let token = context.cancellation_token();
                 if let Some(regex) =
                     compile_static_pattern_if_exists(&parameters[1], parameters.get(3))
                 {
@@ -839,7 +843,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                             return None;
                         };
                         Some(build_plain_literal(
-                            match regex_replace(&regex, &text, &replacement)? {
+                            match replace(token.as_ref(), &regex, &text, &replacement)? {
                                 Cow::Owned(replaced) => replaced,
                                 Cow::Borrowed(_) => text,
                             },
@@ -870,7 +874,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                             return None;
                         };
                         Some(build_plain_literal(
-                            match regex_replace(&regex, &text, &replacement)? {
+                            match replace(token.as_ref(), &regex, &text, &replacement)? {
                                 Cow::Owned(replaced) => replaced,
                                 Cow::Borrowed(_) => text,
                             },
@@ -904,8 +908,10 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
             }
             Function::EncodeForUri => {
                 let ltrl = build_value_evaluator(&parameters[0], context)?;
+                let token = context.cancellation_token();
                 Rc::new(move |tuple| {
                     let (ltlr, _) = to_string_and_language(ltrl(tuple)?)?;
+                    fits(token.as_ref(), encoded_len(&ltlr)).then_some(())?;
                     let mut result = Vec::with_capacity(ltlr.len());
                     for c in ltlr.bytes() {
                         match c {
@@ -1425,8 +1431,16 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         // (`xsd:long(...)` gives an `xsd:long`), see `from_literal_as_written`.
                         let result = crate::eval::with_custom_function_call(token.as_ref(), || {
                             function(&args)
-                        });
-                        Some(match result? {
+                        })?;
+                        // tripletrail: a function that did not ask before
+                        // ([`crate::custom_function_value_fits`]).
+                        let bytes = match &result {
+                            Term::Literal(literal) => literal.value().len(),
+                            Term::NamedNode(iri) => iri.as_str().len(),
+                            _ => 0,
+                        };
+                        fits(token.as_ref(), bytes).then_some(())?;
+                        Some(match result {
                             Term::Literal(literal) => {
                                 ExpressionTerm::from_literal_as_written(literal)
                             }
@@ -1856,6 +1870,41 @@ fn to_argument_compatible_strings(
 /// group number or name, a group the pattern does not have, or a `\` at the end is an error
 /// (`None`), but only when the pattern matches, as in Jena.
 pub fn regex_replace<'t>(regex: &Regex, text: &'t str, replacement: &str) -> Option<Cow<'t, str>> {
+    regex_replace_within(regex, text, replacement, &|_| true)
+}
+
+/// tripletrail: whether a query may have a value of `bytes` ([`crate::CancellationToken`]).
+fn fits(token: Option<&crate::CancellationToken>, bytes: usize) -> bool {
+    token.is_none_or(|token| token.fits(bytes))
+}
+
+fn replace<'t>(
+    token: Option<&crate::CancellationToken>,
+    regex: &Regex,
+    text: &'t str,
+    replacement: &str,
+) -> Option<Cow<'t, str>> {
+    regex_replace_within(regex, text, replacement, &|bytes| fits(token, bytes))
+}
+
+/// tripletrail: the bytes of `text` percent-encoded by `ENCODE_FOR_URI`.
+fn encoded_len(text: &str) -> usize {
+    text.bytes()
+        .map(|c| match c {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => 1,
+            _ => 3,
+        })
+        .sum()
+}
+
+/// [`regex_replace`], which stops with `None` once `fits` says that a result of so many bytes
+/// is too long: every match may put the whole text, or a long replacement, in the result.
+pub fn regex_replace_within<'t>(
+    regex: &Regex,
+    text: &'t str,
+    replacement: &str,
+    fits: &dyn Fn(usize) -> bool,
+) -> Option<Cow<'t, str>> {
     let mut matches = regex.captures_iter(text).peekable();
     if matches.peek().is_none() {
         return Some(Cow::Borrowed(text));
@@ -1867,14 +1916,12 @@ pub fn regex_replace<'t>(regex: &Regex, text: &'t str, replacement: &str) -> Opt
         let whole = captures.get(0)?;
         out.push_str(&text[last..whole.start()]);
         for piece in &pieces {
-            match piece {
-                ReplacementPiece::Text(t) => out.push_str(t),
-                ReplacementPiece::Group(g) => {
-                    if let Some(m) = captures.get(*g) {
-                        out.push_str(m.as_str());
-                    }
-                }
-            }
+            let piece = match piece {
+                ReplacementPiece::Text(t) => t.as_str(),
+                ReplacementPiece::Group(g) => captures.get(*g).map_or("", |m| m.as_str()),
+            };
+            fits(out.len() + piece.len()).then_some(())?;
+            out.push_str(piece);
         }
         last = whole.end();
     }
