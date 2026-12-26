@@ -46,6 +46,10 @@ itself (#1444); these changes are what it still lacks:
    `src/parser.rs`): each element is read with what those around it declare, so the time grew
    with the square of the depth.
 
+10. **Names may not be written out to too much** (`written` in `src/parser.rs`): namespaces, base
+    addresses, languages and entities are in a document once and in each name made from them again.
+    They count each time, as in Turtle (`oxttl::written`), also where an XML literal declares them.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxrdfxml: copy it over `src/`, apply the `tripletrail:` changes again (drop
