@@ -160,7 +160,7 @@ impl Surface {
                         )
                     }
                     1 => Geometry::MultiPolygon(MultiPolygon(polys)),
-                    _ => Geometry::MultiPolygon(geo::algorithm::unary_union(&polys)),
+                    _ => Geometry::MultiPolygon(crate::setops::dissolve(&polys)),
                 }
             }
         }

@@ -14,7 +14,7 @@ use tripletrail::oxigraph::model::{BlankNode, NamedOrBlankNode, Term, Triple};
 use tripletrail::oxigraph::model::{GraphName, NamedNode, Quad};
 use tripletrail::oxigraph::sparql::QueryResults;
 use tripletrail::oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSerializer};
-use tripletrail_server::rdf_formats::{Format, QuadWriter, extension_of, read_file};
+use tripletrail_server::rdf_formats::{Format, QuadWriter, extension_of, read_error, read_file};
 
 /// Where the data comes from: a dataset on disk, or files loaded in memory.
 pub(crate) struct Source<'a> {
@@ -22,9 +22,37 @@ pub(crate) struct Source<'a> {
     pub dataset: &'a str,
     pub store: StoreKind,
     pub data: &'a [PathBuf],
+    /// `--base`: what relative IRIs in the files are resolved against.
+    pub base: Option<&'a str>,
     pub union_default_graph: bool,
     /// `--text-properties`: IRIs of more properties for full-text search to index.
     pub text_properties: &'a [String],
+}
+
+/// The base IRI of the files this command reads (`--base`): one command has one.
+static BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Has the files that this command reads from now on resolve their relative IRIs against `base`
+/// (#2254).
+pub(crate) fn set_base(base: Option<String>) -> Result<()> {
+    if let Some(base) = base {
+        let _ = RdfParser::from_format(RdfFormat::Turtle)
+            .with_base_iri(&*base)
+            .map_err(|e| format!("--base {base:?}: {e}"))?;
+        let _ = BASE.set(base);
+    }
+    Ok(())
+}
+
+/// A parser of a file that this command reads, with its `--base`.
+pub(crate) fn rdf_parser(format: RdfFormat) -> std::result::Result<RdfParser, String> {
+    let parser = RdfParser::from_format(format);
+    match BASE.get() {
+        Some(base) => parser
+            .with_base_iri(base)
+            .map_err(|e| format!("--base: {e}")),
+        None => Ok(parser),
+    }
 }
 
 impl Source<'_> {
@@ -37,6 +65,7 @@ impl Source<'_> {
         {
             return Err(format!("no dataset {:?} in {}", self.dataset, dir.display()).into());
         }
+        set_base(self.base.map(str::to_owned))?;
         let engine = open(self.location, self.dataset, self.store)?;
         let several = self.data.len() > 1;
         for (i, file) in self.data.iter().enumerate() {
@@ -293,6 +322,7 @@ pub(crate) fn dump(
         dataset,
         store,
         data: &[],
+        base: None,
         union_default_graph: false,
         text_properties: &[],
     };
@@ -449,9 +479,13 @@ pub(crate) fn convert(c: &Convert) -> Result<()> {
         match error {
             Some(e) if c.validate || c.count => {
                 failed += 1;
+                let e = read_error(e, "--base IRI");
                 println!("{}: {e}", input.display());
             }
-            Some(e) => return Err(format!("{}: {e}", input.display()).into()),
+            Some(e) => {
+                let e = read_error(e, "--base IRI");
+                return Err(format!("{}: {e}", input.display()).into());
+            }
             None if c.count => println!("{}: {n} {}", input.display(), plural(n, "triple")),
             None if c.validate => {
                 println!("{}: valid, {n} {}", input.display(), plural(n, "triple"));
@@ -484,16 +518,12 @@ fn plural(n: usize, word: &str) -> String {
 /// document, as Jena reads them).
 fn load_scoped(engine: &Engine, path: &Path, i: usize) -> Result<()> {
     let mut error = None;
-    let quads = read_file(
-        input_format_of(path)?,
-        |f| Ok(RdfParser::from_format(f)),
-        path,
-    )?
-    .map_while(|q| q.map_err(|e| error = Some(e)).ok())
-    .map(|q| scoped(q, i));
+    let quads = read_file(input_format_of(path)?, rdf_parser, path)?
+        .map_while(|q| q.map_err(|e| error = Some(e)).ok())
+        .map(|q| scoped(q, i));
     engine.load_quads(quads)?;
     match error {
-        Some(e) => Err(format!("{}: {e}", path.display()).into()),
+        Some(e) => Err(format!("{}: {}", path.display(), read_error(e, "--base IRI")).into()),
         None => Ok(()),
     }
 }

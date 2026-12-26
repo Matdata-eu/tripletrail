@@ -25,7 +25,7 @@ window.TripleTrailShapes = (function () {
   const page = () => document.getElementById("page-shapes");
   const fill = (node, ...children) => node.replaceChildren(...children.flat().filter((c) => c != null && c !== false));
   const base = (ds) => "/$/datasets/" + encodeURIComponent(ds) + "/shapes";
-  const short = (iri) => (iri || "").replace(/^.*[/#:]/, "") || iri;
+  const short = (iri) => { const n = (iri || "").replace(/^.*[/#:]/, ""); try { return decodeURIComponent(n) || iri; } catch (e) { return n || iri; } };
   /**
    * A shape's label or name, else the last part of its IRI: several shapes can target one class
    * (#2089). The IRI of a generated shape is made from its class, whose name it gets.

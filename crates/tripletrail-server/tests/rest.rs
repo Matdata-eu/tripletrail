@@ -1295,6 +1295,152 @@ fn records_in_named_graphs_are_written_where_they_are() {
     assert_eq!(send("PATCH", &one, Some(&json!([1]))).0, 400);
 }
 
+/// The classes' descriptions are kept across writes that don't change them (#2245), and never
+/// answer for one that does: after each write, the answers of a server that kept them are those
+/// of one that has just started on the same data.
+#[test]
+fn a_write_after_a_write_sees_what_it_changed() {
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data().as_bytes()).unwrap();
+    let base = start(engine);
+    let api = format!("{base}/kg/api/v1");
+    let id = |name: &str| format!("http%3A%2F%2Fexample.com%2F{name}");
+    let station = |name: &str| format!("{api}/Station/{}", id(name));
+    let as_new = |step: &str| {
+        let dump = ureq::get(&format!("{base}/kg/data"))
+            .set("Accept", "application/n-quads")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::NQuads, dump.as_bytes()).unwrap();
+        let other = start(engine);
+        for path in [
+            "Station?limit=100",
+            "Operator",
+            "Platform?limit=100",
+            "Yard",
+        ] {
+            let kept = raw(&format!("{api}/{path}")).2.replace(&base, "");
+            let made = raw(&format!("{other}/kg/api/v1/{path}"))
+                .2
+                .replace(&other, "");
+            // Without the blank nodes' names, which a load gives anew.
+            let plain = |text: &str| -> Value {
+                let value: Value = serde_json::from_str(text).unwrap();
+                fn strip(v: &mut Value) {
+                    match v {
+                        Value::Object(o) => {
+                            o.retain(|_, v| !v.as_str().is_some_and(|s| s.starts_with("_:")));
+                            o.values_mut().for_each(strip);
+                        }
+                        Value::Array(a) => a.iter_mut().for_each(strip),
+                        _ => {}
+                    }
+                }
+                let mut value = value;
+                strip(&mut value);
+                value
+            };
+            assert_eq!(plain(&kept), plain(&made), "{step}: {path}");
+        }
+    };
+    let patch = |name: &str, body: Value| {
+        let (status, _, answer) = write("PATCH", &station(name), &body);
+        assert_eq!(status, 200, "{body}: {answer}");
+        answer
+    };
+    // Values of the same kind.
+    assert_eq!(patch("s1", json!({ "tracks": 7 }))["tracks"], 7);
+    patch("s1", json!({ "tracks": 8, "country": "NL" }));
+    as_new("values");
+    // A first link to a class the key had none of, then one more value of it.
+    let (status, answer) = send(
+        "PUT",
+        &format!("{api}/Operator/{}", id("o9")),
+        Some(&json!({ "label": "New" })),
+    );
+    assert_eq!(status, 201, "{answer}");
+    patch(
+        "s1",
+        json!({ "hasOperator": { "id": "http://example.com/o9" } }),
+    );
+    as_new("a new record and a link to it");
+    // One value each of a key that had several.
+    for i in 0..12 {
+        let one = json!([{ "id": format!("http://example.com/p{i}a") }]);
+        patch(&format!("s{i}"), json!({ "platform": one }));
+    }
+    as_new("one value each");
+    // The last values of a key.
+    for i in 0..12 {
+        patch(&format!("s{i}"), json!({ "opened": null }));
+    }
+    as_new("no value left");
+    // A new property that a SPARQL update adds is a key for the REST write after it, and a new
+    // class has its records.
+    let update = |text: &str| {
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(text);
+        assert_eq!(r.unwrap().status(), 200);
+    };
+    patch("s2", json!({ "tracks": 9 }));
+    update(
+        "PREFIX ex: <http://example.com/> INSERT DATA { \
+         ex:s2 ex:depth 4 . ex:y1 a ex:Yard ; ex:size 3 }",
+    );
+    assert_eq!(patch("s3", json!({ "depth": 5 }))["depth"], 5);
+    let (status, answer) = send(
+        "PATCH",
+        &format!("{api}/Yard/{}", id("y1")),
+        Some(&json!({ "size": 4 })),
+    );
+    assert_eq!((status, &answer["size"]), (200, &json!(4)), "{answer}");
+    as_new("a SPARQL update between");
+    // The last record of a class: its dataset goes.
+    let (status, _) = send("DELETE", &format!("{api}/Yard/{}", id("y1")), None);
+    assert_eq!(status, 204);
+    assert_eq!(get(&format!("{api}/Yard")).0, 404);
+}
+
+/// A write that only changes a value does not read the whole dataset again (#2245): with
+/// many classes beside it, it takes about as long as with none.
+#[test]
+fn a_write_does_not_take_longer_with_more_classes() {
+    let median = |classes: usize| {
+        let mut ttl = data();
+        for c in 0..classes {
+            for r in 0..20 {
+                ttl.push_str(&format!(
+                    "ex:c{c}r{r} a ex:C{c} ; ex:k{c}a {r} ; ex:k{c}b \"v{r}\" .\n"
+                ));
+            }
+        }
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let base = start(engine);
+        let url = format!("{base}/kg/api/v1/Station/http%3A%2F%2Fexample.com%2Fs1");
+        let mut times: Vec<_> = (0..41)
+            .map(|i| {
+                let started = std::time::Instant::now();
+                let (status, _, answer) = write("PATCH", &url, &json!({ "tracks": 100 + i }));
+                assert_eq!((status, &answer["tracks"]), (200, &json!(100 + i)));
+                started.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        times[times.len() / 2]
+    };
+    let (few, many) = (median(0), median(400));
+    eprintln!("a PATCH: {few:?}, with 400 more classes {many:?}");
+    assert!(
+        many < few * 4 + std::time::Duration::from_millis(5),
+        "{few:?}, {many:?}"
+    );
+}
+
 #[test]
 fn blank_nodes_are_embedded_objects() {
     let ttl = "@prefix ex: <http://example.com/> .\n\
@@ -4206,4 +4352,109 @@ fn a_violation_is_told_in_the_readers_language() {
             }
         }
     }
+}
+
+/// #2212: a delete takes the whole record, also from its other classes and with the geometry that
+/// only it had; what it leaves, the dry run tells.
+#[test]
+fn a_delete_takes_the_whole_record() {
+    let dir = tripletrail_testdir::tempdir("rest-delete-whole");
+    let engine = Engine::new_tripletrail();
+    let wkt = "\"POINT(4.4 50.9)\"^^geo:wktLiteral";
+    let mut ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:hall a ex:Space ; rdfs:label \"Hall\" .\n\
+         ex:door ex:opensTo ex:r1 .\n"
+        .to_owned();
+    // r1 has its own geometry, r2 and r3 share one, r4 has a blank one.
+    for (room, geometry) in [("r1", "ex:g1"), ("r2", "ex:g2"), ("r3", "ex:g2")] {
+        ttl.push_str(&format!(
+            "ex:{room} a ex:Space, ex:Room ; rdfs:label \"{room}\" ; geo:hasGeometry {geometry} .\n\
+             {geometry} a geo:Geometry ; geo:asWKT {wkt} .\n"
+        ));
+    }
+    ttl.push_str(&format!(
+        "ex:r4 a ex:Space, ex:Room ; rdfs:label \"r4\" ; geo:hasGeometry [ a geo:Geometry ; geo:asWKT {wkt} ] .\n\
+         ex:k1 a ex:Space, ex:Kitchen ; rdfs:label \"k1\" ; ex:area 12 ; ex:floor 1 .\n"
+    ));
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let api = format!("{base}/kg/api/v1");
+    let ask = |query: &str| -> bool {
+        let r = ureq::get(&format!("{base}/kg/query"))
+            .query(
+                "query",
+                &format!("PREFIX ex: <http://example.com/> ASK {{ {query} }}"),
+            )
+            .set("Accept", "application/sparql-results+json")
+            .call()
+            .unwrap();
+        let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+        v["boolean"].as_bool().unwrap()
+    };
+    let one = |class: &str, id: &str| format!("{api}/{class}/http%3A%2F%2Fexample.com%2F{id}");
+
+    // The whole room: its other type, and the geometry that only it had.
+    let (status, answer) = send("DELETE", &format!("{}?dry=true", one("Room", "r1")), None);
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["referencedBy"], 1);
+    assert!(answer.get("stays").is_none(), "{answer}");
+    assert_eq!(send("DELETE", &one("Room", "r1"), None).0, 204);
+    assert!(!ask("ex:r1 ?p ?o"));
+    assert!(!ask("ex:g1 ?p ?o"));
+    assert_eq!(get(&one("Space", "r1")).0, 404);
+    // A shared geometry stays until its last record goes; a blank one goes with its record.
+    assert_eq!(send("DELETE", &one("Room", "r2"), None).0, 204);
+    assert!(!ask("ex:r2 ?p ?o"));
+    assert!(ask("ex:g2 a ?c"));
+    assert_eq!(send("DELETE", &one("Space", "r3"), None).0, 204);
+    assert!(!ask("ex:g2 ?p ?o"));
+    assert_eq!(send("DELETE", &one("Room", "r4"), None).0, 204);
+    assert!(!ask("?g a <http://www.opengis.net/ont/geosparql#Geometry>"));
+    assert!(ask("ex:hall a ex:Space"));
+
+    // A class whose shape shows only the label: the values it does not show stay, and are told.
+    let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+        @prefix ex: <http://example.com/> .\n\
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+        @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+        ex:KitchenShape a sh:NodeShape ; sh:targetClass ex:Kitchen ; tts:key \"Kitchen\" ;\n\
+          sh:property [ sh:path rdfs:label ] .\n";
+    let saved = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Kitchen.ttl"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .send_string(shape);
+    assert!(saved.is_ok(), "{saved:?}");
+    let stays = json!({ "classes": [{ "class": "http://example.com/Space", "title": "Space" }], "values": 2 });
+    let (status, answer) = send(
+        "DELETE",
+        &format!("{}?dry=true", one("Kitchen", "k1")),
+        None,
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["stays"], stays, "{answer}");
+    let (status, answer) = send(
+        "POST",
+        &format!("{base}/kg/api/batch?dry=true"),
+        Some(
+            &json!({ "operations": [{ "method": "DELETE", "dataset": "Kitchen", "id": "http://example.com/k1" }] }),
+        ),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["results"][0]["stays"], stays, "{answer}");
+    assert_eq!(send("DELETE", &one("Kitchen", "k1"), None).0, 204);
+    assert!(ask("ex:k1 a ex:Space ; ex:area 12 ; ex:floor 1"));
+    assert!(!ask("ex:k1 a ex:Kitchen"));
 }

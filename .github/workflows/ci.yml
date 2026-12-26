@@ -93,6 +93,11 @@ jobs:
       - name: CHANGELOG fragments
         if: github.event_name == 'pull_request'
         run: python3 -I .github/scripts/changelog.py check
+      # The guide and the reference as web pages: no link or `#section` that leads nowhere. Here,
+      # since a change of documentation alone skips the `test` job. Node is the runner's own.
+      - name: Documentation site
+        if: github.event_name == 'pull_request'
+        run: node --test docs/site/test/*.test.mjs
       - id: diff
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then

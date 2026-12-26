@@ -124,7 +124,7 @@
     decimal: "number", double: "number", float: "number", boolean: "yes / no", date: "date",
     dateTime: "date and time", gYear: "year", gYearMonth: "month", string: "text", langString: "text", anyURI: "address",
   };
-  const local = (iri) => String(iri || "").replace(/^.*[#/]/, "");
+  const local = (iri) => { const n = String(iri || "").replace(/^.*[#/]/, ""); try { return decodeURIComponent(n); } catch (e) { return n; } };
 
   /** What a key takes, in words: "whole number · km/h · required". */
   function kindText(p) {
@@ -195,7 +195,7 @@
     const norm = (s) => {
       const t = String(s).trim();
       if (p && p.kind === "boolean") return /^(true|1|yes)$/i.test(t) ? "true" : /^(false|0|no)$/i.test(t) ? "false" : t;
-      if (p && p.kind === "number" && t !== "" && !isNaN(Number(t))) return String(Number(t));
+      if (p && p.kind === "number" && t !== "" && !isNaN(Number(t))) return /\d(?:\.?\d){15}/.test(t) ? t : String(Number(t));
       return t;
     };
     const set = (s) => s.split("|").map(norm).filter(Boolean).sort().join("|");
