@@ -190,7 +190,7 @@ class Engine:
         path: _Path | None = None,
         base_iri: str | None = None,
         to_graph: _AnyGraph | None = None,
-        rename_blank_nodes: bool = False,
+        rename_blank_nodes: bool = True,
         lenient: bool = False,
     ) -> None: ...
     def bulk_load(
@@ -202,7 +202,7 @@ class Engine:
         path: _Path | None = None,
         base_iri: str | None = None,
         to_graph: _AnyGraph | None = None,
-        rename_blank_nodes: bool = False,
+        rename_blank_nodes: bool = True,
         lenient: bool = False,
     ) -> None: ...
     @overload
@@ -231,6 +231,8 @@ class Engine:
     def extend(self, /, quads: Iterable[Quad]) -> None: ...
     def bulk_extend(self, /, quads: Iterable[Quad]) -> None: ...
     def remove(self, /, quad: Quad) -> None: ...
+    @property
+    def _groups_triples(self) -> bool: ...
     def quads_for_pattern(
         self,
         /,

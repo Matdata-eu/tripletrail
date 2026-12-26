@@ -17,6 +17,7 @@ spareval = { version = "0.2.10", features = ["sparql-12"] }
 spargebra = { version = "0.4.9", features = ["sparql-12"] }
 oxiri = "0.2"
 geo = "0.33.1"
+i_overlay = "4.5.2"
 wkt = "0.15.0"
 # Numbers as their text: decimals and big integers in and out of the REST API without loss (#2006).
 serde_json = { version = "1", features = ["arbitrary_precision"] }
@@ -69,9 +70,12 @@ debug = 1
 spargebra = { path = "vendor/spargebra" }
 sparopt = { path = "vendor/sparopt" }
 spareval = { path = "vendor/spareval" }
+oxjsonld = { path = "vendor/oxjsonld" }
 oxrdfxml = { path = "vendor/oxrdfxml" }
 oxttl = { path = "vendor/oxttl" }
 sparesults = { path = "vendor/sparesults" }
+# i_overlay 4.5.2, the overlays behind `geo`: see vendor/i_overlay/TRIPLETRAIL.md.
+i_overlay = { path = "vendor/i_overlay" }
 # tiny_http 0.12, closing the connection after a body that failed half way (#549, see
 # vendor/tiny_http/TRIPLETRAIL.md).
 tiny_http = { path = "vendor/tiny_http" }

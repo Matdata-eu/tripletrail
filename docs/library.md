@@ -8,9 +8,9 @@ going through HTTP. This page covers the Rust API; the Python package has the sa
 
 ### Add it to your project
 
-The crate is not on crates.io: it builds on patched copies of six Oxigraph crates, in `vendor/`.
-Take it from the Git repository, at the tag of a release, and give your project the same six
-patches. Cargo ignores the `[patch]` section of a dependency, so without them the build stops with
+The crate is not on crates.io: it builds on patched copies of seven Oxigraph crates and of `i_overlay`,
+in `vendor/`. Take it from the Git repository, at the tag of a release, and give your project the
+same eight patches. Cargo ignores the `[patch]` section of a dependency, so without them the build stops with
 errors such as ``unresolved import `sparopt::estimate` ``. In `Cargo.toml`:
 
 <!-- library-project: Cargo.toml -->
@@ -25,11 +25,16 @@ spareval = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
 oxrdfxml = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
 oxttl = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
 sparesults = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+# From 1.0.0-rc.1 on. Leave these two out with a 0.7 release, which does not have them.
+oxjsonld = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+i_overlay = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
 ```
 
-- Give all seven lines the same tag. To move to another release, change them all.
+- Give all lines the same tag. To move to another release, change them all. `oxjsonld` and
+  `i_overlay` are patched from 1.0.0-rc.1 on: with a 0.7 release, Cargo finds no such package at
+  the tag, so leave those two lines out.
 - The `[patch]` section belongs in the `Cargo.toml` at the root of your workspace. It replaces
-  these six crates for your whole build, also where you use them, or `oxigraph`, yourself. Use the
+  these crates for your whole build, also where you use them, or `oxigraph`, yourself. Use the
   engine's own `tripletrail::oxigraph` rather than a second `oxigraph` dependency.
 - It needs Rust 1.95 or later. Optional features of the crate: `geoparquet` (GeoParquet import and
   export) and `remote-service` (`SERVICE` to remote endpoints).

@@ -2,6 +2,7 @@
 //! bend sharper than the distance makes, as GEOS draws it.
 
 use crate::segments::{Segments, chosen_parts, once};
+use crate::ticking::{grows, tick};
 use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::{Coord, Line, LineString};
@@ -32,6 +33,7 @@ fn arc(
     }
     let radius = (from.x - centre.x).hypot(from.y - centre.y);
     let pieces = (turn.abs() / STEP + 0.5).floor().max(1.0);
+    grows(out);
     out.push(from);
     for i in 1..pieces as usize {
         let a = start + turn * i as f64 / pieces;
@@ -59,6 +61,7 @@ fn beside(line: &[Coord<f64>], d: f64) -> Vec<Coord<f64>> {
         .collect();
     let mut out = vec![moved[0].start];
     for (i, w) in moved.windows(2).enumerate() {
+        tick();
         let (before, corner, after) = (w[0], line[i + 1], w[1]);
         let (a, b) = (before.delta(), after.delta());
         let back = a.x * b.x + a.y * b.y < 0.0;

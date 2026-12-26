@@ -268,3 +268,25 @@ fn postgres_tls() {
     let refused = encrypted("sslmode=verify-full").unwrap_err();
     assert!(refused.contains("certificate"), "{refused}");
 }
+
+/// A mapping's SQL is cancelled when what the mapping runs for is stopped.
+#[test]
+#[ignore = "needs TRIPLETRAIL_TEST_POSTGRES"]
+fn a_stopped_mapping_cancels_its_sql() {
+    use std::time::{Duration, Instant};
+    use tripletrail_geo::cancel;
+
+    let url = std::env::var("TRIPLETRAIL_TEST_POSTGRES").expect("set TRIPLETRAIL_TEST_POSTGRES");
+    let mapping = r#"@prefix rr: <http://www.w3.org/ns/r2rml#> .
+        <#S> rr:logicalTable [ rr:sqlQuery "SELECT 1 AS id, pg_sleep(60)::text AS s" ] ;
+          rr:subjectMap [ rr:template "http://ex.org/{id}" ; rr:class <http://ex.org/C> ] ."#;
+    let mapping = Mapping::parse_turtle(mapping, Some("http://ex.org/m")).unwrap();
+    let loader = DatabaseLoader::new(MemoryLoader::default(), Some(url));
+    let started = Instant::now();
+    let stopped = std::sync::Arc::new(move || started.elapsed() > Duration::from_millis(500));
+    let made = cancel::scope(Some(cancel::Control::new(stopped)), || {
+        run(&mapping, &loader)
+    });
+    assert!(made.is_err());
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

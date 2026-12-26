@@ -312,7 +312,9 @@ in a mapping is an error unless `yaml.allow-duplicate-keys=true`, which keeps th
 Merge keys (`<<: *base`, from YAML 1.1) are not merged: `<<` is a key like any other, as in
 SPARQL Anything. Infinities and NaN are `"INF"`, `"-INF"` and `"NaN"` as `xsd:double`.
 Aliases may make at most `yaml.max-alias-nodes` nodes in all (100,000 by default), so a
-small file of nested aliases cannot grow into millions of triples.
+small file of nested aliases cannot grow into millions of triples. A long text counts as one node
+more for each 256 bytes. The other YAML files that TripleTrail reads (configuration, pipelines,
+tests, YARRRML mappings) have the same limit, which cannot be raised there.
 
 Archives and folders, as SPARQL Anything: `archive.matches` keeps only the names a regular
 expression matches in full (look-around and back-references are not supported and give an
@@ -355,6 +357,14 @@ cells from column A too, so that each value is under its own header. Numbers are
 without a time zone, as a sheet has none: a time of day is an `xsd:time` (`07:30:00`, which is
 `1899-12-31T07:30:00Z` without the option), a date an `xsd:date`, and a date in a column where some
 date has a time of day an `xsd:dateTime` (`2026-12-26T13:15:00`).
+`spreadsheet.typed-numbers=true` (not in SPARQL Anything) gives the numbers of a column that are all
+whole as `xsd:integer` (`10000001`, not `1.0000001E7`), those of a column with fractions as
+`xsd:decimal`, and as `xsd:double` only where a decimal would lose digits; a header `2026` is then
+`xyz:2026`. It does not change the cells of `spreadsheet.composite-values`.
+
+With `spreadsheet.evaluate-formulas=true`, a formula cell for which the file holds no value is an
+empty cell, and the reader says in which columns there are any: a program that writes a workbook
+without calculating it leaves them so.
 
 `spreadsheet.composite-values=true` makes each cell a container, as SPARQL Anything does:
 the row links to it (by its header key, or by its slot), it is typed by the cell's kind

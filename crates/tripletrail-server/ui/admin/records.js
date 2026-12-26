@@ -30,7 +30,8 @@
 "use strict";
 
 window.TripleTrailRecords = (function () {
-  const VENDOR = "/$/ui/vendor/";
+  // The page names the address of this version's files (#2430).
+  const vendor = (path) => document.documentElement.dataset.assets + "vendor/" + path;
   /** Rows a grid page holds: one of SIZES, the one picked last kept in the browser (#1217). */
   const SIZES = [25, 50, 100, 500];
   const SIZE_KEY = "tripletrail-records-page-size";
@@ -88,7 +89,7 @@ window.TripleTrailRecords = (function () {
       document.head.insertBefore(l, document.querySelector('link[rel="stylesheet"]'));
     }));
   }
-  const tabulator = () => Promise.all([script(VENDOR + "tabulator/tabulator.min.js"), css(VENDOR + "tabulator/tabulator.min.css")]);
+  const tabulator = () => Promise.all([script(vendor("tabulator/tabulator.min.js")), css(vendor("tabulator/tabulator.min.css"))]);
 
   // ---------- the link ----------
   function writeLink() {
@@ -504,7 +505,7 @@ window.TripleTrailRecords = (function () {
           ? ui.fmtNum(out.count) + " of " + ui.fmtNum(all) + (all === 1 ? " record" : " records")
           : ui.fmtNum(out.count) + (out.count === 1 ? " record" : " records");
         // A record without a label goes by its IRI's local name (#1262).
-        const data = out.rows.map((r) => ({ iri: r.iri, _label: r.label || shortName(r.iri), _short: !r.label, ...r.values }));
+        const data = out.rows.map((r) => ({ iri: r.iri, _label: r.label || shortName(r.iri), _short: !r.label, _more: r.moreValues || {}, ...r.values }));
         // Scrolling stops at CAP records, so the page's memory stays bounded.
         const reach = pages ? out.count : Math.min(out.count, CAP);
         return { last_page: Math.max(1, Math.ceil(reach / rows)), data: cells ? cells.loaded(data) : data };
@@ -527,7 +528,11 @@ window.TripleTrailRecords = (function () {
         ...keys.map((p) => ({ title: p.key, titleFormatter: () => document.createTextNode(p.title || p.key),
           field: p.key, headerSort: p.single,
           hozAlign: p.kind === "number" || p.kind === "year" ? "right" : "left",
-          formatter: (cell) => readable(p, cell.getValue()),
+          formatter: (cell) => {
+            const out = readable(p, cell.getValue()), more = moreValues(cell.getRow().getData(), p.key);
+            if (more) out.append(more);
+            return out;
+          },
           ...(cells ? cells.column(p) : {}) })),
       ],
     });
@@ -811,6 +816,11 @@ window.TripleTrailRecords = (function () {
       } else out.append(cellText(x));
     });
     return out;
+  }
+  /** "+2 more" after a cell's values when the record has others (#2419), or null. */
+  function moreValues(row, key) {
+    const n = (row._more || {})[key];
+    return n ? el("span", { class: "muted small records-more-values", title: "The record has " + n + " more. Open it to see them all." }, " +" + n + " more") : null;
   }
   /** A reference or IRI cell: each value a chip that links to its describe page (Ctrl+click describes it). */
   function iriLinks(v) {
