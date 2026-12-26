@@ -1,6 +1,7 @@
 use crate::crs::is_measured_on_the_ground;
 use crate::geosparql11::literal_like;
 use crate::literal::{Crs, Geom, parse_wkt_literal, wkt_literal};
+use crate::vertical::Part;
 use geo::algorithm::dimensions::Dimensions;
 use geo::line_measures::{Distance, Euclidean, Geodesic, InterpolateLine, Length};
 use geo::{
@@ -1463,8 +1464,8 @@ pub fn function_table() -> FunctionTable {
                 let [a] = args else { return None };
                 let g = geom(a)?;
                 let l = as_linestring(&g.geometry)?;
-                let c = if last { l.0.last()? } else { l.0.first()? };
-                Some(wkt_literal(&Geometry::Point(Point(*c)), &g.crs))
+                let n = if last { l.0.len().checked_sub(1)? } else { 0 };
+                crate::vertical::vertex(&g, n)
             }),
         );
     }
@@ -1637,6 +1638,21 @@ pub fn function_table() -> FunctionTable {
             let [a, tol] = args else { return None };
             let g = geom(a)?;
             let tol = num(tol)?;
+            // Seen from above, as other lines are. A ring that would collapse stays.
+            let simplified = crate::vertical::rewritten(&g, |line, part| {
+                if part == Part::Points {
+                    return line.to_vec();
+                }
+                let flat: geo::LineString<f64> = line.iter().map(|p| (p[0], p[1])).collect();
+                let kept = geo::SimplifyIdx::simplify_idx(&flat, tol);
+                if part == Part::Ring && kept.len() < 4 {
+                    return line.to_vec();
+                }
+                kept.into_iter().map(|i| line[i]).collect()
+            });
+            if simplified.is_some() {
+                return simplified;
+            }
             let out = match &g.geometry {
                 Geometry::LineString(l) => Geometry::LineString(l.simplify(tol)),
                 Geometry::MultiLineString(l) => Geometry::MultiLineString(l.simplify(tol)),
@@ -1654,6 +1670,11 @@ pub fn function_table() -> FunctionTable {
             let [a] = args else { return None };
             let g = geom(a)?;
             let mut l = as_linestring(&g.geometry)?.clone();
+            let reversed =
+                crate::vertical::rewritten(&g, |line, _| line.iter().rev().copied().collect());
+            if reversed.is_some() {
+                return reversed;
+            }
             l.0.reverse();
             Some(wkt_literal(&Geometry::LineString(l), &g.crs))
         }),

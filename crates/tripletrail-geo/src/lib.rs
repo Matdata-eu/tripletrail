@@ -43,6 +43,7 @@ mod skeleton;
 mod solid;
 pub mod srs;
 pub mod sync;
+mod vertical;
 mod voronoi;
 mod wkt_out;
 /// Cooperative cancellation, shared with the routing algorithms.

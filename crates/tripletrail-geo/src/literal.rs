@@ -292,33 +292,22 @@ pub(crate) fn with_zm_sources<R>(sources: Vec<Arc<Geom>>, f: impl FnOnce() -> R)
 }
 
 /// The Z and M of all `sources` as one, so that a vertex is looked up once however many there
-/// are: those that every source has, or none.
-pub(crate) fn one_zm_source(sources: Vec<Arc<Geom>>) -> Vec<Arc<Geom>> {
-    if sources.len() < 2 {
-        return sources;
-    }
-    let zms = || sources.iter().filter_map(|g| g.zm.as_deref());
-    let (has_z, has_m) = (zms().all(|z| z.has_z), zms().all(|z| z.has_m));
-    if !has_z && !has_m {
-        return Vec::new();
-    }
+/// are.
+fn one_zm_source(sources: &[Arc<Geom>]) -> Geom {
     let mut values = HashMap::new();
-    for zm in zms() {
+    for zm in sources.iter().filter_map(|g| g.zm.as_deref()) {
         for (at, v) in &zm.values {
             values.entry(*at).or_insert(*v);
         }
     }
     let all = sources.iter().map(|g| g.geometry.clone()).collect();
-    let mut one = Geom::new(
-        Geometry::GeometryCollection(geo::GeometryCollection(all)),
-        sources[0].crs.clone(),
-    );
+    let all = Geometry::GeometryCollection(geo::GeometryCollection(all));
+    let mut one = Geom::new(all, sources[0].crs.clone());
     one.zm = Some(Arc::new(Zm {
-        has_z,
-        has_m,
         values,
+        ..Zm::default()
     }));
-    vec![Arc::new(one)]
+    one
 }
 
 /// Whether a geometry literal may have Z or M ordinates: a `Z`/`M`/`ZM` tag, or more than two
@@ -729,7 +718,8 @@ fn swap_axes(g: &Geometry<f64>) -> Geometry<f64> {
 /// Serialises a geometry as a `geo:wktLiteral` in the given CRS. Inside a function call
 /// whose inputs have Z or M, the result gets them back where its vertices allow (see [`Zm`]).
 pub fn wkt_literal(geometry: &Geometry<f64>, crs: &Crs) -> Term {
-    write_wkt(geometry, crs, recovered_zm(geometry).as_ref())
+    let vertical = ZM_SOURCES.with(|s| crate::vertical::in_order(geometry, crs, &s.borrow()));
+    vertical.unwrap_or_else(|| write_wkt(geometry, crs, recovered_zm(geometry).as_ref()))
 }
 
 /// The Z and M a function's result takes from its inputs.
@@ -930,8 +920,18 @@ const MAX_INTERPOLATED: usize = 1024;
 /// Z and M for the vertices of `geometry` from the input geometries, or `None` if some
 /// vertex matches none of them.
 fn recover_zm(geometry: &Geometry<f64>, sources: &[Arc<Geom>]) -> Option<Zm> {
-    let first = sources.iter().find_map(|s| s.zm.as_deref())?;
-    let (has_z, has_m) = (first.has_z, first.has_m);
+    // What every input has.
+    let zms = || sources.iter().filter_map(|g| g.zm.as_deref());
+    zms().next()?;
+    let (has_z, has_m) = (zms().all(|z| z.has_z), zms().all(|z| z.has_m));
+    (has_z || has_m).then_some(())?;
+    let one;
+    let sources = if sources.len() > 2 {
+        one = [Arc::new(one_zm_source(sources))];
+        &one[..]
+    } else {
+        sources
+    };
     let mut values = HashMap::new();
     let mut misses = 0;
     for c in geometry.coords_iter() {

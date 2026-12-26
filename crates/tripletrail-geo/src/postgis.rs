@@ -8,6 +8,8 @@ use crate::functions::{
 };
 use crate::heights::moved;
 use crate::literal::{Crs, crs_from_iri, wkt_literal};
+use crate::solid::P3;
+use crate::vertical::Part;
 use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geodesic};
 use geo::{
     BooleanOps, BoundingRect, ChaikinSmoothing, Closest, ClosestPoint, Coord, CoordsIter, Geometry,
@@ -257,6 +259,21 @@ pub(crate) fn densify(g: &Geometry<f64>, max: f64) -> Geometry<f64> {
     }
 }
 
+/// [`densify`] with heights: a segment is as long as it is seen from above, as PostGIS has it.
+fn segmentized(line: &[P3], max: f64) -> Vec<P3> {
+    let mut out: Vec<P3> = line.first().copied().into_iter().collect();
+    for w in line.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let parts = ((b[0] - a[0]).hypot(b[1] - a[1]) / max).ceil();
+        for i in 1..parts as usize {
+            let t = i as f64 / parts;
+            out.push([0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t));
+        }
+        out.push(b);
+    }
+    out
+}
+
 /// The edges of lines and rings.
 pub(crate) fn edges(g: &Geometry<f64>) -> Vec<Line<f64>> {
     match g {
@@ -403,8 +420,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let l = line(&g.geometry)?;
             let n = int(n)?;
             let i = if n > 0 { n - 1 } else { l.0.len() as i64 + n };
-            let c = *l.0.get(usize::try_from(i).ok()?)?;
-            out(Geometry::Point(Point(c)), &g.crs)
+            crate::vertical::vertex(&g, usize::try_from(i).ok()?)
         }),
     );
     add(
@@ -547,6 +563,10 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
+            let vertical = crate::vertical::joined([&*a, &*b].into_iter(), &a.crs);
+            if vertical.is_some() {
+                return vertical;
+            }
             let mut coords = points(&a.geometry);
             for c in points(&b.geometry) {
                 if coords.last() != Some(&c) {
@@ -871,6 +891,13 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             (d > 0.0 && added <= SEGMENTIZE_POINTS).then_some(())?;
             // A point takes 16 bytes or more, here and in the text.
             custom_function_value_fits(added as usize * 16).then_some(())?;
+            let vertical = crate::vertical::rewritten(&g, |line, part| match part {
+                Part::Points => line.to_vec(),
+                _ => segmentized(line, d),
+            });
+            if vertical.is_some() {
+                return vertical;
+            }
             out(densify(&g.geometry, d), &g.crs)
         }),
     );
