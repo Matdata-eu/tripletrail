@@ -14,6 +14,7 @@ use crate::tables::Row;
 use oxigraph::model::{GraphNameRef, Literal, NamedNode, Term};
 use oxigraph::sparql::SparqlEvaluator;
 use std::collections::{BTreeSet, HashMap};
+use tripletrail_routing::cancel::{self, Control};
 use tripletrail_shacl::{
     DataGraph, Inference, Inferred, Path, ShapeId, Shapes, StoreGraph, Union, ValidationResult,
     Validator, compat,
@@ -29,7 +30,10 @@ const BATCH: usize = 4096;
 pub(crate) type Evaluator = dyn Fn() -> SparqlEvaluator + Send + Sync;
 
 fn shacl(e: tripletrail_shacl::ShaclError) -> PgrError {
-    PgrError::Request(e.to_string())
+    match e {
+        tripletrail_shacl::ShaclError::Cancelled => PgrError::Cancelled,
+        e => PgrError::Request(e.to_string()),
+    }
 }
 
 /// Shapes to check every focus node against: those named (all of them), or else those whose
@@ -91,12 +95,29 @@ impl Check {
     }
 }
 
-/// An [`tripletrail_shacl::Evaluator`] from the service's evaluator factory.
-struct Ev<'a>(&'a Evaluator);
+/// An [`tripletrail_shacl::Evaluator`] from the service's evaluator factory, which stops with
+/// the algorithms of the thread that made it, on every thread it is used from.
+struct Ev<'a> {
+    evaluator: &'a Evaluator,
+    control: Option<Control>,
+}
+
+impl<'a> Ev<'a> {
+    fn new(evaluator: &'a Evaluator) -> Self {
+        Self {
+            evaluator,
+            control: cancel::current(),
+        }
+    }
+}
 
 impl tripletrail_shacl::Evaluator for Ev<'_> {
     fn evaluator(&self) -> SparqlEvaluator {
-        (self.0)()
+        (self.evaluator)()
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.control.as_ref().is_some_and(Control::says_stop)
     }
 }
 
@@ -132,7 +153,7 @@ fn infer(
     data: &StoreGraph,
     evaluator: &Evaluator,
 ) -> Result<Inferred, PgrError> {
-    let ev = Ev(evaluator);
+    let ev = Ev::new(evaluator);
     data.read(|g| {
         Inference::new(shapes, g)
             .with_evaluator(&ev)
@@ -345,8 +366,8 @@ fn validate(
 ) -> Result<Vec<bool>, PgrError> {
     // In batches, each read with the store's dictionary locked once (writers wait for a
     // batch, not for the whole validation).
+    let ev = Ev::new(evaluator);
     let run = |part: &[&Term]| -> Result<Vec<bool>, PgrError> {
-        let ev = Ev(evaluator);
         let mut out = Vec::with_capacity(part.len());
         for batch in part.chunks(BATCH) {
             data.read(|g| {
@@ -559,7 +580,7 @@ impl<'a> Reporter<'a> {
         if checks.is_empty() {
             return Ok(found);
         }
-        let ev = Ev(self.evaluator);
+        let ev = Ev::new(self.evaluator);
         self.data.read(|g| {
             let with_inferred = Union(vec![g, inferred]);
             let g: &dyn DataGraph = if inferred.is_empty() {

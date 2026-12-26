@@ -788,7 +788,8 @@ pub(crate) fn plan(
     } else {
         let mut gone = removed.clone();
         gone.extend(dropped.iter().cloned());
-        violations(state, entry, view, &gone, &added, &[(set, &subject_term)])?
+        let record = [(set, &subject_term)];
+        violations(state, entry, view, &gone, &added, &record, timeout)?
             .pop()
             .unwrap_or_default()
     };
@@ -1576,7 +1577,8 @@ const NOT_CHECKED: &str = "notChecked";
 /// The violations of each of `records` (its dataset and the record) as the data would be once
 /// `removed` is taken away and `added` added, against its node shape in the dataset's own
 /// shapes, as errors by key (empty when it conforms; one [`NOT_CHECKED`] item when the shapes
-/// don't compile). The shapes are compiled once for all.
+/// don't compile). The shapes are compiled once for all. A check that takes longer than
+/// `timeout` is the timeout's 503, before anything is written.
 pub(crate) fn violations(
     state: &State,
     entry: &Entry,
@@ -1584,6 +1586,7 @@ pub(crate) fn violations(
     removed: &[(GraphName, Triple)],
     added: &[Triple],
     records: &[(&ApiSet, &Term)],
+    timeout: Option<Duration>,
 ) -> Result<Vec<Vec<Value>>, HttpError> {
     let mut out = vec![Vec::new(); records.len()];
     if records.is_empty() {
@@ -1646,7 +1649,9 @@ pub(crate) fn violations(
         })
         .collect();
     let edited = Edited::new(&base, removed, graph);
-    let validator = Validator::new(&compiled, &edited);
+    let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
+    let evaluator = engine.shape_evaluator();
+    let validator = Validator::new(&compiled, &edited).with_evaluator(&evaluator);
     for ((set, focus), errors) in records.iter().zip(out.iter_mut()) {
         let Some(shape) = compiled.shape(&set.node) else {
             continue;
@@ -1664,6 +1669,9 @@ pub(crate) fn violations(
             errors,
         );
         if let Some(e) = validator.take_error() {
+            if engine.is_cancelled() {
+                return Err(HttpError(503, crate::TIMED_OUT.to_owned()));
+            }
             return Err(HttpError(500, format!("Checking the record failed: {e}")));
         }
     }

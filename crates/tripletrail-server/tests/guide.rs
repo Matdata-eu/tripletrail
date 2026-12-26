@@ -28,9 +28,12 @@
 //! replaced with that port. `GUIDE_CHAPTER=04` runs only the chapters whose file name contains
 //! it. Without `bash` and `curl` the test is skipped, except under CI.
 
+#[path = "support/ports.rs"]
+mod ports;
+
+use ports::free_port;
 use std::collections::BTreeSet;
 use std::io::Read as _;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -114,14 +117,6 @@ fn blocks(markdown: &str) -> Vec<Block> {
         }
     }
     out
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn have(program: &str) -> bool {

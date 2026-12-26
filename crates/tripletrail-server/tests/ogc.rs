@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
-use tripletrail_server::{Options, Server};
+use tripletrail_server::{Mode, Options, Server};
 
 fn start(engine: Engine) -> String {
     let server = Server::bind(
@@ -6123,6 +6123,73 @@ fn part_4_needs_the_right_to_write() {
         methods("/collections/Platform/items/{featureId}"),
         ["delete", "get", "patch", "put"]
     );
+    // So do the conformance classes (#2199).
+    let part_4 = |headers: &[(&str, &str)]| -> usize {
+        let (status, _, body) = send(
+            "GET",
+            &format!("{base}/kg/ogc/conformance"),
+            headers,
+            None,
+            &[],
+        );
+        assert_eq!(status, 200, "{body}");
+        body.matches("ogcapi-features-4/1.0/conf/").count()
+    };
+    assert_eq!(part_4(&[]), 0);
+    assert_eq!(part_4(&[("Authorization", "Bearer other")]), 0);
+    assert_eq!(part_4(&auth), 2);
+}
+
+/// #2199: a read-only dataset names no writes, whether its store is opened read-only
+/// (`--read-only`, `:ro`) or the server takes none for it (a replica's).
+#[test]
+fn part_4_is_not_named_for_a_read_only_dataset() {
+    let dir = tripletrail_testdir::tempdir("ogc-part-4-read-only");
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:p1 a ex:Platform ; ex:name \"Platform 1\" ;\n\
+           geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n";
+    let load = |engine: &Engine| engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let stored = Engine::open_tripletrail(dir.join("ro")).unwrap();
+    load(&stored);
+    drop(stored);
+    let (open, replica) = (Engine::new_tripletrail(), Engine::new_tripletrail());
+    load(&open);
+    load(&replica);
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![
+            ("kg".to_owned(), open),
+            (
+                "ro".to_owned(),
+                Engine::open_read_only(dir.join("ro")).unwrap(),
+            ),
+        ],
+        Options {
+            threads: 4,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    server
+        .handle()
+        .attach_as("replica", replica, None, Mode::ReadOnly);
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    for (name, writes) in [("kg", true), ("ro", false), ("replica", false)] {
+        let ogc = format!("{base}/{name}/ogc");
+        let (status, _, conformance) = get(&format!("{ogc}/conformance"));
+        assert_eq!(status, 200, "{name}: {conformance}");
+        let classes = conformance.to_string();
+        assert!(classes.contains("ogcapi-features-1/1.0/conf/core"));
+        assert_eq!(classes.contains("ogcapi-features-4"), writes, "{name}");
+        let (_, _, api) = get(&format!("{ogc}/api"));
+        let post = &api["paths"]["/collections/Platform/items"]["post"];
+        assert_eq!(post.is_object(), writes, "{name}: {api}");
+        let items = format!("{ogc}/collections/Platform/items");
+        let (_, allow, _) = send("OPTIONS", &items, &[], None, &["Allow"]);
+        assert_eq!(allow[0].as_deref().unwrap().contains("POST"), writes);
+    }
 }
 
 #[test]

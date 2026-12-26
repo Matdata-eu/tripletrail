@@ -954,6 +954,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   the shape's message (its `sh:message`, else "Breaks the shapes") under each value concerned,
   for a record saved that way and for one loaded so. The page runs the edit form's check with
   no change for it (`PATCH {}` with `?dry=true`); a record that breaks nothing shows nothing new.
+- A column has the datatype that your shape gives it, also when some of its values are of
+  another type: "large" in a column of numbers is shown as it is, in a text box, and the number
+  you put in its place is saved as a number.
 - On a dataset that keeps its RDFS or OWL entailment, a value that only follows from another key
   is shown without a box, with where it comes from: "Derived from title: change it there." Save
   a new title, and the label follows.
@@ -1052,7 +1055,9 @@ New**, for a class you may write) turns the grid into a sheet:
   double-click does the same. **Enter** keeps the value, **Esc** puts the old one back. A cell
   is edited with the form's editor for its key: a number box, a checkbox, a date picker, a
   reference found by its name (type a few letters, or the IRI), and a list of values one per
-  line (**Shift+Enter** for the next line; a list of references shows their IRIs).
+  line (**Shift+Enter** for the next line; a list of references shows their IRIs). A number may
+  have a decimal comma: `22,5` is read and shown as 22.5. Text that is no number, such as
+  `1.234,5`, is refused with a message, here and in the form.
 - A changed cell is marked with ✎ and a dashed outline, and its tooltip says what it was. The
   bar above the grid counts the changes ("3 changes in 3 records"), with **Save…** and
   **Discard**. The changes stay while you page, sort or filter.
@@ -1462,7 +1467,8 @@ In a browser, the same URLs are HTML pages you can click through, starting from
 A dataset you may write is also editable from QGIS (3.32 or later), through OGC API – Features
 Part 4. Add the layer as above and toggle editing: adding features, moving vertices, changing
 attributes and deleting features are saved to the dataset when you save the layer's edits.
-A reader who may not write gets a read-only layer. QGIS finds out by asking with `OPTIONS`,
+A reader who may not write gets a read-only layer, and the API's conformance page and OpenAPI
+definition then name no writes. QGIS finds out by asking with `OPTIONS`,
 whose `Allow` lists the methods you may use:
 
 <!-- test: run -->
@@ -1645,6 +1651,21 @@ curl -s http://localhost:7878/ds/tiles/style.json | grep -oF "/ds/tiles/all/{z}/
 `v` is not a filter: a tile with it has the same bytes as one without, and an application that
 builds its own tile URLs adds its filters after it with `&`. The map's style, facets and
 search answers carry the token in a `TripleTrail-Tile-Version` header too.
+
+Right after a write, a tile may still be drawn from the data before it, for a moment and also
+under the new token. `/ds/tiles/version` says so with `"tilesBehind":true`. A page that asked for
+tiles meanwhile looks again until it is `false`, and then asks for its tiles once more. The Map
+page does this by itself. Without a write under way it is `false`:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/tiles/version | grep -o '"tilesBehind":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"tilesBehind":false
+```
 
 A tile asked with the current token may be kept for an hour without asking again
 (`--tile-max-age`, see the production chapter): an anonymous caller's tile says so to a CDN or
@@ -3094,7 +3115,8 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/files/Station.ttl' | grep -c
 A profile is made in the same request that puts a shape in it. Readers then take `profile=`
 to read only that use case's shapes (and those in no profile). Putting a shape in a profile only
 chooses where it shows: a shape file that says no more than `tts:inProfile` about a class keeps
-the class's geometry and properties.
+the class's geometry and properties. So does one that only says something about the class, such
+as its `tts:labelPath` or `tts:color`, and lists no properties itself.
 
 <!-- test: file profile.json -->
 ```json
@@ -3588,7 +3610,8 @@ The map counts it, filters on it and colours by it like any other facet. The pat
 when the map asks, for each feature it draws or counts, so keep it to the feature and its
 neighbours. Its count gets at most 10 seconds: a computed facet that fails (too slow for the
 data) comes without values while the others still show; after a timeout it is not counted
-again until the data or the shapes change. It is no property of the features in the OGC API, REST or
+again until the server's indexes for the map are ready, which it makes after a start or a change and
+which hold the facet's values, or until the data or the shapes change. It is no property of the features in the OGC API, REST or
 GraphQL: `tts:onlyFor tts:Reader-Map` keeps the other readers from the path it names.
 
 The pattern is checked when the shapes are saved: it must parse, bind `?value`

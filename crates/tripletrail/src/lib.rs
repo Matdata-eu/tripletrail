@@ -921,6 +921,9 @@ pub enum Error {
     GeoParquet(String),
 }
 
+/// The most bytes of terms that the rows of one side of a spatial join are read into.
+const MAX_ROWS_BYTES: usize = 256 << 20;
+
 const MAKE_LINE: &str = "http://w3id.org/tripletrail/st#ST_MakeLine";
 const MAKE_LINE_AGG: &str = "http://w3id.org/tripletrail/st#ST_MakeLineAgg";
 
@@ -5056,10 +5059,30 @@ impl Engine {
         let QueryResults::Solutions(solutions) = self.execute_in(query, dataset, rows)? else {
             return None;
         };
+        // Each row holds its own text of its terms: a large geometry that many rows share would
+        // take the memory of all of them. Past the limit the caller reads the geometries alone.
+        let most = self
+            .query_memory()
+            .map_or(MAX_ROWS_BYTES, |b| (b / 4).min(MAX_ROWS_BYTES));
+        let mut bytes = 0usize;
         let mut out = Vec::new();
         for solution in solutions {
             let solution = solution.ok()?;
-            out.push(variables.iter().map(|v| solution.get(v).cloned()).collect());
+            let row: Vec<Option<oxigraph::model::Term>> =
+                variables.iter().map(|v| solution.get(v).cloned()).collect();
+            bytes += row
+                .iter()
+                .flatten()
+                .map(|t| match t {
+                    oxigraph::model::Term::NamedNode(n) => n.as_str().len(),
+                    oxigraph::model::Term::Literal(l) => l.value().len(),
+                    _ => 0,
+                })
+                .sum::<usize>();
+            if bytes > most {
+                return None;
+            }
+            out.push(row);
         }
         Some(out)
     }

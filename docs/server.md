@@ -258,8 +258,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 - `--timeout` (seconds) cancels queries and updates that run longer, with a 503; a request
   can ask for a shorter one with `?timeout=`, never a longer one. Query, update and form bodies
   over `--max-body` (16 MiB by default) are answered with 413. Cancellation is checked at each
-  store access, while the spatial rewrite plans the query, in the routing algorithms and in
-  long-running geo functions.
+  store access, while the spatial rewrite plans the query, in the routing algorithms, in the
+  sub-selects of the built-in services (`pgr`, `st`, `window`, `path`) and in long-running geo
+  functions.
 - On Linux, a query also stops when its client closes the connection, whichever path it came by
   (SPARQL, explain, RDF4J, REST, GraphQL, search, MCP), also while its answer is being sent. So
   does an update, as long as it has not started to commit: it then writes nothing, and once it
@@ -366,7 +367,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   the write, with `"stale": true`, and starts the map's warm-up again at once in the
   background; the request after it ends is answered the new counts. One warm-up of a
   dataset runs at a time, whichever started it (#476). Counts with a computed facet that
-  timed out are kept too, with its error, as it would time out again on the same data. So is
+  timed out are kept too, with its error, as it would time out again on the same data, until
+  the collection's facet index is ready: that has its values (#2193). So is
   a new `bbox` alone (#501): each collection keeps its facet index of the data before the write
   until the warm-up has made the new one, and a box is answered from it with `"stale": true`
   (on RINF's eight countries, after a `PUT` of one country's graph: 12 to 37 ms for the
@@ -552,7 +554,13 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (#1035). A connection that sends nothing for `--keep-alive-timeout` seconds
   (`TRIPLETRAIL_KEEP_ALIVE_TIMEOUT`, 60 by default; 0 keeps it open until the client closes
   it), between requests or in the middle of one, is closed and gives its thread back (#1037).
-  An answer that takes longer is still sent whole, and the connection closes after it. On
+  An answer that takes longer is still sent whole, and the connection closes after it. The same
+  time bounds a client that is slow within a request: a body that brings less than 240 bytes a
+  second over it is given up with a `408`, and a connection whose client takes nothing of its
+  answer for that long is closed. An upload or a download over a slow line goes on for as long
+  as it moves (and as `--timeout` lets its query run). With `0`, neither is bounded: leave that
+  to a proxy in front (nginx's `client_body_timeout` and `send_timeout`). A request line and
+  its headers may be 1 MiB together; more is refused with a `431`. On
   Linux the server closes an idle connection without an answer; on other systems it may
   answer `408 Request Timeout` first. Clients and proxies that keep connections open
   reconnect, as they do after any server's keep-alive timeout; set their idle timeout below
@@ -588,7 +596,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   requests, POSTs that only read included, run on the workers. Neither do slow reads hold up
   the writes: when every worker is busy, writes still go to their threads, and `/$/ping`,
   `/$/ready`, `/$/role/{name}` and the replicas' requests (`/$/replication/…`) are answered on
-  threads of their own. Each of those threads holds the
+  threads of their own. A thread that mostly waits for its client, to send the body or to take
+  the answer, does not count: within a few tenths of a second another stands in for it, up to
+  64 for the workers and 64 for the write threads. Each of those threads holds the
   update it is waiting with in memory, a few times the size of its text.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
@@ -938,7 +948,9 @@ percent-encoded, so a customised set can override it by IRI) with:
   xsd:decimal )`, and every reader takes the property as a number, #1715; `xsd:date` beside
   `xsd:dateTime` gives `sh:datatype ( xsd:date xsd:dateTime )`, and every reader takes the
   property as a date, #1839; so do `xsd:gYear` and `xsd:gYearMonth` beside those or each other,
-  for dates known only to the year or the month, #2056), `sh:in` for a code
+  for dates known only to the year or the month, #2056; a datatype that a written shape of the
+  class or of a superclass declares for the property goes before all of these for every reader,
+  so one wrong value does not turn a column of numbers into text, #2243), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -1024,17 +1036,19 @@ with the part; when two parts have a facet of the same key, the part whose shape
 first gives it, on every start (#503); `import-atlas` writes it for RINF Atlas's running tracks
 and tracks to the section of line) (#248), and, for all readers but
 validation, the property shapes of the superclasses' node shapes added to each node shape that
-has none for that path (or key). A generated property shape is not lent to a node shape that has
-generated ones: those are the properties the class's own instances use, and the superclass's
-are of its other classes (#1773). A superclass's node shape hidden from the reader still lends its
+has none for that path (or key). A generated property shape is not lent: a class's own ones are the
+properties its instances use, and the superclass's are of its other classes (#1773, #2252). A superclass's node shape hidden from the reader still lends its
 property shapes: an abstract `ex:AssetShape` `tts:hiddenFrom tts:Reader-Map` gives no asset
 layer, and the signal layer still has its owner facet. A property shape hidden from the reader
 itself is not lent (`import-atlas --hidden-from` hides the facets as well as the node shape, so
 the map's track facets do not reach the describe pages of sidings). `profile=` (IRIs, repeated or comma-separated) keeps only the node
 shapes `tts:inProfile` one of them, and those in no profile, which are in all. A node shape
 with only `tts:inProfile` (and SHACL) puts its class's shape in the profile and keeps its
-generated geometry, properties and ids (`Station`, as without it) (#1419); one written for the readers, with its own
-`tts:geometry` or facets, replaces the generated shape as any other does.
+generated geometry, properties and ids (`Station`, as without it) (#1419). So does a node shape
+that only says something about its class, such as `tts:labelPath`, `tts:color` or `tts:key`,
+without `sh:property`, `tts:geometry`, `tts:onlyFor` or `tts:refines`: it changes the shape
+below of its class (#2252). One written for the readers, with its own `tts:geometry` or facets,
+replaces the generated shape as any other does.
 
 <a id="profiles-on-the-readers"></a>The readers take `profile=` too (#1367): `/{ds}/search/…`,
 the describe pages (`/{ds}/describe` and the Linked Data pages) and the map's `/{ds}/tiles/…`
@@ -2563,7 +2577,9 @@ file count like the options; `open: true` there is `--open`.
   `--allowed-host` is given, a server listening beyond loopback answers every name, and warns
   at start. With `--auth-config`, every name is answered.
 - Set `--timeout` so a single query cannot hold a worker for long; queries, updates, routing
-  functions and long geo functions stop at the deadline with a 503.
+  functions and long geo functions stop at the deadline with a 503. The time a client takes to
+  send its request or to read its answer has a limit of its own, `--keep-alive-timeout`: keep
+  it above 0, or set the client timeouts of the proxy in front.
 - Every answer carries `X-Content-Type-Options: nosniff`. Every HTML page carries
   `Referrer-Policy: strict-origin-when-cross-origin` and a `Content-Security-Policy`. Other
   sites, such as the map's tile server, see only the server's origin, never a page's path or
@@ -3582,7 +3598,8 @@ version.
 - **Timeouts**: `--timeout` seconds for every query and update; `?timeout=` on a request
   can ask for less, never for more.
 - **Query memory**: `--query-memory` (`TRIPLETRAIL_QUERY_MEMORY`, e.g. `256M`) bounds the
-  memory of one query's intermediate rows. Joins on term ids that would pass it are
+  memory of one query's intermediate rows, also those of the sub-selects in a built-in
+  service. Joins on term ids that would pass it are
   evaluated row by row instead: slower, but in little memory and cancelled at the timeout.
   A side of a spatial join on term ids is the exception: it is joined in parts of its
   features instead (#340), as row by row it would run far past the timeout. Such a join
@@ -3620,7 +3637,12 @@ version.
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
   once it is done with them. A join on ids has the limit to itself, and so has a function of
-  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Without the option,
+  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Texts of 1 KiB
+  or more that a query computes in a `BIND` or `SELECT` expression count in that total too,
+  each different text once, until the query ends. One value (a string, an IRI or a geometry's
+  text) may take a quarter of the limit, at least 16 MiB and at most 256 MiB, and 256 MiB
+  without a limit: a query that computes a longer one fails with 400 ("computes a value longer
+  than the limit"), also when a `COALESCE` would replace it. Without the option,
   id joins take up to 1 GB and the evaluator has no limit, as
   before. On a shared server with many concurrent queries, a lower value caps what each
   query takes before its timeout. Raise it for ETL queries with
@@ -5362,14 +5384,16 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   2,000,000 features together takes their place; the kept orders count in the dataset's `mapCaches` and go first under memory
   pressure, after the tiles and feature lists (`ogcItemOrders` in the log).
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
-  `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
+  `/{ds}/ogc/conformance` lists the conformance classes, with the two of Part 4 only for a
+  caller who may do every write (#2199). The definition lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
   `timeout`, `f`, and `area`, `rel` and `dist` for the items, #367) and their `400`; the
   `{id}.{key}` filters of an `area=layer:{id}` are the other collection's and are not listed. For a
   caller who may write a collection (the writes `OPTIONS` allows them, see Writes below), it
   also lists that collection's Part 4 operations (#1429): `POST` on the items, `PUT`, `PATCH`
   and `DELETE` on a feature, with their GeoJSON (or merge patch) bodies, `dry`, `timeout`,
-  `If-Match`, `Content-Crs` and answers; a reader's definition has the reads only. Queries run
+  `If-Match`, `Content-Crs` and answers; a reader's definition has the reads only, and that of
+  a caller who may only add has `POST` and `PATCH`. Queries run
   under the dataset's limits and timeout, like any other read.
 - **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457): `type` (`about:blank`),
   `title` (the status's name), `status` and `detail`, such as `No collection Nope` or
@@ -5391,7 +5415,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   feature's) and `DELETE` removes it (204). `OPTIONS` on the items or a feature answers `Allow`
   with the methods the caller may use: the writes only when the caller may write the dataset
   (`--update-token`, or a policy that lets them write a graph), the dataset is not read-only,
-  no row rules apply to the caller and the class is in the REST API; an `OPTIONS` that cannot be
+  no row rules apply to the caller and the class is in the REST API. A caller who may only add
+  (`sg:appendAllGraphs`, `sg:appendGraph`) gets `POST` and `PATCH`, which can add a value, and
+  neither `PUT` nor `DELETE` (#2199). An `OPTIONS` that cannot be
   answered for the caller (a CORS preflight, without credentials) offers the reads. A write is
   a write of the [REST API](#rest-api-json-ld) on the record of the same class: each property is
   the REST key of the same path (one whose path is not one predicate, or its inverse, is
@@ -5561,9 +5587,12 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   filter, nor a facet's bare `{key}=value`: a tile asked with it has the bytes of one asked
   without; it is part of the tag. A client that builds its own tile URLs takes the token from
   the style or the endpoint below, and adds its filters after it with `&`.
-  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …}` (`dataVersion` as
-  in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a page that checks
-  it gets `304` until the data changes. It reads the data version only, not the collections, so
+  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …, "tilesBehind": …}`
+  (`dataVersion` as in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a
+  page that checks it gets `304` until the data changes. `tilesBehind` is `true` while a tile may
+  still be drawn from the data before the last write, until the map's indexes are brought up to
+  date (under a second after a small write): a page that asked its tiles meanwhile asks them once
+  more when it is `false` (the `ETag` ends in `-behind` until then). It reads the data version only, not the collections, so
   it stays quick while they are made again after a write. The style's, facets' (`/tiles/facets`
   and `/tiles/facets/{collection}`) and search's answers carry the token in the header
   `TripleTrail-Tile-Version` too (exposed to other origins by CORS). Both are `null` or left out
@@ -5587,7 +5616,7 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   tightening access, or run with `--tile-max-age 0` where that window matters.
 - The web UI's Map page asks `/{ds}/tiles/version` every 30 seconds while it is visible and
   when it shows again, takes the `TripleTrail-Tile-Version` of its style, facets and search
-  answers, and on a new version moves its tiles to it (#869).
+  answers, and on a new version moves its tiles to it (#869), once more when `tilesBehind` ends.
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
@@ -5724,8 +5753,9 @@ contain (generated for other plain and language-tagged strings, such as names):
   query page. A computed facet (`tts:select`) whose query fails, such as one too slow for the
   data, comes with no values and its `error`, and the others still answer. Its queries, and
 every count and tile filtered or coloured by it, get at most 10 seconds (less under a shorter `--timeout`), and a timeout is remembered per caller,
-filter and data version: until the data or the shapes change, the same request answers the
-same error at once. Other failures (a memory limit) are tried again on the next request. Facets are counted
+filter and data version: until the collection's facet index is ready (it is made after a start or a
+change, and holds most computed facets' values), or the data or the shapes change, the same request
+answers the same error at once. Other failures (a memory limit) are tried again on the next request. Facets are counted
   in parallel, a query each (those counted in memory, below, on the request's own thread, #490); values tied at the 50th place come in the store's order. On RINF's DE+FR running
   tracks (234,811, 44 facets) this takes about 0.5 s unfiltered and 0.8 to 1.7 s under a
   filter, and repeats come from the result cache in milliseconds. A facet's own pattern
@@ -6681,7 +6711,8 @@ the data conforms, in Turtle or the format `Accept` or `format=` asks for.
   SHACL-SPARQL constraints and functions declared in the shapes work as in
   [validation](#validation-and-inference).
 - Shapes that do not parse are a `400`, shapes that do not compile a `422`, another method
-  than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query.
+  than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query: a validation
+  that runs longer stops with a `503`, and one whose client closes the connection stops too.
 - The data is read from one snapshot of the store, taken when the validation starts. Writes
   go on while it runs and it does not see them (it does not hold the store's dictionary lock
   for the run). The same holds for `/$/datasets/{name}/validate`.

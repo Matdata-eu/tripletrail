@@ -13,6 +13,7 @@
 // per collection the `map` reader reads, in its colour and from its zoom, over the vector
 // tiles. The layer list toggles them; a click lists the features under the pointer, with their
 // labels, and links each to its describe page.
+import { pointed } from "../core/kit.js";
 import * as MapOgc from "./map-ogc.js";
 import * as MapTools from "./map-tools.js";
 import * as MapShare from "../core/map-share.js";
@@ -73,11 +74,46 @@ let versionCheck = null; // the timer that asks /{ds}/tiles/version while the pa
 const withVersion = (url) => (tileVersion ? url.replace(/([?&]v=)[0-9a-f]+/, "$1" + tileVersion) : url);
 /** Tile version `v`, seen in a style, a header or the version's answer: a new one moves the tiles. */
 function takeVersion(v) {
-  if (!v || v === tileVersion) return;
+  if (!v) return;
   const before = tileVersion;
   tileVersion = v;
-  if (before) styled((m) => setTiles(m, m.getSource("tripletrail").tiles.map(withVersion)));
+  if (before && (v !== before || (behind && !catching))) catchUp().catch(() => { /* asked again with the next check */ });
 }
+/** How long to wait between looks at whether the tiles are of the last write yet, in ms. */
+const CATCH_UP = [250, 500, 1000, 2000, 4000, 8000, 15000];
+let behind = false; // whether the tiles on the map may be from before the last write
+let catching = null; // the round of catchUp under way: a later one takes over
+/** Asks for the tiles again (`now`), and once more when the server could only draw them from
+ *  the data before a write (`tilesBehind` of the tile version): after one it takes a moment to
+ *  bring its map up to date, and nothing says of a tile which it is of. Answers whether the
+ *  tiles are of the data as it is. */
+function catchUp(now = true) {
+  const ds = shown;
+  const round = async () => {
+    const mine = () => catching === going && shown === ds;
+    // Before the tiles: those asked while it is false are of the data as it is.
+    let late = !preview && (await getJson(service(ds, "tiles/version"))).tilesBehind;
+    if (!mine()) return catching || false;
+    behind = late;
+    if (now) askTiles();
+    for (const wait of CATCH_UP) {
+      if (!late) break;
+      await new Promise((r) => setTimeout(r, wait));
+      if (!mine()) return catching || false;
+      late = (await getJson(service(ds, "tiles/version"))).tilesBehind;
+      if (!mine()) return catching || false;
+      if (!late) askTiles();
+    }
+    behind = late;
+    return !late;
+  };
+  // In a turn of its own, once `going` is set.
+  const going = Promise.resolve().then(round).finally(() => { if (catching === going) catching = null; });
+  catching = going;
+  return going;
+}
+/** Asks for the tiles on the map again, at the current tile version. */
+const askTiles = () => styled((m) => setTiles(m, m.getSource("tripletrail").tiles.map(withVersion)));
 /** Runs `f` with the map once it has its style: at once, or as soon as it has. A colour or a
  *  filter picked before that would find no layer to go to, and be lost. */
 function styled(f) {
@@ -296,7 +332,10 @@ async function render(shared, args) {
   const collections = (style.metadata && style.metadata["tripletrail:collections"]) || [];
   if (!preview) layered.set(name, Promise.resolve(collections.length > 0));
   tileVersion = (style.metadata && style.metadata["tripletrail:tileVersion"]) || null;
-  if (tileVersion) followVersion(name);
+  if (tileVersion) {
+    followVersion(name);
+    catchUp(false).catch(() => { /* asked again with the next check */ });
+  }
   drawn = collections;
   labelStrip = null;
   try {
@@ -420,6 +459,7 @@ async function render(shared, args) {
   map.on("click", (e) => { if (!(tools && tools.click(e))) pick(name, e, collections, pickable()); });
   inViewOf = { ds: name, collections, layers: pickable };
   map.on("idle", () => inView());
+  map.on("sourcedata", (e) => { if (e.sourceId === "tripletrail" && e.tile) newTiles = true; });
   // Right-click or long press: a menu for that place (map-context.js, #1216).
   MapContext.attach({ map, ui, tools, busy: () => !!(tools && tools.busy()),
     hasFeatures: (point) => map.queryRenderedFeatures(box(point, 4), { layers: pickable() }).length > 0,
@@ -1017,7 +1057,7 @@ function legend(target, collections, ds, tiles, state) {
       const between = (f, end, value) => {
         const keys = (chosen[c.id] = chosen[c.id] || Object.create(null));
         const range = (keys[f.key] = keys[f.key] || { min: "", max: "" });
-        range[end] = value.trim();
+        range[end] = value;
         if (range.min === "" && range.max === "") delete keys[f.key];
         if (!Object.keys(keys).length) delete chosen[c.id];
         refilter();
@@ -1037,9 +1077,18 @@ function legend(target, collections, ds, tiles, state) {
       const rangeBox = (f) => {
         const range = (chosen[c.id] || {})[f.key] || { min: "", max: "" };
         const input = (end) => el("input", {
-          type: numeric(f) ? "number" : "text", class: "map-bound", value: range[end], placeholder: String(f[end]),
-          "aria-label": f.title + (end === "min" ? " from" : " to"), step: "any",
-          onchange: (e) => between(f, end, e.target.value),
+          type: "text", inputmode: numeric(f) ? "decimal" : null, class: "map-bound", value: range[end], placeholder: String(f[end]),
+          "aria-label": f.title + (end === "min" ? " from" : " to"),
+          onchange: (e) => {
+            // A text box: one for numbers drops a decimal comma without a word (#2226).
+            const value = numeric(f) ? pointed(e.target.value) : e.target.value.trim();
+            const wrong = numeric(f) && isNaN(Number(value));
+            e.target.setCustomValidity(wrong ? "A number, such as 22.5 or 22,5" : "");
+            if (wrong) { e.target.reportValidity(); return; }
+            e.target.value = value;
+            between(f, end, value);
+          },
+          oninput: (e) => e.target.setCustomValidity(""),
         });
         const set = range.min !== "" || range.max !== "";
         return el("details", { class: "map-facet", open: set },
@@ -1215,30 +1264,34 @@ const isFeature = (iri) => ["any", ["==", ["get", "iri"], iri], ["==", ["id"], f
 /** What "Features in view" lists from: the dataset, its collections and the drawn layers. */
 let inViewOf = null;
 let inViewKey = "";
+let inViewRound = 0;
+let newTiles = false; // whether tiles came since the list was made
 const MAX_IN_VIEW = 50;
 /** Lists the features drawn in view, when "Features in view" is open (#46): by label, with
  *  their layer, each opening beside the map. Asked again when the map has settled at
- *  another view or with other layers. */
+ *  another view, with other layers, or with new tiles (unless the list has the focus). */
 async function inView() {
   const box = document.getElementById("map-inview");
   if (!box || !box.open || !map || !inViewOf) return;
   const { ds, collections, layers } = inViewOf;
   const shownLayers = layers();
   const key = [ds, map.getCenter().toArray().join(), map.getZoom(), shownLayers.join()].join("|");
-  if (key === inViewKey) return;
-  inViewKey = key;
   const status = box.querySelector(".map-inview-status");
   const list = box.querySelector(".map-inview-list");
+  if (key === inViewKey && (!newTiles || list.contains(document.activeElement))) return;
+  inViewKey = key;
+  newTiles = false;
+  const round = ++inViewRound;
   const byId = new Map(collections.map((c) => [c.id, c]));
   const seen = new Map();
   for (const [iri, layer] of await featureIris(ds, map.queryRenderedFeatures({ layers: shownLayers }))) {
     if (!seen.has(iri)) seen.set(iri, byId.get(layer) || { id: layer, title: layer, color: "#888" });
   }
-  if (inViewKey !== key) return;
+  if (round !== inViewRound) return;
   const picked = [...seen].slice(0, MAX_IN_VIEW);
   let named = new Map();
   try { named = new Map(await labels(ds, picked.map(([iri]) => iri))); } catch (e) { /* short names */ }
-  if (inViewKey !== key) return;
+  if (round !== inViewRound) return;
   status.textContent = !seen.size ? "No feature is drawn in view." :
     seen.size > MAX_IN_VIEW ? `${seen.size.toLocaleString()} features in view; the first ${MAX_IN_VIEW}. Zoom in for the rest.` :
       `${seen.size.toLocaleString()} feature${seen.size === 1 ? "" : "s"} in view.`;
@@ -1536,6 +1589,7 @@ async function labels(ds, iris) {
 function leave() {
   inViewOf = null;
   inViewKey = "";
+  inViewRound++;
   // Removing the map removes its controls, the tools' key listener with them.
   if (map) { map.remove(); map = null; }
   fits++;
@@ -1543,6 +1597,8 @@ function leave() {
   zoomNote = () => {};
   stopVersion();
   tileVersion = null;
+  catching = null;
+  behind = false;
   tools = null;
   overview = null;
   shown = null;

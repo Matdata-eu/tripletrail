@@ -81,6 +81,9 @@ pub enum ShaclError {
     /// A SHACL-SPARQL query failed.
     #[error("shacl: query failed: {0}")]
     Query(String),
+    /// Stopped by its caller, at a time limit say.
+    #[error("shacl: validation was cancelled")]
+    Cancelled,
 }
 
 /// Vocabulary.

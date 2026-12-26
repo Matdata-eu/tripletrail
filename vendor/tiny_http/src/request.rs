@@ -76,7 +76,7 @@ pub struct Request {
     notify_when_responded: Option<Sender<()>>,
 
     // tripletrail (#549): closes the connection, after a response that failed half way
-    closer: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    closer: Option<std::sync::Arc<dyn Fn(std::net::Shutdown) + Send + Sync>>,
 
     // tripletrail (#878): the connection's socket, to see whether its client closed it
     socket: Option<i32>,
@@ -141,6 +141,8 @@ pub fn new_request<R, W>(
     remote_addr: Option<SocketAddr>,
     mut source_data: R,
     writer: W,
+    // tripletrail (ent#275): ends the reading from the connection
+    give_up: Option<crate::util::StopReading>,
 ) -> Result<Request, RequestCreationError>
 where
     R: Read + Send + 'static,
@@ -205,6 +207,11 @@ where
             Box::new(Cursor::new(buffer)) as Box<dyn Read + Send + 'static>
         } else {
             let (data_reader, _) = EqualReader::new(source_data, content_length); // TODO:
+            // tripletrail (ent#275)
+            let data_reader = match give_up {
+                Some(give_up) => data_reader.giving_up(give_up),
+                None => data_reader,
+            };
             Box::new(FusedReader::new(data_reader)) as Box<dyn Read + Send + 'static>
         }
     } else if transfer_encoding.is_some() {
@@ -414,7 +421,7 @@ impl Request {
             // the connection is closed: the client sees a cut response, not a whole one, and
             // sends no further request on it.
             if let Some(close) = &self.closer {
-                close();
+                close(std::net::Shutdown::Both);
             }
         }
         printed?;
@@ -432,7 +439,12 @@ impl Request {
         })
     }
 
-    pub(crate) fn with_closer(mut self, closer: std::sync::Arc<dyn Fn() + Send + Sync>) -> Self {
+    /// tripletrail (ent#275): drops the request without an answer.
+    pub(crate) fn forget(mut self) {
+        self.response_writer = None;
+    }
+
+    pub(crate) fn with_closer(mut self, closer: std::sync::Arc<dyn Fn(std::net::Shutdown) + Send + Sync>) -> Self {
         self.closer = Some(closer);
         self
     }

@@ -13,7 +13,7 @@ encryption at rest. Each section is a starting point; the [server reference](../
 - HTTPS, from a reverse proxy or the server itself.
 - The addresses of a reverse proxy or ingress in the auth configuration: see
   [behind a reverse proxy](#behind-a-reverse-proxy-or-an-ingress).
-- `--timeout` so that no query holds the server for long, and limits per dataset or caller
+- `--timeout` so that no query or SHACL validation holds the server for long, and limits per dataset or caller
   if many people share it.
 - Backups on a schedule, kept somewhere else.
 - The data, backups, write-ahead log archive, temporary files and logs on an encrypted
@@ -357,7 +357,9 @@ See [read replicas](../server.md#read-replicas).
 - `--keep-alive-timeout 60` (the default) closes a connection that sends nothing for 60
   seconds, between requests or in the middle of one, so that clients that keep connections
   open and forget them do not pile up: each open connection holds a thread. An answer that
-  takes longer is still sent whole, and the connection closes after it. `0` keeps connections open until the client
+  takes longer is still sent whole, and the connection closes after it. A client that takes
+  nothing of its answer for that long, or sends next to nothing of its request, is cut off
+  too; a slow line that keeps moving is not. `0` keeps connections open until the client
   closes them, which suits a reverse proxy with a pool of its own; a negative number stops
   the server at start:
 
@@ -378,7 +380,8 @@ tripletrail serve --keep-alive-timeout=-1
   without either), and the paths and rows of a routing function have the same limit. A query
   whose joins, sorts and groups together would hold more fails with 503 instead of taking the
   server's memory, and so does a spatial join of two large sides that would not fit even read
-  in parts:
+  in parts. Long texts that a query computes count too, and one computed value may take a
+  quarter of the limit (at least 16 MiB and at most 256 MiB): a longer one fails with 400:
 
 <!-- test: run -->
 ```sh
@@ -631,6 +634,11 @@ tripletrail serve --location /data --dataset rail \
 ```
 
 ## Behind a reverse proxy or an ingress
+
+A server that strangers can reach belongs behind a proxy that limits how many connections one
+address may hold (`limit_conn` in nginx) and how long the body of a request may take
+(`read_body` among Caddy's `timeouts`): many clients that each send slowly could else keep the
+server busy.
 
 To the server, every request that a reverse proxy or a Kubernetes ingress passes on comes from
 one address: the proxy's. The server counts failed sign-ins and the limits of anonymous callers

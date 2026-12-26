@@ -40,13 +40,25 @@ pub(crate) struct Edit<'a> {
     pub(crate) content_crs: Option<&'a str>,
 }
 
-/// The `Allow` of `OPTIONS` on `…/ogc/{rest}`: reads, and the writes when `may_write`.
+/// What a caller may write through the OGC API (#1087, #2199). `OPTIONS`, the OpenAPI
+/// definition and the conformance classes all ask this.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Writes {
+    /// Nothing.
+    None,
+    /// New features and values, removing none (`sg:appendAllGraphs`, #1520).
+    Add,
+    /// Every Part 4 write, in one graph at least.
+    All,
+}
+
+/// The `Allow` of `OPTIONS` on `…/ogc/{rest}`: reads, and the `writes` the caller may do.
 pub(crate) fn allow(
     state: &State,
     entry: &Entry,
     rest: &[&str],
     view: &View,
-    may_write: bool,
+    writes: Writes,
 ) -> Result<String, HttpError> {
     let (id, item) = match rest {
         ["collections", id, "items"] => (*id, false),
@@ -54,8 +66,12 @@ pub(crate) fn allow(
         _ => return Ok("GET, HEAD, OPTIONS".to_owned()),
     };
     let collection = find(state, entry, id, view)?;
-    let writable = may_write && writable(state, entry, view, &collection)?;
-    Ok(methods(writable, item).join(", "))
+    let writes = if writes != Writes::None && writable(state, entry, view, &collection)? {
+        writes
+    } else {
+        Writes::None
+    };
+    Ok(methods(writes, item).join(", "))
 }
 
 /// The query parameters a write takes, with each one's JSON type and what it does: what
@@ -76,11 +92,13 @@ pub(crate) const PARAMS: [(&str, &str, &str); 2] = [
 /// The methods of a collection's items (`item` false) or of one feature: the reads, and the
 /// writes when the caller's writes reach the collection. The `Allow` of `OPTIONS` and the
 /// operations of the OpenAPI definition (#1429).
-pub(crate) fn methods(writable: bool, item: bool) -> &'static [&'static str] {
-    match (writable, item) {
-        (false, _) => &["GET", "HEAD", "OPTIONS"],
-        (true, false) => &["GET", "HEAD", "OPTIONS", "POST"],
-        (true, true) => &["GET", "HEAD", "OPTIONS", "PUT", "PATCH", "DELETE"],
+pub(crate) fn methods(writes: Writes, item: bool) -> &'static [&'static str] {
+    match (writes, item) {
+        (Writes::None, _) => &["GET", "HEAD", "OPTIONS"],
+        (_, false) => &["GET", "HEAD", "OPTIONS", "POST"],
+        // A `PATCH` can add a value; a `PUT` or a `DELETE` removes some.
+        (Writes::Add, true) => &["GET", "HEAD", "OPTIONS", "PATCH"],
+        (Writes::All, true) => &["GET", "HEAD", "OPTIONS", "PUT", "PATCH", "DELETE"],
     }
 }
 

@@ -180,6 +180,12 @@ version by name. No change to the store format is planned between this candidate
   tabs and all views work with the keyboard and a screen reader. An update says "Update done" with
   its time. See [MatGUI's release notes](https://github.com/Matdata-eu/MatGUI/releases). If you load
   your own MatGUI with `--matgui-url`, use 6.19.0 there too.
+- **Change in behaviour:** `--keep-alive-timeout` (60 seconds by default) also ends a request whose
+  client is stuck: a body that brings less than 240 bytes a second over that time is answered
+  408, and a connection whose client takes nothing of its answer for that long is closed. Uploads
+  and downloads that keep moving are not cut off. `0` bounds neither, as before.
+- **Change in behaviour:** a request line and its headers may be 1 MiB together. A longer one is
+  answered 431.
 
 ### Deprecated
 
@@ -747,6 +753,9 @@ version by name. No change to the store format is planned between this candidate
   each edge only as it was drawn, and could answer 0 (#2024).
 - The flow functions add up capacities with decimals exactly. They cut the decimals off, so that
   two edges of 6.3 carried 12 instead of 12.6 (#2025).
+- The Map page, asking for a tile within a moment of a write, could keep it as it was before
+  that write, until the next one or a reload. It now asks again once the server's map is up to
+  date, which `/{ds}/tiles/version` says with `tilesBehind` (#2184).
 - `pgr_edgeDisjointPaths` with `pgr:directed false` no longer gives two paths over the same edge
   when the edges have a reverse cost (#2034).
 - A search, a filter or a save on the Records page in the moment its grid is drawn again no longer
@@ -757,6 +766,37 @@ version by name. No change to the store format is planned between this candidate
 - A read replica logs a warning when its leader has a shape pack or own shapes, which a replica
   does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
   place that a replica takes its leader's shapes; it now says how to put them on the new leader.
+- The OGC API's `/conformance` names the classes of Part 4 (create, replace, update and delete)
+  only to a caller who may write the dataset, and not for a read-only dataset. It named them to
+  everyone, so a client offered editing that was then refused. For a key that may only add,
+  `OPTIONS` and the OpenAPI definition no longer name `PUT` and `DELETE` (#2199).
+- A computed facet of the map (`tts:select`) that took too long while the facet indexes were being made
+  has its values once they are ready, without a write or a restart (#2193).
+- A request body that the server leaves unread is dropped in small pieces.
+- The sub-selects of a routing call (`SERVICE <http://w3id.org/tripletrail/pgr>`) stop at the
+  query's timeout and when its client leaves, and keep to the query's memory limit, as those of
+  the other built-in services do.
+- Long texts that a query computes count against `--query-memory`, and one computed value has a
+  longest size: a quarter of that limit, at least 16 MiB and at most 256 MiB. A query past it
+  ends with an error that says so. See [operations](docs/server.md#operations).
+- A relation triple such as `?b geo:sfWithin ?zone` now takes about as much memory and time as the
+  same query with a `FILTER`, also when the zone has many vertices.
+- The web UI reads a decimal comma in its number boxes: `22,5` in a Records form, in **Edit cells**,
+  in **Set value** or in a number filter of Records, Search or the Map page is 22.5, and
+  `1.234,5` is refused with a message. In a browser in English, a Records form and **Edit cells**
+  stored 225, without a warning (#2226).
+- Requests whose clients send their body or take their answer slowly no longer hold up others: a
+  thread that waits for its client gets a stand-in.
+- A SHACL validation keeps to the request's timeout and stops when its client goes away, for every
+  request that validates: the SHACL service, `validate` and `infer`, the preview of a shapes edit,
+  the check of a record that is written, and shapes that filter a route (enterprise #274).
+- The datatype that a shape declares for a property holds for REST, GraphQL, Search, Records and
+  the CSV import, also when a value in the data is of another type. One wrong value used to make
+  a column of numbers text, so that each corrected number was saved with the wrong type. Records
+  shows such a value in a text box, to be corrected (#2243).
+- A node shape that only says something about its class, such as `tts:labelPath` or `tts:color`,
+  leaves the class its properties. In REST, GraphQL, Search and Records the class used to lose
+  them, or to get those of the other classes under the same superclass (#2252).
 
 ## 0.7.0 - 2026-12-23
 
