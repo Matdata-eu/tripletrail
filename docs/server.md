@@ -5612,7 +5612,8 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   feature is. So a map can count fewer features than `numberMatched` does. Values and
   bounds without a timezone are read at the dataset's `--time-offset` (UTC by default; RFC
   3339 asks for one in `datetime`), and a date with a timezone covers its day in that timezone.
-  JSON-FG's `time` and the temporal extent read the `tts:time` marks. Generated shapes mark no
+  JSON-FG's `time` and the temporal extent read the `tts:time` marks: those of the collection's
+  shape or, when it has none, of the other shapes of its class. Generated shapes mark no
   time. `datetime` then keeps every feature, as Part 1 asks for features without a time
   (requirement 26 C), and the client is told: the collection's `description` ends with a sentence
   on it, and the items carry the header `TripleTrail-Ignored: datetime`. To filter, add
@@ -5634,8 +5635,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   literals in different CRSs add up; a projected geometry's box holds its edges, which are arcs
   in longitude and latitude, and is a little wider, by about 10 cm; empty geometries and ones
   in a CRS that cannot be converted are left out) and, with `tts:time`, `extent.temporal`
-  (the earliest start or instant to the latest end or instant; open when a feature has a start
-  and no end), so QGIS can zoom to a layer. They read every geometry of the class, so they are
+  (the earliest start or instant to the latest end or instant; its end is open when a feature has a
+  start and no end, its beginning when one has an end and no start), so QGIS can zoom to a layer.
+  An open one also has `tripletrail:known`: the earliest and the latest time that any feature has. They read every geometry of the class, so they are
   made in the background when the data or shapes change: the first answer waits up to 250 ms
   for them and goes without the ones not made yet, or with those of the last finished fill (an
   older data version) while the new ones are made, so a dataset under steady writes keeps its
@@ -5918,7 +5920,7 @@ dataset, the one the web UI's Map page draws:
   background.
 - Three layers per collection, `{id}-fill`, `{id}-line` and `{id}-point`, filtered by geometry
   type, in the collection's `tts:color` (generated shapes give each class one; others take the
-  next of a palette of twelve), from its `tts:minZoom`. Areas are drawn first and points last,
+  next of the same palette of 24), from its `tts:minZoom`. Areas are drawn first and points last,
   so nothing hides what is smaller. Within each, classes are drawn by their shape's
   `tts:drawOrder` (an integer, default 0, higher on top), then those with more instances
   first, so a few stations are not hidden under thousands of track sections.
@@ -5962,7 +5964,8 @@ from the OGC API), the **Base map** menu (the base maps above, the first also in
 none), **Tools**, **Time**, **Export**, **Cite this map** and **Fullscreen**, which takes the
 layer list and the detail panel along. **Time** (`/$/ui/core/map-share.js`, #37), shown when a
 collection has a `tts:time`, sets `datetime` from two sliders over the span of the
-collections' temporal extents (an open end up to today), or from dates typed; it goes into the
+collections' temporal extents (an open end up to today, and an open side at least as far as the
+times that are known), or from dates typed; it goes into the
 page's link and the tiles', facets' and OGC API links' requests. **Export** downloads the map as
 a PNG with a title, a scale bar, a north arrow, the legend of the layers shown and a credit line
 (the base map's attribution, the dataset, its data version, the time and the day). **Cite this

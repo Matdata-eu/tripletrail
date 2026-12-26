@@ -26,18 +26,17 @@ const addDays = (from, n) => new Date(Date.parse(from + "T00:00:00Z") + n * DAY)
 const daysBetween = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / DAY);
 
 /** The span the slider covers: the union of the collections' temporal extents
- *  (`[[start, end]]`, either null for open), an open end as `today`, an open start a year
- *  before the end. Null without any time. */
+ *  (`[[start, end, known]]`, either side null for open, `known` the earliest and the latest time
+ *  any feature has), an open end as `today`, an open start without `known` a year before the
+ *  end. Null without any time. */
 function span(intervals, today) {
   let lo = null;
   let hi = null;
   let any = false;
-  for (const [start, end] of intervals) {
+  for (const [start, end, known] of intervals) {
     any = true;
-    const s = day(start);
-    const e = end == null ? today : day(end);
-    if (s && (!lo || s < lo)) lo = s;
-    if (e && (!hi || e > hi)) hi = e;
+    for (const s of [day(start), day(known && known[0])]) if (s && (!lo || s < lo)) lo = s;
+    for (const e of [end == null ? today : day(end), day(known && known[1])]) if (e && (!hi || e > hi)) hi = e;
   }
   if (!any) return null;
   if (!hi) hi = today;

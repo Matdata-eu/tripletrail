@@ -4193,7 +4193,7 @@ TripleTrail-Ignored: datetime
 ```
 
 On the Map page, the clock button above the zoom shows the time: two sliders over the span of
-the layers' times, or a date typed, or **One day**. The map, its counts, the OGC API links and
+the layers' times, from the earliest start or end that is known, or a date typed, or **One day**. The map, its counts, the OGC API links and
 the page's link follow it (`datetime=` in the link). Layers without a `tts:time` keep all of
 their features.
 
