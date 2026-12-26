@@ -261,6 +261,30 @@ def test_lenient_load_and_syntax_error(tmp_path):
     assert len(other) == 2
 
 
+def test_a_store_opens_again_after_a_lenient_load(tmp_path):
+    """IRIs that are not valid are in the store's log like any other, so it opens with them (#2225)."""
+    path = str(tmp_path / "store")
+    iris = ["http://x/asset 1", "rel", "http://x/a>b", "http://x/a\nb"]
+    store = ox.Store(path)
+    store.load(b"<urn:a> <urn:b> 1 .", ox.RdfFormat.TURTLE)
+    for iri in iris:
+        written = iri.replace(" ", "\\u0020").replace(">", "\\u003E").replace("\n", "\\u000A")
+        store.load(f"<{written}> <urn:b> 2 .".encode(), ox.RdfFormat.TURTLE, lenient=True)
+    store.load(b"<urn:c> <urn:b> 3 .", ox.RdfFormat.TURTLE)
+    before = {(q.subject.value, q.object.value) for q in store}
+    assert before == {("urn:a", "1"), ("urn:c", "3")} | {(iri, "2") for iri in iris}
+    del store
+    # An update that uses them, from a store whose data is in a checkpoint.
+    store = ox.Store(path)
+    assert {(q.subject.value, q.object.value) for q in store} == before
+    store.optimize()
+    store.update("INSERT { ?s <urn:seen> true } WHERE { ?s <urn:b> ?o }")
+    del store
+    store = ox.Store.read_only(path)
+    seen = store.quads_for_pattern(None, ox.NamedNode("urn:seen"), None, None)
+    assert {q.subject.value for q in seen} == {s for s, _ in before}
+
+
 def test_flush_optimize_and_read_only(tmp_path):
     """`flush()`, `optimize()` and `Store.read_only(path)`, as pyoxigraph (#969)."""
     quad = ox.Quad(ox.NamedNode("http://a"), ox.NamedNode("http://p"), ox.Literal("x"))

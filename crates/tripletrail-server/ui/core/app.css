@@ -806,6 +806,10 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-fv-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-fv-n { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sb-range-pair { display: flex; align-items: center; gap: 6px; }
+.sb-range-dates { display: flex; flex-direction: column; gap: 6px; }
+.sb-range-word { flex: 0 0 2.4em; }
+.sb-range.sb-time { flex: 0 0 84px; }
+.sb-dates { display: inline-flex; gap: 6px; }
 /* A number facet's bar chart (#1270): a bar per bucket, the chosen range highlighted. */
 .sb-bars { margin-bottom: 6px; }
 .sb-bars[aria-busy=true] { opacity: .6; }

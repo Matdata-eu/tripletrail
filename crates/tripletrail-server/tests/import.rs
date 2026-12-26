@@ -1143,8 +1143,38 @@ fn a_csv_file_with_decimal_commas() {
     );
     let (code, body) = post(&base, "/kg/import?name=d.csv&decimal=x", file);
     assert_eq!(code, 400, "{body}");
+    // Points between thousands are left out (#2279).
+    let base = start();
+    let file = b"id;name;len\nA1;x;1,5\nA2;z;2.000\nA3;y;1.234,56\n";
+    let upload = imported(&base, "/kg/import?name=t.csv", file);
+    assert_eq!(
+        upload["warnings"],
+        serde_json::json!([
+            "Numbers with a decimal comma in len: they are read as numbers, 1.234,56 as 1234.56."
+        ])
+    );
+    let all = triples(&base);
+    for value in ["A1,t/len,1.5", "A2,t/len,2000", "A3,t/len,1234.56"] {
+        assert!(all.contains(&format!("t/t/{value}")), "{value}: {all:#?}");
+    }
+    // Between commas, a number that is no thousand gives the note, and the text stays.
+    let base = start();
+    let file = b"id,name,len\nA1,x,\"1,5\"\nA2,z,\"2,25\"\n";
+    let upload = imported(&base, "/kg/import?name=q.csv", file);
+    assert_eq!(upload["decimal"], "point");
+    assert_eq!(
+        upload["warnings"],
+        serde_json::json!([
+            "Numbers with a decimal comma in len: they stay text, so they cannot be compared or \
+             added up. Choose the comma as the decimal sign to read 1,5 as 1.5."
+        ])
+    );
     // Between commas it may be a thousand; other text is no number.
-    for file in ["id,n\nA,\"1,234\"\n", "id;n\nA;1,5\nB;n/a\n"] {
+    for file in [
+        "id,n\nA,\"1,234\"\n",
+        "id;n\nA;1,5\nB;n/a\n",
+        "id,n\nA,\"x, y\"\nB,\"1,5\"\n",
+    ] {
         let base = start();
         let upload = imported(&base, "/kg/import?name=c.csv", file.as_bytes());
         assert_eq!(upload["warnings"], serde_json::json!([]), "{file}");
@@ -1458,6 +1488,35 @@ fn a_file_goes_into_the_default_graph_or_one_of_its_own() {
         }
         assert_eq!(classes(&base), found, "{target}");
     }
+}
+
+/// #2216: the draft of a sheet has its dates and times as they are in it, without a time zone.
+#[test]
+fn a_workbook_keeps_its_dates_and_times() {
+    let base = start();
+    let xlsx = include_bytes!("../../tripletrail-fx/tests/spreadsheet-dates/tides.xlsx");
+    let upload = imported(&base, "/kg/import?name=tides.xlsx", xlsx);
+    assert_eq!(upload["warnings"], serde_json::json!([]), "{upload}");
+    let rows = ask(
+        &base,
+        "SELECT (STRAFTER(STR(?p), 'tides/') AS ?k) ?o (STRAFTER(STR(DATATYPE(?o)), '#') AS ?t) \
+         { GRAPH <urn:g> { ?s ?p ?o FILTER(isLiteral(?o)) } } ORDER BY ?k ?o",
+    );
+    let rows: Vec<_> = rows.lines().skip(1).map(str::trim).collect();
+    assert_eq!(
+        rows,
+        [
+            "Date,2026-12-26,date",
+            "Date,2026-12-27,date",
+            "Depth,4.5,double",
+            "Depth,5.0,double",
+            "ETA,2026-12-26T13:15:00,dateTime",
+            "ETA,2026-12-27T00:00:00,dateTime",
+            "High%20water,00:00:00,time",
+            "High%20water,07:30:00,time",
+            "High%20water,20:05:30,time",
+        ]
+    );
 }
 
 /// #2028: a workbook's sheets are drafted with the names in their first row.

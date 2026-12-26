@@ -269,13 +269,14 @@ window.TripleTrailRecords = (function () {
   function expects(kind, op) {
     if (kind === "number") return op === "between" ? "two numbers, such as 20..60" : "a number, such as 120";
     if (kind === "year") return op === "between" ? "two years, such as 1900..1950" : "a year, such as 1900";
-    if (kind === "date") return "a date, such as " + new Date().toISOString().slice(0, 10);
+    if (kind === "date") return "a date, such as " + new Date().toISOString().slice(0, 10) + ", with or without a time (" + new Date().toISOString().slice(0, 16) + ")";
     if (kind === "reference" || kind === "iri") return "a label or an IRI";
     return "some text";
   }
   /** Whether a key has a value at all: what every kind takes (#1486). */
   const PRESENCE = [{ op: "exists", says: "has a value" }, { op: "missing", says: "has no value" }];
-  /** The operators a key of `kind` takes: the search's `op`, how a chip writes it, and whether
+  /** The operators a key of `kind` takes: the search's `op`, how a chip writes it (and the list, if
+   *  not so: `listed`), and whether
    *  it has a value (and what that looks like). The same as the Search app's builder (#1486). */
   function opsOf(kind) {
     if (kind === "number") return [
@@ -284,8 +285,11 @@ window.TripleTrailRecords = (function () {
       { op: "between", says: "between", hint: "20..60" }, ...PRESENCE];
     if (kind === "year") return opsOf("number").map((o) => (o.hint ? { ...o, hint: o.op === "between" ? "1900..1950" : "1900" } : o));
     if (kind === "boolean") return [{ op: "true", says: "is yes" }, { op: "false", says: "is no" }, ...PRESENCE];
-    if (kind === "date") return [{ op: "on", says: "on", hint: "YYYY-MM-DD" }, { op: "before", says: "before", hint: "YYYY-MM-DD" },
-      { op: "after", says: "after", hint: "YYYY-MM-DD" }, ...PRESENCE];
+    // Whether the day itself is in is said in the list (#2215).
+    const day = "YYYY-MM-DD, or with a time: YYYY-MM-DDThh:mm";
+    if (kind === "date") return [{ op: "on", says: "on", hint: day }, { op: "from", says: "from", listed: "from (included)", hint: day },
+      { op: "until", says: "until", listed: "until (included)", hint: day }, { op: "before", says: "before", listed: "before (not included)", hint: day },
+      { op: "after", says: "after", listed: "after (not included)", hint: day }, ...PRESENCE];
     // A reference or an IRI: its label or its IRI holds the text (#1217).
     if (kind === "reference" || kind === "iri") return [{ op: "contains", says: "contains", hint: "label or IRI" }, ...PRESENCE];
     // A geometry or a nested object: only whether there is one.
@@ -633,7 +637,7 @@ window.TripleTrailRecords = (function () {
     const said = el("span", { class: "small error", role: "status" });
     const kindOf = () => (keys.find((p) => p.key === key.value) || {}).kind;
     const ops = () => {
-      op.replaceChildren(...opsOf(kindOf()).map((o) => el("option", { value: o.op }, o.says)));
+      op.replaceChildren(...opsOf(kindOf()).map((o) => el("option", { value: o.op }, o.listed || o.says)));
       hint();
     };
     const hint = () => {
