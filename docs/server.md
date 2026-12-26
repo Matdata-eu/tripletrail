@@ -699,6 +699,11 @@ of a newer one.
   version (its magic number, such as `OXGSSEG5`) is refused with the same message instead of
   "corrupt store file". To go back, `tripletrail store rollback` (below) with the newer binary,
   or restore a store backup taken before the upgrade.
+- **A damaged log:** a dataset whose log has a line that can't be read does not open, and the error
+  names the file, the line and what is wrong with it: `corrupt store file …/wal-3.log, line 812: …`.
+  The log is text, one change a line, so the commits after that line are not lost. Stop the
+  server, copy the dataset's directory, then correct the line in the log, or take it out with the
+  change it held, and start again. A line that starts with `C` ends a commit: leave it.
 - **Backups and replicas:** store backups and bases carry their `FORMAT` file. A restore or
   copy of a newer TripleTrail's backup is refused the same way, before its logs are read, and so
   is a base copied from a leader of a newer format. A replica that already has its copy stops
@@ -4237,7 +4242,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   columns shown and *Pages instead of scrolling*) and **+ New**; under it a search box (the model's `q`) and filters as chips
   (#1261), each a `where` condition on any key of the class, its label, geometry and object keys
   and keys past the columns included (#1486): `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`
-  (numbers), `true`, `false` (booleans), `on`, `before`, `after` (dates), `contains`, `is`,
+  (numbers), `true`, `false` (booleans), `on`, `from`, `until`, `before`, `after` (dates), `contains`, `is`,
   `starts` (text; references take `contains`), and `exists`, `missing` (every kind, the only
   ones for geometry and object keys). The link keeps them as `q=` and one `f=key op value` per
   chip; a chip that does not fit its key is dropped. The grid loads `limit=100` blocks (`offset`) as
@@ -4669,8 +4674,9 @@ dataset answers 405.
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
   a tab, or `%2C` for commas in a `.tsv`, #1733, and `charset=windows-1252` when the file is not
   in UTF-8, #2051;
-  `spreadsheet.headers=true,spreadsheet.align-headers=true` for `.xlsx`, `.xlsm`, `.xlsb`, `.xls`
-  and `.ods`: the first row of each sheet names its columns, #2028;
+  `spreadsheet.headers=true,spreadsheet.align-headers=true,spreadsheet.typed-dates=true` for
+  `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods`: the first row of each sheet names its columns,
+  #2028, and dates and times keep their type, without a time zone, #2216;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`, `geo=true` for
   `.geojson` and for a `.json` that is GeoJSON, #1761); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
@@ -4680,9 +4686,12 @@ dataset answers 405.
   `options`, `geometry=guess` does the same if they name no `geo.` option.
   `decimal` is the decimal sign of a CSV file's numbers (#2100). Without it, that is the comma when
   the cells are separated by `;` or tabs and a column has numbers such as `23,689` and no other
-  text; between commas `1,234` may be a thousand, so the comma has to be asked for. The drafted
+  text; between commas `1,234` may be a thousand, so the comma has to be asked for, and `warnings`
+  names the columns with numbers that are no thousand (`1,5`). The drafted
   lift then casts such columns to numbers (`xsd:decimal(REPLACE(STR(…), ",", "."))`), except a
-  column that also has numbers with a point, which stays text.
+  column that also has numbers with a point, which stays text. When one of its numbers has both
+  (`1.234,56`) and every point is between groups of three digits, the points are left out and
+  the column is read too (#2279).
   Of an archive, `file` names the file in it to read. Without it, a zip or tar with Shapefiles
   is read as its first `.shp`, and another archive gives the names of its files (as one with
   Shapefiles does with the option `archive.matches`, `media-type` or `triplifier`). A `.shp`,
@@ -5174,8 +5183,9 @@ none) opens on the largest class's results (#1265). Its classes are tabs with th
 (#1266) has a facet per property: values with their counts (`/search/values` with the facet's
 own condition left out by `at`, and the number without a value from a `missing` search with
 `limit=1`) whose ticks make an `is` condition or an `any` group of them (`true`/`false` for
-booleans, `missing` for no value), and from/to pairs that make `between`, `ge` or `le` for numbers
-and `after` and `before` for dates. A number's pair has a bar chart above it (#1270,
+booleans, `missing` for no value), and from/to pairs that make `between`, `ge` or `le` for numbers,
+durations and clock times, and `from` and `until` for dates, with a box for a time of day beside
+each day of an `xsd:dateTime`. A number's pair has a bar chart above it (#1270,
 `/search/values?buckets=12` with `at`): a click or a drag over bars sets the pair, and a failed
 call only leaves the chart out. Four facets are open at first; a folded one asks nothing
 until it is opened. A class with `geometry` has a **Where** facet first (#1669): a place found
@@ -5284,7 +5294,10 @@ reader's shapes, and a limited caller sees only what it can read.
   - `exists`, `missing`: the property has a value, or none;
   - `eq`, `ne`, `lt`, `le`, `gt`, `ge` with a number, and `between` with `"10..20"` (both
     ends included). An `xsd:gYear` compares by its year (`"1900"`, `"1600..1700"`). On a key
-    whose datatype is no number, such as a text or a date, they are a 422;
+    whose datatype is no number, such as a text or a date, they are a 422. A key of
+    `xsd:time` or a duration (`xsd:duration`, `xsd:dayTimeDuration`, `xsd:yearMonthDuration`)
+    takes them with such a value (`"07:30"`, `"PT24H"`, `"PT1H..PT2H"`) and compares as SPARQL
+    does (#2266);
   - `contains`, `starts`: in the value's text, case aside (`contains` on a reference or IRI:
     in its IRI or in its label, #1217); `is`: the text is exactly `value`, or, for a
     reference or IRI, the value is the IRI `value`;
@@ -5292,7 +5305,13 @@ reader's shapes, and a limited caller sees only what it can read.
     value's text matches the regular expression `value` (SPARQL's `REGEX`, case-sensitive
     unless it starts with `(?i)`; one that does not compile is a 422). The Records grid's
     **Find and replace** counts what it would change with these;
-  - `before`, `after`, `on`: dates and times, compared as text, `on` by prefix (`2026-11`);
+  - `from`, `until`, `on`, `before`, `after`: dates and times, compared by when they are,
+    whatever UTC offset each is written with; one without an offset is read at the dataset's
+    `--time-offset` (#2214). The value is a moment (`2026-12-27T06:00:00Z`; the seconds and
+    the offset may be left out), a day, a month (`2026-11`) or a year. A day, month or year is
+    its whole span: `from` and `until` take it in, `before` and `after` leave it out, and
+    `on` is within it (#2215). For a moment, `on` is within the hour, minute or second it is
+    written to. A value of the data that is no date is compared as text;
   - `true`, `false`: booleans.
 
   A class with a geometry has three more keys (#1680), with the operators of a text or a number:
@@ -5380,8 +5399,8 @@ reader's shapes, and a limited caller sees only what it can read.
 
   For the Records page (#81) a search also takes:
   - `"sort": "lengthKm"` or `{"key": "lengthKm", "desc": true}`: the rows in the order of that
-    key's value (numbers as numbers, other values by their text, case aside; records without
-    a value last), then by label. The key is a condition's or a shown one, and has at most one
+    key's value (numbers as numbers, dates by when they start, durations and clock times by
+    value, other values by their text, case aside; records without a value last), then by label. The key is a condition's or a shown one, and has at most one
     value (`sh:maxCount 1`), else a 422; `label` is the default.
   - `"sort": {"distance": "area"}` or `{"distance": "near"}`, with `desc` as above (#1679): the
     nearest first, by the metres from the resource to the search's `area`, or to the nearest
@@ -6359,7 +6378,8 @@ curl http://localhost:7878/kg/api/openapi.json
     `"decimal": "comma"` or `"point"` in the body is the decimal sign of the numbers (#2100).
     Without it, that is the comma when the cells are separated by `;` and a column of a key of
     numbers has values such as `23,689` and no other text. A key of numbers then takes `23,689`
-    as 23.689, unless its column also has numbers with a point; a key of text keeps the text. The
+    as 23.689, unless its column also has numbers with a point (other than between thousands, as
+    in `1.234,56`, #2279); a key of text keeps the text. The
     answer's `decimal` is the sign that was used, the columns read so have `"decimal": "comma"`,
     and `warnings` names them, and those whose decimal commas are refused or stay text (#2014).
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
