@@ -3039,12 +3039,22 @@ trait Accumulator {
 
 struct SumAccumulator {
     sum: Option<ExpressionTerm>,
+    /// tripletrail (#2221): the sum so far when the values are durations.
+    #[cfg(feature = "sep-0002")]
+    durations: Option<crate::duration::Parts>,
+    /// Whether there was a value.
+    #[cfg(feature = "sep-0002")]
+    started: bool,
 }
 
 impl Default for SumAccumulator {
     fn default() -> Self {
         Self {
             sum: Some(ExpressionTerm::IntegerLiteral(Integer::default())),
+            #[cfg(feature = "sep-0002")]
+            durations: None,
+            #[cfg(feature = "sep-0002")]
+            started: false,
         }
     }
 }
@@ -3054,6 +3064,23 @@ impl Accumulator for SumAccumulator {
         let Some(sum) = &self.sum else {
             return 0;
         };
+        #[cfg(feature = "sep-0002")]
+        {
+            // Only durations or only numbers.
+            let started = std::mem::replace(&mut self.started, true);
+            let value = crate::duration::Parts::of(&element.clone().value());
+            if value.is_some() || self.durations.is_some() {
+                self.durations = match (self.durations, value) {
+                    (None, Some(value)) if !started => Some(value),
+                    (Some(sum), Some(value)) => sum.plus(value),
+                    _ => None,
+                };
+                if self.durations.is_none() {
+                    self.sum = None;
+                }
+                return 0;
+            }
+        }
         self.sum = if let Some(operands) = NumericBinaryOperands::new(sum.clone(), element) {
             // TODO: unify with addition?
             match operands {
@@ -3080,6 +3107,10 @@ impl Accumulator for SumAccumulator {
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
+        #[cfg(feature = "sep-0002")]
+        if let Some(durations) = self.durations {
+            return durations.term();
+        }
         self.sum.take()
     }
 }
@@ -3097,11 +3128,14 @@ impl Accumulator for AvgAccumulator {
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
+        #[cfg(feature = "sep-0002")]
+        if let Some(durations) = self.sum.durations {
+            return durations.average(self.count)?.term();
+        }
         let sum = self.sum.finish()?;
         if self.count == 0 {
             return Some(ExpressionTerm::IntegerLiteral(0.into()));
         }
-        // TODO: duration?
         let count = Integer::from(self.count);
         match sum {
             ExpressionTerm::FloatLiteral(sum) => {

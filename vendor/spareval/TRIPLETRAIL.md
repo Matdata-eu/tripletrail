@@ -176,6 +176,10 @@ version the rest of the workspace uses).
    value counts as the values of the built-in aggregates do. The triples a `CONSTRUCT`
    remembers to leave out repeated ones take a quarter of the limit at most
    (`ConstructIterator::emitted_bytes`).
+30. **Durations add up** (#2221, `src/duration.rs`): `SUM` and `AVG` of durations
+   (`SumAccumulator`, `AvgAccumulator`), a duration times or divided by a number, and a duration
+   divided by a duration (`Multiply` and `Divide` in `src/expression.rs`), as XPath and XQuery
+   Functions 3.1 has them. They were errors.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

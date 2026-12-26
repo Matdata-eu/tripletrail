@@ -412,7 +412,13 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
             let a = build_value_evaluator(a, context)?;
             let b = build_value_evaluator(b, context)?;
             Rc::new(move |tuple| {
-                Some(match NumericBinaryOperands::new(a(tuple)?, b(tuple)?)? {
+                let (x, y) = (a(tuple)?, b(tuple)?);
+                // tripletrail (#2221): a duration times or divided by a number, or by a duration.
+                #[cfg(feature = "sep-0002")]
+                if is_duration(&x) || is_duration(&y) {
+                    return crate::duration::multiply(&x, &y);
+                }
+                Some(match NumericBinaryOperands::new(x, y)? {
                     NumericBinaryOperands::Float(v1, v2) => ExpressionTerm::FloatLiteral(v1 * v2),
                     NumericBinaryOperands::Double(v1, v2) => ExpressionTerm::DoubleLiteral(v1 * v2),
                     NumericBinaryOperands::Integer(v1, v2) => {
@@ -433,7 +439,13 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
             let a = build_value_evaluator(a, context)?;
             let b = build_value_evaluator(b, context)?;
             Rc::new(move |tuple| {
-                Some(match NumericBinaryOperands::new(a(tuple)?, b(tuple)?)? {
+                let (x, y) = (a(tuple)?, b(tuple)?);
+                // tripletrail (#2221): a duration times or divided by a number, or by a duration.
+                #[cfg(feature = "sep-0002")]
+                if is_duration(&x) || is_duration(&y) {
+                    return crate::duration::divide(&x, &y);
+                }
+                Some(match NumericBinaryOperands::new(x, y)? {
                     NumericBinaryOperands::Float(v1, v2) => ExpressionTerm::FloatLiteral(v1 / v2),
                     NumericBinaryOperands::Double(v1, v2) => ExpressionTerm::DoubleLiteral(v1 / v2),
                     // tripletrail (#8): as Jena, exact or 24 fraction digits.
@@ -2275,7 +2287,7 @@ pub(crate) fn as_double(t: &ExpressionTerm) -> Option<f64> {
 
 /// tripletrail (#2072): an integer of 128 bits as a decimal, whose largest whole number is
 /// about 1.7 × 10^20.
-fn big_to_decimal(value: i128) -> Option<Decimal> {
+pub(crate) fn big_to_decimal(value: i128) -> Option<Decimal> {
     Decimal::new(value, 0).ok()
 }
 
