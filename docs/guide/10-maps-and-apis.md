@@ -1150,6 +1150,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   the shape's message (its `sh:message`, else "Breaks the shapes") under each value concerned,
   for a record saved that way and for one loaded so. The page runs the edit form's check with
   no change for it (`PATCH {}` with `?dry=true`); a record that breaks nothing shows nothing new.
+- A column has the datatype that your shape gives it, also when some of its values are of
+  another type: "large" in a column of numbers is shown as it is, in a text box, and the number
+  you put in its place is saved as a number.
 - On a dataset that keeps its RDFS or OWL entailment, a value that only follows from another key
   is shown without a box, with where it comes from: "Derived from title: change it there." Save
   a new title, and the label follows.

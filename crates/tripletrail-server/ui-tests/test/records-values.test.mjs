@@ -188,3 +188,30 @@ test("the CSV keeps raw values, and sorting and filtering are as before", async 
     assert.match(t, /^(160|300) km\/h$/);
   }
 });
+
+test("a wrong value in a column of numbers is corrected in the form (#2243)", async (t) => {
+  await serve();
+  const turtle = (path, method, body) => fetch(base + path, { method, headers: { "Content-Type": "text/turtle" }, body });
+  const prefixes = "@prefix ex: <http://example.com/rooms/> . @prefix sh: <http://www.w3.org/ns/shacl#> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+  assert.ok((await turtle("/ds/data?default", "POST", prefixes +
+    'ex:R1 a ex:Room ; ex:area "large" . ex:R2 a ex:Room ; ex:area "small" . ex:R3 a ex:Room ; ex:area 20.5 .')).ok);
+  assert.ok((await turtle("/$/datasets/ds/shapes/files/rooms.ttl", "PUT", prefixes +
+    "ex:RoomShape a sh:NodeShape ; sh:targetClass ex:Room ; sh:property [ sh:path ex:area ; sh:datatype xsd:decimal ] .")).ok);
+  const { context, page, errors } = await open("/$/ui/records/ds?class=Room&iri=" + encodeURIComponent("http://example.com/rooms/R1"));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.locator("#records-record").getByRole("button", { name: "Edit" }).click();
+  const area = page.locator("#records-edit-area-0");
+  await area.waitFor();
+  assert.equal(await area.inputValue(), "large");
+  await area.fill("8");
+  await area.press("Tab");
+  const saved = page.waitForResponse((r) => r.request().method() !== "GET" && r.url().includes("/api/v1/Room/") && !r.url().includes("dry="));
+  await page.click("#records-save");
+  assert.ok((await saved).ok());
+  const found = await (await fetch(base + "/ds/query?query=" + encodeURIComponent(
+    "SELECT ?a { <http://example.com/rooms/R1> <http://example.com/rooms/area> ?a }"), { headers: { Accept: "application/sparql-results+json" } })).json();
+  assert.equal(found.results.bindings[0].a.datatype, "http://www.w3.org/2001/XMLSchema#decimal");
+});

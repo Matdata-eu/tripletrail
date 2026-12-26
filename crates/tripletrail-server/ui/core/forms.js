@@ -48,7 +48,26 @@ function editor(f, ctx) {
     const own = ctx.custom(f, ctx);
     if (own) return own;
   }
+  if (misfit(f, ctx.value)) return oddValue(f, ctx);
   return editors.get(editorName(f))(f, ctx);
+}
+
+/** Whether `value` is text that the box of the field's datatype would leave out: "large" in a
+ *  column of numbers (#2243). */
+function misfit(f, value) {
+  if (typeof value !== "string" || value === "") return false;
+  if (NUMBERS.has(f.datatype)) return !Number.isFinite(Number(value));
+  return ["DatePickerEditor", "DateTimePickerEditor"].includes(editorName(f)) && !/^-?\d{4,}-\d\d-\d\d/.test(value);
+}
+
+/** A text box with a value that is not of the field's datatype, so that it is seen and can be
+ *  corrected. */
+function oddValue(f, ctx) {
+  return ctx.el("input", { ...common(f, ctx), type: "text", value: ctx.value, "aria-label": ctx.name || null,
+    onchange: (e) => {
+      const text = e.target.value.trim();
+      ctx.set(NUMBERS.has(f.datatype) && text !== "" && Number.isFinite(Number(text)) ? Number(text) : text);
+    } });
 }
 
 /** The field's value, read-only. */

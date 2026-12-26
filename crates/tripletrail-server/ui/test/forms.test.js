@@ -35,3 +35,19 @@ test("a field's editor follows dash:editor, else its values", () => {
   assert.strictEqual(forms.viewerName({ class: "https://example.org/C" }), "LabelViewer");
   assert.strictEqual(forms.viewerName({}), "LiteralViewer");
 });
+
+test("a value that is not of the field's datatype is shown in a text box, to be corrected (#2243)", () => {
+  let set;
+  const box = (f, value) => forms.editor(f, { el, id: "f", value, set: (v) => { set = v; } });
+  for (const [datatype, value] of [["decimal", "large"], ["date", "last year"], ["dateTime", "soon"]]) {
+    const input = box({ datatype }, value);
+    assert.strictEqual(input.attrs.type, "text", datatype);
+    assert.strictEqual(input.attrs.value, value);
+  }
+  box({ datatype: "decimal" }, "large").attrs.onchange({ target: { value: " 12.5 " } });
+  assert.strictEqual(set, 12.5);
+  assert.strictEqual(box({ datatype: "decimal" }, "12").attrs.type, "number");
+  assert.strictEqual(box({ datatype: "decimal" }, 12).attrs.type, "number");
+  assert.strictEqual(box({ datatype: "date" }, "2026-01-02").attrs.type, "date");
+  assert.strictEqual(box({ datatype: "date" }, "").attrs.type, "date");
+});
