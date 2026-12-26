@@ -641,6 +641,10 @@ address may hold (`limit_conn` in nginx) and how long the body of a request may 
 (`read_body` among Caddy's `timeouts`): many clients that each send slowly could else keep the
 server busy.
 
+Let the proxy speak HTTP/1.1 to the server (`proxy_http_version 1.1` in nginx). A client of
+HTTP/1.0, which such a proxy can be, gets an answer of 64 MiB at most, and only once it is whole;
+a larger one is refused with a 503.
+
 To the server, every request that a reverse proxy or a Kubernetes ingress passes on comes from
 one address: the proxy's. The server counts failed sign-ins and the limits of anonymous callers
 by address, so tell it which addresses are proxies. It then takes the client's address from
