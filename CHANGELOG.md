@@ -1015,6 +1015,11 @@ version by name. No change to the store format is planned between this candidate
   rounded to whole degrees (#2350).
 - `st:ST_RemoveRepeatedPoints` with a tolerance keeps the first and the last point of a line. It
   dropped a line shorter than the tolerance, and the last point next to the one before it (#2354).
+- Measures across 180 degrees: `geof:metricArea` of a polygon that crosses the meridian was that of
+  the rest of the earth, and `geof:distance` from a point to a polygon on the other side of it was
+  too large. An edge between two longitudes more than 180 degrees apart now goes the short way
+  round, as in PostGIS's `geography`. Relations, `bbox` and `area` filters still take a wide box as it
+  is drawn (#2348).
 
 ## 0.7.0 - 2026-12-23
 

@@ -585,9 +585,6 @@ const TANGENT_EXACT: f64 = 50.0;
 /// is found in the plane tangent at the point, and its distance measured on the ellipsoid
 /// (Karney's geodesic), as PostGIS does for `geography` on the spheroid.
 fn point_metric_distance(p: Point<f64>, g: &Geometry<f64>) -> Option<f64> {
-    if let Geometry::Point(q) = g {
-        return Some(Geodesic.distance(p, *q));
-    }
     let plane = Tangent::at(p.0);
     let projected = plane.forward(g);
     match projected.closest_point(&Point::new(0.0, 0.0)) {
@@ -677,8 +674,17 @@ pub(crate) fn metric_distance(a: &Geom, b: &Geom) -> Option<f64> {
     if !a.crs.is_geographic() {
         return planar_distance(a, b);
     }
-    match (&a.geometry, &b.geometry) {
-        (Geometry::Point(p), g) | (g, Geometry::Point(p)) => point_metric_distance(*p, g),
+    if let (Geometry::Point(p), Geometry::Point(q)) = (&a.geometry, &b.geometry) {
+        return Some(Geodesic.distance(*p, *q));
+    }
+    // A point first: the second may come back as a collection.
+    let (a, b) = match &b.geometry {
+        Geometry::Point(_) => (&b.geometry, &a.geometry),
+        other => (&a.geometry, other),
+    };
+    let (a, b) = crate::date_line::side_by_side(a, b);
+    match (&*a, &*b) {
+        (Geometry::Point(p), g) => point_metric_distance(*p, g),
         (a, b)
             if !has_area(a) && !has_area(b) && boundary(a).is_some() && boundary(b).is_some() =>
         {
@@ -1861,7 +1867,10 @@ fn zm_aware(f: Func) -> Func {
 /// holes clockwise.
 pub(crate) fn geodesic_area(g: &Geometry<f64>) -> f64 {
     use geo::orient::{Direction, Orient};
-    let polygon = |p: &geo::Polygon<f64>| p.orient(Direction::Default).geodesic_area_unsigned();
+    let polygon = |p: &geo::Polygon<f64>| {
+        crate::date_line::area(p)
+            .unwrap_or_else(|| p.orient(Direction::Default).geodesic_area_unsigned())
+    };
     match g {
         Geometry::Polygon(p) => polygon(p),
         Geometry::MultiPolygon(m) => m.0.iter().map(polygon).sum(),
