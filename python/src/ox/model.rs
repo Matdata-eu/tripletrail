@@ -10,7 +10,9 @@ use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PyTuple};
+use std::borrow::Cow;
 use std::vec::IntoIter;
+use tripletrail::language::{format_language_tag, format_term};
 
 /// An RDF `node identified by an IRI <https://www.w3.org/TR/rdf11-concepts/#dfn-iri>`_.
 ///
@@ -364,10 +366,13 @@ impl PyLiteral {
     ///
     /// >>> Literal('example', language='en').language
     /// 'en'
+    /// >>> Literal('example', language='en-gb').language
+    /// 'en-GB'
     /// >>> Literal('example').language
     #[getter]
-    fn language(&self) -> Option<&str> {
-        self.inner.language()
+    fn language(&self) -> Option<Cow<'_, str>> {
+        // As `LANG()` gives it (#2258): the term itself has it in lower case.
+        self.inner.language().map(format_language_tag)
     }
 
     /// :return: the literal `base direction <https://www.w3.org/TR/rdf12-concepts/#dfn-base-direction>`_.
@@ -396,7 +401,7 @@ impl PyLiteral {
     }
 
     fn __str__(&self) -> String {
-        self.inner.to_string()
+        term_text(self.inner.as_ref().into())
     }
 
     fn __repr__(&self) -> String {
@@ -752,7 +757,12 @@ impl PyTriple {
     }
 
     fn __str__(&self) -> String {
-        self.inner.to_string()
+        let triple = Triple::new(
+            self.inner.subject.clone(),
+            self.inner.predicate.clone(),
+            shown(&self.inner.object),
+        );
+        triple.to_string()
     }
 
     fn __repr__(&self) -> String {
@@ -960,7 +970,7 @@ impl PyQuad {
     }
 
     fn __str__(&self) -> String {
-        self.inner.to_string()
+        shown_quad(&self.inner).to_string()
     }
 
     fn __repr__(&self) -> String {
@@ -1192,6 +1202,23 @@ fn named_node_repr(node: NamedNodeRef<'_>, buffer: &mut String) {
     buffer.push('>');
 }
 
+/// `term` with its language tag as it is written (#2258).
+fn shown(term: &Term) -> Term {
+    format_term(term.as_ref()).unwrap_or_else(|| term.clone())
+}
+
+fn term_text(term: TermRef<'_>) -> String {
+    format_term(term).map_or_else(|| term.to_string(), |t| t.to_string())
+}
+
+/// `quad` with its language tag as it is written.
+pub fn shown_quad(quad: &Quad) -> Quad {
+    Quad {
+        object: shown(&quad.object),
+        ..quad.clone()
+    }
+}
+
 fn blank_node_repr(node: BlankNodeRef<'_>, buffer: &mut String) {
     buffer.push_str("<BlankNode value=");
     buffer.push_str(node.as_str());
@@ -1203,7 +1230,7 @@ fn literal_repr(literal: LiteralRef<'_>, buffer: &mut String) {
     buffer.push_str(literal.value());
     if let Some(language) = literal.language() {
         buffer.push_str(" language=");
-        buffer.push_str(language);
+        buffer.push_str(&format_language_tag(language));
         if let Some(direction) = literal.direction() {
             buffer.push_str(" direction=");
             buffer.push_str(match direction {
