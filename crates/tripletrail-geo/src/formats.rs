@@ -1237,6 +1237,8 @@ enum FeatureFormat {
 pub(crate) struct FeatureAccumulator {
     format: FeatureFormat,
     features: Vec<Feature>,
+    /// About the bytes of the features besides their list.
+    bytes: usize,
     failed: bool,
 }
 
@@ -1253,6 +1255,7 @@ impl FeatureAccumulator {
         Box::new(Self {
             format,
             features: Vec::new(),
+            bytes: 0,
             failed: false,
         })
     }
@@ -1261,12 +1264,19 @@ impl FeatureAccumulator {
 impl AggregateFunctionAccumulator for FeatureAccumulator {
     fn accumulate(&mut self, element: Term) {
         match geom(&element) {
-            Some(g) => self.features.push(Feature {
-                geom: Some(g),
-                properties: Vec::new(),
-            }),
+            Some(g) => {
+                self.bytes += size_of::<Geom>() + g.heap_size();
+                self.features.push(Feature {
+                    geom: Some(g),
+                    properties: Vec::new(),
+                });
+            }
             None => self.failed = true,
         }
+    }
+
+    fn held_bytes(&self) -> usize {
+        self.features.capacity() * size_of::<Feature>() + self.bytes
     }
 
     fn finish(&mut self) -> Option<Term> {

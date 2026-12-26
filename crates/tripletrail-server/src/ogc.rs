@@ -2145,14 +2145,15 @@ fn make_collections_in(
 
 /// Has the dataset's full-text index cover the last property of each `tts:Facet-Text` path of
 /// the map's collections, besides `--text-properties` (#820), so that the map's `q` finds a
-/// feature by those values too ([`text_facet_step`]). The index is made again on the next
+/// feature by those values too ([`text_facet_step`]), and the properties that the node shapes name
+/// their records by (`tts:labelPath`, #2253). The index is made again on the next
 /// search only when that list changes: a new shape set takes effect without a restart.
 ///
 /// Only the facets of the shape set the dataset was given count (its pack and its own set,
 /// [`crate::shapes::declared`]), not those of the shapes generated from the data: those come
 /// from every graph, and which properties the index holds changes its scores, also for a
 /// caller who may read only some graphs (the leak suite, #402).
-fn index_text_facets(state: &State, entry: &Entry) {
+pub(crate) fn index_text_facets(state: &State, entry: &Entry) {
     let declared = match crate::shapes::declared(state, entry, Reader::Map) {
         Ok(Some(shapes)) => collections_of(&shapes).unwrap_or_default(),
         Ok(None) | Err(_) => Vec::new(),
@@ -2163,6 +2164,18 @@ fn index_text_facets(state: &State, entry: &Entry) {
         .filter_map(text_facet_step)
         .map(|(_, last)| last)
         .collect();
+    // The names of records by the shapes' label paths (#2253), of classes without a geometry too.
+    if let Ok(Some(shapes)) = crate::shapes::declared(state, entry, Reader::Search) {
+        let label = NamedNode::new_unchecked(format!("{}labelPath", tripletrail::shapes::TTS));
+        wanted.extend(
+            shapes
+                .triples_for_predicate(&label)
+                .filter_map(|t| match t.object {
+                    TermRef::NamedNode(p) => Some(p.into_owned()),
+                    _ => None,
+                }),
+        );
+    }
     wanted.sort_unstable();
     wanted.dedup();
     let mut set = lock(&entry.map.ogc.text_facets);

@@ -745,6 +745,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 template,
                 buffered_results: Vec::default(),
                 already_emitted_results: FxHashSet::default(),
+                emitted_bytes: 0,
                 bnodes: Vec::default(),
             })),
             stats,
@@ -2481,12 +2482,12 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                         Box::new(move || AccumulatorWrapper::DistinctExpression {
                             evaluator: Rc::clone(&evaluator),
                             seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(CustomAccumulator(function()))),
+                            accumulator: Some(Box::new(CustomAccumulator::new(function()))),
                         })
                     } else {
                         Box::new(move || AccumulatorWrapper::Expression {
                             evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(CustomAccumulator(function()))),
+                            accumulator: Some(Box::new(CustomAccumulator::new(function()))),
                         })
                     }
                 }
@@ -3228,16 +3229,28 @@ impl Accumulator for GroupConcatAccumulator {
     }
 }
 
-struct CustomAccumulator(Box<dyn AggregateFunctionAccumulator + Send + Sync>);
+struct CustomAccumulator {
+    inner: Box<dyn AggregateFunctionAccumulator + Send + Sync>,
+    /// tripletrail: the bytes counted so far.
+    held: usize,
+}
+
+impl CustomAccumulator {
+    fn new(inner: Box<dyn AggregateFunctionAccumulator + Send + Sync>) -> Self {
+        Self { inner, held: 0 }
+    }
+}
 
 impl Accumulator for CustomAccumulator {
     fn accumulate(&mut self, element: ExpressionTerm) -> usize {
-        self.0.accumulate(element.into());
-        0
+        self.inner.accumulate(element.into());
+        let more = self.inner.held_bytes().saturating_sub(self.held);
+        self.held += more;
+        more
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
-        Some(self.0.finish()?.into())
+        Some(self.inner.finish()?.into())
     }
 }
 
@@ -5116,6 +5129,8 @@ struct ConstructIterator<'a, D: QueryableDataset<'a>> {
     template: Vec<TripleTemplate>,
     buffered_results: Vec<Result<Triple, QueryEvaluationError>>,
     already_emitted_results: FxHashSet<Triple>,
+    /// tripletrail: about the bytes of `already_emitted_results`.
+    emitted_bytes: usize,
     bnodes: Vec<BlankNode>,
 }
 
@@ -5172,10 +5187,17 @@ impl<'a, D: QueryableDataset<'a>> Iterator for ConstructIterator<'a, D> {
                             || triple.object.is_blank_node()
                             || self.already_emitted_results.insert(triple.clone());
                         if new_triple {
+                            // tripletrail: a quarter of the memory limit at most, as the set
+                            // only saves its reader some triples.
+                            self.emitted_bytes += triple_bytes(&triple);
+                            let limit = memory_limit(&self.eval.dataset.cancellation_token);
                             self.buffered_results.push(Ok(triple));
-                            if self.already_emitted_results.len() > 1024 * 1024 {
+                            if self.already_emitted_results.len() > 1024 * 1024
+                                || limit > 0 && self.emitted_bytes > limit / 4
+                            {
                                 // We don't want to have a too big memory impact
-                                self.already_emitted_results.clear();
+                                self.already_emitted_results = FxHashSet::default();
+                                self.emitted_bytes = 0;
                             }
                         }
                     }
@@ -6062,6 +6084,22 @@ fn memory_limit(token: &CancellationToken) -> usize {
         (process, 0) => process,
         (process, query) => process.min(query),
     }
+}
+
+/// tripletrail: about the bytes a triple takes in a set, its texts included.
+fn triple_bytes(triple: &Triple) -> usize {
+    let subject = match &triple.subject {
+        NamedOrBlankNode::NamedNode(n) => n.as_str().len(),
+        NamedOrBlankNode::BlankNode(b) => b.as_str().len(),
+    };
+    let object = match &triple.object {
+        Term::NamedNode(n) => n.as_str().len(),
+        Term::BlankNode(b) => b.as_str().len(),
+        Term::Literal(l) => l.value().len() + l.datatype().as_str().len(),
+        #[cfg(feature = "sparql-12")]
+        Term::Triple(t) => triple_bytes(t),
+    };
+    size_of::<Triple>() * 2 + subject + triple.predicate.as_str().len() + object
 }
 
 /// tripletrail (#874): about the bytes one value of an aggregate takes, its text included.

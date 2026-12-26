@@ -1108,7 +1108,10 @@ percent-encoded, so a customised set can override it by IRI) with:
   generated shape, and the classes of OWL, RDF and RDFS (`owl:Class`, `owl:ObjectProperty`,
   `owl:NamedIndividual`, `rdfs:Class`, `rdf:Property`…: an ontology in the data) are
   `tts:hiddenFrom` every reader but `search`, `describe` and `validation`. Their triples stay
-  data, for SPARQL and the describe pages.
+  data, for SPARQL and the describe pages. The queries that people save on the Query page
+  (`https://matdata.eu/ns/yasgui#Workspace`, `WorkspaceFolder`, `ManagedQuery` and
+  `ManagedQueryVersion`, with the `sd:Service` that names their endpoint) get no generated shape
+  either (#2295).
 
 `reader=` (`validation`, `map`, `describe`, `search`, `ogc-features`, `rest-api`, `graphql`,
 `ai`, `forms`) answers that reader's projection: shapes it is `tts:hiddenFrom`, or not `tts:onlyFor`,
@@ -1147,7 +1150,10 @@ with only `tts:inProfile` (and SHACL) puts its class's shape in the profile and 
 generated geometry, properties and ids (`Station`, as without it) (#1419). So does a node shape
 that only says something about its class, such as `tts:labelPath`, `tts:color` or `tts:key`,
 without `sh:property`, `tts:geometry`, `tts:onlyFor` or `tts:refines`: it changes the shape
-below of its class (#2252). One written for the readers, with its own `tts:geometry` or facets,
+below of its class (#2252). A class whose own shapes give no `tts:labelPath` takes that of the
+nearest superclass that has one in a written shape (#2253): a model that names every object with
+one property of its top class says so once, for the Records grid, Explore, Search, the map's
+search, and the REST and GraphQL labels. One written for the readers, with its own `tts:geometry` or facets,
 replaces the generated shape as any other does.
 
 <a id="profiles-on-the-readers"></a>The readers take `profile=` too (#1367): `/{ds}/search/…`,
@@ -3805,7 +3811,14 @@ version.
   same way. The values an aggregate keeps count too: the text of `GROUP_CONCAT` and the
   values a `DISTINCT` aggregate (`COUNT(DISTINCT …)`) has seen, and a count of a
   property path (`COUNT(*) { ?a :p+ ?b }`) whose edges would pass the limit goes to the
-  evaluator. An `ORDER BY` under a `LIMIT`
+  evaluator. So do the values and geometries that TripleTrail's own aggregates keep, such as
+  `tt:median`, `tt:mode` (each different value once) or `st:ST_UnionAgg`; a box
+  (`st:ST_Extent`, `geof:aggBoundingBox`) keeps no geometry.
+  Answers that are made whole before they are sent count what they hold as well, on their
+  own: the rows of a GeoParquet file, and the triples of a `CONSTRUCT` as RDF/JSON. The other
+  formats go out row by row. In a SHACL validation the triples that rules make and the
+  solutions of SPARQL constraints count together, and an inference counts the triples of its
+  rules. An `ORDER BY` under a `LIMIT`
   holds only about twice the rows the `LIMIT` and `OFFSET` read (#874). These parts of the
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
@@ -4220,7 +4233,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   reads "Detect (TripleTrail)"), and draws the plan as a tree of steps with their rows and times.
   An update that succeeds shows "Update done" with the time it took and the server's message, as
   text and not as the HTML that other clients get, as from Fuseki; one that fails shows the
-  server's error.
+  server's error. Queries can be saved in a dataset, as triples of its default graph
+  (see [the guide](guide/03-data.md#keep-queries-in-the-dataset)).
 - **Map** (`/$/ui/map/{ds}`): the dataset's features on a map, a layer per collection (see
   [Vector tiles](#vector-tiles); without `{ds}` it opens the dataset shown last, else
   `--default-dataset`, else the first whose map has a collection, and a dataset without one
@@ -5168,7 +5182,8 @@ data.
 classes the `search` reader's shapes offer (`/$/datasets/{ds}/shapes?reader=search`; every
 class with instances when the dataset has no shapes of its own) with a label holding every word
 of `q`, the last as a prefix so it works while typing, case and accents aside, from the
-[full-text index](full-text-search.md). Labels with the fewest other words come first, then by
+[full-text index](full-text-search.md), which also covers the `tts:labelPath` properties of the
+dataset's own shapes and pack (#2253). Labels with the fewest other words come first, then by
 score.
 
 - `class` limits the search to one class or several (comma-separated), by the REST API's
@@ -5313,7 +5328,7 @@ reader's shapes, and a limited caller sees only what it can read.
   visitor after each write wait for. On a small dataset they are made within that second; on
   a large one a class a write adds shows on a request after that. A change of the shapes shows
   at once.
-  SHACL's own classes (`sh:NodeShape` and the like) are left out, and the Records page opens
+  SHACL's own classes (`sh:NodeShape` and the like) and those of saved queries are left out, and the Records page opens
   on the first class with records.
 - `GET /{ds}/search/results?m=…` runs a search, given as JSON:
   `{"class": "Section", "where": [{"key": "maxSpeed", "op": "gt", "value": 120}], "show": ["lengthKm"]}`.
@@ -6307,7 +6322,8 @@ curl http://localhost:7878/kg/api/openapi.json
   load, and a property shape without a key on a path that has one adds none and changes none
   (#1735, #1753, #1755). With `sh:maxCount 1` a key
   has one value, otherwise a list. Numbers and booleans are JSON's own; an IRI whose
-  `sh:class` is another dataset's class is a reference `{id, type, label}` (the label from that
+  `sh:class` is another dataset's class, or whose `sh:node` is the node shape of one (#2207), is a
+  reference `{id, type, label}` (the label from that
   dataset's `tts:labelPath`; of labels in several languages, the one in the first language of
   `Accept-Language` that it has a label in, by the `q` values (`nl-BE, nl;q=0.9, fr;q=0.8`; the first eight count, #2058), else in English, then one without a language, then any, #1775); `rdf:langString` values are a language map (`{"en": …, "fr": …}`).
   A key whose values have a node shape (its `sh:node`, else the node shape of its
@@ -6567,7 +6583,7 @@ generated shapes unless the dataset has its own), and writes them with mutations
   shape says a record) is `null`, or left out of its list. An error beside the data has its
   `path`, and in `extensions.value` the value as the REST API gives it. The rest of the answer stays (#2005).
 - **Limits.** A query is at most 16 levels deep and selects at most 10,000 fields (aliases
-  and introspection counted). A request reads at most 500,000 values in all (each object,
+  and introspection counted). One whose brackets nest more than 200 levels deep answers `400`. A request reads at most 500,000 values in all (each object,
   list, text and number, over every root field and level; a record that several places refer
   to counts once per place), and the dataset's query timeout (or `timeout=`) is for the whole
   request, not each read. Past either, the fields not yet read fail with a GraphQL error.

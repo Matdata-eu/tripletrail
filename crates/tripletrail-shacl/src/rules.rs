@@ -552,6 +552,13 @@ impl<'a> Inference<'a> {
                         },
                     );
                     drop(batch_new);
+                    let release = |t: &Triple, trace: Option<Trace>| {
+                        ctx.evaluator.release_triple(t);
+                        let solution = trace.and_then(|(_, solution)| solution);
+                        if let Some(unused) = solution.and_then(Arc::into_inner) {
+                            ctx.evaluator.release_origin(&unused);
+                        }
+                    };
                     for (&i, result) in batch.iter().zip(results) {
                         let rule = rules[i];
                         let shape = &self.shapes.get(rule.shape).node;
@@ -574,10 +581,16 @@ impl<'a> Inference<'a> {
                             };
                             let s: Term = t.subject.clone().into();
                             if self.data.contains(&s, t.predicate.as_ref(), &t.object) {
-                                if self.existing && existing.insert(&t) && self.provenance {
-                                    existing_origins.push(origin(trace));
+                                if self.existing && existing.insert(&t) {
+                                    if self.provenance {
+                                        existing_origins.push(origin(trace));
+                                    }
+                                } else {
+                                    release(&t, trace);
                                 }
                             } else if inferred.insert(&t) {
+                                // Once more for the indexes of `inferred`.
+                                ctx.evaluator.hold_triple(&t).map_err(ShaclError::Query)?;
                                 if self.provenance {
                                     origins.push(origin(trace));
                                 }
@@ -591,6 +604,8 @@ impl<'a> Inference<'a> {
                                         }
                                     }
                                 }
+                            } else {
+                                release(&t, trace);
                             }
                         }
                         added |= new > 0;
@@ -882,7 +897,11 @@ impl Ctx<'_> {
                         for p in &predicates {
                             let Term::NamedNode(p) = p else { continue };
                             for o in &objects {
-                                out.push(Triple::new(s.clone(), p.clone(), o.clone()));
+                                let triple = Triple::new(s.clone(), p.clone(), o.clone());
+                                self.evaluator
+                                    .hold_triple(&triple)
+                                    .map_err(ShaclError::Query)?;
+                                out.push(triple);
                                 if self.provenance {
                                     traces.push((Some(f.clone()), None));
                                 }
