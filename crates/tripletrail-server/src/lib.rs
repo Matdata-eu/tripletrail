@@ -6306,6 +6306,10 @@ fn run_query(
     let (results, cache) = otel::step("sparql.prepare", prepare)?;
     #[cfg(not(feature = "otel"))]
     let (results, cache) = prepare()?;
+    let ends = Ends {
+        engine: engine.clone(),
+        _deadline: deadline,
+    };
     let mut cut = false;
     let mut warnings = Vec::new();
     // The first rows are evaluated before answering (the rest while the body is sent).
@@ -6396,7 +6400,7 @@ fn run_query(
                             writer,
                             |w, r: &std::ops::Range<usize>| w.rows(r.clone()),
                             |w| w.finish(),
-                            deadline,
+                            ends,
                         )?;
                         return Ok((format.media_type(), body, length));
                     }
@@ -6429,7 +6433,7 @@ fn run_query(
                         text_results::TextResults::start(variables, sink),
                         |s, row| s.serialize(row),
                         |s| s.finish(),
-                        deadline,
+                        ends,
                     )?;
                     return Ok((text_results::TEXT, body, length));
                 }
@@ -6441,7 +6445,7 @@ fn run_query(
                         serializer,
                         |s, row| s.serialize(row),
                         |s| s.finish(),
-                        deadline,
+                        ends,
                     )?;
                     let media = match encoding {
                         jena_binary::Encoding::Thrift => jena_binary::RESULTS_THRIFT,
@@ -6459,7 +6463,7 @@ fn run_query(
                         serializer,
                         |s, row| s.serialize(row),
                         |s| s.finish().map(drop),
-                        deadline,
+                        ends,
                     )?
                 } else {
                     let serializer = QueryResultsSerializer::from_format(format)
@@ -6470,7 +6474,7 @@ fn run_query(
                         serializer,
                         |s, row| s.serialize(row),
                         |s| s.finish().map(drop),
-                        deadline,
+                        ends,
                     )?
                 };
                 (format.media_type(), body, length)
@@ -6501,7 +6505,7 @@ fn run_query(
                     serializer,
                     |s, triple| s.serialize_triple(triple),
                     |s| s.finish().map(drop),
-                    deadline,
+                    ends,
                 )?;
                 (format.media_type(), body, length)
             }
@@ -6617,7 +6621,13 @@ struct Pulled {
     read: usize,
     /// Serializes the next rows into `sink`; `false` once the body is complete.
     next: Option<Box<dyn FnMut() -> std::io::Result<bool>>>,
-    /// The query's timeout runs until the body is sent.
+    ends: Ends,
+}
+
+/// When a body stops before it is whole: the query's timeout runs, and its client is watched,
+/// until the body is sent.
+struct Ends {
+    engine: Engine,
     _deadline: Deadline,
 }
 
@@ -6633,7 +6643,7 @@ impl Pulled {
         serializer: S,
         mut write: impl FnMut(&mut S, &T) -> std::io::Result<()> + 'static,
         finish: impl FnOnce(S) -> std::io::Result<()> + 'static,
-        deadline: Deadline,
+        ends: Ends,
     ) -> Result<(Body, Option<usize>), HttpError> {
         let mut state = Some((rows, serializer, finish));
         let chunk = sink.clone();
@@ -6664,7 +6674,7 @@ impl Pulled {
             sink,
             read: 0,
             next: Some(Box::new(next)),
-            _deadline: deadline,
+            ends,
         };
         Ok((Box::new(body), None))
     }
@@ -6692,6 +6702,14 @@ impl Read for Pulled {
             let Some(next) = &mut self.next else {
                 return Ok(0);
             };
+            // Asked here too: rows that were all found before the answer began come without
+            // the query being asked again, and a client may take them slowly.
+            if self.ends.engine.is_cancelled() {
+                self.next = None;
+                return Err(std::io::Error::other(
+                    tripletrail::oxigraph::sparql::QueryEvaluationError::Cancelled,
+                ));
+            }
             // An error (a timeout, say) fails the body: the patched tiny_http then sends no
             // last chunk and closes the connection (#549), so a client sees a cut result, also
             // in CSV or N-Triples where a shorter body would read as a whole one.
