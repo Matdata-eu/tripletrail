@@ -357,8 +357,8 @@ pub(crate) fn compile<'k>(
                 };
                 Some(match what {
                     Accessor::Dimension => Ok(Value::Integer(g.dimension())),
-                    Accessor::MetricLength => double(g.metric_length()),
-                    Accessor::MetricArea => double(g.metric_area()),
+                    Accessor::MetricLength => g.metric_length().map_or(Err(()), double),
+                    Accessor::MetricArea => g.metric_area().map_or(Err(()), double),
                     Accessor::GeometryType | Accessor::IsEmpty => return None,
                 })
             })
