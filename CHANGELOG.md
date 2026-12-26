@@ -790,6 +790,13 @@ version by name. No change to the store format is planned between this candidate
 - A SHACL validation keeps to the request's timeout and stops when its client goes away, for every
   request that validates: the SHACL service, `validate` and `infer`, the preview of a shapes edit,
   the check of a record that is written, and shapes that filter a route (enterprise #274).
+- The datatype that a shape declares for a property holds for REST, GraphQL, Search, Records and
+  the CSV import, also when a value in the data is of another type. One wrong value used to make
+  a column of numbers text, so that each corrected number was saved with the wrong type. Records
+  shows such a value in a text box, to be corrected (#2243).
+- A node shape that only says something about its class, such as `tts:labelPath` or `tts:color`,
+  leaves the class its properties. In REST, GraphQL, Search and Records the class used to lose
+  them, or to get those of the other classes under the same superclass (#2252).
 
 ## 0.7.0 - 2026-12-23
 
