@@ -757,6 +757,11 @@ version by name. No change to the store format is planned between this candidate
 - A read replica logs a warning when its leader has a shape pack or own shapes, which a replica
   does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
   place that a replica takes its leader's shapes; it now says how to put them on the new leader.
+- The union of a set of polygons no longer depends on the direction their rings are drawn in.
+  `geof:aggUnion`, `st:ST_UnionAgg`, `st:ST_MemUnion`, `st:ST_CoverageUnion` and `st:ST_UnaryUnion`
+  left out or subtracted polygons drawn the other way round, and filled holes drawn as their outer
+  ring, so areas came out wrong without a message. Data from shapefiles and GeoJSON together has
+  both directions (#2310, #2275).
 
 ## 0.7.0 - 2026-12-23
 
