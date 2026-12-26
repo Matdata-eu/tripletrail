@@ -966,6 +966,9 @@ version by name. No change to the store format is planned between this candidate
   (`en-GB`, `zh-Hant-TW`), not in lower case. Tags that differ only in case are still equal (#2258).
 - Request bodies sent in chunks are read more strictly: the lines between the chunks have a limit, a body
   that is cut or not valid is refused with `400`, and the rest of a body that is not read is dropped.
+- Heights (Z) are no longer lost when a geometry is read from or written to GeoJSON, GML or KML,
+  or written by `ST_AsText` or `ST_AsEWKT`. The OGC API and the REST API give and take them too
+  (#2281).
 
 ## 0.7.0 - 2026-12-23
 

@@ -6523,3 +6523,57 @@ fn part_4_takes_the_ids_as_qgis_puts_them_in_the_url() {
         200
     );
 }
+
+/// #2281: a feature is given and written with its heights, in every coordinate system, and a
+/// client that knows none and sends the geometry back in 2-D does not remove them.
+#[test]
+fn features_keep_their_heights() {
+    const EPSG: &str = "http://www.opengis.net/def/crs/EPSG/0";
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:a a ex:Stop ; geo:hasGeometry [ geo:asWKT \"POINT Z(4.35 50.85 12.5)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine.clone());
+    let items = format!("{base}/kg/ogc/collections/Stop/items");
+    let item = format!("{items}/http%3A%2F%2Fexample.com%2Fa");
+    assert_eq!(
+        get(&item).2["geometry"]["coordinates"],
+        json!([4.35, 50.85, 12.5])
+    );
+    assert_eq!(
+        get(&format!("{item}?crs={EPSG}/4326")).2["geometry"]["coordinates"],
+        json!([50.85, 4.35, 12.5])
+    );
+    for (sent, stored) in [
+        (json!([4.35, 50.85]), "POINT Z(4.35 50.85 12.5)"),
+        (json!([4.36, 50.85, 13]), "POINT Z(4.36 50.85 13)"),
+        (json!([4.37, 50.85]), "POINT(4.37 50.85)"),
+    ] {
+        let change = json!({ "geometry": { "type": "Point", "coordinates": sent } });
+        let (status, _, body) = send("PATCH", &item, &[], Some(&change), &[]);
+        assert!((200..300).contains(&status), "{status} {body}");
+        assert_eq!(wkt_of(&engine, "http://example.com/a"), stored);
+    }
+}
+
+/// The WKT of a resource's geometry.
+fn wkt_of(engine: &Engine, iri: &str) -> String {
+    let query = format!(
+        "PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+         SELECT (STR(?w) AS ?t) WHERE {{ <{iri}> geo:hasGeometry/geo:asWKT ?w }}"
+    );
+    let tripletrail::oxigraph::sparql::QueryResults::Solutions(rows) =
+        engine.query(&query).unwrap()
+    else {
+        panic!("no solutions")
+    };
+    let texts: Vec<String> = rows
+        .map(|r| match r.unwrap().get("t") {
+            Some(tripletrail::oxigraph::model::Term::Literal(l)) => l.value().to_owned(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(texts.len(), 1, "{iri}: {texts:?}");
+    texts[0].clone()
+}
