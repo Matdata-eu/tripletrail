@@ -13,7 +13,7 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
 
 ## 0.7.2 - 2026-12-26
 
-Writes that could be lost, and queries that could hold up or stop the server. Updating is recommended for every server, and first of all for servers that others can query. Read the changes in behaviour below before you update. The store format is unchanged: 0.7.2 opens 0.7.1 datasets as they are.
+Writes that could be lost, and requests that could hold up or stop the server. Updating is recommended for every server, and first of all for servers that others can query. Read the changes in behaviour below before you update. The store format is unchanged: 0.7.2 opens 0.7.1 datasets as they are.
 
 ### Changed
 
@@ -37,6 +37,10 @@ Writes that could be lost, and queries that could hold up or stop the server. Up
   and downloads that keep moving are not cut off. `0` bounds neither, as before.
 - **Change in behaviour:** a request line and its headers may be 1 MiB together. A longer one is
   answered 431.
+- **Change in behaviour:** long texts that a query computes count against `--query-memory`, and one
+  computed value has a longest size: a quarter of that limit, at least 16 MiB and at most 256 MiB
+  (256 MiB without a limit). A query that computes a longer one is answered 400 with an error that
+  says so. See [operations](docs/server.md#operations).
 
 ### Fixed
 
@@ -72,9 +76,6 @@ Writes that could be lost, and queries that could hold up or stop the server. Up
 - The sub-selects of a routing call (`SERVICE <http://w3id.org/tripletrail/pgr>`) stop at the
   query's timeout and when its client leaves, and keep to the query's memory limit, as those of
   the other built-in services do.
-- Long texts that a query computes count against `--query-memory`, and one computed value has a
-  longest size: a quarter of that limit, at least 16 MiB and at most 256 MiB. A query past it
-  ends with an error that says so. See [operations](docs/server.md#operations).
 - A relation triple such as `?b geo:sfWithin ?zone` now takes about as much memory and time as the
   same query with a `FILTER`, also when the zone has many vertices.
 - A store on disk opens again after a lenient load (`lenient=True` in Python) of IRIs that are not
