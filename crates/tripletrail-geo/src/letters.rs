@@ -307,8 +307,8 @@ mod tests {
     fn every_glyph_is_a_valid_outline_of_the_right_height() {
         for (c, _) in GLYPHS {
             let g = &FONT[c];
-            let errors = crate::ticking::validation_errors(&Geometry::MultiPolygon(g.clone()));
-            assert!(errors.is_empty(), "{c}: {errors:?}");
+            let error = crate::valid::first_error(&Geometry::MultiPolygon(g.clone()));
+            assert!(error.is_none(), "{c}: {error:?}");
             assert!(g.unsigned_area() > 0.0, "{c}");
             let r = g.bounding_rect().unwrap();
             assert!(r.min().y > -40.0 && r.max().y < 106.0, "{c}: {r:?}");
