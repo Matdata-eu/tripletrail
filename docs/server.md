@@ -995,11 +995,11 @@ and the setting stays as it was.
 
 - The [RDF4J API](#rdf4j-rest-api) answers `409` with the SHACL report in the type that RDF4J's
   own client reads (#1661), for statements and for the commit of a transaction.
-- The REST and GraphQL APIs, lifting and the server's own jobs write through the same check, so
-  nothing passes it, but they answer with a plain message instead of the list of violations.
-- A [pipeline](#pipelines) doesn't write to a served dataset. In a workspace it runs on a copy,
-  which refuses nothing; what the workspace then sends to the dataset is an update or a patch,
-  which is refused as above.
+- The REST and GraphQL APIs, pipelines, lifting and the server's own jobs write through the same
+  check, so nothing passes it, but they answer with a plain message instead of the list of
+  violations.
+- A [pipeline](#pipelines) step with `clear: true` fails on such a dataset before it empties the
+  graph, because the data that follows could be refused.
 - `tripletrail load`, `pipeline run` and other commands on the dataset's directory don't check.
   [Validate](#shacl-service) after them.
 
