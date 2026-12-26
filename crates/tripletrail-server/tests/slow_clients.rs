@@ -179,3 +179,45 @@ fn endless_headers_are_refused() {
     }
     others_are_answered(&base);
 }
+
+/// A client of HTTP/1.0 is told the length of an answer first, so it gets a whole one, of a
+/// bounded size, or a 503.
+#[test]
+fn a_client_of_http_1_0_gets_whole_answers_of_a_bounded_size() {
+    let base = server(Duration::from_secs(5));
+    let ask = |version: &str, parameters: &str, query: &str| {
+        let head = format!(
+            "POST /kg/query{parameters} HTTP/{version}\r\nHost: localhost\r\nAccept: text/csv\r\n\
+             Connection: close\r\nTE: identity\r\nContent-Type: application/sparql-query\r\n\
+             Content-Length: {}\r\n\r\n{query}",
+            query.len()
+        );
+        let mut answer = String::new();
+        // Of an answer that is cut off, what came before that.
+        let _ = send(&base, &head).take(1 << 20).read_to_string(&mut answer);
+        let (head, body) = answer.split_once("\r\n\r\n").expect("an answer");
+        (head.to_owned(), body.to_owned())
+    };
+    let rows = "?a <http://example.com/p> ?x . ?b <http://example.com/p> ?y";
+    let (head, body) = ask("1.0", "", "SELECT ?x { ?a <http://example.com/p> ?x }");
+    assert!(head.starts_with("HTTP/1.0 200"), "{head}");
+    assert!(
+        head.contains(&format!("Content-Length: {}", body.len())),
+        "{head}"
+    );
+    assert_eq!(body.lines().count(), 3001);
+    // 9,000,000 rows of two IRIs.
+    let (head, body) = ask("1.0", "", &format!("SELECT ?a ?b {{ {rows} }}"));
+    assert!(head.starts_with("HTTP/1.0 503"), "{head}");
+    assert!(body.contains("HTTP/1.1"), "{body}");
+    // Stopped by the timeout after its first rows.
+    let slow =
+        format!("SELECT ?x {{ {rows} . ?c <http://example.com/p> ?z FILTER(?x + ?y + ?z < 40) }}");
+    let (head, body) = ask("1.0", "?timeout=1", &slow);
+    assert!(head.starts_with("HTTP/1.0 503"), "{head}");
+    assert!(body.contains("timeout"), "{body}");
+    // Over HTTP/1.1 it comes in chunks as it is made, also to a client that asks for none.
+    let (head, _) = ask("1.1", "", &format!("SELECT ?a ?b {{ {rows} }}"));
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.contains("Transfer-Encoding: chunked"), "{head}");
+}

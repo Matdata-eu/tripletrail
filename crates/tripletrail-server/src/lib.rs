@@ -2254,6 +2254,36 @@ fn finish_expected_body(request: &mut Request) -> bool {
     }
 }
 
+/// The most of an answer that is held for a client of HTTP/1.0.
+const HELD_FOR_HTTP_10: usize = 64 << 20;
+
+/// `reply` with its length, for a client of HTTP/1.0: such a client is told the length of an
+/// answer before the answer, and has no other way to see that one was cut off. So the answer is
+/// held until it is whole, which bounds its size.
+fn with_length(request: &Request, mut reply: Reply) -> Result<Reply, HttpError> {
+    let old = *request.http_version() <= tiny_http::HTTPVersion(1, 0);
+    if !old || reply.length.is_some() || *request.method() == Method::Head {
+        return Ok(reply);
+    }
+    let mut held = Vec::new();
+    std::io::Read::take(&mut reply.body, HELD_FOR_HTTP_10 as u64 + 1)
+        .read_to_end(&mut held)
+        .map_err(io_to_http)?;
+    if held.len() > HELD_FOR_HTTP_10 {
+        return Err(HttpError(
+            503,
+            format!(
+                "The answer is larger than {} MiB, the most for a client of HTTP/1.0: ask over \
+                 HTTP/1.1 (behind nginx: proxy_http_version 1.1)",
+                HELD_FOR_HTTP_10 >> 20
+            ),
+        ));
+    }
+    reply.length = Some(held.len());
+    reply.body = Box::new(std::io::Cursor::new(held));
+    Ok(reply)
+}
+
 /// Sends `response`. When the connection ends after it, because the client said so
 /// (`Connection: close`, or HTTP/1.0 without keep-alive) or `close` (a body left unread), the
 /// answer says `Connection: close` (#558, RFC 9112 §9.6). tiny_http closes such connections
@@ -2566,6 +2596,7 @@ fn handle(state: &Arc<State>, mut request: Request) {
         }
         routed => routed,
     };
+    let routed = routed.and_then(|reply| with_length(&request, reply));
     // What a query stopped with its request failed with is the request's end, not a timeout.
     let routed = routed.map_err(|e| stop.error().unwrap_or(e));
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {

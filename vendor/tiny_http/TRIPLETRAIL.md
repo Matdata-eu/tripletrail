@@ -90,3 +90,9 @@ Issue ent#275: a client that was slow within a request had no time limit. Now:
 - `src/client.rs`: a request line and its headers have at most 1 MiB, else a 431.
 - `src/lib.rs`, `src/util/refined_tcp_stream.rs`: `on_client_wait(f)` names a function told when
   a thread starts and stops waiting for a client.
+
+Issue ent#305: a body of unknown length was read whole to learn its length when the client asked
+for no chunks:
+
+- `src/response.rs`: a client of HTTP/1.1 gets such a body in chunks, whatever its `TE` header says.
+  For HTTP/1.0 the server gives the length itself (`with_length` in `tripletrail-server`).
