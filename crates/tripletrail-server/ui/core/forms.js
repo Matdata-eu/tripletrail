@@ -51,7 +51,22 @@ function editor(f, ctx) {
     const own = ctx.custom(f, ctx);
     if (own) return own;
   }
+  if (misfit(f, ctx.value)) return oddValue(f, ctx);
   return editors.get(editorName(f))(f, ctx);
+}
+
+/** Whether `value` is text that a date's box would leave out: "last year" in a column of dates
+ *  (#2243). A number's box is a text box, which shows any text and reads it again when changed. */
+function misfit(f, value) {
+  if (typeof value !== "string" || value === "") return false;
+  return ["DatePickerEditor", "DateTimePickerEditor"].includes(editorName(f)) && !/^-?\d{4,}-\d\d-\d\d/.test(value);
+}
+
+/** A text box with a value that is not of the field's datatype, so that it is seen and can be
+ *  corrected. */
+function oddValue(f, ctx) {
+  return ctx.el("input", { ...common(f, ctx), type: "text", value: ctx.value, "aria-label": ctx.name || null,
+    onchange: (e) => ctx.set(e.target.value.trim()) });
 }
 
 /** The field's value, read-only. */
