@@ -15,7 +15,7 @@ use std::time::Duration;
 use tripletrail::geo::mvt::{Feature, as_mvt_geom_simplified, encode_tile};
 use tripletrail::geo::parse_wkt_literal;
 use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
-use tripletrail::shapes::Reader;
+use tripletrail::shapes::{PALETTE, Reader};
 
 pub(crate) mod features;
 pub(crate) mod matches;
@@ -5331,11 +5331,6 @@ type FailedKey = (u64, Option<u64>, crate::ogc::DataVersion, String);
 /// zoom 14 are not simplified, so zoom 17 and 18 tiles drew the same shapes on a finer grid,
 /// and each was a level of uncached requests more while a user zoomed in.
 const STYLE_MAX_ZOOM: u32 = 16;
-/// Colours of collections without an `tts:color`, in turn.
-const PALETTE: [&str; 12] = [
-    "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf",
-    "#bcbd22", "#7f7f7f", "#393b79", "#637939",
-];
 
 /// A MapLibre style (version 8) of the dataset's map: its tiles as one vector source, and for
 /// each collection a fill, a line and a circle layer (`{id}-fill`, `{id}-line`, `{id}-point`)
@@ -5385,6 +5380,7 @@ fn style(
     );
     let of = |types: &[&str]| json!(["in", ["geometry-type"], ["literal", types]]);
     let mut legend = Vec::new();
+    // The colours of collections without a `tts:color`, in turn.
     let mut spare = PALETTE.iter().cycle();
     // Areas below lines below points, so nothing hides what is smaller; within each, by
     // `tts:drawOrder` (higher on top), else the collections with more features first, below
