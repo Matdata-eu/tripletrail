@@ -3781,7 +3781,12 @@ version.
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
   once it is done with them. A join on ids has the limit to itself, and so has a function of
-  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Without the option,
+  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Texts of 1 KiB
+  or more that a query computes in a `BIND` or `SELECT` expression count in that total too,
+  each different text once, until the query ends. One value (a string, an IRI or a geometry's
+  text) may take a quarter of the limit, at least 16 MiB and at most 256 MiB, and 256 MiB
+  without a limit: a query that computes a longer one fails with 400 ("computes a value longer
+  than the limit"), also when a `COALESCE` would replace it. Without the option,
   id joins take up to 1 GB and the evaluator has no limit, as
   before. On a shared server with many concurrent queries, a lower value caps what each
   query takes before its timeout. Raise it for ETL queries with

@@ -1614,6 +1614,7 @@ impl From<tripletrail::Error> for HttpError {
             _ if message.contains("read-only") => Self(405, "The dataset is read-only".to_owned()),
             _ if message.contains("cancelled") => Self(503, TIMED_OUT.to_owned()),
             _ if message.contains("more memory than its limit") => Self(503, message),
+            _ if message.contains("longer than the limit of") => Self(400, message),
             _ if damaged_file(&message).is_some() => Self::damaged(&message),
             // A SERVICE the server may not call is the query's fault; a remote endpoint that
             // failed is a bad gateway.
