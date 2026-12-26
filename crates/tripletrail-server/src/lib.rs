@@ -2614,6 +2614,7 @@ fn handle(state: &Arc<State>, mut request: Request) {
         // the full-text index is being built: a turn comes soon.
         let busy = status == 503
             && (message == ogc::QUERIES_BUSY
+                || message == import::FILES_BUSY
                 || message.ends_with(admin::BEING_OPENED)
                 || message == tripletrail::Error::IndexBuilding.to_string());
         let mut reply = if problem_json && (400..500).contains(&status) {
