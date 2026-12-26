@@ -1000,3 +1000,104 @@ fn dates_and_times_typed_by_what_they_are() {
         "{plain:#?}"
     );
 }
+
+/// The cells of a file in `spreadsheet-formulas` as `row key value datatype`, and what its reader
+/// says of it.
+fn formula_cells(file: &str, options: &str) -> (Vec<String>, Vec<String>) {
+    let fx = FxService::new(
+        FxConfig {
+            fixed_limits: false,
+            databases: None,
+            base: dir().join("../../spreadsheet-formulas"),
+            allowed: None,
+            remote: Default::default(),
+        },
+        SparqlEvaluator::new,
+    );
+    let query = format!(
+        "SELECT ?row ?p ?o {{ SERVICE <x-sparql-anything:location={file},blank-nodes=false,\
+         spreadsheet.headers=true,spreadsheet.align-headers=true{options}> \
+         {{ ?row ?p ?o FILTER(isLiteral(?o)) }} }}"
+    );
+    let QueryResults::Solutions(rows) = fx
+        .register(SparqlEvaluator::new())
+        .parse_query(&query)
+        .unwrap()
+        .on_queryable_dataset(&*Box::leak(Box::new(Dataset::new())))
+        .execute()
+        .unwrap()
+    else {
+        panic!("not a SELECT")
+    };
+    let mut cells: Vec<String> = rows
+        .map(|row| {
+            let row = row.unwrap();
+            let Term::Literal(l) = &row["o"] else {
+                panic!("not a literal")
+            };
+            let end = |v: &str, after: &str| {
+                let text = row[v].to_string();
+                let text = text.trim_end_matches('>');
+                text.rsplit(after).next().unwrap().to_owned()
+            };
+            let datatype = l.datatype().as_str().rsplit('#').next().unwrap().to_owned();
+            format!(
+                "{} {} {} {datatype}",
+                end("row", "_"),
+                end("p", "/"),
+                l.value()
+            )
+        })
+        .collect();
+    cells.sort();
+    (cells, fx.take_warnings())
+}
+
+/// #2413, #2415: a formula's saved value, whole numbers as integers and others as decimals, in
+/// each format, and a note for formulas whose value the file does not hold.
+#[test]
+fn formulas_and_whole_numbers() {
+    let options = ",spreadsheet.typed-dates=true,spreadsheet.typed-numbers=true,spreadsheet.evaluate-formulas=true";
+    for file in ["culverts.xlsx", "culverts.ods", "culverts.xls"] {
+        let (cells, warnings) = formula_cells(file, options);
+        let of = |row: usize| {
+            let row = format!("{row} ");
+            let cells = cells.iter().filter_map(|c| c.strip_prefix(&row));
+            cells.map(str::trim).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of(1),
+            [
+                // Not `10000001.0` or `1.0000001E7`.
+                "2026 1 integer",
+                "deck_area 50 integer",
+                "id 10000001 integer",
+                "length 10 integer",
+                "next_inspection 2022-05-01 date",
+                "note  string",
+                "price 1.25 decimal",
+                "status small string",
+                "width 5 decimal",
+            ],
+            "{file}"
+        );
+        assert!(of(3).contains(&"id 123456789012 integer"), "{file}");
+        assert!(of(2).contains(&"status large string"), "{file}");
+        assert_eq!(warnings, [""; 0], "{file}");
+    }
+    for file in ["unsaved.xlsx", "unsaved.ods"] {
+        let (cells, warnings) = formula_cells(file, options);
+        assert!(cells.contains(&"1 status  string".to_owned()), "{cells:#?}");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let named = format!(
+            "{file}: sheet Culverts: the file has formulas without their values in deck_area, \
+             next_inspection, status, note, and those cells are read as empty."
+        );
+        assert!(warnings[0].starts_with(&named), "{warnings:?}");
+    }
+    // Without the options, as SPARQL Anything has them.
+    let (cells, warnings) = formula_cells("unsaved.xlsx", "");
+    assert!(cells.contains(&"1 deck_area B2*C2 string".to_owned()));
+    assert!(cells.contains(&"1 id 1.0000001E7 double".to_owned()));
+    assert_eq!(warnings, [""; 0]);
+}

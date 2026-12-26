@@ -363,7 +363,8 @@ pub(crate) fn route(
                     .any(|e| name.to_ascii_lowercase().ends_with(e)) =>
                 {
                     "spreadsheet.headers=true,spreadsheet.align-headers=true,\
-                     spreadsheet.typed-dates=true"
+                     spreadsheet.typed-dates=true,spreadsheet.typed-numbers=true,\
+                     spreadsheet.evaluate-formulas=true"
                         .to_owned()
                 }
                 None if is_geojson(name, &bytes) => "geo=true".to_owned(),

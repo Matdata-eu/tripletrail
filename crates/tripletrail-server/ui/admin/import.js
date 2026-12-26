@@ -247,15 +247,18 @@ window.TripleTrailImport = (function () {
       "Next file: " + queue[0].name), queue.length > 1 ? el("span", { class: "muted small" }, ` and ${queue.length - 1} more`) : null);
   }
 
+  /** The column the draft takes a kind's IRIs from, "" for none. */
+  const keyOf = (k) => (k.columns.includes(k.key) ? k.key : "");
+
   /** The kinds of records the draft found, each with the column its IRIs come from. */
   function kinds() {
     const u = upload;
     return el("div", { class: "imp-kinds", id: "imp-kinds" }, (u.kinds || []).map((k) =>
       el("label", { title: k.class },
         el("span", {}, el("strong", {}, k.class.slice(u.namespace.length) || k.name), el("span", { class: "muted small" }, ` ${u.whole || k.records === "document" ? "" : "first "}${ui.fmtNum(k.sampled)} ${k.records}`)),
-        el("select", { "data-kind": k.name, "aria-label": "IRIs of " + k.name },
-          el("option", { value: "", selected: !k.key }, k.records === "rows" ? "IRIs from the row number" : k.records === "features" ? "IRIs from the place in the file" : k.records === "document" ? "One IRI" : "Blank nodes"),
-          k.columns.map((c) => el("option", { value: c, selected: c === k.key }, "IRIs from " + c))),
+        el("select", { "data-kind": k.name, "data-drafted": keyOf(k), "aria-label": "IRIs of " + k.name, onchange: chosen },
+          el("option", { value: "", selected: !keyOf(k) }, k.records === "rows" ? "IRIs from the row number" : k.records === "features" ? "IRIs from the place in the file" : k.records === "document" ? "One IRI" : "Blank nodes"),
+          k.columns.map((c) => el("option", { value: c, selected: c === keyOf(k) }, "IRIs from " + c))),
         // Values that don't fit the type of their column (#1759).
         (k.kept || []).map((v) => el("span", { class: "muted small imp-kept" },
           `${v.column}: ${ui.fmtNum(v.values)} ${v.values === 1 ? "value is" : "values are"} no ${v.datatype} and ${v.values === 1 ? "stays" : "stay"} text`)))));
@@ -264,21 +267,77 @@ window.TripleTrailImport = (function () {
   /** What the draft does not keep, and what the reader says of the file. */
   const warnings = () => el("div", { id: "imp-warnings" }, (upload.warnings || []).map((w) => el("p", { class: "error" }, w)));
 
+  let drafting = null; // the draft being made, which Preview and "Add to the dataset" wait for
+  let drafted = ""; // the query as it was drafted, in the editor
+  const setQuery = (q) => { $("imp-query").value = q; drafted = $("imp-query").value; };
+  const keySelects = () => [...document.querySelectorAll("#imp-kinds select")];
+  /** Whether the page has a namespace or key column that the query was not drafted with. */
+  const notInQuery = () => $("imp-ns").value.trim() !== upload.namespace || keySelects().some((s) => s.value !== s.dataset.drafted);
+
+  /** Another namespace or key column (#2414): a new draft, but edits in the query are the
+   *  user's, who then chooses. */
+  function chosen() {
+    if (!notInQuery()) { $("imp-choice").replaceChildren(); return; }
+    if (query() === drafted) { redraft(); return; }
+    fill($("imp-choice"), el("p", {},
+      "You edited the query, and this choice is not in it. ",
+      el("button", { class: "btn small", type: "button", id: "imp-choice-draft", onclick: redraft }, "Draft again without my edits"), " ",
+      el("button", { class: "btn small", type: "button", id: "imp-choice-keep", onclick: keep }, "Keep my query")));
+  }
+
+  /** The namespace and key columns as the query was drafted with. */
+  function keep() {
+    $("imp-ns").value = upload.namespace;
+    for (const s of keySelects()) s.value = s.dataset.drafted;
+    $("imp-choice").replaceChildren();
+  }
+
+  /** Whether the query on the page is what its choices say, once a draft that is being made is
+   *  there. If not, it says what to do. */
+  async function settled() {
+    const was = upload;
+    await drafting;
+    if (!was || upload !== was) return false;
+    if (notInQuery() && query() === drafted) {
+      await redraft();
+      return upload === was && !notInQuery(); // else it says why there is no draft
+    }
+    if (!notInQuery()) return true;
+    chosen();
+    ui.toast("Choose first: draft again, or keep your query.", "bad");
+    $("imp-choice").scrollIntoView({ block: "center" });
+    return false;
+  }
+
   /** The draft again, with the namespace and key columns on the page. */
-  async function redraft() {
-    const keys = {};
-    for (const s of document.querySelectorAll("#imp-kinds select")) keys[s.dataset.kind] = s.value || null;
-    status("Drafting…");
-    try {
-      const d = JSON.parse(await send("POST", base() + "/" + upload.id + "/draft",
-        new Blob([JSON.stringify({ namespace: $("imp-ns").value.trim(), keys })], { type: "application/json" })));
-      Object.assign(upload, d);
-      $("imp-query").value = d.query;
-      $("imp-ns").value = d.namespace;
-      $("imp-kinds").replaceWith(kinds());
-      $("imp-warnings").replaceWith(warnings());
-      status("");
-    } catch (e) { status(""); fail(e); }
+  function redraft() {
+    const mine = (async () => {
+      await drafting; // one at a time: the last has what the page says
+      const was = upload;
+      if (!was || !$("imp-ns")) return;
+      const choices = () => JSON.stringify({ namespace: $("imp-ns").value.trim(),
+        keys: Object.fromEntries(keySelects().map((s) => [s.dataset.kind, s.value || null])) });
+      const [asked, text] = [choices(), query()];
+      status("Drafting…");
+      try {
+        const d = JSON.parse(await send("POST", base() + "/" + was.id + "/draft", new Blob([asked], { type: "application/json" })));
+        if (upload !== was) return;
+        // Something was chosen or typed meanwhile, which this draft does not have.
+        if (choices() !== asked) { status(""); return; }
+        if (query() !== text) { status(""); chosen(); return; }
+        const focused = document.activeElement?.dataset?.kind;
+        Object.assign(upload, d);
+        setQuery(d.query);
+        $("imp-ns").value = d.namespace;
+        $("imp-kinds").replaceWith(kinds());
+        $("imp-warnings").replaceWith(warnings());
+        $("imp-choice").replaceChildren();
+        if (focused != null) keySelects().find((s) => s.dataset.kind === focused)?.focus();
+        status("");
+      } catch (e) { if (upload === was) { status(""); fail(e); } }
+    })();
+    drafting = mine;
+    return mine;
   }
 
   /** The schema tools' names, by the kind the server gives. */
@@ -355,14 +414,15 @@ window.TripleTrailImport = (function () {
         el("div", { class: "toolbar" }, el("h2", {}, "In its own vocabulary"), el("span", { class: "grow" }),
           el("span", { class: "muted small" }, "A class per kind of record and a property per key, under the source's namespace.")),
         el("div", { class: "sb-actions" },
-          el("label", {}, "Namespace ", el("input", { id: "imp-ns", type: "text", size: 50, value: u.namespace, "aria-label": "Source namespace" })),
+          el("label", {}, "Namespace ", el("input", { id: "imp-ns", type: "text", size: 50, value: u.namespace, "aria-label": "Source namespace", onchange: chosen })),
           el("button", { class: "btn", type: "button", id: "imp-redraft", onclick: redraft }, "Draft again")),
         crsField(u),
-        kinds()),
+        kinds(),
+        el("div", { id: "imp-choice", role: "status" })),
       el("div", { class: "card imp-card" },
         el("div", { class: "toolbar" }, el("h2", {}, "The query"), el("span", { class: "grow" }),
           el("span", { class: "muted small" }, "The draft lifts every key as the file has it; the uplift interprets it later.")),
-        el("textarea", { class: "imp-query", id: "imp-query", rows: 18, spellcheck: "false", "aria-label": "The CONSTRUCT query" }, u.query),
+        el("textarea", { class: "imp-query", id: "imp-query", rows: 18, spellcheck: "false", "aria-label": "The CONSTRUCT query" }),
         el("div", { class: "sb-actions" },
           el("button", { class: "btn", type: "button", onclick: preview }, "Preview"),
           el("label", {}, "Into ", el("select", { id: "imp-into", onchange: into },
@@ -382,6 +442,7 @@ window.TripleTrailImport = (function () {
             el("button", { class: "btn", type: "button", id: "imp-ai-back", hidden: true, onclick: back }, "Back to the previous query")),
           el("div", { class: "muted small", id: "imp-ai-log", role: "status" }))),
       el("div", { class: "card imp-card", id: "imp-out", hidden: true }));
+    setQuery(u.query);
     into();
   }
 
@@ -402,6 +463,7 @@ window.TripleTrailImport = (function () {
   const status = (t) => { $("imp-status").textContent = t; };
 
   async function preview() {
+    if (!await settled()) return;
     status("Running…");
     const out = $("imp-out");
     try {
@@ -415,6 +477,7 @@ window.TripleTrailImport = (function () {
   }
 
   async function run() {
+    if (!await settled()) return;
     const graph = target(), whole = graph === "default";
     if (!whole && !/^[a-z][a-z0-9+.-]*:\S+$/i.test(graph)) { ui.toast("The graph needs an IRI, such as urn:import:stations.", "bad"); return; }
     status("Adding…");
@@ -552,6 +615,7 @@ window.TripleTrailImport = (function () {
   }
 
   async function saveLift() {
+    if (!await settled()) return;
     const out = $("imp-out");
     let list = [];
     try { list = JSON.parse(await wsSend("GET", WS) || "{}").workspaces || []; }
@@ -597,7 +661,8 @@ window.TripleTrailImport = (function () {
   }
 
   /** The query as a lift query: it reads the file by its name instead of the upload. */
-  function download() {
+  async function download() {
+    if (!await settled()) return;
     const text = liftQuery(upload.name);
     const a = el("a", { href: URL.createObjectURL(new Blob([text], { type: "application/sparql-query" })), download: stem() + ".rq" });
     document.body.append(a); a.click(); a.remove();
