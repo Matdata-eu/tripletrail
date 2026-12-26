@@ -323,12 +323,13 @@
       };
     }
 
-    /** A reference: a box that finds records of the target class by label, or takes an IRI. */
+    /** A reference: a box that finds records of the target class, or of any, by label, or takes an IRI. */
     function reference(p, value, set) {
       const listId = "records-cell-ref-list";
+      const byName = !!p.target || (p.kind === "iri" && !p.datatype); // any class without a target (#2208)
       const options = el("datalist", { id: listId });
       const input = el("input", { type: "text", id: "records-cell-" + p.key, list: listId, "aria-label": p.title || p.key,
-        value: value ? value.label || value.id || "" : "", placeholder: p.target ? "Find by name, or an IRI" : "IRI" });
+        value: value ? value.label || value.id || "" : "", placeholder: byName ? "Find by name, or an IRI" : "IRI" });
       let found = [];
       let asking = null;
       input.addEventListener("input", () => {
@@ -338,10 +339,10 @@
         else if (!t) set(null);
         else if (/^[a-z][a-z0-9+.-]*:\S+$/i.test(t)) set({ id: t, label: null });
         clearTimeout(asking);
-        if (!p.target || t.length < 2 || hit) return;
+        if (!byName || t.length < 2 || hit) return;
         asking = setTimeout(async () => {
           try {
-            const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: t, class: p.target, limit: "10" } });
+            const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: t, ...(p.target ? { class: p.target } : {}), limit: "10" } });
             if (input.value.trim() !== t) return;
             found = out.results || [];
             options.replaceChildren(...found.map((r) => el("option", { value: r.label || r.iri }, r.iri)));

@@ -5079,8 +5079,9 @@ reader's shapes, and a limited caller sees only what it can read.
   `path` (SPARQL), `single`, and `kind`: `text`, `number`, `year`
   (`xsd:gYear`, #1777), `boolean`, `date` (a date, a date-time or an `xsd:gYearMonth`),
   `reference` (with the `target` class's id), `iri`, `object` or `geometry` (the first step of
-  the way the map draws the class's geometry, unless it links to another class: a mast's
-  `onSection`, whose section the mast is drawn with, stays a `reference`, #1378), and `required`
+  the way the map draws the class's geometry, unless it links to other records: a mast's
+  `onSection`, whose section the mast is drawn with, stays a `reference`, #1378, and a link to
+  records of several classes an `iri`, #2208, whose values show the label of any class), and `required`
   (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
   its pack's, which a write is checked against and flagged by; a generated shape's
   `sh:minCount` asks nothing of a write, so it makes no key required), `inferred`: true when every

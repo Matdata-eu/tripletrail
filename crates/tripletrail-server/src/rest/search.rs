@@ -5,7 +5,7 @@
 //! - `GET /{ds}/search/classes`: the classes to search, with the properties to search them
 //!   by: what the builder offers, and the SPARQL path it writes for each.
 
-use super::{ApiSet, Field, GEOF, WKT, by_time, labels_at, reference, sets_for};
+use super::{ApiSet, Field, GEOF, WKT, by_time, label_path, labels_at, reference, sets_for};
 use crate::admin::Entry;
 use crate::{HttpError, Params, Reply, State, View};
 use serde_json::{Value, json};
@@ -181,15 +181,10 @@ pub(crate) fn classes(
                 .iter()
                 .map(|f| {
                     let (mut kind, target) = kind(&sets, f);
-                    // The geometry way's first step: what the map draws. A link to another
-                    // class on the way (a mast's section, whose geometry the mast is drawn
-                    // with) stays a reference: a column, a filter and a facet (#1378).
-                    if target.is_none()
-                        && s.geometry
-                            .as_ref()
-                            .and_then(|g| g.path())
-                            .is_some_and(|g| g.starts_with(&f.path))
-                    {
+                    // The geometry way's first step: what the map draws. A link to other
+                    // records on the way (a mast's section, whose geometry the mast is drawn
+                    // with) stays a link: a column, a filter and a facet (#1378, #2208).
+                    if target.is_none() && is_geometry(entry, s, f, view) {
                         kind = "geometry";
                     }
                     let mut p = json!({
@@ -630,6 +625,43 @@ pub(crate) fn count_classes(state: &State, entry: &Entry, timeout: Duration) -> 
     Ok(())
 }
 
+/// Whether the values of `f` are the geometries of the records of `set`: it is the first step of
+/// the way to them, and leads to a geometry node or literal, not to records that have one (#2208).
+fn is_geometry(entry: &Entry, set: &ApiSet, f: &Field, view: &View) -> bool {
+    let Some(rest) = set
+        .geometry
+        .as_ref()
+        .and_then(|g| g.path())
+        .and_then(|g| g.strip_prefix(f.path.as_str()))
+    else {
+        return false;
+    };
+    let of_geosparql = matches!(&f.predicate, Some((p, false)) if matches!(
+        p.as_str().strip_prefix(GEO), Some("hasGeometry" | "hasDefaultGeometry")
+    ));
+    // The steps after it: `/<…>`, which no IRI can hold.
+    match rest.matches("/<").count() {
+        _ if of_geosparql => true,
+        0 => true,
+        // The value holds the literal: a geometry node, or a record without such a node. The
+        // classes of a few values tell; without any it is taken for a geometry, as before.
+        1 => {
+            let query = format!(
+                "SELECT ?c WHERE {{ {{ SELECT DISTINCT ?v WHERE {{ {} ?s {} ?v }} LIMIT 20 }} ?v a ?c }}",
+                set.members("?s"),
+                f.path
+            );
+            crate::ogc::run(entry, &query, Some(SETS_WAIT), view).map_or(true, |rows| {
+                rows.iter().all(|r| {
+                    matches!(&r[0], Some(Term::NamedNode(c))
+                        if c.as_str().starts_with(GEO) || c.as_str().starts_with(SF))
+                })
+            })
+        }
+        _ => false,
+    }
+}
+
 /// How the builder offers a property, and the class id a reference points to.
 fn kind(sets: &[ApiSet], f: &Field) -> (&'static str, Option<String>) {
     if f.iri {
@@ -910,6 +942,9 @@ struct Column<'a> {
 /// The values a column with several values shows at most per row.
 const MAX_SHOWN: usize = 10;
 
+const GEO: &str = "http://www.opengis.net/ont/geosparql#";
+const SF: &str = "http://www.opengis.net/ont/sf#";
+
 /// The pattern of one condition on `?s`, with `v` for its value, and the property it shows
 /// (none for `exists` and `missing`). `i` numbers its other variables.
 fn condition<'a>(
@@ -949,7 +984,7 @@ fn condition<'a>(
     // A reference or an IRI contains a text in its label or its IRI (#1217): what the grid's
     // filter box of that column finds.
     if w.op == "contains" && matches!(kind, "reference" | "iri") {
-        let text = match reference(sets, f).and_then(|t| t.label.clone()) {
+        let text = match label_path(sets, f) {
             Some(label) => {
                 return Ok((
                     format!(
@@ -1188,9 +1223,7 @@ fn sparql<'a>(
     // A reference's label path, to show a label instead of its IRI; `results` reads the
     // labels afterwards, so that each label belongs to the IRI shown.
     for c in &mut columns {
-        if let Some(target) = reference(sets, c.field) {
-            c.label = target.label.clone();
-        }
+        c.label = label_path(sets, c.field);
     }
     if let Some(label) = &set.label {
         pattern.push(format!("OPTIONAL {{ ?s {label} ?label }}"));
@@ -1409,17 +1442,12 @@ pub(crate) fn values(
             body.to_string().into_bytes(),
         ));
     }
-    let geometry = set
-        .geometry
-        .as_ref()
-        .and_then(|g| g.path())
-        .is_some_and(|g| g.starts_with(&field.path));
-    // A link to another class on the geometry way lists its values like any reference (#1378).
-    if (geometry && kind != "reference") || kind == "object" {
+    // A link to other records on the geometry way lists its values like any link (#1378, #2208).
+    if kind == "object" || (kind != "reference" && is_geometry(entry, set, field, view)) {
         return Err(HttpError(422, format!("{key} has no values to list")));
     }
     pattern.push(format!("?s {} ?v .", field.path));
-    let label = reference(&sets, field).and_then(|t| t.label.clone());
+    let label = label_path(&sets, field);
     if let Some(q) = params.get("q").map(|q| q.trim()).filter(|q| !q.is_empty()) {
         let text = if let Some(label) = &label {
             pattern.push(format!("OPTIONAL {{ ?v {label} ?vl }}"));

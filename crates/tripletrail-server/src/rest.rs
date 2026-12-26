@@ -41,7 +41,7 @@ use crate::ogc::{
 };
 use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tripletrail::oxigraph::model::{
@@ -1559,6 +1559,26 @@ fn reference<'a>(sets: &'a [ApiSet], field: &Field) -> Option<&'a ApiSet> {
     sets.iter().find(|s| &s.class == class)
 }
 
+/// The path to the labels of what a field links to: that of its class, or for a link without one
+/// class, whose values may be records of several (#2208), any class's.
+fn label_path(sets: &[ApiSet], field: &Field) -> Option<String> {
+    if let Some(target) = reference(sets, field) {
+        return target.label.clone();
+    }
+    if !field.iri || field.embed.is_some() {
+        return None;
+    }
+    let paths: BTreeSet<&str> = sets.iter().filter_map(|s| s.label.as_deref()).collect();
+    match paths.len() {
+        0 => None,
+        1 => paths.first().map(|p| (*p).to_owned()),
+        _ => {
+            let any: Vec<&str> = paths.into_iter().collect();
+            Some(format!("({})", any.join("|")))
+        }
+    }
+}
+
 /// `…/v1/{dataset}`: a page of records, in the store's order.
 #[allow(clippy::too_many_arguments)]
 fn list(
@@ -2022,7 +2042,7 @@ fn labels(
 ) -> Result<HashMap<NamedNode, String>, HttpError> {
     let mut wanted: BTreeMap<String, HashSet<NamedNode>> = BTreeMap::new();
     for (field, terms) in pairs {
-        let Some(path) = reference(sets, field).and_then(|t| t.label.clone()) else {
+        let Some(path) = label_path(sets, field) else {
             continue;
         };
         let iris = wanted.entry(path).or_default();
