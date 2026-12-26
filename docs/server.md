@@ -923,7 +923,8 @@ instances first:
   `minCount` and `maxCount` per instance (`minCount` 0 when some have none), `maxCountAll`
   (the most on any instance of the whole class, when known; see below), how many IRIs,
   blank nodes and literals, the `datatypes`, `languages` and target `classes` of the values,
-  `distinctValues` for a code list (at most 20 values, each used twice on average), and
+  `distinctValues` for a code list (at most 20 values, each used twice on average in the
+  sample; with `distinctValuesAll: true` when they are those of every instance, see below), and
   `inferred: true` when every value read is only in the graph of the dataset's kept entailment
   (`--rdfs`, `--owl-rl`);
 - `geometries`: the property paths by which instances reach a geometry literal (direct
@@ -979,7 +980,9 @@ percent-encoded, so a customised set can override it by IRI) with:
   so one wrong value does not turn a column of numbers into text, #2243; what such a shape
   says of the resources a property links to, its `sh:node`, `sh:class` and `sh:nodeKind`, does
   too, but for a class found that is below the one it names, #2411), `sh:in` for a code
-  list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
+  list, with the codes of every instance, also in a class larger than the sample (#2421; on
+  Oxigraph for classes of up to 100,000: past that the property is still a facet of values,
+  without `sh:in`; five code lists of a million records cost about 0.3 s more), and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
   is single in the APIs and sortable on the Records page: on the tripletrail store this is one
