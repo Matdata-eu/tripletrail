@@ -1131,6 +1131,14 @@ version by name. No change to the store format is planned between this candidate
   of SHACL rules, no longer makes writes to the dataset, and the reads after them, wait for it.
 - `geof:asDGGS` and `st:ST_H3Cells` keep to the timeout and the memory of a query for many areas that
   overlap.
+- The Import page reads a calculated cell of an Excel or ODS workbook as its value, not as the text of
+  its formula, and names the columns whose values the file does not hold (#2413).
+- The Import page uses the column chosen for the IRIs, and the namespace, at once: they were left out
+  of what was added unless **Draft again** was pressed. A query that you edited is not replaced: the
+  page asks (#2414).
+- Whole numbers in an Excel or ODS workbook are `xsd:integer` on the Import page, and others
+  `xsd:decimal`, as from a CSV file, so asset 10000001 no longer becomes `…/1.0000001E7`. In a query
+  of your own, the Facade-X option `spreadsheet.typed-numbers=true` does this (#2415).
 
 ## 0.7.0 - 2026-12-23
 

@@ -308,7 +308,7 @@ other (**Next file**).
 
 The page shows the file as Facade-X triples and drafts a `CONSTRUCT` that lifts it in its own
 vocabulary, under a source namespace (`https://data.example.org/src/stations/` for
-`stations.csv`; change it and **Draft again**): a class for each kind of record (the rows of a
+`stations.csv`; change it and the query changes with it): a class for each kind of record (the rows of a
 table or of each sheet in a workbook, the elements of one name in XML, the objects under one key
 in JSON), a property for each column or key, links from records to the records inside them, values typed by what they look
 like (`10` as an `xsd:integer`, `3.2170` as an `xsd:decimal`, dates as `xsd:date`; a value that doesn't fit its column's
@@ -316,7 +316,8 @@ type, such as `NA` or `unknown` among numbers, stays text, and the page says how
 `prov:wasDerivedFrom` the file. A record's IRI comes from its key column, found when one is
 unique in the whole file and named like an id (`code` here), or chosen under the kind; without
 one, from its row number. When you choose a column in which values repeat, the page says how many
-rows would become one record. The draft takes its columns from the first 1,000 records of a long
+rows would become one record. The query is drafted again for each choice; when you edited it, the
+page asks first whether to replace your edits. The draft takes its columns from the first 1,000 records of a long
 file, and a comment in the query then says so. Nothing is interpreted: mapping it to your own
 classes is the next step. What the draft cannot keep, such as arrays inside arrays in a JSON file,
 or the order of an array with repeated values, is named above the triples.
@@ -341,7 +342,11 @@ In a spreadsheet (`.xlsx`, `.xls`, `.ods` and the like), the first row of each s
 columns. A workbook with several sheets gives a class for each, named after the sheet. Dates and
 times are what they are in the sheet: `07:30` is an `xsd:time`, a column of days has `xsd:date`
 values, and a column with times too has `xsd:dateTime` values. They have no time zone, as a sheet
-has none.
+has none. Whole numbers are `xsd:integer`, and a column with fractions has `xsd:decimal` values, so
+a sheet and a CSV file with the same table give the same records. A calculated cell gives its value,
+as Excel or LibreOffice saved it in the file. When the file has formulas without their values, as
+some programs write it, the page names those columns: open the file in Excel or LibreOffice, save it
+and choose it again.
 
 A shapefile goes in as a zip of its files: at least the `.shp`, `.shx` and `.dbf`, the
 `.prj` that names its coordinate system, and the `.cpg` that names the encoding of its text. Each record becomes a feature with its attributes

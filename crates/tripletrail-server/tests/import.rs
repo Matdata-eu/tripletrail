@@ -1064,8 +1064,8 @@ fn a_workbook_keeps_its_dates_and_times() {
         [
             "Date,2026-12-26,date",
             "Date,2026-12-27,date",
-            "Depth,4.5,double",
-            "Depth,5.0,double",
+            "Depth,4.5,decimal",
+            "Depth,5,decimal",
             "ETA,2026-12-26T13:15:00,dateTime",
             "ETA,2026-12-27T00:00:00,dateTime",
             "High%20water,00:00:00,time",
@@ -1136,6 +1136,49 @@ fn a_file_goes_into_the_default_graph_or_one_of_its_own() {
     }
 }
 
+/// #2413, #2415: a workbook with formulas and whole numbers gives the records that the same table as
+/// a CSV file gives, and says when the file does not hold the formulas' values.
+#[test]
+fn a_workbook_gives_what_a_csv_file_does() {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tripletrail-fx/tests/spreadsheet-formulas/"
+    );
+    let import = |name: &str, bytes: &[u8]| {
+        let base = start();
+        let upload = imported(&base, &format!("/kg/import?name={name}"), bytes);
+        let rows = ask(
+            &base,
+            "SELECT (STRAFTER(STR(?s), 'src/') AS ?r) (STRAFTER(STR(?p), 'culverts/') AS ?k) \
+             (STR(?o) AS ?v) (STRAFTER(STR(DATATYPE(?o)), '#') AS ?t) \
+             { GRAPH <urn:g> { ?s ?p ?o FILTER(isLiteral(?o)) } } ORDER BY ?r ?k",
+        );
+        (upload, rows.replace('\r', ""))
+    };
+    let csv = "id,length,width,price,deck_area,next_inspection,status,note,2026\n\
+               10000001,10,5,1.25,50,2022-05-01,small,,1\n\
+               10000002,20,4.5,2,90,2022-06-01,large,,2\n\
+               123456789012,3,2,0.1,6,2022-07-01,small,,3\n";
+    let (_, expected) = import("culverts.csv", csv.as_bytes());
+    assert!(
+        expected.contains("culverts/culverts/10000001,deck_area,50,integer"),
+        "{expected}"
+    );
+    for name in ["culverts.xlsx", "culverts.ods", "culverts.xls"] {
+        let bytes = std::fs::read(format!("{folder}{name}")).unwrap();
+        let (upload, rows) = import(name, &bytes);
+        assert_eq!(rows, expected, "{name}");
+        assert_eq!(upload["warnings"], serde_json::json!([]), "{name}");
+    }
+    let bytes = std::fs::read(format!("{folder}unsaved.xlsx")).unwrap();
+    let (upload, _) = import("culverts.xlsx", &bytes);
+    let warning = upload["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.contains("formulas without their values in deck_area"),
+        "{warning}"
+    );
+}
+
 /// #2028: a workbook's sheets are drafted with the names in their first row.
 #[test]
 fn a_workbook_is_drafted_sheet_by_sheet() {
@@ -1169,7 +1212,7 @@ fn a_workbook_is_drafted_sheet_by_sheet() {
             "track-sections/1,Name,L50A",
             "track-sections/1,rdf:type,TrackSections",
             "track-sections/3,From,FGSP",
-            "track-sections/3,Length,14.0",
+            "track-sections/3,Length,14",
             "track-sections/3,rdf:type,TrackSections",
             "track-sections/4,From,FGSP",
             "track-sections/4,Name,L59",
