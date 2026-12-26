@@ -142,6 +142,9 @@ for Fuseki or oxigraph-server work unchanged:
   A name longer than 256 bytes counts each time it is written out in full, from a prefix, a base
   address, a JSON-LD context or a subject given once: past 32 MiB and 16 times the size of the
   body, the body is refused with 400 too. The same holds for the text of a query or an update.
+  Files that you load yourself (`tripletrail load`, `query --data`, `serve --load`, a restore) have
+  no such limit, except RDF/JSON and TriX files, which are read whole: write one that is refused as
+  Turtle or N-Triples.
   A request that runs longer than its timeout, or whose client leaves, stops while its body is
   parsed too. `--max-upload` (bytes) caps its size.
   It may be gzipped, sent with `Content-Encoding: gzip` (see **Body limits** below).

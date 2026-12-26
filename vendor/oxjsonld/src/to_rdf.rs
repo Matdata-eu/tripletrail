@@ -185,7 +185,7 @@ impl JsonLdParser {
         ReaderJsonLdParser {
             results: Vec::new(),
             errors: Vec::new(),
-            inner: self.into_inner(),
+            inner: self.into_inner().from_reader(),
             json_parser: ReaderJsonParser::new(reader),
         }
     }
@@ -236,7 +236,7 @@ impl JsonLdParser {
         TokioAsyncReaderJsonLdParser {
             results: Vec::new(),
             errors: Vec::new(),
-            inner: self.into_inner(),
+            inner: self.into_inner().from_reader(),
             json_parser: TokioAsyncReaderJsonParser::new(reader),
         }
     }
@@ -869,6 +869,12 @@ struct InternalJsonLdParser {
 }
 
 impl InternalJsonLdParser {
+    /// tripletrail: what is read piece by piece has no limit on its names.
+    fn from_reader(self) -> Self {
+        self.written.from_reader();
+        self
+    }
+
     fn parse_event(
         &mut self,
         event: JsonEvent<'_>,
