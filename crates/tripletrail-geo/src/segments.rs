@@ -6,9 +6,7 @@
 use crate::fast::{Position, Prepared};
 use crate::ticking::{grows, tick, tick_over};
 use geo::line_intersection::{LineIntersection, line_intersection};
-use geo::{
-    BoundingRect, Coord, CoordsIter, Distance, Euclidean, Intersects, Line, LineString, Point, Rect,
-};
+use geo::{BoundingRect, Coord, Distance, Euclidean, Intersects, Line, LineString, Point, Rect};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 use std::collections::HashSet;
@@ -688,25 +686,6 @@ pub(crate) fn clip(area: &Prepared, lines: &[LineString<f64>]) -> Clipped {
         outside: outside.finish(),
         touches: meets,
     }
-}
-
-/// The Hausdorff distance between the coordinates of two geometries, as `geo` has it.
-pub(crate) fn hausdorff<A, B>(a: &A, b: &B) -> f64
-where
-    A: CoordsIter<Scalar = f64>,
-    B: CoordsIter<Scalar = f64>,
-{
-    let farthest = |from: &[Coord<f64>], to: &[Coord<f64>]| {
-        let nearest = |c: &Coord<f64>| {
-            tick_over(to.len());
-            to.iter()
-                .map(|d| Euclidean.distance(*c, *d))
-                .fold(f64::MAX, f64::min)
-        };
-        from.iter().map(nearest).fold(f64::MIN, f64::max)
-    };
-    let (a, b): (Vec<_>, Vec<_>) = (a.coords_iter().collect(), b.coords_iter().collect());
-    farthest(&a, &b).max(farthest(&b, &a))
 }
 
 /// The discrete Fréchet distance between two lines, as `geo` has it: 0 when one is empty.

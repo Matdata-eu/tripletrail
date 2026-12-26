@@ -139,6 +139,12 @@ for Fuseki or oxigraph-server work unchanged:
   levels deep is such an error, in every format (in Thrift and Protobuf, more than 64), and so
   are other values nested deeper than the parser of the format goes: 128 levels in JSON-LD,
   1,024 elements in RDF/XML, and 65,536 lists or blank nodes in Turtle and TriG.
+  A name longer than 256 bytes counts each time it is written out in full, from a prefix, a base
+  address, a JSON-LD context or a subject given once: past 32 MiB and 16 times the size of the
+  body, the body is refused with 400 too. The same holds for the text of a query or an update.
+  Files that you load yourself (`tripletrail load`, `query --data`, `serve --load`, a restore) have
+  no such limit, except RDF/JSON and TriX files, which are read whole: write one that is refused as
+  Turtle or N-Triples.
   A request that runs longer than its timeout, or whose client leaves, stops while its body is
   parsed too. `--max-upload` (bytes) caps its size.
   It may be gzipped, sent with `Content-Encoding: gzip` (see **Body limits** below).
@@ -2190,7 +2196,8 @@ Every step may also have `name` (its number and kind by default), `graph` (the g
 exports; an update names its own), `clear: true` (drop `graph` before the step, so running it
 again replaces what it wrote; refused on a dataset that
 [refuses writes](#refusing-writes-that-break-the-shapes)), `variables:` (a map of name to value that this step binds over the
-parameters, with `${name}` in a value being a parameter's value) and `timeout` (seconds). `parameters:` gives defaults for
+parameters, with `${name}` in a value being a parameter's value) and `timeout` (seconds, after which the
+step stops and fails, whatever it is at). `parameters:` gives defaults for
 parameters, which `-v name=value` overrides; they bind as for `tripletrail lift`: `?_name` is the
 literal value, `?_name_iri` the IRI, `?_name_number` the number, in lift queries, updates and
 export queries, and `${name}` in a python step's `args` and `kwargs`. `union_default_graph: true`
@@ -3853,6 +3860,8 @@ version.
   values over 1,000 subjects (#476): 2.4 GB at the timeout by default, and a 503 after
   0.26 s at 245 MB with `256M`. The limit counts the rows' allocations, so actual memory is
   close to it.
+  A query may take more than the limit for a moment before it is refused: leave the server some
+  hundreds of MB to spare.
   A dataset's `queryMemory` limit (below) applies to its queries only, to both kinds of
   join, and a SPARQL query may ask for less with `query-memory=` (e.g. `16MB`) in its URL or
   form body, never for more; `query-memory=0` (or any size under one byte) answers 400. Each
@@ -4368,7 +4377,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   [The shapes editor](#the-shapes-editor).
 - **Import** (`/$/ui/import/{ds}`): drop a file (CSV, JSON, GeoJSON, XML, YAML, a spreadsheet, HTML,
   Markdown, an archive...), see it as Facade-X triples and the kinds of records in it, change
-  the source namespace, the *Coordinate system* of a file with coordinates (#1761) and the column each kind's IRIs come from (*Draft again*), edit the
+  the source namespace, the *Coordinate system* of a file with coordinates (#1761) and the column each kind's IRIs come from (each drafts the query again, unless you edited it: the page then asks, #2414), edit the
   drafted `CONSTRUCT`, preview the triples it makes and add them to a named graph. *Save as lift
   query* writes the query into a Workbench workspace (a new one, or one of the caller's) as
   `lift/{file}.rq` reading `lift/{file}`, the file beside it, and a `lift` step into the graph
@@ -4727,9 +4736,10 @@ dataset answers 405.
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
   a tab, or `%2C` for commas in a `.tsv`, #1733, and `charset=windows-1252` when the file is not
   in UTF-8, #2051;
-  `spreadsheet.headers=true,spreadsheet.align-headers=true,spreadsheet.typed-dates=true` for
-  `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods`: the first row of each sheet names its columns,
-  #2028, and dates and times keep their type, without a time zone, #2216;
+  `spreadsheet.headers=true,spreadsheet.align-headers=true,spreadsheet.typed-dates=true,spreadsheet.typed-numbers=true,spreadsheet.evaluate-formulas=true`
+  for `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods`: the first row of each sheet names its columns,
+  #2028, dates and times keep their type, without a time zone, #2216, whole numbers are
+  `xsd:integer`, #2415, and a formula gives the value saved in the file, #2413;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`, `geo=true` for
   `.geojson` and for a `.json` that is GeoJSON, #1761); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
@@ -5450,8 +5460,10 @@ reader's shapes, and a limited caller sees only what it can read.
   condition's property with several values shows the smallest that meets it (the SPARQL
   `MIN`), so the same data always gives the same answer. A shown property that may have
   several values (no `sh:maxCount 1`) is an array of them, the first 10 (resources in label
-  order, other values in their own), and the row's `moreValues` says how many more there are
-  by key (`{"code": 2}`); they are read by a query
+  order, other values in their own); this holds for a condition's property that is shown too, as
+  the conditions choose the resources and not their values. The row's `moreValues` says how many
+  more values there are by key (`{"code": 2}`), also of a key with one value in the answer. The
+  values of an array are read by a query
   of their own for the rows answered, so columns do not multiply the search's rows, and
   `sparql` leaves them out. `/search/sparql` has them joined (`GROUP_CONCAT`) instead. An unknown class is a 404; an unknown key or operator, or a
   value that does not fit, a 422.
@@ -5475,7 +5487,8 @@ reader's shapes, and a limited caller sees only what it can read.
     JSON libraries round one of more than 15.
   - `f=csv`: the rows as CSV (`text/csv`, as a download named after the class): `iri`,
     `label`, then a column per key, a resource as its IRI and several values joined with
-    ` | `. `limit` is then 10,000 by default and at most (#1789); the JSON answer's `count` says
+    ` | `. Each cell has every value that the record has, whatever the conditions, so that the
+    file can be changed and imported again (#2419). `limit` is then 10,000 by default and at most (#1789); the JSON answer's `count` says
     how many rows match. A cell that a spreadsheet would run as a formula
     (starting with `=`, `+`, `-`, `@`, a tab or a carriage return, not a number) gets a `'` before it. Another `f` is a
     400.
@@ -6441,10 +6454,16 @@ curl http://localhost:7878/kg/api/openapi.json
     of texts by language, "id", or null}}`. A column `columns` leaves out maps to the key of its
     name (case aside), or `id`, else to nothing. A row whose `id` is a record of the dataset is
     a `PATCH` of it (empty cells leave keys as they are); any other row a `POST` (with its `id`
-    when it has one). A key of several values takes them in one cell separated by `|`. The
+    when it has one). A key of several values takes them in one cell separated by `|`. A cell
+    that says what `f=csv` of `/search/results` writes for the record now, in any order, changes
+    nothing (#2419): a file that was downloaded and not changed leaves the data as it was. A `'`
+    that such a file puts before `=`, `+`, `-` or `@` is left out. A column of one language
+    (`label@nl`) leaves the texts in the languages that the row says nothing of. The
     answer reports `columns` (each column's key), `created`, `updated`, `rejected`, `flagged`
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
-    id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
+    id, message, errors, violations}`, with the batch's status. A row that changes a record also
+    has `before`, the values that its cells replace, all of them, by key (`{}` when nothing
+    changes), and `kept`, those of the keys with an empty cell; `?dry=true` writes nothing.
     `"decimal": "comma"` or `"point"` in the body is the decimal sign of the numbers (#2100).
     Without it, that is the comma when the cells are separated by `;` and a column of a key of
     numbers has values such as `23,689` and no other text. A key of numbers then takes `23,689`

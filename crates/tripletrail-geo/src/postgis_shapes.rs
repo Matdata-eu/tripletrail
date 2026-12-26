@@ -1015,14 +1015,20 @@ pub(crate) fn clusters(
     for (k, &(i, bi)) in order.iter().enumerate() {
         for &(j, bj) in &order[k + 1..] {
             tick();
-            if bj.min().x > bi.max().x + reach {
+            if bj.min().x > bi.max().x + reach || crate::cancel::stopped() {
                 break;
             }
             if bj.min().y > bi.max().y + reach || bi.min().y > bj.max().y + reach {
                 continue;
             }
             let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
-            if ri != rj && linked(&geoms[i], &geoms[j]) {
+            if ri == rj {
+                continue;
+            }
+            if crate::cancel::stopped_after(geoms[i].coords_count() + geoms[j].coords_count()) {
+                break;
+            }
+            if linked(&geoms[i], &geoms[j]) {
                 parent[ri.max(rj)] = ri.min(rj);
             }
         }

@@ -464,7 +464,9 @@ impl PgrService {
             Ok(_) => Err(PgrError::Request(format!(
                 "tt:edgeQuery of {iri} must be a SELECT"
             ))),
-            Err(e) => Err(PgrError::EdgeQuery(Box::new(e))),
+            Err(e) => Err(PgrError::Request(format!(
+                "tt:edgeQuery of {iri} cannot be read: {e}"
+            ))),
         }
     }
 
@@ -2487,23 +2489,22 @@ impl PgrService {
             let (variables, rows) = self.select(select)?;
             tables.push(bound::Table { variables, rows });
         }
-        let table = bound::table(tables);
-        if table.rows.is_empty() {
+        let tables = bound::Tables::new(tables);
+        if tables.is_empty() {
             // No values: no routes, and no search.
-            return Ok((table.variables.into(), Vec::new()));
+            return Ok((tables.variables().into(), Vec::new()));
         }
         // A request complete without the values (its vertices given as constants, or a
         // function that takes none): the variables are result columns, as they were before
         // #785, and the values only keep the rows they join with.
         if Request::parse(&rest).is_ok() {
             let (variables, rows) = self.answer(&rest)?;
-            return Ok(bound::join(&variables, rows, &table));
+            return Ok(tables.join(&variables, rows));
         }
         let triples = bound::parameter_triples(&rest, &iris);
         let bound_one = |names: &[&str]| {
             triples.iter().find(|(p, v)| {
-                local_name(p.as_str()).is_some_and(|l| names.contains(&l))
-                    && table.variables.contains(v)
+                local_name(p.as_str()).is_some_and(|l| names.contains(&l)) && tables.binds(v)
             })
         };
         // A vehicle variable (#952): one run per vehicle, each with the rows of values of that
@@ -2511,10 +2512,14 @@ impl PgrService {
         if let Some((_, v)) = bound_one(&["vehicle"]) {
             let mut variables = None;
             let mut all = Vec::new();
-            let bound = table.variables.clone();
-            for (vehicle, rows) in bound::groups(table, v) {
+            let bound = tables.variables();
+            let (vehicles, others) = tables.groups(v);
+            for (vehicle, rows) in vehicles {
                 let mut pattern = bound::substitute(&rest, v, &vehicle);
-                if let Some(values) = bound::values_without(&rows, v) {
+                for values in bound::values_without(&rows, v)
+                    .into_iter()
+                    .chain(others.blocks())
+                {
                     pattern = GraphPattern::Join {
                         left: Box::new(pattern),
                         right: Box::new(values),
@@ -2522,6 +2527,7 @@ impl PgrService {
                 }
                 let (vars, answers) = self.answer_bound(&pattern)?;
                 let (vars, answers) = bound::join(&vars, answers, &rows);
+                let (vars, answers) = others.join(&vars, answers);
                 variables = Some(vars);
                 all.extend(answers);
             }
@@ -2533,19 +2539,15 @@ impl PgrService {
         if let (Some((sp, sv)), Some((ep, ev))) = (
             bound_one(&["start_vid", "root_vid", "root_vertex"]),
             bound_one(&["end_vid"]),
-        ) && bound::are_pairs(&table, sv, ev)
+        ) && tables.are_pairs(sv, ev)
         {
-            let bound = table.variables.clone();
+            let bound = tables.variables();
             let mut variables = None;
             let mut all = Vec::new();
             let mut searched = 0;
-            for pairs in bound::pairs(table, sv, ev) {
-                let bound::Pairs {
-                    start,
-                    ends,
-                    rows: values,
-                } = pairs;
-                let mut constants = vec![bound::triple(sp, start)];
+            for mut pairs in tables.pairs(sv, ev) {
+                let ends = std::mem::take(&mut pairs.ends);
+                let mut constants = vec![bound::triple(sp, pairs.start.clone())];
                 constants.extend(ends.into_iter().map(|e| bound::triple(ep, e)));
                 let (vars, rows) = self.answer(&GraphPattern::Join {
                     left: Box::new(rest.clone()),
@@ -2555,7 +2557,7 @@ impl PgrService {
                 })?;
                 searched += rows.len();
                 // With its own rows only: all of them once per start took ever longer (#2205).
-                let (vars, rows) = bound::join(&vars, rows, &values);
+                let (vars, rows) = pairs.join(&vars, rows);
                 variables = Some(vars);
                 all.extend(rows);
             }
@@ -2568,7 +2570,7 @@ impl PgrService {
         // stays, as the result column that binds it to each row's vertex.
         let mut constants = Vec::new();
         for (predicate, variable) in &triples {
-            for value in table.values_of(variable) {
+            for value in tables.values_of(variable) {
                 constants.push(bound::triple(predicate, value));
             }
         }
@@ -2578,7 +2580,7 @@ impl PgrService {
                 patterns: constants,
             }),
         })?;
-        Ok(bound::join(&variables, rows, &table))
+        Ok(tables.join(&variables, rows))
     }
 
     fn answer(

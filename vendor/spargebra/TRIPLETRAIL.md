@@ -74,5 +74,22 @@ workspace uses).
     base IRI, that of its first prologue; `IRI(e)` after another `BASE` becomes
     `IRI(fn:resolve-uri(e, "base"))` (`src/lib.rs`, `RESOLVE_URI`; `ParserState::iri_call`).
 
+15. **Names may not be written out to too much** (`src/parser.rs`, `ParserState::within_limit`,
+    `count_triple`, `count_copies`, `Names`; `SparqlSyntaxErrorKind::TooLong`): a prefix or base
+    address counts in each name made from it and in each `IRI(e)` that takes it (14.), and a
+    subject, predicate, path or graph in each triple it is copied into. Past the limit of
+    `oxttl::written` (a dependency for this alone) the parse ends with an error that says so.
+
+16. **The size of a query is limited** (`src/limits.rs`; `src/parser.rs`, `ParserState::chain`,
+    `SparqlSyntaxErrorKind::TooLarge`, `is_too_large`): how deep a text nests is checked before it
+    is parsed, the members of a chain (`a + b + c`, `UNION`, the elements of a group) before a tree
+    is made of them, and the nodes of the algebra at the end. The parser and all that reads its
+    result are recursive, and only some of its callers checked this themselves.
+
+17. **A query written out reads back as the same query** (`src/algebra.rs`, `write_chain`,
+    `write_signed`): `+`, `-`, `*` and `/` are in brackets (`(a + b) * c` was written as
+    `a + b * c`), and a chain (`a || b || c`, `UNION`, a path) has one pair, not one for each
+    member, which the limit of 14 refused.
+
 To move to a newer spargebra: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test select_star --test sparql_syntax`.

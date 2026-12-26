@@ -98,9 +98,9 @@ fn back(triangles: Vec<Triangle<Ticking>>) -> Vec<Triangle<f64>> {
 #[expect(clippy::disallowed_methods, reason = "what `geo` answers")]
 mod tests {
     use super::*;
-    use crate::segments::{frechet, hausdorff};
+    use crate::segments::frechet;
     use geo::line_measures::FrechetDistance;
-    use geo::{Euclidean, HausdorffDistance, LineString};
+    use geo::{Euclidean, LineString};
 
     fn points(n: usize, mut seed: u64) -> Vec<Coord<f64>> {
         let mut random = || {
@@ -137,7 +137,6 @@ mod tests {
     fn distances_between_lines_are_those_of_geo() {
         for (n, m) in [(1, 1), (1, 7), (2, 2), (9, 4), (40, 60)] {
             let (a, b) = (LineString(points(n, 7)), LineString(points(m, 11)));
-            assert_eq!(hausdorff(&a, &b), a.hausdorff_distance(&b));
             assert_eq!(frechet(&a, &b), Euclidean.frechet_distance(&a, &b));
         }
         assert_eq!(frechet(&LineString(vec![]), &LineString(points(3, 3))), 0.0);

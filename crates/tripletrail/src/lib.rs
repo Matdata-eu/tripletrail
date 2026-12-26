@@ -80,7 +80,7 @@ pub use validate::InferOptions;
 pub use write_check::{AddedViolation, AddedViolations, SeenViolation, WriteRefused, WriteShapes};
 
 pub use path::{PATH_SERVICE, PathError, PathService};
-pub use st_service::{ST_SERVICE, StError, StService};
+pub use st_service::{ST_SERVICE, ST_SERVICE_FUNCTIONS, StError, StService};
 pub use window::{WINDOW_SERVICE, WindowError, WindowService};
 
 use oxigraph::io::RdfParser;
@@ -2165,6 +2165,7 @@ impl Engine {
         let all = (1_usize << BOTH.len()) - 1;
         let error = match parse(Self::parser_with_base(all, base)?, text) {
             Ok(parsed) => return Ok(parsed),
+            Err(e) if e.is_too_large() => return Err(e.into()),
             Err(e) => e,
         };
         // An IRI may spell a name with escapes.
@@ -2193,10 +2194,7 @@ impl Engine {
         let defined = hints::without_defines(query).map_err(Error::Request)?;
         let query = defined.as_ref().map_or(query, |(rest, _)| rest.as_str());
         let query_text = query;
-        complexity::check_nesting(query)?;
-        let query = Self::parse_as(query, base, |parser, text| parser.parse_query(text))?;
-        complexity::check_query(&query)?;
-        let mut query = query;
+        let mut query = Self::parse_as(query, base, |parser, text| parser.parse_query(text))?;
         if query_text.contains(hints::BLAZEGRAPH) {
             hints::strip_query(&mut query);
         }
@@ -2227,10 +2225,7 @@ impl Engine {
         let defined = hints::without_defines(update).map_err(Error::Request)?;
         let update = defined.as_ref().map_or(update, |(rest, _)| rest.as_str());
         let update_text = update;
-        complexity::check_nesting(update)?;
-        let update = Self::parse_as(update, base, |parser, text| parser.parse_update(text))?;
-        complexity::check_update(&update)?;
-        let mut update = update;
+        let mut update = Self::parse_as(update, base, |parser, text| parser.parse_update(text))?;
         if update_text.contains(hints::BLAZEGRAPH) {
             hints::strip_update(&mut update);
         }

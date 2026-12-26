@@ -14,6 +14,11 @@
 //! leave the keys as they are); any other row is a new record (a `POST`, with the `id` when
 //! the row has one). A cell of a key that takes several values lists them separated by `|`.
 //!
+//! A cell that says what a CSV of the record says now changes nothing (#2419), so that a file
+//! that was downloaded and not changed leaves the data as it was: also a value with a `|` in
+//! it, or one of several texts by language. The report has the values that each other cell
+//! replaces, all of them, as the row's `before`, and those of its empty cells as `kept`.
+//!
 //! A column of a link (a key whose values are records of another dataset) takes the records'
 //! IRIs, or (#1495) a key of theirs that names them: `{"key": "from", "match": "code"}` looks
 //! each cell up among the target dataset's records by that key (a single-valued key of literals,
@@ -26,6 +31,7 @@
 //! results, and writes nothing. Without it the rows are written, all or nothing.
 
 use super::import_geometry::Columns;
+use super::search::{csv_text, unguarded};
 use super::write::GeometryEdit;
 use super::{ApiSet, Field, find, reference, sets};
 use crate::View;
@@ -34,6 +40,7 @@ use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+use tripletrail::oxigraph::model::Term;
 
 /// Where a column goes.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,6 +185,14 @@ pub(crate) fn import(
         Some(c) => existing(entry, set, rows.iter().map(|r| r[c].trim()), timeout, view)?,
         None => HashSet::new(),
     };
+    // What the records have now of the keys the file gives (#2419).
+    let given: Vec<&Field> = (set.fields.iter())
+        .filter(|f| {
+            (targets.iter()).any(|t| matches!(t, Some(Target::Key(key, _)) if *key == f.key))
+        })
+        .collect();
+    let now = current(entry, &existing, &given, timeout, view)?;
+    let mut before: Vec<Option<[Map<String, Value>; 2]>> = vec![None; rows.len()];
     let mut operations = Vec::with_capacity(rows.len());
     let mut actions = Vec::with_capacity(rows.len());
     // Rows whose matched links name no record, or more than one: rejected here (#1495).
@@ -211,11 +226,13 @@ pub(crate) fn import(
         let id = id_column.map(|c| row[c].trim()).filter(|id| !id.is_empty());
         let update = id.is_some_and(|id| existing.contains(id));
         let mut record = Map::new();
+        // Each key's cells, with the language of the column.
+        let mut texts: HashMap<&str, Vec<(Option<&str>, String)>> = HashMap::new();
         for (c, (cell, target)) in row.iter().zip(&targets).enumerate() {
             let Some(Target::Key(key, lang)) = target else {
                 continue;
             };
-            let cell = cell.trim();
+            let cell = unguarded(cell.trim());
             if cell.is_empty() {
                 continue;
             }
@@ -246,6 +263,10 @@ pub(crate) fn import(
                 }
                 None => cell,
             };
+            texts
+                .entry(key)
+                .or_default()
+                .push((lang.as_deref(), cell.to_owned()));
             let value = value(field, cell, lang.as_deref());
             match (record.get_mut(key), value) {
                 // Two columns of one key of texts: one per language.
@@ -254,6 +275,31 @@ pub(crate) fn import(
                     record.insert(key.clone(), value);
                 }
             }
+        }
+        if update {
+            let (mut replaced, mut kept) = (Map::new(), Map::new());
+            for field in &given {
+                let held = id.and_then(|id| now.get(&(id.to_owned(), field.key.clone())));
+                let held = held.map_or(&[][..], Vec::as_slice);
+                let values = || Value::Array(held.iter().map(shown_value).collect());
+                let Some(texts) = texts.get(field.key.as_str()) else {
+                    if !held.is_empty() {
+                        kept.insert(field.key.clone(), values());
+                    }
+                    continue;
+                };
+                if says(set, field, texts, held) {
+                    record.remove(&field.key);
+                    continue;
+                }
+                if let Some(Value::Object(by)) = record.get_mut(&field.key)
+                    && field.lang()
+                {
+                    keep_languages(by, held);
+                }
+                replaced.insert(field.key.clone(), values());
+            }
+            before[i] = Some([replaced, kept]);
         }
         let mut op = json!({ "dataset": set.slug });
         if update {
@@ -361,6 +407,14 @@ pub(crate) fn import(
             let i = row["row"].as_u64().unwrap_or(0) as usize;
             if let Some(Some(wkt)) = i.checked_sub(1).and_then(|i| shown.get(i)) {
                 row["geometry"] = wkt.as_str().into();
+            }
+            if let Some(replaced) = i.checked_sub(1).and_then(|i| before.get_mut(i))
+                && let Some([replaced, kept]) = replaced.take()
+            {
+                row["before"] = replaced.into();
+                if !kept.is_empty() {
+                    row["kept"] = kept.into();
+                }
             }
         }
     }
@@ -929,6 +983,102 @@ fn value(field: Option<&Field>, cell: &str, lang: Option<&str>) -> Value {
     }
 }
 
+/// The values that the records `ids` have of `fields`, by the record's IRI and the key.
+fn current(
+    entry: &Entry,
+    ids: &HashSet<String>,
+    fields: &[&Field],
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<HashMap<(String, String), Vec<Term>>, HttpError> {
+    let mut found: HashMap<(String, String), Vec<Term>> = HashMap::new();
+    let iris: Vec<String> = ids.iter().map(|id| format!("<{id}>")).collect();
+    for field in fields {
+        for chunk in iris.chunks(200) {
+            let query = format!(
+                "SELECT DISTINCT ?s ?v WHERE {{ VALUES ?s {{ {} }} ?s {} ?v }} ORDER BY ?s ?v",
+                chunk.join(" "),
+                field.path
+            );
+            for row in crate::ogc::run(entry, &query, timeout, view)? {
+                if let [Some(Term::NamedNode(s)), Some(v)] = &row[..] {
+                    found
+                        .entry((s.as_str().to_owned(), field.key.clone()))
+                        .or_default()
+                        .push(v.clone());
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the cells of a key (each with its column's language) say what the record has:
+/// `held`, as a CSV of it writes them, in any order.
+fn says(set: &ApiSet, field: &Field, texts: &[(Option<&str>, String)], held: &[Term]) -> bool {
+    let parts = |text: &str| -> Vec<String> {
+        let mut parts: Vec<String> = text
+            .split('|')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect();
+        parts.sort_unstable();
+        parts
+    };
+    let csv = |held: &mut dyn Iterator<Item = &Term>| {
+        let texts: Vec<String> = held.map(csv_text).collect();
+        parts(&texts.join("|"))
+    };
+    // A CSV's `label` is one of the record's labels, in the reader's language.
+    let label = set.label.as_ref() == Some(&field.path);
+    texts.iter().all(|(lang, text)| match lang {
+        None => {
+            parts(text) == csv(&mut held.iter())
+                || (label && held.iter().any(|t| csv_text(t).trim() == text))
+        }
+        Some(lang) => {
+            parts(text)
+                == csv(&mut (held.iter()).filter(|t| language(t).eq_ignore_ascii_case(lang)))
+        }
+    })
+}
+
+/// The language of a text, or `@none`, as a record has it.
+fn language(term: &Term) -> &str {
+    match term {
+        Term::Literal(l) => l.language().unwrap_or("@none"),
+        _ => "@none",
+    }
+}
+
+/// Adds the texts of `held` in the languages that `by` does not name, when it names languages
+/// only: a write of the key replaces those of every language, and the file says nothing of them.
+fn keep_languages(by: &mut Map<String, Value>, held: &[Term]) {
+    if by.contains_key("@none") {
+        return;
+    }
+    let mut others: Map<String, Value> = Map::new();
+    for term in held {
+        let lang = language(term);
+        if by.keys().any(|k| k.eq_ignore_ascii_case(lang)) {
+            continue;
+        }
+        if let Value::Array(texts) = others.entry(lang).or_insert_with(|| json!([])) {
+            texts.push(csv_text(term).into());
+        }
+    }
+    by.extend(others);
+}
+
+/// A value that a cell replaces, as the report has it: a resource as `{"iri": …}`.
+fn shown_value(term: &Term) -> Value {
+    match term {
+        Term::NamedNode(n) => json!({ "iri": n.as_str() }),
+        other => csv_text(other).into(),
+    }
+}
+
 /// The ids among `ids` that are records of `set`.
 fn existing<'a>(
     entry: &Entry,
@@ -952,7 +1102,7 @@ fn existing<'a>(
             set.members("?f")
         );
         for row in crate::ogc::run(entry, &query, timeout, view)? {
-            if let Some(Some(tripletrail::oxigraph::model::Term::NamedNode(n))) = row.first() {
+            if let Some(Some(Term::NamedNode(n))) = row.first() {
                 found.insert(n.as_str().to_owned());
             }
         }
