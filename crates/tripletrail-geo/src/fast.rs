@@ -7,6 +7,8 @@
 //! parsed geometry ([`Geom::prepared`]), so a polygon met by many candidates is prepared once.
 
 use crate::literal::Geom;
+use geo::coordinate_position::CoordPos;
+use geo::dimensions::Dimensions;
 use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::relate::IntersectionMatrix;
 use geo::{BoundingRect, Coord, Geometry, Intersects, Line, LineString, Point, Relate};
@@ -184,6 +186,25 @@ impl Prepared {
         })
     }
 
+    /// Calls `f` with the edges in the bands of `s`: every edge that meets `s` is among them,
+    /// some more than once.
+    pub(crate) fn edges_near(&self, s: Line<f64>, mut f: impl FnMut(Line<f64>)) {
+        let (lo, hi) = (s.start.y.min(s.end.y), s.start.y.max(s.end.y));
+        if hi < self.min.y
+            || lo > self.max.y
+            || s.start.x.max(s.end.x) < self.min.x
+            || s.start.x.min(s.end.x) > self.max.x
+        {
+            return;
+        }
+        let (b0, b1) = self.bands_of(lo, hi);
+        for band in b0..=b1 {
+            for [a, b] in self.edges_in(band) {
+                f(Line::new(*a, *b));
+            }
+        }
+    }
+
     /// Whether some edge of the polygon meets some edge of `other`.
     fn edges_meet(&self, other: &Prepared) -> bool {
         let (small, large) = if self.edges.len() <= other.edges.len() {
@@ -195,6 +216,11 @@ impl Prepared {
             .edges
             .iter()
             .any(|[a, b]| large.segment_meets_edge(Line::new(*a, *b)))
+    }
+
+    /// The corners of the box around the edges.
+    pub(crate) fn corners(&self) -> (Coord<f64>, Coord<f64>) {
+        (self.min, self.max)
     }
 
     /// One vertex of each ring: if no edges cross, each ring lies wholly on one side.
@@ -241,8 +267,26 @@ pub(crate) fn position_on_line(l: &LineString<f64>, p: Coord<f64>) -> Position {
     clippy::expect_used,
     reason = "called only with constant DE-9IM patterns"
 )]
-fn matrix(s: &str) -> IntersectionMatrix {
+pub(crate) fn matrix(s: &str) -> IntersectionMatrix {
     IntersectionMatrix::from_str(s).expect("valid DE-9IM matrix")
+}
+
+/// The matrix as text, row by row: the interior, boundary and exterior of the first geometry.
+pub(crate) fn text(m: &IntersectionMatrix) -> String {
+    let places = [CoordPos::Inside, CoordPos::OnBoundary, CoordPos::Outside];
+    let cells = places.iter().flat_map(|i| places.map(|j| m.get(*i, j)));
+    cells
+        .map(|dimension| match dimension {
+            Dimensions::Empty => 'F',
+            Dimensions::ZeroDimensional => '0',
+            Dimensions::OneDimensional => '1',
+            Dimensions::TwoDimensional => '2',
+        })
+        .collect()
+}
+
+fn is_collection(g: &Geometry<f64>) -> bool {
+    matches!(g, Geometry::GeometryCollection(_))
 }
 
 /// DE-9IM matrices of a point (first) against a polygon, a line and a point.
@@ -281,20 +325,12 @@ fn pick(m: &[IntersectionMatrix; 3], p: Position) -> IntersectionMatrix {
 }
 
 fn transpose(m: IntersectionMatrix) -> IntersectionMatrix {
-    use geo::coordinate_position::CoordPos::{Inside, OnBoundary, Outside};
-    let positions = [Inside, OnBoundary, Outside];
-    let mut s = String::with_capacity(9);
-    for a in positions {
-        for b in positions {
-            s.push(match m.get(b, a) {
-                geo::dimensions::Dimensions::Empty => 'F',
-                geo::dimensions::Dimensions::ZeroDimensional => '0',
-                geo::dimensions::Dimensions::OneDimensional => '1',
-                geo::dimensions::Dimensions::TwoDimensional => '2',
-            });
-        }
-    }
-    matrix(&s)
+    let cells: Vec<char> = text(&m).chars().collect();
+    let turned: String = [0, 3, 6, 1, 4, 7, 2, 5, 8]
+        .map(|i| cells[i])
+        .iter()
+        .collect();
+    matrix(&turned)
 }
 
 /// The DE-9IM matrix of a point against `other`, if a fast path covers `other`.
@@ -314,6 +350,47 @@ fn point_matrix(p: Point<f64>, other: &Geom) -> Option<IntersectionMatrix> {
     })
 }
 
+/// The DE-9IM matrix of two geometries. For two that lie apart, `geo` gives lines a boundary
+/// even where every end is shared by two of them, and an end counts only when an odd number of
+/// lines have it.
+pub(crate) fn matrix_of(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMatrix {
+    use IntersectionMatrix as Matrix;
+    if is_collection(a) || is_collection(b) {
+        return crate::collections::relate(a, b);
+    }
+    let m = a.relate(b);
+    if !m.is_disjoint() {
+        return m;
+    }
+    let closed = |g: &Geometry<f64>| {
+        let Geometry::MultiLineString(lines) = g else {
+            return false;
+        };
+        let mut odd = std::collections::HashSet::new();
+        for l in &lines.0 {
+            for c in [l.0.first(), l.0.last()].into_iter().flatten() {
+                let end = [(c.x + 0.0).to_bits(), (c.y + 0.0).to_bits()];
+                if !odd.insert(end) {
+                    odd.remove(&end);
+                }
+            }
+        }
+        odd.is_empty()
+    };
+    let without_boundary = |m: Matrix| {
+        // Only the boundary against the outside can be there when the two lie apart.
+        let mut cells: Vec<char> = text(&m).chars().collect();
+        cells[5] = 'F';
+        cells.into_iter().collect::<String>().parse().unwrap_or(m)
+    };
+    let m = if closed(a) { without_boundary(m) } else { m };
+    if closed(b) {
+        transpose(without_boundary(transpose(m)))
+    } else {
+        m
+    }
+}
+
 /// `a.relate(b)`, through a fast path when one side is a point.
 pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     if let Geometry::Point(p) = &a.geometry
@@ -328,6 +405,9 @@ pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     }
     if let Some(m) = apart_rings(a, b) {
         return m;
+    }
+    if is_collection(&a.geometry) || is_collection(&b.geometry) {
+        return crate::collections::relate(&a.geometry, &b.geometry);
     }
     use geo::CoordsIter;
     let (na, nb) = (a.geometry.coords_count(), b.geometry.coords_count());

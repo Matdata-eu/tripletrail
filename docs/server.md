@@ -3900,7 +3900,7 @@ version.
   the data as it was.
 - **Gzipped bodies**: any request may send its body gzipped, with `Content-Encoding: gzip`, as
   Fuseki takes it (#2080). The limits above hold for what it unpacks to. Without
-  `--max-upload`, a gzipped upload may unpack to 1 GiB, or to 100 times its own size if that is
+  `--max-upload`, a gzipped upload may unpack to 256 MiB, or to 100 times its own size if that is
   more. Another `Content-Encoding` (`deflate`, `br`, `zstd`) answers 415.
 - **Per-dataset limits**: `--limits FILE` (`TRIPLETRAIL_LIMITS`) sets limits per dataset, so
   one busy dataset cannot take the whole server. The JSON file has a `default` entry and one
@@ -6764,7 +6764,9 @@ Queries and updates are read as RDF4J's server reads them:
   (a blank node) is refused. A value of a variable that the query or update does not have is
   ignored. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
   refused; write `USING`, `WITH` or `GRAPH` in the update instead.
-- **Uploads.** Uploads may be gzip or zip files. Their blank nodes are new ones unless the
+- **Uploads.** Uploads may be gzip or zip files. What they unpack to, all files of a zip
+  together, is held to `--max-upload`; without it, to 256 MiB, or to 100 times the upload's size
+  if that is more. Past that the answer is 413. Their blank nodes are new ones unless the
   client sends `preserveNodeId=true`.
 - **Errors.** Errors carry RDF4J's types (`MALFORMED QUERY`, `MALFORMED DATA`, `QUERY
   EVALUATION ERROR`), which the client turns into its exceptions.
@@ -6804,10 +6806,11 @@ tripletrail serve --location /data --dataset kg \
 - Each call sends the SERVICE pattern as a `SELECT *` query (POST,
   `application/sparql-query`) and reads SPARQL JSON, XML or TSV results.
 - `--service-timeout` (30 s) bounds a call, and `--service-max-bytes` (64 MiB) bounds its
-  answer. A larger answer is an error, never a cut result.
+  answer. A larger answer is an error, never a cut result. A call also ends with its query, at
+  the query's own timeout (503, also with `SILENT`) or when its client leaves.
 - `--service-cache-seconds` (0, off by default) reuses an answer for the same endpoint and
   query for that long, for up to 256 answers.
-- `SERVICE SILENT` turns a failed call into no rows. `SERVICE ?endpoint` calls each endpoint
+- `SERVICE SILENT` turns a failed call into one empty solution. `SERVICE ?endpoint` calls each endpoint
   the patterns before it in its group bind, once per row of them, as Fuseki does
   (`?project void:sparqlEndpoint ?endpoint SERVICE ?endpoint { ... }`), also under `OPTIONAL`,
   with or without more patterns in its group, where a row whose endpoint answers nothing

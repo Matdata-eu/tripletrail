@@ -686,6 +686,8 @@ impl State {
     pub(crate) fn prepare(&self, name: &str, engine: Engine) -> Engine {
         engine.set_text_properties(&self.options.text_properties_of(name));
         engine.set_vector_graph_min(self.options.vector_graph_min);
+        // Most workers stay free for other requests while the full-text index is built.
+        engine.set_text_waiting((self.options.threads / 4).max(1));
         engine.set_time_offset(self.options.time_offset_of(name));
         if let tripletrail::store::Dataset::TripleTrail(store) = engine.store() {
             store.set_log_retention(self.options.keep_logs);
@@ -1610,6 +1612,7 @@ impl From<tripletrail::Error> for HttpError {
         match e {
             tripletrail::Error::Syntax(_) | tripletrail::Error::Request(_) => Self(400, message),
             tripletrail::Error::Forbidden(_) => Self(403, message),
+            tripletrail::Error::IndexBuilding => Self(503, message),
             tripletrail::Error::Dataset(ref d) if past_the_grant(d) => Self(403, message),
             _ if e.is_bad_service_request() => Self(400, message),
             _ if message.contains("read-only") => Self(405, "The dataset is read-only".to_owned()),
@@ -2576,10 +2579,12 @@ fn handle(state: &Arc<State>, mut request: Request) {
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
         let (status, message) = disk_full(status, message);
         context.trip = metrics::Trip::of_error(status, &message);
-        // The map's queries were all busy (#1544), or a dataset is still being opened
-        // (#1580): a turn comes soon.
+        // The map's queries were all busy (#1544), a dataset is still being opened (#1580), or
+        // the full-text index is being built: a turn comes soon.
         let busy = status == 503
-            && (message == ogc::QUERIES_BUSY || message.ends_with(admin::BEING_OPENED));
+            && (message == ogc::QUERIES_BUSY
+                || message.ends_with(admin::BEING_OPENED)
+                || message == tripletrail::Error::IndexBuilding.to_string());
         let mut reply = if problem_json && (400..500).contains(&status) {
             problem_reply(status, &message)
         } else {
@@ -5817,7 +5822,7 @@ const SLOW_BODY: &str = "The request body came too slowly (see --keep-alive-time
 
 /// Whether the body is gzipped, by its `Content-Encoding`. Any other encoding is a 415: its
 /// bytes would only fail to parse, with an error that doesn't say why.
-fn gzip_encoded(request: &Request) -> Result<bool, HttpError> {
+pub(crate) fn gzip_encoded(request: &Request) -> Result<bool, HttpError> {
     let mut gzip = false;
     let headers = request.headers().iter();
     for coding in headers
@@ -5879,11 +5884,11 @@ fn gunzip(body: impl Read, limit: Option<usize>) -> std::io::Result<Unzipped> {
 }
 
 /// The bytes that a gzipped body may unpack to when no limit is set (see [`gunzip`]).
-const UNZIPPED_MAX: usize = 1 << 30;
+pub(crate) const UNZIPPED_MAX: usize = 256 << 20;
 
 /// How many times its size a gzipped body may unpack to past [`UNZIPPED_MAX`]: RDF text packs
 /// to between a tenth and a fiftieth.
-const UNZIPPED_RATIO: usize = 100;
+pub(crate) const UNZIPPED_RATIO: usize = 100;
 
 /// A view of the store without what the caller's row rules hide (#202), when they apply:
 /// compiled within the dataset's query timeout, as a query would be.
@@ -7242,6 +7247,13 @@ mod tests {
         ] {
             assert!(check_dataset_name(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_search_during_the_index_build_can_be_tried_again() {
+        let super::HttpError(status, message) = tripletrail::Error::IndexBuilding.into();
+        assert_eq!(status, 503);
+        assert!(message.contains("still being built"), "{message}");
     }
 
     /// Only the requests that take a dataset's writer lock go to the write threads (#1036).

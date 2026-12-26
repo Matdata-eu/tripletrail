@@ -1,0 +1,1 @@
+- While a single sign-on provider is slow to answer, requests that don't need it no longer wait.

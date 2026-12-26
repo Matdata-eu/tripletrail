@@ -21,6 +21,7 @@
 //! GraphDB, unless a dataset has that name.
 
 use crate::admin::{Entry, Mode, Operation};
+use crate::archive::UnpackError;
 use crate::limits::Limits;
 use crate::{Context, HttpError, Params, Reply, State};
 use std::collections::{BTreeMap, HashMap};
@@ -1581,7 +1582,23 @@ fn read_statements(
     let malformed = |e: String| HttpError(400, format!("MALFORMED DATA: {e}"));
     // RDF4J's client sends gzip and zip files as they are; a zip entry's extension, if it
     // names a format, wins over the Content-Type.
-    let documents = crate::archive::unpack(body, limits.max_upload).map_err(malformed)?;
+    // A small one must not fill the memory (enterprise #289). One that came gzipped was unpacked
+    // once already: what is in it packs no further.
+    let ratio = if crate::gzip_encoded(request)? {
+        1
+    } else {
+        crate::UNZIPPED_RATIO
+    };
+    let limit = limits
+        .max_upload
+        .unwrap_or_else(|| crate::UNZIPPED_MAX.max(body.len().saturating_mul(ratio)));
+    let documents = crate::archive::unpack(body, limit).map_err(|e| match e {
+        UnpackError::TooLarge(limit) => HttpError(
+            413,
+            format!("The upload unpacks to more than the limit of {limit} bytes"),
+        ),
+        UnpackError::Damaged(e) => malformed(e),
+    })?;
     let mut parsed = Vec::new();
     for (name, document) in documents {
         let format = name

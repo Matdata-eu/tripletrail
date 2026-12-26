@@ -294,7 +294,8 @@ impl Access {
 }
 
 struct Loaded {
-    config: Config,
+    /// Shared, so that a request that waits for a sign-on provider doesn't hold the lock.
+    config: Arc<Config>,
     /// Modification times of the configuration and its policy files.
     modified: Vec<Option<SystemTime>>,
     checked: Instant,
@@ -355,7 +356,7 @@ impl Auth {
             path: path.to_owned(),
             builtin,
             loaded: RwLock::new(Loaded {
-                config,
+                config: Arc::new(config),
                 modified,
                 checked: Instant::now(),
             }),
@@ -400,7 +401,7 @@ impl Auth {
                     keep_sign_in(&loaded.config, &mut config);
                     config
                 };
-                loaded.config = config;
+                loaded.config = Arc::new(config);
                 self.loads
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 eprintln!("tripletrail: reloaded {}", self.path.display());
@@ -424,7 +425,7 @@ impl Auth {
         #[cfg(feature = "enterprise")]
         keep_sign_in(&loaded.config, &mut config);
         loaded.modified = modified_all(&self.path, &config.files);
-        loaded.config = config;
+        loaded.config = Arc::new(config);
         loaded.checked = Instant::now();
         self.loads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1188,8 +1189,13 @@ impl Auth {
         remote: Option<IpAddr>,
     ) -> Result<Caller, HttpError> {
         self.reload_if_changed();
-        let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
-        let config = &loaded.config;
+        // Without the lock from here on: checking a token may ask its provider for the keys, and
+        // a reload that waits for the lock makes every other request wait too.
+        let config = {
+            let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(&loaded.config)
+        };
+        let config = &*config;
 
         // Only with users: otherwise a Basic header (one a proxy forwards, say) is not for
         // this server, and is ignored as before.
@@ -2541,6 +2547,24 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Checking a token may wait for its provider: a reload of the configuration, and with it
+    /// every other request, doesn't wait for that.
+    #[test]
+    fn a_caller_is_identified_without_holding_the_configuration() {
+        let dir = tripletrail_testdir::tempdir("auth-lock");
+        let path = dir.join("auth.json");
+        std::fs::write(&path, r#"{"anonymous": true}"#).unwrap();
+        let auth = Auth::load(&path, None, None).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let header = |_: &str| {
+            asked.set(asked.get() + 1);
+            assert!(auth.loaded.try_write().is_ok());
+            None
+        };
+        assert!(auth.identify(&header, None).is_ok());
+        assert!(asked.get() > 0);
+    }
 
     #[test]
     fn dataset_patterns_pick_the_exact_name_then_the_longest_prefix() {

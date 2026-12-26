@@ -1449,7 +1449,17 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     JoinAlgorithm::HashBuildLeftProbeRight { keys } => {
                         let lookup = lookup_variables(left, right, keys, encoded_variables);
                         let lookup_build = if lookup.is_empty() {
-                            lookup_variables(right, left, keys, encoded_variables)
+                            let variables =
+                                lookup_variables(right, left, keys, encoded_variables);
+                            // tripletrail (#2231): not when each lookup reads far more than
+                            // the rows that share its keys.
+                            if !variables.is_empty()
+                                && sparopt::hash_join_is_cheaper(right, left, keys)
+                            {
+                                Vec::new()
+                            } else {
+                                variables
+                            }
                         } else {
                             Vec::new()
                         };
@@ -2276,7 +2286,10 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 .transpose()
                         })),
                         Err(e) => {
-                            if silent {
+                            // tripletrail: a call that ended with its query did not fail.
+                            if let Err(stopped) = eval.dataset.cancellation_token.ensure_alive() {
+                                Box::new(once(Err(stopped)))
+                            } else if silent {
                                 Box::new(once(Ok(from)))
                             } else {
                                 Box::new(once(Err(e)))
