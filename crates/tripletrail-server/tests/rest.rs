@@ -612,6 +612,74 @@ fn a_declared_datatype_wins_over_wrong_values() {
     }
 }
 
+/// A written node shape that only says a word about its class leaves the class its own
+/// properties, and none of the other classes under the same superclass (#2252).
+#[test]
+fn a_word_about_a_class_keeps_its_keys() {
+    let single = "ex:f1 a ex:Feeder ; ex:name \"Feeder 1\" .\n\
+                  ex:t1 a ex:Terminal ; ex:name \"Terminal 1\" ; ex:number 1 ; ex:feeder ex:f1 .\n";
+    let both = "ex:f1 a ex:Feeder, ex:Named ; ex:name \"Feeder 1\" .\n\
+                ex:t1 a ex:Terminal, ex:Named ; ex:name \"Terminal 1\" ; ex:number 1 ; ex:feeder ex:f1 .\n";
+    let name = "sh:property [ sh:path ex:name ; sh:maxCount 1 ]";
+    for data in [single, both] {
+        let dir = tripletrail_testdir::tempdir("rest-word");
+        let engine = Engine::new_tripletrail();
+        let prefixes = "@prefix ex: <http://example.com/> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n";
+        let ttl = format!(
+            "{prefixes} ex:Feeder rdfs:subClassOf ex:Named . \
+             ex:Terminal rdfs:subClassOf ex:Named .\n{data}"
+        );
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options {
+                threads: 8,
+                admin_token: Some(TOKEN.to_owned()),
+                location: Some(dir.join("data")),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let keys = || {
+            let (_, _, record) = get(&format!(
+                "{base}/kg/api/v1/Feeder/http%3A%2F%2Fexample.com%2Ff1"
+            ));
+            let (_, _, api) = get(&format!("{base}/kg/search/classes"));
+            let class = api["classes"].as_array().unwrap().iter();
+            let class = class.clone().find(|c| c["id"] == "Feeder").unwrap().clone();
+            let keys = class["properties"].as_array().unwrap().iter();
+            let keys: Vec<String> = keys
+                .map(|p| p["key"].as_str().unwrap().to_owned())
+                .collect();
+            (keys, record["name"].clone())
+        };
+        let before = (vec!["name".to_owned()], json!("Feeder 1"));
+        assert_eq!(keys(), before);
+        for word in [
+            "tts:labelPath ex:name",
+            "tts:color \"#ff0000\"",
+            "sh:name \"Feeder\"",
+            "tts:labelPath ex:name ; sh:name \"Feeder\"",
+            // One that lists its properties has those alone.
+            &format!("tts:labelPath ex:name ; {name}"),
+        ] {
+            let shape =
+                format!("{prefixes} ex:S a sh:NodeShape ; sh:targetClass ex:Feeder ; {word} .");
+            ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Feeder.ttl"))
+                .set("Authorization", &format!("Bearer {TOKEN}"))
+                .send_string(&shape)
+                .unwrap();
+            assert_eq!(keys(), before, "{word} on {data}");
+        }
+    }
+}
+
 #[test]
 fn records_are_written_and_checked_against_the_shapes() {
     let dir = tripletrail_testdir::tempdir("rest-write");
@@ -4023,4 +4091,109 @@ fn a_violation_is_told_in_the_readers_language() {
             }
         }
     }
+}
+
+/// #2212: a delete takes the whole record, also from its other classes and with the geometry that
+/// only it had; what it leaves, the dry run tells.
+#[test]
+fn a_delete_takes_the_whole_record() {
+    let dir = tripletrail_testdir::tempdir("rest-delete-whole");
+    let engine = Engine::new_tripletrail();
+    let wkt = "\"POINT(4.4 50.9)\"^^geo:wktLiteral";
+    let mut ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:hall a ex:Space ; rdfs:label \"Hall\" .\n\
+         ex:door ex:opensTo ex:r1 .\n"
+        .to_owned();
+    // r1 has its own geometry, r2 and r3 share one, r4 has a blank one.
+    for (room, geometry) in [("r1", "ex:g1"), ("r2", "ex:g2"), ("r3", "ex:g2")] {
+        ttl.push_str(&format!(
+            "ex:{room} a ex:Space, ex:Room ; rdfs:label \"{room}\" ; geo:hasGeometry {geometry} .\n\
+             {geometry} a geo:Geometry ; geo:asWKT {wkt} .\n"
+        ));
+    }
+    ttl.push_str(&format!(
+        "ex:r4 a ex:Space, ex:Room ; rdfs:label \"r4\" ; geo:hasGeometry [ a geo:Geometry ; geo:asWKT {wkt} ] .\n\
+         ex:k1 a ex:Space, ex:Kitchen ; rdfs:label \"k1\" ; ex:area 12 ; ex:floor 1 .\n"
+    ));
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let api = format!("{base}/kg/api/v1");
+    let ask = |query: &str| -> bool {
+        let r = ureq::get(&format!("{base}/kg/query"))
+            .query(
+                "query",
+                &format!("PREFIX ex: <http://example.com/> ASK {{ {query} }}"),
+            )
+            .set("Accept", "application/sparql-results+json")
+            .call()
+            .unwrap();
+        let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+        v["boolean"].as_bool().unwrap()
+    };
+    let one = |class: &str, id: &str| format!("{api}/{class}/http%3A%2F%2Fexample.com%2F{id}");
+
+    // The whole room: its other type, and the geometry that only it had.
+    let (status, answer) = send("DELETE", &format!("{}?dry=true", one("Room", "r1")), None);
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["referencedBy"], 1);
+    assert!(answer.get("stays").is_none(), "{answer}");
+    assert_eq!(send("DELETE", &one("Room", "r1"), None).0, 204);
+    assert!(!ask("ex:r1 ?p ?o"));
+    assert!(!ask("ex:g1 ?p ?o"));
+    assert_eq!(get(&one("Space", "r1")).0, 404);
+    // A shared geometry stays until its last record goes; a blank one goes with its record.
+    assert_eq!(send("DELETE", &one("Room", "r2"), None).0, 204);
+    assert!(!ask("ex:r2 ?p ?o"));
+    assert!(ask("ex:g2 a ?c"));
+    assert_eq!(send("DELETE", &one("Space", "r3"), None).0, 204);
+    assert!(!ask("ex:g2 ?p ?o"));
+    assert_eq!(send("DELETE", &one("Room", "r4"), None).0, 204);
+    assert!(!ask("?g a <http://www.opengis.net/ont/geosparql#Geometry>"));
+    assert!(ask("ex:hall a ex:Space"));
+
+    // A class whose shape shows only the label: the values it does not show stay, and are told.
+    let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+        @prefix ex: <http://example.com/> .\n\
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+        @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+        ex:KitchenShape a sh:NodeShape ; sh:targetClass ex:Kitchen ; tts:key \"Kitchen\" ;\n\
+          sh:property [ sh:path rdfs:label ] .\n";
+    let saved = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Kitchen.ttl"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .send_string(shape);
+    assert!(saved.is_ok(), "{saved:?}");
+    let stays = json!({ "classes": [{ "class": "http://example.com/Space", "title": "Space" }], "values": 2 });
+    let (status, answer) = send(
+        "DELETE",
+        &format!("{}?dry=true", one("Kitchen", "k1")),
+        None,
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["stays"], stays, "{answer}");
+    let (status, answer) = send(
+        "POST",
+        &format!("{base}/kg/api/batch?dry=true"),
+        Some(
+            &json!({ "operations": [{ "method": "DELETE", "dataset": "Kitchen", "id": "http://example.com/k1" }] }),
+        ),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["results"][0]["stays"], stays, "{answer}");
+    assert_eq!(send("DELETE", &one("Kitchen", "k1"), None).0, 204);
+    assert!(ask("ex:k1 a ex:Space ; ex:area 12 ; ex:floor 1"));
+    assert!(!ask("ex:k1 a ex:Kitchen"));
 }

@@ -67,6 +67,51 @@ fn memory_trips_are_counted_apart_from_timeouts() {
     }
 }
 
+/// A query with an `OFFSET` that a limit stops is a `503` each time, and its rows so far are not
+/// kept for the next one (#2342).
+#[test]
+fn a_stopped_query_with_an_offset_is_no_empty_answer() {
+    let _one = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    let data: String = (0..100)
+        .map(|i| format!("<urn:s{i}> <urn:val> {i} .\n"))
+        .collect();
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let options = Options {
+        threads: 2,
+        ..Options::default()
+    };
+    let server = Server::bind("127.0.0.1:0", [("ds".to_owned(), engine)], options).unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let ask = |query: &str| {
+        let sent = ureq::get(&format!("{base}/ds/query"))
+            .query("query", query)
+            .set("Accept", "text/csv")
+            .call();
+        match sent {
+            Ok(r) => (r.status(), r.into_string().unwrap()),
+            Err(ureq::Error::Status(status, r)) => (status, r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let rows = "{ ?a <urn:val> ?x . ?b <urn:val> ?y }";
+    let sorted =
+        format!("SELECT ?x ?y {rows} ORDER BY (CONCAT(STR(?a), STR(?b))) LIMIT 5000 OFFSET 100");
+    let grouped = format!(
+        "SELECT (COUNT(*) AS ?n) {{ SELECT ?x ?y {rows} \
+         ORDER BY (CONCAT(STR(?a), STR(?b))) LIMIT 5000 OFFSET 100 }}"
+    );
+    tripletrail::set_query_memory(64 << 10);
+    for query in [&sorted, &grouped, &sorted, &grouped] {
+        let (status, text) = ask(query);
+        assert_eq!(status, 503, "{query}: {text}");
+    }
+    tripletrail::set_query_memory(0);
+    assert_eq!(ask(&sorted).1.lines().count(), 5001);
+    assert_eq!(ask(&grouped).1.lines().last(), Some("5000"));
+}
+
 /// A test against a constant box whose index candidates, as a `VALUES` block of their
 /// literals, would pass the query memory is left to the `FILTER` (#1551): the block was
 /// copied on its way to the evaluator and counted nowhere, so concurrent map queries over a

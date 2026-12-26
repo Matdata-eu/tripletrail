@@ -214,6 +214,20 @@ pub fn read_file(
     })
 }
 
+/// The error of a document that could not be read. When it has relative IRIs and nothing gave
+/// them a base address, it says so, and what gives one (`--base`, or `?base=`) (#2254).
+pub fn read_error(error: impl std::fmt::Display, gives_a_base: &str) -> String {
+    let error = error.to_string();
+    if error.contains("No scheme found in an absolute IRI") {
+        format!(
+            "{error}: the document has relative IRIs and no base address; give one with \
+             {gives_a_base}"
+        )
+    } else {
+        error
+    }
+}
+
 /// `bytes` in `format` as N-Quads text, which Oxigraph's parsers and the bulk loader read.
 /// Oxigraph's formats are left as they are.
 pub fn as_oxigraph(

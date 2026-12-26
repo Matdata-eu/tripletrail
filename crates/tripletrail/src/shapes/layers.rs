@@ -435,6 +435,20 @@ fn is_refining(set: &Graph, node: NamedOrBlankNodeRef<'_>) -> bool {
             .is_some_and(|v| matches!(v, TermRef::Literal(l) if l.value() == "true"))
 }
 
+/// Whether node shape `node` of `set` only says something about its class (a label path, a
+/// colour, a key), without property shapes or a geometry of its own: it adds that to the shape
+/// below of its class, as a class would otherwise lose every property by a word about it
+/// (#2252). Not one for some readers only, nor one that says itself whether it refines.
+fn is_annotating(set: &Graph, node: NamedOrBlankNodeRef<'_>) -> bool {
+    let has = |p: NamedNode| set.object_for_subject_predicate(node, &p).is_some();
+    set.triples_for_subject(node)
+        .any(|t| t.predicate.as_str().starts_with(TTS))
+        && !["geometry", "onlyFor", "refines"]
+            .iter()
+            .any(|p| has(tts(p)))
+        && !has(sh("property"))
+}
+
 /// The classes that node shape `node` of `set` targets.
 fn target_classes(set: &Graph, node: NamedOrBlankNodeRef<'_>) -> Vec<NamedNode> {
     set.objects_for_subject_predicate(node, &sh("targetClass"))
@@ -456,7 +470,10 @@ fn per_class(lower: &Graph, upper: &Graph) -> Option<Graph> {
     let words = [sh("order"), sh("description")];
     let mut shared: Vec<(NamedOrBlankNode, Vec<NamedNode>)> = node_shapes(upper)
         .into_iter()
-        .filter(|n| is_refining(upper, n.as_ref()) && lower.triples_for_subject(n).next().is_none())
+        .filter(|n| {
+            (is_refining(upper, n.as_ref()) || is_annotating(upper, n.as_ref()))
+                && lower.triples_for_subject(n).next().is_none()
+        })
         .map(|n| {
             let classes = target_classes(upper, n.as_ref());
             (n, classes)
@@ -519,7 +536,11 @@ fn per_class(lower: &Graph, upper: &Graph) -> Option<Graph> {
 
 fn meetings(lower: &Graph, upper: &Graph) -> Vec<Meeting> {
     let (target, only) = (sh("targetClass"), tts("onlyFor"));
-    let is_refining = |node: NamedOrBlankNodeRef<'_>| is_refining(upper, node);
+    // One that only annotates its class and is not a new version of a lower shape refines too.
+    let is_refining = |node: NamedOrBlankNodeRef<'_>| {
+        is_refining(upper, node)
+            || (is_annotating(upper, node) && lower.triples_for_subject(node).next().is_none())
+    };
     // The classes `upper` has a shape for, and those shapes. A refining shape (`tts:refines`)
     // replaces none: it changes the lower shape of its IRI, or else those of its classes.
     let mut targeted: HashMap<NamedNode, Vec<NamedOrBlankNode>> = HashMap::new();

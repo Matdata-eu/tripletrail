@@ -161,6 +161,11 @@ version the rest of the workspace uses).
    whatever the expression around it does. A text of 1 KiB or more that a `BIND` computes
    counts against the memory limit until the query ends. The kernels of the id executor give
    up past 1 MiB (their functions return `None` then), and the evaluator computes the rows.
+26. **An error is not the end of the rows** (#2342, `src/eval.rs`): `OFFSET` skips rows only, and
+   passes the first error on; it skipped a timeout or the memory limit too, and the query then had
+   no rows. An error in the pattern of an `EXISTS` ends the query (`CancellationToken::fail`,
+   given out by `Refusing`), where it counted as a row, and so does any error of the right side
+   of a `MINUS`, where only the limits did.
 28. **What a custom aggregate keeps counts against the memory limit** (`src/lib.rs`,
    `AggregateFunctionAccumulator::held_bytes`; `src/eval.rs`, `CustomAccumulator`): an
    accumulator says how much it holds, 0 unless it is written to, and the growth after each
