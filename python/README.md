@@ -47,10 +47,11 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
   net, as `{"added": n, "removed": m}` (`None` on the Oxigraph store). `explain(q)` gives the
   plan with row counts and timings, as JSON.
 - `load(input=None, format=None, *, path=None, base_iri=None, to_graph=None,
-  rename_blank_nodes=False, lenient=False)` (or `bulk_load`): bulk load from bytes, str, a file
-  object or a path. `format` is an `RdfFormat`, media type or extension. Blank node labels are
-  kept, as pyoxigraph's `Store.load` keeps them; `rename_blank_nodes=True` gives the document
-  its own blank nodes, as `tripletrail load`, the server's uploads and Jena do. `lenient=True`
+  rename_blank_nodes=True, lenient=False)` (or `bulk_load`): bulk load from bytes, str, a file
+  object or a path. `format` is an `RdfFormat`, media type or extension. Each call gives the
+  document its own blank nodes, as pyoxigraph's `Store.load`, `tripletrail load` and the server's
+  uploads do, so `_:b0` in two files is two nodes. `rename_blank_nodes=False` keeps the labels, for
+  a dump that is loaded in parts. `lenient=True`
   skips some validation (of IRIs, among others), as in pyoxigraph; the store keeps such IRIs as
   they are. A document that does not
   parse raises `SyntaxError`.

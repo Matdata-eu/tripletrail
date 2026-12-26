@@ -342,3 +342,44 @@ def test_rdflib_store_takes_the_bindings_rdflib_takes():
         assert len(g) == 4
     with pytest.raises(RuntimeError, match="has no"):
         Engine().query(query, substitutions={ox.Variable("zz"): ox.Literal("B1")})
+
+
+@pytest.mark.parametrize("load", ["load", "bulk_load"])
+def test_two_files_with_one_label_have_a_node_each(load):
+    # #2424: many tools number the blank nodes of every file from 0.
+    pyox = pytest.importorskip("pyoxigraph")
+    files = [f"<{EX}ann> <{EX}address> _:b0 .\n_:b0 <{EX}city> \"Gent\" .\n",
+             f"<{EX}bob> <{EX}address> _:b0 .\n_:b0 <{EX}city> \"Brugge\" .\n"]
+    for m in (pyox, ox):
+        store = m.Store()
+        for f in files:
+            getattr(store, load)(f.encode(), m.RdfFormat.N_TRIPLES)
+        rows = store.query(f"SELECT ?who ?city {{ ?who <{EX}address>/<{EX}city> ?city }}")
+        assert sorted((r[0].value, r[1].value) for r in rows) == [(EX + "ann", "Gent"), (EX + "bob", "Brugge")], m
+
+
+@pytest.mark.parametrize("store", ["tripletrail", "oxigraph"])
+def test_rdflib_store_gives_a_triple_of_two_graphs_once(store):
+    # #2427
+    rdflib = pytest.importorskip("rdflib")
+    from tripletrail.rdflib import TripleTrailStore
+
+    amount, jan, feb = (rdflib.URIRef(EX + n) for n in ("amount", "jan", "feb"))
+    for union in (lambda s: rdflib.Dataset(store=s, default_union=True), lambda s: rdflib.ConjunctiveGraph(store=s)):
+        rows = []
+        for s in ("default", TripleTrailStore(store=Engine(store=store))):
+            d = union(s)
+            for n in range(50):
+                d.get_context(jan).add((rdflib.URIRef(f"{EX}o{n % 7}"), amount, rdflib.Literal(n)))
+            for n in range(0, 80, 3):
+                d.get_context(feb).add((rdflib.URIRef(f"{EX}o{n % 7}"), amount, rdflib.Literal(n)))
+            one = rdflib.URIRef(EX + "o3")
+            for pattern in ((None, None, None), (one, None, None), (None, amount, None), (None, None, rdflib.Literal(3))):
+                found = list(d.triples(pattern))
+                assert len(found) == len(set(found)), pattern
+                rows.append(sorted(found))
+            rows.append(sum(o.toPython() for o in d.objects(None, amount)))
+            rows.append(sorted((s, p, o, getattr(g, "identifier", g)) for s, p, o, g in d.quads((None, None, None, None))))
+        half = len(rows) // 2
+        assert rows[:half] == rows[half:]
+        assert len(rows[-1]) == 50 + 27, "one row per graph"
