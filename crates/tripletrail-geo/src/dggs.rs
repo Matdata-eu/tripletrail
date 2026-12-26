@@ -23,6 +23,12 @@ const DEFAULT_RESOLUTION: u8 = 9;
 /// default resolution is about two million cells), so such a call is an error instead.
 const MAX_CELLS: f64 = 100_000.0;
 
+/// The memory the tiler takes for a place where two rings of a polygon cross. A valid polygon has
+/// none.
+const CROSSING_BYTES: usize = 2560;
+/// So many are no matter: 40 MB, and less than half a second.
+const FEW_CROSSINGS: usize = 1 << 14;
+
 /// About how many cells of `resolution` cover the polygons of `g` (in lon/lat degrees), at
 /// most. Holes are ignored.
 fn estimated_cells(g: &Geometry<f64>, resolution: Resolution) -> f64 {
@@ -93,13 +99,21 @@ pub(crate) fn cells(g: &Geometry<f64>, resolution: Resolution) -> Option<Vec<Cel
                     Geometry::Triangle(t) => vec![t.to_polygon()],
                     _ => unreachable!(),
                 };
-                let mut tiler = TilerBuilder::new(resolution)
-                    .containment_mode(ContainmentMode::Covers)
-                    .build();
+                // Each by itself: the tiler keeps every place where the rings of its polygons
+                // cross, and what covers one of them is part of what covers them all.
                 for p in polygons {
+                    let edges = crate::overlay::edges(std::iter::once(&p));
+                    crate::overlay::check_costing(&edges, FEW_CROSSINGS, CROSSING_BYTES);
+                    let mut tiler = TilerBuilder::new(resolution)
+                        .containment_mode(ContainmentMode::Covers)
+                        .build();
                     tiler.add(p).ok()?;
+                    for cell in tiler.into_coverage() {
+                        crate::ticking::tick();
+                        crate::ticking::grows(out);
+                        out.push(cell);
+                    }
                 }
-                out.extend(tiler.into_coverage());
             }
             Geometry::GeometryCollection(c) => {
                 for g in c {
@@ -193,4 +207,57 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             _ => None,
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cancel::{Budget, Control};
+    use geo::{LineString, Polygon, Rect};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// `n` squares of one degree, spread over five.
+    fn squares(n: u32) -> Vec<Polygon<f64>> {
+        (0..n)
+            .map(|i| {
+                let at = |k: f64| (f64::from(i) * k).fract() * 5.0;
+                let (x, y) = (at(0.618_034), at(0.414_214));
+                Rect::new((x, y), (x + 1.0, y + 1.0)).to_polygon()
+            })
+            .collect()
+    }
+
+    fn within_limits(g: &Geometry<f64>) -> Option<Vec<CellIndex>> {
+        let start = Instant::now();
+        let control = Control::new(Arc::new(move || start.elapsed() > Duration::from_secs(60)))
+            .with_budget(Budget::new(200_000_000));
+        crate::limited(control, || cells(g, Resolution::Two)).flatten()
+    }
+
+    #[test]
+    fn areas_that_overlap_are_covered_one_by_one() {
+        let areas = MultiPolygon(squares(40));
+        let mut tiler = TilerBuilder::new(Resolution::Two)
+            .containment_mode(ContainmentMode::Covers)
+            .build();
+        areas.iter().for_each(|p| tiler.add(p.clone()).unwrap());
+        let mut together: Vec<_> = tiler.into_coverage().collect();
+        together.sort_unstable();
+        together.dedup();
+        assert_eq!(within_limits(&areas.into()), Some(together));
+
+        assert!(within_limits(&MultiPolygon(squares(4000)).into()).is_some());
+    }
+
+    #[test]
+    fn a_ring_that_crosses_others_too_often_has_no_cells() {
+        let holes: Vec<LineString<f64>> = squares(4000)
+            .into_iter()
+            .map(|p| p.into_inner().0)
+            .collect();
+        let around = Rect::new((-1.0, -1.0), (7.0, 7.0)).to_polygon();
+        let (around, _) = around.into_inner();
+        assert!(within_limits(&Polygon::new(around, holes).into()).is_none());
+    }
 }

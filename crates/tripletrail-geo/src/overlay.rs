@@ -172,10 +172,15 @@ fn cross(a: &Line<f64>, b: &Line<f64>) -> bool {
 
 /// Stops the call when the places where `edges` cross don't fit in its memory.
 pub(crate) fn check(edges: &[Line<f64>]) {
+    check_costing(edges, FEW, CROSSING_BYTES);
+}
+
+/// [`check`] for work to which `few` crossings are no matter, and where each takes `bytes`.
+pub(crate) fn check_costing(edges: &[Line<f64>], few: usize, bytes: usize) {
     tick_now();
     fits(edges.len() * EDGE_BYTES);
     let boxes: Vec<Rect<f64>> = edges.iter().map(BoundingRect::bounding_rect).collect();
-    if few_pairs(&boxes, FEW, |i, j| cross(&edges[i], &edges[j])) {
+    if few_pairs(&boxes, few, |i, j| cross(&edges[i], &edges[j])) {
         return;
     }
     let tree = tree(&boxes);
@@ -187,7 +192,7 @@ pub(crate) fn check(edges: &[Line<f64>]) {
             if found.data > i && cross(a, &edges[found.data]) {
                 crossings += 1;
                 if crossings.is_multiple_of(1 << 12) {
-                    fits(crossings * CROSSING_BYTES);
+                    fits(crossings * bytes);
                 }
             }
         }
