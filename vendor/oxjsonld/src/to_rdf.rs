@@ -12,12 +12,14 @@ use oxiri::{Iri, IriParseError};
 use oxrdf::BaseDirection;
 use oxrdf::vocab::{rdf, xsd};
 use oxrdf::{BlankNode, GraphName, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, Quad};
+use oxttl::written::{TooLong, Written};
 use std::error::Error;
 use std::fmt::Write;
 use std::io::Read;
 use std::mem::take;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::str;
+use std::sync::Arc;
 use std::str::FromStr;
 #[cfg(feature = "async-tokio")]
 use tokio::io::AsyncRead;
@@ -283,20 +285,25 @@ impl JsonLdParser {
     }
 
     fn into_inner(self) -> InternalJsonLdParser {
+        let written = Arc::new(Written::default());
         InternalJsonLdParser {
             expansion: JsonLdExpansionConverter::new(
                 self.base,
                 self.profile.contains(JsonLdProfile::Streaming),
                 self.lenient,
                 self.processing_mode,
+                Arc::clone(&written),
             ),
             expended_events: Vec::new(),
             to_rdf: JsonLdToRdfConverter {
                 state: vec![JsonLdToRdfState::Graph(Some(GraphName::DefaultGraph))],
                 lenient: self.lenient,
+                written: Arc::clone(&written),
             },
             json_error: false,
             nesting: 0,
+            read: 0,
+            written,
         }
     }
 }
@@ -855,6 +862,10 @@ struct InternalJsonLdParser {
     json_error: bool,
     /// tripletrail: how many objects and arrays are open
     nesting: usize,
+    /// tripletrail: the bytes of the document read, without its white space
+    read: usize,
+    /// tripletrail: what its names are written out to
+    written: Arc<Written>,
 }
 
 impl InternalJsonLdParser {
@@ -870,6 +881,14 @@ impl InternalJsonLdParser {
             JsonEvent::EndObject | JsonEvent::EndArray => self.nesting -= 1,
             _ => (),
         }
+        // tripletrail: a limit on what the names are written out to
+        self.read += 1 + match &event {
+            JsonEvent::String(text) | JsonEvent::Number(text) | JsonEvent::ObjectKey(text) => {
+                text.len()
+            }
+            _ => 0,
+        };
+        self.written.set_read(self.read as u64);
         if self.nesting > MAX_NESTING {
             self.end_with(
                 format!("JSON-LD: objects and arrays nest more than {MAX_NESTING} deep"),
@@ -887,7 +906,9 @@ impl InternalJsonLdParser {
             }
             self.to_rdf.convert_event(event, results);
         }
-        if self.expansion.has_stopped() {
+        if self.written.too_much() {
+            self.end_with(TooLong.to_string(), results, errors);
+        } else if self.expansion.has_stopped() {
             self.end_with("JSON-LD: the parse was stopped".into(), results, errors);
         }
     }
@@ -944,10 +965,22 @@ enum JsonLdToRdfState {
 struct JsonLdToRdfConverter {
     state: Vec<JsonLdToRdfState>,
     lenient: bool,
+    /// tripletrail: what the names are written out to
+    written: Arc<Written>,
 }
 
 impl JsonLdToRdfConverter {
+    /// tripletrail: adds a quad and counts its names.
+    fn emit(&self, quad: Quad, results: &mut Vec<Quad>) {
+        self.written.quad(&quad);
+        results.push(quad);
+    }
+
     fn convert_event(&mut self, event: JsonLdEvent, results: &mut Vec<Quad>) {
+        // tripletrail: the parse ends with an error
+        if self.written.too_much() {
+            return;
+        }
         #[expect(clippy::expect_used)]
         let state = self.state.pop().expect("Empty stack");
         match state {
@@ -1015,7 +1048,7 @@ impl JsonLdToRdfConverter {
                         self.convert_named_or_blank_node(t),
                         self.last_graph_name(),
                     ) {
-                        results.push(Quad::new(s.clone(), rdf::TYPE, o, g.clone()))
+                        self.emit(Quad::new(s.clone(), rdf::TYPE, o, g.clone()), results)
                     }
                     self.state.push(JsonLdToRdfState::Object(id));
                 }
@@ -1124,12 +1157,12 @@ impl JsonLdToRdfConverter {
                 JsonLdEvent::EndList => {
                     if let Some(previous_node) = current_node {
                         if let Some(graph_name) = self.last_graph_name() {
-                            results.push(Quad::new(
+                            self.emit(Quad::new(
                                 previous_node,
                                 rdf::REST,
                                 rdf::NIL.into_owned(),
                                 graph_name.clone(),
-                            ));
+                            ), results);
                         }
                     } else {
                         self.emit_quads_for_new_object(Some(&rdf::NIL.into_owned().into()), results)
@@ -1213,11 +1246,11 @@ impl JsonLdToRdfConverter {
         if let (Some(subject), Some((predicate, reverse))) =
             (self.last_subject(), self.last_predicate())
         {
-            results.push(if reverse {
+            self.emit(if reverse {
                 Quad::new(id.clone(), predicate, subject.clone(), graph_name.clone())
             } else {
                 Quad::new(subject.clone(), predicate, id.clone(), graph_name.clone())
-            })
+            }, results)
         }
     }
 
@@ -1237,12 +1270,12 @@ impl JsonLdToRdfConverter {
         if reverse {
             return;
         }
-        results.push(Quad::new(
+        self.emit(Quad::new(
             subject.clone(),
             predicate,
             literal,
             graph_name.clone(),
-        ))
+        ), results)
     }
 
     fn add_new_list_node_state(
@@ -1253,12 +1286,12 @@ impl JsonLdToRdfConverter {
         let new_node = BlankNode::default();
         if let Some(previous_node) = current_node {
             if let Some(graph_name) = self.last_graph_name() {
-                results.push(Quad::new(
+                self.emit(Quad::new(
                     previous_node,
                     rdf::REST,
                     new_node.clone(),
                     graph_name.clone(),
-                ));
+                ), results);
             }
         } else {
             self.emit_quads_for_new_object(Some(&new_node.clone().into()), results)

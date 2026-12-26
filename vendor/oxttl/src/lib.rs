@@ -16,6 +16,8 @@ mod terse;
 mod toolkit;
 pub mod trig;
 pub mod turtle;
+// tripletrail: a limit on what the names of a document are written out to.
+pub mod written;
 
 pub use crate::n3::N3Parser;
 pub use crate::nquads::{NQuadsParser, NQuadsSerializer};
