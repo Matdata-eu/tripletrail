@@ -2145,15 +2145,13 @@ impl Engine {
         let defined = hints::without_defines(query).map_err(Error::Request)?;
         let query = defined.as_ref().map_or(query, |(rest, _)| rest.as_str());
         let query_text = query;
-        complexity::check_nesting(query)?;
-        let query = match Self::parser_with_base(true, base)?.parse_query(query) {
+        let mut query = match Self::parser_with_base(true, base)?.parse_query(query) {
             Ok(q) => q,
+            Err(e) if e.is_too_large() => return Err(e.into()),
             Err(e) => Self::parser_with_base(false, base)?
                 .parse_query(query)
                 .map_err(|_| Error::from(e))?,
         };
-        complexity::check_query(&query)?;
-        let mut query = query;
         if query_text.contains(hints::BLAZEGRAPH) {
             hints::strip_query(&mut query);
         }
@@ -2184,15 +2182,13 @@ impl Engine {
         let defined = hints::without_defines(update).map_err(Error::Request)?;
         let update = defined.as_ref().map_or(update, |(rest, _)| rest.as_str());
         let update_text = update;
-        complexity::check_nesting(update)?;
-        let update = match Self::parser_with_base(true, base)?.parse_update(update) {
+        let mut update = match Self::parser_with_base(true, base)?.parse_update(update) {
             Ok(u) => u,
+            Err(e) if e.is_too_large() => return Err(e.into()),
             Err(e) => Self::parser_with_base(false, base)?
                 .parse_update(update)
                 .map_err(|_| Error::from(e))?,
         };
-        complexity::check_update(&update)?;
-        let mut update = update;
         if update_text.contains(hints::BLAZEGRAPH) {
             hints::strip_update(&mut update);
         }
