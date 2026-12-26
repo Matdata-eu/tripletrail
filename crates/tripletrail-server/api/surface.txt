@@ -25,6 +25,7 @@ aggregate http://w3id.org/tripletrail/st#ST_AsFlatGeobuf
 aggregate http://w3id.org/tripletrail/st#ST_AsGeobuf
 aggregate http://w3id.org/tripletrail/st#ST_AsMVT
 aggregate http://w3id.org/tripletrail/st#ST_ClusterIntersecting
+aggregate http://w3id.org/tripletrail/st#ST_Collect
 aggregate http://w3id.org/tripletrail/st#ST_CollectAgg
 aggregate http://w3id.org/tripletrail/st#ST_CoverageUnion
 aggregate http://w3id.org/tripletrail/st#ST_EstimatedExtent
@@ -33,6 +34,7 @@ aggregate http://w3id.org/tripletrail/st#ST_MakeLine
 aggregate http://w3id.org/tripletrail/st#ST_MakeLineAgg
 aggregate http://w3id.org/tripletrail/st#ST_MemUnion
 aggregate http://w3id.org/tripletrail/st#ST_PolygonizeAgg
+aggregate http://w3id.org/tripletrail/st#ST_Union
 aggregate http://w3id.org/tripletrail/st#ST_UnionAgg
 aggregate http://www.opengis.net/def/function/geosparql/aggBoundingBox
 aggregate http://www.opengis.net/def/function/geosparql/aggBoundingCircle

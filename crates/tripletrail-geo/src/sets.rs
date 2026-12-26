@@ -616,14 +616,39 @@ fn location(g: &Geometry<f64>, e: &InvalidGeometry) -> Option<Coord<f64>> {
 /// PostGIS `ST_IsValidDetail`: whether a geometry is valid, and if not, why (the text of
 /// `ST_IsValidReason`) and where (a point, when one can be given).
 pub fn is_valid_detail(g: &Term) -> Option<(bool, Option<String>, Option<Term>)> {
-    use geo::Validation;
     let g = geom(g)?;
-    let errors = g.geometry.validation_errors();
-    let Some(e) = errors.first() else {
+    let Some((why, at)) = validity(&g.geometry) else {
         return Some((true, None, None));
     };
-    let at = location(&g.geometry, e)
+    let at = at
         .filter(|c| c.x.is_finite() && c.y.is_finite())
         .map(|c| geom_literal(&Geom::new(Geometry::Point(Point(c)), g.crs.clone())));
-    Some((false, Some(e.to_string()), at))
+    Some((false, Some(why), at))
+}
+
+/// Why a geometry is not valid, and where; nothing when it is.
+pub(crate) fn validity(g: &Geometry<f64>) -> Option<(String, Option<Coord<f64>>)> {
+    use geo::Validation;
+    use geo::kernels::{Kernel, Orientation, RobustKernel};
+    if let Some(e) = g.validation_errors().first() {
+        return Some((e.to_string(), location(g, e)));
+    }
+    // A ring along one line has no inside. `geo` lets it pass.
+    let flat = |p: &geo::Polygon<f64>| {
+        let ring = &p.exterior().0;
+        let first = *ring.first()?;
+        let other = *ring.iter().find(|c| **c != first)?;
+        let inside = ring
+            .iter()
+            .any(|c| RobustKernel::orient2d(first, other, *c) != Orientation::Collinear);
+        (!inside).then(|| {
+            (
+                "exterior ring has a self-intersection".to_owned(),
+                Some(other),
+            )
+        })
+    };
+    crate::postgis_processing::polygons_of(g)
+        .iter()
+        .find_map(flat)
 }
