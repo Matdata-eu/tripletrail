@@ -101,6 +101,7 @@ mod policy;
 mod policy_edit;
 mod profile;
 mod rdf4j;
+mod rdf_body;
 #[doc(hidden)]
 pub mod rdf_formats;
 mod rdf_patch;
@@ -685,6 +686,8 @@ impl State {
     pub(crate) fn prepare(&self, name: &str, engine: Engine) -> Engine {
         engine.set_text_properties(&self.options.text_properties_of(name));
         engine.set_vector_graph_min(self.options.vector_graph_min);
+        // Most workers stay free for other requests while the full-text index is built.
+        engine.set_text_waiting((self.options.threads / 4).max(1));
         engine.set_time_offset(self.options.time_offset_of(name));
         if let tripletrail::store::Dataset::TripleTrail(store) = engine.store() {
             store.set_log_retention(self.options.keep_logs);
@@ -1112,6 +1115,7 @@ impl Server {
         datasets: impl IntoIterator<Item = (String, Engine)>,
         options: Options,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        rdf_body::watch_parsers();
         // Row-level policies are enforced in the enterprise build whatever the licence says
         // (#818): before the policies are read, so that files with row rules load.
         #[cfg(feature = "enterprise")]
@@ -1608,6 +1612,7 @@ impl From<tripletrail::Error> for HttpError {
         match e {
             tripletrail::Error::Syntax(_) | tripletrail::Error::Request(_) => Self(400, message),
             tripletrail::Error::Forbidden(_) => Self(403, message),
+            tripletrail::Error::IndexBuilding => Self(503, message),
             tripletrail::Error::Dataset(ref d) if past_the_grant(d) => Self(403, message),
             _ if e.is_bad_service_request() => Self(400, message),
             _ if message.contains("read-only") => Self(405, "The dataset is read-only".to_owned()),
@@ -2503,6 +2508,8 @@ fn handle(state: &Arc<State>, mut request: Request) {
         .flatten();
     let _answering = stop::enter(Some(Arc::clone(&stop)));
     let mut context = Context::default();
+    // Of the request this worker answered before.
+    tripletrail::store::entail::limit_writes(None);
     // A trace left on this worker (by a panic between `enter` and `take`) is never another
     // request's.
     #[cfg(feature = "otel")]
@@ -2572,10 +2579,12 @@ fn handle(state: &Arc<State>, mut request: Request) {
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
         let (status, message) = disk_full(status, message);
         context.trip = metrics::Trip::of_error(status, &message);
-        // The map's queries were all busy (#1544), or a dataset is still being opened
-        // (#1580): a turn comes soon.
+        // The map's queries were all busy (#1544), a dataset is still being opened (#1580), or
+        // the full-text index is being built: a turn comes soon.
         let busy = status == 503
-            && (message == ogc::QUERIES_BUSY || message.ends_with(admin::BEING_OPENED));
+            && (message == ogc::QUERIES_BUSY
+                || message.ends_with(admin::BEING_OPENED)
+                || message == tripletrail::Error::IndexBuilding.to_string());
         let mut reply = if problem_json && (400..500).contains(&status) {
             problem_reply(status, &message)
         } else {
@@ -3448,6 +3457,8 @@ pub(crate) fn use_dataset(
     let limits = limits::Limits::of(state, &entry.name);
     // Set first, so a refusal counts in the dataset's statistics.
     context.dataset = Some(Arc::clone(entry));
+    // What a write leads to in a kept entailment takes no longer than a query may.
+    tripletrail::store::entail::limit_writes(limits.timeout(None));
     context.limits = limits;
     // The store checks every commit of this request against the caller's grants too
     // (DR 0020), whatever route wrote it.
@@ -5660,8 +5671,7 @@ fn shacl_service(
     context: &mut Context,
     engine: &Engine,
 ) -> Result<Reply, HttpError> {
-    use tripletrail::oxigraph::io::RdfParser;
-    use tripletrail::oxigraph::model::{Graph, GraphNameRef, NamedNode, Term};
+    use tripletrail::oxigraph::model::{GraphNameRef, NamedNode, Term};
     if *method != Method::Post {
         return Err(HttpError(
             405,
@@ -5697,16 +5707,9 @@ fn shacl_service(
         .map(|t| iri("target", t).map(Term::from))
         .transpose()?;
     let body = read_body(request, state.options.max_body)?;
-    let mut shapes = Graph::new();
-    for triple in RdfParser::from_format(format)
-        .for_slice(body.as_bytes())
-        .with_document_loader(tripletrail::store::no_remote_context)
-    {
-        let triple = triple.map_err(|e| HttpError::bad_request(format!("The shapes: {e}")))?;
-        shapes.insert(&tripletrail::oxigraph::model::Triple::from(triple));
-    }
     let asked = params.get("timeout").map(parse_timeout).transpose()?;
     let (engine, _deadline) = with_deadline(engine, context.limits.timeout(asked));
+    let shapes = engine.within_limits(|| shapes_graph(format, body.as_bytes()))??;
     let data = graph
         .as_ref()
         .map_or(GraphNameRef::DefaultGraph, |g| g.as_ref().into());
@@ -5717,6 +5720,28 @@ fn shacl_service(
         })
         .map_err(crate::reason::shacl_error)?;
     crate::reason::rdf_reply(out, &triples)
+}
+
+/// The memory a triple of a shapes graph takes, besides its texts: the graph has six indexes, and
+/// the compiled shapes come on top.
+const SHAPES_TRIPLE: usize = 1024;
+
+/// The shapes graph of a request, counted against the limits it runs in.
+fn shapes_graph(
+    format: RdfFormat,
+    body: &[u8],
+) -> Result<tripletrail::oxigraph::model::Graph, HttpError> {
+    use tripletrail::oxigraph::model::{Graph, Triple};
+    let mut shapes = Graph::new();
+    for quad in rdf_body::quads(RdfParser::from_format(format), body) {
+        let quad =
+            quad.map_err(|e| e.answer(|e| HttpError::bad_request(format!("The shapes: {e}"))))?;
+        if !tripletrail::geo::cancel::hold(SHAPES_TRIPLE) {
+            break;
+        }
+        shapes.insert(&Triple::from(quad));
+    }
+    Ok(shapes)
 }
 
 /// A `404` naming the graph when the store does not have it: a misspelt name must not read as a
@@ -5797,7 +5822,7 @@ const SLOW_BODY: &str = "The request body came too slowly (see --keep-alive-time
 
 /// Whether the body is gzipped, by its `Content-Encoding`. Any other encoding is a 415: its
 /// bytes would only fail to parse, with an error that doesn't say why.
-fn gzip_encoded(request: &Request) -> Result<bool, HttpError> {
+pub(crate) fn gzip_encoded(request: &Request) -> Result<bool, HttpError> {
     let mut gzip = false;
     let headers = request.headers().iter();
     for coding in headers
@@ -5859,11 +5884,11 @@ fn gunzip(body: impl Read, limit: Option<usize>) -> std::io::Result<Unzipped> {
 }
 
 /// The bytes that a gzipped body may unpack to when no limit is set (see [`gunzip`]).
-const UNZIPPED_MAX: usize = 1 << 30;
+pub(crate) const UNZIPPED_MAX: usize = 256 << 20;
 
 /// How many times its size a gzipped body may unpack to past [`UNZIPPED_MAX`]: RDF text packs
 /// to between a tenth and a fiftieth.
-const UNZIPPED_RATIO: usize = 100;
+pub(crate) const UNZIPPED_RATIO: usize = 100;
 
 /// A view of the store without what the caller's row rules hide (#202), when they apply:
 /// compiled within the dataset's query timeout, as a query would be.
@@ -6801,12 +6826,8 @@ fn graph_store_rows(
             let mut quads = Vec::new();
             for (format, part) in upload_parts(request, &body, max_upload)? {
                 let parser = graph_store_parser(format, params, Some(&graph))?.rename_blank_nodes();
-                for quad in parser
-                    .with_default_graph(graph.clone())
-                    .for_slice(&part)
-                    .with_document_loader(tripletrail::store::no_remote_context)
-                {
-                    let quad = quad.map_err(|e| unreadable(&e))?;
+                for quad in rdf_body::quads(parser.with_default_graph(graph.clone()), &part) {
+                    let quad = quad.map_err(|e| e.answer(|e| unreadable(&e)))?;
                     if quad.graph_name != graph {
                         return Err(HttpError(
                             403,
@@ -7026,6 +7047,23 @@ pub(crate) fn graph_store(
             let checked = engine.checks_writes();
             let small_up_to = match &target {
                 _ if checked => tripletrail::store::Store::LARGEST_CHECKED_LOAD,
+                // A write that a kept entailment refuses leaves the data as it was: the graph
+                // is not emptied first, nor the first part of several written.
+                _ if engine.kept_entailment().is_some()
+                    && (parts.len() > 1
+                        || replace
+                            && store
+                                .quads_for_pattern(
+                                    None,
+                                    None,
+                                    None,
+                                    target.as_ref().map(GraphName::as_ref),
+                                )
+                                .next()
+                                .is_some()) =>
+                {
+                    usize::MAX
+                }
                 Some(g)
                     if replace
                         && !created
@@ -7053,12 +7091,8 @@ pub(crate) fn graph_store(
             for (format, part) in &parts {
                 // Each part's blank nodes are its own, as on Fuseki (#840); a large body is
                 // scoped the same way by `Engine::load` below.
-                for quad in parser(*format)?
-                    .rename_blank_nodes()
-                    .for_slice(part)
-                    .with_document_loader(tripletrail::store::no_remote_context)
-                {
-                    let quad = quad.map_err(|e| unreadable(&e))?;
+                for quad in rdf_body::quads(parser(*format)?.rename_blank_nodes(), part) {
+                    let quad = quad.map_err(|e| e.answer(|e| unreadable(&e)))?;
                     // With write access to some graphs only (#201), a quad body may not name
                     // another graph than the target.
                     if writable.is_some() && Some(&quad.graph_name) != target.as_ref() {
@@ -7213,6 +7247,13 @@ mod tests {
         ] {
             assert!(check_dataset_name(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_search_during_the_index_build_can_be_tried_again() {
+        let super::HttpError(status, message) = tripletrail::Error::IndexBuilding.into();
+        assert_eq!(status, 503);
+        assert!(message.contains("still being built"), "{message}");
     }
 
     /// Only the requests that take a dataset's writer lock go to the write threads (#1036).

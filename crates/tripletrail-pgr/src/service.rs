@@ -1,4 +1,4 @@
-use crate::held::HeldRows;
+use crate::held::{self, Ended, HeldRows};
 use crate::network::{
     BuildStats, Constrained, Grades, Network, NetworkCache, Renewed, edge_key, number,
     predicates_read,
@@ -2644,41 +2644,14 @@ impl PgrService {
         ran
     }
 
-    /// The most memory, in bytes, the results of one request may take: the lower of the
-    /// query's own limit and the process's, or the default of the id joins with neither.
-    fn memory_limit(&self) -> usize {
-        let query = self
-            .cancellation
-            .as_ref()
-            .map(CancellationToken::memory_limit)
-            .filter(|&bytes| bytes > 0);
-        match (query, tripletrail_store::memory_limit()) {
-            (Some(query), Some(process)) => query.min(process),
-            (Some(limit), None) | (None, Some(limit)) => limit,
-            (None, None) => tripletrail_store::join_memory(),
-        }
-    }
-
     /// Runs `f`, whose algorithms stop once the query is cancelled or what they found takes
-    /// more than [`Self::memory_limit`], and says which it was.
+    /// more than the query's memory limit, and says which it was.
     fn within_limits<T>(&self, f: impl FnOnce() -> Result<T, PgrError>) -> Result<T, PgrError> {
-        let token = self.cancellation.clone();
-        let cancelled = move || token.as_ref().is_some_and(CancellationToken::is_cancelled);
-        if cancelled() {
-            return Err(PgrError::Cancelled);
+        match held::within_limits(self.cancellation.as_ref(), f) {
+            Ok(ran) => ran,
+            Err(Ended::Cancelled) => Err(PgrError::Cancelled),
+            Err(Ended::Memory(limit)) => Err(PgrError::Memory(limit)),
         }
-        let limit = self.memory_limit();
-        let budget = cancel::Budget::new(limit);
-        let control =
-            cancel::Control::new(Arc::new(cancelled.clone())).with_budget(Arc::clone(&budget));
-        let ran = cancel::scope(Some(control), f);
-        if budget.is_over() {
-            return Err(PgrError::Memory(limit));
-        }
-        if cancelled() {
-            return Err(PgrError::Cancelled);
-        }
-        ran
     }
 }
 

@@ -183,7 +183,7 @@ impl SparqlParser {
         check_if_insert_data_are_sharing_blank_nodes(&operations)?;
         Ok(Update {
             operations,
-            base_iri: state.base_iri,
+            base_iri: state.first_base.unwrap_or(state.base_iri),
         })
     }
 }
@@ -1040,6 +1040,8 @@ pub struct ParserState {
     aggregates: Vec<Vec<(Variable, AggregateExpression)>>,
     // tripletrail: the last mistake found in a query that is well formed (#2059).
     mistake: Option<Mistake>,
+    // tripletrail: in an update past its first prologue, the base IRI of that one (#2175).
+    first_base: Option<Option<Iri<String>>>,
 }
 
 impl ParserState {
@@ -1058,6 +1060,7 @@ impl ParserState {
             currently_used_bnodes: HashSet::new(),
             aggregates: Vec::new(),
             mistake: None,
+            first_base: None,
         }
     }
 
@@ -1100,6 +1103,21 @@ impl ParserState {
             }
             _ => Err("Only some custom aggregate functions take more than one argument"),
         }
+    }
+
+    // tripletrail: `IRI(e)`. An update has one base IRI for the evaluation, that of its first
+    // prologue. After another `BASE` the call is resolved by a function that takes it (#2175).
+    fn iri_call(&self, e: Expression) -> Expression {
+        let e = match (&self.first_base, &self.base_iri) {
+            (Some(first), Some(base)) if first.as_ref() != Some(base) => {
+                Expression::FunctionCall(
+                    Function::Custom(NamedNode::new_unchecked(crate::RESOLVE_URI)),
+                    vec![e, Literal::new_simple_literal(base.as_str()).into()],
+                )
+            }
+            _ => e,
+        };
+        Expression::FunctionCall(Function::Iri, vec![e])
     }
 
     fn parse_iri(&self, iri: String) -> Result<Iri<String>, IriParseError> {
@@ -1406,7 +1424,10 @@ parser! {
             i("VALUES") _ p:DataBlock() { Some(p) } /
             { None }
 
-        rule Update() -> Vec<GraphUpdateOperation> = _ Prologue() _ u:(Update_item() ** (";" _))  ( ";" _)? { u.into_iter().flatten().collect() }
+        // tripletrail: a prologue may follow every `;` (#2175).
+        rule Update() -> Vec<GraphUpdateOperation> = _ Prologue() _ Update_started() u:(Update_item() ** Update_next()) Update_next()? { u.into_iter().flatten().collect() }
+        rule Update_started() = { state.first_base = Some(state.base_iri.clone()); }
+        rule Update_next() = ";" _ Prologue() _
         rule Update_item() -> Vec<GraphUpdateOperation> = u:Update1() Update_clear() _ { u }
         rule Update_clear() = {
             state.used_bnodes.clear();
@@ -2419,7 +2440,7 @@ parser! {
             } /
             i("DATATYPE") _ "(" _ e:Expression() _ ")" { Expression::FunctionCall(Function::Datatype, vec![e]) } /
             i("BOUND") _ "(" _ v:Var() _ ")" { Expression::Bound(v) } /
-            (i("IRI") / i("URI")) _ "(" _ e:Expression() _ ")" { Expression::FunctionCall(Function::Iri, vec![e]) } /
+            (i("IRI") / i("URI")) _ "(" _ e:Expression() _ ")" { state.iri_call(e) } /
             i("BNODE") _ "(" _ e:Expression() _ ")" { Expression::FunctionCall(Function::BNode, vec![e]) } /
             i("BNODE") NIL() { Expression::FunctionCall(Function::BNode, vec![]) }  /
             i("RAND") _ NIL() { Expression::FunctionCall(Function::Rand, vec![]) } /

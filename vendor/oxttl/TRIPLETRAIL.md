@@ -33,6 +33,10 @@ PR 2019) before an oxttl release has it (0.2.6 does not).
    Anywhere else it is still a syntax error. The test is `byte_order_mark` in
    `src/ntriples.rs`.
 
+5. **Lists and blank nodes nest at most 65,536 levels deep** in Turtle and TriG
+   (`src/terse.rs`, `MAX_NESTING`): the parser keeps each level until it ends, so a small
+   document of brackets took a hundred times its size. A long list is not deep.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxttl: copy it over `src/` and apply the `tripletrail:` changes again (if
