@@ -1131,6 +1131,8 @@ version by name. No change to the store format is planned between this candidate
   of SHACL rules, no longer makes writes to the dataset, and the reads after them, wait for it.
 - `geof:asDGGS` and `st:ST_H3Cells` keep to the timeout and the memory of a query for many areas that
   overlap.
+- A spatial join with a measure of each pair in a `BIND` and a `FILTER` on it is planned as the same
+  join in a sub-select, and gives no coordinate system warning for classes the query does not name.
 
 ## 0.7.0 - 2026-12-23
 
