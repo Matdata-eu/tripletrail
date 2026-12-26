@@ -768,6 +768,52 @@ MillQuarry,unknown,https://example.org/rail#quietRule
 
 Without the sub-select, the gauge of the section from Harbour to Market is in the report as well.
 
+Sometimes no route passes every rule, and the question is which one is the least bad. For a loud
+train of broad gauge there is none from Harbour to Market: the direct section wants quiet trains, and
+the way through Junction has another gauge. A price in `?fail` keeps an edge that fails the rule, and
+makes it dearer: here breaking an operating rule costs half the section's length extra. A technical
+rule has no price, so what fails it is still left out:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX era:  <http://data.europa.eu/949/>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?section ?km ?penalty ?result WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:route ;
+       pgr:start_vid ex:Harbour ; pgr:end_vid ex:Market ; pgr:directed false ;
+       tt:rules ex:allRules ; tt:focus "c_track" ;
+       pgr:edge ?edge ; pgr:cost ?km ; tt:penalty ?penalty ; tt:result ?result .
+    VALUES (?v_property ?v_value) {
+      (ex:noise ex:Loud)
+      (era:wheelSetGauge <http://data.europa.eu/949/concepts/nominal-track-gauges/1668>)
+    }
+    { SELECT ?rule ?fail WHERE {
+        GRAPH ex:allRules { ?rule ex:kind ?kind }
+        VALUES (?kind ?fail) { (ex:Technical UNDEF) (ex:Operating 0.5) } } }
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  FILTER(BOUND(?edge))
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+```
+
+<!-- test: output -->
+```text
+section,km,penalty,result
+HarbourMarket,15,7.5,fail
+```
+
+The length stays the section's own, and `tt:penalty` says what the rules added to it.
+[Penalties](../routing.md#penalties-instead-of-leaving-edges-out) has the rest, also for what the
+data leaves unknown.
+
 A rule with its own `sh:message` gives that instead. See [compatibility](../routing.md#compatibility-shacl) for
 how rules are written and what the profile covers.
 

@@ -2331,6 +2331,12 @@ pub(crate) fn keep(
             kept.retain(|k, _| k.0 != Some(oldest));
         }
     }
+    drop(kept);
+    // Once it is found: a request that fails from now on sees it (`remember_failure`).
+    entry
+        .map
+        .tiles
+        .forget_failures(view.fingerprint(), version, collection);
 }
 
 #[cfg(test)]
