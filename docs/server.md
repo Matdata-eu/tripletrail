@@ -5381,8 +5381,8 @@ reader's shapes, and a limited caller sees only what it can read.
 
   For the Records page (#81) a search also takes:
   - `"sort": "lengthKm"` or `{"key": "lengthKm", "desc": true}`: the rows in the order of that
-    key's value (numbers as numbers, other values by their text, case aside; records without
-    a value last), then by label. The key is a condition's or a shown one, and has at most one
+    key's value (numbers as numbers, dates by when they start, durations and clock times by
+    value, other values by their text, case aside; records without a value last), then by label. The key is a condition's or a shown one, and has at most one
     value (`sh:maxCount 1`), else a 422; `label` is the default.
   - `"sort": {"distance": "area"}` or `{"distance": "near"}`, with `desc` as above (#1679): the
     nearest first, by the metres from the resource to the search's `area`, or to the nearest
