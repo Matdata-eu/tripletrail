@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::{
-    Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, ST, geom_predicate, is_supported_crs,
-    mixed_crs_notes, parse_wkt_literal, strict_crs,
+    Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, ST, cancel::Check, geom_predicate,
+    is_supported_crs, mixed_crs_notes, parse_wkt_literal, stopping, strict_crs,
 };
 use tripletrail_store::{IdRows, TermId};
 
@@ -24,6 +24,8 @@ const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 const UOM: &str = "http://www.opengis.net/def/uom/OGC/1.0/";
 /// Fewest metres in a degree of latitude, so margins derived from it never fall short.
 const METRES_PER_DEGREE: f64 = 110_000.0;
+/// Half the equator in metres: how far Mercator reaches on each side of its middle, a little less.
+const HALF_EQUATOR: f64 = 20_037_000.0;
 
 /// A join whose sides cannot be evaluated separately is answered from all pairs of indexed
 /// geometries. Probing the R-tree with each of them (the fixed rules) gives up beyond this many
@@ -254,6 +256,11 @@ pub trait SpatialContext: Sync {
     fn cancelled(&self) -> bool {
         false
     }
+    /// [`SpatialContext::cancelled`] for the test of one pair of geometries, which can take
+    /// long when both are large. `None` (the default): such a test runs to its end.
+    fn cancel_check(&self) -> Option<Check> {
+        None
+    }
     /// How many objects of `predicate` are not geometry literals, if known (cached by the
     /// store side; `None`, the default, if not). The nearest-neighbour path takes geometries
     /// bound through a predicate other than `geo:asWKT` only when this is `Some(0)`: other
@@ -464,6 +471,14 @@ enum Margin {
 }
 
 impl Margin {
+    /// The margin for the side of a join that is not grown.
+    fn other_side(self) -> Self {
+        match self {
+            Margin::Metres(_) => Margin::Metres(0.0),
+            _ => Margin::None,
+        }
+    }
+
     fn envelope(self, geom: &Geom) -> Option<AABB<[f64; 2]>> {
         let rect = geom.geometry.bounding_rect()?;
         Some(self.around(
@@ -508,6 +523,18 @@ impl Margin {
                 (d, d)
             }
         };
+        // What is near over the 180 degree meridian is at the other end of the world, and what
+        // is wider than half of it may be a narrow one across the meridian (#2348).
+        let round = match self {
+            Margin::Metres(_) if crs.is_geographic() => 180.0,
+            Margin::Metres(_) if tripletrail_geo::is_measured_on_the_ground(crs) => {
+                HALF_EQUATOR / tripletrail_geo::metres_per_unit(crs).unwrap_or(1.0)
+            }
+            _ => f64::INFINITY,
+        };
+        if x0 - dx < -round || x1 + dx > round || x1 - x0 > round {
+            return AABB::from_corners([-1e30, y0 - dy], [1e30, y1 + dy]);
+        }
         AABB::from_corners([x0 - dx, y0 - dy], [x1 + dx, y1 + dy])
     }
 
@@ -619,6 +646,13 @@ enum Shape {
 }
 
 impl Plan {
+    /// Lets the test of a pair end with the query of `ctx`.
+    fn stop_with(&mut self, ctx: &dyn SpatialContext) {
+        if let Some(check) = ctx.cancel_check() {
+            self.pred = stopping(Arc::clone(&self.pred), check);
+        }
+    }
+
     fn shape(&self) -> Option<Shape> {
         match (&self.args[0], &self.args[1]) {
             (Slot::Var(v), Slot::Const(c, _)) | (Slot::Const(c, _), Slot::Var(v)) => {
@@ -766,6 +800,7 @@ fn searches(
     only: Option<&Crs>,
 ) -> Vec<Search> {
     let mut out = Vec::new();
+    let wide = matches!(plan.margin, Margin::Metres(_));
     let reached = |target: &Crs| same_space(target, crs) || plan.crosses_crs();
     if only.is_none() && plan.frame_per_crs() {
         // A distance across CRSs: each CRS of the frame with its own box.
@@ -774,6 +809,7 @@ fn searches(
                 out.push(Search::Frame {
                     only: Some(target),
                     envelope,
+                    wide,
                 });
             }
         }
@@ -785,7 +821,11 @@ fn searches(
             None if plan.crosses_crs() => None,
             None => Some(crs.clone()),
         };
-        out.push(Search::Frame { only, envelope });
+        out.push(Search::Frame {
+            only,
+            envelope,
+            wide,
+        });
     }
     for iri in index.own_trees() {
         let target = Crs::Other(iri.to_owned());
@@ -2179,7 +2219,10 @@ fn sweep_lazy(
         let (own, in_frame) = home(g);
         for (key, (_, side)) in spaces.iter_mut() {
             let bbox = if *key == own {
-                Some(Margin::None.around(&Crs::Crs84, in_frame.unwrap_or(g.bbox)))
+                Some(match in_frame {
+                    Some(f) => Margin::None.around(&Crs::Crs84, f),
+                    None => margin.other_side().around(&g.crs, g.bbox),
+                })
             } else if crosses_crs {
                 let to = key
                     .as_ref()
@@ -2494,12 +2537,14 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
                 Some((envelope.lower(), envelope.upper()))
             };
             for (l, g) in items {
-                let Some(bbox) = boxed(g, Margin::None) else {
+                let (Some(bbox), Some(own)) =
+                    (boxed(g, Margin::None), boxed(g, margin.other_side()))
+                else {
                     continue;
                 };
                 for (crs, _, side) in spaces.values_mut() {
                     let bbox = if same_space(&g.crs, crs) {
-                        Some(bbox)
+                        Some(own)
                     } else {
                         across(&g.crs, bbox, crs)
                     };
@@ -2586,7 +2631,15 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
                         continue;
                     };
                     side.0.push((key, index.geom(e)));
-                    side.1.push(e.bbox());
+                    let (lo, hi) = e.bbox();
+                    side.1.push(match place {
+                        Place::Own(_) => (lo, hi),
+                        _ => corners(
+                            margin
+                                .other_side()
+                                .around(&Crs::Crs84, [lo[0], lo[1], hi[0], hi[1]]),
+                        ),
+                    });
                 }
             }
         }
@@ -4123,6 +4176,9 @@ impl<'a> Rewriter<'a> {
         };
         let mut found = Vec::new();
         plans(&expr, &mut found);
+        for plan in &mut found {
+            plan.stop_with(self.ctx);
+        }
         // Constant tests first: they are cheaper, and their candidates narrow the joins.
         found.sort_by_key(|p| matches!(p.shape(), Some(Shape::Join { .. })));
         let mut known: HashMap<Variable, LiteralSet> = HashMap::new();
@@ -5399,7 +5455,8 @@ impl Knn {
             radius.to_string(),
             oxigraph::model::vocab::xsd::DOUBLE,
         ));
-        let plan = distance_plan(&self.distance, &bound, Cmp::LessOrEqual)?;
+        let mut plan = distance_plan(&self.distance, &bound, Cmp::LessOrEqual)?;
+        plan.stop_with(ctx);
         let geom = parse_wkt_literal(&self.constant)?;
         let index = ctx.index()?;
         // Every value of the variable must be in the index or have an error distance there.

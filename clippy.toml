@@ -5,3 +5,39 @@ allow-panic-in-tests = true
 [[disallowed-methods]]
 path = "geo::algorithm::bool_ops::unary_union"
 reason = "depends on the direction the rings are drawn in: use `setops::dissolve`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::bool_ops::BooleanOps::intersection"
+reason = "does not stop: use `overlay::overlay`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::bool_ops::BooleanOps::union"
+reason = "does not stop: use `overlay::overlay`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::bool_ops::BooleanOps::difference"
+reason = "does not stop: use `overlay::overlay`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::bool_ops::BooleanOps::xor"
+reason = "does not stop: use `overlay::overlay`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::buffer::Buffer::buffer"
+reason = "does not stop: use `overlay::buffer`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::bool_ops::BooleanOps::clip"
+reason = "does not stop: use `overlay::clip_lines`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::validation::Validation::is_valid"
+reason = "does not stop: use `ticking::is_valid`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::validation::Validation::validation_errors"
+reason = "does not stop: use `ticking::validation_errors`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::simplify::Simplify::simplify"
+reason = "recurses once per point: use `simplify::Simplify::simplified`"

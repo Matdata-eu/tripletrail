@@ -2,12 +2,13 @@
 //! constructors, CRS transformation, serialisation to GeoJSON/GML/KML, and the aggregates.
 
 use crate::crs;
-use crate::functions::{Func, GEOF};
+use crate::functions::{Func, GEOF, hull_geometry};
+use crate::heights::Write as Heights;
 use crate::literal::{Crs, GEOJSON_LITERAL, Geom, parse_wkt_literal, wkt_literal};
+use crate::ticking::tick;
 use geo::{
     BoundingRect, Centroid, ConcaveHull, ConvexHull, Coord, CoordsIter, Geometry, HasDimensions,
-    Line, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Relate,
-    Validation,
+    LineString, MultiLineString, MultiPoint, Point, Polygon, Relate,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, NamedNodeRef, Term};
@@ -336,14 +337,14 @@ pub(crate) fn coords_of(g: &Geometry<f64>) -> Vec<Coord<f64>> {
 /// PostGIS-style target percent (1 = convex hull) to the concavity of `geo`'s concave hull.
 fn concave_hull(g: &Geometry<f64>, target: f64) -> Option<Geometry<f64>> {
     if target >= 1.0 {
-        return Some(Geometry::Polygon(g.convex_hull()));
+        return Some(hull_geometry(g.convex_hull()));
     }
     let points = MultiPoint(coords_of(g).into_iter().map(Point).collect());
     if points.0.len() < 3 {
-        return Some(Geometry::Polygon(g.convex_hull()));
+        return Some(hull_geometry(g.convex_hull()));
     }
     let concavity = 1.0 + 4.0 * target.max(0.0);
-    Some(Geometry::Polygon(points.concave_hull_with_options(
+    Some(hull_geometry(points.concave_hull_with_options(
         geo::algorithm::concave_hull::ConcaveHullOptions {
             concavity,
             length_threshold: 0.0,
@@ -353,35 +354,13 @@ fn concave_hull(g: &Geometry<f64>, target: f64) -> Option<Geometry<f64>> {
 
 /// OGC simplicity: no self-intersection other than at boundary points.
 pub(crate) fn is_simple(g: &Geometry<f64>) -> bool {
-    fn line_simple(l: &LineString<f64>) -> bool {
-        let segs: Vec<Line<f64>> = l.lines().filter(|s| s.start != s.end).collect();
-        let closed = l.is_closed();
-        for i in 0..segs.len() {
-            for j in i + 1..segs.len() {
-                let Some(hit) =
-                    geo::algorithm::line_intersection::line_intersection(segs[i], segs[j])
-                else {
-                    continue;
-                };
-                use geo::algorithm::line_intersection::LineIntersection::*;
-                let adjacent = j == i + 1 || (closed && i == 0 && j == segs.len() - 1);
-                match hit {
-                    Collinear { .. } => return false,
-                    SinglePoint { intersection, .. } => {
-                        let shared = if j == i + 1 {
-                            segs[i].end
-                        } else {
-                            segs[i].start
-                        };
-                        if !(adjacent && intersection == shared) {
-                            return false;
-                        }
-                    }
-                }
-            }
-        }
-        true
-    }
+    let line_simple = |l: &LineString<f64>| !crate::segments::meets_itself(l);
+    // Areas may touch or overlap: only their rings count, as in PostGIS.
+    let rings_simple = |p: &Polygon<f64>| {
+        std::iter::once(p.exterior())
+            .chain(p.interiors())
+            .all(line_simple)
+    };
     match g {
         Geometry::Point(_) | Geometry::Line(_) => true,
         Geometry::LineString(l) => line_simple(l),
@@ -389,21 +368,21 @@ pub(crate) fn is_simple(g: &Geometry<f64>) -> bool {
             m.0.iter().all(line_simple)
                 && m.0.iter().enumerate().all(|(i, a)| {
                     m.0[i + 1..].iter().all(|b| {
+                        tick();
                         let im = a.relate(b);
-                        // Curves may only meet at boundary points.
-                        im.matches("F**F*****").unwrap_or(false)
+                        // Curves may only meet at boundary points of both.
+                        im.matches("FF*F*****").unwrap_or(false)
                     })
                 })
         }
         Geometry::MultiPoint(m) => {
-            m.0.iter()
-                .enumerate()
-                .all(|(i, p)| m.0[i + 1..].iter().all(|q| p != q))
+            let mut seen = std::collections::HashSet::new();
+            m.0.iter().all(|p| seen.insert(crate::segments::key(p.0)))
         }
-        Geometry::Polygon(_)
-        | Geometry::MultiPolygon(_)
-        | Geometry::Rect(_)
-        | Geometry::Triangle(_) => g.is_valid(),
+        Geometry::Polygon(p) => rings_simple(p),
+        Geometry::MultiPolygon(m) => m.0.iter().all(rings_simple),
+        Geometry::Rect(r) => rings_simple(&r.to_polygon()),
+        Geometry::Triangle(t) => rings_simple(&t.to_polygon()),
         Geometry::GeometryCollection(c) => c.iter().all(is_simple),
     }
 }
@@ -430,7 +409,10 @@ fn fmt_num(out: &mut String, v: f64) {
 /// RFC 7946 GeoJSON of a literal's geometry, as `geof:asGeoJSON` writes it: in CRS84, or
 /// `None` when the term is no geometry or its CRS has no transform to CRS84.
 pub fn as_geojson(g: &Geom) -> Option<String> {
-    Some(to_geojson(&crs::to_lon_lat(&g.geometry, &g.crs)?))
+    Some(to_geojson(
+        &crs::to_lon_lat(&g.geometry, &g.crs)?,
+        &Heights::of(g),
+    ))
 }
 
 /// [`as_geojson`] as a JSON value, with coordinates to `decimals` places where given. The same
@@ -438,12 +420,13 @@ pub fn as_geojson(g: &Geom) -> Option<String> {
 pub fn as_geojson_value(g: &Geom, decimals: Option<i32>) -> Option<Value> {
     geojson_value(
         &crs::to_lon_lat(&g.geometry, &g.crs)?,
+        &Heights::of(g),
         decimals.map(|d| 10f64.powi(d)),
     )
 }
 
 /// `None` when a coordinate is no finite number, as of `POINT EMPTY`.
-fn geojson_value(g: &Geometry<f64>, scale: Option<f64>) -> Option<Value> {
+fn geojson_value(g: &Geometry<f64>, z: &Heights, scale: Option<f64>) -> Option<Value> {
     fn number(x: f64, scale: Option<f64>) -> Option<Value> {
         let rounded = scale.map_or(x, |s| (x * s).round() / s);
         let x = if rounded.is_finite() { rounded } else { x };
@@ -458,7 +441,13 @@ fn geojson_value(g: &Geometry<f64>, scale: Option<f64>) -> Option<Value> {
         }
         serde_json::Number::from_f64(x).map(Value::Number)
     }
-    let coord = |c: Coord<f64>| Some(Value::Array(vec![number(c.x, scale)?, number(c.y, scale)?]));
+    let coord = |c: Coord<f64>| {
+        let mut position = vec![number(c.x, scale)?, number(c.y, scale)?];
+        if let Some(z) = z.next() {
+            position.push(number(z, scale)?);
+        }
+        Some(Value::Array(position))
+    };
     let coords = |l: &LineString<f64>| -> Option<Value> { l.0.iter().map(|c| coord(*c)).collect() };
     let poly = |p: &Polygon<f64>| -> Option<Value> {
         std::iter::once(p.exterior())
@@ -468,17 +457,20 @@ fn geojson_value(g: &Geometry<f64>, scale: Option<f64>) -> Option<Value> {
     };
     let coordinates = match g {
         Geometry::GeometryCollection(c) => {
-            let parts: Option<Value> = c.iter().map(|g| geojson_value(g, scale)).collect();
+            let parts: Option<Value> = c.iter().map(|g| geojson_value(g, z, scale)).collect();
             return Some(json!({ "type": "GeometryCollection", "geometries": parts? }));
         }
         Geometry::Line(l) => {
             return geojson_value(
                 &Geometry::LineString(LineString(vec![l.start, l.end])),
+                z,
                 scale,
             );
         }
-        Geometry::Rect(r) => return geojson_value(&Geometry::Polygon(r.to_polygon()), scale),
-        Geometry::Triangle(t) => return geojson_value(&Geometry::Polygon(t.to_polygon()), scale),
+        Geometry::Rect(r) => return geojson_value(&Geometry::Polygon(r.to_polygon()), z, scale),
+        Geometry::Triangle(t) => {
+            return geojson_value(&Geometry::Polygon(t.to_polygon()), z, scale);
+        }
         Geometry::Point(p) => coord(p.0),
         Geometry::LineString(l) => coords(l),
         Geometry::Polygon(p) => poly(p),
@@ -489,35 +481,39 @@ fn geojson_value(g: &Geometry<f64>, scale: Option<f64>) -> Option<Value> {
     Some(json!({ "type": type_name(g), "coordinates": coordinates }))
 }
 
-/// RFC 7946 GeoJSON (coordinates must already be CRS84).
-pub(crate) fn to_geojson(g: &Geometry<f64>) -> String {
-    fn coord(out: &mut String, c: Coord<f64>) {
+/// RFC 7946 GeoJSON (coordinates must already be CRS84), with the heights `z`.
+pub(crate) fn to_geojson(g: &Geometry<f64>, z: &Heights) -> String {
+    fn coord(out: &mut String, c: Coord<f64>, z: &Heights) {
         out.push('[');
         fmt_num(out, c.x);
         out.push(',');
         fmt_num(out, c.y);
+        if let Some(z) = z.next() {
+            out.push(',');
+            fmt_num(out, z);
+        }
         out.push(']');
     }
-    fn coords(out: &mut String, cs: &[Coord<f64>]) {
+    fn coords(out: &mut String, cs: &[Coord<f64>], z: &Heights) {
         out.push('[');
         for (i, c) in cs.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
-            coord(out, *c);
+            coord(out, *c, z);
         }
         out.push(']');
     }
-    fn poly(out: &mut String, p: &Polygon<f64>) {
+    fn poly(out: &mut String, p: &Polygon<f64>, z: &Heights) {
         out.push('[');
-        coords(out, &p.exterior().0);
+        coords(out, &p.exterior().0, z);
         for r in p.interiors() {
             out.push(',');
-            coords(out, &r.0);
+            coords(out, &r.0, z);
         }
         out.push(']');
     }
-    fn list<T>(out: &mut String, items: &[T], f: fn(&mut String, &T)) {
+    fn list<T>(out: &mut String, items: &[T], f: impl Fn(&mut String, &T)) {
         out.push('[');
         for (i, x) in items.iter().enumerate() {
             if i > 0 {
@@ -535,26 +531,26 @@ pub(crate) fn to_geojson(g: &Geometry<f64>) -> String {
                 if i > 0 {
                     out.push(',');
                 }
-                out.push_str(&to_geojson(x));
+                out.push_str(&to_geojson(x, z));
             }
             out.push_str("]}");
             return out;
         }
         Geometry::Line(l) => {
-            return to_geojson(&Geometry::LineString(LineString(vec![l.start, l.end])));
+            return to_geojson(&Geometry::LineString(LineString(vec![l.start, l.end])), z);
         }
-        Geometry::Rect(r) => return to_geojson(&Geometry::Polygon(r.to_polygon())),
-        Geometry::Triangle(t) => return to_geojson(&Geometry::Polygon(t.to_polygon())),
+        Geometry::Rect(r) => return to_geojson(&Geometry::Polygon(r.to_polygon()), z),
+        Geometry::Triangle(t) => return to_geojson(&Geometry::Polygon(t.to_polygon()), z),
         _ => {}
     }
     let _ = write!(out, r#"{{"type":"{}","coordinates":"#, type_name(g));
     match g {
-        Geometry::Point(p) => coord(&mut out, p.0),
-        Geometry::LineString(l) => coords(&mut out, &l.0),
-        Geometry::Polygon(p) => poly(&mut out, p),
-        Geometry::MultiPoint(m) => list(&mut out, &m.0, |o, p| coord(o, p.0)),
-        Geometry::MultiLineString(m) => list(&mut out, &m.0, |o, l| coords(o, &l.0)),
-        Geometry::MultiPolygon(m) => list(&mut out, &m.0, poly),
+        Geometry::Point(p) => coord(&mut out, p.0, z),
+        Geometry::LineString(l) => coords(&mut out, &l.0, z),
+        Geometry::Polygon(p) => poly(&mut out, p, z),
+        Geometry::MultiPoint(m) => list(&mut out, &m.0, |o, p| coord(o, p.0, z)),
+        Geometry::MultiLineString(m) => list(&mut out, &m.0, |o, l| coords(o, &l.0, z)),
+        Geometry::MultiPolygon(m) => list(&mut out, &m.0, |o, p| poly(o, p, z)),
         _ => unreachable!(),
     }
     out.push('}');
@@ -562,13 +558,16 @@ pub(crate) fn to_geojson(g: &Geometry<f64>) -> String {
 }
 
 /// GML 3.2 (`gml:` prefix declared on the root element).
-pub(crate) fn to_gml(g: &Geometry<f64>, srs: &str, swap: bool) -> String {
-    to_gml_in(g, srs, swap, "http://www.opengis.net/gml/3.2")
+pub(crate) fn to_gml(g: &Geometry<f64>, z: &Heights, srs: &str, swap: bool) -> String {
+    to_gml_in(g, z, srs, swap, "http://www.opengis.net/gml/3.2")
 }
 
 /// [`to_gml`] with the `gml:` prefix bound to namespace `ns`.
-fn to_gml_in(g: &Geometry<f64>, srs: &str, swap: bool, ns: &str) -> String {
-    fn pos_list(out: &mut String, cs: &[Coord<f64>], swap: bool) {
+fn to_gml_in(g: &Geometry<f64>, z: &Heights, srs: &str, swap: bool, ns: &str) -> String {
+    /// `<gml:pos>` or `<gml:posList>`, which says when its positions have a height.
+    fn positions(out: &mut String, tag: &str, cs: &[Coord<f64>], z: &Heights, swap: bool) {
+        let dimension = if z.is_3d() { " srsDimension=\"3\"" } else { "" };
+        let _ = write!(out, "<gml:{tag}{dimension}>");
         for (i, c) in cs.iter().enumerate() {
             if i > 0 {
                 out.push(' ');
@@ -577,13 +576,18 @@ fn to_gml_in(g: &Geometry<f64>, srs: &str, swap: bool, ns: &str) -> String {
             fmt_num(out, a);
             out.push(' ');
             fmt_num(out, b);
+            if let Some(z) = z.next() {
+                out.push(' ');
+                fmt_num(out, z);
+            }
         }
+        let _ = write!(out, "</gml:{tag}>");
     }
-    fn element(out: &mut String, g: &Geometry<f64>, attrs: &str, swap: bool) {
+    fn element(out: &mut String, g: &Geometry<f64>, z: &Heights, attrs: &str, swap: bool) {
         let ring = |out: &mut String, tag: &str, r: &LineString<f64>| {
-            let _ = write!(out, "<gml:{tag}><gml:LinearRing><gml:posList>");
-            pos_list(out, &r.0, swap);
-            let _ = write!(out, "</gml:posList></gml:LinearRing></gml:{tag}>");
+            let _ = write!(out, "<gml:{tag}><gml:LinearRing>");
+            positions(out, "posList", &r.0, z, swap);
+            let _ = write!(out, "</gml:LinearRing></gml:{tag}>");
         };
         let poly = |out: &mut String, p: &Polygon<f64>, attrs: &str| {
             let _ = write!(out, "<gml:Polygon{attrs}>");
@@ -595,20 +599,21 @@ fn to_gml_in(g: &Geometry<f64>, srs: &str, swap: bool, ns: &str) -> String {
         };
         match g {
             Geometry::Point(p) => {
-                let _ = write!(out, "<gml:Point{attrs}><gml:pos>");
-                pos_list(out, &[p.0], swap);
-                out.push_str("</gml:pos></gml:Point>");
+                let _ = write!(out, "<gml:Point{attrs}>");
+                positions(out, "pos", &[p.0], z, swap);
+                out.push_str("</gml:Point>");
             }
             Geometry::Line(l) => element(
                 out,
                 &Geometry::LineString(LineString(vec![l.start, l.end])),
+                z,
                 attrs,
                 swap,
             ),
             Geometry::LineString(l) => {
-                let _ = write!(out, "<gml:LineString{attrs}><gml:posList>");
-                pos_list(out, &l.0, swap);
-                out.push_str("</gml:posList></gml:LineString>");
+                let _ = write!(out, "<gml:LineString{attrs}>");
+                positions(out, "posList", &l.0, z, swap);
+                out.push_str("</gml:LineString>");
             }
             Geometry::Polygon(p) => poly(out, p, attrs),
             Geometry::Rect(r) => poly(out, &r.to_polygon(), attrs),
@@ -617,7 +622,7 @@ fn to_gml_in(g: &Geometry<f64>, srs: &str, swap: bool, ns: &str) -> String {
                 let _ = write!(out, "<gml:MultiPoint{attrs}>");
                 for p in &m.0 {
                     out.push_str("<gml:pointMember>");
-                    element(out, &Geometry::Point(*p), "", swap);
+                    element(out, &Geometry::Point(*p), z, "", swap);
                     out.push_str("</gml:pointMember>");
                 }
                 out.push_str("</gml:MultiPoint>");
@@ -626,7 +631,7 @@ fn to_gml_in(g: &Geometry<f64>, srs: &str, swap: bool, ns: &str) -> String {
                 let _ = write!(out, "<gml:MultiCurve{attrs}>");
                 for l in &m.0 {
                     out.push_str("<gml:curveMember>");
-                    element(out, &Geometry::LineString(l.clone()), "", swap);
+                    element(out, &Geometry::LineString(l.clone()), z, "", swap);
                     out.push_str("</gml:curveMember>");
                 }
                 out.push_str("</gml:MultiCurve>");
@@ -644,7 +649,7 @@ fn to_gml_in(g: &Geometry<f64>, srs: &str, swap: bool, ns: &str) -> String {
                 let _ = write!(out, "<gml:MultiGeometry{attrs}>");
                 for x in c.iter() {
                     out.push_str("<gml:geometryMember>");
-                    element(out, x, "", swap);
+                    element(out, x, z, "", swap);
                     out.push_str("</gml:geometryMember>");
                 }
                 out.push_str("</gml:MultiGeometry>");
@@ -653,13 +658,13 @@ fn to_gml_in(g: &Geometry<f64>, srs: &str, swap: bool, ns: &str) -> String {
     }
     let mut out = String::new();
     let attrs = format!(r#" xmlns:gml="{ns}" srsName="{srs}""#);
-    element(&mut out, g, &attrs, swap);
+    element(&mut out, g, z, &attrs, swap);
     out
 }
 
-/// KML 2.2 (coordinates must already be CRS84).
-pub(crate) fn to_kml(g: &Geometry<f64>) -> String {
-    fn coordinates(out: &mut String, cs: &[Coord<f64>]) {
+/// KML 2.2 (coordinates must already be CRS84), with the heights `z`.
+pub(crate) fn to_kml(g: &Geometry<f64>, z: &Heights) -> String {
+    fn coordinates(out: &mut String, cs: &[Coord<f64>], z: &Heights) {
         out.push_str("<coordinates>");
         for (i, c) in cs.iter().enumerate() {
             if i > 0 {
@@ -668,17 +673,21 @@ pub(crate) fn to_kml(g: &Geometry<f64>) -> String {
             fmt_num(out, c.x);
             out.push(',');
             fmt_num(out, c.y);
+            if let Some(z) = z.next() {
+                out.push(',');
+                fmt_num(out, z);
+            }
         }
         out.push_str("</coordinates>");
     }
-    fn element(out: &mut String, g: &Geometry<f64>) {
+    fn element(out: &mut String, g: &Geometry<f64>, z: &Heights) {
         let poly = |out: &mut String, p: &Polygon<f64>| {
             out.push_str("<Polygon><outerBoundaryIs><LinearRing>");
-            coordinates(out, &p.exterior().0);
+            coordinates(out, &p.exterior().0, z);
             out.push_str("</LinearRing></outerBoundaryIs>");
             for r in p.interiors() {
                 out.push_str("<innerBoundaryIs><LinearRing>");
-                coordinates(out, &r.0);
+                coordinates(out, &r.0, z);
                 out.push_str("</LinearRing></innerBoundaryIs>");
             }
             out.push_str("</Polygon>");
@@ -686,22 +695,24 @@ pub(crate) fn to_kml(g: &Geometry<f64>) -> String {
         let multi = |out: &mut String, parts: Vec<Geometry<f64>>| {
             out.push_str("<MultiGeometry>");
             for p in &parts {
-                element(out, p);
+                element(out, p, z);
             }
             out.push_str("</MultiGeometry>");
         };
         match g {
             Geometry::Point(p) => {
                 out.push_str("<Point>");
-                coordinates(out, &[p.0]);
+                coordinates(out, &[p.0], z);
                 out.push_str("</Point>");
             }
-            Geometry::Line(l) => {
-                element(out, &Geometry::LineString(LineString(vec![l.start, l.end])))
-            }
+            Geometry::Line(l) => element(
+                out,
+                &Geometry::LineString(LineString(vec![l.start, l.end])),
+                z,
+            ),
             Geometry::LineString(l) => {
                 out.push_str("<LineString>");
-                coordinates(out, &l.0);
+                coordinates(out, &l.0, z);
                 out.push_str("</LineString>");
             }
             Geometry::Polygon(p) => poly(out, p),
@@ -720,7 +731,7 @@ pub(crate) fn to_kml(g: &Geometry<f64>) -> String {
         }
     }
     let mut out = String::new();
-    element(&mut out, g);
+    element(&mut out, g, z);
     out
 }
 
@@ -748,7 +759,13 @@ pub(crate) fn literal_like(geometry: &Geometry<f64>, crs: &Crs, like: &Term) -> 
             .map_or("http://www.opengis.net/gml/3.2", |(ns, _)| ns);
         let swap = crs.is_lat_lon();
         return Literal::new_typed_literal(
-            to_gml_in(geometry, &crs_iri(crs), swap, ns),
+            to_gml_in(
+                geometry,
+                &Heights::of_result(geometry),
+                &crs_iri(crs),
+                swap,
+                ns,
+            ),
             GML_LITERAL,
         )
         .into();
@@ -901,7 +918,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a] = args else { return None };
             let g = geom(a)?;
             let ll = crs::to_lon_lat(&g.geometry, &g.crs)?;
-            typed(to_geojson(&ll), GEOJSON_LITERAL)
+            typed(to_geojson(&ll, &Heights::of(&g)), GEOJSON_LITERAL)
         }),
     );
     add(
@@ -911,7 +928,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a] = args else { return None };
             let g = geom(a)?;
             let ll = crs::to_lon_lat(&g.geometry, &g.crs)?;
-            typed(to_kml(&ll), KML_LITERAL)
+            typed(to_kml(&ll, &Heights::of(&g)), KML_LITERAL)
         }),
     );
     add(
@@ -922,7 +939,10 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let g = geom(a)?;
             // GML follows the CRS's own axis order: EPSG:4326 is latitude first.
             let swap = g.crs.is_lat_lon();
-            typed(to_gml(&g.geometry, &crs_iri(&g.crs), swap), GML_LITERAL)
+            typed(
+                to_gml(&g.geometry, &Heights::of(&g), &crs_iri(&g.crs), swap),
+                GML_LITERAL,
+            )
         }),
     );
 }
@@ -1033,6 +1053,11 @@ impl AggregateFunctionAccumulator for Accumulator {
                     }
                 }
             }
+            if sources.len() == self.geometries.len()
+                && let Some(vertical) = crate::vertical::joined(sources.iter().map(|g| &**g), &crs)
+            {
+                return Some(vertical);
+            }
             (coords.len() >= 2).then_some(())?;
             let line = Geometry::LineString(geo::LineString::new(coords));
             return Some(crate::literal::with_zm_sources(sources, || {
@@ -1055,8 +1080,8 @@ impl AggregateFunctionAccumulator for Accumulator {
             Aggregate::BoundingCircle => bounding_circle(&coords_of(&all))?,
             Aggregate::Centroid => Geometry::Point(all.centroid()?),
             Aggregate::ConcaveHull => concave_hull(&all, 0.0)?,
-            Aggregate::ConvexHull => Geometry::Polygon(all.convex_hull()),
-            Aggregate::Union => union_all(&all),
+            Aggregate::ConvexHull => crate::functions::convex_hull(&all),
+            Aggregate::Union => crate::setops::unary_union(&all),
             Aggregate::Collect => {
                 let Geometry::GeometryCollection(c) = all else {
                     unreachable!()
@@ -1072,7 +1097,20 @@ impl AggregateFunctionAccumulator for Accumulator {
             }
             Aggregate::MakeLine | Aggregate::Extent3D | Aggregate::BoundingBox => unreachable!(),
         };
-        Some(wkt_literal(&out, &crs))
+        // The others make vertices of their own, which have no height.
+        let keeps_heights = matches!(
+            self.kind,
+            Aggregate::ClusterIntersecting
+                | Aggregate::Collect
+                | Aggregate::ConcaveHull
+                | Aggregate::ConvexHull
+                | Aggregate::Polygonize
+                | Aggregate::Union
+        );
+        let sources = if keeps_heights { sources } else { Vec::new() };
+        Some(crate::literal::with_zm_sources(sources, || {
+            wkt_literal(&out, &crs)
+        }))
     }
 }
 
@@ -1127,45 +1165,6 @@ fn box_3d(rect: geo::Rect<f64>, z: Option<(f64, f64)>, crs: &Crs) -> Option<Term
         other => format!("<{}> {body}", crs_iri(other)),
     };
     typed(text, crate::literal::WKT_LITERAL)
-}
-
-/// Union of a collection: areas are dissolved, lower-dimensional parts not covered by them
-/// are kept.
-fn union_all(all: &Geometry<f64>) -> Geometry<f64> {
-    let Geometry::GeometryCollection(c) = all else {
-        return all.clone();
-    };
-    let mut polygons: Vec<Polygon<f64>> = Vec::new();
-    let mut others: Vec<Geometry<f64>> = Vec::new();
-    fn split(g: &Geometry<f64>, polygons: &mut Vec<Polygon<f64>>, others: &mut Vec<Geometry<f64>>) {
-        match g {
-            Geometry::Polygon(p) => polygons.push(p.clone()),
-            Geometry::MultiPolygon(m) => polygons.extend(m.0.iter().cloned()),
-            Geometry::Rect(r) => polygons.push(r.to_polygon()),
-            Geometry::Triangle(t) => polygons.push(t.to_polygon()),
-            Geometry::GeometryCollection(c) => c.iter().for_each(|x| split(x, polygons, others)),
-            other => others.push(other.clone()),
-        }
-    }
-    c.iter().for_each(|g| split(g, &mut polygons, &mut others));
-    let area: MultiPolygon<f64> = crate::setops::dissolve(&polygons);
-    let others: Vec<Geometry<f64>> = others
-        .into_iter()
-        .filter(|g| area.0.is_empty() || !area.relate(g).is_covers())
-        .collect();
-    match (area.0.is_empty(), others.is_empty()) {
-        (false, true) if area.0.len() == 1 => Geometry::Polygon(area.0[0].clone()),
-        (false, true) => Geometry::MultiPolygon(area),
-        (true, false) if others.len() == 1 => others
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| Geometry::GeometryCollection(geo::GeometryCollection(Vec::new()))),
-        _ => {
-            let mut parts: Vec<Geometry<f64>> = area.0.into_iter().map(Geometry::Polygon).collect();
-            parts.extend(others);
-            Geometry::GeometryCollection(geo::GeometryCollection(parts))
-        }
-    }
 }
 
 /// Creates a fresh accumulator for one aggregate group.
