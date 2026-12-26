@@ -34,11 +34,11 @@ use crate::buf::{Buf, Pod};
 use crate::dict::{Dictionary, SavedIndex, index_check, index_slots};
 use crate::geobin::{Saved, SavedBoxes, SavedPart};
 use crate::index::{GRAPH_FIRST, PERM_NAMES, QuadIndex};
+use crate::log_text;
 /// Quad permutations in checkpoints written before PSOG and GPSO.
 const OLD_PERMS: usize = 6;
 use crate::segment::{Key, Segment};
 use memmap2::Mmap;
-use oxigraph::io::{RdfFormat, RdfParser};
 use oxigraph::model::Quad;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -1241,6 +1241,14 @@ fn corrupt(path: &Path) -> StoreError {
     StoreError::Corrupt(path.display().to_string())
 }
 
+/// The error of a log at `path` whose line `line` (from 1) can't be read.
+fn corrupt_line(path: &Path, line: u64, why: &str) -> StoreError {
+    StoreError::Corrupt(format!("{}, line {line}: {why}", path.display()))
+}
+
+/// Why a line of a log that is of no kind it has can't be read.
+const NO_LINE: &str = "not a line of a log";
+
 /// How long [`lock`] waits for a conflicting lock to go.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -1678,6 +1686,10 @@ fn archive_log(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// What an error calls a part of a log read on its own, as a follower does: a line's number is then
+/// its place in that part.
+pub(crate) const LOG_PART: &str = "a part of a write-ahead log";
+
 /// What a write-ahead log holds, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogEntry {
@@ -1711,8 +1723,10 @@ pub(crate) fn log_extent(path: &Path) -> Result<(u64, u64), StoreError> {
     let (mut pos, mut committed, mut transactions) = (0u64, 0u64, 0u64);
     // Changes since the last complete entry.
     let mut pending = false;
+    let mut at = 0;
     loop {
         line.clear();
+        at += 1;
         let n = r.read_until(b'\n', &mut line)?;
         if n == 0 || line.last() != Some(&b'\n') {
             break; // the end, or a line cut short by a crash
@@ -1721,18 +1735,18 @@ pub(crate) fn log_extent(path: &Path) -> Result<(u64, u64), StoreError> {
         let line = &line[..n - 1];
         match line.first() {
             Some(b'C') => {
-                log_time(line, path)?;
+                log_time(line, path, at)?;
                 committed = pos;
                 transactions += 1;
                 pending = false;
             }
             Some(b'L') => {
-                log_time(line, path)?;
+                log_time(line, path, at)?;
                 committed = pos;
             }
             Some(b'+' | b'-') => {
                 if line.len() < 2 {
-                    return Err(corrupt(path));
+                    return Err(corrupt_line(path, at, NO_LINE));
                 }
                 pending = true;
             }
@@ -1741,7 +1755,7 @@ pub(crate) fn log_extent(path: &Path) -> Result<(u64, u64), StoreError> {
                     committed = pos;
                 }
             }
-            _ => return Err(corrupt(path)),
+            _ => return Err(corrupt_line(path, at, NO_LINE)),
         }
     }
     Ok((committed, transactions))
@@ -1760,35 +1774,36 @@ pub(crate) fn replay_log(
     let file = File::open(&log.path)?;
     let mut r = io::BufReader::with_capacity(1 << 20, file.take(log.len));
     let mut line = Vec::new();
+    let mut at = 0;
     loop {
         line.clear();
+        at += 1;
         if r.read_until(b'\n', &mut line)? == 0 {
             return Ok(());
         }
         if let Some(&op @ (b'+' | b'-')) = line.first() {
-            f(op == b'+', log_quad(&line, &log.path)?)?;
+            f(op == b'+', log_quad(&line, &log.path, at)?)?;
         }
     }
 }
 
-/// The quad of a `+ <quad> .` or `- <quad> .` line of the log at `path`.
-fn log_quad(line: &[u8], path: &Path) -> Result<Quad, StoreError> {
-    RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(line.get(2..).ok_or_else(|| corrupt(path))?)
-        .next()
-        .ok_or_else(|| corrupt(path))?
-        .map_err(|_| corrupt(path))
+/// The quad of a `+ <quad> .` or `- <quad> .` line of the log at `path`, its line `at`.
+fn log_quad(line: &[u8], path: &Path, at: u64) -> Result<Quad, StoreError> {
+    let quad = line
+        .get(2..)
+        .ok_or_else(|| corrupt_line(path, at, NO_LINE))?;
+    log_text::read(quad).map_err(|why| corrupt_line(path, at, &why))
 }
 
-/// The time of a `C [millis]` or `L [millis]` line of the log at `path`.
-fn log_time(line: &[u8], path: &Path) -> Result<Option<u64>, StoreError> {
+/// The time of a `C [millis]` or `L [millis]` line of the log at `path`, its line `at`.
+fn log_time(line: &[u8], path: &Path, at: u64) -> Result<Option<u64>, StoreError> {
     match line.get(1..) {
         None | Some([]) => Ok(None),
         Some(rest) => std::str::from_utf8(rest)
             .ok()
             .and_then(|r| r.trim().parse().ok())
             .map(Some)
-            .ok_or_else(|| corrupt(path)),
+            .ok_or_else(|| corrupt_line(path, at, "not a time")),
     }
 }
 
@@ -1831,19 +1846,21 @@ pub(crate) fn scan_log_bytes(
     path: &Path,
     mut f: impl FnMut(LogEntry) -> bool,
 ) -> Result<u64, StoreError> {
-    let time = |line: &[u8]| log_time(line, path);
+    let time = |line: &[u8], at| log_time(line, path, at);
     let mut pending = Vec::new();
     let mut committed = 0;
     let mut pos = 0;
+    let mut at = 0;
     while pos < text.len() {
         let Some(len) = text[pos..].iter().position(|&b| b == b'\n') else {
             break; // a line cut short by a crash
         };
         let line = &text[pos..pos + len];
         pos += len + 1;
+        at += 1;
         match line.first() {
             Some(b'C') => {
-                let entry = LogEntry::Transaction(time(line)?, std::mem::take(&mut pending));
+                let entry = LogEntry::Transaction(time(line, at)?, std::mem::take(&mut pending));
                 committed = pos as u64;
                 if !f(entry) {
                     return Ok(committed);
@@ -1851,12 +1868,12 @@ pub(crate) fn scan_log_bytes(
             }
             Some(b'L') => {
                 committed = pos as u64;
-                if !f(LogEntry::Load(time(line)?)) {
+                if !f(LogEntry::Load(time(line, at)?)) {
                     return Ok(committed);
                 }
             }
             Some(&op @ (b'+' | b'-')) => {
-                pending.push((op == b'+', log_quad(line, path)?));
+                pending.push((op == b'+', log_quad(line, path, at)?));
             }
             // Information a reader may go without (#513): skipped, by name or not.
             Some(b'X') => {
@@ -1864,7 +1881,7 @@ pub(crate) fn scan_log_bytes(
                     committed = pos as u64;
                 }
             }
-            _ => return Err(corrupt(path)),
+            _ => return Err(corrupt_line(path, at, NO_LINE)),
         }
     }
     Ok(committed)
@@ -2147,19 +2164,19 @@ impl Disk {
         const PIECE: usize = 16_384;
         let group = PIECE * rayon::current_num_threads().max(1) * 2;
         for quads in log.chunks(group) {
-            let parts: Vec<String> = quads
+            let parts: Vec<io::Result<String>> = quads
                 .par_chunks(PIECE)
                 .map(|chunk| {
                     let mut text = String::new();
                     for &(q, insert) in chunk {
                         let sign = if insert { '+' } else { '-' };
-                        text.push_str(&format!("{sign} {} .\n", decode(q)));
+                        log_text::write(&mut text, sign, &decode(q))?;
                     }
-                    text
+                    Ok(text)
                 })
                 .collect();
-            for part in &parts {
-                self.write_log(part)?;
+            for part in parts {
+                self.write_log(&part?)?;
             }
         }
         self.write_log(&format!("C {}\n", now_millis()))
