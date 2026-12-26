@@ -494,9 +494,18 @@ with a row it does not accept are left out of the search:
 
 `tt:route` is `pgr_dijkstra` and `tt:reachable` is `pgr_drivingDistance` (`pgr:distance`, or
 `pgr:max_cost`), but `tt:constraint` works on every path and distance function (`pgr_aStar`,
-`pgr_KSP`, `pgr_trsp`, the via and `withPoints` forms, ...). The expression may use comparisons,
-`&&`, `||`, `!`, arithmetic, `IN`, `BOUND`, `IF`, `COALESCE`, `STR`, `LCASE`, `UCASE`, `STRLEN`,
-`ABS`, `CONTAINS`, `STRSTARTS` and `STRENDS`; as in `FILTER`, an error (an unbound column, say)
+`pgr_KSP`, `pgr_trsp`, the via and `withPoints` forms, ...), and on every other function over a
+network of edges (#2261): components, bridges, articulation points, spanning trees, searches
+from a root, flows, orderings and colourings. These answer as for an edge sub-select with the
+same condition in a `FILTER`: a vertex whose edges are all left out is not in the network. Only
+the functions that read geometries instead of a network, those without edges, and
+`tt:networkInfo` refuse it.
+
+The expression may use comparisons, `&&`, `||`, `!`, arithmetic, `IN`, `BOUND`, `IF`, `COALESCE`,
+`STR`, `LCASE`, `UCASE`, `STRLEN`, `ABS`, `CONTAINS`, `STRSTARTS` and `STRENDS`, and the casts
+`xsd:boolean`, `xsd:integer`, `xsd:decimal`, `xsd:double`, `xsd:float` and `xsd:string` (`xsd:` needs
+no `PREFIX`). A number stored as text (`"15"`) needs one: `xsd:decimal(?c_kv) >= 15`, as text and a
+number don't compare. As in `FILTER`, an error (an unbound column, a text that is not a number)
 rejects the edge. It is evaluated once per edge, and the network without the rejected edges is
 cached with the network (eight constraints per network), so the network is not built again and
 the search loop does no extra work. With `tt:engine "ch"` the network's hierarchy is customized

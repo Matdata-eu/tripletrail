@@ -281,6 +281,21 @@ pub(crate) fn ranks(terms: &[Term]) -> Vec<u32> {
     order
 }
 
+/// The new id of a vertex or an edge that a [`View`] leaves out.
+const NONE: u32 = u32::MAX;
+
+/// Which vertices of `g` have an edge that `left_out` does not mark.
+pub(crate) fn used_vertices(g: &InternedGraph<Term>, left_out: Option<&[bool]>) -> Vec<bool> {
+    let mut used = vec![false; g.vertices.len()];
+    for r in &g.rows {
+        if left_out.is_none_or(|l| !l[r.id as usize]) {
+            used[r.source as usize] = true;
+            used[r.target as usize] = true;
+        }
+    }
+    used
+}
+
 /// A network renumbered so that vertex and edge ids follow pgRouting's id order, which the
 /// algorithms use to break ties: results then do not depend on how the network was built.
 pub(crate) struct View<'a> {
@@ -289,7 +304,8 @@ pub(crate) struct View<'a> {
     /// Vertex and edge terms by new id.
     pub vertices: Vec<&'a Term>,
     pub edges: Vec<&'a Term>,
-    /// New id of every network vertex and edge id, and back.
+    /// New id of every network vertex ([`NONE`] for one left out), and the network's of the new
+    /// vertex and edge ids.
     new_vertex: Vec<u32>,
     old_vertex: Vec<u32>,
     old_edge: Vec<u32>,
@@ -299,18 +315,26 @@ pub(crate) struct View<'a> {
 }
 
 impl<'a> View<'a> {
-    pub(crate) fn new(network: &'a Network, directed: bool) -> Self {
+    /// Without the edges `left_out` marks (by the network's edge id), and then without the
+    /// vertices that no other edge has: the network that an edge sub-select without them gives.
+    pub(crate) fn new(network: &'a Network, directed: bool, left_out: Option<&[bool]>) -> Self {
         let g = &network.graph;
-        let (old_vertex, old_edge) = network.id_order().clone();
-        let mut new_vertex = vec![0u32; old_vertex.len()];
+        let (mut old_vertex, mut old_edge) = network.id_order().clone();
+        let kept = |e: u32| left_out.is_none_or(|l| !l[e as usize]);
+        if left_out.is_some() {
+            old_edge.retain(|&e| kept(e));
+            let used = used_vertices(g, left_out);
+            old_vertex.retain(|&v| used[v as usize]);
+        }
+        let mut new_vertex = vec![NONE; g.vertices.len()];
         for (new, &old) in old_vertex.iter().enumerate() {
             new_vertex[old as usize] = new as u32;
         }
-        let mut new_edge = vec![0u32; old_edge.len()];
+        let mut new_edge = vec![NONE; g.edges.len()];
         for (new, &old) in old_edge.iter().enumerate() {
             new_edge[old as usize] = new as u32;
         }
-        let mut row_index: Vec<usize> = (0..g.rows.len()).collect();
+        let mut row_index: Vec<usize> = (0..g.rows.len()).filter(|&i| kept(g.rows[i].id)).collect();
         row_index.sort_by_key(|&i| new_edge[g.rows[i].id as usize]);
         let rows: Vec<EdgeRow> = row_index
             .iter()
@@ -345,7 +369,8 @@ impl<'a> View<'a> {
     }
 
     pub(crate) fn vertex(&self, t: &Term) -> Option<u32> {
-        self.g.vertex_id(t).map(|v| self.new_vertex[v as usize])
+        let v = self.new_vertex[self.g.vertex_id(t)? as usize];
+        (v != NONE).then_some(v)
     }
 
     /// A path found on the view, in the network's ids.
@@ -387,10 +412,14 @@ impl<'a> View<'a> {
     }
 }
 
-/// The table of a function over a network.
-pub(crate) fn graph_table(request: &Request, network: &Network) -> Result<Vec<Row>, PgrError> {
+/// The table of a function over a network, without the edges `left_out` marks.
+pub(crate) fn graph_table(
+    request: &Request,
+    network: &Network,
+    left_out: Option<&[bool]>,
+) -> Result<Vec<Row>, PgrError> {
     use PgrFunction as F;
-    let view = View::new(network, request.directed);
+    let view = View::new(network, request.directed, left_out);
     let roots: Vec<u32> = request
         .start_vids
         .iter()

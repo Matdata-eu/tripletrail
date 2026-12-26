@@ -1194,11 +1194,14 @@ impl Request {
             ));
         }
         if constraint.is_some()
-            && function != PgrFunction::CompatibilityReport
-            && (function.is_graph_analysis() || function.is_flow() || function.without_edges())
+            && (function.without_edges()
+                || function.is_topology()
+                || function == PgrFunction::NetworkInfo)
         {
             return Err(PgrError::Request(
-                "tt:constraint applies to the path and distance functions".into(),
+                "tt:constraint applies to the functions that run on a network of edges with \
+                 ?source and ?target"
+                    .into(),
             ));
         }
         if function == PgrFunction::ParetoRoutes {

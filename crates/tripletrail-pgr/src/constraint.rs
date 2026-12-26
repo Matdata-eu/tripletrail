@@ -68,6 +68,11 @@ enum Func {
     StrEnds,
     Abs,
     StrLen,
+    /// `xsd:boolean(...)` and the like.
+    ToBoolean,
+    ToInteger,
+    ToDecimal,
+    ToDouble,
 }
 
 /// A value during evaluation; strings borrow from the row where they can.
@@ -167,6 +172,14 @@ fn compile(e: &Expression, column: &impl Fn(&str) -> Option<usize>) -> Result<Ex
                 Function::StrEnds => (Func::StrEnds, 2),
                 Function::Abs => (Func::Abs, 1),
                 Function::StrLen => (Func::StrLen, 1),
+                Function::Custom(n) => match n.as_str().strip_prefix(XSD) {
+                    Some("string") => (Func::Str, 1),
+                    Some("boolean") => (Func::ToBoolean, 1),
+                    Some("integer") => (Func::ToInteger, 1),
+                    Some("decimal") => (Func::ToDecimal, 1),
+                    Some("double" | "float") => (Func::ToDouble, 1),
+                    _ => return Err(format!("unsupported function {f}")),
+                },
                 other => return Err(format!("unsupported function {other}")),
             };
             if args.len() != arity {
@@ -227,6 +240,40 @@ fn string<'a>(v: Val<'a>) -> Option<Cow<'a, str>> {
         Val::Iri(s) => Some(Cow::Borrowed(s)),
         Val::Num(n) => Some(Cow::Owned(n.to_string())),
         Val::Bool(b) => Some(Cow::Owned(b.to_string())),
+    }
+}
+
+/// `v` cast to a number as `to` says, or `None` when it is not written as one.
+fn to_number(to: Func, v: &Val<'_>) -> Option<f64> {
+    let n = match v {
+        Val::Num(n) => *n,
+        Val::Bool(b) => f64::from(u8::from(*b)),
+        Val::Iri(_) => return None,
+        Val::Str(s) => {
+            let s = s.trim();
+            match s {
+                "INF" | "+INF" => f64::INFINITY,
+                "-INF" => f64::NEG_INFINITY,
+                "NaN" => f64::NAN,
+                _ => {
+                    let written = |c: char| match to {
+                        Func::ToInteger => c.is_ascii_digit() || matches!(c, '+' | '-'),
+                        Func::ToDecimal => c.is_ascii_digit() || matches!(c, '+' | '-' | '.'),
+                        _ => c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E'),
+                    };
+                    if !s.chars().all(written) {
+                        return None;
+                    }
+                    s.parse().ok()?
+                }
+            }
+        }
+    };
+    match to {
+        Func::ToDouble => Some(n),
+        _ if !n.is_finite() => None,
+        Func::ToInteger => Some(n.trunc()),
+        _ => Some(n),
     }
 }
 
@@ -323,6 +370,18 @@ fn eval<'a>(e: &'a Expr, row: &'a [Option<Term>]) -> Option<Val<'a>> {
                 Func::UCase => Val::Str(Cow::Owned(string(arg(0)?)?.to_uppercase())),
                 Func::StrLen => Val::Num(string(arg(0)?)?.chars().count() as f64),
                 Func::Abs => Val::Num(num(&args[0])?.abs()),
+                Func::ToBoolean => Val::Bool(match arg(0)? {
+                    Val::Str(s) => match s.trim() {
+                        "true" | "1" => true,
+                        "false" | "0" => false,
+                        _ => return None,
+                    },
+                    v @ (Val::Bool(_) | Val::Num(_)) => ebv(&v)?,
+                    Val::Iri(_) => return None,
+                }),
+                Func::ToInteger | Func::ToDecimal | Func::ToDouble => {
+                    Val::Num(to_number(*f, &arg(0)?)?)
+                }
                 Func::Contains | Func::StrStarts | Func::StrEnds => {
                     let (Val::Str(a), Val::Str(b)) = (arg(0)?, arg(1)?) else {
                         return None;
@@ -376,5 +435,57 @@ mod tests {
             "unknown columns are reported"
         );
         assert!(Constraint::parse("regex(?c_gauge, \"1\")", |_| Some(0)).is_err());
+    }
+
+    /// Compared with what the query engine answers for the same casts.
+    #[test]
+    fn casts() {
+        use oxigraph::sparql::{QueryResults, SparqlEvaluator};
+        let store = oxigraph::store::Store::new().unwrap();
+        let xsd = |t: &str| NamedNode::new_unchecked(format!("{XSD}{t}"));
+        let typed = |v: &str, t: &str| Term::from(Literal::new_typed_literal(v, xsd(t)));
+        let mut values: Vec<Term> = [
+            "15", " 15 ", "+15", "15.5", "-15.5", "1e3", "1.", ".5", ".", "", "x", "INF", "inf",
+            "NaN", "true", "false", "1", "0", "TRUE", "0x10", "1_000",
+        ]
+        .map(|v| Literal::from(v).into())
+        .to_vec();
+        values.extend([
+            typed("15.5", "decimal"),
+            typed("15", "integer"),
+            typed("0", "integer"),
+            typed("1.5E1", "double"),
+            typed("INF", "double"),
+            typed("true", "boolean"),
+            typed("false", "boolean"),
+            NamedNode::new_unchecked("urn:15").into(),
+        ]);
+        for to in ["boolean", "integer", "decimal", "double", "float", "string"] {
+            for value in &values {
+                for test in [
+                    "= 15", "< 16", ">= 15", "= true", "= false", "= \"15\"", "> 1e300",
+                ] {
+                    let source = format!("xsd:{to}(?c_gauge) {test}");
+                    let query = format!(
+                        "PREFIX xsd: <{XSD}> SELECT ?ok {{ BIND({value} AS ?c_gauge) \
+                         BIND(COALESCE({source}, false) AS ?ok) }}"
+                    );
+                    let QueryResults::Solutions(mut rows) = SparqlEvaluator::new()
+                        .parse_query(&query)
+                        .unwrap()
+                        .on_store(&store)
+                        .execute()
+                        .unwrap()
+                    else {
+                        panic!()
+                    };
+                    let expected =
+                        rows.next().unwrap().unwrap()["ok"] == Literal::from(true).into();
+                    let row = [Some(value.clone())];
+                    assert_eq!(check(&source, &row), expected, "{source} with {value}");
+                }
+            }
+        }
+        assert!(Constraint::parse("xsd:date(?c_gauge) > 1", |_| Some(0)).is_err());
     }
 }

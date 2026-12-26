@@ -317,8 +317,37 @@ seq,line,conforms,message
 1,59,false,tt:constraint ?c_electrified is false
 ```
 
-Constraints can combine
-several columns, such as `"?c_gauge = 1435 && ?c_axleLoad >= 22.5"`. Rules about which
+The functions over the whole network take a constraint too. `pgr_connectedComponents` gives the
+parts that electric trains can get around in, each named after one of its stations:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?part ?stations WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function pgr:pgr_connectedComponents ;
+       tt:constraint "?c_electrified" ;
+       pgr:component ?part ; pgr:size ?stations .
+    { SELECT ?id ?source ?target ?cost ?c_electrified WHERE {
+        ?id a ex:Section ; ex:from ?source ; ex:to ?target ;
+            ex:lengthKm ?cost ; ex:electrified ?c_electrified .
+    } }
+  }
+}
+```
+
+<!-- test: output -->
+```text
+part,stations
+https://example.org/rail#ANT,10
+```
+
+One part with 10 stations: an electric train that is on this network can reach all of it.
+
+Constraints can combine several columns, such as `"?c_gauge = 1435 && ?c_axleLoad >= 22.5"`.
+When a number is stored as text, cast it: `"xsd:decimal(?c_axleLoad) >= 22.5"`. Rules about which
 vehicle may use which track can also be written in SHACL and read from the data, next.
 
 ## Which vehicles may go
