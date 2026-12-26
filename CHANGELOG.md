@@ -775,6 +775,13 @@ version by name. No change to the store format is planned between this candidate
 - A link to records of several classes, such as a work order's equipment, no longer disappears from
   Records and Search when those records lead to a geometry. It is a column, a filter, a facet and a
   field of the form, its values show their names, and a value is found by name in any class (#2208).
+- The Map page's **Overview** writes the span of a date as dates, not as "NaN – NaN", and that of a
+  year without a separator for thousands (#2210).
+- The Explore page shows labels in the language of the browser, as Search, Records and the map do (#2211).
+- A property or class without a label whose IRI is percent-encoded, such as a spreadsheet column with
+  a space, is shown with a readable name: *In dienst*, not *In%20dienst* (#2232).
+- In the form of a record, **+ Add** puts the cursor in the new box, and removing a value keeps the
+  focus in the list. The numbers beside the classes follow a create, an import and a delete (#2234).
 
 ## 0.7.0 - 2026-12-23
 

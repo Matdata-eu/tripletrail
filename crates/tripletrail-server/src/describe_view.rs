@@ -583,7 +583,7 @@ impl ShPath {
                 "{}{}",
                 if *inverse { "^" } else { "" },
                 if short {
-                    local_name(p.as_str()).to_owned()
+                    crate::ogc::shown_name(p.as_str())
                 } else {
                     p.to_string()
                 }
@@ -749,7 +749,7 @@ fn table(ctx: &Ctx<'_>, node: TermRef<'_>, values: &[Term]) -> Option<Table> {
             .unwrap_or_else(|| match &path {
                 ShPath::Property(n, false) => ctx
                     .label(n)
-                    .unwrap_or_else(|| local_name(n.as_str()).to_owned()),
+                    .unwrap_or_else(|| crate::ogc::shown_name(n.as_str())),
                 other => other.sparql(true),
             });
         columns.push(Column {
@@ -850,7 +850,7 @@ fn widget_params(
         let name = match &path {
             ShPath::Property(n, false) if name == "facility" => ctx
                 .label(n)
-                .unwrap_or_else(|| local_name(n.as_str()).to_owned()),
+                .unwrap_or_else(|| crate::ogc::shown_name(n.as_str())),
             _ => name,
         };
         let n = out
@@ -1098,7 +1098,7 @@ fn parameter_index(
     let name = |p: &NamedNode| {
         let mut name = ctx
             .label(p)
-            .unwrap_or_else(|| local_name(p.as_str()).to_owned());
+            .unwrap_or_else(|| crate::ogc::shown_name(p.as_str()));
         if let Some(first) = name.chars().next() {
             name = first.to_uppercase().chain(name.chars().skip(1)).collect();
         }
@@ -1405,7 +1405,7 @@ fn summary(
                     let text = match t {
                         Term::NamedNode(n) => ctx
                             .label(n)
-                            .unwrap_or_else(|| local_name(n.as_str()).to_owned()),
+                            .unwrap_or_else(|| crate::ogc::shown_name(n.as_str())),
                         Term::Literal(l) => l.value().to_owned(),
                         other => other.to_string(),
                     };
@@ -1597,7 +1597,7 @@ fn group_of(
             ctx.shape_text(g.as_ref().into(), &rdfs::LABEL.into_owned())
                 .unwrap_or_else(|| match known {
                     Some((label, _)) => label.to_owned(),
-                    None => local_name(g.as_str()).to_owned(),
+                    None => crate::ogc::shown_name(g.as_str()),
                 }),
             ctx.shape_number(g.as_ref().into(), &sh("order"))
                 .or(known.map(|(_, order)| order))
@@ -2210,7 +2210,7 @@ pub(crate) fn build(
                     Some(_) => {
                         let name = ctx
                             .label(&property)
-                            .unwrap_or_else(|| local_name(property.as_str()).to_owned());
+                            .unwrap_or_else(|| crate::ogc::shown_name(property.as_str()));
                         // The direction, as Explore shows it (#1735).
                         if inverse { format!("← {name}") } else { name }
                     }
@@ -2310,7 +2310,7 @@ pub(crate) fn build(
             inverse: false,
             label: ctx
                 .label(property)
-                .unwrap_or_else(|| local_name(property.as_str()).to_owned()),
+                .unwrap_or_else(|| crate::ogc::shown_name(property.as_str())),
             viewer: viewer(None, &values),
             values,
             more: count(i).saturating_sub(terms.len()),
@@ -2492,7 +2492,7 @@ pub(crate) fn build(
             i.property
                 .label
                 .clone()
-                .unwrap_or_else(|| local_name(i.property.iri.as_str()).to_owned())
+                .unwrap_or_else(|| crate::ogc::shown_name(i.property.iri.as_str()))
                 .to_lowercase(),
         )
     });
@@ -2756,7 +2756,7 @@ fn html_value(out: &mut String, links: &PageLinks<'_>, v: &Value, viewer: &str) 
                     label: Some(
                         p.label
                             .clone()
-                            .unwrap_or_else(|| local_name(p.iri.as_str()).to_owned()),
+                            .unwrap_or_else(|| crate::ogc::shown_name(p.iri.as_str())),
                     ),
                 };
                 html_link(out, links, &named);
@@ -2890,7 +2890,7 @@ fn name_of(v: &Value) -> String {
         Value::Iri(l) => l
             .label
             .clone()
-            .unwrap_or_else(|| local_name(l.iri.as_str()).to_owned()),
+            .unwrap_or_else(|| crate::ogc::shown_name(l.iri.as_str())),
         Value::Literal(l) => l.value().to_owned(),
         Value::Blank(_) | Value::List(_) => String::new(),
     }
